@@ -39,6 +39,29 @@ fn opening_a_long_transcript_leaves_markdown_unparsed(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui_kit::test]
+fn an_answer_shows_a_long_url_short_and_code_as_written(cx: &mut TestAppContext) {
+    let url = "https://github.com/nexus-xyz/nexus/pull/23029/files?diff=split#top";
+    let old = vec![Block::Text("Working".into())];
+    let new = vec![Block::Text(format!("Opened {url}\n\n```\ncurl {url}\n```"))];
+    cx.update(|cx| {
+        let mut cached = vec![Some(cx.new(|cx| TextViewState::markdown("Working", cx)))];
+        let texts = retain_texts(&old, &[1], &mut cached, &new, &[1], cx);
+        let rendered = texts[0]
+            .as_ref()
+            .expect("the answer's view")
+            .read(cx)
+            .rendered_text()
+            .as_str()
+            .to_string();
+        assert!(
+            rendered.contains("Opened github.com/nexus-xyz/nexus/pull/23029…"),
+            "{rendered}"
+        );
+        assert!(rendered.contains(&format!("curl {url}")), "{rendered}");
+    });
+}
+
 fn tool(name: &str, summary: &str) -> Block {
     Block::Tool {
         call_id: format!("{name}:{summary}"),

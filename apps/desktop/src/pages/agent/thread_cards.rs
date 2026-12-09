@@ -261,7 +261,7 @@ impl Approval {
     }
 }
 
-/// A view whose thread draws approval cards and decides them: the chat, and an errand's own thread.
+/// A view whose thread draws approval cards and decides them: the chat.
 pub trait Decides: Sized + 'static {
     fn decisions(&self) -> &Decisions;
     fn decisions_mut(&mut self) -> &mut Decisions;
@@ -677,7 +677,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                ("To", "Ada R. · Dev L. (new to this errand)".to_string()),
+                ("To", "Ada R. · Dev L. (new recipient)".to_string()),
                 ("Via", "Slack".to_string()),
                 ("Amount", "$31.40".to_string()),
                 ("Why", "You said “tell them”.".to_string()),

@@ -392,6 +392,47 @@ fn more_makes_a_new_section_under_the_others(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_new_section_scrolls_the_list_to_its_head(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let projects = (0..40)
+        .map(|n| {
+            let id = format!("p{n}");
+            let sessions = (0..3).map(|s| session(&format!("{id}-{s}"), &id)).collect();
+            project(&id, sessions)
+        })
+        .collect();
+    let (workspace, cx) = fixture(cx, projects);
+    // The person scrolled down to the last project, whose menu makes the section.
+    workspace.update_in(cx, |workspace, _, cx| {
+        let list = workspace.sidebar.state(cx).filter.scroll.clone();
+        list.set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-100_000.)));
+        workspace.sidebar.edit(cx, |_, cx| cx.notify());
+    });
+    cx.run_until_parked();
+    let list = bounds(cx, "sidebar-groups");
+    assert!(
+        bounds(cx, "project-p0").bottom() < list.top(),
+        "the list starts scrolled past the top"
+    );
+    workspace.update_in(cx, |workspace, window, cx| workspace.new_section(None, window, cx));
+    cx.run_until_parked();
+    // The head moves the list on its first draw; the list draws again at its new place on the next frame.
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let id = workspace.read_with(cx, |workspace, _| {
+        workspace.groups.groups.sections().last().unwrap().id.clone()
+    });
+    let head = bounds(cx, &format!("section-{id}"));
+    let list = bounds(cx, "sidebar-groups");
+    assert!(
+        head.top() >= list.top() && head.bottom() <= list.bottom(),
+        "the new section's head {head:?} is in the list's sight {list:?}"
+    );
+    // Once: the list stays where the person scrolls it after.
+    assert!(workspace.read_with(cx, |workspace, cx| workspace.sidebar.state(cx).reveal.asked().is_none()));
+}
+
+#[gpui_kit::test]
 fn a_new_section_is_named_in_place_and_esc_takes_an_empty_one_away(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, cx) = fixture(cx, vec![project("gateway", vec![session("one", "gateway")])]);
@@ -702,6 +743,52 @@ fn a_session_listed_before_its_start_ends_shows_in_its_section_at_once(cx: &mut 
         assert!(groups.section_of("fresh").is_none());
         assert_eq!(groups.section_of("real").map(|section| section.id.clone()), Some(week));
         assert!(workspace.groups.section_starts.is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn a_starting_session_moved_elsewhere_stays_there_once_made(cx: &mut TestAppContext) {
+    use crate::code_run::CodeEvent;
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx, vec![project("desktop", vec![session("three", "desktop")])]);
+    let (week, later) = workspace.update_in(cx, |workspace, window, cx| {
+        let week = workspace.groups.groups.add_section("Release week", 1);
+        let later = workspace.groups.groups.add_section("Later", 2);
+        workspace.groups.groups.file_in_section("three", Some(&week));
+        workspace.new_session_in_section(&week, window, cx);
+        workspace.hold_section_start("draft-moved", Some("desktop"));
+        (week, later)
+    });
+    // Its start holds it in its section, and the store lists it before the runner says it is made.
+    workspace.update_in(cx, |workspace, _, cx| {
+        let now = crate::code::now_ms();
+        workspace.projects = vec![project(
+            "desktop",
+            vec![made("fresh", "desktop", now, false), session("three", "desktop")],
+        )];
+        workspace.claim_section_starts();
+        assert_eq!(
+            workspace.groups.groups.section_of("fresh").map(|s| s.id.clone()),
+            Some(week.clone())
+        );
+        // The person moves it to another section while it is still starting.
+        workspace.move_to_section("fresh", Some(later.clone()), cx);
+    });
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.on_code_events(
+            vec![CodeEvent::Created {
+                draft: "draft-moved".into(),
+                id: "fresh".into(),
+            }],
+            window,
+            cx,
+        );
+        assert_eq!(
+            workspace.groups.groups.section_of("fresh").map(|s| s.id.clone()),
+            Some(later.clone()),
+            "it stays where the person put it"
+        );
     });
 }
 

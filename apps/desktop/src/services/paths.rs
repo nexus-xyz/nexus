@@ -356,6 +356,50 @@ pub fn save_sidebar_width(width: f32) {
     });
 }
 
+/// The sidebar's folds as the person last left them (`sidebarFolds`, `workspace/sidebar_folds.rs`). A test keeps them
+/// only in settings it isolated (`IsolatedAppSettings`), so no test starts with another's folds.
+pub fn sidebar_folds() -> Option<Value> {
+    #[cfg(test)]
+    if !app_settings_isolated() {
+        return None;
+    }
+    stored_setting("sidebarFolds")
+}
+
+pub fn save_sidebar_folds(folds: Value) {
+    #[cfg(test)]
+    if !app_settings_isolated() {
+        return;
+    }
+    update_app_settings(|stored| {
+        stored.insert("sidebarFolds".into(), folds);
+    });
+}
+
+/// Whether the left sidebar was open at the last quit (`sidebarOpen`, Cmd+B). Kept as `sidebar_folds` is in a test.
+pub fn sidebar_open() -> Option<bool> {
+    #[cfg(test)]
+    if !app_settings_isolated() {
+        return None;
+    }
+    stored_setting("sidebarOpen").and_then(|open| open.as_bool())
+}
+
+pub fn save_sidebar_open(open: bool) {
+    #[cfg(test)]
+    if !app_settings_isolated() {
+        return;
+    }
+    update_app_settings(|stored| {
+        stored.insert("sidebarOpen".into(), Value::from(open));
+    });
+}
+
+#[cfg(test)]
+fn app_settings_isolated() -> bool {
+    TEST_APP_SETTINGS.with_borrow(Option::is_some)
+}
+
 /// The system's last light or dark the app saw (`lastAppearance`: `dark` or `light`), for `appearance.rs`.
 pub fn last_appearance_dark() -> Option<bool> {
     match stored_setting("lastAppearance")?.as_str()? {
@@ -444,6 +488,34 @@ pub fn save_comments_seen(page_id: &str, at: &str) {
             seen.remove(&oldest);
         }
         stored.insert("commentsSeen".into(), Value::Object(seen));
+    });
+}
+
+/// The most subsessions whose "Detach to top level" the settings keep; past that, the oldest are forgotten.
+const DETACHED_KEPT: usize = 500;
+
+/// The subsessions the person detached to the top level of the sidebar (`detachedSessions`), by session id.
+pub fn detached_sessions() -> std::collections::HashSet<String> {
+    stored_setting("detachedSessions")
+        .and_then(|ids| {
+            ids.as_array()
+                .map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        })
+        .unwrap_or_default()
+}
+
+pub fn save_detached_session(id: &str) {
+    update_app_settings(|stored| {
+        let mut ids: Vec<Value> = stored
+            .get("detachedSessions")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        ids.retain(|one| one.as_str() != Some(id));
+        ids.push(Value::from(id));
+        let extra = ids.len().saturating_sub(DETACHED_KEPT);
+        ids.drain(..extra);
+        stored.insert("detachedSessions".into(), Value::Array(ids));
     });
 }
 

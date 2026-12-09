@@ -2,9 +2,8 @@
 //! as the board draws it: 380 px, the raised tone with a hairline and a soft shadow, rows of 40 px between hairlines,
 //! and a foot with Discover and a Settings pill. Each row opens its one home.
 //!
-//! With the strip gone from the thread (A24·c), the card is where the views are reached. This app has a home for six
-//! of the board's rows: Errands and Projects (the Errands view, native), Accounts (Settings › Connectors), Memory,
-//! Approvals and Watches (native views, else Nexus UI's Assistant page). Personality and voice has no source here yet,
+//! With the strip gone from the thread (A24·c), the card is where the views are reached. This app has a home for four
+//! of the board's rows: Accounts (Settings › Connectors), Memory, Approvals and Watches (native views, else Nexus UI's Assistant page). Personality and voice has no source here yet,
 //! so the card leaves it out, and it shows no counts it cannot read. Discover opens the Discover view, else sends
 //! "See what I can do" (A15). Settings opens Account › Assistant, as the settings sidebar's row does.
 //! Esc, a click outside or a row closes it.
@@ -23,8 +22,6 @@ use nexus_desktop_core::agent_cards as cards;
 /// The card's rows, in the board's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
-    Errands,
-    Projects,
     Accounts,
     Memory,
     Approvals,
@@ -36,8 +33,6 @@ pub enum Row {
 impl Row {
     pub fn label(self) -> &'static str {
         match self {
-            Row::Errands => "Errands",
-            Row::Projects => "Projects",
             Row::Accounts => "Accounts",
             Row::Memory => "Memory",
             Row::Approvals => "Approvals",
@@ -49,8 +44,6 @@ impl Row {
 
     fn icon(self) -> Lucide {
         match self {
-            Row::Errands => Lucide::ListChecks,
-            Row::Projects => Lucide::FolderOpen,
             Row::Accounts => Lucide::Plug,
             Row::Memory => Lucide::Brain,
             Row::Approvals => Lucide::ShieldCheck,
@@ -61,8 +54,6 @@ impl Row {
 
     fn id(self) -> &'static str {
         match self {
-            Row::Errands => "agent-card-errands",
-            Row::Projects => "agent-card-projects",
             Row::Accounts => "agent-card-accounts",
             Row::Memory => "agent-card-memory",
             Row::Approvals => "agent-card-approvals",
@@ -74,14 +65,7 @@ impl Row {
 }
 
 /// The rows between hairlines; Discover and Settings are the card's foot.
-pub const ROWS: [Row; 6] = [
-    Row::Errands,
-    Row::Projects,
-    Row::Accounts,
-    Row::Memory,
-    Row::Approvals,
-    Row::Watches,
-];
+pub const ROWS: [Row; 4] = [Row::Accounts, Row::Memory, Row::Approvals, Row::Watches];
 
 /// Where Accounts goes: this app's Settings › Connectors.
 pub const ACCOUNTS_PATH: &str = "/settings/connectors";
@@ -106,12 +90,9 @@ impl AgentPage {
     pub fn open_row(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) {
         self.card_open = false;
         let view = |this: &Self, id: PageId, window: &mut Window, cx: &mut Context<Self>| {
-            this.open_view.clone().map(|open| open(id, None, window, cx)).is_some()
+            this.open_view.clone().map(|open| open(id, window, cx)).is_some()
         };
         match row {
-            Row::Errands | Row::Projects => {
-                view(self, PageId::AgentErrands, window, cx);
-            }
             Row::Accounts => (self.ctx.navigate_settings)(ACCOUNTS_PATH.into(), window, cx),
             Row::Memory => {
                 if !view(self, PageId::AgentMemory, window, cx) {
@@ -156,10 +137,8 @@ impl AgentPage {
                 .child(div().flex_1().text_color(palette.foreground).child(row.label()))
         };
         let rows = ROWS.map(|row| {
-            let waiting = self.errands.len();
             let trailing = match row {
                 Row::Approvals if needs_you => Some("Needs you".to_string()),
-                Row::Errands if waiting > 0 => Some(format!("{waiting} needs you")),
                 _ => None,
             };
             line(row)
@@ -256,10 +235,7 @@ mod tests {
     #[test]
     fn the_card_has_the_boards_rows_this_app_has_a_home_for() {
         let labels: Vec<_> = ROWS.iter().map(|row| row.label()).collect();
-        assert_eq!(
-            labels,
-            ["Errands", "Projects", "Accounts", "Memory", "Approvals", "Watches"]
-        );
+        assert_eq!(labels, ["Accounts", "Memory", "Approvals", "Watches"]);
         assert_eq!((Row::Discover.label(), Row::Settings.label()), ("Discover", "Settings"));
     }
 }
