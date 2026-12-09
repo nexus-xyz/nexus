@@ -1,11 +1,11 @@
-//! A deleted Code session's row leaving the sidebar. The row starts to leave on the confirm click, before the delete
-//! call answers: it tints red, fades and slides left (`motion::UI_EXIT`), then its height folds to nothing
-//! (`motion::COLLAPSE`), so the rows under it glide up. A folded row keeps a slot of no height until the session list
-//! drops it, so a slow call never shows a jump. When the call fails, the slot opens again and a short red ring marks
-//! the row that stayed.
+//! A Code session's row leaving its place in the sidebar: deleted, archived or settled ([`Leave`]). The row starts to
+//! leave on the click, before the call answers: it fades and slides left (`motion::UI_EXIT`), then its height folds
+//! to nothing (`motion::COLLAPSE`), so the rows under it glide up. A deleted row also tints red. A folded row keeps a
+//! slot of no height until the session list shows it gone from that place, so a slow call never shows a jump. When
+//! the call fails, the slot opens again and a short red ring marks the row that stayed.
 //!
-//! Before this, the row stayed as it was until the list refreshed, then left in one frame, and the rows under it
-//! jumped up by a row.
+//! An archive or a settle answers fast, so its call waits until the row has folded ([`leave_length`]). Otherwise the
+//! list's refresh would take the row out mid-fade.
 //!
 //! Each frame is a plain function of the time since the row started to leave or to come back, so the row and the
 //! fixed-height groups it sits in read the same height in the same frame.
@@ -40,6 +40,34 @@ pub(super) fn deleted_text(title: &str) -> String {
 /// What the notice says when session `title` could not be deleted.
 pub(super) fn delete_failed_text(title: &str, error: &str) -> String {
     format!("Couldn\u{2019}t delete \u{201c}{title}\u{201d}: {error}")
+}
+
+/// Why a row leaves its place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Leave {
+    /// Deleted: it leaves every list, tinted red.
+    Delete,
+    /// Archived: it goes to the "Archived" list.
+    Archive,
+    /// Settled: it goes to the "Settled" group.
+    Settle,
+}
+
+impl Leave {
+    /// Whether a session that is `archived` and `settled` now has not reached where this leave takes it, so its old
+    /// slot stays. A deleted one stays while it is listed at all.
+    pub fn still_there(self, archived: bool, settled: bool) -> bool {
+        match self {
+            Leave::Delete => true,
+            Leave::Archive => !archived,
+            Leave::Settle => !archived && !settled,
+        }
+    }
+}
+
+/// How long a row takes to fade and fold away; nothing with less motion.
+pub(super) fn leave_length(reduced: bool) -> Duration {
+    if reduced { Duration::ZERO } else { LEAVE + FOLD }
 }
 
 /// How to draw a row now.
@@ -123,44 +151,66 @@ pub(super) fn returning(elapsed: Duration, from: f32, reduced: bool) -> Frame {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Exit {
+enum Motion {
     Leaving { since: Instant },
     Returning { since: Instant, from: f32 },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Exit {
+    leave: Leave,
+    motion: Motion,
+}
+
 impl Exit {
     fn frame(self, now: Instant, reduced: bool) -> Frame {
-        match self {
-            Exit::Leaving { since } => leaving(now.saturating_duration_since(since), reduced),
-            Exit::Returning { since, from } => returning(now.saturating_duration_since(since), from, reduced),
+        let frame = match self.motion {
+            Motion::Leaving { since } => leaving(now.saturating_duration_since(since), reduced),
+            Motion::Returning { since, from } => returning(now.saturating_duration_since(since), from, reduced),
+        };
+        // Only a delete tints red: an archived or settled session is not lost.
+        match self.leave {
+            Leave::Delete => frame,
+            Leave::Archive | Leave::Settle => Frame { tint: 0., ..frame },
         }
     }
 }
 
-/// The rows leaving the sidebar, or coming back, by session id. One owner: `delete_session` starts a row, the delete's
-/// answer brings it back, and the session list's refresh forgets the ones it dropped.
+/// The rows leaving their place in the sidebar, or coming back, by session id. One owner: a delete, an archive or a
+/// settle starts a row, a failed call brings it back, and the session list's refresh forgets the ones that went.
 #[derive(Default)]
 pub(super) struct RowExits {
     rows: HashMap<String, Exit>,
 }
 
 impl RowExits {
-    /// Session `id`'s row starts to leave.
-    pub fn start(&mut self, id: &str, now: Instant) {
-        self.rows.insert(id.to_string(), Exit::Leaving { since: now });
+    /// Session `id`'s row starts to leave, for `leave`.
+    pub fn start(&mut self, id: &str, leave: Leave, now: Instant) {
+        let motion = Motion::Leaving { since: now };
+        self.rows.insert(id.to_string(), Exit { leave, motion });
     }
 
-    /// Session `id`'s delete failed: its row comes back from wherever it is now.
+    /// Session `id`'s call failed: its row comes back from wherever it is now.
     pub fn bring_back(&mut self, id: &str, now: Instant, reduced: bool) {
-        let from = self.rows.get(id).map_or(1., |exit| exit.frame(now, reduced).height);
-        self.rows.insert(id.to_string(), Exit::Returning { since: now, from });
+        let Some(exit) = self.rows.get(id).copied() else {
+            return;
+        };
+        let from = exit.frame(now, reduced).height;
+        let motion = Motion::Returning { since: now, from };
+        self.rows.insert(id.to_string(), Exit { motion, ..exit });
     }
 
-    /// Keep only the rows whose session is still `listed`, and drop the ones that have come back and rest.
-    pub fn forget(&mut self, listed: impl Fn(&str) -> bool, now: Instant, reduced: bool) {
+    /// Session `id` is back by another way (an Undo): its row shows as usual at once.
+    pub fn clear(&mut self, id: &str) {
+        self.rows.remove(id);
+    }
+
+    /// Keep only the rows whose session is `still_there` for its leave, and drop the ones that have come back and
+    /// rest.
+    pub fn forget(&mut self, still_there: impl Fn(&str, Leave) -> bool, now: Instant, reduced: bool) {
         self.rows.retain(|id, exit| {
             let frame = exit.frame(now, reduced);
-            listed(id) && (frame.leaving || frame.moving)
+            still_there(id, exit.leave) && (frame.leaving || frame.moving)
         });
     }
 

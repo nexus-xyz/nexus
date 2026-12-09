@@ -1048,9 +1048,24 @@ export type WbEvent =
   /** Something the app says about the session ("Stopped when Nexus quit", "Agent stopped after 30 idle minutes"). */
   | { kind: "notice"; text: string }
   | { kind: "agentSwitched"; from: Agent; to: Agent; text: string }
+  /** A voice call held in the session ended: its end-of-call card. Nexus writes it; no agent reads it. */
+  | ({ kind: "voiceCall" } & VoiceCall)
   /** The session's mode changed; it applies to this session alone. Label `mode` in your own words, or show `text`. */
   | { kind: "modeChanged"; agent: Agent; mode: PermissionMode; text: string }
   | { kind: "error"; text: string; detail: string | null };
+
+/** A session's voice call as its end-of-call card shows it. Times are ms since 1970. */
+export interface VoiceCall {
+  startedAt: number;
+  /** "4 min", or "40 s" for a call under a minute. */
+  length: string;
+  /** "4 min · 2 questions". */
+  line: string;
+  /** `done` names things done or asked for, not only questions. */
+  acted: boolean;
+  done: string[];
+  turns: { who: "you" | "nexus"; text: string; at: number }[];
+}
 
 /** `timedOut`: stopped after ten minutes. `stopped`: stopped by the person (`wb_setup_stop`). `failed` also covers a script that could not start. */
 export type SetupStatus = "running" | "done" | "failed" | "timedOut" | "stopped";
@@ -1350,6 +1365,8 @@ export interface Commands {
   wb_check_failed: { args: { threadId: string; name: string; url: string | null }; result: null };
   /** The pull request watch found the branch's pull request: the session saves its link, when it has none. */
   wb_link_pull_request: { args: { threadId: string; url: string }; result: ThreadSummary | null };
+  /** A voice call held in the session ended: its end-of-call card goes in the session's log as a `voiceCall` event. */
+  wb_voice_call: { args: { threadId: string; call: VoiceCall }; result: null };
   /**
    * Moves a session that works in its project's folder into a new worktree on a branch of its own, with what the folder
    * had not committed (staged, unstaged, untracked), and leaves the folder clean. The agent stops, and the next message

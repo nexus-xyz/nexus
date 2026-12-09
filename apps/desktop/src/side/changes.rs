@@ -683,6 +683,7 @@ impl Changes {
                 step: |this: &mut Changes, delta, cx| this.find_step(delta, cx),
                 close: |this: &mut Changes, window, cx| this.close_find(window, cx),
                 footer: None,
+                options: None,
             },
             palette,
             cx,

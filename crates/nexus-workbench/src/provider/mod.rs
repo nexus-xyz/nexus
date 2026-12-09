@@ -143,8 +143,8 @@ pub enum Prepared {
         model: Option<String>,
         team: Option<String>,
         args: Vec<String>,
-        /// The agent's own key for the session; `None` from an older Gateway ([`agent_key`]).
-        agent_token: Option<String>,
+        /// The key the agent runs on ([`nexus_client::agent_routes::AgentKey::key`]).
+        agent_token: nexus_client::agent_routes::AgentKey,
     },
 }
 
@@ -314,11 +314,6 @@ pub(crate) async fn open_gateway_session(
         args: opened.args,
         agent_token: opened.agent_token,
     })
-}
-
-/// The key an agent runs on: its own session key from Gateway, else the sign-in's `key`, as an older Gateway needs.
-pub(crate) fn agent_key<'a>(agent_token: &'a Option<String>, key: &'a str) -> &'a str {
-    agent_token.as_deref().unwrap_or(key)
 }
 
 /// The Nexus sign-in's address and key, for a Gateway credential.

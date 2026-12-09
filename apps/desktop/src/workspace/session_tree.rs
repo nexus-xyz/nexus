@@ -35,15 +35,6 @@ pub(super) fn tree<'a>(sessions: &[&'a CodeSession]) -> Vec<(&'a CodeSession, us
         .collect()
 }
 
-/// For each row of [`tree`], whether it is in a crew: a linked session, or a lead whose children follow it. A crew's
-/// rows name their agent, so a person sees which ones are Claude Code and which Codex.
-pub(super) fn in_crew(rows: &[(&CodeSession, usize)]) -> Vec<bool> {
-    rows.iter()
-        .enumerate()
-        .map(|(at, (_, depth))| *depth > 0 || rows.get(at + 1).is_some_and(|(_, next)| next > depth))
-        .collect()
-}
-
 pub(super) const HANDOFF_CAPTION_HEIGHT: f32 = 16.;
 
 pub(super) fn row_height(session: &CodeSession) -> f32 {
@@ -174,23 +165,6 @@ mod tests {
             .map(|(session, depth)| (session.id.as_str(), depth))
             .collect();
         assert_eq!(rows, [("other", 0), ("lead", 0), ("child", 1), ("grandchild", 2)]);
-    }
-
-    #[test]
-    fn a_lead_with_children_and_its_children_are_a_crew_and_a_lone_session_is_not() {
-        let sessions = [
-            session("lead", None),
-            session("child", Some("lead")),
-            session("alone", None),
-        ];
-        let listed: Vec<&CodeSession> = sessions.iter().collect();
-        let rows = tree(&listed);
-        let crew: Vec<(&str, bool)> = rows
-            .iter()
-            .zip(super::in_crew(&rows))
-            .map(|((session, _), crew)| (session.id.as_str(), crew))
-            .collect();
-        assert_eq!(crew, [("lead", true), ("child", true), ("alone", false)]);
     }
 
     #[test]
