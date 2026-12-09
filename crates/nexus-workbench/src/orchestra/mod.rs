@@ -506,6 +506,8 @@ mod tests {
             | tools::HANDOFF
             | tools::ARCHIVE
             | tools::SUBSCRIBE
+            | tools::EDIT_MESSAGE
+            | tools::MESSAGE_STATUS
             | tools::SCHEDULES => false,
             _ => panic!("{name}: say whether it writes what outlasts the crew"),
         }
