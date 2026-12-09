@@ -1722,6 +1722,7 @@ impl Workspace {
                 cost_usd,
                 tokens,
                 model,
+                agent,
                 reverted,
             }) => {
                 let turn = TurnFooter {
@@ -1732,6 +1733,7 @@ impl Workspace {
                     cost_usd: *cost_usd,
                     tokens: *tokens,
                     model: model.clone(),
+                    agent: *agent,
                     reverted: *reverted,
                     answer: turn_answer(&view.blocks, ix),
                 };
@@ -2753,8 +2755,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A turn's end: the shared answer footer (`answer_footer.rs`, one look with chat). Only the maker's mark shows,
-    /// and "Stopped" or "Failed" when the turn didn't finish: the title bar already shows the session's cost, so the
+    /// A turn's end: the shared answer footer (`answer_footer.rs`, one look with chat). The footer shows the agent's mark
+    /// and the status if the turn did not finish. The title bar already shows the session's cost, so the
     /// model, the cost, how long it worked and its tokens wait in the mark's tooltip. On hover anywhere in
     /// the answer, "Restore to here", Fork (a new session from this turn) and Copy, with Restore's confirmation under it once asked.
     /// The answer's time shows with them, after the mark, as the person's time does under a message: when the turn ended,
@@ -2773,6 +2775,7 @@ impl Workspace {
             cost_usd,
             tokens,
             model,
+            agent,
             reverted,
             answer,
         } = turn;
@@ -2876,6 +2879,7 @@ impl Workspace {
                         ("turn-line", seq as u64),
                         ended.map(str::to_string).unwrap_or_default(),
                         (!about.is_empty()).then(|| about.into()),
+                        agent.or_else(|| self.code_session().map(|session| session.agent)),
                         status == TurnStatus::Error,
                         frame,
                         palette,
@@ -3478,6 +3482,7 @@ struct TurnFooter {
     cost_usd: Option<f64>,
     tokens: u64,
     model: Option<String>,
+    agent: Option<nexus_workbench::event::SessionAgent>,
     reverted: bool,
     answer: Option<String>,
 }

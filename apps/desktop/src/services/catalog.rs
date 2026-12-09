@@ -37,7 +37,8 @@ impl CatalogModel {
             .unwrap_or_else(|| id.clone());
         let maker = text(model, "owned_by")
             .filter(|maker| !maker.is_empty())
-            .unwrap_or_else(|| provider_of(&id));
+            .or_else(|| provider_of(&id))
+            .unwrap_or_else(|| id.to_lowercase());
         let provider = text(model, "provider")
             .filter(|provider| !provider.is_empty())
             .unwrap_or_else(|| maker.clone());

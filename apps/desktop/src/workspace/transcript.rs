@@ -891,13 +891,29 @@ impl Workspace {
                                         .children(sources)
                                         .when_some(line, |row, line| {
                                             row.child(
-                                                div()
+                                                h_flex()
                                                     .id(("meta", entry.id))
                                                     .min_w(px(0.))
-                                                    .truncate()
+                                                    .gap(px(4.))
                                                     .text_size(px(12.))
                                                     .text_color(palette.faint)
-                                                    .child(line)
+                                                    .when_some(entry.meta.model.as_deref(), |meta, model| {
+                                                        let catalog_maker = self
+                                                            .models
+                                                            .iter()
+                                                            .find(|choice| choice.id == model)
+                                                            .map(|choice| choice.maker.as_str());
+                                                        let maker = super::model_menu::provider_model_maker(
+                                                            Some(model),
+                                                            catalog_maker,
+                                                        );
+                                                        meta.when_some(maker, |meta, maker| {
+                                                            meta.child(super::model_menu::maker_mark(
+                                                                &maker, 12., palette,
+                                                            ))
+                                                        })
+                                                    })
+                                                    .child(div().min_w(px(0.)).truncate().child(line))
                                                     .when_some(time, |meta, time| {
                                                         meta.tooltip(move |window, cx| {
                                                             Tooltip::new(time.clone()).build(window, cx)
