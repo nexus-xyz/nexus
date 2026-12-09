@@ -861,6 +861,196 @@ impl Workspace {
     }
 }
 
+/// What this window's Code sessions report: streamed text, the store read again, a new session or a problem.
+impl Workspace {
+    /// The open session's answer streamed further (`stream.rs`): draw it, keeping the end in view when it was.
+    pub(super) fn sync_stream(&mut self, cx: &mut Context<Self>) {
+        if let Some(chat) = self.open_side_chat() {
+            chat.update(cx, |chat, cx| chat.sync_stream(cx));
+        }
+        if self.stream_changed(cx) {
+            self.notify_code_view(cx);
+        }
+    }
+
+    pub(super) fn stream_changed(&mut self, cx: &mut Context<Self>) -> bool {
+        let View::Code(view) = &mut self.view else {
+            return false;
+        };
+        // The transcript's list follows its own end (`FollowMode::Tail`) when the tail item is measured again.
+        let text = crate::stream::text(&view.id);
+        // What the running sub-agents are still writing, drawn at the end of their open rows.
+        let running: Vec<String> = view
+            .agents
+            .iter()
+            .filter(|(_, at)| at.running)
+            .map(|(call, _)| call.clone())
+            .collect();
+        let drafts = crate::stream::agent_texts(&view.id, running.iter().map(String::as_str));
+        let agents = view.stream_agents(drafts);
+        view.stream(text, cx) | agents
+    }
+
+    /// Read the projects again, this computer's then each server's, and the open Code session when it moved.
+    pub(super) fn refresh_code(&mut self, cx: &mut Context<Self>) {
+        let _span = crate::watchdog::span("Workspace::refresh_code");
+        self.update_code_blocker();
+        self.refresh_code_overview(cx);
+        self.read_code_transcript(cx);
+        if self.stream_changed(cx) {
+            cx.notify();
+        }
+        self.sync_working();
+    }
+
+    /// What this build's Code sessions report: read the store again, open a new session, or show a problem.
+    pub(crate) fn on_code_events(&mut self, events: Vec<CodeEvent>, window: &mut Window, cx: &mut Context<Self>) {
+        let _span = crate::watchdog::span("Workspace::on_code_events");
+        // Streamed text alone: the open view draws it, and nothing is read again (`stream.rs`).
+        if events.iter().all(|event| matches!(event, CodeEvent::Streamed)) {
+            self.sync_stream(cx);
+            return;
+        }
+        for event in events {
+            match event {
+                CodeEvent::Changed | CodeEvent::Streamed => {}
+                CodeEvent::TurnEnded(id) => self.update_followed_share(&id, cx),
+                // The draft view takes the session's id in place; with it closed, the session only joins the list.
+                CodeEvent::Created { draft, id } => {
+                    if self.local_mode.starts.remove(&draft).is_some() {
+                        self.record_first_local_turn();
+                    }
+                    self.release_pending_first_provider(&draft, cx);
+                    if self.code_form.starting.as_ref() == Some(&draft) {
+                        self.code_form.starting = None;
+                        if let Some(start) = self.cloud_ui.starting.take() {
+                            self.place_project_start(&start);
+                        }
+                        self.clear_first_provider(cx);
+                        // Started from a sidebar project with no repository: the session is filed there.
+                        self.file_new_chat(&id);
+                    }
+                    // Started from a section's "+": it goes in that section, even with New session opened again since.
+                    self.file_section_start(&draft, &id);
+                    if self.pending_created(&draft, &id, cx) {
+                        self.rename_draft(&draft, &id, cx);
+                    }
+                    self.refresh_code(cx);
+                }
+                // A project added from the sidebar or the project menu opens a new session in it.
+                CodeEvent::ProjectAdded {
+                    id, scope, generation, ..
+                } => {
+                    if self.project_scope_ready(cx)
+                        && self.code_scope.as_deref() == Some(scope.as_str())
+                        && self
+                            .runner
+                            .as_ref()
+                            .is_some_and(|runner| runner.owns_project_result(&scope, generation))
+                    {
+                        self.open_new_code_in(id, window, cx);
+                    } else {
+                        self.project_add_refused("The project was added, but the active workspace changed.", cx);
+                    }
+                }
+                CodeEvent::ProjectAddFailed { error, .. } => self.show_project_add_failure(&error, cx),
+                CodeEvent::Cloned(cloned) => self.cloned(cloned, window, cx),
+                CodeEvent::Agents(agents) => {
+                    self.code_agents = agents;
+                    self.refresh_auto_route(cx);
+                }
+                // Read with the sign-in it names: another organization's answer, landing after a switch, is dropped.
+                CodeEvent::Access { credential, access } => {
+                    if credential.is_some() && credential == self.gateway.marker() {
+                        self.code_form.access = Some(access);
+                        self.refresh_auto_route(cx);
+                        self.plans_access_read(window, cx);
+                        // A key that landed sends the message held for it.
+                        self.key_check(window, cx);
+                    }
+                }
+                CodeEvent::Unsent {
+                    thread_id,
+                    text,
+                    attachments,
+                    error,
+                } => {
+                    self.code_state.voice.unsent(&thread_id, cx);
+                    self.unsent(&thread_id, text, attachments, error, window, cx)
+                }
+                CodeEvent::StartFailed { draft, error } => {
+                    // Another window's start, or one already answered, is not this one's.
+                    let ours = self.code_form.starting.as_ref() == Some(&draft);
+                    if ours && (self.cloud_ui.starting.is_some() || self.start_upload_unsettled()) {
+                        self.fail_start_upload(window, cx);
+                    }
+                    let start = if ours {
+                        self.code_form.starting = None;
+                        self.cloud_ui.starting.take()
+                    } else {
+                        None
+                    };
+                    let provider_start = self.local_mode.starts.remove(&draft).flatten();
+                    self.release_pending_first_provider(&draft, cx);
+                    if ours
+                        && self.is_local()
+                        && matches!(&self.view, View::Code(view) if view.id == draft
+                            && view.pending.as_ref().is_some_and(|pending| pending.new.provider.is_some()))
+                    {
+                        self.edit_pending(window, cx);
+                        self.code_form.require_provider_reselection(error);
+                        self.load_local_provider_choices(cx);
+                        continue;
+                    }
+                    if let Some(start) = provider_start {
+                        self.sync_draft(window, cx);
+                        self.restore_submitted_draft(start.submission, None, window, cx);
+                        self.local_mode.failed_provider_drafts.insert(start.project, error);
+                        continue;
+                    }
+                    // Gateway refused a project start: back to this computer, message kept (`cloud_default.rs`).
+                    let refused = start
+                        .as_ref()
+                        .and_then(|start| start.project.as_ref())
+                        .and_then(crate::cloud::project_start::ProjectRun::take_refused);
+                    if ours && let Some(line) = refused {
+                        self.project_start_refused(&draft, start, line, window, cx);
+                        continue;
+                    }
+                    if self.pending_failed(&draft, &error) {
+                        self.start_waits_for_sign_in(&draft, &error, cx);
+                    } else {
+                        // Its view is closed (another session is open): its messages are not lost with it.
+                        match start {
+                            Some(start) => {
+                                self.keep_failed_start(&start, window, cx);
+                                self.composer.set_note(
+                                    Some(format!("{error} Your messages are kept in New session.").into()),
+                                    cx,
+                                );
+                            }
+                            None => self.composer.set_note(Some(error.into()), cx),
+                        }
+                    }
+                }
+                // Another command's failure (approve, stop, rename, the agents' list): a note. A start goes on.
+                CodeEvent::Failed(error) => {
+                    // A queued chip's Send now or take back that failed can be pressed again.
+                    if let View::Code(view) = &mut self.view {
+                        view.dock.acting.clear();
+                    }
+                    self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+                }
+            }
+        }
+        self.refresh_code(cx);
+        // A request for a secret opened or closed (`secret_card.rs`); a consent prompt shows at the next draw.
+        self.follow_secret_request(window, cx);
+        self.dock_request_changed(cx);
+        cx.notify();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Runs;
