@@ -647,19 +647,20 @@ impl Workspace {
                     .then(|| self.render_cloud_strip(palette, cx))
                     .flatten(),
             )
+            // In select mode the bar takes the footer's place: the status cards step out, as the places step back, so
+            // no card of another radius and fill stacks under the bar (`sidebar_select.rs`). Errors (the cloud strip)
+            // stay.
             .children(
-                self.account_gateway()
-                    .is_some()
+                (!selecting && self.account_gateway().is_some())
                     .then(|| self.render_sidebar_budget(palette, cx))
                     .flatten(),
             )
             .children(
-                self.account_gateway()
-                    .is_some()
+                (!selecting && self.account_gateway().is_some())
                     .then(|| self.render_setup_checklist(palette, cx))
                     .flatten(),
             )
-            .children(self.render_sidebar_awake(palette, cx))
+            .children((!selecting).then(|| self.render_sidebar_awake(palette, cx)).flatten())
             .child(self.render_person(palette, cx))
             // The pointer on the card holds the session rows (`sidebar_hold.rs`).
             .relative()
