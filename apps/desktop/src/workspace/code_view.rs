@@ -261,6 +261,9 @@ pub(super) struct CodeView {
     pub nav: super::code_nav::CodeNav,
     /// The blocks that arrived while the reader was scrolled up (`code_scrollback.rs`): "N new" on the jump button.
     pub scrollback: super::code_scrollback::Scrollback,
+    /// The cards of the subsessions this session started: where each one's card is, its results, and what each live
+    /// one does now (`subsession_card.rs`).
+    pub subsessions: super::subsession_card::Cards,
 }
 
 impl CodeView {
@@ -349,6 +352,7 @@ impl CodeView {
             versions: Default::default(),
             nav: Default::default(),
             scrollback: Default::default(),
+            subsessions: Default::default(),
         }
     }
 
@@ -505,6 +509,7 @@ impl CodeView {
             self.user_images.keep(seq, pending.images);
         }
         self.agents = agents_at(&blocks);
+        self.subsessions.index_blocks(&blocks);
         self.blocks = blocks;
         self.starts = starts;
         self.texts = texts;
@@ -1676,6 +1681,14 @@ impl Workspace {
                 column
                     .pt(px(4.))
                     .child(render_agent_end(end, view.agent_draft(&end.call_id), palette))
+            }
+            // Results whose every child has its card here: the cards show them (`subsession_card.rs`), no row.
+            Some(Block::User {
+                text,
+                from: Some(nexus_workbench::event::Sender::Session { thread_id, .. }),
+                ..
+            }) if super::subsession_card::results_on_cards(self, thread_id, text) => {
+                return div().into_any_element();
             }
             // A linked session's message: attributed to it, never drawn as the person's (`session-message.tsx`).
             // Its images fold with it, under its text (`session_message.rs`).
@@ -4325,8 +4338,9 @@ pub(super) fn tool_verb(name: &str) -> SharedString {
 /// Tools whose calls take no row. `ToolSearch` is the agent's plumbing: it loads a deferred tool's definition (its
 /// summary reads `select:mcp__nexus__createPage`), and the tool's own call follows, and shows. A question's call is
 /// said by its "Asked you a question" line, as the Nexus app places no row for it (`timeline.ts`).
+/// Waiting on and messaging a subsession are said by its card (`subsession_card.rs`), which updates in place.
 pub(super) fn hidden_tool(name: &str) -> bool {
-    matches!(name, "ToolSearch" | QUESTION_TOOL)
+    matches!(name, "ToolSearch" | QUESTION_TOOL) || super::subsession_card::rules::said_by_card(name)
 }
 
 /// An app an MCP server talks to (`mcp-apps.ts`'s `APPS`): its name, and the names its servers go by (lowercase,
