@@ -1,14 +1,20 @@
 import { answerConnects, connectAsk, isNo, isYes, type AgentConnect, type AgentMessage } from "@nexus/kit";
-import { answerText } from "./answer-text";
 import type { VoiceState } from "./voice-motion";
+import { saidThrough, wordCount } from "./voice-reveal";
+import { createSplitter, spokenSentence } from "./voice-sentences";
+import { ASK_FAILED, refusalLine, sentence, spokenText } from "./voice-spoken";
 
 export type { VoiceState };
 
 /**
  * Voice mode in the Assistant (Assistant boards A18, A25 and A17), without React Native: its states, the voice a tone
  * picks, what the first press says about where the voice goes, and the engine that runs each turn: listen, ask,
- * speak. `voice-mode.tsx` gives the engine the phone's recognizer (expo-speech-recognition) and its voice
- * (expo-speech). The tests give it fakes.
+ * speak. `voice-mode.tsx` gives the engine the phone's recognizer (expo-speech-recognition) and its voice (the
+ * Gateway's, `voice-gateway.ts`, or expo-speech). The tests give it fakes.
+ *
+ * An answer is said as it streams: each sentence goes to the voice as soon as it is written (`voice-sentences.ts`),
+ * and the caption shows only the words the voice has begun. A refusal or a failed ask is one short line, said and
+ * shown as the problem line; its detail is in the thread.
  */
 
 /** The build turns voice mode on with `EXPO_PUBLIC_NEXUS_AGENT_VOICE=on`. */
@@ -99,21 +105,32 @@ export const HEARING_TEXT: Record<Hearing, string> = {
 };
 
 /**
- * What the agent's reply gives voice mode: the words to say, or why there are none. `connect`: the accounts the answer
- * needs first, which voice mode asks to connect (A6·e).
+ * What the agent's reply gives voice mode, all as plain words to say. `answer`: the answers' words. `extra`: what else
+ * is said after them (a write that waits, or the question to connect an account). `problem`: the short line for a
+ * refusal or a failed ask, said last and shown as the problem line, never in the caption. `connect`: the accounts the
+ * answer needs first, which voice mode asks to connect (A6·e).
  */
-export type VoiceReply = { say: string; needsYou: boolean; connect?: AgentConnect[] } | { problem: string };
+export interface VoiceReply {
+  answer: string;
+  extra?: string;
+  needsYou: boolean;
+  connect?: AgentConnect[];
+  problem?: string;
+}
 
-export const UNANSWERED: VoiceReply = { problem: "Nexus did not answer. Try again, or tap Type." };
+export const UNANSWERED: VoiceReply = { answer: "", needsYou: false, problem: ASK_FAILED };
 
 /**
- * The words Nexus says for a reply: its answers as plain text, a refusal's reason, and, for a write it asks for, that
- * it needs you. The phone never approves a write (Nexus never writes from here), so it says where to approve. An
- * answer that needs an account first is replaced by a question to connect it.
+ * The words Nexus says for a reply: its answers without Markdown or code, and, for a write it asks for, that it needs
+ * you. The phone never approves a write (Nexus never writes from here), so it says where to approve. A refusal is one
+ * short line: its detail can hold an error or a command, and it stays in the thread. An answer that needs an account
+ * first is replaced by a question to connect it.
  */
 export function spokenReply(messages: AgentMessage[]): VoiceReply {
-  const parts: string[] = [];
+  const answers: string[] = [];
+  const extras: string[] = [];
   let needsYou = false;
+  let problem: string | undefined;
   const connect: AgentConnect[] = [];
   for (const message of messages) {
     for (const hint of message.kind === "answer" ? answerConnects(message) : []) {
@@ -122,18 +139,20 @@ export function spokenReply(messages: AgentMessage[]): VoiceReply {
   }
   for (const message of messages) {
     // An answer that needs an account is asked as a question, not read out (A6·e).
-    if (message.kind === "answer" && connect.length) continue;
-    if (message.kind === "answer") parts.push(answerText(message.text));
-    else if (message.kind === "refused") parts.push(message.detail);
+    if (message.kind === "answer" && !connect.length) answers.push(spokenText(message.text));
+    else if (message.kind === "refused") problem ??= refusalLine(message);
     else if (message.kind === "pending_action") {
       needsYou = true;
-      parts.push(`${message.write.summary}. That needs your approval in Nexus UI.`);
+      extras.push(`${sentence(message.write.summary)} That needs your approval in Nexus UI.`);
     }
   }
-  if (connect.length) parts.unshift(connectAsk(connect));
-  const say = parts.filter(Boolean).join("\n\n");
-  if (connect.length) return { say, needsYou, connect };
-  return say || needsYou ? { say, needsYou } : UNANSWERED;
+  if (connect.length) extras.unshift(connectAsk(connect));
+  const reply: VoiceReply = { answer: answers.filter(Boolean).join(" "), needsYou };
+  const extra = extras.join(" ");
+  if (extra) reply.extra = extra;
+  if (connect.length) reply.connect = connect;
+  if (problem) reply.problem = problem;
+  return reply.answer || extra || problem ? reply : UNANSWERED;
 }
 
 /** The phone's speech recognizer, as the engine drives it. */
@@ -156,12 +175,22 @@ export interface Heard {
   end(): void;
 }
 
+/** What a voice tells the engine while it says one answer. */
+export interface SpeakEvents {
+  /** How many words of all the answer's text given so far have begun: the caption shows them. */
+  words(begun: number): void;
+  /** The voice said everything it was given, and `close` came; or it failed. Never after `stop`. */
+  done(): void;
+}
+
 /**
- * The phone's voice. `done` comes once the words end, or when they stop or fail. A voice that speaks in pieces calls
- * `piece` with the words said so far, through the piece it starts, so the caption follows it.
+ * The phone's voice. `speak` starts an answer with its first text; `more` adds the next sentences while it streams;
+ * `close` says no more will come. `stop` silences it at once and drops what waits.
  */
 export interface Speaker {
-  speak(text: string, events: { word(): void; done(): void; piece?(said: string): void }): void;
+  speak(text: string, events: SpeakEvents): void;
+  more(text: string): void;
+  close(): void;
   stop(): void;
 }
 
@@ -172,8 +201,8 @@ export interface VoiceEnv {
   onDevice: boolean;
   /** The first time, says where the voice goes (`HEARING_TEXT`); false when the person says not now. */
   allow(): Promise<boolean>;
-  /** Sends the words as a normal ask in the conversation. */
-  ask(words: string): Promise<VoiceReply>;
+  /** Sends the words as a normal ask in the conversation; `text` gets each piece of the answer as it streams. */
+  ask(words: string, text: (delta: string) => void): Promise<VoiceReply>;
   /** Opens where the person connects `hint`. Without it, a "yes" goes to the agent as words. */
   connect?(hint: AgentConnect): void;
   /** Runs `run` after `ms`; the result cancels it. */
@@ -184,7 +213,7 @@ export interface VoiceEvents {
   state(next: VoiceState): void;
   /** The person's words: live while they talk, then the last thing they said. */
   heard(words: string): void;
-  /** The last thing Nexus said. */
+  /** Nexus's words said so far: the caption, through the word it says now. */
   said(words: string): void;
   /** The voice's level, 0 to 1: the microphone's while listening, a pulse per word while speaking. */
   level(value: number): void;
@@ -281,36 +310,78 @@ export function createVoiceMode(env: VoiceEnv, events: VoiceEvents): VoiceMode {
     offer([]);
     if (isYes(said) && env.connect) {
       env.connect(hint);
-      return { say: `Opening ${hint.label}. Sign in there, then ask me again.`, needsYou: false };
+      return { answer: `Opening ${hint.label}. Sign in there, then ask me again.`, needsYou: false };
     }
-    if (isNo(said)) return { say: "Okay, not now.", needsYou: false };
+    if (isNo(said)) return { answer: "Okay, not now.", needsYou: false };
     return undefined;
+  };
+
+  /**
+   * One turn's voice. `give` hands the voice the next words: the first start it, the rest follow. The caption shows the
+   * words begun, but never a problem line. `close` sets the state the voice ends on.
+   */
+  const utterance = (mine: number) => {
+    let caption = "";
+    let started = false;
+    let begun = 0;
+    let after: VoiceState = "ready";
+    const ours = () => mine === turn && state === "speaking";
+    const give = (part: string, shown = true) => {
+      if (!part || mine !== turn || ended) return;
+      if (shown) caption = caption ? `${caption} ${part}` : part;
+      if (started) return env.speaker.more(part);
+      started = true;
+      set("speaking");
+      env.speaker.speak(part, {
+        words: (count) => {
+          if (!ours()) return;
+          if (count > begun) events.level(WORD_LEVEL);
+          begun = count;
+          events.said(saidThrough(caption, Math.min(count, wordCount(caption))));
+        },
+        done: () => {
+          if (ours()) set(after);
+        },
+      });
+    };
+    const close = (next: VoiceState) => {
+      if (mine !== turn) return;
+      after = next;
+      if (started) env.speaker.close();
+      else set(next);
+    };
+    return { give, close };
   };
 
   const answer = async (said: string) => {
     const mine = ++turn;
     events.said("");
     set("thinking");
+    const voice = utterance(mine);
+    const sentences = createSplitter();
+    const say = (pieces: string[]) => voice.give(pieces.map(spokenSentence).filter(Boolean).join(" "));
+    let streamed = false;
     const local = connectAnswer(said);
-    const reply = local ?? (await env.ask(said).catch(() => UNANSWERED));
+    const reply =
+      local ??
+      (await env
+        .ask(said, (delta) => {
+          if (mine !== turn) return;
+          streamed = true;
+          say(sentences.push(delta));
+        })
+        .catch(() => UNANSWERED));
     if (mine !== turn) return;
-    if ("problem" in reply) return fail(reply.problem);
-    const after: VoiceState = reply.needsYou ? "needs-you" : "ready";
+    // What streamed was said; the rest of it goes now. An answer that did not stream is said whole.
+    if (streamed) say(sentences.finish());
+    else voice.give(reply.answer);
     offer(reply.connect ?? []);
-    events.said(reply.say);
-    if (!reply.say) return set(after);
-    set("speaking");
-    env.speaker.speak(reply.say, {
-      word: () => {
-        if (mine === turn && state === "speaking") events.level(WORD_LEVEL);
-      },
-      piece: (soFar) => {
-        if (mine === turn && state === "speaking") events.said(soFar);
-      },
-      done: () => {
-        if (mine === turn && state === "speaking") set(after);
-      },
-    });
+    voice.give(reply.extra ?? "");
+    if (reply.problem) {
+      events.problem(reply.problem);
+      voice.give(reply.problem, false);
+    }
+    voice.close(reply.needsYou ? "needs-you" : "ready");
   };
 
   const heard: Heard = {
@@ -341,7 +412,8 @@ export function createVoiceMode(env: VoiceEnv, events: VoiceEvents): VoiceMode {
       if (state === "listening") return env.recognizer.stop();
       holding = true;
       if (state !== "speaking") return listen();
-      // Talking over Nexus: it stops at once, settles, then listens (A18: within 200 ms, a 600 ms yield).
+      // Talking over Nexus: it stops at once and drops what waits, settles, then listens (A18: within 200 ms, a 600 ms
+      // yield). The answer still streaming lands in the thread, unspoken.
       const mine = ++turn;
       env.speaker.stop();
       set("interrupted");

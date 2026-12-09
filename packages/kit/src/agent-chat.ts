@@ -1000,6 +1000,8 @@ export function createAgentClient(options: AgentClientOptions) {
         /** What `@` picked (A1, `agent-composer.ts`), and the `/` skill. */
         context?: AgentContextRef[];
         skill?: string;
+        /** A turn said in voice mode, marked as spoken (`"voice": true`), as the desktop's voice ask marks it. */
+        voice?: boolean;
         signal?: AbortSignal;
         onEvent?: (event: AgentEvent) => void;
       } = {},
@@ -1014,6 +1016,7 @@ export function createAgentClient(options: AgentClientOptions) {
           ...(ask.surface ? { surface: ask.surface } : {}),
           ...(ask.context?.length ? { context: ask.context } : {}),
           ...(ask.skill ? { skill: ask.skill } : {}),
+          ...(ask.voice ? { voice: true } : {}),
         }),
         signal: ask.signal,
       });
