@@ -27,6 +27,17 @@ use crate::i18n::tr;
 use crate::palette::Palette;
 use crate::snooze;
 
+/// The bar's height, and how far its buttons sit from its edge on every side (the 1px ring included).
+const BAR_HEIGHT: f32 = 40.;
+const BAR_INSET: f32 = 4.;
+/// Where the count starts: the budget card's inset, the card the bar takes the place of.
+const BAR_TEXT_INSET: f32 = 12.;
+
+/// A bar button's corner: the bar's less the inset, so the two curves are concentric (`ui/tokens.rs`).
+fn bar_button_radius() -> f32 {
+    crate::tokens::radius::CARD - BAR_INSET
+}
+
 /// Which of the bar's menus is open: the Snooze presets, More, or More's Delete confirmation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BulkMenu {
@@ -542,17 +553,18 @@ impl Workspace {
             .iter()
             .filter(|session| self.session_mark(session, cx) == crate::code::Status::Running)
             .count();
-        // Icon buttons with a tooltip: the count keeps the room in a 244px bar.
+        // Icon buttons with a tooltip: the count keeps the room in a 240px bar. Each fills the bar's height less its
+        // inset, so its corner sits concentric in the bar's (`bar_button_radius`).
         let button = |id: &'static str, icon: Lucide, label: SharedString, open: bool| {
             div()
                 .id(id)
                 .debug_selector(move || id.into())
-                .size(px(26.))
+                .size(px(BAR_HEIGHT - 2. * BAR_INSET))
                 .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(7.))
+                .rounded(px(bar_button_radius()))
                 .when(open, |button| button.bg(palette.selected))
                 .when(count == 0, |button| button.opacity(0.4))
                 .when(count > 0, |button| {
@@ -728,21 +740,25 @@ impl Workspace {
             tr("Esc to leave")
         };
         let active = count > 0;
+        // The bar is docked: a hairline ends the list over it, so a row the list clips stops on the line, not on the
+        // bar's corners. The bar's 1px ring is drawn inside it, so the padding is the inset less the ring.
         Some(
             v_flex()
-                .px(px(8.))
-                .pb(px(8.))
+                .p(px(8.))
+                .border_t_1()
+                .border_color(palette.border)
                 .child(
                     h_flex()
                         .id("bulk-bar")
                         .debug_selector(|| "bulk-bar".into())
                         .relative()
-                        .h(px(40.))
-                        .pl(px(10.))
-                        .pr(px(4.))
-                        .gap(px(2.))
-                        .rounded(px(10.))
+                        .h(px(BAR_HEIGHT))
+                        .p(px(BAR_INSET - 1.))
+                        .pl(px(BAR_TEXT_INSET - 1.))
+                        .rounded(px(crate::tokens::radius::CARD))
                         .bg(palette.raised)
+                        .border_1()
+                        .border_color(palette.menu_ring())
                         .child(
                             v_flex()
                                 .flex_1()
@@ -750,7 +766,7 @@ impl Workspace {
                                 .child(
                                     div()
                                         .truncate()
-                                        .text_size(px(12.5))
+                                        .text_size(px(13.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(palette.foreground)
                                         .child(format!("{count} selected")),
@@ -758,7 +774,7 @@ impl Workspace {
                                 .child(
                                     div()
                                         .truncate()
-                                        .text_size(px(11.))
+                                        .text_size(px(12.))
                                         .text_color(palette.muted)
                                         .child(note),
                                 ),
@@ -814,7 +830,12 @@ mod ui_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{Check, Picked, check_of, drawn_order, hidden};
+    use super::{Check, Picked, bar_button_radius, check_of, drawn_order, hidden};
+
+    #[test]
+    fn a_bar_button_s_corner_is_on_the_radius_scale() {
+        assert_eq!(bar_button_radius(), crate::tokens::radius::CONTROL);
+    }
     use crate::code::{CodeProject, CodeSession};
     use crate::project_groups::Groups;
     use std::collections::HashSet;
