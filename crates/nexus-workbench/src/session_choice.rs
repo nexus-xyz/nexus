@@ -451,6 +451,8 @@ impl Workbench {
             ChildAdmission::Preview,
         )?;
         let review = checkout.review_number();
+        // The card's "New worktree in …": the repository chosen in a folder of repositories.
+        let workspace = checkout.repository();
         let project = checkout.project;
         if let Some(model) = model? {
             preview.summary.model = Some(model);
@@ -492,7 +494,7 @@ impl Workbench {
                         via: Some(preview.summary.via),
                         model: preview.summary.model,
                         permission_mode: preview.summary.permission_mode,
-                        workspace: project.path,
+                        workspace,
                         can_remember: identity.is_some() && review.is_none(),
                         cross_project,
                         review,

@@ -45,6 +45,18 @@ impl ChildCheckout {
     pub(crate) fn review_number(&self) -> Option<u64> {
         self.worktree.review.as_ref().map(|review| review.number)
     }
+
+    /// The folder the child's worktree comes from: the repository chosen in a folder of repositories, else the
+    /// project's folder.
+    pub(crate) fn repository(&self) -> String {
+        match &self.worktree.repo {
+            Some(name) => std::path::Path::new(&self.project.path)
+                .join(name)
+                .to_string_lossy()
+                .into_owned(),
+            None => self.project.path.clone(),
+        }
+    }
 }
 
 /// `ThreadSummary::spawned_by` for a session its parent's agent started (`start_session`).
@@ -839,6 +851,12 @@ impl Workbench {
             );
         }
         let project = place.project;
+        // In a project that is a folder of repositories, the one the child's worktree comes from: refused here, before
+        // any row, when it can't be told.
+        let mut worktree = worktree;
+        if worktree.review.is_none() {
+            worktree.repo = self.subsession_repo(parent, &project, child.repo.as_deref())?;
+        }
 
         // Read again: the parent's row was read before this lock, and a halt may have landed since.
         if let Some(refusal) = self.start_refusal(&p.id)? {
@@ -919,6 +937,28 @@ impl Workbench {
             trees.entry(root).or_default().starts += 1;
         }
         Ok((record, ChildCheckout { project, worktree }))
+    }
+
+    /// The repository a child of `parent` in `project` makes its worktree from ([`crate::subsession_repo`]): the one
+    /// `asked` names, else the one its parent works in (its worktree's repository, or its folder), else the only one.
+    fn subsession_repo(
+        &self,
+        parent: &ThreadRecord,
+        project: &Project,
+        asked: Option<&str>,
+    ) -> Result<Option<String>, OrchError> {
+        let mut near = Vec::new();
+        if let Some(worktree) = self.worktree_of(parent)
+            && let Some(own) = self.store().project(&parent.summary.project_id)?
+        {
+            near.push(crate::worktree_repo(
+                std::path::Path::new(&own.path),
+                std::path::Path::new(&worktree.path),
+            ));
+        }
+        near.extend(self.workdir(parent));
+        crate::subsession_repo(std::path::Path::new(&project.path), asked, &near)
+            .map_err(|message| OrchError::new(OrchCode::BadInput, message))
     }
 
     /// The child's worktree, its setup script, then its first prompt from `from` (None: the person's). Any failure before its agent
