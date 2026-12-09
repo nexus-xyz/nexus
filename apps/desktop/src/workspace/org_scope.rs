@@ -216,9 +216,11 @@ impl Workspace {
     /// own models. Resets of the window's own fields stay in `leave_org`, in order, before the next account arrives.
     pub(super) fn follow_org(scope: &Entity<OrgScope>, cx: &mut Context<Self>) -> [Subscription; 2] {
         [
-            // Another account or organization changes the team presence's scope (`team_presence.rs`).
+            // Another account or organization changes the team presence's scope (`team_presence.rs`), and the chat's
+            // skills are its own (`chat_skills.rs`).
             cx.observe(scope, |this, _, cx| {
                 this.team_presence_changed(cx);
+                this.read_chat_skills(cx);
                 cx.notify();
             }),
             cx.subscribe(scope, |this, _, event, cx| match event {
