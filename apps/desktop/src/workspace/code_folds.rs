@@ -515,6 +515,7 @@ mod tests {
             cost_usd: None,
             tokens: 0,
             model: None,
+            agent: None,
             reverted: false,
         }
     }

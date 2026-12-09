@@ -52,6 +52,11 @@ pub struct PageWrites {
     secret_task: Option<Task<()>>,
     deleting: HashMap<String, Task<()>>,
     setup_task: Option<Task<()>>,
+    /// The base branch dialog's save (`project_repo_base.rs`).
+    pub base_save: SecretSave,
+    pub(super) base_task: Option<Task<()>>,
+    /// The bases saved here, by the repository's Gateway key (None: cleared), until the project's answer says them.
+    pub bases: HashMap<String, Option<String>>,
 }
 
 impl PageWrites {
@@ -78,7 +83,7 @@ pub fn row_key(row: &MemberRow) -> String {
 }
 
 /// Why a write did not save, and whether it was a 403.
-fn refusal(error: &nexus_client::Error, project: &str) -> (String, bool) {
+pub(super) fn refusal(error: &nexus_client::Error, project: &str) -> (String, bool) {
     if offline(error) {
         return ("Nexus Gateway didn't answer.".into(), false);
     }
@@ -105,12 +110,12 @@ impl ProjectsMode {
         self.mode.gateway() && !self.offline() && self.gateway.is_some() && self.scope.is_some()
     }
 
-    fn page_mut(&mut self, id: &str) -> &mut Page {
+    pub(super) fn page_mut(&mut self, id: &str) -> &mut Page {
         self.store.parts.pages.entry(id.to_string()).or_default()
     }
 
     /// Send one keyed write; `done` takes its answer, for the account and organization it was sent for.
-    fn send(
+    pub(super) fn send(
         &mut self,
         verb: Verb,
         path: String,

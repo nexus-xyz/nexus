@@ -2,22 +2,23 @@
 //! (the web kit's `voice-call.ts`, `voice-ears.ts`, `voice-motion.ts`, and the web app's voice components).
 //!
 //! A hands-free call with Nexus. A voice button before the composer's send circle opens the pane (`pages/agent.rs`).
-//! Each turn the person speaks is a normal ask in the Assistant's conversation; Nexus says the answer with the Mac's
-//! own voice. The person can talk over it, by voice or with Space, mute, type, or end the call. Esc or End leaves voice:
-//! the summary card lands in the thread, and each write the call asked for lands after it as its approval card. Voice
-//! never approves a write.
+//! Each turn the person speaks is a normal ask in the Assistant's conversation; Nexus says the answer with the
+//! Gateway's voice, or the Mac's own. The person can talk over it, by voice or with Space, mute, type, or end the call.
+//! Esc or End leaves voice: the summary card lands in the thread, and each write the call asked for lands after it as
+//! its approval card. Voice never approves a write.
 //!
 //! - `call.rs`: the call's ten states and its turns, without GPUI.
 //! - `spoken.rs`: what Nexus says for an answer, the echo filter, and the end-of-call card.
 //! - `motion.rs`: the mark's motion maths. `mark.rs` draws it.
 //! - `ears.rs`: the microphone and the speech service, dictation's path. `ask.rs`: a turn's ask.
-//! - `speaker.rs`: the system voice, macOS only.
+//! - `gateway_voice.rs`: the Gateway's voice (ElevenLabs), in pieces. `speaker.rs`: the system voice it falls back on.
 //! - `pane.rs`: the pane, which runs the call. `summary.rs`: the card in the thread.
 //! - `relay.rs`: a Code session's call: each spoken turn goes to the session's agent, and the end of its turn is said.
 
 mod ask;
 pub mod call;
 pub mod ears;
+pub mod gateway_voice;
 mod mark;
 pub mod motion;
 pub mod pane;

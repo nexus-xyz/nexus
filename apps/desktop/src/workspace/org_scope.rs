@@ -175,7 +175,7 @@ impl Workspace {
     /// foot of the window is its own view: this takes it away first.
     pub(super) fn leave_org(&mut self, cx: &mut Context<Self>) {
         self.dismiss_delete_notice(cx);
-        self.cancel_live_chats();
+        self.cancel_live_chats(cx);
         self.chat_share = None;
         self.forget_org_pays(cx);
         // Auto's preview and its pending answer were the old sign-in's.
@@ -188,7 +188,7 @@ impl Workspace {
         crate::pages::subscriptions::leave_org();
         self.settings.clear_account();
         self.onboarding.forget_plans();
-        self.chat_sessions = Default::default();
+        self.chat_sessions.edit(cx, |sessions| *sessions = Default::default());
         self.chat_open.kept.clear();
         // The runner reads the next organization's when its scope changes (`CodeRunner::set_scope`).
         crate::live_fields::forget();
@@ -202,12 +202,11 @@ impl Workspace {
         self.chat_skills = Default::default();
         self.library.lists = None;
         // An artifact or a chat still opening answers for the old organization, and is dropped: nothing waits on it.
-        self.library_opening = None;
+        self.library.opening = None;
         // The reader and the sessions that opened pages belong to the old organization too.
         self.library.reader = None;
         self.library.origins.clear();
-        self.page_opening = None;
-        self.page_opening_auto = false;
+        self.page_open.stop();
         // Each scope's parked artifact, and what is still asked for, are the old organization's.
         self.side.artifacts.clear();
         self.models_page.providers = None;
@@ -217,7 +216,13 @@ impl Workspace {
     /// own models. Resets of the window's own fields stay in `leave_org`, in order, before the next account arrives.
     pub(super) fn follow_org(scope: &Entity<OrgScope>, cx: &mut Context<Self>) -> [Subscription; 2] {
         [
-            cx.observe(scope, |_, _, cx| cx.notify()),
+            // Another account or organization changes the team presence's scope (`team_presence.rs`), and the chat's
+            // skills are its own (`chat_skills.rs`).
+            cx.observe(scope, |this, _, cx| {
+                this.team_presence_changed(cx);
+                this.read_chat_skills(cx);
+                cx.notify();
+            }),
             cx.subscribe(scope, |this, _, event, cx| match event {
                 // A search still on its way answers for the old organization.
                 OrgScopeEvent::Left { .. } => {
@@ -537,7 +542,7 @@ impl Workspace {
         // From the projects model, not the window's account field, which moves between shapes of `Workspace`.
         let person = self.org_scope.projects_mode.read(cx).person();
         let mode = self.org_scope.projects_mode.clone();
-        let under = self.view_key();
+        let under = self.view_key(cx);
         let row = row.to_string();
         let page = cx.new(|cx| ProjectPage::new(row, target, tab, org, person, mode, under, window, cx));
         let subscription = cx.subscribe_in(&page, window, |this, _, event: &PageEvent, window, cx| match event {
@@ -563,17 +568,17 @@ impl Workspace {
 
     /// The open project page as the main area, unless it went stale (`ProjectUi::shown`).
     pub(super) fn render_project_page(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (under, cloud) = (self.view_key(), self.project_cloud(cx));
+        let (under, cloud) = (self.view_key(cx), self.project_cloud(cx));
         self.org_scope.project_ui.shown(under, cloud, cx)
     }
 
     /// What the main area shows, as a number: the view and, for a session, which one.
-    fn view_key(&self) -> u64 {
+    fn view_key(&self, cx: &App) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         std::mem::discriminant(&self.view).hash(&mut hasher);
         match &self.view {
             View::Code(view) => view.id.hash(&mut hasher),
-            View::Chat => self.open_chat.id().hash(&mut hasher),
+            View::Chat => self.open_chat.head(cx).id().hash(&mut hasher),
             View::Settings(section) => format!("{section:?}").hash(&mut hasher),
             View::Page(page) => format!("{page:?}").hash(&mut hasher),
             _ => {}

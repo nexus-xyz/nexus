@@ -102,7 +102,7 @@ impl CappedBody {
 /// Where the host's file comes from.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Source {
-    /// The release of `version` (the app's own, `0.9.0-internal.42+abc1234`) whose manifest is at `manifest`. `pubkey`
+    /// The release of `version` (the app's own, `0.9.0-beta.42+abc1234`) whose manifest is at `manifest`. `pubkey`
     /// is the updater's public key compiled into the app; `None` only in a keyless build, which skips the signature.
     Release {
         version: String,
@@ -137,7 +137,7 @@ impl Source {
     }
 
     /// The release of the app's `version` on `downloads` (by default [`DOWNLOADS`]), in its channel's folder
-    /// (`Channel::folder`: `-internal.` and `-beta.` builds have their own, others are stable); the manifest is that
+    /// (`Channel::folder`: `-beta.` builds have their own, others are stable); the manifest is that
     /// version's own copy, so the host is exactly the app's build.
     pub fn release(downloads: &str, version: &str, pubkey: Option<&str>) -> Source {
         let semver = semver(version);
@@ -168,7 +168,7 @@ pub struct Download {
     pub signature: Option<String>,
 }
 
-/// A version without its build (`0.9.0-internal.42+abc1234` is `0.9.0-internal.42`): what a manifest's path and a
+/// A version without its build (`0.9.0-beta.42+abc1234` is `0.9.0-beta.42`): what a manifest's path and a
 /// signature name.
 fn semver(version: &str) -> &str {
     version.split('+').next().unwrap_or(version)
@@ -869,10 +869,10 @@ mod tests {
     #[test]
     fn a_release_reads_its_own_versions_manifest() {
         assert_eq!(
-            Source::release("https://downloads.example.test/", "0.9.0-internal.42+abc1234", None),
+            Source::release("https://downloads.example.test/", "0.9.0-beta.42+abc1234", None),
             Source::Release {
-                version: "0.9.0-internal.42+abc1234".into(),
-                manifest: "https://downloads.example.test/desktop/internal/0.9.0-internal.42/latest.json".into(),
+                version: "0.9.0-beta.42+abc1234".into(),
+                manifest: "https://downloads.example.test/desktop-oss/beta/0.9.0-beta.42/latest.json".into(),
                 pubkey: None,
             }
         );
@@ -911,11 +911,11 @@ mod tests {
     #[test]
     fn older_follows_semver_and_ignores_the_build() {
         assert!(older("0.8.0+abc", "0.9.0"));
-        assert!(older("0.9.0-internal.3", "0.9.0"));
-        assert!(older("0.9.0-internal.3+abc", "0.9.0-internal.12"));
+        assert!(older("0.9.0-beta.3", "0.9.0"));
+        assert!(older("0.9.0-beta.3+abc", "0.9.0-beta.12"));
         assert!(older("garbage", "0.9.0"));
         assert!(!older("0.9.0+abc", "0.9.0"));
-        assert!(!older("0.10.0-internal.388+abc1234", "0.9.0"));
+        assert!(!older("0.10.0-beta.388+abc1234", "0.9.0"));
         assert!(!older("1.0.0", "0.9.9"));
     }
 
@@ -928,19 +928,19 @@ mod tests {
         assert_eq!(channel_manifest("https://d.test/x.json"), None);
     }
 
-    /// A published manifest of `1.0.0-internal.1`: the URL the app computes is the one
+    /// A published manifest of `1.0.0-beta.1`: the URL the app computes is the one
     /// the release lists, for each architecture.
     #[test]
     fn a_published_release_lists_the_url_the_app_computes() {
-        let manifest_url = "https://downloads.example.test/desktop/internal/1.0.0-internal.1/latest.json";
+        let manifest_url = "https://downloads.example.test/desktop-oss/beta/1.0.0-beta.1/latest.json";
         for arch in ["x86_64", "aarch64"] {
             let listed = format!(
-                "https://downloads.example.test/desktop/internal/1.0.0-internal.1/nexus-host_1.0.0-internal.1_linux-{arch}.gz"
+                "https://downloads.example.test/desktop-oss/beta/1.0.0-beta.1/nexus-host_1.0.0-beta.1_linux-{arch}.gz"
             );
             let manifest = json!({ "downloads": {
                 format!("linux-{arch}-nexus-host"): { "url": listed, "sha256": "ab" },
             }});
-            let download = host_download(&manifest, manifest_url, "1.0.0-internal.1+abc1234", arch);
+            let download = host_download(&manifest, manifest_url, "1.0.0-beta.1+abc1234", arch);
             assert_eq!(download.map(|d| d.url), Some(listed));
         }
     }
@@ -1440,7 +1440,7 @@ mod tests {
         use std::sync::Mutex;
 
         const UNPUBLISHED: &str = "0.10.0+d4c3b3c";
-        const BAKED: &str = "0.10.0-internal.388+abc1234";
+        const BAKED: &str = "0.10.0-beta.388+abc1234";
 
         /// A home whose `~/.nexus/host` has a host listening and its token, as a cloud machine has after boot.
         fn home(name: &str) -> PathBuf {

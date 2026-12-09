@@ -56,7 +56,6 @@ impl ServersPage {
             .as_ref()
             .filter(|(id, _)| *id == server.id)
             .map(|(_, confirm)| *confirm);
-        let update_locked = matches!(view.slot, Some(Slot::Update { .. })) && self.update_requires_sign_in();
         let open = self.open.contains(&server.id);
         let head = ui::card_row()
             .items_start()
@@ -87,11 +86,11 @@ impl ServersPage {
                 h_flex()
                     .flex_none()
                     .gap(px(4.))
-                    .children(self.slot_button(server, &view, update_locked, palette, cx))
+                    .children(self.slot_button(server, &view, palette, cx))
                     .child(self.chevron(server, open, palette, cx))
-                    .child(self.menu(server, &status, &view, update_locked, palette, cx)),
+                    .child(self.menu(server, &status, &view, palette, cx)),
             );
-        let message = self.message(server, &view, confirm, busy, update_locked, palette, cx);
+        let message = self.message(server, &view, confirm, busy, palette, cx);
         let details = open.then(|| self.render_details(server, &status, palette, cx).into_any_element());
         let row = v_flex()
             .child(head)
@@ -120,7 +119,6 @@ impl ServersPage {
         &self,
         server: &MachineSetting,
         view: &RowView,
-        update_locked: bool,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -136,9 +134,8 @@ impl ServersPage {
             return Some(pending_button(id, label, *since, palette).into_any_element());
         }
         let blocked = match slot {
-            Slot::Update { .. } => update_locked,
             Slot::SignIn => self.account.is_none() || self.sign_in.is_some(),
-            Slot::TryNow | Slot::TryAgain => false,
+            Slot::Update { .. } | Slot::TryNow | Slot::TryAgain => false,
         };
         if blocked || self.saving {
             return Some(ui::disabled_button(id, label, palette).into_any_element());
@@ -194,7 +191,6 @@ impl ServersPage {
         server: &MachineSetting,
         status: &Status,
         view: &RowView,
-        update_locked: bool,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -233,7 +229,7 @@ impl ServersPage {
                 .into_any_element(),
         );
         let acting = self.acting.contains_key(&server.id);
-        if view.update_in_menu && !update_locked && !acting {
+        if view.update_in_menu && !acting {
             let target = server.id.clone();
             let version = match status {
                 Status::Connected {
@@ -326,7 +322,6 @@ impl ServersPage {
         view: &RowView,
         confirm: Option<Confirm>,
         busy: usize,
-        update_locked: bool,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -361,8 +356,7 @@ impl ServersPage {
                 .into_any_element(),
             );
         }
-        let locked = update_locked && self.ctx.local_workspace;
-        if view.message.is_none() && view.retry_in.is_none() && !locked {
+        if view.message.is_none() && view.retry_in.is_none() {
             return None;
         }
         let line = h_flex()
@@ -380,11 +374,7 @@ impl ServersPage {
                     .text_color(palette.faint)
                     .child(format!("Next try in {left} s"))
             }));
-        Some(
-            body.child(line)
-                .when(locked, |body| body.child(ui::requires_sign_in(palette)))
-                .into_any_element(),
-        )
+        Some(body.child(line).into_any_element())
     }
 
     fn confirm_strip(

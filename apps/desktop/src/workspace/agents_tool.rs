@@ -440,6 +440,8 @@ impl Workspace {
                     Err(error) => state.error = Some(error),
                 }
                 this.sync_crew_line(cx);
+                // The selected row may be a sub-agent now (`sync_agent_focus`).
+                this.agent_focus_changed(cx);
                 cx.notify();
             });
             cx.background_executor().timer(every).await;
@@ -455,6 +457,40 @@ impl Workspace {
         if let Some(state) = &self.side.agents {
             state.focus.focus(window, cx);
         }
+    }
+
+    /// Show subsession `child` in its parent's Workbench, in the Overview tab's detail for its node, beside the parent's
+    /// conversation (`subsession_view.rs`). A session with no parent the app lists opens full size instead.
+    pub(in crate::workspace) fn open_subsession_beside(
+        &mut self,
+        child: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self
+            .session_by_id(child)
+            .and_then(super::subsession_view::beside)
+            .filter(|target| self.session_by_id(&target.parent).is_some());
+        let Some(target) = target else {
+            self.open_code(child, window, cx);
+            return;
+        };
+        self.open_code(&target.parent, window, cx);
+        // Navigation can refuse to leave the open screen: then nothing is shown beside it.
+        if !matches!(&self.view, View::Code(view) if view.id == target.parent) {
+            return;
+        }
+        self.inspect_subagent(target.node, window, cx);
+    }
+
+    /// Stop subsession `child` and the ones it started (`wb_stop`, the halt only the person clears), from its head in
+    /// the Overview tab.
+    pub(in crate::workspace) fn stop_subsession(&mut self, child: &str, cx: &mut Context<Self>) {
+        match self.runs(child) {
+            Some(runs) => runs.stop(child.to_string()),
+            None => self.refuse_read_only(cx),
+        }
+        cx.notify();
     }
 
     /// Open details within Agents, without replacing the conversation or resizing the pane.
@@ -499,6 +535,15 @@ impl Workspace {
             state.pending_session = Some(session);
         }
         self.focus_composer(window, cx);
+    }
+
+    /// Whether the Overview tab shows node `id`'s detail, the conversation staying beside it.
+    #[cfg(test)]
+    pub(super) fn agent_panel_shows(&self, id: &str) -> bool {
+        self.side
+            .agents
+            .as_ref()
+            .is_some_and(|state| state.detail_in_pane && state.selected.as_deref() == Some(id))
     }
 
     pub(super) fn agent_panel_focused(&self, window: &Window, cx: &App) -> bool {
@@ -569,6 +614,7 @@ impl Workspace {
             state.refresh_detail(cx);
             state.refresh_live(cx);
         }
+        self.agent_focus_changed(cx);
         if let Some((epoch, generation, selected)) = clock {
             cx.spawn(async move |this, cx| {
                 loop {
@@ -712,7 +758,17 @@ impl Workspace {
             state.markdown.clear();
             state.generation += 1;
         }
+        self.agent_focus_changed(cx);
         cx.notify();
+    }
+
+    /// The transcript follows the sub-agent shown (`sync_agent_focus`). The Agents tool's selection, its crew landing,
+    /// the tool closing, the transcript landing and the view changing call it; drawing does not.
+    pub(super) fn agent_focus_changed(&mut self, cx: &mut Context<Self>) {
+        // The transcript's pane is cached: it draws again when its focus moved.
+        if self.sync_agent_focus() {
+            cx.notify();
+        }
     }
 
     /// The open session's transcript shows only the sub-agent whose view is open (`CodeView::focus_agent`), once its

@@ -70,6 +70,9 @@ mod head;
 mod limits;
 mod model;
 mod overview;
+#[cfg(test)]
+#[path = "usage/overview_tests.rs"]
+mod overview_tests;
 mod page;
 mod parts;
 #[cfg(test)]

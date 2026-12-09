@@ -22,7 +22,6 @@ pub(crate) mod github_cli;
 #[cfg(test)]
 pub(crate) mod guest;
 pub(crate) mod http;
-pub(crate) mod internal_access;
 pub(crate) mod keychain;
 pub(crate) mod launch;
 pub(crate) mod layout_dump;
@@ -51,6 +50,7 @@ pub(crate) mod sounds;
 pub(crate) mod stdio;
 pub(crate) mod stream;
 pub(crate) mod touch_id;
+pub(crate) mod ui_saved;
 pub(crate) mod ui_thread;
 pub(crate) mod update_recovery;
 pub(crate) mod updates;

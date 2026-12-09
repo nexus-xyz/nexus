@@ -41,7 +41,7 @@ pub(crate) trait AgentUi: Sync {
     fn short_name(&self) -> &'static str;
     /// The Stop button's tooltip while a turn runs (`interrupt.ts`'s `interruptTitle`).
     fn interrupt_title(&self) -> &'static str;
-    /// The maker's mark beside the agent.
+    /// The brand mark beside the agent.
     fn brand_slug(&self) -> &'static str;
     /// The anchor for this agent's section in Settings.
     fn settings_anchor(&self) -> &'static str;
@@ -117,6 +117,9 @@ pub(crate) fn plan_agents() -> Vec<SessionAgent> {
         .filter(|agent| nexus_workbench::harness::harness(*agent).reads_plan_usage())
         .collect()
 }
+
+#[cfg(test)]
+mod marks_tests;
 
 #[cfg(test)]
 mod tests {

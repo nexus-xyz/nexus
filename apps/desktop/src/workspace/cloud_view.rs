@@ -600,7 +600,8 @@ impl Workspace {
         let launch_motion = self.launch_motion.clone();
         self.reset_chat(cx);
         self.launch_motion = launch_motion;
-        self.open_chat.set_title(words::session_title(&new.text).into());
+        self.open_chat
+            .edit_head(cx, |head| head.set_title(words::session_title(&new.text).into()));
         let mut view = CodeView::pending(new, window, cx);
         if let Some(pending) = &mut view.pending {
             pending.cloud = Some(start.clone());

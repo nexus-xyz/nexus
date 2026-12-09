@@ -87,6 +87,15 @@ impl Workspace {
         );
     }
 
+    /// "Detach to top level" on a subsession's row: the row moves to the top of its project. The session keeps its
+    /// parent: it still reports to it and stops with it (`session_tree::detach`).
+    fn detach_session(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay.close_session_menu();
+        super::session_tree::detach(id);
+        self.restore_session_anchor(window, cx);
+        cx.notify();
+    }
+
     pub(super) fn remember_session_anchor(&mut self, id: &str, in_title: bool, cx: &mut Context<Self>) {
         self.session_anchor = Some(SessionAnchor {
             id: id.into(),
@@ -170,18 +179,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.render_session_row_at(sb, session, 0, aside, now, palette, window, cx)
+        let family = super::session_tree::Family::default();
+        self.render_session_row_at(sb, session, 0, family, aside, now, palette, window, cx)
     }
 
     /// A session's row at `depth` in its project's tree: a top one's title sits under the project's name, a linked one's
     /// 16px further in (`sidebar::SESSION_INDENT`, `sidebar::CHILD_INDENT`). Every row shows its agent's mark unless
-    /// Settings › Appearance's "Agent logos" is off; a handed-off one says under its title which agent it came from.
+    /// Settings › Appearance's "Agent logos" is off; a handed-off one says under its title which agent it came from. A
+    /// parent's row (`family`) has the caret that folds its subsessions after its title, then their count, and the
+    /// needs-you mark of any subsession under it that waits on the person (board P2, canon `session_row`
+    /// "parent-chevron").
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_session_row_at(
         &self,
         sb: &Sidebar,
         session: &CodeSession,
         depth: usize,
+        family: super::session_tree::Family,
         aside: Option<Aside>,
         now: i64,
         palette: Palette,
@@ -263,6 +277,13 @@ impl Workspace {
         // hover"). The hover card says the state meanwhile.
         let actions_open = menu_open || focused || self.peek.hovers(&session.id);
         let mark = self.session_mark(session, cx);
+        // A subsession under it that waits on the person shows on its row too, folded or not: needing the person outranks
+        // every other state (`sidebar::loudest`). The hover card still says the parent's own state.
+        let shown_mark = if family.needs_you_below {
+            crate::code::Status::NeedsYou
+        } else {
+            mark
+        };
         let actions = h_flex()
             .flex_none()
             .gap(px(2.))
@@ -307,10 +328,11 @@ impl Workspace {
             // A cloud child in its local parent's tree shows no cloud either: it is one of the tree's sessions.
             let in_local_tree = self.cloud_child_in_local_tree(session);
             match cloud {
-                Some(_) if mark == crate::code::Status::Idle && gateway_here.is_none() && !in_local_tree => {
+                Some(_) if shown_mark == crate::code::Status::Idle && gateway_here.is_none() && !in_local_tree => {
                     Some(super::sidebar_machines::cloud_glyph(palette))
                 }
-                _ => super::sidebar::row_mark(mark).map(|mark| super::sidebar::status_mark(&session.id, mark, palette)),
+                _ => super::sidebar::row_mark(shown_mark)
+                    .map(|mark| super::sidebar::status_mark(&session.id, mark, palette)),
             }
         };
         let marked = state_mark.is_some();
@@ -336,7 +358,33 @@ impl Workspace {
         let pull = pull_icon_of(&session.id, palette);
         let ended = pull_ended(&session.id);
         let local = gateway_here == Some(true);
-        let meta_shown = agent_name || pull.is_some() || local || machine_state.is_some();
+        // A parent's caret, after its title (canon `session_row` "parent-chevron": "⌄ after a parent's title"), then how
+        // many subsessions sit under it, as a project's head counts its sessions. The caret folds them under the row.
+        let parent_caret = (family.children > 0).then(|| {
+            let open = !sb.folded_parents.contains(&session.id);
+            let id = session.id.clone();
+            let selector = format!("session-fold-{}", session.id);
+            h_flex()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector.clone())
+                .flex_none()
+                .h_full()
+                .items_center()
+                .gap(px(4.))
+                .mr(px(6.))
+                .cursor_pointer()
+                .on_click(sb.on(move |sb, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    sb.toggle_parent_fold(&id, cx);
+                }))
+                .child(super::disclosure(
+                    SharedString::from(format!("session-caret-{}", session.id)),
+                    open,
+                    palette.icon,
+                ))
+                .child(hint(family.children.to_string(), palette))
+        });
+        let meta_shown = agent_name || pull.is_some() || local || machine_state.is_some() || parent_caret.is_some();
         let meta = h_flex()
             .flex_none()
             .h_full()
@@ -376,7 +424,13 @@ impl Workspace {
                 .when(meta_shown, |slot| slot.pl(px(6.)))
                 .child(state),
         );
-        let tail = h_flex().flex_none().h_full().items_center().child(meta).child(state);
+        let tail = h_flex()
+            .flex_none()
+            .h_full()
+            .items_center()
+            .children(parent_caret)
+            .child(meta)
+            .child(state);
         let row = thread_row_marked(
             SharedString::from(format!("code-{}", session.id)),
             session.title.clone().into(),
@@ -585,6 +639,7 @@ impl Workspace {
                 if !sb.open_aside.remove(&group) {
                     sb.open_aside.insert(group);
                 }
+                sb.save_folds();
                 let open = sb.open_aside.contains(&group);
                 // The same fold as a project's sessions (`render_projects`).
                 sb.aside_fold_motion
@@ -773,7 +828,7 @@ impl Workspace {
                     | MenuPage::KeepAwake
                     | MenuPage::Delete
             ) {
-                340.
+                crate::tokens::menu::CONFIRM_WIDTH
             } else if matches!(page, MenuPage::Snooze | MenuPage::SnoozeCustom) {
                 // Its longest row, "Until tomorrow morning" with its wake time, and the custom time page in its place.
                 crate::tokens::menu::SNOOZE_WIDTH
@@ -818,6 +873,19 @@ impl Workspace {
                             this.open_session_editor(&id, None, None, cx);
                         })
                     }))
+                    // A subsession opens beside its parent, in the parent's Workbench (`subsession_view.rs`).
+                    .when(super::subsession_view::beside(session).is_some(), |body| {
+                        body.child(
+                            item("open-beside", None, super::subsession_view::OPEN_BESIDE.into()).on_click({
+                                let id = id.clone();
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.overlay.close_session_menu();
+                                    this.open_subsession_beside(&id, window, cx);
+                                })
+                            }),
+                        )
+                    })
                     .child(sep())
                     .when(!session.archived, |body| {
                         body.child(
@@ -848,15 +916,30 @@ impl Workspace {
                         }
                     })))
                     // A linked session goes with the one that started it, so only a top one moves (`session_drop.rs`).
-                    .when(!session.archived && session.parent.is_none(), |body| {
-                        body.child(
-                            item("move-section", None, tr("Move to section"))
-                                .child(glyph(Lucide::ChevronRight, palette.faint).size(px(14.)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.set_menu_page(MenuPage::MoveToSection, cx);
-                                })),
-                        )
+                    // A detached one is a top one now (`session_tree::detach`).
+                    .when(
+                        !session.archived && super::session_tree::listed_parent(session).is_none(),
+                        |body| {
+                            body.child(
+                                item("move-section", None, tr("Move to section"))
+                                    .child(glyph(Lucide::ChevronRight, palette.faint).size(px(14.)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.set_menu_page(MenuPage::MoveToSection, cx);
+                                    })),
+                            )
+                        },
+                    )
+                    // Canon `session_row` menu, order 7: "Detach to top level", only on a child session. Its row moves to
+                    // the top of its project; it stays its parent's subsession (`session_tree::detach`).
+                    .when(super::session_tree::detach_offered(session), |body| {
+                        body.child(item("detach", None, tr("Detach to top level")).on_click({
+                            let id = id.clone();
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.detach_session(&id, window, cx);
+                            })
+                        }))
                     })
                     .child(sep())
                     .child(
@@ -1606,8 +1689,8 @@ impl Workspace {
         match (event, open.target) {
             (RenameEvent::Submit { title }, RenameTarget::ChatTitle) => {
                 if !title.is_empty()
-                    && title != self.open_chat.title().as_ref()
-                    && let Some(id) = self.open_chat.id().map(String::from)
+                    && title != self.open_chat.head(cx).title().as_ref()
+                    && let Some(id) = self.open_chat.head(cx).id().map(String::from)
                 {
                     self.rename_chat(id, title, cx);
                 }
