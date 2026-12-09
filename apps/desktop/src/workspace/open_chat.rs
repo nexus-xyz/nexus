@@ -3,9 +3,9 @@
 //! - Its head, [`ChatHead`], says which chat is open: its id, the title over the main area, and whether it is
 //!   archived. It is its own entity behind [`OpenChatHead`]: a change through `edit_head` sends
 //!   [`ChatHeadEvent::Changed`], so a view can follow the open chat without the whole window drawing again.
-//! - [`OpenChat`] also holds its transcript's entries and the id the next entry takes. An entry can change in place
-//!   (`entries_mut`), but entries come and go only through the methods here, and each new one takes its id from
-//!   [`OpenChat::next_id`], so an entry keeps its animation and hover group when others come and go.
+//! - Its transcript's entries and the id the next entry takes are an entity too, [`ChatEntries`]. An entry can change
+//!   in place (`edit_entries`), but entries come and go only through [`OpenChat`]'s methods, and each new one takes
+//!   its id from [`OpenChat::next_id`], so an entry keeps its animation and hover group when others come and go.
 
 use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, SharedString, Subscription};
 
@@ -128,12 +128,29 @@ impl OpenChatHead {
     }
 }
 
-/// The open chat: its head (an entity) and its transcript's entries with the id the next entry takes.
+/// The open chat's transcript entries, and the last id given to one. Background chats take their ids from here too,
+/// so ids never repeat in a window.
+#[derive(Default)]
+pub(super) struct ChatEntries {
+    entries: Vec<Entry>,
+    next_entry: usize,
+}
+
+impl ChatEntries {
+    pub(super) fn list(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    fn next_id(&mut self) -> usize {
+        self.next_entry += 1;
+        self.next_entry
+    }
+}
+
+/// The open chat: its head and its transcript's entries, each an entity.
 pub(super) struct OpenChat {
     head: OpenChatHead,
-    entries: Vec<Entry>,
-    /// The last id given to an entry. Background chats take theirs from here too, so ids never repeat in a window.
-    next_entry: usize,
+    entries: Entity<ChatEntries>,
 }
 
 impl OpenChat {
@@ -145,8 +162,7 @@ impl OpenChat {
     ) -> Self {
         Self {
             head: OpenChatHead::new(title, cx, on_change),
-            entries: Vec::new(),
-            next_entry: 0,
+            entries: cx.new(|_| ChatEntries::default()),
         }
     }
 
@@ -160,60 +176,68 @@ impl OpenChat {
         self.head.edit(cx, change)
     }
 
-    pub(super) fn entries(&self) -> &[Entry] {
+    /// The entries' entity, for a view that draws them while it holds them (`transcript/view.rs`).
+    pub(super) fn entries_entity(&self) -> &Entity<ChatEntries> {
         &self.entries
     }
 
-    /// The entries, to change one in place. Adding or removing one goes through the other methods.
-    pub(super) fn entries_mut(&mut self) -> &mut [Entry] {
-        &mut self.entries
+    pub(super) fn entries<'a>(&self, cx: &'a App) -> &'a [Entry] {
+        self.entries.read(cx).list()
+    }
+
+    /// Change entries in place. Adding or removing one goes through the other methods.
+    pub(super) fn edit_entries<R>(&self, cx: &mut App, change: impl FnOnce(&mut [Entry], &mut App) -> R) -> R {
+        self.entries.update(cx, |entries, cx| change(&mut entries.entries, cx))
     }
 
     /// A new entry id, never given before in this window.
-    pub(super) fn next_id(&mut self) -> usize {
-        self.next_entry += 1;
-        self.next_entry
+    pub(super) fn next_id(&self, cx: &mut App) -> usize {
+        self.entries.update(cx, |entries, _| entries.next_id())
     }
 
     /// Ids up to `last` are taken elsewhere (a chat run kept off screen): the next one comes after them.
-    pub(super) fn taken_up_to(&mut self, last: usize) {
-        self.next_entry = self.next_entry.max(last);
+    pub(super) fn taken_up_to(&self, last: usize, cx: &mut App) {
+        self.entries
+            .update(cx, |entries, _| entries.next_entry = entries.next_entry.max(last));
     }
 
     /// Add an entry with a new id at the end.
-    pub(super) fn push_new(&mut self, make: impl FnOnce(usize) -> Entry) {
-        let id = self.next_id();
-        self.entries.push(make(id));
+    pub(super) fn push_new(&self, cx: &mut App, make: impl FnOnce(usize, &mut App) -> Entry) {
+        self.entries.update(cx, |entries, cx| {
+            let id = entries.next_id();
+            entries.entries.push(make(id, cx));
+        });
     }
 
     /// Add entries built elsewhere (with ids from `next_id`) at the end.
-    pub(super) fn extend(&mut self, entries: impl IntoIterator<Item = Entry>) {
-        self.entries.extend(entries);
+    pub(super) fn extend(&self, more: Vec<Entry>, cx: &mut App) {
+        self.entries.update(cx, |entries, _| entries.entries.extend(more));
     }
 
     /// Show these entries in place of the ones shown.
-    pub(super) fn set_entries(&mut self, entries: Vec<Entry>) {
-        self.entries = entries;
+    pub(super) fn set_entries(&self, entries: Vec<Entry>, cx: &mut App) {
+        self.entries.update(cx, |shown, _| shown.entries = entries);
     }
 
     /// Take the entries out, for a chat that leaves the screen still running or kept built.
-    pub(super) fn take_entries(&mut self) -> Vec<Entry> {
-        std::mem::take(&mut self.entries)
+    pub(super) fn take_entries(&self, cx: &mut App) -> Vec<Entry> {
+        self.entries
+            .update(cx, |entries, _| std::mem::take(&mut entries.entries))
     }
 
     /// Drop the entries from `len` on.
-    pub(super) fn truncate(&mut self, len: usize) {
-        self.entries.truncate(len);
+    pub(super) fn truncate(&self, len: usize, cx: &mut App) {
+        self.entries.update(cx, |entries, _| entries.entries.truncate(len));
     }
 
-    pub(super) fn clear_entries(&mut self) {
-        self.entries.clear();
+    pub(super) fn clear_entries(&self, cx: &mut App) {
+        self.entries.update(cx, |entries, _| entries.entries.clear());
     }
 
     /// Tests: give the next entries ids after `last`, as if `last` entries were made before.
     #[cfg(test)]
-    pub(super) fn set_next_id(&mut self, last: usize) {
-        self.next_entry = last;
+    pub(super) fn set_next_id(&self, last: usize, cx: &mut App) {
+        self.entries.update(cx, |entries, _| entries.next_entry = last);
     }
 }
 
@@ -226,25 +250,32 @@ mod tests {
     #[gpui_kit::test]
     fn entry_ids_never_repeat(cx: &mut gpui_kit::TestAppContext) {
         let host = cx.new(|cx| Chat(OpenChat::new("New chat".into(), cx, |_: &mut Chat, _| {})));
-        host.update(cx, |Chat(chat), _| entry_ids_never_repeat_in(chat));
+        host.update(cx, |Chat(chat), cx| entry_ids_never_repeat_in(chat, cx));
     }
 
-    fn entry_ids_never_repeat_in(chat: &mut OpenChat) {
-        chat.push_new(|id| Entry::user(id, "one".into()));
-        chat.push_new(|id| Entry::user(id, "two".into()));
-        assert_eq!(chat.entries().iter().map(|entry| entry.id).collect::<Vec<_>>(), [1, 2]);
+    fn entry_ids_never_repeat_in(chat: &mut OpenChat, cx: &mut App) {
+        let ids = |chat: &OpenChat, cx: &App| chat.entries(cx).iter().map(|entry| entry.id).collect::<Vec<_>>();
+        chat.push_new(cx, |id, _| Entry::user(id, "one".into()));
+        chat.push_new(cx, |id, _| Entry::user(id, "two".into()));
+        assert_eq!(ids(chat, cx), [1, 2]);
         // A run off screen made ids up to 7: the next one here is 8.
-        chat.taken_up_to(7);
-        chat.taken_up_to(3);
-        assert_eq!(chat.next_id(), 8);
-        chat.truncate(1);
-        chat.push_new(|id| Entry::user(id, "three".into()));
-        assert_eq!(chat.entries().iter().map(|entry| entry.id).collect::<Vec<_>>(), [1, 9]);
-        let taken = chat.take_entries();
+        chat.taken_up_to(7, cx);
+        chat.taken_up_to(3, cx);
+        assert_eq!(chat.next_id(cx), 8);
+        chat.truncate(1, cx);
+        chat.push_new(cx, |id, _| Entry::user(id, "three".into()));
+        assert_eq!(ids(chat, cx), [1, 9]);
+        // An entry changes in place and keeps its id.
+        chat.edit_entries(cx, |entries, _| entries[1].text = "edited".into());
+        assert_eq!(
+            (chat.entries(cx)[1].id, chat.entries(cx)[1].text.as_ref()),
+            (9, "edited")
+        );
+        let taken = chat.take_entries(cx);
         assert_eq!(taken.len(), 2);
-        assert!(chat.entries().is_empty());
-        chat.push_new(|id| Entry::user(id, "four".into()));
-        assert_eq!(chat.entries()[0].id, 10);
+        assert!(chat.entries(cx).is_empty());
+        chat.push_new(cx, |id, _| Entry::user(id, "four".into()));
+        assert_eq!(chat.entries(cx)[0].id, 10);
     }
 
     #[test]

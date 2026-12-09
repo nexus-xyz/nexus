@@ -19,9 +19,9 @@ fn a_streamed_token_draws_the_main_area_and_not_the_sidebar(cx: &mut TestAppCont
         cx.run_until_parked();
     }
     let (sidebar_after, center_after) = (drawn::count(Region::Sidebar), drawn::count(Region::Center));
-    workspace.read_with(cx, |workspace, _| {
+    workspace.read_with(cx, |workspace, cx| {
         assert_eq!(
-            workspace.open_chat.entries().last().expect("answer").streamed,
+            workspace.open_chat.entries(cx).last().expect("answer").streamed,
             "first two three four"
         );
     });

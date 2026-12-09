@@ -124,8 +124,11 @@ impl Workspace {
         self.chat_turns.asking.is_some() || self.chat_edits.rewind.as_ref().is_some_and(|open| open.busy)
     }
 
-    fn entry_of(&self, entry: usize) -> Option<&Entry> {
-        self.open_chat.entries().iter().find(|candidate| candidate.id == entry)
+    fn entry_of<'a>(&self, entry: usize, cx: &'a App) -> Option<&'a Entry> {
+        self.open_chat
+            .entries(cx)
+            .iter()
+            .find(|candidate| candidate.id == entry)
     }
 
     /// Ask to rewind to before entry `entry`: its confirmation opens under it.
@@ -163,7 +166,7 @@ impl Workspace {
         if self.chat_busy() {
             return;
         }
-        let Some((text, attachments)) = self.entry_of(entry).map(|entry| {
+        let Some((text, attachments)) = self.entry_of(entry, cx).map(|entry| {
             let loaded = entry.attachment_load.ready();
             let attachments = loaded
                 .then(|| message_editor::EditAttachments::new(entry.attachments.clone(), attachments::Target::Chat));
@@ -245,7 +248,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let Some((message, text, refs)) = self.entry_of(entry).and_then(|entry| {
+        let Some((message, text, refs)) = self.entry_of(entry, cx).and_then(|entry| {
             Some((
                 entry.stored.id.clone()?,
                 entry.text.to_string(),
@@ -333,7 +336,7 @@ impl Workspace {
         let edit = matches!(after, AfterRewind::Send) && same_chat;
         if same_chat {
             let entries = self.entries_from(chat.messages, cx);
-            self.open_chat.set_entries(entries);
+            self.open_chat.set_entries(entries, cx);
             self.notice = None;
             self.suggestion = None;
             self.close_page(window, cx);
@@ -563,7 +566,7 @@ impl Workspace {
         }));
         let replies = self
             .open_chat
-            .entries()
+            .entries(cx)
             .iter()
             .filter(|later| later.id > entry.id && matches!(later.role, Role::Assistant))
             .count();
@@ -578,8 +581,8 @@ impl Workspace {
     }
 
     /// Lay the open chat's message versions out again for its entries, as they are now (`message_versions.rs`).
-    pub(super) fn relayout_chat_versions(&mut self) {
-        let entries = self.open_chat.entries();
+    pub(super) fn relayout_chat_versions(&mut self, cx: &App) {
+        let entries = self.open_chat.entries(cx);
         let versions = &mut self.chat_edits.versions;
         versions.set_groups(message_versions::chat_groups(
             entries
@@ -602,7 +605,7 @@ impl Workspace {
             Some(entry) => self.chat_edits.versions.show(key, entry),
             None => self.chat_edits.versions.back(key),
         }
-        self.relayout_chat_versions();
+        self.relayout_chat_versions(cx);
         if let Some(row) = self.chat_edits.versions.shown_row(key) {
             self.chat_list.list.scroll_to(ListOffset {
                 item_ix: row,

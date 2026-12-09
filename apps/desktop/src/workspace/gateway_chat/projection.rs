@@ -109,11 +109,15 @@ impl Workspace {
         self.chat_turns.asking = None;
         self.chat_queue.queues = Queues::default();
         self.chat_queue.sent = None;
-        if let Some(entry) = self.open_chat.entries_mut().last_mut().filter(|entry| entry.streaming) {
+        let stopped = self.open_chat.edit_entries(cx, |entries, _| {
+            let entry = entries.last_mut().filter(|entry| entry.streaming)?;
             entry.streaming = false;
             entry.writing_page = false;
             entry.searching_web = false;
             entry.stopped = true;
+            Some(())
+        });
+        if stopped.is_some() {
             cx.notify();
         }
     }
@@ -151,7 +155,7 @@ impl Workspace {
             turn: self.chat_turns.turn,
             id: self.open_chat.head(cx).id().map(String::from),
             title: self.open_chat.head(cx).title().clone(),
-            entries: self.open_chat.entries().iter().map(Message::capture).collect(),
+            entries: self.open_chat.entries(cx).iter().map(Message::capture).collect(),
             model: self.model.clone(),
             session_web_search: choices.web_search,
             web_search_flag: self.choices.web_search,
@@ -385,7 +389,7 @@ impl Workspace {
             self.open_chat.head(cx).id().map(String::from),
             self.chat_turns.asking,
             self.open_chat.head(cx).title().clone(),
-            self.open_chat.entries().len(),
+            self.open_chat.entries(cx).len(),
         );
         let mut streamed = run
             .as_ref()
@@ -400,7 +404,7 @@ impl Workspace {
             });
         }
         self.chat_queue.queues = queues;
-        self.open_chat.taken_up_to(next_entry);
+        self.open_chat.taken_up_to(next_entry, cx);
         if let Some(run) = run.filter(|_| matches!(self.view, View::Chat)) {
             let old_id = self.open_chat.head(cx).id().map(String::from);
             self.open_chat.edit_head(cx, |head| {
@@ -486,7 +490,7 @@ impl Workspace {
                     self.open_chat.head(cx).id().map(String::from),
                     self.chat_turns.asking,
                     self.open_chat.head(cx).title().clone(),
-                    self.open_chat.entries().len(),
+                    self.open_chat.entries(cx).len(),
                 )
         {
             self.notify_main(cx);
@@ -533,9 +537,11 @@ impl Workspace {
                 entry.touch();
             }
         }
-        for (entry, data) in self.open_chat.entries_mut().iter_mut().zip(&run.entries) {
-            data.apply(entry, cx);
-        }
+        self.open_chat.edit_entries(cx, |entries, cx| {
+            for (entry, data) in entries.iter_mut().zip(&run.entries) {
+                data.apply(entry, cx);
+            }
+        });
         let durable = !run.running
             && run.restore_edit.is_none()
             && run.finished.is_none()

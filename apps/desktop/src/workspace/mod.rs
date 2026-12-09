@@ -1351,7 +1351,8 @@ impl Workspace {
             return;
         }
         if live_chat::event_turn(&event) == self.chat_turns.asking && self.chat_turns.asking.is_some() {
-            live_chat::update_entries(self.open_chat.entries_mut(), &event, cx);
+            self.open_chat
+                .edit_entries(cx, |entries, cx| live_chat::update_entries(entries, &event, cx));
         }
         // A delta changes only the answer's text: the sidebar and the tray menu stay as they are.
         let streamed = matches!(event, Event::Delta { .. });
@@ -1423,7 +1424,8 @@ impl Workspace {
                         }
                         warm_chat::Apply::Metadata => {
                             if let Ok(chat) = chat {
-                                transcript::fill_meta(self.open_chat.entries_mut(), &chat.messages);
+                                self.open_chat
+                                    .edit_entries(cx, |entries, _| transcript::fill_meta(entries, &chat.messages));
                             }
                         }
                         warm_chat::Apply::Ignore => {}
@@ -1802,10 +1804,12 @@ impl Workspace {
             Event::Opened(Ok(chat))
                 if self.open_chat.head(cx).is(&chat.id)
                     && !self.chat_open.loading
-                    && !self.open_chat.entries().is_empty() =>
+                    && !self.open_chat.entries(cx).is_empty() =>
             {
                 if self.chat_turns.asking.is_none()
-                    && transcript::fill_meta(self.open_chat.entries_mut(), &chat.messages)
+                    && self
+                        .open_chat
+                        .edit_entries(cx, |entries, _| transcript::fill_meta(entries, &chat.messages))
                 {
                     cx.notify();
                 }
@@ -1818,17 +1822,17 @@ impl Workspace {
                 if !self
                     .chat_open
                     .kept
-                    .matches(&chat.id, &chat.messages, self.open_chat.entries())
+                    .matches(&chat.id, &chat.messages, self.open_chat.entries(cx))
                 {
                     let entries = match self.chat_open.kept.take(&chat.id, &chat.messages) {
                         Some(entries) => entries,
                         None => self.entries_from(chat.messages.clone(), cx),
                     };
-                    self.open_chat.set_entries(entries);
+                    self.open_chat.set_entries(entries, cx);
                 }
                 self.chat_open
                     .kept
-                    .shown(&chat.id, chat.messages, self.open_chat.entries());
+                    .shown(&chat.id, chat.messages, self.open_chat.entries(cx));
                 self.chat_open.loading = false;
                 self.scroll.scroll_to_bottom();
                 self.measure_opened(&chat.id, window, cx);
