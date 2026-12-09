@@ -108,6 +108,7 @@ pub mod plugins;
 mod private_fs;
 pub mod process;
 pub mod project_defaults;
+pub mod project_env;
 pub mod project_files;
 pub mod project_links;
 pub mod project_lookup;

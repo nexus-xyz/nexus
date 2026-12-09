@@ -28,7 +28,7 @@ use crate::store::{EventsPage, SearchHit, Store};
 use crate::sync::Pull;
 use crate::{
     Changes, DiffSource, DiffTargets, Emit, GitState, NewReview, NewThread, NewWorktree, Result, ThreadPatch,
-    Workbench, cleanup, clone, cloud_setup, files, mentions, project_files,
+    Workbench, cleanup, clone, cloud_setup, files, mentions, project_env, project_files,
 };
 
 /// What the commands ask of the machine they run on.
@@ -1604,14 +1604,46 @@ impl Api {
 
     /// Runs `.agents/resume` in the background once setup is ready and `agent.env` contains an allowed pair.
     /// Stops the hook after 10 seconds and reports failures in the status line (`wb_cloud_setup`'s `resume`).
+    /// The project's secrets for the run reach the hook too, when it has one; without them (Nexus could not give
+    /// them) it runs as before, and the host logs why.
     pub fn resume_cloud(&self) {
         let (setup, home) = (self.setup.clone(), self.machine.home());
         tokio::spawn(async move {
             let Ok(home) = home else {
                 return;
             };
-            let _ = blocking(move || Ok(cloud_setup::resume(&setup, &home, clone::AGENTS_RESUME_LIMIT))).await;
+            let Some((path, env)) = setup.take_resume() else {
+                return;
+            };
+            let secrets = if clone::has_agents_resume(&path) {
+                setup
+                    .project_secrets(project_env::Phase::Run)
+                    .await
+                    .unwrap_or_else(|why| {
+                        eprintln!("nexus-workbench: .agents/resume runs without the project's secrets: {why}");
+                        project_env::Secrets::default()
+                    })
+            } else {
+                project_env::Secrets::default()
+            };
+            let ran = blocking({
+                let setup = setup.clone();
+                move || {
+                    cloud_setup::resume_at(&setup, &path, &home, &env, &secrets, clone::AGENTS_RESUME_LIMIT);
+                    Ok(())
+                }
+            })
+            .await;
+            if let Err(error) = ran {
+                setup.resumed(Err(error));
+            }
         });
+    }
+
+    /// Sets where the project's secrets come from (nexus-host asks Nexus with the machine's own key), for
+    /// `.agents/setup` and `.agents/resume`. Set before [`Api::begin_cloud_setup`].
+    pub fn set_cloud_project_env(&self, source: Arc<dyn project_env::Source>) {
+        self.setup.set_project_env(source);
     }
 
     /// Where the machine's own setup stands (`wb_cloud_setup`): `idle` when it has none, and the apps clone.
@@ -1668,12 +1700,15 @@ impl Api {
         let (setup, wb) = (self.setup.clone(), self.wb.clone());
         let home = self.machine.home();
         let path = self.machine.tool_path();
+        let runtime = tokio::runtime::Handle::current();
         let done = blocking(move || {
             let home = home?;
             let known = |theirs: &Path| {
                 wb.projects()
                     .is_ok_and(|projects| projects.iter().any(|p| Path::new(&p.path) == theirs))
             };
+            // Asked just before `.agents/setup` runs, on this blocking thread: never held longer than the run.
+            let secrets = || runtime.block_on(setup.project_secrets(project_env::Phase::Setup));
             let dest = cloud_setup::run(
                 &setup,
                 &repo,
@@ -1683,6 +1718,7 @@ impl Api {
                 &path,
                 auth.as_ref(),
                 &known,
+                &secrets,
             )?;
             wb.add_project(&dest)
         })
