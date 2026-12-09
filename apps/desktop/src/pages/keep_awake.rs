@@ -51,8 +51,8 @@ const SCOPE: [(Activity, &str, &str); 5] = [
     ),
     (
         Activity::Linked,
-        "Linked sessions",
-        "A session waiting on sessions it started.",
+        "Subsessions",
+        "A parent waiting on subsessions it started.",
     ),
 ];
 

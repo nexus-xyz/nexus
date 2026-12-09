@@ -661,8 +661,8 @@ fn is_zero(n: &u32) -> bool {
     *n == 0
 }
 
-/// Who wrote a `User` row other than the person: one of the app's linked sessions (desktop-linked-sessions.md, "Who
-/// wrote a row"). A row without one is the person's.
+/// Who wrote a `User` row other than the person: another session, such as its parent (desktop-linked-sessions.md,
+/// "Who wrote a row"). A row without one is the person's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Sender {

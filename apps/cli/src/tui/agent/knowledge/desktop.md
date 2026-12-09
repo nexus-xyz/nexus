@@ -49,11 +49,11 @@ Your prompt lists the available MCP servers.
 
 | Server | Tools | Who gets it |
 | --- | --- | --- |
-| `nexus_app` | Subsessions: `start_session`, `message_session`, `wait_sessions`, `list_sessions`, `list_projects`, `stop_session`. Schedules: `schedule_session`, `list_schedules`, `cancel_schedule`. | Claude Code, Codex, Antigravity 1.5.24+ (sandbox `report_to_parent` only), Grok, OpenCode and you |
-| `nexus_app` | Terminal | Claude Code, Codex, Grok, OpenCode and you |
-| `nexus_browser` | The Browser tab: `browser_open`, `browser_read`, `browser_click`, `browser_type`, `browser_screenshot` and more | Claude Code, Codex, Antigravity, Grok and OpenCode |
-| `nexus` | Publish pages and call connectors. Shared memory on this computer | Claude Code, Codex, Antigravity, Grok and OpenCode |
-| Settings servers | Antigravity, Grok and OpenCode take only local commands. OpenCode skips non-ASCII names | Claude Code, Codex, Antigravity, Grok and OpenCode |
+| `nexus_app` | Subsessions and schedules (below) | Every agent and you; Antigravity 1.5.24+ (sandbox: `report_to_parent` only) |
+| `nexus_app` | Terminal | Every agent but Antigravity, and you |
+| `nexus_browser` | The Browser tab: `browser_open`, `browser_read`, `browser_click`, `browser_screenshot` and more | Every agent but you |
+| `nexus` | Publish pages and call connectors. Shared memory on this computer | Every agent but you |
+| Settings servers | Antigravity, Grok and OpenCode take only local commands. OpenCode skips non-ASCII names | Every agent but you |
 
 - OpenCode asks for Nexus reads in Ask first and Accept edits. Allow them in Settings > Agents > OpenCode.
 - Full tool names are `mcp__<server>__<tool>`: `mcp__nexus_app__terminal_run`.
@@ -62,14 +62,16 @@ Your prompt lists the available MCP servers.
 
 ## Subsessions
 
-- On by default. Toggle one session in its title menu.
-- Settings > Code > Subsessions sets limits and the default. Saved project choices win.
-- Each uses a separate worktree. Use `wait_sessions` for results. If off, work here.
-- Enable cross-agent subsessions, on by default, lets one run another agent. Off Gateway, each agent needs a sign-in.
-- Enable cross-project subsessions, on by default, lets one run in another open, trusted project.
-- Agents has one switch per agent. Agents can't start, schedule or hand off to an agent that is off. Antigravity is off by default.
-- Start sessions another way only if asked.
-- Before you start, stop, archive or hand off a session, read `desktop-sessions`.
+A subsession is a session its parent started, in a worktree of its own.
+
+- `start_session` starts one, `message_session` gives one a turn. Then end your turn: results arrive as messages.
+- `wait_sessions`: a short check, 60 seconds at most. `subscribe_session`: a child's next result.
+- `list_sessions`: yours, with status and limits. `list_projects`: where you can start one.
+- `stop_session` pauses one, `archive_session` cleans one up. `handoff_session` replaces this session, only when asked.
+- `schedule_session`, `list_schedules`, `cancel_schedule`: schedules. A subsession sends its parent news with `report_to_parent`.
+- On by default; toggle one session in its title menu. If off, work here.
+- Settings › This computer › Subsessions: limits, defaults (saved project choices win), cross-agent and cross-project switches, one switch per agent (Antigravity off). Off Gateway, each agent needs a sign-in.
+- Start sessions another way only if asked. Before you start, stop, archive or hand off a session, read `desktop-sessions`.
 
 ## The nexus CLI inside a session
 
@@ -82,7 +84,7 @@ Your prompt lists the available MCP servers.
 ## Schedules
 
 - A schedule starts a session with its prompt on a project: every N minutes, at a time on chosen weekdays, or only when started.
-- The person manages schedules in Settings, under Projects and worktrees. An agent adds one with `schedule_session`.
+- The person manages schedules in Settings, under Projects and worktrees.
 - A schedule never runs above the permission mode of the agent that added it.
 
 ## From outside the app

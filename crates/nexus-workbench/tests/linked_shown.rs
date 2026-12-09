@@ -180,7 +180,7 @@ async fn spend_at_former_default(explicit: bool) {
         );
         assert_eq!(
             chips[0].text,
-            "Spend cap of $20 reached ($20.40 spent) · write to the top session «Linear connector» to continue"
+            "Spend cap of $20 reached ($20.40 spent) · write to the session you started, «Linear connector», to continue"
         );
         s.workbench.set_orchestration_limits(bounded());
         assert!(

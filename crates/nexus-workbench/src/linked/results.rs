@@ -1698,9 +1698,7 @@ impl Workbench {
         for child in self.reader().children(thread_id)? {
             let view = self.view(child)?;
             if view.starting || view.approval || (view.live && !view.finished) {
-                return Err(
-                    "This session's linked sessions are still running. Stop its crew first, then revert.".into(),
-                );
+                return Err("This session's subsessions are still running. Stop them first, then revert.".into());
             }
         }
         Ok(())
