@@ -98,6 +98,41 @@ Each step ships on its own. The app builds and passes tests after every step.
    Rust keeps all `impl` blocks of a type in the crate that defines it.
    So the split waits until no feature adds `impl Workspace`.
 
+## What render still does
+
+This list closes the render part of the plan.
+It names the work `Workspace::render` keeps, and the work that must still move out.
+
+These stay in render, because each reads this frame or follows something that cannot notify the window:
+
+- `sync_chat_column` reads the room beside the sidebar and the Workbench.
+  That room changes on each frame of the Workbench's motion, and a resize changes it too.
+- `sync_title_fit` shapes the Code session bar's texts with the window's text system.
+  It picks the bar's step from the last frame's measures.
+- `sync_side_motion` and `sync_backdrop_motion` run animation clocks.
+  An animation moves by frames, so its clock reads each frame.
+- `follow_side` and the pending returns (`returns.pending()`) follow registries in other windows and stores.
+  Those change without notifying this window.
+- `pages::Theme` is one global for all windows. Each window sets it before its pages draw.
+- The composer's focus is read from the window, and the drag outline ends when no drag is active.
+  Both are cheap reads of window state that has no event here.
+
+These still run in render on a due frame, and must move to the events that change their inputs:
+
+- `sync_model_rows`: the catalog read landing, Favorites edits and the model menu opening.
+- `sync_agent_focus`: the Agents tool's selection and the open session's sub-agents changing.
+- `read_chat_skills`: the composer's skill token, and the organization or Gateway changing.
+- `prepare_question_fields` and `focus_approval`: a new pending request arriving.
+- `sync_draft` and `sync_placeholder`: the view, the open chat and the turn state changing.
+  The draft owner key needs a call in about seven places.
+- `sync_workbench_navigation`: the open session's blocks arriving.
+- `command_due`: a turn ending with Nexus commands queued.
+- `notify::viewing` and `apply_kit_theme`: `set_view`, the window's activation and the theme choice.
+  Observers for activation and appearance already exist.
+
+Move one per PR, with a test whose Workspace never draws.
+Each move takes a `self.sync_*` call out of render, so the `sync_calls` count goes down.
+
 ## Guardrail
 
 `scripts/architecture_check.py` counts the numbers in "Today" and compares them with a baseline file.
