@@ -60,8 +60,9 @@ license_file = "licenses/fonts/KaTeX-OFL.txt"
 [[assets]]
 name = "simple-icons 16.35 marks (assets/marks/)"
 license = "CC0-1.0"
-notice = """The drawings are CC0-1.0. Each mark is a trademark of its owner. CC0 does not cover the trademark, and its use
-here does not mean that the owner sponsors or endorses this product. See NOTICE."""
+notice = """The drawings are CC0-1.0. Each mark is a trademark of its owner. CC0 does not cover the trademark.
+The Anthropic mark names the Claude agent and Anthropic models in direct model slots and in the catalog.
+Use of these marks does not mean that their owners sponsor or endorse this product. See NOTICE."""
 # simple-icons 16.35.0's LICENSE.md, byte for byte.
 license_file = "licenses/third-party/simple-icons-LICENSE.md"
 
@@ -87,7 +88,8 @@ name = "Grok logomark and SpaceXAI symbol (assets/marks/grok-on-light.svg, grok-
 license = "trademark of SpaceX Super Intelligence LLC, no license"
 notice = """Trademarks of SpaceX Super Intelligence LLC, the developer of Grok.
 The drawings are the official files from its brand kit, unaltered.
-The Grok logomark names the Grok agent. The SpaceXAI symbol names xAI's models.
+The Grok logomark names the Grok agent.
+The SpaceXAI symbol names xAI's models in direct model slots and in the catalog.
 The brand guidelines at https://spacexsi.com/legal/brand-guidelines allow use of the marks to refer accurately
 to xAI and its services, unaltered.
 xAI's consumer terms also mention permission for logo use.
@@ -99,8 +101,8 @@ name = "OpenAI mark, from OpenAI's brand kit (assets/marks/openai.svg)"
 # No open-source license covers it. Legal approved it on 2026-11-26: unchanged, uniform rescale only.
 license = "trademark of OpenAI, no license"
 notice = """A trademark of OpenAI, drawn from OpenAI's brand kit and rescaled. No license covers it, including this project's.
-It names the company that made a model, and its use here does not mean that OpenAI sponsors or endorses
-this product."""
+The mark names the Codex agent and OpenAI models in direct model slots and in the catalog.
+Use of the mark does not mean that OpenAI sponsors or endorses this product."""
 
 [[assets]]
 name = "Material Icon Theme 5.40.0 file and folder icons and their associations (assets/file_icons/, src/file_icons/table.rs)"

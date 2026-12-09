@@ -26067,8 +26067,9 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 simple-icons 16.35 marks (assets/marks/) (CC0-1.0)
 
-The drawings are CC0-1.0. Each mark is a trademark of its owner. CC0 does not cover the trademark, and its use
-here does not mean that the owner sponsors or endorses this product. See NOTICE.
+The drawings are CC0-1.0. Each mark is a trademark of its owner. CC0 does not cover the trademark.
+The Anthropic mark names the Claude agent and Anthropic models in direct model slots and in the catalog.
+Use of these marks does not mean that their owners sponsor or endorse this product. See NOTICE.
 
 # CC0 1.0 Universal
 
@@ -26143,7 +26144,8 @@ Grok logomark and SpaceXAI symbol (assets/marks/grok-on-light.svg, grok-on-dark.
 
 Trademarks of SpaceX Super Intelligence LLC, the developer of Grok.
 The drawings are the official files from its brand kit, unaltered.
-The Grok logomark names the Grok agent. The SpaceXAI symbol names xAI's models.
+The Grok logomark names the Grok agent.
+The SpaceXAI symbol names xAI's models in direct model slots and in the catalog.
 The brand guidelines at https://spacexsi.com/legal/brand-guidelines allow use of the marks to refer accurately
 to xAI and its services, unaltered.
 xAI's consumer terms also mention permission for logo use.
@@ -26154,8 +26156,8 @@ Their use here does not mean SpaceX Super Intelligence LLC sponsors or endorses 
 OpenAI mark, from OpenAI's brand kit (assets/marks/openai.svg) (trademark of OpenAI, no license)
 
 A trademark of OpenAI, drawn from OpenAI's brand kit and rescaled. No license covers it, including this project's.
-It names the company that made a model, and its use here does not mean that OpenAI sponsors or endorses
-this product.
+The mark names the Codex agent and OpenAI models in direct model slots and in the catalog.
+Use of the mark does not mean that OpenAI sponsors or endorses this product.
 --------------------------------------------------------------------------------
 
 Material Icon Theme 5.40.0 file and folder icons and their associations (assets/file_icons/, src/file_icons/table.rs) (MIT)
