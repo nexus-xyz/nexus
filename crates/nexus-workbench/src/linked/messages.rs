@@ -26,6 +26,25 @@ pub(crate) struct Subscriptions {
     due: HashMap<String, VecDeque<SessionResult>>,
 }
 
+/// How `message_session` handed a message over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageStatus {
+    /// The session was idle: the message started its turn.
+    Started,
+    /// The session was at work: the message waits in its queue and starts a turn when the current one ends.
+    Queued,
+    /// A running direct child on an agent that takes steers: it reads the message at its next step.
+    Steered,
+}
+
+/// A message `message_session` took: its row in the recipient's log (`message_id`), and how it went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct SentMessage {
+    pub message_id: Option<i64>,
+    pub status: MessageStatus,
+}
+
 /// A session `list_sessions` with `all` gives: one the caller may message.
 #[derive(Debug, Clone, Serialize)]
 pub struct SessionInfo {
@@ -55,10 +74,17 @@ impl Workbench {
     /// Sends session `target_id` a message from `caller_id` (`message_session`): as [`Workbench::message_child`] to a
     /// direct child, else as a message from another session.
     ///
+    /// A session at work takes the message after its current turn ([`MessageStatus::Queued`]).
+    ///
     /// Refused, besides the caller's own checks (`org_mismatch`, `off`, `plan_mode`, `halted`): the caller itself, an
-    /// unknown or archived session, or bad text (`bad_input`); a halted target (`halted`); a target at work (`busy`);
-    /// either tree paused (`paused`).
-    pub async fn message_session(&self, caller_id: &str, target_id: &str, text: &str) -> Result<(), OrchError> {
+    /// unknown or archived session, or bad text (`bad_input`); a halted target (`halted`); a target starting or
+    /// stopping (`busy`); either tree paused (`paused`).
+    pub async fn message_session(
+        &self,
+        caller_id: &str,
+        target_id: &str,
+        text: &str,
+    ) -> Result<SentMessage, OrchError> {
         if self.direct_child(caller_id, target_id).is_ok() {
             return self.message_child(caller_id, target_id, text).await;
         }
@@ -101,9 +127,12 @@ impl Workbench {
         if text.starts_with(RESULTS_HEADER) {
             return refuse(OrchCode::BadInput, FORGED);
         }
-        if self.busy(target_id)? {
-            return refuse(OrchCode::Busy, super::steer::PEER_BUSY);
-        }
+        // A session at work takes the message after its current turn, as the person's queued message does.
+        let status = match self.busy_state(target_id)? {
+            super::steer::BusyState::Idle => MessageStatus::Started,
+            super::steer::BusyState::ActiveTurn => MessageStatus::Queued,
+            super::steer::BusyState::Unavailable => return refuse(OrchCode::Busy, super::steer::UNAVAILABLE),
+        };
         let roots = self.count_turn(&[&caller, &target])?;
         let s = &caller.summary;
         let lead = format!(
@@ -118,7 +147,8 @@ impl Workbench {
             thread_id: s.id.clone(),
             title: s.title.clone(),
         };
-        self.send_counted(target_id, text, from, lead, &roots).await
+        let message_id = self.send_counted(target_id, text, from, lead, &roots).await?;
+        Ok(SentMessage { message_id, status })
     }
 
     /// The sessions `caller_id` may message (`list_sessions` with `all`): every one in this organization, archived
@@ -400,9 +430,9 @@ impl Workbench {
         from: Sender,
         lead: String,
         roots: &[String],
-    ) -> Result<(), OrchError> {
+    ) -> Result<Option<i64>, OrchError> {
         let sent = self
-            .send_with(
+            .send_logged(
                 thread_id,
                 text,
                 vec![],
@@ -414,15 +444,18 @@ impl Workbench {
                 },
             )
             .await;
-        if let Err(error) = sent {
-            for root in roots {
-                self.give_back_turn(root);
+        let seq = match sent {
+            Ok(seq) => seq,
+            Err(error) => {
+                for root in roots {
+                    self.give_back_turn(root);
+                }
+                if super::halts::is_refusal(&error) {
+                    return refuse(OrchCode::Halted, error);
+                }
+                return Err(error.into());
             }
-            if super::halts::is_refusal(&error) {
-                return refuse(OrchCode::Halted, error);
-            }
-            return Err(error.into());
-        }
+        };
         let paused: Vec<String> = {
             let trees = self.trees();
             roots
@@ -434,6 +467,6 @@ impl Workbench {
         for root in paused {
             self.emit_tree(&root);
         }
-        Ok(())
+        Ok(seq)
     }
 }

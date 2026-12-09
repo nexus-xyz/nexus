@@ -166,10 +166,11 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             "name": MESSAGE,
             "title": "Message a subsession",
             "description": format!(
-                "Starts a turn in a subsession this session started, or in another session from list_sessions with all. \
-                 It also reaches a running direct child on Claude Code or Codex at its next step. Other busy sessions \
-                 answer busy: wait for their turn to end, or stop your own subsession first. Its answer arrives as a \
-                 message: end your turn. {PERSON_TURNS} {NOT_THE_PERSON}"
+                "Sends a message to a subsession this session started, or to another session from list_sessions with \
+                 all. An idle session starts a turn with it (status started). A running direct child on Claude Code \
+                 or Codex reads it at its next step (status steered). Any other busy session gets it when its current \
+                 turn ends (status queued): never wait for it to be idle, and never retry or use another channel. \
+                 Its answer arrives as a message: end your turn. {PERSON_TURNS} {NOT_THE_PERSON}"
             ),
             "inputSchema": {
                 "type": "object",
@@ -376,7 +377,7 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
             (Ok(child), Ok(text)) => workbench
                 .message_session(caller, &child, &text)
                 .await
-                .map(|()| json!({"session_id": child, "status": "started"})),
+                .map(|sent| json!({"session_id": child, "status": sent.status, "message_id": sent.message_id})),
             (Err(error), _) | (_, Err(error)) => Err(error),
         },
         REPORT => string(args, "text").and_then(|text| {
@@ -704,7 +705,13 @@ mod tests {
             tools[1]["description"]
                 .as_str()
                 .unwrap_or_default()
-                .contains("running direct child on Claude Code or Codex at its next step")
+                .contains("running direct child on Claude Code or Codex reads it at its next step")
+        );
+        assert!(
+            tools[1]["description"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("gets it when its current turn ends (status queued)")
         );
         assert!(
             tools[2]["description"]

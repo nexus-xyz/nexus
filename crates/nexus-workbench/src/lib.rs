@@ -187,6 +187,7 @@ use crate::event::{
 };
 pub use crate::linked::cloud::{ChildStart, ChildTransport, CloudChild};
 pub use crate::linked::handoff::HandOff;
+pub use crate::linked::messages::{MessageStatus, SentMessage};
 pub use crate::linked::results::{
     BlockReason, Blocked, ChildInfo, Children, LimitsLeft, ResultStatus, Running, SessionResult, Wait, WaitAnswer,
     WaitMode,
@@ -4479,6 +4480,22 @@ impl Workbench {
         person: bool,
         context: SendContext<'_>,
     ) -> Result<()> {
+        self.send_logged(thread_id, text, images, from, person, context)
+            .await
+            .map(|_| ())
+    }
+
+    /// [`Workbench::send_with`], with the logged `User` row's seq: None when nothing was logged (an empty message, or a
+    /// command the live agent runs itself).
+    pub(crate) async fn send_logged(
+        &self,
+        thread_id: &str,
+        text: &str,
+        images: Vec<Image>,
+        from: Option<Sender>,
+        person: bool,
+        context: SendContext<'_>,
+    ) -> Result<Option<i64>> {
         let SendContext {
             lead,
             mentions: context,
@@ -4490,7 +4507,7 @@ impl Workbench {
         let _update_activity = UpdateActivity::begin(self)?;
         let text = text.trim_end();
         if text.trim().is_empty() && images.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         check_images(&images)?;
         self.check_saved_provider_launch(thread_id)?;
@@ -4508,7 +4525,7 @@ impl Workbench {
             })
         {
             Gated::gate(self).check_saved_provider_start(thread_id, creating)?;
-            return self.send_native_command(thread_id, name, text, images);
+            return self.send_native_command(thread_id, name, text, images).map(|()| None);
         }
         // Until `start` has handed the message over, a revert waits its turn (it is refused), and the other way round.
         // R2 is covered jointly: `Sending` drops when this returns, which can be before a deferred `send_after`
@@ -4639,7 +4656,7 @@ impl Workbench {
         {
             batch.keep();
         }
-        started.map(|_| ())
+        started.map(|_| Some(user.seq))
     }
 
     /// Waits until the session's agent, if it is stopping or ending, has left: a message must reach a fresh agent,
