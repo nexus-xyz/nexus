@@ -11,6 +11,7 @@ use nexus_workbench::output_files::{self, Preview};
 use super::super::file_lifetime::Permit;
 use super::git::GitView;
 use super::language::Binding;
+use super::merge;
 use super::{Body, FileView, FileViewEvent, Place, SaveFile, State, can_save, code_editor};
 
 type DiskRead = Result<Preview, String>;
@@ -28,11 +29,26 @@ enum Reply {
     },
 }
 
+/// The buffer against the file on disk: the agent-write state machine.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DiskState {
+    /// The buffer started from the disk's text: another writer's change merged in, or there was none.
     Current,
+    /// Another writer changed lines the person is editing: the change is held ([`LocalDocument::held`]) until the
+    /// person keeps theirs, takes the other's or keeps both.
     Changed,
     Unavailable,
+}
+
+/// What the person chose for a held change (the editor's overlap prompt).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Resolve {
+    /// The buffer stays; the disk's text becomes its base, so a save writes yours.
+    KeepYours,
+    /// The buffer becomes the disk's text.
+    TakeTheirs,
+    /// The buffer gets both versions of each overlapping place, between markers, and the rest merged.
+    KeepBoth,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -58,6 +74,8 @@ pub(super) struct LocalDocument {
     dirty: bool,
     write: Option<PendingWrite>,
     disk: DiskState,
+    /// The disk's text while [`DiskState::Changed`] holds it.
+    held: Option<Preview>,
     requests: Sender<Request>,
     _changes: Subscription,
     _disk: Task<()>,
@@ -88,8 +106,16 @@ impl LocalDocument {
     pub(super) fn disk_notice(&self) -> Option<&'static str> {
         match self.disk {
             DiskState::Current => None,
-            DiskState::Changed => Some("The file changed on disk. Use Read again to load the disk version."),
+            DiskState::Changed => Some("The file changed on disk in lines you are editing. Your text is kept."),
             DiskState::Unavailable => Some("The file is unavailable on disk."),
+        }
+    }
+
+    /// Whether a change is held for the person to choose.
+    pub(super) fn holds_change(&self) -> bool {
+        match self.disk {
+            DiskState::Changed => self.held.is_some(),
+            DiskState::Current | DiskState::Unavailable => false,
         }
     }
 
@@ -138,6 +164,7 @@ impl LocalDocument {
             dirty: false,
             write: None,
             disk: DiskState::Current,
+            held: None,
             requests,
             _changes,
             _disk,
@@ -492,21 +519,21 @@ impl FileView {
                         } else if matches_text(state, on_disk) {
                             local.set_dirty(false, cx);
                         } else if local.dirty || !matches_text(state, preview.text.as_deref().unwrap_or_default()) {
-                            local.disk = DiskState::Changed;
-                            if previous != local.disk {
+                            // Unsaved edits: the other writer's lines that the person did not touch land in the
+                            // buffer; lines both changed are held for the person ("nothing merges silently").
+                            let merged =
+                                merge::merge(preview.text.as_deref().unwrap_or_default(), &state.value(), on_disk);
+                            if merged.overlaps > 0 {
+                                local.disk = DiskState::Changed;
+                                local.held = Some(disk);
                                 cx.notify();
+                                return;
                             }
-                            return;
+                            replace_keeping_view(editor, &merged.text, window, cx);
                         } else {
-                            editor.update(cx, |editor, cx| {
-                                let cursor = editor.cursor_position();
-                                let scroll = editor.scroll_offset();
-                                editor.replace_all(on_disk, window, cx);
-                                let offset = editor.text().position_to_offset(&cursor);
-                                editor.set_selected_range(offset..offset, cx);
-                                editor.set_scroll_offset(scroll, cx);
-                            });
+                            replace_keeping_view(editor, on_disk, window, cx);
                         }
+                        local.held = None;
                         *preview = disk;
                         self.discard = None;
                         if self.notice.as_deref() == Some("Saved.") {
@@ -516,6 +543,11 @@ impl FileView {
                         DiskState::Current
                     }
                 };
+                // A write that undid the other's change, or a file now gone: nothing is held any more.
+                match local.disk {
+                    DiskState::Current | DiskState::Unavailable => local.held = None,
+                    DiskState::Changed => {}
+                }
                 if previous == local.disk {
                     return;
                 }
@@ -523,6 +555,62 @@ impl FileView {
         }
         cx.notify();
     }
+
+    /// The person's answer to a held change (Keep yours, Take the agent's, Keep both). After it the buffer starts
+    /// from the disk's text again, so a save is allowed, and it writes what the buffer shows.
+    pub(super) fn resolve_held(&mut self, choice: Resolve, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_current() {
+            return;
+        }
+        let State::Ready {
+            preview,
+            body: Body::Code {
+                editor,
+                local: Some(local),
+            },
+        } = &mut self.state
+        else {
+            return;
+        };
+        let Some(disk) = local.held.take() else {
+            return;
+        };
+        let on_disk = disk.text.clone().unwrap_or_default();
+        let text = match choice {
+            Resolve::KeepYours => None,
+            Resolve::TakeTheirs => Some(on_disk.clone()),
+            Resolve::KeepBoth => Some(
+                merge::merge(
+                    preview.text.as_deref().unwrap_or_default(),
+                    &editor.read(cx).value(),
+                    &on_disk,
+                )
+                .text,
+            ),
+        };
+        if let Some(text) = text {
+            replace_keeping_view(editor, &text, window, cx);
+        }
+        *preview = disk;
+        local.disk = DiskState::Current;
+        local.set_dirty(!matches_text(editor.read(cx), &on_disk), cx);
+        self.discard = None;
+        self.notice = None;
+        cx.notify();
+    }
+}
+
+/// Replace the buffer's text, the caret at its line and column and the view where it was: the view never scrolls
+/// under the person.
+fn replace_keeping_view(editor: &Entity<EditorState>, text: &str, window: &mut Window, cx: &mut App) {
+    editor.update(cx, |editor, cx| {
+        let cursor = editor.cursor_position();
+        let scroll = editor.scroll_offset();
+        editor.replace_all(text, window, cx);
+        let offset = editor.text().position_to_offset(&cursor);
+        editor.set_selected_range(offset..offset, cx);
+        editor.set_scroll_offset(scroll, cx);
+    });
 }
 
 fn matches_text(editor: &EditorState, expected: &str) -> bool {

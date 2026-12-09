@@ -87,6 +87,54 @@ pub(super) enum Line<'a> {
     Made(&'a SessionArtifact),
 }
 
+/// A type chip over This session's lines: everything, the session's pages, or its images and videos. The chips show
+/// only while the session made both types; with one type a chip would narrow nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum TypeChip {
+    #[default]
+    All,
+    Pages,
+    Media,
+}
+
+impl TypeChip {
+    pub(super) const ALL: [TypeChip; 3] = [TypeChip::All, TypeChip::Pages, TypeChip::Media];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            TypeChip::All => "All",
+            TypeChip::Pages => "Pages",
+            TypeChip::Media => "Media",
+        }
+    }
+
+    /// The chip in force for `made`: the one picked while the session has both types, else All, so a pick whose
+    /// type is gone never leaves an empty, chipless list.
+    pub(super) fn in_force(self, made: &[SessionArtifact]) -> TypeChip {
+        if chips_shown(made) { self } else { TypeChip::All }
+    }
+
+    /// Whether the chip keeps a line of this type: a page (a Library row or one the lists lack), or a file.
+    fn keeps(self, page: bool) -> bool {
+        match self {
+            TypeChip::All => true,
+            TypeChip::Pages => page,
+            TypeChip::Media => !page,
+        }
+    }
+}
+
+/// Whether This session offers its type chips: the session made at least one page and one image or video.
+pub(super) fn chips_shown(made: &[SessionArtifact]) -> bool {
+    let page = made
+        .iter()
+        .any(|artifact| matches!(artifact, SessionArtifact::Page { .. }));
+    let media = made
+        .iter()
+        .any(|artifact| matches!(artifact, SessionArtifact::Media { .. }));
+    page && media
+}
+
 /// Whether `row` is a share or a draft of a page in `pages`.
 fn of_pages(row: &Row, pages: &[&str]) -> bool {
     let named = |id: &Option<String>| id.as_deref().is_some_and(|id| pages.contains(&id));
@@ -106,9 +154,29 @@ fn listed(lists: &Lists, id: &str) -> bool {
         .any(|row| of_pages(row, &[id]))
 }
 
-/// What This session shows on `tab` for `kind` and `query`: the Library's rows for the session's pages (`lists`,
-/// while they are read), then, on All and My drafts, its pages the lists do not hold yet and its images and videos.
+/// What This session shows on `tab` for `kind`, `chip` and `query`: the Library's rows for the session's pages
+/// (`lists`, while they are read), then, on All and My drafts, its pages the lists do not hold yet and its images and
+/// videos. O(n) over the session's artifacts, besides the lists' own filter.
 pub(super) fn session_lines<'a>(
+    lists: Option<&'a Lists>,
+    made: &'a [SessionArtifact],
+    tab: Tab,
+    kind: Kind,
+    chip: TypeChip,
+    query: &str,
+) -> Vec<Line<'a>> {
+    let chip = chip.in_force(made);
+    let mut lines = typed_lines(lists, made, tab, kind, query);
+    lines.retain(|line| {
+        chip.keeps(match line {
+            Line::Row(_) => true,
+            Line::Made(artifact) => matches!(artifact, SessionArtifact::Page { .. }),
+        })
+    });
+    lines
+}
+
+fn typed_lines<'a>(
     lists: Option<&'a Lists>,
     made: &'a [SessionArtifact],
     tab: Tab,
@@ -154,8 +222,14 @@ pub(super) fn session_lines<'a>(
 }
 
 /// A tab's count under This session.
-pub(super) fn session_count(lists: Option<&Lists>, made: &[SessionArtifact], tab: Tab, kind: Kind) -> String {
-    session_lines(lists, made, tab, kind, "").len().to_string()
+pub(super) fn session_count(
+    lists: Option<&Lists>,
+    made: &[SessionArtifact],
+    tab: Tab,
+    kind: Kind,
+    chip: TypeChip,
+) -> String {
+    session_lines(lists, made, tab, kind, chip, "").len().to_string()
 }
 
 /// The second line of a page the lists do not hold, or of an image or a video: its kind, then where it is from.

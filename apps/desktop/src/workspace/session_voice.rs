@@ -144,8 +144,9 @@ pub(super) fn start(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Wo
     let Some(gateway) = ws.session_account_gateway() else {
         return;
     };
+    let speaker = gateway.voice();
     let senses: Rc<dyn crate::voice::pane::Senses> = Rc::new(crate::voice::BackendSenses(gateway));
-    start_with(ws, senses, crate::voice::speaker::system(), window, cx);
+    start_with(ws, senses, speaker, window, cx);
 }
 
 /// [`start`] with its senses and voice given, for the tests.

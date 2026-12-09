@@ -478,6 +478,8 @@ pub enum Block {
         cost_usd: Option<f64>,
         tokens: u64,
         model: Option<String>,
+        /// The agent at this turn, when the transcript has switch events.
+        agent: Option<SessionAgent>,
         reverted: bool,
     },
     Text(String),
@@ -1242,6 +1244,11 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
     let mut running = false;
     let mut before: Option<i64> = None;
     let events: Vec<(i64, i64, WbEvent)> = events.into_iter().collect();
+    // Before the first switch in this page, its source agent ran the turns.
+    let mut agent = events.iter().find_map(|(_, _, event)| match event {
+        WbEvent::AgentSwitched { from, .. } => Some(*from),
+        _ => None,
+    });
     // The sub-agents' status, steps and activity, as the Nexus app's agent tree reads them (`crew_fold`).
     let crew = subagents::crew(&events);
     // A sub-agent's blocks go under the call that started it (`subagent.rs`).
@@ -1273,6 +1280,7 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
         match &event {
             WbEvent::TurnStart { .. } => running = true,
             WbEvent::TurnEnd { .. } => running = false,
+            WbEvent::AgentSwitched { to, .. } => agent = Some(*to),
             _ => {}
         }
         if !matches!(
@@ -1521,6 +1529,7 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
                         cost_usd,
                         tokens: spent.1,
                         model: spent.2.take(),
+                        agent,
                         reverted: false,
                     };
                     turns.push(blocks.place((seq, turn), None));
@@ -2214,6 +2223,7 @@ mod tests {
             cost_usd: None,
             tokens: 0,
             model: model.map(str::to_string),
+            agent: None,
             reverted: false,
         }
     }
@@ -3164,6 +3174,7 @@ mod tests {
                     cost_usd: None,
                     tokens: 0,
                     model: None,
+                    agent: None,
                     reverted: false,
                 },
                 said(3, "second"),
@@ -3303,6 +3314,7 @@ mod tests {
                     tokens,
                     model,
                     reverted,
+                    ..
                 } => Some((
                     *seq,
                     *status,

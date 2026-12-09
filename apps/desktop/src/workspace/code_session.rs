@@ -18,6 +18,8 @@ pub(super) struct CodeSessionState {
     pub(super) fork_points: Option<fork_points::ForkPoints>,
     /// The fork being made: one at a time.
     pub(super) forking: Option<fork_points::Forking>,
+    /// The subsession the person is starting from their message: one at a time (`person_subsession.rs`).
+    pub(super) person_subsession: Option<super::person_subsession::Starting>,
     /// Comments on diff lines waiting in each Code session's draft, from Changes (`nexus_workbench::diff_comment`):
     /// chips over the composer, sent ahead of the text.
     pub(super) diff_comments: HashMap<String, Vec<nexus_workbench::diff_comment::DiffComment>>,
@@ -49,6 +51,7 @@ impl CodeSessionState {
             followed_shares: HashMap::new(),
             fork_points: None,
             forking: None,
+            person_subsession: None,
             diff_comments: HashMap::new(),
             code_page_seen: None,
             title_fit: Default::default(),
