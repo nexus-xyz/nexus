@@ -36,6 +36,11 @@ raw-window-handle = "0.6"
 gtk = "=0.18.2"
 gpui-linux = { package = "gpui-pre-linux", version = "=0.3.11", default-features = false }
 
+[features]
+# The app's tests: no reads of this machine's settings (`frost.rs`, `appearance.rs`). `cfg(test)` is set only for
+# this crate's own tests.
+test-support = []
+
 [dev-dependencies]
 gpui-pre = { version = "=0.3.11", features = ["test-support"] }
 
