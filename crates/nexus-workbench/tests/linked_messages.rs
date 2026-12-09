@@ -1,7 +1,7 @@
 //! Cross-provider peer messages and subscriptions use two unrelated, explicitly enabled local sessions.
 mod support;
-use nexus_workbench::event::{PermissionMode, Sender, SessionAgent};
-use nexus_workbench::{Limits, NewThread, OrchCode, ThreadPatch};
+use nexus_workbench::event::{PermissionMode, Sender, SessionAgent, WbEvent};
+use nexus_workbench::{Limits, MessageStatus, NewThread, OrchCode, ThreadPatch};
 use support::*;
 
 #[tokio::test]
@@ -55,6 +55,51 @@ async fn peers_exchange_messages_and_spend_both_automatic_turn_budgets() {
             .expect_err("the automatic turn budget is exhausted")
             .code,
         OrchCode::Paused
+    );
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// A peer at work takes the message after its current turn: never `busy`, and it runs as a turn of its own.
+#[tokio::test]
+async fn a_busy_peer_gets_the_message_after_its_current_turn() {
+    let s = setup("peer-queued", Limits::default());
+    s.host
+        .extra
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert("FAKE_CLAUDE_SLOW_MS".into(), "1500".into());
+    let a = root(&s, new_root(&s.project, "Lead")).await;
+    let b = root(&s, new_root(&s.project, "Worker")).await;
+    s.workbench.send(&b.id, "slow work").await.expect("start a long turn");
+    wait_for(&s.workbench, &b.id, |events| {
+        events
+            .iter()
+            .filter(|e| matches!(e.event, WbEvent::TurnStart { .. }))
+            .count()
+            == 2
+    })
+    .await;
+    let sent = s
+        .workbench
+        .message_session(&a.id, &b.id, "Review the summary.")
+        .await
+        .expect("a busy peer queues the message");
+    assert_eq!(sent.status, MessageStatus::Queued);
+    let message = sent.message_id.expect("the message is logged");
+    let events = wait_for(&s.workbench, &b.id, |events| turn_ends(events).len() == 3).await;
+    let slow_end = events
+        .iter()
+        .filter(|e| matches!(e.event, WbEvent::TurnEnd { .. }))
+        .nth(1)
+        .map(|e| e.seq)
+        .expect("the slow turn ended");
+    assert!(message < slow_end, "logged while the slow turn ran");
+    assert!(
+        events
+            .iter()
+            .any(|e| e.seq > slow_end && matches!(e.event, WbEvent::TurnStart { .. })),
+        "the message runs as the next turn"
     );
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);

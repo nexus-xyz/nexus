@@ -88,13 +88,12 @@ impl Queue {
             self.handed_off = None;
             return;
         }
+        // A batch of results goes with the message after it. Another session's message queues as the person's does.
         if let WbEvent::User {
             from: Some(_), text, ..
         } = event
+            && crate::session_results::is_result_batch(text)
         {
-            if !crate::session_results::is_result_batch(text) {
-                self.running = true;
-            }
             return;
         }
         let change = matches!(
@@ -246,6 +245,24 @@ mod tests {
     }
     fn end() -> Value {
         json!({"kind":"turnEnd","turnId":"t","status":"completed","durationMs":1,"costUsd":null,"error":null})
+    }
+    /// Another session's message into a turn waits on the composer as the person's does, and leaves it at the turn's
+    /// end. A batch of results never shows there.
+    #[test]
+    fn a_session_message_queues_as_the_persons_does() {
+        let from = json!({"kind": "session", "threadId": "t_peer", "title": "Peer"});
+        let peer = json!({"kind":"user","text":"Check this","from": from});
+        let queue = fold(json!([user("a"), start(), peer]));
+        assert_eq!(queue.waiting, [(2, "Check this".to_string())]);
+        assert_eq!(queue.delivery[&2], Delivery::Queued);
+        let handed = fold(json!([user("a"), start(), peer, end(), start()]));
+        assert!(handed.waiting.is_empty());
+        assert_eq!(handed.delivery[&2], Delivery::Sent);
+        let cancelled = fold(json!([user("a"), start(), peer, {"kind":"queueCancel","seq":2}]));
+        assert_eq!(cancelled.cancelled, [2]);
+        let batch_text = format!("{}\nresults", crate::linked::results::RESULTS_HEADER);
+        let batch = json!({"kind":"user","text":batch_text,"from": from});
+        assert!(fold(json!([user("a"), start(), batch])).waiting.is_empty());
     }
     #[test]
     fn steer_sends_then_read_confirms_with_time() {

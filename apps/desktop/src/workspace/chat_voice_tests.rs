@@ -207,3 +207,88 @@ fn esc_outside_the_pane_ends_the_call_too(cx: &mut TestAppContext) {
     let closing = cx.cx.update(|cx| crate::windows::panel_state(cx).is_closing());
     assert!(!closing, "the panel stays open");
 }
+
+/// A call in the panel with a voice that records what it is told, and its first turn asked in the chat.
+fn streamed_call(
+    panel: &Entity<Workspace>,
+    probe: &Probe,
+    cx: &mut VisualTestContext,
+) -> (
+    crate::voice::fakes::Recorder,
+    crate::workspace::gateway_chat::tests::Ask,
+) {
+    let ears = Fake::default();
+    let voice = crate::voice::fakes::Recorder::default();
+    let speaker = voice.clone();
+    panel.update_in(cx, |workspace, window, cx| {
+        start_with(workspace, Rc::new(ears.clone()), Box::new(speaker), window, cx)
+    });
+    cx.run_until_parked();
+    ears.hear(Heard::Opened);
+    ears.hear(Heard::Turn("What is the capital of France?".into()));
+    cx.run_until_parked();
+    let asked = probe.asks().last().expect("the turn went into the chat").clone();
+    panel.update_in(cx, |workspace, window, cx| workspace.sync_gateway_chat(window, cx));
+    (voice, asked)
+}
+
+fn reply(
+    panel: &Entity<Workspace>,
+    probe: &Probe,
+    asked: &crate::workspace::gateway_chat::tests::Ask,
+    event: Event,
+    cx: &mut VisualTestContext,
+) {
+    probe.reply(asked, event);
+    cx.run_until_parked();
+    panel.update_in(cx, |workspace, window, cx| workspace.sync_gateway_chat(window, cx));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn the_panels_answer_is_said_as_it_streams(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (panel, cx) = panel(cx, &probe);
+    let (voice, asked) = streamed_call(&panel, &probe, cx);
+    let delta = |text: &str| Event::Delta {
+        turn: asked.turn,
+        text: text.into(),
+    };
+    reply(&panel, &probe, &asked, delta("Paris is the capital. It has"), cx);
+    assert_eq!(
+        voice.lines(),
+        ["speak: Paris is the capital."],
+        "before the answer ends"
+    );
+    let answered = Event::Answered {
+        turn: asked.turn,
+        content: "Paris is the capital. It has the Louvre.".into(),
+        page: None,
+        sources: vec![],
+    };
+    reply(&panel, &probe, &asked, answered, cx);
+    assert_eq!(&voice.lines()[1..], ["more: It has the Louvre.", "close"]);
+}
+
+#[gpui_kit::test]
+fn the_panels_long_answer_names_the_rest_and_an_empty_one_has_nothing_to_say(cx: &mut TestAppContext) {
+    let long = "First point is short. ".repeat(30);
+    for (content, last) in [
+        (long.as_str(), "The rest is in the chat."),
+        ("", crate::voice::relay::CHAT_EMPTY),
+    ] {
+        let _agents = crate::code_run::fixture_agents(vec![]);
+        let probe = Probe::new();
+        let (panel, cx) = panel(cx, &probe);
+        let (voice, asked) = streamed_call(&panel, &probe, cx);
+        let answered = Event::Answered {
+            turn: asked.turn,
+            content: content.into(),
+            page: None,
+            sources: vec![],
+        };
+        reply(&panel, &probe, &asked, answered, cx);
+        assert_eq!(voice.words().last().map(String::as_str), Some(last));
+    }
+}

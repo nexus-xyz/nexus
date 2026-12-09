@@ -713,9 +713,11 @@ pub(super) fn frost_or(radius: f32, tint: Hsla, ring: Option<Hsla>, plain: Optio
 }
 
 impl Workspace {
-    /// The art drawn on the screen now, if any: only a new session's screen and a new chat's have one.
+    /// The art drawn on the screen now, if any: only a new session's screen and a new chat's have one. The panel draws
+    /// no art, so its menus are never frosted glass over nothing.
     pub(super) fn backdrop_art(&self, cx: &App) -> Option<Art> {
         let screen = match self.view {
+            _ if self.panel => false,
             View::NewCode => true,
             View::Chat => self.open_chat.entries(cx).is_empty() && !self.chat_open.loading,
             _ => false,

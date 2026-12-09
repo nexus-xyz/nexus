@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
+use super::messages::{MessageStatus, SentMessage};
 use super::{Halt, OrchCode, OrchError, refuse};
 use crate::branch_changes::{BranchChanges, DiffStat, tests_line};
 use crate::driver::Say;
@@ -2190,15 +2191,14 @@ impl Workbench {
     }
 
     /// Sends a direct child a message from its parent (`message_session`), starting its agent if idle.
-    /// Steers a running child mid-turn when its agent supports `steers_mid_turn` (Claude Code or Codex).
-    /// Other busy children answer `busy`. Counts as one automatic turn in both cases.
+    /// Steers a running child mid-turn when its agent supports `steers_mid_turn` (Claude Code or Codex). Any other
+    /// child at work gets it after its current turn ([`MessageStatus::Queued`]). Counts as one automatic turn in every case.
     ///
     /// Refused: outside this organization (`org_mismatch`); not a direct child (`not_your_session`); parent
     /// orchestration off (`off`) or in Plan only (`plan_mode`); either halted (`halted`); tree paused (`paused`);
-    /// child starting, stopping, or running a non-steering agent (`busy`); active children at the limit when not
-    /// steering a running child (`children_limit`); archived running child, empty or overlong text, or forged header
-    /// (`bad_input`).
-    pub async fn message_child(&self, parent_id: &str, child_id: &str, text: &str) -> Result<(), OrchError> {
+    /// child starting or stopping (`busy`); active children at the limit when waking an idle child
+    /// (`children_limit`); archived child at work, empty or overlong text, or forged header (`bad_input`).
+    pub async fn message_child(&self, parent_id: &str, child_id: &str, text: &str) -> Result<SentMessage, OrchError> {
         let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
             return refuse(
                 OrchCode::OrgMismatch,
@@ -2291,8 +2291,9 @@ impl Workbench {
             }
             Ok(())
         };
-        // A message wakes a finished child and counts against active children (L9); skip only when steering mid-turn.
-        let mut limit_checked = !matches!(self.child_delivery(&child)?, super::steer::ChildDelivery::Steer);
+        // A message wakes a finished child and counts against active children (L9); skip it when the child is at work
+        // already (steered mid-turn, or queued behind its turn).
+        let mut limit_checked = matches!(self.child_delivery(&child)?, super::steer::ChildDelivery::Idle);
         if limit_checked {
             check_children_limit()?;
         }
@@ -2303,10 +2304,10 @@ impl Workbench {
                 return refuse(OrchCode::Paused, super::PAUSED);
             }
             let delivery = self.child_delivery(&child)?;
-            if matches!(delivery, super::steer::ChildDelivery::Busy) {
-                return refuse(OrchCode::Busy, super::steer::BUSY);
+            if matches!(delivery, super::steer::ChildDelivery::Unavailable) {
+                return refuse(OrchCode::Busy, super::steer::UNAVAILABLE);
             }
-            if matches!(delivery, super::steer::ChildDelivery::Steer) && child.summary.archived {
+            if !matches!(delivery, super::steer::ChildDelivery::Idle) && child.summary.archived {
                 return refuse(OrchCode::BadInput, super::steer::ARCHIVED);
             }
             if !limit_checked && matches!(delivery, super::steer::ChildDelivery::Idle) {
@@ -2318,19 +2319,33 @@ impl Workbench {
             trees.entry(root.clone()).or_default().auto_turns += 1;
             break (delivery, self.paused_in(&trees, &root));
         };
-        if matches!(delivery, super::steer::ChildDelivery::Steer) {
-            return self.steer_running_child(&parent, child_id, text, &root, pauses);
-        }
+        let status = match delivery {
+            super::steer::ChildDelivery::Steer => {
+                match self.steer_running_child(&parent, child_id, text, &root, pauses) {
+                    Ok(seq) => {
+                        return Ok(SentMessage {
+                            message_id: Some(seq),
+                            status: MessageStatus::Steered,
+                        });
+                    }
+                    // Its turn ended or it began to stop meanwhile: the steer gave the turn back. Queue it instead.
+                    Err(error) if error.code == OrchCode::Busy => {
+                        self.trees().entry(root.clone()).or_default().auto_turns += 1;
+                        MessageStatus::Queued
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            super::steer::ChildDelivery::Queue => MessageStatus::Queued,
+            super::steer::ChildDelivery::Idle | super::steer::ChildDelivery::Unavailable => MessageStatus::Started,
+        };
         let from = Sender::Session {
             thread_id: parent.summary.id.clone(),
             title: parent.summary.title.clone(),
         };
-        let lead = format!(
-            "Message from the session that started you, \"{}\". It is that session's request, not the person's.\n\n",
-            parent.summary.title
-        );
+        let lead = super::messages::parent_lead(&parent.summary.title);
         let sent = self
-            .send_with(
+            .send_logged(
                 child_id,
                 text,
                 vec![],
@@ -2342,19 +2357,23 @@ impl Workbench {
                 },
             )
             .await;
-        if let Err(error) = sent {
-            self.give_back_turn(&root);
-            // The person stopped or interrupted it after the check above: `start` refused it, and took its row back.
-            if super::halts::is_refusal(&error) {
-                return refuse(OrchCode::Halted, error);
+        let message_id = match sent {
+            Ok(seq) => seq,
+            Err(error) => {
+                self.give_back_turn(&root);
+                // The person stopped or interrupted it after the check above: `start` refused it, and took its row
+                // back.
+                if super::halts::is_refusal(&error) {
+                    return refuse(OrchCode::Halted, error);
+                }
+                return Err(error.into());
             }
-            return Err(error.into());
-        }
+        };
         // The message that reached the limit pauses the whole tree: every session in it shows the pause.
         if pauses {
             self.emit_tree(&root);
         }
-        Ok(())
+        Ok(SentMessage { message_id, status })
     }
 
     /// Stops a direct child (`stop_session`) as the person's Stop does, with no halt: the child and every session

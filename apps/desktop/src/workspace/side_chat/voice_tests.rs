@@ -197,3 +197,89 @@ fn a_side_chat_waiting_on_a_card_refuses_a_spoken_turn(cx: &mut TestAppContext) 
     chat.update_in(cx, |chat, window, cx| chat.active(false, window, cx));
     chat.read_with(cx, |chat, cx| assert!(chat.voice_pane(cx).is_none()));
 }
+
+/// A side chat's call, with a voice that records what it is told, following turn 1 sent after event 0.
+fn streamed_call(
+    chat: &mut SideChat,
+    window: &mut Window,
+    cx: &mut Context<SideChat>,
+) -> crate::voice::fakes::Recorder {
+    let (pane, voice) = crate::voice::fakes::relayed_pane(PLACE, "Why did the test fail?", window, cx);
+    chat.voice.call = Some(SideCall {
+        pane: pane.clone(),
+        relay: Some(Relay::in_place(1, 0, PLACE)),
+        _subscription: cx.observe(&pane, |_, _, _| {}),
+    });
+    voice
+}
+
+/// The side agent's prose is said as it streams; its tools and code are not, and the end adds nothing said twice.
+#[gpui_kit::test]
+fn the_side_agents_answer_is_said_as_it_streams(cx: &mut TestAppContext) {
+    use crate::voice::fakes::{tool, turn, user};
+    init(cx);
+    let runs = recording(&Calls::default());
+    let (chat, cx) = cx.add_window_view(|window, cx| SideChat::new(summary(), "Parent".into(), runs, window, cx));
+    let voice = chat.update_in(cx, |chat, window, cx| {
+        let voice = streamed_call(chat, window, cx);
+        chat.blocks = vec![user(1, "Why did the test fail?")];
+        chat.set_stream(Some("A timeout in the fixture. The".into()), cx);
+        voice
+    });
+    assert_eq!(
+        voice.lines(),
+        ["speak: A timeout in the fixture."],
+        "before the turn ends"
+    );
+    chat.update(cx, |chat, cx| {
+        // The stream lands as the log's text, then a tool runs, code is shown, and the turn ends.
+        chat.set_stream(None, cx);
+        chat.blocks.push(crate::code::Block::Text(
+            "A timeout in the fixture. The runner waits.".into(),
+        ));
+        chat.blocks.push(tool("Bash"));
+        chat.blocks.push(crate::code::Block::Text("```sh\nsleep 5\n```".into()));
+        chat.blocks.push(turn(4, TurnStatus::Completed));
+        chat.follow_voice(cx);
+        assert!(chat.voice.call.as_ref().unwrap().relay.is_none(), "answered");
+    });
+    assert_eq!(
+        &voice.lines()[1..],
+        [
+            "more: The runner waits.",
+            "more: The code is in the side chat.",
+            "close"
+        ]
+    );
+    assert!(!voice.words().join(" ").contains("FAILED"));
+}
+
+/// The side agent's approval is announced, never answered; a turn that ends with nothing said says it is done.
+#[gpui_kit::test]
+fn the_side_chats_card_is_announced_and_a_silent_turn_says_done(cx: &mut TestAppContext) {
+    use crate::voice::fakes::{approval, turn, user};
+    init(cx);
+    let runs = recording(&Calls::default());
+    let (chat, cx) = cx.add_window_view(|window, cx| SideChat::new(summary(), "Parent".into(), runs, window, cx));
+    let voice = chat.update_in(cx, |chat, window, cx| {
+        let voice = streamed_call(chat, window, cx);
+        chat.blocks = vec![user(1, "Clean up."), approval("r1", "rm -rf build", None)];
+        chat.follow_voice(cx);
+        chat.follow_voice(cx);
+        voice
+    });
+    assert_eq!(
+        voice.lines(),
+        ["speak: The agent needs you in the side chat: rm -rf build.", "close"]
+    );
+    cx.executor().advance_clock(std::time::Duration::from_millis(400));
+    cx.run_until_parked();
+    chat.update(cx, |chat, cx| {
+        chat.blocks = vec![user(1, "Clean up."), turn(2, TurnStatus::Completed)];
+        chat.follow_voice(cx);
+    });
+    assert_eq!(
+        &voice.lines()[2..],
+        ["speak: Done. The details are in the side chat.", "close"]
+    );
+}

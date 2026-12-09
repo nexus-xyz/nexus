@@ -350,8 +350,39 @@ impl Workspace {
                     .fields
                     .field("agent-logos", self.render_agent_logos(palette, cx), None, cx),
             )
+            .child(
+                self.settings
+                    .shell
+                    .fields
+                    .field("show-replies", self.render_show_replies(palette, cx), None, cx),
+            )
             .child(self.render_chat_width(palette, cx))
             .child(self.render_privacy(account, palette, cx))
+    }
+
+    /// "Show replies" (`show_replies.rs`): a pick is saved here and goes to the session core at once.
+    fn render_show_replies(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity().downgrade();
+        super::show_replies::render(
+            self.row_status_tag(super::show_replies::ANCHOR, palette),
+            self.row_failure(super::show_replies::ANCHOR),
+            palette,
+            move |mode, _, cx| {
+                this.update(cx, |this, cx| {
+                    let status = match super::show_replies::save(mode, cx) {
+                        Ok(settings) => {
+                            this.settings_saved(&settings);
+                            crate::desktop_settings::Changed::publish(&settings, cx);
+                            RowStatus::Saved(std::time::Instant::now())
+                        }
+                        Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
+                    };
+                    this.set_row_status(super::show_replies::ANCHOR, status, cx);
+                })
+                .ok();
+            },
+            cx,
+        )
     }
 
     /// Language (`ui/i18n.rs`): the interface's language, or the computer's. Kept on this computer, in `settings.json`.

@@ -173,7 +173,7 @@ fn open(
         )));
     });
     let (pane, cx) = cx.add_window_view(move |window, cx| match session {
-        true => VoicePane::for_session(Rc::new(senses), Box::new(speaker), window, cx),
+        true => VoicePane::for_place(Rc::new(senses), Box::new(speaker), "session", window, cx),
         false => VoicePane::new(Rc::new(senses), Box::new(speaker), None, window, cx),
     });
     let events = Rc::new(RefCell::new(Vec::new()));

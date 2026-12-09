@@ -13,7 +13,9 @@
 //! the call what came of it. It redraws only when what it shows changed; the level goes to the mark, which draws
 //! its own frames (`mark.rs`).
 //!
-//! The answer is said as it streams: each sentence goes to the voice as soon as it is whole. While Nexus speaks, the
+//! The answer is said as it streams: each sentence goes to the voice as soon as it is whole. The Assistant's ask streams
+//! it here; a relayed turn's place feeds its answer as it grows ([`VoicePane::relayed`]), through the same cut
+//! (`stream.rs`), voice, caption and echo filter. While Nexus speaks, the
 //! pane looks at the voice each frame: the caption shows the words it has begun, the one it says now marked, and the
 //! ring follows its loudness. The caption's lines glide up as new ones come; the word under the mark fades in.
 
@@ -36,6 +38,7 @@ use super::latency::Latency;
 use super::mark::VoiceMark;
 use super::speaker::Speaker;
 use super::spoken::{VoiceSummary, summarize};
+use super::stream::{Answer, AnswerStream};
 
 /// How often the pane looks how far the voice got, and whether it still speaks: each frame, at 30 fps.
 const SPEAKING_POLL: Duration = Duration::from_millis(33);
@@ -87,12 +90,13 @@ impl Senses for BackendSenses {
     }
 }
 
-/// Who answers the call's turns: the Assistant's conversation, asked here, or a Code session's agent, which the
-/// window that opened the pane relays to ([`VoiceEvent::Relay`]).
+/// Who answers the call's turns: the Assistant's conversation, asked here, or a place's own agent (a Code session's,
+/// a chat's, the side chat's), which the view that opened the pane relays to ([`VoiceEvent::Relay`]). `place` is
+/// what the voice calls it.
 #[derive(Clone, Debug, PartialEq)]
 enum Target {
     Assistant { conversation: Option<String> },
-    Session,
+    Relay { place: &'static str },
 }
 
 /// What the pane tells the Assistant, or the Code session it relays to.
@@ -100,8 +104,8 @@ enum Target {
 pub enum VoiceEvent {
     /// The call asked in this conversation, or started it.
     Kept(String),
-    /// A Code session's call: send `words` to the session's agent as the person's message, and answer `turn` with
-    /// [`VoicePane::answered`] once the agent's turn ends.
+    /// A relayed call: send `words` to the place's agent as the person's message, feed its answer to `turn` with
+    /// [`VoicePane::relayed`] as it streams, or end the turn with [`VoicePane::answered`] when it never went out.
     Relay { turn: u64, words: String },
     /// The call ended and nothing is still coming: its card, if anything was said, and the writes it asked for.
     Ended {
@@ -141,6 +145,8 @@ pub struct VoicePane {
     latency: Option<(u64, Latency)>,
     /// The words the voice had begun at the last look.
     words: Option<usize>,
+    /// The relayed turn whose answer streams, and its cut.
+    relaying: Option<(u64, AnswerStream)>,
     _hearing: Option<Task<()>>,
     /// The asks in flight, by turn: one the person talked over still lands its answer in the thread.
     _asking: Vec<(u64, Task<()>)>,
@@ -164,14 +170,16 @@ impl VoicePane {
         Self::open(senses, speaker, Target::Assistant { conversation }, window, cx)
     }
 
-    /// Open the pane for a Code session: each turn goes out as [`VoiceEvent::Relay`], not to the agent API.
-    pub fn for_session(
+    /// Open the pane for a place with its own agent, which the voice calls `place` ("session", "chat", "side chat"):
+    /// each turn goes out as [`VoiceEvent::Relay`], not to the agent API.
+    pub fn for_place(
         senses: Rc<dyn Senses>,
         speaker: Box<dyn Speaker>,
+        place: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> VoicePane {
-        Self::open(senses, speaker, Target::Session, window, cx)
+        Self::open(senses, speaker, Target::Relay { place }, window, cx)
     }
 
     fn open(
@@ -186,8 +194,12 @@ impl VoicePane {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let wall = chrono::Utc::now().timestamp_millis();
+        let call = match target {
+            Target::Assistant { .. } => Call::new(wall),
+            Target::Relay { .. } => Call::relayed(wall),
+        };
         let mut pane = VoicePane {
-            call: Call::new(wall),
+            call,
             senses,
             speaker,
             mark,
@@ -200,6 +212,7 @@ impl VoicePane {
             landed: false,
             latency: None,
             words: None,
+            relaying: None,
             _hearing: None,
             _asking: Vec::new(),
             _speaking: None,
@@ -309,7 +322,11 @@ impl VoicePane {
             Command::Ask { turn, words } => {
                 let conversation = match &self.target {
                     Target::Assistant { conversation } => conversation.as_deref(),
-                    Target::Session => return cx.emit(VoiceEvent::Relay { turn, words }),
+                    Target::Relay { place } => {
+                        self.relaying = Some((turn, AnswerStream::brief(place)));
+                        self.latency = Some((turn, Latency::asked(Instant::now())));
+                        return cx.emit(VoiceEvent::Relay { turn, words });
+                    }
                 };
                 let body = rules::voice_ask_body(&words, conversation);
                 let crate::agent::Stream { mut chunks, _stop } = self.senses.ask(crate::agent::Call::Ask { body });
@@ -391,19 +408,24 @@ impl VoicePane {
         }
     }
 
-    /// What one chunk of `turn`'s answer gave: its conversation, and the sentences the voice says now.
-    fn read(&mut self, turn: u64, read: Read, cx: &mut Context<Self>) {
+    /// The debug log's waits: `turn`'s answer gave text, and maybe whole sentences.
+    fn note_latency(&mut self, turn: u64, text: bool, sentences: bool) {
         if let Some((asked, latency)) = self.latency.as_mut()
             && *asked == turn
         {
             let now = Instant::now();
-            if read.text {
+            if text {
                 latency.text(now);
             }
-            if !read.sentences.is_empty() {
+            if sentences {
                 latency.sentence(now);
             }
         }
+    }
+
+    /// What one chunk of `turn`'s answer gave: its conversation, and the sentences the voice says now.
+    fn read(&mut self, turn: u64, read: Read, cx: &mut Context<Self>) {
+        self.note_latency(turn, read.text, !read.sentences.is_empty());
         if let Some(conversation) = read.kept {
             self.keep(conversation, cx);
         }
@@ -458,10 +480,41 @@ impl VoicePane {
         });
     }
 
-    /// The answer to `turn`: the agent API's, or the Code session's that a [`VoiceEvent::Relay`] went to. A late or
-    /// stale one changes nothing.
+    /// The answer to `turn`: the agent API's, or, for a relayed turn, why it ends without its place's answer (it was
+    /// not sent, or is no longer followed). A late or stale one changes nothing.
     pub fn answered(&mut self, turn: u64, reply: VoiceReply, cx: &mut Context<Self>) {
-        self.act(cx, |call, now| call.answered(turn, reply, now));
+        if matches!(self.target, Target::Assistant { .. }) {
+            return self.act(cx, |call, now| call.answered(turn, reply, now));
+        }
+        self.relaying.take_if(|(relayed, _)| *relayed == turn);
+        self.act(cx, |call, now| call.relay_ended(turn, reply, now));
+    }
+
+    /// What `turn`'s place shows of its answer now, as it streams: its prose is said sentence by sentence within the
+    /// brief's budget, a pause lets the call think, a card is said once, and the end says the last line.
+    pub fn relayed(&mut self, turn: u64, answer: Answer, cx: &mut Context<Self>) {
+        let Some((_, stream)) = self.relaying.as_mut().filter(|(relayed, _)| *relayed == turn) else {
+            return;
+        };
+        let said = stream.read(answer);
+        if said.end.is_some() {
+            self.relaying = None;
+        }
+        self.note_latency(turn, said.text, !said.sentences.is_empty());
+        self.act(cx, |call, now| {
+            for sentence in &said.sentences {
+                call.streamed(turn, sentence);
+            }
+            if let Some(line) = &said.waiting {
+                call.waits(turn, line);
+            }
+            if said.paused {
+                call.paused(turn);
+            }
+            if let Some(reply) = said.end {
+                call.relay_ended(turn, reply, now);
+            }
+        });
     }
 
     fn keep(&mut self, conversation: String, cx: &mut Context<Self>) {
