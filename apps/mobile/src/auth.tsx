@@ -64,7 +64,7 @@ type SignInStatus = { kind: "idle" } | { kind: "browser" | "finishing"; provider
  * `name` from Gateway. `name` is the person's, for a new chat's greeting: "" when the account has none. `user` is the
  * person's id, which binds what they share to Nexus to them (`share-inbox.ts`): "" when Gateway did not say.
  */
-type Saved = { gateway: string; token: string; ui?: string; org?: string; orgName?: string; name?: string; user?: string; expiresAt?: string };
+export type Saved = { gateway: string; token: string; ui?: string; org?: string; orgName?: string; name?: string; user?: string; expiresAt?: string };
 
 /** Whose the sign-in is, from Gateway's `me()`. */
 const personOf = (me: Parameters<typeof accountOf>[0]) => ({ ...accountOf(me), user: me.user?.id ?? "" });
@@ -83,7 +83,7 @@ const watching = (onUnauthorized?: () => void): typeof fetch | undefined =>
  * A client for the Gateway; with `onUnauthorized`, any 401 on the token (expired, revoked) reports itself. Every write
  * carries an `Idempotency-Key`, and every edit of an editable resource its `If-Match`.
  */
-const connect = (gateway: string, token?: string, onUnauthorized?: () => void) =>
+export const connect = (gateway: string, token?: string, onUnauthorized?: () => void) =>
   createCoreClient({ baseUrl: gateway, apiKey: token, client: CLIENT, idempotency: true, ifMatch: true, fetch: watching(onUnauthorized) });
 
 interface Auth {
@@ -116,6 +116,11 @@ interface Auth {
   /** The key the Share extension records with an import (`accountKey`), once the person's id is known. */
   shareAccount?: string;
   signInStatus: SignInStatus;
+  /**
+   * Debug builds only: keeps a sign-in the API-key route checked (`dev/key-sign-in`, for automated tests). A release
+   * bundle has no such property: `__DEV__` is false there, and the minifier drops the spread that adds it.
+   */
+  keepTestSignIn?: (saved: Saved) => Promise<void>;
   /**
    * Continue with Apple, Google, or email in the system's sign-in sheet.
    * Closing the sheet leaves the person signed out and free to try again.
@@ -340,6 +345,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       shareAccount,
       signInStatus,
       signIn,
+      // `typeof` first: the unit tests run without React Native's `__DEV__` global.
+      ...(typeof __DEV__ !== "undefined" && __DEV__ && { keepTestSignIn: keep }),
       async signOut() {
         const { saved, artifacts } = latest.current;
         // Revoke the token on the Gateway; sign out locally even when it cannot be reached. A request still in flight
