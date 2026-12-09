@@ -4,7 +4,7 @@
 // Not `super::*`: GPUI Kit's glob brings its own `test` attribute.
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 
-use super::{chips_shown, session_count, session_lines, Line, TypeChip};
+use super::{Line, TypeChip, chips_shown, session_count, session_lines};
 use crate::code::Block;
 use crate::gateway::ChatText;
 use crate::library::{Kind, Lists, Open, Row, Tab};
