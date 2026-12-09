@@ -1,7 +1,7 @@
 //! The primary window's journal and plain Settings presentation; fresh views perform every read.
 use super::runs::Source;
 use super::settings_shell::{Positions, SavedPosition};
-use super::{Place, RetainedNewCode, View, Workspace};
+use super::{Auth, Place, RetainedNewCode, RetainedPrimary, View, Workspace};
 use crate::windows::retention::Identity;
 use gpui_kit::{App, Context, Pixels, Point, Window, px};
 use std::collections::HashMap;
@@ -55,6 +55,60 @@ impl Workspace {
         } else if preserve {
             self.restore_settings_position(self.journal.at, window, cx);
         }
+    }
+
+    pub(crate) fn discard_private_terminals(&mut self, cx: &mut Context<Self>) {
+        self.revoke_gateway_chat();
+        self.gateway_account_authority = None;
+        self.pending_account_authority = None;
+        if self.terminal_identity.is_some() {
+            self.clear_navigation();
+        }
+        self.side.clear_files(false, cx);
+        self.side.clear_commands(false, cx);
+        self.side.clear_browsers(cx);
+        self.side.clear_side_chats(cx);
+        self.side.clear_private_terminals();
+        self.terminal_identity = None;
+    }
+
+    /// Called after native closure, while the registry still owns this Workspace.
+    pub(crate) fn retain_primary_terminals(&mut self, cx: &mut Context<Self>) -> Option<RetainedPrimary> {
+        let identity = self.terminal_identity.clone()?;
+        if !matches!(self.auth, Auth::SignedIn)
+            || !identity.matches_credential(self.gateway.url(), self.gateway.marker().as_deref())
+        {
+            return None;
+        }
+        let execution = self.retain_gateway_chat(cx);
+        let navigation = self.retain_navigation();
+        Some(RetainedPrimary {
+            identity,
+            execution,
+            navigation,
+            new_code: matches!(self.view, View::NewCode).then(|| RetainedNewCode {
+                project: self.code_form.project.clone(),
+                source: self
+                    .code_form
+                    .project
+                    .as_ref()
+                    .and_then(|id| self.route_source(&Place::Code(id.clone()))),
+                plain: self.code_form.plain,
+                cloud: self.cloud_ui.on,
+            }),
+            terminals: self.retain_private_terminals(cx),
+        })
+    }
+
+    pub(super) fn restore_primary_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(identity) = self.terminal_identity.as_ref() else {
+            return false;
+        };
+        let Some(saved) = crate::windows::take_primary_terminals(window.window_handle().window_id(), identity, cx)
+        else {
+            return false;
+        };
+        self.apply_primary_retained(saved, window, cx)
     }
 
     pub(super) fn apply_primary_retained(
