@@ -48,6 +48,11 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   The chat list is its own entity (`ChatList`, `workspace/chat_sessions.rs`, field `chat_sessions`). Read it with
   `chat_sessions.state(cx)`, or `rows(cx)` for rows a draw holds while it changes other state. Change it with
   `chat_sessions.edit(cx, ..)`, which sends `ChatSessionsEvent::Changed`.
+  Which chat is open, its title and whether it is archived are `ChatHead`, an entity inside `OpenChat`
+  (`workspace/open_chat.rs`, field `open_chat`). Read it with `open_chat.head(cx)`, change it with
+  `open_chat.edit_head(cx, ..)`, which sends `ChatHeadEvent::Changed` only when something changed (`ChatList::edit`
+  sends on every call).
+  The open chat's entries stay a plain list on `OpenChat` (`entries()`, `entries_mut()`).
   The sidebar's folds, hovers, drags and filter live in `Sidebar`. Read them with `sidebar.state(cx)`, change them with
   `sidebar.edit(cx, ..)` and `cx.notify()` on the context it gives. While the sidebar draws, its helpers get `sb: &Sidebar`.
   The plan usage probe is `PlanProbe` (`workspace/plan_probe.rs`, field `plan_probe`). It owns the selected host's

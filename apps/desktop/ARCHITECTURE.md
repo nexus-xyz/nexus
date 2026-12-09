@@ -98,6 +98,16 @@ Each step ships on its own. The app builds and passes tests after every step.
    Rust keeps all `impl` blocks of a type in the crate that defines it.
    So the split waits until no feature adds `impl Workspace`.
 
+Where step 3 stands for the chat:
+
+- The chat list (`ChatList`) and the open chat's head (`ChatHead`: which chat, its title, archived) are entities.
+  Each sends a typed change event.
+- The open chat's entries are still a plain list on `OpenChat`.
+  Each entry owns its answer's text view (an entity), and the transcript's draw reads the entries
+  while it builds their views with `cx`. So the entries can't simply move behind an entity read.
+  The next step is a transcript view that owns the entries and draws them itself.
+  Streamed tokens would then redraw that view, not the whole window.
+
 ## What render still does
 
 This list closes the render part of the plan, and that part is done.
