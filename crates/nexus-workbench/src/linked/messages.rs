@@ -26,6 +26,25 @@ pub(crate) struct Subscriptions {
     due: HashMap<String, VecDeque<SessionResult>>,
 }
 
+/// What the agent reads in front of a message from `sender`, a session that did not start it.
+pub(super) fn peer_lead(sender: &crate::event::ThreadSummary) -> String {
+    format!(
+        "Message from another session, \"{}\" ({}, {}). It is that session's request, not the person's. To answer it, \
+         call message_session with session_id {}.\n\n",
+        sender.title,
+        sender.id,
+        crate::driver::label(sender.agent),
+        sender.id
+    )
+}
+
+/// What a child reads in front of a message from the session that started it, titled `title`.
+pub(super) fn parent_lead(title: &str) -> String {
+    format!(
+        "Message from the session that started you, \"{title}\". It is that session's request, not the person's.\n\n"
+    )
+}
+
 /// How `message_session` handed a message over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -135,14 +154,7 @@ impl Workbench {
         };
         let roots = self.count_turn(&[&caller, &target])?;
         let s = &caller.summary;
-        let lead = format!(
-            "Message from another session, \"{}\" ({}, {}). It is that session's request, not the person's. To answer \
-             it, call message_session with session_id {}.\n\n",
-            s.title,
-            s.id,
-            crate::driver::label(s.agent),
-            s.id
-        );
+        let lead = peer_lead(s);
         let from = Sender::Session {
             thread_id: s.id.clone(),
             title: s.title.clone(),
@@ -368,7 +380,7 @@ impl Workbench {
             .is_some_and(|live| live.identity.as_ref() == Some(&active_identity) && self.in_scope(&live.scope)))
     }
 
-    fn other_session(&self, caller: &ThreadRecord, target_id: &str) -> Result<ThreadRecord, OrchError> {
+    pub(super) fn other_session(&self, caller: &ThreadRecord, target_id: &str) -> Result<ThreadRecord, OrchError> {
         if target_id == caller.summary.id {
             return refuse(OrchCode::NotYourSession, "Choose another session.");
         }

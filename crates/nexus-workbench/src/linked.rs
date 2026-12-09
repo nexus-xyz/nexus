@@ -16,6 +16,7 @@ pub mod local_child;
 pub mod merge;
 pub mod merged;
 pub mod messages;
+pub mod outbox;
 mod reports;
 pub mod results;
 pub mod spend;

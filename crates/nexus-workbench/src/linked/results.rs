@@ -2343,10 +2343,7 @@ impl Workbench {
             thread_id: parent.summary.id.clone(),
             title: parent.summary.title.clone(),
         };
-        let lead = format!(
-            "Message from the session that started you, \"{}\". It is that session's request, not the person's.\n\n",
-            parent.summary.title
-        );
+        let lead = super::messages::parent_lead(&parent.summary.title);
         let sent = self
             .send_logged(
                 child_id,
