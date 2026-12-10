@@ -56,12 +56,16 @@ impl Workspace {
                 .filter(|seen| seen.key == key && seen.len == self.open_chat.entries(cx).len())
                 .map(|seen| seen.revision);
             let before = self.open_chat.entries(cx).len();
-            self.open_chat.edit_entries(cx, |entries, cx| {
+            // A token that only appends to the streaming answer leaves the telling to the answer's text view.
+            self.open_chat.edit_entries_telling(cx, |entries, cx| {
+                let mut tell = since.is_none();
                 for (entry, data) in entries.iter_mut().zip(&run.entries) {
                     if since.is_none_or(|since| data.revision > since) {
+                        tell |= !data.only_appends_to(entry);
                         data.apply(entry, cx);
                     }
                 }
+                tell
             });
             let more = run.entries[before..].iter().map(|entry| entry.present(cx)).collect();
             self.open_chat.extend(more, cx);
