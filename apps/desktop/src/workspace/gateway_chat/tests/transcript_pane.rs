@@ -130,10 +130,11 @@ fn an_entry_added_alone_gets_its_row_in_the_list(cx: &mut TestAppContext) {
     assert_eq!(items, entries_now + 1, "the new entry has its row");
 }
 
-/// A streamed token reaches the transcript through the chat's entries, not by telling the main area to draw again.
-/// GPUI draws the transcript's parents with it, so the main area still draws the frame.
+/// A streamed token reaches the transcript through the answer's text view once its text is parsed, not through the
+/// chat's entries and not by telling the main area to draw again. GPUI draws the transcript's parents with it, so the
+/// main area still draws the frame.
 #[gpui_kit::test]
-fn a_streamed_token_tells_the_entries_and_not_the_main_area(cx: &mut TestAppContext) {
+fn a_streamed_token_tells_the_answer_and_not_the_entries_or_the_main_area(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
     let probe = Probe::new();
     let (workspace, cx) = fixture(cx, &probe);
@@ -164,10 +165,14 @@ fn a_streamed_token_tells_the_entries_and_not_the_main_area(cx: &mut TestAppCont
     cx.run_until_parked();
     let (main_told, entries_told) = told.get();
     assert_eq!(main_told, 0, "the token does not tell the main area");
-    assert!(entries_told > 0, "the token tells the entries");
-    assert!(
-        drawn::count(Region::ChatTranscript) > transcript,
-        "the transcript draws the token"
+    assert_eq!(
+        entries_told, 0,
+        "the token only adds text: the answer's text view tells the transcript"
+    );
+    assert_eq!(
+        drawn::count(Region::ChatTranscript),
+        transcript + 1,
+        "the transcript draws the token once, with its text parsed"
     );
     assert!(
         drawn::count(Region::Center) > main,
@@ -181,4 +186,52 @@ fn a_streamed_token_tells_the_entries_and_not_the_main_area(cx: &mut TestAppCont
             .map(|entry| entry.streamed.clone())
     });
     assert_eq!(shown.as_deref(), Some("An answer"));
+}
+
+/// A token that changes more than the answer's text still tells the entries: the first text after a web search ends
+/// the search's line.
+#[gpui_kit::test]
+fn a_token_that_ends_a_web_search_tells_the_entries(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (workspace, cx) = fixture(cx, &probe);
+    let a = ask(&workspace, cx, &probe, "Question");
+    named(&probe, &a, "a");
+    delta(&probe, &a, "An");
+    probe.reply(&a, crate::gateway::Event::SearchingWeb { turn: a.turn });
+    cx.run_until_parked();
+    let entries = workspace.read_with(cx, |workspace, _| workspace.open_chat.entries_entity().clone());
+    let told = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _watch = cx.update(|_, cx| {
+        let told = told.clone();
+        cx.observe(&entries, move |_, _| told.set(told.get() + 1))
+    });
+
+    delta(&probe, &a, " answer");
+    cx.run_until_parked();
+    assert!(told.get() > 0, "the entries are told the search ended");
+    let searching = workspace.read_with(cx, |workspace, cx| {
+        workspace.open_chat.entries(cx).last().map(|entry| entry.searching_web)
+    });
+    assert_eq!(searching, Some(false));
+}
+
+/// The transcript follows the streaming answer's text view, and lets it go when the answer ends.
+#[gpui_kit::test]
+fn the_transcript_follows_only_the_streaming_answer(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (workspace, cx) = fixture(cx, &probe);
+    let a = ask(&workspace, cx, &probe, "Question");
+    named(&probe, &a, "a");
+    delta(&probe, &a, "An");
+    cx.run_until_parked();
+    let following = |workspace: &gpui_kit::Entity<crate::workspace::Workspace>,
+                     cx: &mut gpui_kit::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| workspace.transcripts.chat_follows_answer(cx))
+    };
+    assert!(following(&workspace, cx), "the streaming answer is followed");
+    complete(&probe, &a, "An answer");
+    cx.run_until_parked();
+    assert!(!following(&workspace, cx), "an ended answer is not");
 }

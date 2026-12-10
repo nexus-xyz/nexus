@@ -194,6 +194,12 @@ pub mod renders {
         sidebar: u64,
         /// How long each `Workspace::render` took, in microseconds.
         workspace_us: Vec<u32>,
+        /// How long each draw of the main area's pane and of the chat's transcript took, in microseconds.
+        main_us: Vec<u32>,
+        chat_us: Vec<u32>,
+        /// The composer's draws, and how long each took in microseconds.
+        composer: u64,
+        composer_us: Vec<u32>,
         last: Option<Instant>,
     }
 
@@ -205,25 +211,41 @@ pub mod renders {
             main: 0,
             sidebar: 0,
             workspace_us: Vec::new(),
+            main_us: Vec::new(),
+            chat_us: Vec::new(),
+            composer: 0,
+            composer_us: Vec::new(),
             last: None,
         };
 
         fn summary(&mut self) -> String {
-            self.workspace_us.sort_unstable();
-            let total: u64 = self.workspace_us.iter().map(|&us| u64::from(us)).sum();
             format!(
-                "Workspace {} times ({} synced, {:.2} ms in its render, p50 {:.2} ms, p95 {:.2} ms a frame), the chat \
-                 transcript {}, the main area {} and the sidebar {}",
+                "Workspace {} times ({} synced, {}), the chat transcript {} ({}), the main area {} ({}), the \
+                 composer {} ({}) and the sidebar {}",
                 self.workspace,
                 self.synced,
-                total as f64 / 1000.0,
-                percentile(&self.workspace_us, 50) as f64 / 1000.0,
-                percentile(&self.workspace_us, 95) as f64 / 1000.0,
+                timing(&mut self.workspace_us),
                 self.chat,
+                timing(&mut self.chat_us),
                 self.main,
+                timing(&mut self.main_us),
+                self.composer,
+                timing(&mut self.composer_us),
                 self.sidebar
             )
         }
+    }
+
+    /// The total, p50 and p95 of `us` in milliseconds, for a summary line.
+    fn timing(us: &mut [u32]) -> String {
+        us.sort_unstable();
+        let total: u64 = us.iter().map(|&us| u64::from(us)).sum();
+        format!(
+            "{:.2} ms in its render, p50 {:.2} ms, p95 {:.2} ms a frame",
+            total as f64 / 1000.0,
+            percentile(us, 50) as f64 / 1000.0,
+            percentile(us, 95) as f64 / 1000.0,
+        )
     }
 
     /// The `p`th percentile of sorted `values` (nearest rank), 0 when empty.
@@ -262,25 +284,52 @@ pub mod renders {
         REPLY_COUNTING.load(Ordering::Relaxed) || BURSTS.load(Ordering::Relaxed)
     }
 
-    /// Times one `Workspace::render`: hold it for the whole render.
-    pub struct WorkspaceRender(Option<Instant>);
+    /// Which view's render a [`Timed`] guard counts.
+    #[derive(Clone, Copy)]
+    enum Timer {
+        Workspace,
+        Main,
+        Chat,
+        Composer,
+    }
 
-    impl Drop for WorkspaceRender {
+    /// Times one render: hold it for the whole render. It is counted and timed when it drops.
+    #[must_use]
+    pub struct Timed(Option<(Timer, Instant)>);
+
+    impl Drop for Timed {
         fn drop(&mut self) {
-            if let Some(start) = self.0 {
+            if let Some((timer, start)) = self.0 {
                 let us = u32::try_from(start.elapsed().as_micros()).unwrap_or(u32::MAX);
-                count(|tally| {
-                    tally.workspace += 1;
-                    tally.workspace_us.push(us);
+                count(|tally| match timer {
+                    Timer::Workspace => {
+                        tally.workspace += 1;
+                        tally.workspace_us.push(us);
+                    }
+                    Timer::Main => {
+                        tally.main += 1;
+                        tally.main_us.push(us);
+                    }
+                    Timer::Chat => {
+                        tally.chat += 1;
+                        tally.chat_us.push(us);
+                    }
+                    Timer::Composer => {
+                        tally.composer += 1;
+                        tally.composer_us.push(us);
+                    }
                 });
             }
         }
     }
 
-    /// `Workspace::render` runs: it is counted and timed when the returned guard drops.
-    #[must_use]
-    pub fn workspace() -> WorkspaceRender {
-        WorkspaceRender(counting().then(Instant::now))
+    fn timed(timer: Timer) -> Timed {
+        Timed(counting().then(|| (timer, Instant::now())))
+    }
+
+    /// `Workspace::render` runs.
+    pub fn workspace() -> Timed {
+        timed(Timer::Workspace)
     }
 
     /// `Workspace::render` brought its derived state up to date this frame.
@@ -288,9 +337,9 @@ pub mod renders {
         count(|tally| tally.synced += 1);
     }
 
-    /// The chat's transcript drew.
-    pub fn chat() {
-        count(|tally| tally.chat += 1);
+    /// The chat's transcript draws.
+    pub fn chat() -> Timed {
+        timed(Timer::Chat)
     }
 
     /// The sidebar drew.
@@ -298,9 +347,14 @@ pub mod renders {
         count(|tally| tally.sidebar += 1);
     }
 
-    /// The main area's pane drew.
-    pub fn main() {
-        count(|tally| tally.main += 1);
+    /// The composer draws.
+    pub fn composer() -> Timed {
+        timed(Timer::Composer)
+    }
+
+    /// The main area's pane draws.
+    pub fn main() -> Timed {
+        timed(Timer::Main)
     }
 
     /// A message was sent: count from zero.

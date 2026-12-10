@@ -54,6 +54,14 @@ impl Transcripts {
     }
 }
 
+#[cfg(test)]
+impl Transcripts {
+    /// The chat's transcript follows a streaming answer's text view.
+    pub(super) fn chat_follows_answer(&self, cx: &App) -> bool {
+        self.chat.read(cx).follows_answer()
+    }
+}
+
 impl Workspace {
     /// A transcript's pane, cached, where the transcript's area was: the room the column leaves it (`flex_1`, and no
     /// less than nothing).
@@ -148,7 +156,7 @@ impl Render for Pane {
                 Region::Sidebar | Region::Composer | Region::TitleBar => div().into_any_element(),
                 // A row the size of the pane, so a view that grows with `flex_1` fills it.
                 Region::Center => {
-                    crate::measure::renders::main();
+                    let _timed = crate::measure::renders::main();
                     div()
                         .flex()
                         .size_full()

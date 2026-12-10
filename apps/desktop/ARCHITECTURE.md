@@ -109,9 +109,13 @@ Where step 3 stands for the chat:
   builds its views with the same `cx`.
 - `OpenChat`'s methods notify the entries when they change, and the transcript view observes them.
 - The chat's list follows the entries in the transcript view's draw (`Workspace::sync_chat_list`), not in the main area's.
-- A streamed token notifies the entries, not the main area. GPUI still draws a notified view's parents, so the main
-  area draws with the transcript.
+- A streamed token notifies neither the entries nor the main area when it only adds text to the answer.
+  The answer's text view parses the text in the background and notifies when it lands.
+  The transcript view observes the streaming answer's text view, so one token draws one frame, not two.
+  GPUI still draws a notified view's parents, so the main area draws with the transcript.
+- Measure with `frame_cost_streaming` (`gateway_chat/tests/frame_cost.rs`).
 - Next: make the main area's own draw cheap, so a token costs the transcript's draw and little more.
+  The composer is the biggest part left. It is not cached, because its height follows its content.
 
 Where moving methods out of `workspace/mod.rs` stands:
 
