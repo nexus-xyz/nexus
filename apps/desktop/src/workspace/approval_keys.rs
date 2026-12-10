@@ -140,7 +140,7 @@ impl Workspace {
 
     /// Note a key in the composer: a request that appears right after it does not take the next Enter.
     pub(super) fn note_composer_key(&self, window: &Window, cx: &App) {
-        if self.composer.focus_handle(cx).is_focused(window) {
+        if self.composer.text.focus_handle(cx).is_focused(window) {
             LAST_TYPED.with(|last| last.set(Some(Instant::now())));
         }
     }

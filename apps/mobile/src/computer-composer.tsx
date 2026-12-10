@@ -1,8 +1,13 @@
 import { router, useNavigation } from "expo-router";
 import { DrawerActions } from "expo-router/react-navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ComponentRef } from "react";
 import { ActivityIndicator, Alert, Keyboard, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { ScreenKeyboardAvoidingView } from "./screen-keyboard";
+import { useScreenFocused } from "./screen-focus";
+import { useFocusOnOpen } from "./focus-on-open";
+import Reanimated from "react-native-reanimated";
+import { OPENING } from "./motion";
+import { OpeningMark, useArrival, useOpening } from "./opening";
 import { availableBranches, projectEffortUnknown, projectRoutes, replacesProjectEffort, validSelection, type ComputerSession } from "./computer-session";
 import { useAuth, useCore } from "./auth";
 import { useComputerSession, useComputerState } from "./computers";
@@ -19,10 +24,11 @@ import { isComputerAgent } from "@nexus/kit/computer-sessions";
 import { Icon } from "./icon";
 import { agentName } from "./code-sessions";
 import { failureTitle } from "./connection-errors";
+import { issueText, linkStateText, linkStateWords } from "./computer-status";
+import { useComputerLinkState } from "./use-computer-links";
 import { greeting } from "./greeting";
 import { haptic } from "./haptics";
 import { Blank } from "./list";
-import { NexusMark } from "./nexus-mark";
 import { RunOn } from "./run-on";
 import { Sheet, SheetTitle } from "./sheet";
 import { SidebarButton, TopBar } from "./top-bar";
@@ -49,6 +55,8 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
   const theme = useTheme();
   const navigation = useNavigation();
   const [focused, setFocused] = useState(false);
+  const input = useRef<ComponentRef<typeof TextInput>>(null);
+  const screenFocused = useScreenFocused();
   const [lines, setLines] = useState(1);
   const [picker, setPicker] = useState<"summary" | "project" | "branch" | "model" | "effort" | "payer" | null>(null);
   const [pickerQuery, setPickerQuery] = useState("");
@@ -57,9 +65,13 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
   const [prefilling, setPrefilling] = useState(Boolean(startProject));
   const computer = state.computers.find((c) => c.computerId === computerId);
   const project = state.projects.find((p) => p.id === state.projectId);
+  // The computer's device link, once open or tried: its words replace the presence's (asleep, or why it can't be reached).
+  const link = useComputerLinkState(computerId);
   const reach = computer ? session.reach(computer) : "offline";
   const awake = reach === "awake";
-  const reachText = awake ? "Awake" : reach === "off" ? "Remote control off" : "Offline";
+  const linkWords = reach !== "off" && link ? linkStateWords(link) : undefined;
+  const reachText = linkWords ?? (awake ? "Awake" : reach === "off" ? "Remote control off" : "Offline");
+  const linkProblem = reach !== "off" && link && (link.kind === "asleep" || link.kind === "error") ? linkStateText(link, computer?.name ?? "this computer") : undefined;
   useEffect(() => {
     if (!state.loaded || initialized.current === session) return;
     initialized.current = session;
@@ -109,24 +121,33 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
   const shownBranches = branches?.filter(nameContains);
   const choiceValid = !selection || !!project && validSelection(project, state.agents, selection);
   const disabled = prefilling || state.unreadable || !state.loaded || !awake || !project || !state.draft.trim() || busy || !choiceValid || blocked || branchBlocked;
-  const unreachable = reach === "off" ? `Turn on Remote control on ${computer?.name ?? "this computer"}.` : "Waiting for this computer. Reconnects automatically when Nexus is available.";
+  const unreachable = !computer && state.problem ? issueText(state.problem) : linkProblem ? linkProblem : reach === "off" ?`Turn on Remote control on ${computer?.name ?? "this computer"}.` : "Waiting for this computer. Reconnects automatically when Nexus is available.";
   const notice = state.unreadable ? "This phone couldn't open its saved draft for this computer. Discard it to start again. A request it held may already have run." : state.error ?? state.notice ?? (!awake ? unreachable : branchBlocked ? "Review your starting branch before sending." : !choiceValid ? "Choices changed. Review Who pays and Model before starting." : blocked ? "This project’s reasoning effort is set on the computer. Choose a reasoning effort before starting." : null);
   const projectNotice = prefilling && !busy && state.projects.length
     ? state.projects.some((project) => project.name.trim() === startProject)
       ? `Confirm the project to start a session in ${startProject}.`
       : `${startProject} isn't in this computer's saved projects. Choose a project to continue.`
     : null;
+  // The first new session or chat a launch shows plays the app's opening. Ready to type as it opens, after the opening,
+  // as a new chat is, once the computer's draft has loaded and no sheet is open.
+  const opening = useOpening(true);
+  const wordsArrive = useArrival(opening, OPENING.textAt, OPENING.text, OPENING.textRise);
+  const dockArrives = useArrival(opening, OPENING.dockAt, OPENING.dock, OPENING.dockRise);
+  useFocusOnOpen(input, state.loaded && !state.unreadable && !busy && picker === null && screenFocused, opening.playing ? OPENING.afterSplash + OPENING.total : undefined);
   const payerKind = route?.payer ?? project?.payer?.kind;
   const payerText = payerKind === "plan" ? "Plan" : payerKind === "apiKey" ? "API key" : payerKind === "gateway" ? "Nexus" : "Who pays";
   return <ScreenKeyboardAvoidingView style={[styles.screen, { backgroundColor: theme.screen }]} behavior="padding">
     <NativeSessionHeader title="New session" origin={computer?.name ?? "Computer"} status={reachText} onSidebar={() => navigation.dispatch(DrawerActions.openDrawer())} onDetails={() => { Keyboard.dismiss(); setPicker("summary"); }} />
     <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
-      <View style={styles.mark}><NexusMark size={40} /></View>
-      <Text style={[styles.title, { color: theme.foreground }]} accessibilityRole="header">{greeting(name)}</Text>
-      <Text style={[styles.description, { color: theme.muted }]}>{computer?.name ?? "Your computer"} · {reachText}</Text>
+      {/* Assembled 40 pt under its place, the middle of the mark and the words under it. */}
+      <View style={styles.mark}><OpeningMark opening={opening} size={40} lift={40} /></View>
+      <Reanimated.View style={wordsArrive}>
+        <Text style={[styles.title, { color: theme.foreground }]} accessibilityRole="header">{greeting(name)}</Text>
+        <Text style={[styles.description, { color: theme.muted }]}>{computer?.name ?? "Your computer"} · {reachText}</Text>
+      </Reanimated.View>
       <HistorySuggestions />
     </ScrollView>
-    <View>
+    <Reanimated.View style={dockArrives}>
       {notice || projectNotice ? <View style={styles.status}><Text accessibilityLiveRegion="polite" numberOfLines={2} style={[styles.notice, { color: state.error ? theme.danger : theme.muted }]}>{notice ?? projectNotice}</Text></View> : null}
       {state.unreadable ? <View style={styles.actions}><Pressable onPress={discard} style={styles.action} accessibilityRole="button"><Text style={[styles.label, { color: theme.foreground }]}>Discard saved draft</Text></Pressable></View> : null}
       {state.created && !state.created.ready ? <View style={styles.actions}>
@@ -140,9 +161,9 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
         {pending.state !== "uncertain" ? <Pressable onPress={() => void session.retry()} style={styles.action} accessibilityRole="button"><Text style={[styles.label, { color: theme.foreground }]}>Check request</Text></Pressable> : null}
         {pending.state === "uncertain" || session.now() >= pending.envelope.expiresAt ? <Pressable onPress={dismiss} style={styles.action} accessibilityRole="button"><Text style={[styles.label, { color: theme.muted }]}>Stop checking</Text></Pressable> : null}
       </View> : null}
-      <Composer theme={theme} halo={busy ? "working" : "waiting"} focused={focused} box={lines > 1}>
+      <Composer theme={theme} focused={focused} box={lines > 1}>
         <View style={styles.sourceRow}><View style={styles.destination}><RunOn computerId={computerId} draft={state.draft} disabled={busy} /></View><SettingsChip label="Project" value={prefilling ? (startProject ?? "Choose project") : (project?.name ?? "Choose project")} disabled={busy} onPress={() => setPicker("project")} /></View>
-        <TextInput editable={state.loaded && !state.preparing && pending?.kind !== "startSession" && !state.created} value={state.draft} onChangeText={(value) => session.setDraft(value)} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+        <TextInput ref={input} editable={state.loaded && !state.preparing && pending?.kind !== "startSession" && !state.created} value={state.draft} onChangeText={(value) => session.setDraft(value)} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
           onContentSizeChange={(event) => setLines(linesOf(event.nativeEvent.contentSize.height - INPUT_PAD))}
           multiline scrollEnabled textAlignVertical="top" placeholder={agent ? `Ask ${agent}…` : "Build anything"} placeholderTextColor={theme.muted} accessibilityLabel="Message for computer" style={[composerControls.input, { color: theme.foreground }]} />
         <View style={styles.toolbar}>
@@ -154,7 +175,7 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
           <ComposerSend theme={theme} onPress={() => { haptic("send"); void session.start(); }} disabled={disabled} loading={busy} label="Start session" />
         </View>
       </Composer>
-    </View>
+    </Reanimated.View>
     <Sheet visible={picker !== null} onClose={() => setPicker(null)}><SheetTitle>{picker === "project" ? "Saved project" : picker === "branch" ? "Starting branch" : picker === "model" ? "Model" : picker === "effort" ? "Reasoning effort" : picker === "payer" ? "Who pays" : "New session settings"}</SheetTitle>
       <ScrollView key={picker} style={{ maxHeight: height * 0.7 }} keyboardShouldPersistTaps="handled">
       {picker === "summary" ? <><SessionDetails title="New session" origin={computer?.name ?? "Computer"} project={project?.name} agent={settings ? agentName(settings.agent) : undefined} />

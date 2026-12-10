@@ -3,9 +3,11 @@
 use super::super::code_dock::text_button;
 use super::super::glyph;
 use super::super::sidebar::small_button;
+use super::subsession_controls;
 use super::*;
 use crate::crew_route::route_of;
 use crate::palette::Palette;
+use crate::ui::format::usd_flat;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
@@ -48,8 +50,20 @@ pub(super) fn tabular() -> FontFeatures {
     FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
 }
 
-pub(super) fn usd(value: f64) -> String {
-    format!("${value:.2}")
+/// A row's Stop: a small square that names what it stops in its tooltip.
+fn stop_square(id: &str, tip: String, p: Palette) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(format!("crew-stop-{id}")))
+        .flex_none()
+        .size(px(22.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|s| s.bg(p.hover))
+        .child(div().size(px(8.)).rounded(px(1.5)).bg(p.muted))
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
 }
 
 /// A node's state as a mark in a 14px box (Nexus UI `status-mark.tsx`): shape tells the state, hue tells the route.
@@ -334,7 +348,7 @@ impl Workspace {
         };
         let meta = (!lead)
             .then(|| match node.cost_usd {
-                Some(cost) => Some(usd(cost)),
+                Some(cost) => Some(usd_flat(cost)),
                 None if live => Some(crew_fold::elapsed(
                     (node.ended_at.unwrap_or(crate::code::now_ms()) - node.started_at).max(0),
                 )),
@@ -415,6 +429,7 @@ impl Workspace {
                     .child(crew_mark(node, route, p))
                     .child(name)
                     .child(word)
+                    .children(self.subsession_stop(node, p, cx))
                     .child(glyph(Lucide::ChevronRight, p.faint).size(px(14.))),
             );
         if line.is_some() || meta.is_some() {
@@ -565,22 +580,10 @@ impl Workspace {
             .when_some(stop, |row, task| {
                 let title = node.title.clone();
                 row.child(
-                    div()
-                        .id(SharedString::from(format!("crew-stop-{id}")))
-                        .flex_none()
-                        .size(px(22.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(p.hover))
-                        .child(div().size(px(8.)).rounded(px(1.5)).bg(p.muted))
-                        .tooltip(move |window, cx| Tooltip::new(format!("Stop {title}")).build(window, cx))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.agent_action("wb_task_stop", json!({"threadId": thread, "taskId": task}), false, cx);
-                        })),
+                    stop_square(&id, format!("Stop {title}"), p).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.agent_action("wb_task_stop", json!({"threadId": thread, "taskId": task}), false, cx);
+                    })),
                 )
             })
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -590,6 +593,25 @@ impl Workspace {
                 this.open_agent_detail(id.clone(), cx);
             }))
             .into_any_element()
+    }
+
+    /// A subsession row's Stop (`subsession_controls::row_stop`): the person's Stop on that session, which reaches the
+    /// subsessions it started too. The lead's turn goes on.
+    fn subsession_stop(&self, node: &AgentNode, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let session = subsession_controls::session_of(node)?;
+        let session = subsession_controls::row_stop(node, self.runs(session).is_some())?;
+        let tip = format!("Stop {} and the subsessions it started", node.title);
+        Some(
+            stop_square(&node.id, tip, p)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(runs) = this.runs(&session) {
+                        runs.stop(session.clone());
+                    }
+                    cx.notify();
+                }))
+                .into_any_element(),
+        )
     }
 
     /// The session's cost split by who spent it: a 4px bar in route hues, named in its tooltip. The Session fact above
@@ -602,7 +624,7 @@ impl Workspace {
         }
         let named = shares
             .iter()
-            .map(|share| format!("{} {}", share.label, usd(share.usd)))
+            .map(|share| format!("{} {}", share.label, usd_flat(share.usd)))
             .collect::<Vec<_>>()
             .join(" · ");
         let mut bar = h_flex()

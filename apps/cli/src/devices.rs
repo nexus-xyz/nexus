@@ -1,15 +1,15 @@
 //! `nexus devices`: this computer as a trusted device for end-to-end encrypted session sync, as Settings ›
 //! Devices pairs the desktop app and a browser (the key directory ADR's I2 to I4). When Gateway trusts every device the
 //! person signs in on (`trust: "gateway"`), signing in registers this computer (`this_computer.rs`), and `pair` only
-//! registers it and finishes. `trust gateway` is the opt-in of a computer that relied on approvals. Under approvals,
-//! `pair` registers this computer's
-//! key (`device_key.rs`) and shows its 16-character code and a QR code; the person approves it from a device that is
-//! already trusted, which compares the code itself. Gateway is not trusted for that check. Then the person compares the
+//! registers it and finishes. Every computer keeps asking for approvals until `trust gateway`, the person's opt-in.
+//! Under approvals, `pair` registers this computer's key (`device_key.rs`) and shows its 16-character code and a QR
+//! code; the person approves it from a device that is already trusted, which compares the code itself. Gateway is not trusted for that check. Then the person compares the
 //! approver's code the other way (threat model S1): Gateway names the approver, so this computer locks no
 //! content key until the person confirms it. `list` and `revoke` work on the person's devices; a revocation is signed
 //! with this computer's key. `org-key` pins the organization's recovery key by its fingerprint (ADR I7, threat model
 //! S12): under `user_and_org`, this computer locks sessions for that key only once the person confirms it.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use nexus_client::e2e::{self, DeviceKey};
@@ -27,7 +27,7 @@ use crate::style::{Style, ago, col, list, pad_end, rows_of};
 pub const DEVICES_COMMANDS: &[(&str, &str)] = &[
     (
         "list [--json]",
-        "Your devices for encrypted session sync, oldest first: this computer, each one's state and pairing code",
+        "Your devices for encrypted session sync, oldest first: this computer, each one's state and pairing code, when each last controlled this computer, and when each phone was last seen in the Nexus app",
     ),
     (
         "pair [--name N] [--new] [--no-wait] [--approver-code C] [--json]",
@@ -43,11 +43,11 @@ pub const DEVICES_COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "control [on|off] [--json]",
-        "Phone control for this computer's `nexus claude` and `nexus codex` sessions. When Gateway trusts every device you sign in on, it is on until you turn it off. Otherwise it is off until you turn it on. With no setting, says where it stands",
+        "Phone control for this computer's `nexus claude` and `nexus codex` sessions. It is off until you turn it on. With no setting, says where it stands",
     ),
     (
         "trust [gateway] [--json]",
-        "Whether this computer follows Gateway's device trust. A computer that approved devices before keeps asking for approvals until you run `nexus devices trust gateway`",
+        "Whether this computer follows Gateway's device trust. This computer keeps asking for approvals until you run `nexus devices trust gateway`",
     ),
     (
         "serve [--install] [--uninstall] [--json]",
@@ -55,7 +55,7 @@ pub const DEVICES_COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "phone [list|revoke <device-id>] [--json]",
-        "Connect a phone to this computer, as the desktop's Connect phone does: scan the QR code with the phone's Connect a computer screen, compare its code and approve it here. When your org approves new devices, `nexus devices serve` answers only the phones you connected. `list` shows them and `revoke` disconnects one",
+        "Connect a phone to this computer, as the desktop's Connect phone does: scan the QR code with the phone's Connect a computer screen, compare its code and approve it here. When your org approves new devices, `nexus devices serve` answers only the phones you connected. `list` shows every trusted device that can control this computer: whether you connected it here, when it was last used here and when it was last seen. `revoke` disconnects one you connected",
     ),
     (
         "folders [add|remove] [folder] [--json]",
@@ -181,15 +181,38 @@ fn devices(cmd: &Cmd) -> Result<Vec<Value>> {
     Ok(a(&answer, "devices").to_vec())
 }
 
+/// When each device last said it is here, on this computer's clock. An older Gateway (404) or a failed read
+/// gives none: the list shows no time.
+pub(crate) fn last_seen(cmd: &Cmd, now: i64) -> HashMap<String, i64> {
+    cmd.core
+        .get(nexus_client::devices::PRESENCE)
+        .map(|answer| nexus_client::devices::last_seen(&answer, now))
+        .unwrap_or_default()
+}
+
+/// The "Last seen" cell: `online` within the last minute, else how long ago as "Last used here" says it; "-" for a
+/// device that never said it is here.
+pub(crate) fn seen_text(seen: Option<i64>, now: i64) -> String {
+    match seen {
+        None => "-".into(),
+        Some(seen) if nexus_client::devices::online(seen, now) => "online".into(),
+        Some(seen) => nexus_workbench::session_sync::control::ago(seen, now),
+    }
+}
+
 fn list_devices(cmd: &Cmd) -> Result<i32> {
     let style = cmd.style;
     let key = crate::device_key::stored(cmd.ctx, &cmd.config.url)?;
     let listed = devices(cmd)?;
+    let now = nexus_workbench::now_ms();
+    let seen = last_seen(cmd, now);
     let mine = key
         .as_ref()
         .and_then(|key| listed.iter().find(|device| is_mine(device, key)))
         .and_then(|device| s(device, "id"))
         .map(String::from);
+    let used = last_used_here(cmd.ctx);
+    let used_at = |device: &Value| s(device, "id").and_then(|id| used.get(id)).copied();
     if cmd.json {
         let devices: Vec<Value> = listed
             .iter()
@@ -197,6 +220,12 @@ fn list_devices(cmd: &Cmd) -> Result<i32> {
                 let mut device = device.clone();
                 device["status"] = json!(status(&device));
                 device["code"] = json!(code_of(&device));
+                if let Some(at) = used_at(&device) {
+                    device["lastUsedAt"] = json!(at);
+                }
+                let at = s(&device, "id").and_then(|id| seen.get(id)).copied();
+                device["lastSeenAt"] = json!(at);
+                device["online"] = json!(at.is_some_and(|at| nexus_client::devices::online(at, now)));
                 device
             })
             .collect();
@@ -219,18 +248,29 @@ fn list_devices(cmd: &Cmd) -> Result<i32> {
             } else {
                 js_string(device.get("name"))
             };
+            let last = seen_text(seen.get(&id).copied(), now);
             vec![
                 name,
                 id,
                 status(device),
                 code_of(device).map(|code| grouped(&code)).unwrap_or_default(),
                 ago(s(device, "createdAt").unwrap_or("")),
+                last_used_cell(used_at(device), now),
+                last,
             ]
         })
         .collect();
     cmd.lines(list(
         style,
-        &[col("Device"), col("Id"), col("State"), col("Code"), col("Added")],
+        &[
+            col("Device"),
+            col("Id"),
+            col("State"),
+            col("Code"),
+            col("Added"),
+            col("Last used here"),
+            col("Last seen"),
+        ],
         rows_of(rows),
         None,
     ));
@@ -239,6 +279,23 @@ fn list_devices(cmd: &Cmd) -> Result<i32> {
     }
     cmd.lines(crate::devices_serve::Status::of(cmd.ctx).lines(style));
     Ok(0)
+}
+
+/// When each device last had something run on this computer: a phone command or request that the desktop app,
+/// `nexus devices serve` or a `nexus claude` run verified and ran. Read only from their local files
+/// (`control_records`), the latest of each device. Every account's: the listings name only the person's own devices.
+pub(crate) fn last_used_here(ctx: &crate::Context) -> HashMap<String, i64> {
+    let places = crate::devices_serve::Places::of(ctx);
+    let files: Vec<_> = [Some(places.store()), Some(places.log), places.desktop]
+        .into_iter()
+        .flatten()
+        .collect();
+    nexus_workbench::session_sync::control_records::last_used(&files, None)
+}
+
+/// The "Last used here" cell: how long ago, or "-" for a device that never controlled this computer.
+pub(crate) fn last_used_cell(at: Option<i64>, now: i64) -> String {
+    at.map_or_else(|| "-".into(), |at| nexus_workbench::session_sync::control::ago(at, now))
 }
 
 /// This computer's default name in the person's devices.
@@ -441,7 +498,7 @@ fn pair_with_gateway(cmd: &Cmd, gateway: &str, directory: &Value) -> Result<i32>
     ));
     if !follows {
         return Err(CliError::hint(
-            "This computer keeps asking for approvals, and Gateway now trusts every device you sign in on.",
+            "This computer keeps asking for approvals, and Gateway trusts every device you sign in on.",
             crate::this_computer::OPT_IN,
         )
         .into());
@@ -452,8 +509,8 @@ fn pair_with_gateway(cmd: &Cmd, gateway: &str, directory: &Value) -> Result<i32>
     Ok(0)
 }
 
-/// `nexus devices trust [gateway]`: whether this computer follows Gateway's device trust. A computer that relied on
-/// approvals keeps them when Gateway starts to trust every device. `gateway` is the person's opt-in, as the desktop's
+/// `nexus devices trust [gateway]`: whether this computer follows Gateway's device trust. Every computer keeps
+/// approvals when Gateway trusts every device, a new one too. `gateway` is the person's opt-in, as the desktop's
 /// Settings › Devices › Trust Gateway's list is. Then this computer registers, as a sign-in does.
 fn trust_command(args: &[String], cmd: &Cmd) -> Result<i32> {
     let style = cmd.style;
@@ -515,16 +572,16 @@ fn trust_command(args: &[String], cmd: &Cmd) -> Result<i32> {
                 style.ok
             ));
             cmd.out(style.dim(
-                "Every device Gateway lists can read your synced sessions and control this computer. Revoke one with `nexus devices revoke`.",
+                "Every device Gateway lists can read your synced sessions. Phone control stays off until you run `nexus devices control on`. Revoke a device with `nexus devices revoke`.",
             ));
         }
         (DeviceTrust::Gateway, DeviceTrust::Approvals) => {
             cmd.out(format!(
-                "{} Gateway now trusts every device you sign in on, with no approval. This computer keeps asking for approvals until you choose otherwise.",
+                "{} Gateway trusts every device you sign in on, with no approval. This computer keeps asking for approvals until you choose otherwise.",
                 style.info
             ));
             cmd.out(style.dim(&format!(
-                "{} Then every device Gateway lists can read your synced sessions and control this computer.",
+                "{} Then every device Gateway lists can read your synced sessions.",
                 crate::this_computer::OPT_IN
             )));
         }
@@ -929,6 +986,24 @@ fn revoke(target: Option<&str>, cmd: &Cmd) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn last_seen_reads_online_within_a_minute_else_how_long_ago() {
+        let now = 100_000_000;
+        assert_eq!(seen_text(Some(now - 30_000), now), "online");
+        assert_eq!(seen_text(Some(now - 5 * 60_000), now), "5 min ago");
+        assert_eq!(seen_text(Some(now - 3 * 3_600_000), now), "3 h ago");
+        assert_eq!(seen_text(Some(now - 2 * 86_400_000), now), "2 days ago");
+        assert_eq!(seen_text(None, now), "-", "a device that never said it is here");
+    }
+
+    #[test]
+    fn the_list_says_when_each_device_last_controlled_this_computer() {
+        let now = 30 * 60 * 60_000;
+        assert_eq!(last_used_cell(None, now), "-");
+        assert_eq!(last_used_cell(Some(now - 3 * 60_000), now), "3 min ago");
+        assert_eq!(last_used_cell(Some(now - 2 * 60 * 60_000), now), "2 h ago");
+    }
 
     #[test]
     fn vault_exports_compute_the_protocol_fingerprint_without_gateway_input() {

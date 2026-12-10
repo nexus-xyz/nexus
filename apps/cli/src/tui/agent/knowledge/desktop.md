@@ -31,9 +31,7 @@ Chats restore saved images and files. **Retry attachments** retries missing ones
 - Local code previews offer Open in editor.
 - Local Code Files detach/return with filters and previews. Fresh reads and agent completion refresh files; HTML/video restart.
 - Local Code Commands detach/return with history, search, terminal output and pending actions. Running processes keep their original owner.
-- Primary CEF tabs, Back/Forward, Settings positions and Gateway chats/queues survive close/reopen.
-  Local Code CEF tabs detach/return with pages/history. Tools/approvals keep their source/session; parked calls pause.
-  Identity/credential changes and quit clear owners. Servo/popups are excluded. Live platform acceptance remains pending.
+- See `desktop-sessions` for browser state across sessions.
 
 ## What the app shows from your work
 
@@ -42,45 +40,51 @@ Chats restore saved images and files. **Retry attachments** retries missing ones
 - Images/videos saved under `.nexus/artifacts/` show inline when linked: `![Login page](.nexus/artifacts/login.png)`.
 - Before saving the first file, add `.nexus/artifacts/` to the file named by `git rev-parse --git-path info/exclude`. Leave `.gitignore` unchanged.
 - This folder holds UI previews. Nexus Artifacts are shared chats and pages.
-- You have no screenshot tool. Use the workspace's (its browser tests), or ask the person to send one from the Browser tab.
+- You have no screenshot tool. Use the workspace's (its browser tests), or ask the person for one from the Browser tab.
 
 ## The app's tools
 
+This table covers sessions on this computer or a remote server linked to Desktop.
 Your prompt lists the available MCP servers.
 
 | Server | Tools | Who gets it |
 | --- | --- | --- |
-| `nexus_app` | Subsessions: `start_session`, `message_session`, `wait_sessions`, `list_sessions`, `list_projects`, `stop_session`. Schedules: `schedule_session`, `list_schedules`, `cancel_schedule`. The Terminal tab: `terminal_run`, `terminal_read` and the other `terminal_` tools | Claude Code, Codex and you |
-| `nexus_browser` | The Browser tab: `browser_open`, `browser_read`, `browser_click`, `browser_type`, `browser_screenshot` and more | Claude Code and Codex. Not you yet |
-| `nexus` | Nexus itself: publish a page with `createPage` and `writePageVersion`, and more | Claude Code and Codex. Not you yet |
-| The person's own servers, from Settings | Their tools | Claude Code and Codex. Not you yet |
+| `nexus_app` | Subsessions and schedules (below) | Every agent and you; Antigravity 1.5.24+ (sandbox: `report_to_parent` only) |
+| `nexus_app` | Terminal | Every agent but Antigravity, and you |
+| `nexus_browser` | The Browser tab: `browser_open`, `browser_read`, `browser_click`, `browser_screenshot` and more | Every agent but you |
+| `nexus` | Publish pages and call connectors. Shared memory on this computer | Every agent but you |
+| Settings servers | Antigravity, Grok and OpenCode take only local commands. OpenCode skips non-ASCII names | Every agent but you |
 
+- OpenCode asks for Nexus reads in Ask first and Accept edits. Allow them in Settings > Agents > OpenCode.
 - Full tool names are `mcp__<server>__<tool>`: `mcp__nexus_app__terminal_run`.
 - `terminal_run` runs a command in the session's Terminal tab, with its own exit status. Use it for a server that keeps running.
 - Asked to use the Browser tab, say you have no browser tools yet.
 
 ## Subsessions
 
-- On by default. Toggle one session in its title menu.
-- Settings > Code > Subsessions sets limits and the default. Saved project choices win.
-- Each uses a separate worktree. Use `wait_sessions` for results. If off, work here.
-- Enable cross-agent subsessions, on by default, lets one run another agent. Off Gateway, each agent needs a sign-in.
-- Enable cross-project subsessions, on by default, lets one run in another open, trusted project.
-- Start sessions another way only if asked.
-- Before you start, stop, archive or hand off a session, read `desktop-sessions`.
+A subsession is a session its parent started, in its own worktree; in a multi-repo folder, pass `repo`.
+
+- `start_session` starts one, `message_session` gives one a turn. Then end your turn: results arrive as messages.
+- `wait_sessions`: a short check, 60 seconds at most. `subscribe_session`: a child's next result.
+- `list_sessions`: yours, with status and limits. `list_projects`: where you can start one.
+- `stop_session` pauses one, `archive_session` cleans one up. `handoff_session` replaces this session, only when asked.
+- `schedule_session`, `list_schedules`, `cancel_schedule`: schedules. A subsession sends its parent news with `report_to_parent`.
+- On by default; toggle one session in its title menu. If off, work here.
+- Settings › This computer › Subsessions: limits, defaults (saved project choices win), cross-agent and cross-project switches, one switch per agent (Antigravity off). Off Gateway, each agent needs a sign-in.
+- Start sessions another way only if asked. Before you start, stop, archive or hand off a session, read `desktop-sessions`.
 
 ## The nexus CLI inside a session
 
 - Your model calls use the app's sign-in. A `nexus` command you run in the shell does not.
 - The shell CLI has its own saved sign-in. It can be another Gateway or organization, or signed out.
 - Reading with it is fine. Say which sign-in answered when it matters.
-- Before a command that publishes or changes something, run `nexus auth status`. Tell the person which organization it acts in, and go on only when they agree.
-- That is also how you publish a page while you have no page tools: write the file, check the sign-in, ask, then `nexus pages publish`.
+- Before a command that publishes or changes something, run `nexus auth status`. Tell the person which organization it acts in, and go on only if they agree.
+- With no page tools, publish a page that way: write the file, check the sign-in, ask, then `nexus pages publish`.
 
 ## Schedules
 
 - A schedule starts a session with its prompt on a project: every N minutes, at a time on chosen weekdays, or only when started.
-- The person manages schedules in Settings, under Projects and worktrees. An agent adds one with `schedule_session`.
+- The person manages schedules in Settings, under Projects and worktrees.
 - A schedule never runs above the permission mode of the agent that added it.
 
 ## From outside the app

@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -24,11 +24,11 @@ use crate::event::{Decision, Effort, Image, PermissionMode, Project, SessionAgen
 use crate::git::{self, PullRequestInfo};
 use crate::schedules::{ScheduleInput, ScheduleView, WebhookSecret};
 use crate::scripts::ProjectScript;
-use crate::store::{EventsPage, SearchHit};
+use crate::store::{EventsPage, SearchHit, Store};
 use crate::sync::Pull;
 use crate::{
     Changes, DiffSource, DiffTargets, Emit, GitState, NewReview, NewThread, NewWorktree, Result, ThreadPatch,
-    Workbench, cleanup, clone, cloud_setup, files, mentions, project_files,
+    Workbench, cleanup, clone, cloud_setup, files, mentions, project_env, project_files,
 };
 
 /// What the commands ask of the machine they run on.
@@ -168,6 +168,7 @@ pub struct UpdateArgs {
 /// The commands [`Api::call`] answers, as contract.ts names them.
 pub const COMMANDS: &[&str] = &[
     "wb_computer_list",
+    "wb_computer_remove_from_list",
     "wb_computer_request",
     "wb_computer_request_get",
     "wb_synced_thread_page",
@@ -187,6 +188,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_threads",
     "wb_code_control",
     "wb_code_control_set",
+    "wb_control_recent",
     "wb_agent_models",
     "wb_project_add",
     "wb_project_clone",
@@ -197,6 +199,8 @@ pub const COMMANDS: &[&str] = &[
     "wb_project_default",
     "wb_project_remove",
     "wb_project_update",
+    "wb_project_rename",
+    "wb_project_links_set",
     "wb_project_setup",
     "wb_session_start_preference",
     "wb_session_start_overrides",
@@ -248,11 +252,15 @@ pub const COMMANDS: &[&str] = &[
     "wb_worktree_remove_orphan",
     "wb_worktree_cleanup",
     "wb_move_to_worktree",
+    "wb_subsession_merge",
+    "wb_subsession_keep",
+    "wb_subsession_discard",
     "wb_thread_delete",
     "wb_thread_fork",
     "wb_send_back",
     "wb_side_chat",
     "wb_side_chat_close",
+    "wb_subsession_start",
     "wb_thread_events",
     "wb_thread_stream",
     "wb_thread_page",
@@ -278,6 +286,8 @@ pub const COMMANDS: &[&str] = &[
     "wb_settle_merged",
     "wb_check_failed",
     "wb_link_pull_request",
+    "wb_voice_call",
+    "wb_receipt",
 ];
 
 /// The remote protocol's number (a private plan doc, sections 1 and 2): a client and a host with different
@@ -343,13 +353,11 @@ impl<'a> Push<'a> {
 }
 
 /// The workbench and its machine, answering the `wb_*` commands.
-type CachedModels = Option<(Instant, Vec<AgentInfo>)>;
-
 #[derive(Clone)]
 pub struct Api {
     wb: Workbench,
     machine: Arc<dyn Machine>,
-    models: Arc<tokio::sync::Mutex<CachedModels>>,
+    models: Arc<crate::agent_models::Cache>,
     /// Where each running clone stands, by its request id ([`Api::project_clone`]).
     clones: Arc<Mutex<HashMap<String, clone::Progress>>>,
     /// A cloud machine's own setup at boot, and where it stands ([`cloud_setup`]).
@@ -422,6 +430,22 @@ struct ProjectUpdateArgs {
     project_id: String,
     pinned: Option<bool>,
     archived: Option<bool>,
+}
+
+/// `wb_project_rename`'s arguments.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectRenameArgs {
+    project_id: String,
+    name: String,
+}
+
+/// `wb_project_links_set`'s arguments: a Gateway and organization, its automatic links, and the person's picks.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectLinksSetArgs {
+    gateway: String,
+    links: Vec<crate::project_links::ProjectLink>,
 }
 
 #[derive(Deserialize)]
@@ -557,6 +581,9 @@ struct PullRequestArgs {
     thread_id: String,
     title: String,
     body: String,
+    /// The Nexus footer, when the person turned it on; absent from an older app.
+    #[serde(default)]
+    footer: Option<crate::attribution::PrFooter>,
 }
 
 #[derive(Deserialize)]
@@ -702,11 +729,29 @@ struct QueueHoldArgs {
 }
 
 impl Api {
+    /// Open the owning workbench and share its model catalog with the API.
+    pub fn open(
+        store: Store,
+        host: Arc<dyn crate::Host>,
+        config: crate::Config,
+        machine: Arc<dyn Machine>,
+    ) -> Result<Api> {
+        let models = Arc::new(crate::agent_models::Cache::new(machine.clone()));
+        let wb = Workbench::new_with_catalog(store, host, config, Some(models.clone()))?;
+        Ok(Self::with_catalog(wb, machine, models))
+    }
+
+    /// Answer API commands for an existing workbench, such as a client attached to another owner's store.
     pub fn new(wb: Workbench, machine: Arc<dyn Machine>) -> Api {
+        let models = Arc::new(crate::agent_models::Cache::new(machine.clone()));
+        Self::with_catalog(wb, machine, models)
+    }
+
+    fn with_catalog(wb: Workbench, machine: Arc<dyn Machine>, models: Arc<crate::agent_models::Cache>) -> Api {
         Api {
             wb,
             machine,
-            models: Default::default(),
+            models,
             clones: Default::default(),
             setup: Default::default(),
         }
@@ -724,6 +769,15 @@ impl Api {
     pub async fn call(&self, name: &str, args: Value) -> Result<Value> {
         match name {
             "wb_computer_list" => json(self.computer_list().await),
+            "wb_computer_remove_from_list" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct A {
+                    computer_id: String,
+                }
+                let a: A = args_of(name, args)?;
+                json(self.computer_remove_from_list(a.computer_id).await)
+            }
             "wb_computer_request" => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -852,6 +906,15 @@ impl Api {
                 let choice: Choice = args_of(name, args)?;
                 json(self.set_code_control(choice.enabled).await)
             }
+            "wb_control_recent" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct A {
+                    thread_id: String,
+                }
+                let a: A = args_of(name, args)?;
+                json(Ok(self.control_recent(a.thread_id).await))
+            }
             "wb_agent_models" => json(self.agent_models().await),
             "wb_overview" => json(self.overview().await),
             // The sessions with their live fields, and nothing else: no agent check and no Gateway call, so a window
@@ -889,6 +952,14 @@ impl Api {
             "wb_project_update" => {
                 let a: ProjectUpdateArgs = args_of(name, args)?;
                 json(self.project_update(a.project_id, a.pinned, a.archived).await)
+            }
+            "wb_project_rename" => {
+                let a: ProjectRenameArgs = args_of(name, args)?;
+                json(self.project_rename(a.project_id, a.name).await)
+            }
+            "wb_project_links_set" => {
+                let a: ProjectLinksSetArgs = args_of(name, args)?;
+                json(self.project_links_set(a.gateway, a.links).await)
             }
             "wb_project_setup" => {
                 let a: ProjectArg = args_of(name, args)?;
@@ -1010,7 +1081,10 @@ impl Api {
             }
             "wb_pull_request" => {
                 let a: PullRequestArgs = args_of(name, args)?;
-                json(self.pull_request(&a.thread_id, &a.title, &a.body).await)
+                json(
+                    self.pull_request(&a.thread_id, &a.title, &a.body, a.footer.as_ref())
+                        .await,
+                )
             }
             "wb_git_state" => {
                 let a: RepoArgs = args_of(name, args)?;
@@ -1085,6 +1159,19 @@ impl Api {
                 let a: ThreadArg = args_of(name, args)?;
                 json(self.move_to_worktree(&a.thread_id).await)
             }
+            // A subsession's work back into its parent (linked/merge.rs).
+            "wb_subsession_merge" => {
+                let a: ThreadArg = args_of(name, args)?;
+                json(self.wb.merge_subsession(&a.thread_id).await)
+            }
+            "wb_subsession_keep" => {
+                let a: ThreadArg = args_of(name, args)?;
+                json(self.wb.keep_subsession(&a.thread_id).await)
+            }
+            "wb_subsession_discard" => {
+                let a: ThreadArg = args_of(name, args)?;
+                json(self.wb.discard_subsession(&a.thread_id))
+            }
             "wb_thread_delete" => {
                 let a: DeleteThreadArgs = args_of(name, args)?;
                 let answer = self
@@ -1120,6 +1207,16 @@ impl Api {
             "wb_side_chat_close" => {
                 let a: ThreadArg = args_of(name, args)?;
                 json(self.side_chat_close(&a.thread_id).await)
+            }
+            "wb_subsession_start" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Args {
+                    thread_id: String,
+                    text: String,
+                }
+                let a: Args = args_of(name, args)?;
+                json(self.subsession_start(&a.thread_id, &a.text).await)
             }
             "wb_thread_stream" => {
                 let a: EventsArgs = args_of(name, args)?;
@@ -1341,6 +1438,28 @@ impl Api {
                 let a: Args = args_of(name, args)?;
                 json(self.wb.link_pull_request(&a.thread_id, &a.url))
             }
+            // A voice call in the session ended: its card goes in the session's log (`voice_call.rs`).
+            "wb_voice_call" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Args {
+                    thread_id: String,
+                    call: crate::event::VoiceCall,
+                }
+                let a: Args = args_of(name, args)?;
+                json(self.voice_call(a.thread_id, a.call).await.map(drop))
+            }
+            // An approved purchase reached its confirmation: its receipt goes in the session's log (`receipt.rs`).
+            "wb_receipt" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Args {
+                    thread_id: String,
+                    receipt: crate::event::Receipt,
+                }
+                let a: Args = args_of(name, args)?;
+                json(self.receipt(a.thread_id, a.receipt).await.map(drop))
+            }
             "wb_worktree_cleanup" => {
                 #[derive(Deserialize)]
                 struct CleanupArgs {
@@ -1372,57 +1491,8 @@ impl Api {
     /// [`Api::agent_models`], with the whole list handed to `landed` each time one agent's discovery ends, so a fast
     /// agent's models do not wait for a slow one (`agy models` takes up to its deadline). An agent still discovering
     /// carries its previous models, or none. A cached list is handed over once.
-    pub async fn agent_models_each(&self, mut landed: impl FnMut(Vec<AgentInfo>) + Send) -> Result<Vec<AgentInfo>> {
-        let mut cache = self.models.lock().await;
-        if let Some((at, models)) = cache.as_mut()
-            && at.elapsed() < Duration::from_secs(5 * 60)
-        {
-            let machine = self.machine.clone();
-            let nexus = tokio::task::spawn_blocking(move || machine.agent(SessionAgent::Nexus))
-                .await
-                .map_err(|e| e.to_string())?;
-            for agent in models.iter_mut().filter(|one| one.agent == SessionAgent::Nexus) {
-                *agent = nexus.clone();
-            }
-            landed(models.clone());
-            return Ok(models.clone());
-        }
-        let machine = self.machine.clone();
-        let found = tokio::task::spawn_blocking(move || SessionAgent::ALL.map(|agent| machine.agent(agent)))
-            .await
-            .map_err(|e| e.to_string())?;
-        // A failed refresh keeps the last successful metadata, rather than dropping people's current choices; an agent
-        // still discovering shows the same meanwhile.
-        let previous = |agent: SessionAgent| {
-            cache
-                .as_ref()
-                .and_then(|(_, previous)| previous.iter().find(|one| one.agent == agent))
-                .and_then(|one| one.models.clone())
-        };
-        let mut agents: Vec<AgentInfo> = found
-            .iter()
-            .map(|agent| AgentInfo {
-                models: previous(agent.agent),
-                ..agent.clone()
-            })
-            .collect();
-        let path = self.machine.tool_path();
-        let mut discoveries: futures::stream::FuturesUnordered<_> = found
-            .iter()
-            .enumerate()
-            .map(|(at, agent)| {
-                let discovery = self.machine.discover_models(agent, &path);
-                async move { (at, discovery.await) }
-            })
-            .collect();
-        while let Some((at, models)) = futures::StreamExt::next(&mut discoveries).await {
-            if models.is_some() {
-                agents[at].models = models;
-            }
-            landed(agents.clone());
-        }
-        *cache = Some((Instant::now(), agents.clone()));
-        Ok(agents)
+    pub async fn agent_models_each(&self, landed: impl FnMut(Vec<AgentInfo>) + Send) -> Result<Vec<AgentInfo>> {
+        self.models.each(landed).await
     }
 
     pub async fn overview(&self) -> Result<Overview> {
@@ -1507,7 +1577,16 @@ impl Api {
             };
             let source = clone::parse(&source)?;
             // A cloud machine that started from a saved copy of this repository only fetches its new commits.
-            if let Some(dest) = clone::warm(&source, &parent, &home, &path, None, &|_| {}, &progress) {
+            if let Some(dest) = clone::warm(
+                &source,
+                &clone::Checkout::default(),
+                &parent,
+                &home,
+                &path,
+                None,
+                &|_| {},
+                &progress,
+            ) {
                 return Ok(dest);
             }
             let plan = clone::plan(&source, &path)?;
@@ -1560,34 +1639,75 @@ impl Api {
         self.setup.set_script(script);
     }
 
+    /// The primary's folder and base branch, as Gateway's `cloud.json` names them. nexus-host sets it before
+    /// [`Api::begin_cloud_setup`]; unset, the primary is cloned as before.
+    pub fn set_cloud_setup_checkout(&self, checkout: cloud_setup::Checkout) {
+        self.setup.set_checkout(checkout);
+    }
+
     /// The primary's folder, and whether its clone stands, once the machine's setup chose it.
     pub fn cloud_setup_folder(&self) -> Option<(PathBuf, bool)> {
         self.setup.folder().map(|folder| (folder, self.setup.kept_clone()))
     }
 
-    /// Gives the repository's `.agents/resume` the agent's environment (`env` answers None while the person's
-    /// credentials are not on the machine). nexus-host sets it before [`Api::begin_cloud_setup`].
+    /// Sets the environment for the repository's `.agents/resume` hook.
+    /// The hook waits while `env` returns `None`.
     pub fn set_cloud_resume_env(&self, env: cloud_setup::ResumeEnv) {
         self.setup.set_resume_env(env);
     }
 
-    /// Runs the repository's `.agents/resume` in the background, when the machine's setup is ready and the person's
-    /// credentials are in place; otherwise nothing runs yet. It stops at 10 seconds, and a failure only shows in the
-    /// status line (`wb_cloud_setup`'s `resume`). Called at each host start, after the setup, and when the app
-    /// provisions the machine.
+    /// Runs `.agents/resume` in the background once setup is ready and `agent.env` contains an allowed pair.
+    /// Stops the hook after 10 seconds and reports failures in the status line (`wb_cloud_setup`'s `resume`).
+    /// The project's secrets for the run reach the hook too, when it has one; without them (Nexus could not give
+    /// them) it runs as before, and the host logs why.
     pub fn resume_cloud(&self) {
         let (setup, home) = (self.setup.clone(), self.machine.home());
         tokio::spawn(async move {
             let Ok(home) = home else {
                 return;
             };
-            let _ = blocking(move || Ok(cloud_setup::resume(&setup, &home, clone::AGENTS_RESUME_LIMIT))).await;
+            let Some((path, env)) = setup.take_resume() else {
+                return;
+            };
+            let secrets = if clone::has_agents_resume(&path) {
+                setup
+                    .project_secrets(project_env::Phase::Run)
+                    .await
+                    .unwrap_or_else(|why| {
+                        eprintln!("nexus-workbench: .agents/resume runs without the project's secrets: {why}");
+                        project_env::Secrets::default()
+                    })
+            } else {
+                project_env::Secrets::default()
+            };
+            let ran = blocking({
+                let setup = setup.clone();
+                move || {
+                    cloud_setup::resume_at(&setup, &path, &home, &env, &secrets, clone::AGENTS_RESUME_LIMIT);
+                    Ok(())
+                }
+            })
+            .await;
+            if let Err(error) = ran {
+                setup.resumed(Err(error));
+            }
         });
+    }
+
+    /// Sets where the project's secrets come from (nexus-host asks Nexus with the machine's own key), for
+    /// `.agents/setup` and `.agents/resume`. Set before [`Api::begin_cloud_setup`].
+    pub fn set_cloud_project_env(&self, source: Arc<dyn project_env::Source>) {
+        self.setup.set_project_env(source);
     }
 
     /// Where the machine's own setup stands (`wb_cloud_setup`): `idle` when it has none, and the apps clone.
     pub fn cloud_setup(&self) -> cloud_setup::View {
         self.setup.view(|id| self.wb.project(id).ok())
+    }
+
+    /// Setup failure for Gateway. The caller must redact the reason and any output before sending it.
+    pub fn cloud_setup_failure_report(&self) -> Option<cloud_setup::FailureReport> {
+        self.setup.failure_report()
     }
 
     /// Try again after a failed setup (`wb_cloud_setup_retry`): it runs again with a new token, from the clone, or
@@ -1634,12 +1754,15 @@ impl Api {
         let (setup, wb) = (self.setup.clone(), self.wb.clone());
         let home = self.machine.home();
         let path = self.machine.tool_path();
+        let runtime = tokio::runtime::Handle::current();
         let done = blocking(move || {
             let home = home?;
             let known = |theirs: &Path| {
                 wb.projects()
                     .is_ok_and(|projects| projects.iter().any(|p| Path::new(&p.path) == theirs))
             };
+            // Asked just before `.agents/setup` runs, on this blocking thread: never held longer than the run.
+            let secrets = || runtime.block_on(setup.project_secrets(project_env::Phase::Setup));
             let dest = cloud_setup::run(
                 &setup,
                 &repo,
@@ -1649,6 +1772,7 @@ impl Api {
                 &path,
                 auth.as_ref(),
                 &known,
+                &secrets,
             )?;
             wb.add_project(&dest)
         })
@@ -1731,6 +1855,22 @@ impl Api {
     ) -> Result<Project> {
         let wb = self.wb.clone();
         blocking(move || wb.update_project(&project_id, pinned, archived)).await
+    }
+
+    /// Renames the project in the list; its folder keeps its name.
+    pub async fn project_rename(&self, project_id: String, name: String) -> Result<Project> {
+        let wb = self.wb.clone();
+        blocking(move || wb.rename_project(&project_id, &name)).await
+    }
+
+    /// Replaces `gateway`'s automatic links to its projects ([`crate::project_links`]); manual ones stay.
+    pub async fn project_links_set(
+        &self,
+        gateway: String,
+        links: Vec<crate::project_links::ProjectLink>,
+    ) -> Result<()> {
+        let wb = self.wb.clone();
+        blocking(move || wb.set_project_links(&gateway, &links)).await
     }
 
     /// The command run in each new worktree of the project before its first turn ([`crate::setup`]), if any.
@@ -1921,6 +2061,7 @@ impl Api {
                     url: info.url,
                     base: info.base,
                     tool_path,
+                    commit: None,
                 })
             }
             None => None,
@@ -1944,6 +2085,7 @@ impl Api {
                 base: w.base,
                 review,
                 branch_prefix: w.branch_prefix,
+                repo: None,
             }),
             parent: None,
             orchestration,
@@ -2082,9 +2224,15 @@ impl Api {
     }
 
     /// Commits, pushes and opens (or updates) the session's pull request with the GitHub CLI.
-    pub async fn pull_request(&self, thread_id: &str, title: &str, body: &str) -> Result<ThreadSummary> {
+    pub async fn pull_request(
+        &self,
+        thread_id: &str,
+        title: &str,
+        body: &str,
+        footer: Option<&crate::attribution::PrFooter>,
+    ) -> Result<ThreadSummary> {
         let path = self.machine.tool_path();
-        self.wb.open_pull_request(thread_id, title, body, &path).await
+        self.wb.open_pull_request(thread_id, title, body, &path, footer).await
     }
 
     /// The session's folder as git sees it (its git panel).
@@ -2257,6 +2405,15 @@ impl Api {
         self.wb.close_side_chat(thread_id).await
     }
 
+    /// Starts a subsession the person asked for under a session (`Workbench::start_person_child`). A refusal answers
+    /// with its message.
+    pub async fn subsession_start(&self, thread_id: &str, text: &str) -> Result<ThreadSummary> {
+        self.wb
+            .start_person_child(thread_id, text)
+            .await
+            .map_err(|refusal| refusal.message)
+    }
+
     // The calls below run their store work off the async workers: reading a long session's log or rescanning it for an
     // approval's suggestion must not hold up a worker.
 
@@ -2358,6 +2515,15 @@ impl Api {
         blocking(move || wb.code_control()).await
     }
 
+    /// The device whose command this computer last ran in the session, while that was recent.
+    pub async fn control_recent(&self, thread_id: String) -> Option<crate::session_sync::control::ControlledFrom> {
+        let wb = self.wb.clone();
+        blocking(move || Ok(wb.controlled_from(&thread_id)))
+            .await
+            .ok()
+            .flatten()
+    }
+
     pub async fn set_code_control(&self, enabled: bool) -> Result<crate::session_sync::control::Settings> {
         let wb = self.wb.clone();
         blocking(move || wb.set_code_control(enabled)).await
@@ -2375,6 +2541,18 @@ impl Api {
         self.wb
             .answer(&thread_id, &request_id, decision, message, suggestion, answers)
             .await
+    }
+
+    /// Records the end-of-call card of a voice call held in the session ([`Workbench::record_voice_call`]).
+    pub async fn voice_call(&self, thread_id: String, call: crate::event::VoiceCall) -> Result<StoredEvent> {
+        let wb = self.wb.clone();
+        blocking(move || wb.record_voice_call(&thread_id, call)).await
+    }
+
+    /// Records a purchase's receipt in the session's log ([`Workbench::record_receipt`]).
+    pub async fn receipt(&self, thread_id: String, receipt: crate::event::Receipt) -> Result<StoredEvent> {
+        let wb = self.wb.clone();
+        blocking(move || wb.record_receipt(&thread_id, receipt)).await
     }
 
     /// Takes back a message queued behind the running turn (`seq`: its event's number) before the agent reads it.

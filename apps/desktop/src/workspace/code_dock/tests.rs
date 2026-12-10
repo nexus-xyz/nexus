@@ -201,6 +201,47 @@ fn opencode_reads_its_modes_in_claudes_words() {
 }
 
 #[test]
+fn mode_hint_marks_only_picks_that_need_a_restart() {
+    use super::mode_restart_hint;
+    use PermissionMode::{AcceptEdits, BypassPermissions, Default, Plan};
+
+    let hint = |started, mode| mode_restart_hint(SessionAgent::Opencode, started, mode);
+    assert_eq!(
+        hint(Some(AcceptEdits), BypassPermissions).as_deref(),
+        Some("Stop the session to use Bypass permissions.")
+    );
+    assert_eq!(
+        hint(Some(AcceptEdits), Default).as_deref(),
+        Some("Stop the session to use Manual.")
+    );
+    assert_eq!(hint(None, BypassPermissions), None);
+    assert_eq!(
+        hint(Some(AcceptEdits), Plan).as_deref(),
+        Some("Stop the session to use Plan.")
+    );
+    assert_eq!(
+        hint(Some(BypassPermissions), Plan).as_deref(),
+        Some("Stop the session to use Plan.")
+    );
+    assert_eq!(hint(Some(Default), Plan), None);
+    assert_eq!(hint(Some(Plan), Default), None);
+    assert_eq!(hint(Some(AcceptEdits), AcceptEdits), None);
+    assert_eq!(
+        mode_restart_hint(SessionAgent::Codex, Some(Default), BypassPermissions),
+        None
+    );
+}
+
+#[test]
+#[cfg(feature = "grok")]
+fn grok_mode_hint_uses_the_pick_label() {
+    assert_eq!(
+        super::mode_restart_hint(SessionAgent::Grok, Some(PermissionMode::Default), PermissionMode::Auto).as_deref(),
+        Some("Stop the session to use Auto.")
+    );
+}
+
+#[test]
 fn modes_read_in_claudes_words_and_order() {
     let names: Vec<_> = MODES.iter().map(|(_, name, _)| *name).collect();
     assert_eq!(names, ["Manual", "Accept edits", "Plan", "Auto", "Bypass permissions"]);
@@ -219,7 +260,7 @@ fn modes_read_in_claudes_words_and_order() {
 }
 
 #[test]
-fn codex_and_cursor_keep_their_own_words() {
+fn codex_keeps_its_own_words() {
     assert_eq!(
         mode_words(SessionAgent::Codex, PermissionMode::Default).0,
         "Ask for approval"
@@ -232,17 +273,38 @@ fn codex_and_cursor_keep_their_own_words() {
         mode_words(SessionAgent::Codex, PermissionMode::BypassPermissions).0,
         "Full access"
     );
-    assert_eq!(mode_words(SessionAgent::Cursor, PermissionMode::AcceptEdits).0, "Agent");
-    assert_eq!(
-        mode_words(SessionAgent::Cursor, PermissionMode::Plan).1,
-        "Writes a plan you review before any code."
-    );
+}
+
+#[test]
+fn only_agents_without_auto_have_an_unavailable_mode_hint() {
+    for agent in SessionAgent::ALL.iter().copied() {
+        let behavior = nexus_workbench::harness::harness(agent);
+        for (mode, ..) in MODES {
+            let disabled = mode == PermissionMode::Auto && !behavior.offered_modes().contains(&mode);
+            let hint = super::unavailable_mode_hint(agent, mode);
+            assert_eq!(hint.is_some(), disabled, "{agent:?} {mode:?}");
+            if disabled {
+                assert_eq!(hint, behavior.no_auto_reason());
+            }
+        }
+    }
 }
 
 #[test]
 fn the_mode_tooltip_names_the_mode() {
     assert_eq!(super::mode_tip_with_shift_tab("Auto", true), "Mode · Auto · ⇧Tab");
     assert_eq!(super::mode_tip_with_shift_tab("Auto", false), "Mode · Auto");
+}
+
+#[test]
+fn the_mode_chip_names_the_mode_except_bypass() {
+    assert!(super::mode_chip_names(PermissionMode::Auto, false, false));
+    assert!(super::mode_chip_names(PermissionMode::AcceptEdits, false, false));
+    // Bypass permissions shows only its red icon.
+    assert!(!super::mode_chip_names(PermissionMode::BypassPermissions, false, false));
+    // The agent's default mode and a compact composer show only the icon.
+    assert!(!super::mode_chip_names(PermissionMode::Auto, true, false));
+    assert!(!super::mode_chip_names(PermissionMode::Auto, false, true));
 }
 
 #[test]
@@ -265,10 +327,10 @@ fn shift_tab_cycles_in_menu_order_and_skips_bypass() {
         next_prompt_mode(PermissionMode::BypassPermissions, &every),
         Some(PermissionMode::Default)
     );
-    // Cursor's two.
-    let cursor = [PermissionMode::AcceptEdits, PermissionMode::Plan];
+    // Two offered modes.
+    let pair = [PermissionMode::AcceptEdits, PermissionMode::Plan];
     assert_eq!(
-        next_prompt_mode(PermissionMode::Plan, &cursor),
+        next_prompt_mode(PermissionMode::Plan, &pair),
         Some(PermissionMode::AcceptEdits)
     );
     // One mode: nothing to move to.

@@ -24,30 +24,30 @@ fn waiting(palette: Palette) -> Hsla {
 
 impl Workspace {
     /// While the free start pays the next call, the highest output price it pays for: the model menu marks those models.
-    pub(super) fn free_start_cap(&self) -> Option<f64> {
-        let spend = self.org_scope.spend.as_ref()?;
+    pub(super) fn free_start_cap(&self, cx: &App) -> Option<f64> {
+        let spend = self.org_scope.entity.read(cx).spend()?;
         pay_notice::free_start_pays(spend)
             .then_some(self.free_start_max)
             .flatten()
     }
 
     /// The quiet line's share, for its meter (`pay_notice::line_share`).
-    fn pay_line_share(&self) -> Option<i64> {
-        pay_notice::line_share(self.org_scope.spend.as_ref()?)
+    fn pay_line_share(&self, cx: &App) -> Option<i64> {
+        pay_notice::line_share(self.org_scope.entity.read(cx).spend()?)
     }
 
-    fn pay_notice(&self) -> Option<PayNotice> {
+    fn pay_notice(&self, cx: &App) -> Option<PayNotice> {
         let now = chrono::Utc::now().timestamp_millis();
-        pay_notice::notice(self.org_scope.spend.as_ref()?, now)
+        pay_notice::notice(self.org_scope.entity.read(cx).spend()?, now)
     }
 
     pub(super) fn render_pay_notice(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let notice = self.pay_notice()?;
+        let notice = self.pay_notice(cx)?;
         let row = match notice {
             // 80% used or ends soon: someone should act, so the line carries amber (P73·H): a 24 x 4 meter of the share
             // used where the line says one, else the 6 px dot.
             PayNotice::Line(line) => {
-                let mark = match self.pay_line_share() {
+                let mark = match self.pay_line_share(cx) {
                     Some(share) => div()
                         .w(px(24.))
                         .h(px(4.))

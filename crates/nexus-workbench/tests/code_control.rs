@@ -2,7 +2,7 @@
 
 mod support;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -10,7 +10,7 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use nexus_workbench::event::{Decision, TurnStatus, WbEvent};
 use nexus_workbench::session_sync::control::{Action, Command, Inbox, Refusal, Refused};
-use nexus_workbench::session_sync::{Backend, Batch, ContentKey, ContentPolicy, Identity, Policy};
+use nexus_workbench::session_sync::{Backend, Batch, ContentKey, ContentPolicy, Identity, Policy, THREAD_GONE};
 use nexus_workbench::store::Store;
 use nexus_workbench::{Config, NewThread, NewWorktree, Result, Workbench};
 use support::*;
@@ -24,6 +24,10 @@ struct Mailbox {
     results: Mutex<HashMap<String, bool>>,
     /// Each published lease: the synced thread, and whether it said enabled.
     leases: Mutex<Vec<(String, bool)>>,
+    /// Synced threads deleted on another device: Gateway answers their leases 410.
+    gone: Mutex<HashSet<String>>,
+    /// Gateway refuses every inbox read, as it does for a device it does not trust.
+    refuse_reads: AtomicBool,
     reads: AtomicUsize,
     delay: Duration,
     entered: tokio::sync::Notify,
@@ -57,6 +61,8 @@ impl Mailbox {
             commands: Mutex::default(),
             results: Mutex::default(),
             leases: Mutex::default(),
+            gone: Mutex::default(),
+            refuse_reads: AtomicBool::new(false),
             reads: AtomicUsize::new(0),
             delay: Duration::ZERO,
             entered: tokio::sync::Notify::new(),
@@ -131,7 +137,8 @@ impl Backend for Mailbox {
     }
     fn control_lease(&self, thread: &str, enabled: bool) -> BoxFuture<'_, Result<()>> {
         self.leases.lock().expect("leases").push((thread.into(), enabled));
-        Box::pin(async { Ok(()) })
+        let gone = self.gone.lock().expect("gone").contains(thread);
+        Box::pin(async move { if gone { Err(THREAD_GONE.into()) } else { Ok(()) } })
     }
     fn control_commands(&self) -> BoxFuture<'_, Result<Vec<Command>>> {
         self.reads.fetch_add(1, Ordering::SeqCst);
@@ -144,6 +151,10 @@ impl Backend for Mailbox {
     }
     fn control_inbox(&self) -> BoxFuture<'_, Result<Inbox>> {
         Box::pin(async move {
+            if self.refuse_reads.load(Ordering::SeqCst) {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                return Err("session sync: Gateway refused the call (409 device_not_trusted)".into());
+            }
             let commands = self.control_commands().await?;
             let refused = self.refused.lock().expect("refused").clone();
             Ok(Inbox { commands, refused })
@@ -174,6 +185,12 @@ impl Backend for Mailbox {
     fn control_finish(&self, _: &str, id: &str, completed: bool) -> BoxFuture<'_, Result<()>> {
         self.results.lock().expect("results").insert(id.into(), completed);
         Box::pin(async { Ok(()) })
+    }
+    fn controllers(&self) -> Vec<String> {
+        vec!["dev_phone".into()]
+    }
+    fn device_name(&self, device_id: &str) -> Option<String> {
+        (device_id == "dev_phone").then(|| "Test iPhone".into())
     }
 }
 
@@ -290,6 +307,69 @@ async fn the_lease_is_renewed_while_a_phone_command_runs() {
     assert_eq!(result(&backend, &send), Some(true));
     stop.send(true).expect("stop worker");
     worker.await.expect("worker ends");
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// A thread deleted on another device answers each lease with 410. The pass sends that thread one lease and no more,
+/// whatever Remote control does after, and keeps leasing the person's other threads.
+#[tokio::test]
+async fn a_thread_deleted_elsewhere_gets_one_lease_and_no_more() {
+    let s = setup("phone-control-gone", bounded());
+    let backend = Mailbox::new();
+    *s.host.sync.lock().expect("sync") = Some(backend.clone());
+    root(&s, new_root(&s.project, "Deleted on the phone")).await;
+    root(&s, new_root(&s.project, "Still here")).await;
+    assert!(s.workbench.sync_sessions_once().await.failures.is_empty());
+    let synced: Vec<String> = backend.heads.lock().expect("heads").keys().cloned().collect();
+    let [gone, kept] = synced.as_slice() else {
+        panic!("two synced threads: {synced:?}");
+    };
+    backend.gone.lock().expect("gone").insert(gone.clone());
+    let leases_of = |thread: &str| {
+        backend
+            .leases
+            .lock()
+            .expect("leases")
+            .iter()
+            .filter(|(leased, _)| leased == thread)
+            .count()
+    };
+    s.workbench.set_code_control(true).expect("enable");
+    for _ in 0..10 {
+        s.workbench.control_sessions_once().await;
+    }
+    // Turning Remote control off and on makes every lease due again: not the deleted thread's.
+    s.workbench.set_code_control(false).expect("disable");
+    s.workbench.set_code_control(true).expect("enable again");
+    for _ in 0..10 {
+        s.workbench.control_sessions_once().await;
+    }
+    assert_eq!(leases_of(gone), 1, "a 410 ends the thread's leases");
+    assert!(
+        leases_of(kept) >= 2,
+        "the other thread is still leased: {}",
+        leases_of(kept)
+    );
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// A device Gateway does not trust has every inbox read refused. The pass waits longer after each refusal instead of
+/// asking again every two seconds, and reads at once after a read that answered.
+#[tokio::test]
+async fn a_refused_inbox_read_waits_before_the_next() {
+    let s = setup("phone-control-refused-read", bounded());
+    let backend = Mailbox::new();
+    *s.host.sync.lock().expect("sync") = Some(backend.clone());
+    root(&s, new_root(&s.project, "Hello")).await;
+    assert!(s.workbench.sync_sessions_once().await.failures.is_empty());
+    s.workbench.set_code_control(true).expect("enable");
+    backend.refuse_reads.store(true, Ordering::SeqCst);
+    for _ in 0..10 {
+        s.workbench.control_sessions_once().await;
+    }
+    assert_eq!(backend.reads.load(Ordering::SeqCst), 1, "one refusal, then a wait");
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }
@@ -529,6 +609,124 @@ async fn every_claimed_command_gets_a_result_and_stop_on_an_idle_session_succeed
     s.workbench.control_sessions_once().await;
     assert_eq!(result(&backend, &idle), Some(true));
     s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// A command that ran here names its verified sender: the session says which device controlled it, and Settings when
+/// that device was last used here. A rejected command changes neither.
+#[tokio::test]
+async fn a_command_that_ran_names_the_device_that_sent_it() {
+    let s = setup("phone-control-who", bounded());
+    let backend = Mailbox::new();
+    let (thread, sync) = controlled(&s, &backend).await;
+    assert_eq!(s.workbench.controlled_from(&thread), None, "nothing sent yet");
+    let rejected = backend.push(
+        &sync,
+        Action::Approve {
+            request_id: "perm-1".into(),
+            decision: Decision::Expired,
+            message: None,
+            answers: None,
+        },
+    );
+    s.workbench.control_sessions_once().await;
+    assert_eq!(result(&backend, &rejected), Some(false));
+    assert_eq!(
+        s.workbench.controlled_from(&thread),
+        None,
+        "a rejected command controlled nothing"
+    );
+    let unused = s.workbench.code_control().expect("settings");
+    assert_eq!(unused.controllers.len(), 1);
+    assert_eq!(unused.controllers[0].last_used, None);
+    backend.commands.lock().expect("commands").clear();
+    let before = nexus_workbench::now_ms();
+    let stop = backend.push(&sync, Action::Stop);
+    s.workbench.control_sessions_once().await;
+    assert_eq!(result(&backend, &stop), Some(true));
+    let from = s.workbench.controlled_from(&thread).expect("controlled from the phone");
+    assert_eq!(from.device_id, "dev_phone");
+    assert_eq!(from.name.as_deref(), Some("Test iPhone"));
+    assert!(from.at >= before);
+    assert_eq!(
+        from.line(from.at + 2 * 60_000).as_deref(),
+        Some("Controlled from Test iPhone · 2 min ago")
+    );
+    let settings = s.workbench.code_control().expect("settings");
+    assert_eq!(settings.controllers[0].last_used, Some(from.at));
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// Settings' "Last used" is the latest across this computer's runners: a `nexus claude` run or `nexus devices serve`
+/// that ran the phone's command later is read from its own file, for this account only, and that file is not written.
+#[tokio::test]
+async fn last_used_is_the_latest_across_the_other_runners_records() {
+    let s = setup("phone-control-records", bounded());
+    let backend = Mailbox::new();
+    let (_thread, sync) = controlled(&s, &backend).await;
+    let stop = backend.push(&sync, Action::Stop);
+    s.workbench.control_sessions_once().await;
+    assert_eq!(result(&backend, &stop), Some(true));
+    let here = s.workbench.code_control().expect("settings").controllers[0]
+        .last_used
+        .expect("used here");
+    s.workbench.shutdown().await;
+    // The CLI's session log: the phone ran a command there later, and another account's device later still.
+    let cli = s.root.join("cli");
+    std::fs::create_dir_all(&cli).expect("cli folder");
+    let log = nexus_workbench::session_sync::control_records::cli_log(&cli);
+    drop(Store::open(&log).expect("the CLI's log"));
+    let insert = |scope: &str, owner: &str, at: i64| {
+        rusqlite::Connection::open(&log)
+            .expect("open")
+            .execute(
+                "insert into code_control_devices(scope,owner,device_id,last_used) values(?1,?2,'dev_phone',?3)",
+                rusqlite::params![scope, owner, at],
+            )
+            .expect("record");
+    };
+    insert("gw|org", "person-a", here + 60_000);
+    insert("gw|org", "person-b", here + 120_000);
+    let written = std::fs::metadata(&log)
+        .and_then(|meta| meta.modified())
+        .expect("modified");
+    let reopen = |records: Vec<std::path::PathBuf>| {
+        Workbench::new(
+            Store::open(&s.root.join("workbench.sqlite3")).expect("reopen"),
+            s.host.clone(),
+            Config {
+                scope: "gw|org".into(),
+                shell: nexus_workbench::process::Shell::sh(),
+                control_records: records,
+                ..Config::default()
+            },
+        )
+        .expect("workbench")
+    };
+    let own = reopen(Vec::new());
+    assert_eq!(
+        own.code_control().expect("settings").controllers[0].last_used,
+        Some(here),
+        "its own store alone"
+    );
+    own.shutdown().await;
+    let missing = nexus_workbench::session_sync::control_records::serve_store(&cli);
+    let both = reopen(vec![log.clone(), missing.clone()]);
+    assert_eq!(
+        both.code_control().expect("settings").controllers[0].last_used,
+        Some(here + 60_000),
+        "the CLI's later use, of this account"
+    );
+    both.shutdown().await;
+    assert!(!missing.exists(), "a missing store stays missing");
+    assert_eq!(
+        std::fs::metadata(&log)
+            .and_then(|meta| meta.modified())
+            .expect("modified"),
+        written,
+        "read only"
+    );
     let _ = std::fs::remove_dir_all(s.root);
 }
 

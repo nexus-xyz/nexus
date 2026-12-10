@@ -20,6 +20,7 @@ fn prepare(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, text: &str
         workspace.sync_draft(window, cx);
         workspace
             .composer
+            .text
             .update(cx, |input, cx| input.set_value(text, window, cx));
         workspace.draft.files = vec![file(10, "original.txt")];
         workspace.sync_draft(window, cx);
@@ -53,7 +54,7 @@ fn actual_first_submit_factory_aba_denial_keeps_unconsumed_original_text_and_fil
     assert!(probe.asks().is_empty());
     assert_original(&workspace, cx, &receipt, "factory draft");
     workspace.read_with(cx, |workspace, cx| {
-        assert_eq!(workspace.composer.read(cx).value().as_ref(), "factory draft");
+        assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "factory draft");
         assert_eq!(fixture_submission_state(&receipt, cx).1, revision);
         assert!(workspace.chat_run.binding.is_none());
     });
@@ -89,9 +90,13 @@ fn actual_submit_pinned_transport_refusal_finalizes_optimistic_answer_and_recove
     cx.run_until_parked();
     assert!(probe.asks().is_empty());
     assert_original(&workspace, cx, &receipt, "dispatch draft");
-    workspace.read_with(cx, |workspace, _| {
+    workspace.read_with(cx, |workspace, cx| {
         assert!(workspace.chat_turns.asking.is_none());
-        let answer = workspace.entries.last().expect("optimistic refused answer");
+        let answer = workspace
+            .open_chat
+            .entries(cx)
+            .last()
+            .expect("optimistic refused answer");
         assert!(answer.stopped);
         assert!(!answer.streaming);
     });
@@ -107,6 +112,7 @@ fn frozen_refusal_merges_once_under_newer_identical_text_files_and_revision(cx: 
         workspace.draft_submitted(Some(receipt.clone()), window, cx);
         workspace
             .composer
+            .text
             .update(cx, |input, cx| input.set_value("same text", window, cx));
         workspace.draft.files = vec![file(20, "newer.txt")];
         workspace.sync_draft(window, cx);

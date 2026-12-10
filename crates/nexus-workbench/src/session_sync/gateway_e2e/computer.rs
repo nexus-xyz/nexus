@@ -87,6 +87,9 @@ impl c::ClientTransport for ClaimFault {
     fn computers(&self) -> BoxFuture<'_, Result<Value>> {
         c::ClientTransport::computers(self.inner.as_ref())
     }
+    fn remove_from_list(&self, computer: String) -> BoxFuture<'_, Result<c::ListRemoval>> {
+        c::ClientTransport::remove_from_list(self.inner.as_ref(), computer)
+    }
     fn seal_request(
         &self,
         computer: String,
@@ -414,7 +417,15 @@ async fn zero_session_computer_creates_once_and_lost_claim_is_uncertain_after_re
     let receipt = client.post(&route, legacy_request).await.expect("legacy receipt");
     assert_eq!(receipt["state"], "finished");
     assert!(receipt.get("decision").is_none());
-    assert!(!stable.code_control().expect("stable control setting").enabled);
+    // Approving the phone turned Remote control on, for every trusted device: it scoped nothing.
+    assert!(stable.code_control().expect("stable control setting").enabled);
+    let stable_identity = fault.identity().clone();
+    assert!(
+        stable
+            .store()
+            .control_allows(&stable_identity, "another-trusted-phone")
+            .expect("allows")
+    );
     assert!(matches!(
         stable_api.computer_join_poll(legacy.invite_id).await,
         Err(message) if message == "Desktop-to-desktop control is unavailable."
@@ -797,7 +808,12 @@ async fn zero_session_computer_creates_once_and_lost_claim_is_uncertain_after_re
             .iter()
             .any(|d| d["id"] == phone && d["encryptionKey"] == e2e::b64u(&phone_key.encryption_key()))
     );
-    // The phone's remote control grant on the second desktop does not extend to an unlinked desktop.
+    // Scoped to its granted devices (as `nexus devices serve` does under approvals), the second desktop lets in the
+    // phone it approved, and no unlinked desktop.
+    other_wb
+        .store()
+        .set_granted_control(other_backend.identity(), other_backend.device_trust(), true)
+        .expect("scoped on purpose");
     let other_project = other_wb
         .add_project(&root.join("repo"))
         .expect("second desktop project");
@@ -836,7 +852,15 @@ async fn zero_session_computer_creates_once_and_lost_claim_is_uncertain_after_re
     assert_eq!(cancelled.state, c::JoinState::Pending);
     fault.lose_decision.store(true, Ordering::SeqCst);
     assert!(api.phone_invitation_cancel(cancelled.invite_id.clone()).await.is_err());
+    // A resend that fails shows on the Devices page until one goes out.
+    fault.lose_decision.store(true, Ordering::SeqCst);
     api.computer_pass().await;
+    assert_eq!(
+        wb.code_control().expect("settings").pairing.as_deref(),
+        Some("Couldn't send the cancellation to your phone: Pairing relay unavailable. It will retry.")
+    );
+    api.computer_pass().await;
+    assert_eq!(wb.code_control().expect("settings").pairing, None);
     assert_eq!(
         other_api
             .computer_join_poll(cancelled.invite_id)

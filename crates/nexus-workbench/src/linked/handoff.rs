@@ -31,13 +31,35 @@ pub struct HandOff {
     pub effort: Option<Effort>,
 }
 
+struct HandoffAdmission {
+    caller: ThreadRecord,
+    chain: Vec<ThreadRecord>,
+    mode: crate::PermissionMode,
+    root: String,
+}
+
 impl Workbench {
     /// Hands session `caller_id`'s work to a new session of `hand_off.agent` and archives `caller_id`.
     ///
     /// Refused: not in this organization (`org_mismatch`); halted, or under a halted session (`halted`); orchestration
-    /// off (`off`); a subsession in another project than its parent's (`cross_project`); Plan only (`plan_mode`); already archived, an empty or overlong prompt or title (`bad_input`); a
-    /// paused tree (`paused`); past the tree's starts (`starts_limit`).
-    pub async fn hand_off(&self, caller_id: &str, hand_off: HandOff) -> Result<ThreadSummary, OrchError> {
+    /// off (`off`); a trust or review restriction (`project_untrusted`); a subsession in another project than its
+    /// parent's (`cross_project`); Plan only (`plan_mode`); already archived, an empty or overlong prompt or title (`bad_input`); an agent the person turned off for
+    /// subsessions (`agent_not_allowed`); a paused tree (`paused`); past the tree's starts (`starts_limit`); an
+    /// unknown or ambiguous model (`unknown_model`).
+    pub async fn hand_off(&self, caller_id: &str, mut hand_off: HandOff) -> Result<ThreadSummary, OrchError> {
+        if hand_off.model.as_deref().is_some_and(|model| !model.trim().is_empty()) {
+            self.check_handoff(caller_id, &hand_off, &self.trees())?;
+        }
+        if let Some(model) = self
+            .resolve_linked_model(
+                hand_off.agent,
+                hand_off.model.as_deref(),
+                crate::orchestra::tools::HANDOFF,
+            )
+            .await?
+        {
+            hand_off.model = Some(model);
+        }
         if self.missing_spend_prices() {
             self.inner.host.ensure_prices().await;
         }
@@ -84,14 +106,12 @@ impl Workbench {
         Ok(record.summary)
     }
 
-    fn admit_handoff(
+    fn check_handoff(
         &self,
         caller_id: &str,
         hand_off: &HandOff,
-    ) -> Result<(ThreadRecord, ThreadRecord, Vec<ThreadRecord>), OrchError> {
-        let gate = self.settings_gate(caller_id);
-        let _settings = gate.lock().unwrap_or_else(|p| p.into_inner());
-        let mut trees = self.trees();
+        trees: &std::collections::HashMap<String, super::Tree>,
+    ) -> Result<HandoffAdmission, OrchError> {
         let Some(caller) = self.reader().thread(caller_id)?.filter(|c| self.in_scope(&c.scope)) else {
             return refuse(
                 OrchCode::OrgMismatch,
@@ -108,12 +128,15 @@ impl Workbench {
                 "This session can't hand off its work: its orchestration is off.",
             );
         }
+        self.caller_trusted(&caller)?
+            .require_free("A review session can't hand off.")?;
         if c.cross_project {
             return refuse(OrchCode::CrossProject, super::cross_project::NO_HANDOFF);
         }
         if c.archived {
             return refuse(OrchCode::BadInput, "This session is already archived.");
         }
+        self.subsession_agent_allowed(hand_off.agent)?;
         let mut chain = vec![caller.clone()];
         chain.extend(self.ancestors(&caller)?);
         let mode = self.mode_ceiling(&chain).unwrap_or_else(|| self.mode_in_force(&caller));
@@ -130,23 +153,65 @@ impl Workbench {
         if prompt.starts_with(results::RESULTS_HEADER) {
             return refuse(OrchCode::BadInput, results::FORGED);
         }
-        let title = hand_off.title.as_deref().map(str::trim).filter(|t| !t.is_empty());
+        let title = hand_off.title.as_deref().map(str::trim);
         if title.is_some_and(|t| t.chars().count() > MAX_TITLE) {
             return refuse(
                 OrchCode::BadInput,
                 format!("A title has at most {MAX_TITLE} characters."),
             );
         }
-        if self.missing_spend_prices() {
-            return refuse(
-                OrchCode::UnpricedModel,
-                "Nexus has no list prices yet, so it can't count this crew's spend. Try again once it is signed in.",
-            );
-        }
-        let limits = self.config().orchestration;
         let root = chain
             .last()
             .map_or_else(|| c.id.clone(), |root| root.summary.id.clone());
+        if self.paused_in(trees, &root) {
+            return refuse(OrchCode::Paused, super::PAUSED);
+        }
+        if let Some(max) = self.config().orchestration.max_starts
+            && super::reached(Some(max), trees.get(&root).map_or(0, |tree| tree.starts) as usize)
+        {
+            return refuse(
+                OrchCode::StartsLimit,
+                format!(
+                    "The person's session and its subsessions reached their limit of {max} starts. They go on after \
+                     the person's next message."
+                ),
+            );
+        }
+        Ok(HandoffAdmission {
+            caller,
+            chain,
+            mode,
+            root,
+        })
+    }
+
+    fn admit_handoff(
+        &self,
+        caller_id: &str,
+        hand_off: &HandOff,
+    ) -> Result<(ThreadRecord, ThreadRecord, Vec<ThreadRecord>), OrchError> {
+        let gate = self.settings_gate(caller_id);
+        let _settings = gate.lock().unwrap_or_else(|p| p.into_inner());
+        let mut trees = self.trees();
+        let HandoffAdmission {
+            caller,
+            chain,
+            mode,
+            root,
+        } = self.check_handoff(caller_id, hand_off, &trees)?;
+        if self.missing_spend_prices() {
+            return refuse(
+                OrchCode::UnpricedModel,
+                "Nexus has no list prices yet, so it can't count the subsessions' spend. Try again once it is \
+                 signed in.",
+            );
+        }
+        let c = &caller.summary;
+        let title = hand_off
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty());
         let same_agent = hand_off.agent == c.agent;
         let now = now_ms();
         let record = ThreadRecord {
@@ -178,6 +243,7 @@ impl Workbench {
                 pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
+                started_mode: None,
                 source_thread_id: None,
                 side_chat: false,
                 waits_on: vec![],
@@ -191,6 +257,7 @@ impl Workbench {
                 background_total: 0,
                 wake: None,
                 at_depth_limit: false,
+                opencode_mcp_reads: None,
                 limited: None,
                 aside: Default::default(),
                 handoff_from: Some(HandoffFrom {
@@ -211,17 +278,6 @@ impl Workbench {
             halt: None,
         };
         let id = record.summary.id.clone();
-        if self.paused_in(&trees, &root) {
-            return refuse(OrchCode::Paused, super::PAUSED);
-        }
-        if let Some(max) = limits.max_starts
-            && super::reached(Some(max), trees.get(&root).map_or(0, |tree| tree.starts) as usize)
-        {
-            return refuse(
-                OrchCode::StartsLimit,
-                format!("This crew reached its limit of {max} starts. Write to its lead to continue."),
-            );
-        }
         let identity = self.inherited_sync_identity(&caller);
         let children = self.store().replace_for_handoff(&caller, &record, identity.as_ref())?;
         let key = if root == caller_id {
@@ -257,10 +313,10 @@ impl Workbench {
     /// Archives session `caller_id` itself (`target` None), or a session it started, which stops first, with no halt.
     /// The person can restore either. True when the archived session was running.
     ///
-    /// Refused: not in this organization (`org_mismatch`); orchestration off (`off`); not a session it started
-    /// (`not_your_session`).
+    /// Refused outside the current organization, in Plan only, with orchestration off, or for another session's child.
     pub fn archive_session(&self, caller_id: &str, target: Option<&str>) -> Result<bool, OrchError> {
         let caller = self.orchestrating_parent(caller_id)?;
+        self.check_plan_mutation(&caller, "archive sessions")?;
         let id = match target.filter(|target| *target != caller_id) {
             None => caller.summary.id.clone(),
             Some(target) => {

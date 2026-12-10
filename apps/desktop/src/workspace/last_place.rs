@@ -2,7 +2,7 @@
 //! `startPath` in `main.tsx`).
 //!
 //! Every place an app window visits is kept as a Nexus UI path, `/app/<org>/<page>` (`last_place` in this build's
-//! settings file, `paths.rs`). The first app window of a launch opens it when it is in the organization signed in to
+//! settings file, `services/paths.rs`). The first app window of a launch opens it when it is in the organization signed in to
 //! (`nexus_desktop_core::last_path::start_page`); otherwise it opens New session, the home. A window opened later
 //! starts at the home, and the panel's places are never kept, as in the Nexus app. A sign-in to another Gateway or
 //! organization lands the same way, unless the person opened something meanwhile ([`landing`]). Signing out forgets
@@ -176,11 +176,11 @@ pub(super) struct Waiting {
 
 impl Workspace {
     /// Keep `place` as the next launch's (an app window's, once the organization is known).
-    pub(super) fn remember_place(&self, place: &Place) {
+    pub(super) fn remember_place(&self, place: &Place, cx: &App) {
         if self.panel {
             return;
         }
-        let Some(account) = &self.org_scope.account else {
+        let Some(account) = self.org_scope.account(cx) else {
             return;
         };
         let (title, machine) = match place {
@@ -197,7 +197,7 @@ impl Workspace {
             machine,
         };
         #[cfg(test)]
-        if let Some(sink) = &self.navigation_place_sink {
+        if let Some(sink) = &self.journal.place_sink {
             sink.borrow_mut().push(place);
             return;
         }
@@ -207,7 +207,7 @@ impl Workspace {
     /// At launch, open the last place when it is in this organization. False when there is none to open: the caller
     /// opens the home.
     pub(super) fn open_last_place(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(org) = self.org_scope.account.as_ref().map(|account| account.org.clone()) else {
+        let Some(org) = self.org_scope.account(cx).map(|account| account.org.clone()) else {
             return false;
         };
         let Some(last) = crate::paths::last_place() else {
@@ -231,7 +231,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        match resume(place, machine, self.code_overview_loaded, |id| {
+        match resume(place, machine, self.code_list.loaded, |id| {
             self.session_by_id(id).is_some()
         }) {
             Resume::Open(place) => {
@@ -251,24 +251,34 @@ impl Workspace {
 
     /// Once the store's first read is in, the waiting last place opens, or the home when its session is gone. Only
     /// while the window still shows the empty chat and its scope is the same: what the person opened meanwhile stays.
-    pub(super) fn settle_last_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.last_place_waiting.is_none() || !self.code_overview_loaded {
+    /// The list's read calls it as it lands (`refresh_code_overview`): that is the only change that settles it.
+    pub(super) fn settle_last_place(&mut self, cx: &mut Context<Self>) {
+        if self.last_place_waiting.is_none() || !self.code_list.loaded {
             return;
         }
         let Some(waiting) = self.last_place_waiting.take() else {
             return;
         };
         let idle = matches!(self.view, super::View::Chat)
-            && self.current.is_none()
-            && self.composer.read(cx).value().trim().is_empty();
+            && self.open_chat.head(cx).id().is_none()
+            && self.composer.text.read(cx).value().trim().is_empty();
         if waiting.scope != self.code_scope || !idle {
             return;
         }
-        cx.defer_in(window, move |this, window, cx| {
-            if !this.resume_last_place(waiting.place, false, window, cx) {
-                this.start_new_session(window, cx);
+        let this = cx.entity().downgrade();
+        let window = self.window_handle;
+        cx.defer(move |cx| {
+            let opened = window.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| {
+                    if !this.resume_last_place(waiting.place, false, window, cx) {
+                        this.start_new_session(window, cx);
+                    }
+                    cx.notify();
+                })
+            });
+            if let Err(error) = opened.and_then(|opened| opened) {
+                eprintln!("nexus-desktop-gpui: last place: {error}");
             }
-            cx.notify();
         });
     }
 }
@@ -309,9 +319,6 @@ mod tests {
             Place::Settings(SettingsSection::AssistantView(
                 crate::pages::assistant_views::Part::Vault,
             )),
-            Place::Settings(SettingsSection::AssistantView(
-                crate::pages::assistant_views::Part::Proactivity,
-            )),
             Place::Models,
             Place::Page(PageId::Usage),
             Place::Pull("t_1".into()),
@@ -320,6 +327,15 @@ mod tests {
             let page = page_of(&place);
             assert_eq!(place_of(&page, Some("Fix the login")), Some(place), "{page}");
         }
+    }
+
+    /// A place kept before the proactivity view was removed opens the Assistant's settings, not a dead view.
+    #[test]
+    fn a_kept_proactivity_view_opens_the_assistants_settings() {
+        assert_eq!(
+            place_of("/settings/assistant#proactivity", None),
+            Some(Place::Settings(SettingsSection::Assistant))
+        );
     }
 
     #[test]
@@ -377,6 +393,7 @@ mod tests {
             connection: None,
             interrupted: false,
             live: false,
+            started_mode: None,
             parent: None,
             background: false,
             background_busy: false,
@@ -450,9 +467,9 @@ mod tests {
             workspace.auth = super::super::Auth::SignedIn;
             workspace.view = super::super::View::Chat;
             workspace.code_scope = Some("gateway|acme".into());
-            workspace.code_overview_loaded = false;
+            workspace.code_list.loaded = false;
             workspace.projects.clear();
-            workspace.archived_code.clear();
+            workspace.code_list.archived.clear();
         });
         (workspace, cx)
     }
@@ -490,8 +507,8 @@ mod tests {
         cx.run_until_parked();
         workspace.update(cx, |workspace, cx| {
             workspace.projects = vec![project_with("t_1")];
-            workspace.code_overview_loaded = true;
-            cx.notify();
+            workspace.code_list.loaded = true;
+            workspace.settle_last_place(cx);
         });
         cx.run_until_parked();
         workspace.update(cx, |workspace, _| {
@@ -510,13 +527,34 @@ mod tests {
         });
         workspace.update(cx, |workspace, cx| {
             workspace.projects = vec![project_with("t_1")];
-            workspace.code_overview_loaded = true;
-            cx.notify();
+            workspace.code_list.loaded = true;
+            workspace.settle_last_place(cx);
         });
         cx.run_until_parked();
         workspace.update(cx, |workspace, _| {
             assert!(matches!(workspace.view, super::super::View::Library));
             assert!(workspace.last_place_waiting.is_none());
+        });
+    }
+
+    /// The store's first read settles the waiting place as it lands, with no frame drawn in between. Its session is
+    /// gone from the list, so the home opens.
+    #[gpui_kit::test]
+    fn the_first_read_landing_settles_the_waiting_place(cx: &mut gpui_kit::TestAppContext) {
+        let (workspace, cx) = fixture(cx);
+        workspace.update_in(cx, |workspace, window, cx| {
+            assert!(workspace.resume_last_place(Place::Code("t_gone".into()), false, window, cx));
+            assert!(workspace.last_place_waiting.is_some());
+            workspace.refresh_code_overview(cx);
+        });
+        cx.executor().run_until_parked();
+        workspace.read_with(cx, |workspace, _| {
+            assert!(workspace.code_list.loaded, "the read landed");
+            assert!(workspace.last_place_waiting.is_none(), "the landing settled the place");
+            assert!(
+                !matches!(workspace.view, super::super::View::Chat),
+                "the session is gone: the home opens"
+            );
         });
     }
 }

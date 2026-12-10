@@ -1,3 +1,4 @@
+// Adapted from longbridge/gpui-kit (Apache-2.0); modified by Nexus Laboratories, Inc.
 //! Literal message selection and the shared selection context menu.
 
 use std::ops::Range;
@@ -19,6 +20,9 @@ pub struct MessageText {
     id: ElementId,
     text: SharedString,
     styled_text: StyledText,
+    /// Mentions drawn as pills: their ranges and the pills' fill.
+    pills: Vec<Range<usize>>,
+    pill_fill: Option<Hsla>,
 }
 
 impl MessageText {
@@ -29,12 +33,54 @@ impl MessageText {
             id: id.into(),
             styled_text: StyledText::new(text.clone()),
             text,
+            pills: Vec::new(),
+            pill_fill: None,
         }
     }
 
     pub fn with_highlights(mut self, highlights: impl IntoIterator<Item = (Range<usize>, HighlightStyle)>) -> Self {
         self.styled_text = StyledText::new(self.text.clone()).with_highlights(highlights);
         self
+    }
+
+    /// Draw `ranges` (a sent message's mention labels) as pills: medium weight on a rounded `fill`, as the composer
+    /// draws them.
+    pub fn with_pills(mut self, ranges: Vec<Range<usize>>, fill: Hsla) -> Self {
+        let weight = HighlightStyle {
+            font_weight: Some(gpui_kit::FontWeight::MEDIUM),
+            ..Default::default()
+        };
+        self.styled_text =
+            StyledText::new(self.text.clone()).with_highlights(ranges.iter().map(|range| (range.clone(), weight)));
+        self.pills = ranges;
+        self.pill_fill = Some(fill);
+        self
+    }
+
+    fn paint_pill(layout: &gpui_kit::TextLayout, range: Range<usize>, fill: Hsla, window: &mut Window) {
+        let (Some(start), Some(end)) = (
+            layout.position_for_index(range.start),
+            layout.position_for_index(range.end),
+        ) else {
+            return;
+        };
+        // A little wider than the label so it does not touch the words beside it, and a little shorter than the line.
+        let pad = Edges {
+            top: gpui_kit::px(-1.),
+            bottom: gpui_kit::px(-1.),
+            left: gpui_kit::px(4.),
+            right: gpui_kit::px(4.),
+        };
+        for bounds in selection_quad_bounds(start, end, layout.bounds(), layout.line_height()) {
+            window.paint_quad(PaintQuad {
+                bounds: bounds.extend(pad),
+                background: fill.into(),
+                corner_radii: Corners::all(gpui_kit::px(6.)),
+                border_widths: Edges::default(),
+                border_color: transparent_black(),
+                border_style: BorderStyle::default(),
+            });
+        }
     }
 
     fn paint_selection(layout: &gpui_kit::TextLayout, range: Range<usize>, color: Hsla, window: &mut Window) {
@@ -160,6 +206,11 @@ impl Element for MessageText {
         window.set_cursor_style(CursorStyle::IBeam, hitbox);
         let layout = self.styled_text.layout().clone();
         let projection = handle.update_runs(&[TextSelectionRun::new(self.text.clone(), layout.clone(), bounds)], cx);
+        if let Some(fill) = self.pill_fill {
+            for range in &self.pills {
+                Self::paint_pill(&layout, range.clone(), fill, window);
+            }
+        }
         let color = gpui_kit::component::Theme::global(cx).selection;
         for range in projection.ranges().iter().flatten().cloned() {
             Self::paint_selection(&layout, range, color, window);

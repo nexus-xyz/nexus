@@ -10,7 +10,7 @@ use nexus_workbench::event::{Decision, PermissionSuggestion};
 use serde_json::{Value, json};
 
 use super::code_dock::{Menu, PLAN_TOOL, QUESTION_TOOL, answer_button, describe_all, reason_field, text_button};
-use super::code_view::CodeView;
+use super::code_view::{CodeView, CodeViewEvent};
 use super::message_text::MessageText;
 use super::{View, Workspace, glyph};
 use crate::code::Block;
@@ -500,7 +500,7 @@ fn quick_actions(request_id: &str, busy: bool, palette: Palette, cx: &mut Contex
             .when(!busy, |button| {
                 button.on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.answer_tool_request(allow.clone(), Decision::Allow, None, cx)
+                    this.emit_code_view(CodeViewEvent::Approve { request: allow.clone() }, cx)
                 }))
             }),
         )
@@ -517,7 +517,7 @@ fn quick_actions(request_id: &str, busy: bool, palette: Palette, cx: &mut Contex
             .when(!busy, |button| {
                 button.on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.answer_tool_request(deny.clone(), Decision::Deny, None, cx)
+                    this.emit_code_view(CodeViewEvent::Deny { request: deny.clone() }, cx)
                 }))
             }),
         )
@@ -560,6 +560,7 @@ impl Workspace {
         view.dock.reason.update(cx, |state, cx| state.set_value("", window, cx));
         let pending = view.dock.permissions.current(&view.blocks);
         view.dock.follow(pending, cx);
+        self.dock_request_changed(cx);
         cx.notify();
     }
 
@@ -660,6 +661,7 @@ impl Workspace {
                     view.dock.permissions.follow(&view.blocks);
                     let pending = view.dock.permissions.current(&view.blocks);
                     view.dock.follow(pending, cx);
+                    this.dock_request_changed(cx);
                     cx.notify();
                 }
             });
@@ -716,7 +718,7 @@ impl Workspace {
                     .when(!open, |head| head.child(quick_actions(request_id, busy, palette, cx)));
                 let cwd = directory(input)
                     .map(str::to_owned)
-                    .unwrap_or_else(|| self.agents_folder_label());
+                    .unwrap_or_else(|| self.agents_folder_label(cx));
                 let mut row = v_flex().w_full().gap(px(6.)).child(header);
                 let mut remembered = None;
                 if !open {

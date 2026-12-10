@@ -17,6 +17,7 @@ import { connectionIntent, forgetConnectionIntent, keepConnectionIntent, keepRun
 
 const fixture = vi.hoisted(() => ({
   signedIn: true,
+  camera: { granted: true, canAskAgain: true }, askCamera: vi.fn(async () => ({ granted: true, canAskAgain: true })),
   connectionCore: undefined as object | undefined, scan: "", from: undefined as string | undefined, approve: undefined as string | undefined, computers: vi.fn(), replace: vi.fn(), back: vi.fn(), chosen: { save: vi.fn() }, reader: vi.fn(), paired: vi.fn(),
   core: { approveE2eDevice: vi.fn<CoreClient["approveE2eDevice"]>(), e2eDevices: vi.fn(), phonePairingRequests: vi.fn(), phonePairingReceipt: vi.fn() },
   invitation: { version: 1, scope: { gateway: "https://gateway.test" }, inviteId: "invite_one", inviterDeviceId: "dev_computer", computerName: "My computer", computerId: "computer_selected", expiresAt: Number.MAX_SAFE_INTEGER },
@@ -35,7 +36,7 @@ vi.mock("react-native", () => {
 vi.mock("expo-camera", () => ({
   CameraView: ({ onBarcodeScanned }: { onBarcodeScanned: (scan: { data: string }) => void }) =>
     createElement("button", { onClick: () => onBarcodeScanned({ data: fixture.scan }) }, "Scan QR"),
-  useCameraPermissions: () => [{ granted: true }, vi.fn(), vi.fn()],
+  useCameraPermissions: () => [fixture.camera, fixture.askCamera, vi.fn(async () => fixture.camera)],
 }));
 vi.mock("expo-clipboard", () => ({ getStringAsync: vi.fn() }));
 vi.mock("expo-linking", () => ({ useLinkingURL: () => undefined }));
@@ -65,6 +66,7 @@ beforeEach(() => {
   setDeviceTrustStore(memoryDeviceTrust());
   vi.clearAllMocks();
   fixture.signedIn = true;
+  fixture.camera = { granted: true, canAskAgain: true };
   fixture.core.approveE2eDevice.mockReset();
   fixture.from = undefined;
   fixture.approve = undefined;
@@ -72,7 +74,7 @@ beforeEach(() => {
   fixture.connectionCore = undefined;
   fixture.computers.mockReturnValue({
     computers: [{ computerId: "computer_selected", runnerDeviceId: "dev_computer", enabled: true }],
-    awake: () => true,
+    issues: [], refresh: vi.fn(), awake: () => true,
   });
   fixture.reader.mockReturnValue({ state: { kind: "loading" }, busy: false, pair: vi.fn(), pairAgain: vi.fn(), refresh: vi.fn() });
   forgetConnectionIntent();
@@ -219,7 +221,7 @@ it("shows the computer’s control setting before offering to open it", async ()
   });
   fixture.computers.mockReturnValue({
     computers: [{ computerId: "computer_selected", runnerDeviceId: "dev_computer", enabled: false }],
-    awake: () => false,
+    issues: [], refresh: vi.fn(), awake: () => false,
   });
   keepConnectionIntent("nexus://connect#invite=one");
   await act(async () => { root.render(createElement(Connect)); });
@@ -228,10 +230,52 @@ it("shows the computer’s control setting before offering to open it", async ()
 
   fixture.computers.mockReturnValue({
     computers: [{ computerId: "computer_selected", runnerDeviceId: "dev_computer", enabled: true }],
-    awake: () => true,
+    issues: [], refresh: vi.fn(), awake: () => true,
   });
   await act(async () => { root.render(createElement(Connect)); });
   expect(host.textContent).toContain("Start a session");
+});
+
+it("says connected only once the computer is listed and verified, and why not when it is late", async () => {
+  const phone = await generateDeviceKey();
+  const self: E2eDevice = {
+    id: "dev_phone", name: "Phone", kind: "device", state: "trusted",
+    encryptionKey: b64u(phone.encryptionKey), signingKey: b64u(phone.signingKey),
+    createdAt: new Date().toISOString(), approvedAt: null, approvedBy: null, approvalSignature: null, revokedAt: null,
+  };
+  fixture.core.e2eDevices.mockResolvedValue({ devices: [self] });
+  fixture.core.phonePairingRequests.mockResolvedValue({ requests: [] });
+  fixture.core.phonePairingReceipt.mockResolvedValue({ state: "finished" });
+  fixture.paired.mockResolvedValue({
+    deviceId: self.id, holder: phone, computerId: "computer_selected", envelope: { id: "request_one" }, code: "phone_code",
+  });
+  const refresh = vi.fn();
+  fixture.computers.mockReturnValue({
+    computers: [], refresh, awake: () => false,
+    issues: [{ computerId: "computer_selected", name: "My computer", problem: { reason: "untrusted" } }],
+  });
+  keepConnectionIntent("nexus://connect#invite=one");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  try {
+    await act(async () => { root.render(createElement(Connect)); });
+    await vi.waitFor(async () => { await act(async () => {}); expect(host.textContent).toContain("Waiting for My computer…"); });
+    expect(host.textContent).not.toContain("Computer connected");
+    expect(vi.mocked(haptic).mock.calls.filter(([effect]) => effect === "success")).toHaveLength(0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(refresh).toHaveBeenCalled();
+  expect(host.textContent).toContain("My computer isn't connected yet");
+  expect(host.textContent).toContain("This phone doesn't trust this computer yet");
+
+  fixture.computers.mockReturnValue({
+    computers: [{ computerId: "computer_selected", runnerDeviceId: "dev_computer", enabled: true }],
+    issues: [], refresh, awake: () => true,
+  });
+  await act(async () => { root.render(createElement(Connect)); });
+  expect(host.textContent).toContain("Computer connected");
+  expect(vi.mocked(haptic).mock.calls.filter(([effect]) => effect === "success")).toHaveLength(1);
 });
 
 it("discards the previous connection when the active account changes", async () => {
@@ -252,7 +296,7 @@ it("discards the previous connection when the active account changes", async () 
   expect(host.textContent).toContain("Computer connected");
 
   fixture.connectionCore = { ...fixture.core };
-  fixture.computers.mockReturnValue({ computers: [], awake: () => false });
+  fixture.computers.mockReturnValue({ computers: [], issues: [], refresh: vi.fn(), awake: () => false });
   await act(async () => { root.render(createElement(Connect)); });
   expect(host.textContent).not.toContain("Computer connected");
   expect(host.textContent).toContain("Use the same Nexus account");
@@ -269,6 +313,26 @@ it("clears a pending invitation and returns to the previous screen when cancelle
 
   expect(fixture.back).toHaveBeenCalledOnce();
   expect(connectionIntent()).toBeUndefined();
+});
+
+it("says why it needs the camera and asks the system with a neutral Continue, not Enable or Allow", async () => {
+  fixture.camera = { granted: false, canAskAgain: true };
+  await act(async () => { root.render(createElement(Connect)); });
+
+  expect(host.textContent).toContain("Nexus uses the camera to scan the connection code on your computer.");
+  expect(host.textContent).not.toMatch(/Enable|Allow/);
+  const next = [...host.querySelectorAll("button")].find((button) => button.textContent === "Continue");
+  expect(next).toBeDefined();
+  await act(async () => next?.click());
+  expect(fixture.askCamera).toHaveBeenCalledTimes(1);
+});
+
+it("sends a person who said no to Settings", async () => {
+  fixture.camera = { granted: false, canAskAgain: false };
+  await act(async () => { root.render(createElement(Connect)); });
+
+  expect([...host.querySelectorAll("button")].map((button) => button.textContent)).toContain("Open camera settings");
+  expect(host.textContent).not.toContain("Continue");
 });
 
 it("shows recovery and gives feedback once for a QR code it cannot use", async () => {

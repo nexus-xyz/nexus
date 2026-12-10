@@ -10,8 +10,12 @@
 //! - the URL is alone on its line, and it is a request of the host whose create command ran;
 //! - no other command in the script names its number (`gh pr view 12` names one that existed before);
 //! - no other command lists requests (`gh pr list`, `gh api`), and there are no more URLs than create commands.
+//!
+//! An agent given Nexus's shared terminal (terminal/tools.rs) runs its commands with `terminal_run` instead of its own
+//! shell, and reads what they printed with `terminal_read`, often in a later call. Each of their results names the
+//! command (`terminal.command`) beside the output it carries, so each is read by the same rules ([`terminal_created`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
@@ -19,6 +23,8 @@ use crate::event::WbEvent;
 
 /// The tool every agent's shell command is named by (Claude Code's name; codex.rs and acp.rs use it too).
 const SHELL_TOOL: &str = "Bash";
+/// The shared terminal's tools whose results carry a command's output (terminal/tools.rs).
+const TERMINAL_TOOLS: [&str; 2] = ["terminal_run", "terminal_read"];
 
 /// A host's CLI, the words that open a request with it, and the path of a request's URL.
 struct Create {
@@ -50,9 +56,10 @@ const LISTS: [&[&str]; 6] = [
     &["glab", "api"],
 ];
 
-/// The shell commands of a running session that may open a request, by tool call, until their results come back.
+/// The shell commands of a running session that may open a request, by tool call, until their results come back; and
+/// the shared terminal's calls, whose results name their command themselves.
 #[derive(Debug, Default)]
-pub(crate) struct Commands(HashMap<String, String>);
+pub(crate) struct Commands(HashMap<String, String>, HashSet<String>);
 
 impl Commands {
     /// Takes in one of the session's events. When a create command's result comes, returns the URLs it created.
@@ -66,14 +73,90 @@ impl Commands {
                 }
                 Vec::new()
             }
-            WbEvent::ToolResult { id, output, .. } => self
-                .0
-                .remove(id)
-                .map(|command| created_by(&command, output))
-                .unwrap_or_default(),
+            WbEvent::Tool { id, name, .. } if is_terminal_tool(name) => {
+                self.1.insert(id.clone());
+                Vec::new()
+            }
+            WbEvent::ToolResult { id, output, .. } => {
+                if self.1.remove(id) {
+                    return terminal_created(output);
+                }
+                self.0
+                    .remove(id)
+                    .map(|command| created_by(&command, output))
+                    .unwrap_or_default()
+            }
             _ => Vec::new(),
         }
     }
+}
+
+/// Whether `name` is one of [`TERMINAL_TOOLS`], as an agent names an MCP tool: bare, `mcp__nexus_app__terminal_read`
+/// (Claude Code) or `nexus_app.terminal_read`.
+fn is_terminal_tool(name: &str) -> bool {
+    let bare = name.rsplit(['.', '/']).next().unwrap_or(name);
+    let bare = bare.rsplit("__").next().unwrap_or(bare);
+    TERMINAL_TOOLS.contains(&bare)
+}
+
+/// The URLs a shared-terminal result shows its command created: `terminal_read`'s `{"terminal": {"command"}, "output"}`,
+/// or `terminal_run`'s command record, which has no output yet. A summary of the output (`reviewed_summary`) is not
+/// the command's own words, and counts for nothing.
+fn terminal_created(result: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<Value>(result.trim()) else {
+        return Vec::new();
+    };
+    let terminal = value
+        .get("terminal")
+        .filter(|terminal| terminal.is_object())
+        .unwrap_or(&value);
+    let (Some(command), Some(output)) = (
+        terminal.get("command").and_then(Value::as_str),
+        value.get("output").and_then(Value::as_str),
+    ) else {
+        return Vec::new();
+    };
+    if value.get("outputKind").and_then(Value::as_str) == Some("reviewed_summary") {
+        return Vec::new();
+    }
+    created_by(command, &without_escapes(output))
+}
+
+/// Terminal output without its escape sequences (colors, cursor moves, `ESC ] … BEL` titles): a URL a PTY painted is
+/// still alone on its line. Carriage returns separate redraws, so a spinner cannot prefix the URL.
+fn without_escapes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(if c == '\r' { '\n' } else { c });
+            continue;
+        }
+        match chars.next() {
+            // CSI: parameters, then one final byte in `@`..=`~`.
+            Some('[') => {
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            // OSC (and DCS, APC, PM, SOS): up to BEL or `ESC \`.
+            Some(']' | 'P' | '_' | '^' | 'X') => {
+                while let Some(c) = chars.next() {
+                    if c == '\u{7}' {
+                        break;
+                    }
+                    if c == '\u{1b}' && chars.peek() == Some(&'\\') {
+                        chars.next();
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// A cheap first look: whether the command may run a create command at all.

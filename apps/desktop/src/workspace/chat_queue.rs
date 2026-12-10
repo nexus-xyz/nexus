@@ -53,9 +53,9 @@ impl ChatQueue {
 
 impl Workspace {
     /// The chat on screen's queue key: its session id, or none yet for a new chat.
-    fn queue_key(&self) -> String {
+    fn queue_key(&self, cx: &App) -> String {
         self.gateway_queue_key()
-            .unwrap_or_else(|| self.current.clone().unwrap_or_default())
+            .unwrap_or_else(|| self.open_chat.head(cx).id().map(String::from).unwrap_or_default())
     }
 
     /// Queue what the composer holds behind the answer; `now`: and send it next at once, stopping the answer.
@@ -85,7 +85,7 @@ impl Workspace {
             return false;
         }
         self.refresh_gateway_queues(cx);
-        let key = self.queue_key();
+        let key = self.queue_key(cx);
         let seq = self.chat_queue.queues.enqueue(&key, prompt, attachments);
         self.commit_gateway_queues(cx);
         if now {
@@ -102,7 +102,7 @@ impl Workspace {
         }
         self.sync_gateway_chat(window, cx);
         self.refresh_gateway_queues(cx);
-        let key = self.queue_key();
+        let key = self.queue_key(cx);
         if self.chat_turns.asking.is_some() || self.chat_busy() {
             self.chat_queue.queues.send_now(&key, seq);
             self.commit_gateway_queues(cx);
@@ -124,7 +124,7 @@ impl Workspace {
         }
         self.sync_gateway_chat(window, cx);
         self.refresh_gateway_queues(cx);
-        let key = self.queue_key();
+        let key = self.queue_key(cx);
         self.chat_queue.queues.update(&key, |queue| queue.resume());
         self.commit_gateway_queues(cx);
         if !self.chat_busy() {
@@ -142,7 +142,7 @@ impl Workspace {
             return;
         }
         self.refresh_gateway_queues(cx);
-        let key = self.queue_key();
+        let key = self.queue_key(cx);
         let take = |queue: &mut chat_queue::Queue<Draft>| if now { queue.take_now() } else { queue.take() };
         if let Some(item) = self.chat_queue.queues.update(&key, take) {
             self.commit_gateway_queues(cx);
@@ -152,7 +152,7 @@ impl Workspace {
 
     /// A queued message goes, through the chat's own send path.
     pub(super) fn send_queued(&mut self, item: Item<Draft>, cx: &mut Context<Self>) {
-        let key = self.queue_key();
+        let key = self.queue_key(cx);
         if self.chat_queue.editing == Some(item.seq) {
             self.chat_queue.editing = None;
         }
@@ -169,7 +169,9 @@ impl Workspace {
 
     /// The chat's answer to `turn` ended: the queue sends its next message, or holds.
     pub(super) fn chat_answer_ended(&mut self, turn: u64, outcome: Outcome, cx: &mut Context<Self>) {
-        let key = self.queue_key();
+        // A spoken turn waiting on this answer hears it (`chat_voice.rs`).
+        super::chat_voice::answer_ended(self, turn, cx);
+        let key = self.queue_key(cx);
         let next = super::live_chat::settle_receipt(
             &mut self.chat_queue.queues,
             &mut self.chat_queue.sent,
@@ -195,9 +197,9 @@ impl Workspace {
     /// The chat on screen goes (another chat, or a new one); an answer still running was stopped. What waits in its
     /// queue is held for when it opens again, since no answer will end to send it. A new chat's has no session to
     /// come back to, so it goes.
-    pub(super) fn chat_queue_leave(&mut self) {
+    pub(super) fn chat_queue_leave(&mut self, cx: &App) {
         self.chat_queue.editing = None;
-        let key = self.queue_key();
+        let key = self.queue_key(cx);
         self.chat_queue.queues.update(&key, |queue| queue.set_editing(None));
         if let Some((_, item)) = self.chat_queue.sent.take() {
             self.chat_queue.queues.update(&key, |queue| queue.put_back(item));
@@ -217,7 +219,7 @@ impl Workspace {
         self.refresh_gateway_queues(cx);
         self.chat_queue.editing = Some(seq);
         // Nothing in the queue goes while the person rewrites (`Queue::set_editing`).
-        let key = self.queue_key();
+        let key = self.queue_key(cx);
         self.chat_queue
             .queues
             .update(&key, |queue| queue.set_editing(Some(seq)));
@@ -239,7 +241,7 @@ impl Workspace {
         let Some(seq) = self.chat_queue.editing else {
             return;
         };
-        let key = self.queue_key();
+        let key = self.queue_key(cx);
         let text = self.chat_queue.edit.read(cx).value().to_string();
         let item = self
             .chat_queue
@@ -263,7 +265,7 @@ impl Workspace {
     /// message waiting, so it goes now.
     fn end_chat_rewrite(&mut self, cx: &mut Context<Self>) {
         self.chat_queue.editing = None;
-        let key = self.queue_key();
+        let key = self.queue_key(cx);
         if self
             .chat_queue
             .queues
@@ -289,7 +291,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let key = self.queue_key();
+        let key = self.queue_key(cx);
         if self
             .chat_queue
             .queues
@@ -298,14 +300,15 @@ impl Workspace {
         {
             self.edit_queued_chat(seq, text, window, cx);
         } else if !text.trim().is_empty() {
-            let current = self.composer.read(cx).value().to_string();
+            let current = self.composer.text.read(cx).value().to_string();
             let merged = if current.is_empty() {
                 text
             } else {
                 format!("{current}\n\n{text}")
             };
-            self.composer
-                .update(cx, |input, cx| input.set_value(merged, window, cx));
+            self.composer.text.update(cx, |input, cx| {
+                input.set_value(super::slash::mention::pills::content(&merged), window, cx)
+            });
         }
     }
 
@@ -317,7 +320,7 @@ impl Workspace {
         let queue = self
             .chat_queue
             .queues
-            .get(&self.queue_key())
+            .get(&self.queue_key(cx))
             .filter(|queue| !queue.is_empty())?;
         let held = queue.held();
         // A rewrite pauses the queue: it stays on screen after the answer ends, waiting for Save or Cancel.
@@ -429,7 +432,7 @@ impl Workspace {
                                 return;
                             }
                             this.refresh_gateway_queues(cx);
-                            let key = this.queue_key();
+                            let key = this.queue_key(cx);
                             this.chat_queue.queues.update(&key, |queue| queue.remove(seq));
                             this.commit_gateway_queues(cx);
                             // The message being rewritten went: its pause goes with it, and the queue goes on.

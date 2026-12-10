@@ -5,48 +5,68 @@
 //!
 //! GPUI draws again every view on the path from a changed view up to the window, so the composer's caret blink
 //! (its text box is a view) draws the main area again. And a cached view that draws again draws every cached view
-//! inside it again too. So on the chat and a Code session, the main area is not cached, and their transcripts are panes
+//! inside it again too. So on the chat and a Code session, the main area is not cached, and their transcripts are views
 //! of their own inside it, beside the composer rather than around it: a blink keeps the transcript's layout and paint,
 //! and draws again only the composer and the thin column around it.
 
-use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{View, Workspace};
+use super::Workspace;
 use crate::palette::Palette;
 
 #[derive(Clone, Copy)]
 pub(super) enum Region {
+    /// Only counts the sidebar's draws in tests: it is a view of its own (`sidebar.rs`).
+    #[cfg_attr(not(test), allow(dead_code))]
     Sidebar,
+    /// Only counts the composer's draws in tests: it is a view of its own (`composer.rs`).
+    #[cfg_attr(not(test), allow(dead_code))]
+    Composer,
     Center,
-    /// The chat's transcript, under its composer (`transcript.rs`).
+    /// The chat's transcript, under its composer: a view of its own (`transcript/view.rs`).
     ChatTranscript,
     /// A Code session's transcript, above its composer (`code_view.rs`).
     CodeTranscript,
+    /// Only counts the session title's draws in tests: it is a view of its own (`title_bar.rs`).
+    #[cfg_attr(not(test), allow(dead_code))]
+    TitleBar,
+    /// Only counts a settled chat message's draws in tests: it is a view of its own (`transcript/settled_row.rs`).
+    #[cfg_attr(not(test), allow(dead_code))]
+    SettledRow,
 }
 
-/// The transcripts' panes, inside the main area.
+/// The chat's transcript, inside the main area: a view of its own (`transcript/view.rs`), as a Code session's is
+/// (`code_view/transcript_view.rs`).
 pub(super) struct Transcripts {
-    chat: Entity<Pane>,
-    code: Entity<Pane>,
+    chat: Entity<super::transcript::ChatTranscript>,
 }
 
 impl Transcripts {
     /// The transcripts draw again when the workspace changes, and when the main area is told to draw again on its own
     /// (`cx.notify` on `center`), as for a streamed answer.
-    pub(super) fn new(workspace: &Entity<Workspace>, center: &Entity<Pane>, cx: &mut App) -> Transcripts {
-        let mut pane = |region| {
-            cx.new(|cx| {
-                let mut pane = Pane::new(workspace, region, cx);
-                pane._center_changed = Some(cx.observe(center, |_, _, cx| cx.notify()));
-                pane
-            })
-        };
+    pub(super) fn new(
+        workspace: &Entity<Workspace>,
+        center: &Entity<Pane>,
+        entries: &Entity<super::open_chat::ChatEntries>,
+        cx: &mut App,
+    ) -> Transcripts {
         Transcripts {
-            chat: pane(Region::ChatTranscript),
-            code: pane(Region::CodeTranscript),
+            chat: cx.new(|cx| super::transcript::ChatTranscript::new(workspace, center, entries, cx)),
         }
+    }
+}
+
+#[cfg(test)]
+impl Transcripts {
+    /// The chat's transcript follows a streaming answer's text view.
+    pub(super) fn chat_follows_answer(&self, cx: &App) -> bool {
+        self.chat.read(cx).follows_answer()
+    }
+
+    /// How many settled messages the chat's transcript draws through a cached view (`transcript/settled_row.rs`).
+    pub(super) fn chat_settled_rows(&self, cx: &App) -> usize {
+        self.chat.read(cx).settled_rows()
     }
 }
 
@@ -56,17 +76,24 @@ impl Workspace {
     pub(super) fn render_transcript_pane(&self, region: Region) -> AnyElement {
         let pane = match region {
             Region::ChatTranscript => &self.transcripts.chat,
-            Region::CodeTranscript => &self.transcripts.code,
-            Region::Sidebar | Region::Center => unreachable!("not a transcript"),
+            Region::CodeTranscript => return self.render_code_transcript(),
+            Region::Sidebar | Region::Composer | Region::Center | Region::TitleBar | Region::SettledRow => {
+                unreachable!("not a transcript")
+            }
         };
-        let mut style = StyleRefinement::default();
-        style.flex_grow = Some(1.);
-        style.flex_shrink = Some(1.);
-        style.flex_basis = Some(relative(0.).into());
-        style.size.width = Some(relative(1.).into());
-        style.min_size.height = Some(px(0.).into());
-        pane.clone().cached(style).into_any_element()
+        pane.clone().cached(transcript_style()).into_any_element()
     }
+}
+
+/// A transcript's cached view takes the room the column leaves it (`flex_1`, and no less than nothing).
+pub(super) fn transcript_style() -> StyleRefinement {
+    let mut style = StyleRefinement::default();
+    style.flex_grow = Some(1.);
+    style.flex_shrink = Some(1.);
+    style.flex_basis = Some(relative(0.).into());
+    style.size.width = Some(relative(1.).into());
+    style.min_size.height = Some(px(0.).into());
+    style
 }
 
 /// How many times each pane drew on this thread, for tests that guard what a change draws again.
@@ -96,13 +123,13 @@ pub(super) mod drawn {
 }
 
 impl Workspace {
-    /// Draw the main area again, and not the sidebar: for streamed text, which only the main area shows. A
+    /// Draw the main area again, and not the sidebar: for a delta the open chat's entries did not take. A
     /// `cx.notify` on the Workspace draws both panes again (each pane observes it), up to 20 times a second while an
     /// answer streams. The Workspace itself still draws, since GPUI draws every view above a changed one. A window
     /// with no panes (the panel) draws as before.
     pub(super) fn notify_main(&self, cx: &mut Context<Self>) {
         match &self.panes {
-            Some((_, center)) => center.update(cx, |_, cx| cx.notify()),
+            Some(center) => center.update(cx, |_, cx| cx.notify()),
             None => cx.notify(),
         }
     }
@@ -112,7 +139,6 @@ pub(super) struct Pane {
     workspace: WeakEntity<Workspace>,
     region: Region,
     _workspace_changed: Subscription,
-    _center_changed: Option<Subscription>,
 }
 
 impl Pane {
@@ -121,7 +147,6 @@ impl Pane {
             workspace: workspace.downgrade(),
             region,
             _workspace_changed: cx.observe(workspace, |_, _, cx| cx.notify()),
-            _center_changed: None,
         }
     }
 }
@@ -137,31 +162,19 @@ impl Render for Pane {
         workspace.update(cx, |workspace, cx| {
             let palette = Palette::for_choice(workspace.theme, window.appearance());
             match region {
-                Region::Sidebar => {
-                    // The marks the sidebar shows now replace the ones it showed when it last drew.
-                    workspace.sidebar.marks.clear();
-                    workspace.render_sidebar_panel(palette, window, cx).into_any_element()
-                }
+                // The sidebar is a view of its own (`sidebar.rs`).
+                Region::Sidebar | Region::Composer | Region::TitleBar | Region::SettledRow => div().into_any_element(),
                 // A row the size of the pane, so a view that grows with `flex_1` fills it.
-                Region::Center => div()
-                    .flex()
-                    .size_full()
-                    .child(workspace.render_center(palette, window, cx))
-                    .into_any_element(),
-                // A column the size of the pane, so the transcript's `flex_1` fills it.
-                Region::ChatTranscript => v_flex()
-                    .size_full()
-                    .child(workspace.render_chat_scroll(palette, cx))
-                    .child(redraw_when_followed(&workspace.chat_list.list))
-                    .into_any_element(),
-                Region::CodeTranscript => match &workspace.view {
-                    View::Code(view) => v_flex()
+                Region::Center => {
+                    let _timed = crate::measure::renders::main();
+                    div()
+                        .flex()
                         .size_full()
-                        .child(workspace.render_code_scroll(view, palette, cx))
-                        .child(redraw_when_followed(&view.list))
-                        .into_any_element(),
-                    _ => div().into_any_element(),
-                },
+                        .child(workspace.render_center(palette, window, cx))
+                        .into_any_element()
+                }
+                // Views of their own (`transcript/view.rs`, `code_view/transcript_view.rs`): no pane draws them.
+                Region::ChatTranscript | Region::CodeTranscript => unreachable!("a transcript is not a pane"),
             }
         })
     }
@@ -170,7 +183,7 @@ impl Render for Pane {
 /// After the list: the list may start following its end again as it lays out, after the transcript chose whether
 /// to show its jump to the latest. Before it was a pane, the next caret blink drew it again; now it asks for the
 /// next frame itself when that changed.
-fn redraw_when_followed(list: &ListState) -> impl IntoElement {
+pub(super) fn redraw_when_followed(list: &ListState) -> impl IntoElement {
     let drawn = list.is_following_tail();
     let list = list.clone();
     canvas(

@@ -19,9 +19,9 @@ fn a_streamed_token_draws_the_main_area_and_not_the_sidebar(cx: &mut TestAppCont
         cx.run_until_parked();
     }
     let (sidebar_after, center_after) = (drawn::count(Region::Sidebar), drawn::count(Region::Center));
-    workspace.read_with(cx, |workspace, _| {
+    workspace.read_with(cx, |workspace, cx| {
         assert_eq!(
-            workspace.entries.last().expect("answer").streamed,
+            workspace.open_chat.entries(cx).last().expect("answer").streamed,
             "first two three four"
         );
     });
@@ -38,12 +38,17 @@ fn the_answering_chats_spinner_turns_without_drawing_the_sidebar(cx: &mut TestAp
     let probe = Probe::new();
     let (workspace, cx) = fixture(cx, &probe);
     // The sidebar lists the chats once they load: the fixture's list shows the loading rows.
-    workspace.update(cx, |workspace, _| workspace.sessions_loaded = true);
+    workspace.update(cx, |workspace, cx| {
+        let shown = workspace.chat_sessions.state(cx).list().to_vec();
+        workspace
+            .chat_sessions
+            .edit(cx, |sessions| sessions.load_result(Ok(shown)));
+    });
     let a = ask(&workspace, cx, &probe, "Question");
     named(&probe, &a, "a");
     delta(&probe, &a, "first ");
     cx.run_until_parked();
-    let shown = workspace.read_with(cx, |workspace, _| workspace.sidebar.marks.shown());
+    let shown = workspace.read_with(cx, |workspace, cx| workspace.sidebar.state(cx).marks.shown());
     assert_eq!(
         shown,
         vec![("a".into(), crate::code::Status::Running)],

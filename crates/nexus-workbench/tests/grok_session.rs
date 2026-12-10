@@ -2,7 +2,10 @@
 #![cfg(feature = "grok")]
 mod support;
 
-use nexus_workbench::event::{Decision, PermissionMode, SessionAgent, TurnStatus, Via, WbEvent};
+#[path = "grok_session/app_tools.rs"]
+mod app_tools;
+
+use nexus_workbench::event::{Decision, Effort, PermissionMode, SessionAgent, TurnStatus, Via, WbEvent};
 use nexus_workbench::{NewThread, StartChild, ThreadPatch};
 use support::*;
 
@@ -34,6 +37,11 @@ fn prompts(s: &Setup) -> Vec<String> {
                 .to_owned()
         })
         .collect()
+}
+
+fn assert_grok_open_rules(meta: &serde_json::Value) {
+    let rules = meta["rules"].as_str().expect("the rules sent to a new Grok session");
+    assert!(rules.contains("nexus__createPage") && rules.contains("nexus_browser__browser_open"));
 }
 
 #[tokio::test]
@@ -74,12 +82,13 @@ async fn grok_auto_starts_and_picks_up_mode_changes_after_stop() {
         .lines()
         .map(|line| serde_json::from_str(line).expect("parse the recorded metadata"))
         .collect();
+    assert_grok_open_rules(&meta[0]);
+    assert_eq!(meta[0]["autoMode"], true);
     assert_eq!(
-        meta,
+        &meta[1..],
         [
-            serde_json::json!({"autoMode": true}),
-            serde_json::json!({}),
-            serde_json::json!({"autoMode": true})
+            serde_json::json!({"yoloMode": false, "autoMode": false}),
+            serde_json::json!({"yoloMode": false, "autoMode": true})
         ]
     );
     s.workbench.shutdown().await;
@@ -154,7 +163,13 @@ async fn grok_auto_child_restarts_without_halting_when_its_parent_lowers_the_cei
     answered(&s.workbench, &reviewer.id, "Check the result").await;
     assert_eq!(launches_of(&s, &reviewer.id).len(), 1);
     let meta = std::fs::read_to_string(s.host.memory.join("session-meta")).expect("read the recorded metadata");
-    assert_eq!(meta.lines().collect::<Vec<_>>(), [r#"{"autoMode":true}"#, "{}"]);
+    let meta: Vec<serde_json::Value> = meta
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("parse the recorded metadata"))
+        .collect();
+    assert_grok_open_rules(&meta[0]);
+    assert_eq!(meta[0]["autoMode"], true);
+    assert_eq!(&meta[1..], [serde_json::json!({"yoloMode": false, "autoMode": false})]);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -265,7 +280,7 @@ async fn grok_refuses_competing_auth_signed_out_and_rejected_plan_before_prompt(
         ("oidc-config", "credential"),
         ("FAKE_GROK_KEY", "subscription-only"),
         ("FAKE_AGY_SIGNED_OUT", "grok login"),
-        ("FAKE_CURSOR_REFUSE_PLAN", "Plan refused"),
+        ("FAKE_GROK_REFUSE_PLAN", "Plan refused"),
     ] {
         let s = setup(setting, Default::default());
         if setting == "oidc-config" {
@@ -363,6 +378,28 @@ async fn grok_shows_a_notice_when_it_rejects_the_picked_model() {
             if text == "Grok did not take this session's model: Model refused by stand-in"
     )));
     assert_eq!(prompts(&s), ["hello"]);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn grok_records_the_reasoning_effort_it_opens_with() {
+    let s = setup("grok-effort", Default::default());
+    let mut request = grok(&s, PermissionMode::Default, "hello");
+    request.effort = Some(Effort::Medium);
+    let opened = s
+        .workbench
+        .create_thread(request)
+        .await
+        .expect("create the Grok thread");
+    let events = wait_for(&s.workbench, &opened.id, |events| !turn_ends(events).is_empty()).await;
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed]);
+    assert_eq!(
+        std::fs::read_to_string(s.host.memory.join("efforts"))
+            .expect("recorded efforts")
+            .trim(),
+        "medium"
+    );
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

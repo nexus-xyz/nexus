@@ -31,7 +31,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         action: impl FnOnce(&mut SharedTerminals, &mut Context<SharedTerminals>) + 'static,
     ) -> bool {
-        let Some(key) = self.selected_commands_key() else {
+        let Some(key) = self.selected_commands_key(cx) else {
             return false;
         };
         detach::revoke_stale(cx);
@@ -51,7 +51,9 @@ impl Workspace {
             return true;
         }
         if detach::reserved(&key, window.window_handle().window_id(), cx) {
-            self.composer_note = Some("Return Commands to this session before starting another command.".into());
+            self.composer.edit(cx, |composer, _| {
+                composer.note = Some("Return Commands to this session before starting another command.".into())
+            });
             cx.notify();
             return true;
         }
@@ -60,7 +62,7 @@ impl Workspace {
 
     /// The Workbench header's "Move to window" button for Commands, when they can move.
     pub(super) fn commands_move_button(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let move_key = self.selected_commands_key()?;
+        let move_key = self.selected_commands_key(cx)?;
         let commands = self.side.shared_terminal()?;
         if !commands.read(cx).is_current() {
             return None;
@@ -70,13 +72,13 @@ impl Workspace {
             super::move_window_button("move-commands-window", palette).on_click(cx.listener(
                 move |this, _, window, cx| {
                     if this.commands_modal_open(cx)
-                        || this.selected_commands_key().as_ref() != Some(&move_key)
+                        || this.selected_commands_key(cx).as_ref() != Some(&move_key)
                         || this.side.shared.get(&move_key.session).map(Entity::entity_id) != Some(expected)
                     {
                         return;
                     }
                     if let Err(error) = this.detach_commands(window, cx) {
-                        this.composer_note = Some(error.into());
+                        this.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
                     }
                     cx.notify();
                 },
@@ -85,7 +87,7 @@ impl Workspace {
     }
 
     pub(super) fn render_commands_body(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let key = self.selected_commands_key();
+        let key = self.selected_commands_key(cx);
         let commands = self.side.shared_terminal().cloned();
         let mut body = v_flex().size_full().min_h(px(0.));
         if let Some(key) = &key {
@@ -128,7 +130,7 @@ impl Workspace {
                     .child(
                         crate::side::chip("show-session-commands", "Show Commands", false, palette).on_click(
                             cx.listener(move |this, _, _, cx| {
-                                if this.selected_commands_key().as_ref() == Some(&focus) {
+                                if this.selected_commands_key(cx).as_ref() == Some(&focus) {
                                     detach::focus(&focus, cx);
                                 }
                             }),
@@ -138,7 +140,7 @@ impl Workspace {
                         crate::side::chip("restore-session-commands", "Return Commands", false, palette)
                             .debug_selector(|| "restore-session-commands".into())
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                if this.selected_commands_key().as_ref() != Some(&returning) {
+                                if this.selected_commands_key(cx).as_ref() != Some(&returning) {
                                     return;
                                 }
                                 detach::request_return(&returning, cx);

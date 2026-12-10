@@ -28,7 +28,9 @@ use tokio::sync::mpsc;
 
 const APP_TOKEN: &str = "nxc_the_apps_own_token";
 
-/// Gateway's stand-in: every call answered with the same small JSON; what was asked, with its `Authorization`, kept.
+/// Gateway's stand-in: every call answered with the same small JSON, except the agent session token route, which
+/// it does not have, and the agent's tools key and the agent links, which it makes; what was asked, with its
+/// `Authorization`, kept.
 struct Gateway {
     url: String,
     seen: Arc<Mutex<Vec<(String, String)>>>,
@@ -106,12 +108,32 @@ async fn answer(mut stream: tokio::net::TcpStream, seen: Arc<Mutex<Vec<(String, 
         request.extend_from_slice(&chunk[..read]);
     }
     let line = head.lines().next().unwrap_or_default().to_string();
+    // A Gateway with agent session keys off: the token route is not there.
+    let minting = line.starts_with("POST /v1/agents/sessions/") && line.contains("/token ");
+    let (tools_key, agent_link) = (
+        line.starts_with("POST /v1/agents/tools-token "),
+        line.starts_with("POST /v1/agent-links "),
+    );
     if let Ok(mut seen) = seen.lock() {
         seen.push((line, header("authorization")));
     }
-    let body = r#"{"id":"ns_local","data":[]}"#;
+    let (status, body) = if minting {
+        (
+            "404 Not Found",
+            r#"{"error":{"message":"no such endpoint","code":"not_found"}}"#,
+        )
+    } else if tools_key {
+        (
+            "200 OK",
+            r#"{"token":"nxa_tools","expiresAt":"2099-01-01T00:00:00Z","tools":true}"#,
+        )
+    } else if agent_link {
+        ("200 OK", r#"{"id":"agl_1","token":"nxo_link"}"#)
+    } else {
+        ("200 OK", r#"{"id":"ns_local","data":[]}"#)
+    };
     let response = format!(
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     );
     let _ = stream.write_all(response.as_bytes()).await;
@@ -527,7 +549,9 @@ async fn launched(record: &Path) -> Value {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn its_agents_reach_the_apps_tools_through_it() {
     use nexus_workbench::app_socket::{self, CALL_EVENT, REPLY_CALL, Relayed};
-    use nexus_workbench::mcp_servers::{APP_ADDRESS_VAR, APP_TOKEN_VAR, PULL_REQUEST_TOOLS, REPLY_WAIT};
+    use nexus_workbench::mcp_servers::{
+        AGENT_LINK_TOOLS, APP_ADDRESS_VAR, APP_LINKS_VAR, APP_TOKEN_VAR, PULL_REQUEST_TOOLS, REPLY_WAIT, TOKEN_VAR,
+    };
 
     let root = common::root("svc-tools");
     let repo = root.join("repo");
@@ -592,6 +616,25 @@ async fn its_agents_reach_the_apps_tools_through_it() {
         .unwrap_or_default()
         .to_string();
     assert!(!credential.is_empty() && credential != launch_token, "{launched}");
+    // Gateway offers the agent's tools key: the built-in server runs on it, never on the app's sign-in, and asks the
+    // service's socket for its connector link.
+    assert_eq!(launched["result"]["env"][TOKEN_VAR], "nxa_tools", "{launched}");
+    assert_eq!(launched["result"]["env"][APP_LINKS_VAR], "1", "{launched}");
+    assert!(!launched.to_string().contains(APP_TOKEN), "{launched}");
+
+    // The service makes the link with its own key, without the app, and answers only the link.
+    let ask = json!({"token": credential, "tools": AGENT_LINK_TOOLS,
+                     "message": {"jsonrpc": "2.0", "id": 1, "method": "make", "params": {"label": "Nexus session"}}});
+    let link = tokio::task::spawn_blocking(move || app_socket::relay(&address, &ask, REPLY_WAIT))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let link: Value = serde_json::from_str(link.trim()).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(link["result"], json!({"id": "agl_1", "token": "nxo_link"}), "{link}");
+    assert_eq!(
+        gateway.calls("POST /v1/agent-links "),
+        vec![format!("Bearer {APP_TOKEN}")]
+    );
 
     // The built-in server relays a pull request tool's call: the service passes it to the app, and the app's answer
     // comes back.

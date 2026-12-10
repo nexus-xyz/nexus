@@ -98,7 +98,6 @@ pub struct Machines {
     runtime: tokio::runtime::Handle,
     /// The Gateway the app is signed in to: a server's sign-in goes to it.
     gateway: Mutex<String>,
-    account_client: Mutex<Option<nexus_client::Client>>,
     /// The cloud machines' relays, once they run here (`cloud.rs`).
     cloud: Mutex<Option<Cloud>>,
     /// The GitHub sign-in running on each cloud machine (`cloud:github`), its latest word.
@@ -215,6 +214,23 @@ struct Followed {
     /// Events between Gateway's last and the first one held are missing: older pages come from the machine until
     /// they meet Gateway's.
     gap: bool,
+    /// The slash commands the agent last reported before the machine's latest page (its `carried`), by event number.
+    carried_commands: Option<(i64, Vec<String>)>,
+}
+
+impl Followed {
+    /// The agent's slash commands as it last reported them: in an event held or carried past the latest page.
+    fn commands(&self) -> Option<Vec<String>> {
+        let held = self.events.iter().rev().find_map(|(seq, (_, event))| match event {
+            WbEvent::Commands { commands } => Some((*seq, commands)),
+            _ => None,
+        });
+        let carried = self.carried_commands.as_ref().map(|(seq, commands)| (*seq, commands));
+        held.into_iter()
+            .chain(carried)
+            .max_by_key(|(seq, _)| *seq)
+            .map(|(_, commands)| commands.clone())
+    }
 }
 
 /// The app's servers, for every window.
@@ -245,7 +261,7 @@ fn installer(ssh: &str) -> Installer {
 
 /// The host's downloads, with the sign-in now: a server's and a cloud machine's.
 pub fn host_fetch() -> nexus_remote::install::Fetch {
-    nexus_desktop_updates::access::host_fetch(Arc::new(|| get().download_sign_in()))
+    nexus_desktop_updates::host_download::host_fetch()
 }
 
 /// Where a relay's events go: back into [`Machines`], tagged with the server.
@@ -289,7 +305,6 @@ impl Machines {
             backoff,
             runtime,
             gateway: Mutex::new(String::new()),
-            account_client: Mutex::new(None),
             cloud: Mutex::new(None),
             github: Mutex::new(HashMap::new()),
             sign_in_asked: Mutex::new(None),
@@ -360,24 +375,6 @@ impl Machines {
         if changed {
             self.close_previews(None);
         }
-    }
-
-    fn gateway(&self) -> String {
-        self.gateway.lock().map(|gateway| gateway.clone()).unwrap_or_default()
-    }
-
-    pub fn set_account_client(&self, client: Option<nexus_client::Client>) {
-        if let Ok(mut current) = self.account_client.lock() {
-            *current = client;
-        }
-    }
-
-    fn download_sign_in(&self) -> (String, Option<String>) {
-        if let Some(client) = self.account_client.lock().ok().and_then(|client| client.clone()) {
-            let opts = client.options();
-            return (opts.base_url.clone(), opts.api_key.clone());
-        }
-        (self.gateway(), None)
     }
 
     /// Hears every change from now on, until the receiver is dropped.
@@ -738,6 +735,15 @@ impl Machines {
         })
     }
 
+    /// The agent's slash commands in session `thread` on server `machine`, as it last reported them: None until a page
+    /// that holds or carries a report arrives.
+    pub fn commands(&self, machine: &str, thread: &str) -> Option<Vec<String>> {
+        self.with_server(machine, |server| {
+            server.followed.get(thread).and_then(Followed::commands)
+        })
+        .flatten()
+    }
+
     /// Reads session `thread`'s latest events, then follows it; with `before`, the page before that event. A cloud
     /// machine's session reads Gateway's history first (`history.rs`), so it opens while its machine sleeps.
     fn read_page(&self, machine: &str, thread: &str, before: Option<i64>) {
@@ -756,7 +762,7 @@ impl Machines {
             let page = remote_page(&remote, &thread, before).await;
             // The latest page of a session shown from Gateway: Gateway can lag the machine by more than a page.
             let hole = match (&page, before) {
-                (Ok((events, _)), None) => events.first().map(|event| event.0).filter(|first| {
+                (Ok((events, ..)), None) => events.first().map(|event| event.0).filter(|first| {
                     machines
                         .with_server(&machine, |server| {
                             server
@@ -771,7 +777,13 @@ impl Machines {
             machines.with_server(&machine, |server| {
                 let followed = server.followed.entry(thread.clone()).or_default();
                 match page {
-                    Ok((events, more)) => followed.take_page(events, more, before.is_some()),
+                    Ok((events, more, carried)) => {
+                        // Only the latest page carries: an older one says nothing of the commands.
+                        if before.is_none() {
+                            followed.carried_commands = carried;
+                        }
+                        followed.take_page(events, more, before.is_some());
+                    }
                     // An older page that failed leaves what is shown alone; the session asks again when it opens again.
                     Err(_) if before.is_some() => followed.loading_older = false,
                     // A catch-up after Gateway's history was shown leaves it shown.
@@ -1112,6 +1124,18 @@ impl Machines {
         }
     }
 
+    /// Where `machine`'s connection stands ([`nexus_remote::machine::Remote::retry_state`]); None when it has no relay
+    /// here.
+    pub fn retry_state(&self, machine: &str) -> Option<nexus_remote::retry::Retry> {
+        self.remote(machine).ok().map(|remote| remote.retry_state())
+    }
+
+    /// A saved server's next try, once its wait is over ([`nexus_remote::machine::Remote::retry_if_due`]). The view
+    /// that shows `machine` calls it while open.
+    pub fn retry_if_due(&self, machine: &str) -> bool {
+        self.remote(machine).is_ok_and(|remote| remote.retry_if_due())
+    }
+
     /// "Retry": connect again now. A cloud machine wakes when it sleeps.
     pub fn reconnect(&self, machine: &str) -> Result<(), String> {
         match self.caller(machine)? {
@@ -1317,13 +1341,12 @@ mod sshd;
 #[path = "machines/pull_sessions.rs"]
 mod pull_sessions;
 
-/// Session `thread`'s page before `before` (the latest without it) from the machine behind `remote`, and whether
-/// events exist before it.
-async fn remote_page(
-    remote: &Caller,
-    thread: &str,
-    before: Option<i64>,
-) -> Result<(Vec<(i64, i64, WbEvent)>, bool), String> {
+/// A page as [`remote_page`] reads it: its events, whether events exist before it, and the commands report carried
+/// past it.
+type RemotePage = (Vec<(i64, i64, WbEvent)>, bool, Option<(i64, Vec<String>)>);
+
+/// Session `thread`'s page before `before` (the latest without it) from the machine behind `remote`.
+async fn remote_page(remote: &Caller, thread: &str, before: Option<i64>) -> Result<RemotePage, String> {
     let page = remote
         .call(
             "wb_thread_page",
@@ -1331,13 +1354,22 @@ async fn remote_page(
         )
         .await?;
     let more = page.get("more").and_then(Value::as_bool).unwrap_or(false);
+    // What it carries only fills the slash menu: one this build cannot read leaves the menu with Nexus's commands.
+    let carried = serde_json::from_value::<Vec<StoredEvent>>(page.get("carried").cloned().unwrap_or(Value::Null))
+        .unwrap_or_default()
+        .into_iter()
+        .rev()
+        .find_map(|stored| match stored.event {
+            WbEvent::Commands { commands } => Some((stored.seq, commands)),
+            _ => None,
+        });
     serde_json::from_value::<Vec<StoredEvent>>(page.get("events").cloned().unwrap_or(Value::Null))
         .map(|events| {
             let events = events
                 .into_iter()
                 .map(|stored| (stored.seq, stored.at, stored.event))
                 .collect();
-            (events, more)
+            (events, more, carried)
         })
         .map_err(|error| format!("The server's answer to wb_thread_page: {error}"))
 }

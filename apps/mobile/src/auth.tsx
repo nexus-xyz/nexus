@@ -31,12 +31,14 @@ import { revokePushDevice } from "./push-device";
 import { accountKey, shareInbox } from "./share-inbox-native";
 import { forgetAll, forgetCaches, load, remove, save } from "./store";
 import { tokenWatch } from "./token-watch";
+import { setDeviceTrustOwner } from "./trust-pin";
+import { setHiddenOwner } from "./use-hidden-authors";
 import { setSignedInUi } from "./web-links";
 
 const uiOf = (saved: Saved) => saved.ui ?? saved.gateway;
-const CLIENT = "mobile/0.1.1";
+const CLIENT = "mobile/0.1.4";
 /**
- * The Assistant's `x-nexus-client`, with the phone's OS as build metadata (`mobile/0.1.1+ios`), the form Gateway
+ * The Assistant's `x-nexus-client`, with the phone's OS as build metadata (`mobile/0.1.4+ios`), the form Gateway
  * already reads (`cli/0.5.0+abc1234`). The agent API can then answer an iPhone with no way to buy (App Review 3.1.1).
  */
 const AGENT_CLIENT = `${CLIENT}+${Platform.OS}`;
@@ -63,7 +65,7 @@ type SignInStatus = { kind: "idle" } | { kind: "browser" | "finishing"; provider
  * `name` from Gateway. `name` is the person's, for a new chat's greeting: "" when the account has none. `user` is the
  * person's id, which binds what they share to Nexus to them (`share-inbox.ts`): "" when Gateway did not say.
  */
-type Saved = { gateway: string; token: string; ui?: string; org?: string; orgName?: string; name?: string; user?: string; expiresAt?: string };
+export type Saved = { gateway: string; token: string; ui?: string; org?: string; orgName?: string; name?: string; user?: string; expiresAt?: string };
 
 /** Whose the sign-in is, from Gateway's `me()`. */
 const personOf = (me: Parameters<typeof accountOf>[0]) => ({ ...accountOf(me), user: me.user?.id ?? "" });
@@ -82,7 +84,7 @@ const watching = (onUnauthorized?: () => void): typeof fetch | undefined =>
  * A client for the Gateway; with `onUnauthorized`, any 401 on the token (expired, revoked) reports itself. Every write
  * carries an `Idempotency-Key`, and every edit of an editable resource its `If-Match`.
  */
-const connect = (gateway: string, token?: string, onUnauthorized?: () => void) =>
+export const connect = (gateway: string, token?: string, onUnauthorized?: () => void) =>
   createCoreClient({ baseUrl: gateway, apiKey: token, client: CLIENT, idempotency: true, ifMatch: true, fetch: watching(onUnauthorized) });
 
 interface Auth {
@@ -115,6 +117,11 @@ interface Auth {
   /** The key the Share extension records with an import (`accountKey`), once the person's id is known. */
   shareAccount?: string;
   signInStatus: SignInStatus;
+  /**
+   * Debug builds only: keeps a sign-in the API-key route checked (`dev/key-sign-in`, for automated tests). A release
+   * bundle has no such property: `__DEV__` is false there, and the minifier drops the spread that adds it.
+   */
+  keepTestSignIn?: (saved: Saved) => Promise<void>;
   /**
    * Continue with Apple, Google, or email in the system's sign-in sheet.
    * Closing the sheet leaves the person signed out and free to try again.
@@ -235,6 +242,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const loaded = saved !== undefined;
   const signedGateway = saved?.gateway;
   const signedToken = saved?.token;
+  // Each devices list this phone reads follows this person's trust pin on this Gateway (`device-trust.ts`). Set here,
+  // before any screen reads a list with the new sign-in.
+  setDeviceTrustOwner(signedGateway, saved?.user);
+  // The hidden list is this person's (`use-hidden-authors.ts`): it outlives a sign-out, and another account has its own.
+  setHiddenOwner(saved?.user);
   const core = useMemo(
     () => (!loaded ? undefined : signedGateway && signedToken ? connect(signedGateway, signedToken, () => watch.unauthorized(signedToken)) : null),
     [loaded, signedGateway, signedToken, watch],
@@ -314,8 +326,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // The current sign-in, for an action a screen kept from an earlier render: the switch toast's Undo runs after the
   // switch it undoes, and its `switchOrg` must not ask with the token that switch revoked.
-  const latest = useRef({ saved, core });
-  latest.current = { saved, core };
+  const latest = useRef({ saved, core, artifacts });
+  latest.current = { saved, core, artifacts };
   // Every web link, Markdown's too, counts this sign-in's Nexus UI as Nexus's own: its purchase pages never open.
   setSignedInUi(saved ? uiOf(saved) : undefined);
 
@@ -336,20 +348,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       shareAccount,
       signInStatus,
       signIn,
+      // `typeof` first: the unit tests run without React Native's `__DEV__` global.
+      ...(typeof __DEV__ !== "undefined" && __DEV__ && { keepTestSignIn: keep }),
       async signOut() {
-        const { saved } = latest.current;
+        const { saved, artifacts } = latest.current;
         // Revoke the token on the Gateway; sign out locally even when it cannot be reached. A request still in flight
         // on it then gets a 401, which must not say "Your sign-in expired" on the sign-in screen.
         if (saved) watch.retire(saved.token);
         // This phone takes no more push for this sign-in, while its token still works.
-        await revokePushDevice();
+        await revokePushDevice(artifacts);
         await (saved && connect(saved.gateway, saved.token).logout().catch(() => undefined));
         // The device key for synced sessions goes too: the next person to sign in here pairs the phone afresh.
         await forgetDeviceKey().catch(() => undefined);
         await forget(null);
       },
       async switchOrg(key) {
-        const { saved, core } = latest.current;
+        const { saved, core, artifacts } = latest.current;
         if (!saved || !core) return;
         const answer = await core.switchOrg(key);
         forgetCaches();
@@ -365,6 +379,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // The old token would stay valid until it expires; nothing uses it any more. A request that was in flight on
         // it gets a 401 once it is revoked: that must not sign the person out of the organization they just chose.
         watch.retire(saved.token);
+        // Gateway keeps a push device for each organization. The old one's goes while its token still works, so this
+        // phone takes push only for the organization it is in; the new sign-in registers its own (`use-push.ts`).
+        await revokePushDevice(artifacts);
         await connect(saved.gateway, saved.token).logout().catch(() => undefined);
       },
     }),

@@ -1,5 +1,6 @@
 //! Actual native Settings views, child-only deferred data and user input/layout lifecycle.
 use super::{BackendProbe, Place, SettingsSection, View, Workspace, fixture};
+use crate::pages::PageExt as _;
 use crate::pages::PageId;
 use gpui_kit::{
     Modifiers, ScrollDelta, ScrollSource, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, point, px,
@@ -22,10 +23,10 @@ fn pending(
 ) {
     workspace.open_settings(SettingsSection::Appearance, window, cx);
     workspace.settings.shell.positions.insert(
-        (workspace.settings.shell.account_scope.clone(), workspace.history_at),
+        (workspace.settings.shell.account_scope.clone(), workspace.journal.at),
         (point(px(0.), px(offset)), String::new(), 0, false),
     );
-    workspace.restore_settings_position(workspace.history_at, window, cx);
+    workspace.restore_settings_position(workspace.journal.at, window, cx);
 }
 #[gpui_kit::test]
 fn deferred_native_members_child_restores_after_long_loading_and_another_primary_close(cx: &mut TestAppContext) {
@@ -59,7 +60,7 @@ fn deferred_native_members_child_restores_after_long_loading_and_another_primary
     let ids = delayed.member_ids();
     assert_eq!(ids.len(), 1);
     let old_read = ids[0];
-    workspace.read_with(cx, |workspace, _| assert!(workspace.navigation_scroll.is_some()));
+    workspace.read_with(cx, |workspace, _| assert!(workspace.journal.scroll.is_some()));
     cx.executor().advance_clock(Duration::from_secs(121));
     cx.run_until_parked();
     draw(cx);
@@ -84,7 +85,7 @@ fn deferred_native_members_child_restores_after_long_loading_and_another_primary
     let _old_transport_received = delayed.release_members(old_read, 1);
     cx.run_until_parked();
     draw(cx);
-    workspace.read_with(cx, |workspace, _| assert!(workspace.navigation_scroll.is_some()));
+    workspace.read_with(cx, |workspace, _| assert!(workspace.journal.scroll.is_some()));
     assert_eq!(delayed.member_ids(), [current_read]);
     assert!(delayed.release_members(current_read, 40));
     cx.run_until_parked();
@@ -92,7 +93,7 @@ fn deferred_native_members_child_restores_after_long_loading_and_another_primary
     draw(cx);
     workspace.read_with(cx, |workspace, _| {
         assert_eq!(workspace.settings.scroll.offset().y, px(-500.));
-        assert!(workspace.navigation_scroll.is_none());
+        assert!(workspace.journal.scroll.is_none());
     });
 }
 #[gpui_kit::test]
@@ -102,15 +103,15 @@ fn old_frame_never_consumes_new_ticket_and_native_wheel_or_query_cancels_restore
     let (workspace, cx) = fixture(cx, &backend);
     workspace.update_in(cx, |workspace, window, cx| {
         pending(workspace, window, cx, -5000.);
-        let a = workspace.navigation_epoch;
+        let a = workspace.journal.epoch;
         pending(workspace, window, cx, -6000.);
-        assert_ne!(a, workspace.navigation_epoch);
+        assert_ne!(a, workspace.journal.epoch);
     });
     draw(cx);
     workspace.read_with(cx, |workspace, _| {
-        let ticket = workspace.navigation_scroll.as_ref().expect("B survives A's frame");
+        let ticket = workspace.journal.scroll.as_ref().expect("B survives A's frame");
         assert_eq!(ticket.offset.y, px(-6000.));
-        assert_eq!(ticket.epoch, workspace.navigation_epoch);
+        assert_eq!(ticket.epoch, workspace.journal.epoch);
     });
     let bounds = cx.debug_bounds("settings").expect("native Settings scroll area");
     cx.simulate_event(ScrollWheelEvent {
@@ -121,7 +122,7 @@ fn old_frame_never_consumes_new_ticket_and_native_wheel_or_query_cancels_restore
         source: ScrollSource::Pointer,
     });
     cx.run_until_parked();
-    workspace.read_with(cx, |workspace, _| assert!(workspace.navigation_scroll.is_none()));
+    workspace.read_with(cx, |workspace, _| assert!(workspace.journal.scroll.is_none()));
     workspace.update_in(cx, |workspace, window, cx| pending(workspace, window, cx, -7000.));
     draw(cx);
     workspace.update_in(cx, |workspace, window, cx| {
@@ -135,7 +136,7 @@ fn old_frame_never_consumes_new_ticket_and_native_wheel_or_query_cancels_restore
     cx.run_until_parked();
     draw(cx);
     workspace.read_with(cx, |workspace, _| {
-        assert!(workspace.navigation_scroll.is_none());
+        assert!(workspace.journal.scroll.is_none());
         assert_eq!(workspace.settings.shell.query_text, "new");
     });
 }
@@ -147,18 +148,18 @@ fn explicit_same_section_and_field_paths_outrank_numeric_history_restore(cx: &mu
     workspace.update_in(cx, |workspace, window, cx| {
         pending(workspace, window, cx, -5000.);
         workspace.open_nexus_path("/settings/appearance", window, cx);
-        assert!(workspace.navigation_scroll.is_none());
+        assert!(workspace.journal.scroll.is_none());
     });
     draw(cx);
     workspace.update_in(cx, |workspace, window, cx| {
         pending(workspace, window, cx, -6000.);
         workspace.open_nexus_path("/settings/preferences#text-size", window, cx);
-        assert!(workspace.navigation_scroll.is_none());
+        assert!(workspace.journal.scroll.is_none());
     });
     draw(cx);
     workspace.update_in(cx, |workspace, window, cx| {
         assert!(matches!(
-            workspace.history.get(workspace.history_at),
+            workspace.journal.current(),
             Some(Place::SettingsField(SettingsSection::Appearance, "text-size"))
         ));
         assert!(
@@ -181,10 +182,10 @@ fn old_field_scroll_focus_cannot_override_numeric_restore_or_new_explicit_field(
         let palette = crate::pages::palette(cx);
         let _ = workspace.render_settings(SettingsSection::Appearance, palette, window, cx);
         workspace.settings.shell.positions.insert(
-            (workspace.settings.shell.account_scope.clone(), workspace.history_at),
+            (workspace.settings.shell.account_scope.clone(), workspace.journal.at),
             (point(px(0.), px(-5000.)), String::new(), 0, false),
         );
-        workspace.restore_settings_position(workspace.history_at, window, cx);
+        workspace.restore_settings_position(workspace.journal.at, window, cx);
         workspace.focus_composer(window, cx);
     });
     cx.run_until_parked();
@@ -249,10 +250,10 @@ fn matching_account_internal_rebind_keeps_completed_position_and_query(cx: &mut 
             .update(cx, |query, cx| query.set_value("kept query", window, cx));
         workspace.settings.shell.searching = false;
         workspace.settings.shell.selected = 3;
-        let at = workspace.history_at;
+        let at = workspace.journal.at;
         workspace.accept_navigation_identity(&super::account("org-a", "person-a"), cx);
         workspace.rebind_navigation_settings(SettingsSection::Page(PageId::Members), window, cx);
-        assert_eq!(workspace.history_at, at);
+        assert_eq!(workspace.journal.at, at);
     });
     cx.run_until_parked();
     draw(cx);
@@ -276,11 +277,13 @@ fn native_back_forward_clicks_drive_the_restored_journal_and_stop_at_ends(cx: &m
     cx.simulate_click(forward.center(), Modifiers::none());
     cx.run_until_parked();
     draw(cx);
-    workspace.read_with(cx, |workspace, _| assert_eq!(workspace.current.as_deref(), Some("b")));
+    workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(workspace.open_chat.head(cx).id(), Some("b"))
+    });
     let forward = cx.debug_bounds("forward").expect("disabled native Forward control");
     cx.simulate_click(forward.center(), Modifiers::none());
     cx.run_until_parked();
-    workspace.read_with(cx, |workspace, _| assert_eq!(workspace.history_at, 3));
+    workspace.read_with(cx, |workspace, _| assert_eq!(workspace.journal.at, 3));
     draw(cx);
     let back = cx.debug_bounds("back").expect("native Back control");
     cx.simulate_click(back.center(), Modifiers::none());
@@ -307,7 +310,7 @@ fn deferred_selected_search_reveal_cannot_scroll_a_different_query(cx: &mut Test
     cx.run_until_parked();
     draw(cx);
     workspace.update(cx, |workspace, cx| {
-        let count = crate::workspace::settings_search::search("a", &workspace.settings_visibility()).len();
+        let count = crate::workspace::settings_search::search("a", &workspace.settings_visibility(cx)).len();
         assert!(count > 8);
         workspace.settings.shell.selected = count - 1;
         workspace.settings.shell.results_selected.set(None);
@@ -378,6 +381,35 @@ fn automatic_account_rebind_preserves_only_unfulfilled_explicit_field_intent(cx:
     });
 }
 
+/// The arrival fill ends after about a second. The focus the request gave the field's own control must stay.
+#[gpui_kit::test]
+fn requested_field_keeps_its_focus_after_the_arrival_ends(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let (workspace, cx) = fixture(cx, &backend);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_settings_field(SettingsSection::Appearance, "text-size", window, cx)
+    });
+    cx.run_until_parked();
+    draw(cx);
+    let focused = |workspace: &mut Workspace, window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Workspace>| {
+        workspace
+            .settings
+            .shell
+            .fields
+            .focus("text-size", cx)
+            .contains_focused(window, cx)
+    };
+    workspace.update_in(cx, |workspace, window, cx| {
+        assert_eq!(workspace.settings.shell.fields.highlighted_target(), Some("text-size"));
+        assert!(focused(workspace, window, cx));
+    });
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    draw(cx);
+    workspace.update_in(cx, |workspace, window, cx| assert!(focused(workspace, window, cx)));
+}
+
 #[gpui_kit::test]
 fn first_account_preserves_fresh_explicit_field_before_registration(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
@@ -385,11 +417,11 @@ fn first_account_preserves_fresh_explicit_field_before_registration(cx: &mut Tes
     let (workspace, cx) = fixture(cx, &backend);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.terminal_identity = None;
-        workspace.org_scope.account = None;
+        workspace.org_scope.put_account(None, cx);
         workspace.settings.shell.account_scope = None;
         workspace.open_settings_field(SettingsSection::Appearance, "text-size", window, cx);
         let account = super::account("org-a", "person-a");
-        workspace.org_scope.account = Some(account.clone());
+        workspace.org_scope.put_account(Some(account.clone()), cx);
         workspace.accept_navigation_identity(&account, cx);
         workspace.rebind_navigation_settings(SettingsSection::Appearance, window, cx);
         assert_eq!(workspace.settings.shell.fields.pending_target(), Some("text-size"));
@@ -427,7 +459,7 @@ fn unmet_explicit_field_survives_primary_close_and_fresh_layout(cx: &mut TestApp
     workspace.update_in(cx, |workspace, window, cx| {
         assert!(workspace.apply_primary_retained(saved, window, cx));
         assert_eq!(workspace.settings.shell.fields.pending_target(), Some("text-size"));
-        assert!(workspace.navigation_scroll.is_none());
+        assert!(workspace.journal.scroll.is_none());
     });
     cx.run_until_parked();
     draw(cx);
@@ -462,7 +494,7 @@ fn signed_in_preferences_load_without_a_sign_in_label_before_me_answers(cx: &mut
     ] {
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.auth = crate::workspace::Auth::SignedIn;
-            workspace.org_scope.account = None;
+            workspace.org_scope.put_account(None, cx);
             assert!(workspace.page_ctx(cx).is_none());
             workspace.open_settings(section, window, cx);
             assert!(workspace.settings_account_status(section).is_none());
@@ -495,7 +527,7 @@ fn an_open_mixed_page_keeps_its_device_view_when_another_window_signs_in(cx: &mu
     let section = SettingsSection::Page(PageId::Privacy);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.auth = crate::workspace::Auth::Local;
-        workspace.org_scope.account = None;
+        workspace.org_scope.put_account(None, cx);
         workspace.local_mode.opt_in = crate::local_providers_opt_in::enabled_for_test();
         workspace.onboarding.reset_saved_state_for_test();
         workspace.onboarding_at_launch();
@@ -530,7 +562,7 @@ fn local_settings_build_device_pages_and_keep_account_pages_inert(cx: &mut TestA
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.auth = Auth::Local;
         workspace.local_mode.opt_in = crate::local_providers_opt_in::enabled_for_test();
-        workspace.org_scope.account = None;
+        workspace.org_scope.put_account(None, cx);
         workspace.terminal_identity = None;
         assert!(workspace.page_ctx(cx).is_none());
         backend.reads.lock().unwrap().clear();
@@ -580,7 +612,7 @@ fn local_settings_build_device_pages_and_keep_account_pages_inert(cx: &mut TestA
             View::Settings(SettingsSection::Page(PageId::Usage))
         ));
         assert!(matches!(
-            workspace.history.last(),
+            workspace.journal.places.last(),
             Some(Place::SettingsField(_, "usage-limits"))
         ));
     });
@@ -599,10 +631,10 @@ fn local_settings_keeps_gateway_rows_searchable_and_labels_disabled_controls(cx:
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.auth = Auth::Local;
         workspace.local_mode.opt_in = crate::local_providers_opt_in::enabled_for_test();
-        workspace.org_scope.account = None;
+        workspace.org_scope.put_account(None, cx);
         workspace.terminal_identity = None;
         backend.calls.lock().unwrap().clear();
-        let visibility = workspace.settings_visibility();
+        let visibility = workspace.settings_visibility(cx);
         let hits = crate::workspace::settings_search::search("provider", &visibility);
         assert!(
             hits.iter()
@@ -636,7 +668,7 @@ fn signed_out_policy_and_budgets_show_inert_native_actions(cx: &mut TestAppConte
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.auth = crate::workspace::Auth::Local;
             workspace.local_mode.opt_in = crate::local_providers_opt_in::enabled_for_test();
-            workspace.org_scope.account = None;
+            workspace.org_scope.put_account(None, cx);
             backend.calls.lock().unwrap().clear();
             backend.reads.lock().unwrap().clear();
             if page == PageId::Usage {
@@ -669,7 +701,7 @@ fn local_settings_gateway_change_keeps_the_local_scope_without_restoring_an_acco
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.auth = Auth::Local;
         workspace.local_mode.opt_in = crate::local_providers_opt_in::enabled_for_test();
-        workspace.org_scope.account = None;
+        workspace.org_scope.put_account(None, cx);
         workspace.terminal_identity = None;
         workspace.code_scope = Some(nexus_workbench::session_scope::SessionScope::local_text().to_string());
         let section = SettingsSection::Page(PageId::Gateways);

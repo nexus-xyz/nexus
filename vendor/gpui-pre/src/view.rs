@@ -267,6 +267,8 @@ pub struct ViewElement<V: View> {
     view: Option<V>,
     entity_id: Option<EntityId>,
     cached_style: Option<StyleRefinement>,
+    /// Nexus: reuse the cached frame even while a parent view draws again (`reuse_in_parent_draw`).
+    reuse_in_parent_draw: bool,
     #[cfg(feature = "profiler")]
     view_type_name: &'static str,
     #[cfg(debug_assertions)]
@@ -289,6 +291,7 @@ impl<V: View> ViewElement<V> {
         ViewElement {
             entity_id,
             cached_style: None,
+            reuse_in_parent_draw: false,
             #[cfg(feature = "profiler")]
             view_type_name,
             view: Some(view),
@@ -308,6 +311,15 @@ impl<V: View> ViewElement<V> {
     /// entity-backed by construction.
     pub(crate) fn cached(mut self, style: StyleRefinement) -> Self {
         self.cached_style = Some(style);
+        self
+    }
+
+    /// Nexus: let a cached view reuse its last frame while a cached view around it draws again, when it did not
+    /// change and keeps its bounds. Upstream draws every view inside a redrawn one again. A view that opts in must be
+    /// notified for everything it shows, its parent's state included. A frame that draws every view again
+    /// (`Window::refresh`) still draws it.
+    pub fn reuse_in_parent_draw(mut self) -> Self {
+        self.reuse_in_parent_draw = true;
         self
     }
 }
@@ -417,6 +429,7 @@ impl<V: View> Element for ViewElement<V> {
             let start = window.window_profiler.begin_view();
             let prepainted = prepaint_view(
                 entity_id,
+                self.reuse_in_parent_draw,
                 global_id,
                 bounds,
                 element,
@@ -524,6 +537,7 @@ fn request_layout_component(
 #[inline(never)]
 fn prepaint_view(
     entity_id: EntityId,
+    reuse_in_parent_draw: bool,
     global_id: Option<&GlobalElementId>,
     bounds: Bounds<Pixels>,
     element: &mut Option<AnyElement>,
@@ -553,9 +567,8 @@ fn prepaint_view(
                     && element_state.cache_key.text_style == text_style
                     && element_state.cache_key.opacity.to_bits() == opacity.to_bits()
                     && !window.dirty_views.contains(&entity_id)
-                    && !window.refreshing
-                    // Nexus: the layout dump needs every element painted, every frame (`layout_dump.rs`).
-                    && !crate::layout_dump::enabled()
+                    // Nexus: a view that opts in reuses its frame inside a redrawn parent (`reuse_in_parent_draw`).
+                    && (!window.refreshing || (reuse_in_parent_draw && !window.refreshing_frame))
                 {
                     let prepaint_start = window.prepaint_index();
                     window.reuse_prepaint(element_state.prepaint_range.clone());
@@ -637,12 +650,22 @@ fn paint_view(
                     // actually painted, and output replayed under a different opacity is
                     // redrawn on the next frame.
                     if let Some(element) = element {
+                        // Nexus: the layout dump keeps what the view records, for the frames that reuse its paint.
+                        let dump_start = crate::layout_dump::enabled()
+                            .then(crate::layout_dump::view_start)
+                            .flatten();
                         let refreshing = mem::replace(&mut window.refreshing, true);
                         element.paint(window, cx);
                         window.refreshing = refreshing;
                         element_state.cache_key.opacity = opacity;
+                        if let Some(start) = dump_start {
+                            crate::layout_dump::view_painted(entity_id.as_u64(), start);
+                        }
                     } else {
                         window.reuse_paint(element_state.paint_range.clone());
+                        if crate::layout_dump::enabled() {
+                            crate::layout_dump::view_reused(entity_id.as_u64());
+                        }
                         if element_state.cache_key.opacity.to_bits() != opacity.to_bits() {
                             window.request_animation_frame();
                         }

@@ -19,6 +19,10 @@ impl SideChat {
         if let Some(note) = &self.note {
             dock = dock.child(line(note.clone(), p.muted));
         }
+        // Dictation's note, while this composer dictates (`dictation.rs`).
+        if let Some(note) = self.render_dictation_note(p, cx) {
+            dock = dock.child(note);
+        }
         // The used-up budget's amber line, as over the session's composer (`limit_line.rs`).
         if let Some(budget) = self.budget_note() {
             dock = dock.child(line(budget, p.warning).debug_selector(|| "side-budget".into()));
@@ -66,10 +70,10 @@ impl SideChat {
             && tool != code_dock::QUESTION_TOOL
             && tool != code_dock::PLAN_TOOL
         {
+            let composer = self.render_message_composer(window, p, cx).into_any_element();
             dock = dock
                 .child(self.render_tool_permission(block, p, cx))
-                .children(self.render_queued(p, cx))
-                .child(self.render_message_composer(window, p, cx));
+                .child(self.with_tray(composer, p, cx));
         } else if let Some(Block::Approval {
             tool,
             input,
@@ -163,11 +167,43 @@ impl SideChat {
                         ),
                 ),
             );
+        } else if self.editing.is_some() {
+            // While a message is edited, the editor is the one place to type.
+            let composer = self.render_message_composer(window, p, cx).into_any_element();
+            let composer = crate::workspace::message_editor::quiet(composer).into_any_element();
+            dock = dock.child(self.with_tray(composer, p, cx));
         } else {
-            dock = dock
-                .children(self.render_queued(p, cx))
-                .child(self.render_message_composer(window, p, cx));
+            let composer = self.render_message_composer(window, p, cx).into_any_element();
+            dock = dock.child(self.with_tray(composer, p, cx));
         }
         dock
+    }
+
+    /// The composer with its tray over it, as the session's (`composer_tray`): the queued messages, already sent and
+    /// waiting for the turn. The stacked replies belong to the message being written, so they stay in the box
+    /// (`message_composer.rs`). A classic composer (Settings › Appearance › Minimal composer off) has no tray: the
+    /// queue sits over the box.
+    fn with_tray(&self, composer: AnyElement, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        if !crate::paths::minimal_composer() {
+            return v_flex()
+                .w_full()
+                .children(self.render_queued(p, cx))
+                .child(composer)
+                .into_any_element();
+        }
+        let queued = self
+            .render_queued(p, cx)
+            .map(|queued| div().w_full().pt(px(8.)).px(px(8.)).child(queued).into_any_element());
+        let shown = queued.is_some();
+        let tray = crate::workspace::composer::composer_tray(false, p).children(queued);
+        v_flex()
+            .w_full()
+            .child(crate::motion::reveal(
+                "side-composer-tray",
+                shown,
+                Some(tray.into_any_element()),
+            ))
+            .child(composer)
+            .into_any_element()
     }
 }

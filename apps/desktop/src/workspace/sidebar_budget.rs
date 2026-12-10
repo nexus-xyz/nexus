@@ -3,6 +3,7 @@
 //! them (`GET /v1/spend`). An owner or an admin sees their own month (`GET /v1/people/me/budget`): what is left of
 //! their limit with a meter, or what they spent without one. A click opens Budgets.
 
+use crate::ui::format::count;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -57,18 +58,6 @@ pub(super) fn card(spend: &Value, own: Option<&Value>) -> Option<Card> {
 }
 
 /// A whole number grouped by thousands: "1,234".
-fn count(value: u64) -> String {
-    let digits = value.to_string();
-    let mut out = String::new();
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
-}
-
 /// To the cent, rounded half up: "$9.03", "$1,234.00".
 fn cents(micros: i64) -> String {
     let cents = (micros + 5_000).div_euclid(10_000);
@@ -155,7 +144,10 @@ pub(super) fn words(card: &Card, now: chrono::DateTime<chrono::Utc>) -> Words {
 impl Workspace {
     /// The card above the person row; nothing until its figures are read.
     pub(super) fn render_sidebar_budget(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let card = card(self.org_scope.spend.as_ref()?, self.org_scope.own_budget.as_ref())?;
+        let card = card(
+            self.org_scope.entity.read(cx).spend()?,
+            self.org_scope.entity.read(cx).own_budget(),
+        )?;
         let words = words(&card, chrono::Utc::now());
         Some(
             div()
@@ -164,6 +156,7 @@ impl Workspace {
                 .child(
                     v_flex()
                         .id("sidebar-budget")
+                        .debug_selector(|| "sidebar-budget".into())
                         .gap(px(8.))
                         .px(px(12.))
                         .py(px(10.))

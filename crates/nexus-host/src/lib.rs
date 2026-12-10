@@ -8,6 +8,7 @@
 //!   [`nexus_workbench::api::Machine`].
 //! - [`server`]: the hello, the requests and the pushed events. [`client`]: the same from the other end.
 //! - [`cloud`]: a cloud machine's heartbeat to Gateway, which decides when the machine sleeps.
+//!   [`git_push`]: a cloud session's `git push` and `gh`, with the person's own GitHub account.
 //! - [`cloud_history`]: a cloud machine's session history, sent to Gateway.
 //! - [`outputs`]: a cloud machine's outputs folder, copied to Nexus's storage so its files outlive the machine.
 //! - [`relay`]: a cloud machine's line out to Gateway, which the desktop app reaches it through (no SSH).
@@ -19,33 +20,39 @@
 
 pub mod agent_files;
 pub mod app_relay;
+mod child_gateway;
 pub mod client;
 pub mod cloud;
 pub mod cloud_history;
 pub mod cloud_tools;
 pub mod files;
 pub mod gateway;
+pub mod git_push;
 pub mod local;
 pub mod local_sync;
 pub mod mcp;
 pub mod outputs;
+pub mod project_secrets;
 pub mod provision;
 pub mod relay;
+mod secrets;
 pub mod server;
 pub mod service;
 pub mod session_runner;
 pub mod session_sync;
 pub mod setup_check;
+#[cfg(test)]
+mod test_http;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use nexus_workbench::Config;
 use nexus_workbench::api::Api;
 /// The shell [`serve`] hands the workbench and the agents ([`nexus_workbench::process::Shell`]).
 pub use nexus_workbench::process::Shell;
 use nexus_workbench::store::Store;
-use nexus_workbench::{Config, Workbench};
 use tokio::sync::watch;
 
 use crate::files::{Credentials, Lock, Paths};
@@ -215,6 +222,12 @@ pub async fn serve_as(
         // it runs them: the app's window shows the commands and sends the person's actions (`host_terminal`). A cloud
         // machine does not yet: the app reaches it through Gateway, which does not carry those actions.
         terminal: cloud_file.is_none(),
+        // The app's service counts the phone's commands to `nexus claude` runs and `nexus devices serve` on this
+        // computer in Settings › Devices' "Last used", as the app does, from the CLI's own files. A server has none.
+        control_records: local
+            .as_ref()
+            .map(|_| nexus_workbench::session_sync::control_records::cli_records(&|name| std::env::var(name).ok()))
+            .unwrap_or_default(),
         ..Config::default()
     };
     if let Some(cloud) = cloud_file {
@@ -227,15 +240,16 @@ pub async fn serve_as(
     let log = store.reader();
     // And for the native sessions' crew members: each runs in its lead's session ([`session_runner`]).
     let lineage = store.reader();
-    let workbench = Workbench::new(store, host.clone(), config)?;
-    // The app's service runs the app's hooks, which only the app's binary hands it. A server runs none.
-    if let Some(source) = local.as_ref().and_then(|_| local::hooks()) {
-        workbench.set_hooks(source);
-    }
     let machine = Arc::new(HeadlessMachine {
         home: home.clone(),
         host: host.clone(),
     });
+    let api = Api::open(store, host.clone(), config, machine.clone())?;
+    let workbench = api.workbench().clone();
+    // The app's service runs the app's hooks, which only the app's binary hands it. A server runs none.
+    if let Some(source) = local.as_ref().and_then(|_| local::hooks()) {
+        workbench.set_hooks(source);
+    }
     // The person's own shells, on a server or a cloud machine. The app's own service opens none: the app runs its own.
     let shells = local.is_none().then(|| {
         let machine = machine.clone();
@@ -255,10 +269,18 @@ pub async fn serve_as(
     }
     // A server runs native sessions (`/v1/sessions`) when Gateway starts them on it: it holds each one's runner lease,
     // as this machine. The app's own service runs none.
+    // On a cloud machine Nexus made (`cloud.json`, not a paired server), an agent outside a native session runs in the
+    // machine's own session.
     let runners = local.is_none().then(|| {
-        let machine_id = cloud::CloudFile::load(&paths.paired())
-            .or_else(|| cloud::CloudFile::load(&paths.cloud()))
+        let paired = cloud::CloudFile::load(&paths.paired());
+        let made = paired
+            .is_none()
+            .then(|| cloud::CloudFile::load(&paths.cloud()))
+            .flatten()
+            .map(|file| file.machine_id);
+        let machine_id = paired
             .map(|file| file.machine_id)
+            .or_else(|| made.clone())
             .unwrap_or_else(machine_name);
         let parent: session_runner::Parent = Arc::new(move |thread: &str| {
             lineage
@@ -267,16 +289,18 @@ pub async fn serve_as(
                 .flatten()
                 .and_then(|record| record.summary.parent_thread_id)
         });
-        let runners = Arc::new(
-            session_runner::SessionRunners::new(format!("nexus-host:{machine_id}"))
-                .saved_in(paths.native_sessions())
-                .with_lineage(parent),
-        );
+        let mut runners = session_runner::SessionRunners::new(format!("nexus-host:{machine_id}"))
+            .saved_in(paths.native_sessions())
+            .with_lineage(parent);
+        if let Some(machine) = made {
+            runners = runners.on_cloud_machine(machine);
+        }
+        let runners = Arc::new(runners);
         host.set_session_runners(runners.clone());
         runners
     });
     let server = Arc::new(Server {
-        api: Api::new(workbench.clone(), machine.clone()),
+        api,
         hub: hub.clone(),
         token,
         info: HostInfo {
@@ -324,6 +348,19 @@ pub async fn serve_as(
                 }
                 Err(error) => return Err(error),
             };
+            // A built-in server on the agent's tools key that Gateway refused its own connector link asks this socket for
+            // it: made here with this host's own key, which never reaches the agent.
+            if let Some(relay) = &relay {
+                let (signed_in, runtime) = (Arc::downgrade(&host), tokio::runtime::Handle::current());
+                relay.make_links_with(Arc::new(move |method, path, body| {
+                    let client = signed_in.upgrade().and_then(|host| host.client()).ok_or_else(|| {
+                        nexus_client::Error::from(nexus_client::Transport::Other(
+                            "This Nexus host is not signed in.".into(),
+                        ))
+                    })?;
+                    runtime.block_on(client.call(method, path, body))
+                }));
+            }
             // A server's agents read `request_secret`'s files here; the app's service's read them where the app is.
             if local.is_none()
                 && let Some(relay) = &relay
@@ -386,6 +423,17 @@ pub async fn serve_as(
             (Listening::Port(port), accept)
         }
     };
+    let history_inputs = host.history_inputs();
+    let credential_recorder =
+        history_inputs.as_ref().and_then(|(_, secrets)| {
+            match git_push::CredentialRecorder::start(&paths, secrets.clone()) {
+                Ok(recorder) => Some(recorder),
+                Err(error) => {
+                    eprintln!("nexus-host: could not listen for GitHub credential registration: {error}");
+                    None
+                }
+            }
+        });
     ready(&listening);
 
     let upkeep = tokio::spawn({
@@ -460,18 +508,35 @@ pub async fn serve_as(
         tokio::spawn(cloud::begin_setup(server.clone(), host.clone(), sources, paths.setup()))
     });
 
+    // A cloud session's `git push` and `gh`: git's helper points at this binary, and the agents' token stays in
+    // memory. A machine whose `cloud.json` has no push grant does nothing; the app's own service never does.
+    let pushing = history_inputs.as_ref().map(|(_, secrets)| {
+        (
+            tokio::spawn(git_push::begin(paths.clone())),
+            tokio::spawn(git_push::keep_token(paths.clone(), secrets.clone())),
+        )
+    });
+
     // A cloud machine's session history, sent to Gateway so the apps read it while the machine sleeps. A
     // server without `cloud.json` looks for one, as the setup does; the app's own service never sends it.
-    let history = local
-        .is_none()
-        .then(|| tokio::spawn(cloud_history::begin(log, paths.cloud(), paths.credentials())));
+    let history = history_inputs.map(|(files, secrets)| {
+        tokio::spawn(cloud_history::begin(
+            log,
+            paths.cloud(),
+            paths.credentials(),
+            home,
+            files,
+            secrets,
+        ))
+    });
 
     // A cloud machine's outputs folder, copied to Nexus as files appear, so the person downloads them later.
-    let outputs = local.is_none().then(|| {
+    let outputs = host.upload_secrets().map(|secrets| {
         tokio::spawn(outputs::begin(
             paths.cloud(),
             paths.credentials(),
             paths.dir.join("outputs.json"),
+            secrets,
         ))
     });
 
@@ -536,10 +601,15 @@ pub async fn serve_as(
     if let Some(setup) = setup {
         setup.abort();
     }
+    if let Some((configuring, tokens)) = pushing {
+        configuring.abort();
+        tokens.abort();
+    }
     if let Some(idle) = idle {
         idle.abort();
     }
     workbench.shutdown().await;
+    drop(credential_recorder);
     if let Some(shells) = shells {
         // Nothing an app left open outlives the host.
         if let Err(error) = tokio::task::spawn_blocking(move || shells.close_all()).await {

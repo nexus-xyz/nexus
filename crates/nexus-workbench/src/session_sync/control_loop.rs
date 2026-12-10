@@ -19,6 +19,13 @@ use crate::{Result, Workbench};
 
 /// How often a thread's lease is published again. Gateway keeps one for 45 seconds.
 const RENEW: Duration = Duration::from_secs(15);
+/// How long a content policy read is used again instead of read. Every run on this computer checks the policy each
+/// pass; they share one read per pass, and a changed policy still applies at the next pass.
+const POLICY_REUSE: Duration = super::CONTROL_INTERVAL;
+/// The longest wait before a failed lease, or a failed inbox read, is sent again. The wait doubles from
+/// [`super::CONTROL_INTERVAL`] with each failure in a row, so a refusal (a 429, a device Gateway does not trust) is not
+/// answered with another request every pass.
+const LEASE_RETRY_MAX: Duration = Duration::from_secs(32);
 /// At most one notice per thread in this long for commands whose sender did not verify: a hostile Gateway could
 /// otherwise fill a session with them.
 pub(crate) const UNVERIFIED_NOTICE_EVERY: Duration = Duration::from_secs(10 * 60);
@@ -53,7 +60,7 @@ pub fn cli_control(store: &crate::store::Store, identity: &super::Identity) -> R
 }
 
 /// The CLI's Phone control switch under `trust`, as a CLI run reads it at each pass. Under approvals, the stored
-/// switch. Under Gateway's trust, on unless the person turned it off on this computer.
+/// switch. Under Gateway's trust, the person's own choice on this computer: off until they turn it on.
 pub fn cli_control_in(
     store: &crate::store::Store,
     identity: &super::Identity,
@@ -68,9 +75,14 @@ pub fn set_cli_control(store: &crate::store::Store, identity: &super::Identity, 
 
 /// The CLI service's Remote control (`nexus devices serve`): the CLI's switch, scoped to the phones this computer
 /// granted. Under approvals only a granted device may control it, as the desktop's pairing preview scopes it. Under
-/// Gateway's trust any of the person's trusted devices may, as on the desktop. A write happens only on a change.
-pub fn set_granted_control(store: &crate::store::Store, identity: &super::Identity, enabled: bool) -> Result<()> {
-    store.set_granted_control(identity, enabled)
+/// Gateway's trust any of the person's trusted devices may, as on the desktop. A device revoked here may not, in either.
+pub fn set_granted_control(
+    store: &crate::store::Store,
+    identity: &super::Identity,
+    trust: super::DeviceTrust,
+    enabled: bool,
+) -> Result<()> {
+    store.set_granted_control(identity, trust, enabled)
 }
 
 /// The devices this computer granted control, oldest first: the phones a connection code approved
@@ -79,9 +91,19 @@ pub fn device_grants(store: &crate::store::Store, identity: &super::Identity) ->
     store.control_grants(identity)
 }
 
-/// Takes a device's grant back. Answers whether it had one.
+/// Takes a device's grant back and revokes it on this computer, in either trust. Answers whether it had a grant.
 pub fn revoke_device_grant(store: &crate::store::Store, identity: &super::Identity, device_id: &str) -> Result<bool> {
     store.control_revoke(identity, device_id)
+}
+
+/// Grants a device control of this computer again and lifts a revoke here, leaving the switch as it is.
+pub fn regrant_device(store: &crate::store::Store, identity: &super::Identity, device_id: &str) -> Result<()> {
+    store.control_regrant(identity, device_id)
+}
+
+/// The devices revoked on this computer ([`revoke_device_grant`]), oldest first.
+pub fn revoked_devices(store: &crate::store::Store, identity: &super::Identity) -> Result<Vec<String>> {
+    store.control_revoked(identity)
 }
 
 /// One CLI run's thread, and the lease this process last published for it. Only the lease pass writes it, so the
@@ -91,8 +113,16 @@ pub struct ThreadControl {
     leased: Mutex<Option<(Instant, bool)>>,
     /// The last lease pass found Phone control on, and Gateway holds an enabled lease. The inbox is read only then.
     open: AtomicBool,
-    /// Gateway took the run's last lease ([`Workbench::control_thread_end`]). No lease follows it.
+    /// Gateway took the run's last lease ([`Workbench::control_thread_end`]), or no longer has its thread. No lease
+    /// follows it.
     ended: AtomicBool,
+    /// The failed leases in a row, and when the last one failed. No lease is sent again before [`lease_retry`] passes.
+    failed: Mutex<Option<(Instant, u32)>>,
+}
+
+/// How long after `failures` failed leases in a row the next one waits.
+fn lease_retry(failures: u32) -> Duration {
+    (super::CONTROL_INTERVAL * (1 << failures.min(5))).min(LEASE_RETRY_MAX)
 }
 
 impl ThreadControl {
@@ -103,7 +133,13 @@ impl ThreadControl {
             leased: Mutex::new(None),
             open: AtomicBool::new(false),
             ended: AtomicBool::new(false),
+            failed: Mutex::new(None),
         }
+    }
+
+    /// The run's workbench thread.
+    pub fn local(&self) -> &str {
+        &self.local
     }
 
     /// Whether Gateway took the run's last lease.
@@ -122,6 +158,26 @@ impl ThreadControl {
 
     fn lease(&self, enabled: bool) {
         *self.leased.lock().unwrap_or_else(|p| p.into_inner()) = Some((Instant::now(), enabled));
+        *self.failed.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    /// Whether a failed lease still waits before it is sent again.
+    fn waiting(&self) -> bool {
+        self.failed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some_and(|(at, failures)| at.elapsed() < lease_retry(failures))
+    }
+
+    /// Counts a failed lease, or ends the run's control when Gateway no longer has its thread.
+    fn lease_failed(&self, failure: FailureKind) {
+        if failure == FailureKind::ThreadGone {
+            self.ended.store(true, Ordering::SeqCst);
+            return;
+        }
+        let mut failed = self.failed.lock().unwrap_or_else(|p| p.into_inner());
+        let failures = failed.map_or(0, |(_, failures)| failures.saturating_add(1));
+        *failed = Some((Instant::now(), failures));
     }
 }
 
@@ -134,20 +190,31 @@ impl Workbench {
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 ticks.tick().await;
-                self.control_thread_lease_once(control, performer).await;
+                // Without the mailbox the run takes its commands over the device link (`run_thread_link`).
+                if self.legacy_mailbox() {
+                    self.control_thread_lease_once(control, performer).await;
+                }
             }
         };
         let wake = std::sync::Arc::new(tokio::sync::Notify::new());
         let commands = async {
             let mut ticks = tokio::time::interval(super::CONTROL_INTERVAL);
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut last = Instant::now();
             loop {
-                // A command queued for this computer wakes the pass at once. The tick stays the backstop.
-                tokio::select! {
-                    _ = ticks.tick() => {},
-                    () = wake.notified() => {},
+                // A command queued for this computer wakes the pass at once. The tick stays the backstop, slower while
+                // the live stream is open ([`super::LIVE_BACKSTOP`]).
+                let ticked = tokio::select! {
+                    _ = ticks.tick() => true,
+                    () = wake.notified() => false,
+                };
+                if ticked && self.command_backstop_waits(last) {
+                    continue;
                 }
-                self.control_thread_commands_once(control, performer).await;
+                last = Instant::now();
+                if self.legacy_mailbox() {
+                    self.control_thread_commands_once(control, performer).await;
+                }
             }
         };
         tokio::join!(leases, commands, self.control_thread_watch(control, wake.clone()));
@@ -165,7 +232,7 @@ impl Workbench {
         loop {
             open(true).await;
             tokio::select! {
-                () = self.watch_control(wake.clone()) => {},
+                () = self.watch_control(super::Wakes { commands: wake.clone(), ..Default::default() }) => {},
                 () = open(false) => {},
             }
         }
@@ -198,11 +265,22 @@ impl Workbench {
         let due = control
             .leased()
             .is_none_or(|(at, was)| was != enabled || at.elapsed() >= RENEW);
-        let leased = !due
-            || (self.sync_current(backend) && remote(backend.control_lease(&target.sync_id, enabled)).await.is_ok());
-        if due && leased {
-            control.lease(enabled);
-        }
+        let leased = if !due {
+            true
+        } else if control.waiting() || !self.sync_current(backend) {
+            false
+        } else {
+            match remote(backend.control_lease(&target.sync_id, enabled)).await {
+                Ok(()) => {
+                    control.lease(enabled);
+                    true
+                }
+                Err(failure) => {
+                    control.lease_failed(failure);
+                    false
+                }
+            }
+        };
         // A lease that failed closes the inbox until a pass publishes it.
         control.open.store(enabled && leased, Ordering::SeqCst);
     }
@@ -224,21 +302,39 @@ impl Workbench {
     /// publishes no other lease. Without this call the last lease lapses in 45 seconds.
     pub async fn control_thread_end(&self, control: &ThreadControl) {
         control.open.store(false, Ordering::SeqCst);
-        if control.leased().is_none() || control.ended() {
+        if control.leased().is_none() || control.ended() || control.waiting() {
             return;
         }
         let Some((backend, target)) = self.control_thread_target(control) else {
             return;
         };
-        if self.sync_current(backend.as_ref()) && remote(backend.control_lease_end(&target.sync_id)).await.is_ok() {
-            control.lease(false);
-            control.ended.store(true, Ordering::SeqCst);
+        if !self.sync_current(backend.as_ref()) {
+            return;
+        }
+        match remote(backend.control_lease_end(&target.sync_id)).await {
+            Ok(()) => {
+                control.lease(false);
+                control.ended.store(true, Ordering::SeqCst);
+            }
+            Err(failure) => control.lease_failed(failure),
         }
     }
 
-    /// Whether the content policy allows Phone control. A failed read uses the last policy read for the same person
-    /// within [`POLICY_GRACE`]. Every error looks the same here, so a lasting one turns Phone control off.
-    pub(super) async fn control_policy_allows(&self, backend: &dyn Backend) -> bool {
+    /// Whether the content policy allows Phone control. A policy read within [`POLICY_REUSE`] is used again. A failed read uses
+    /// the last policy read for the same person within [`POLICY_GRACE`]. Every error looks the same here, so a lasting
+    /// one turns Phone control off.
+    pub(crate) async fn control_policy_allows(&self, backend: &dyn Backend) -> bool {
+        let recent = self
+            .inner
+            .control_policy
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .filter(|(identity, at, _)| identity == backend.identity() && at.elapsed() < POLICY_REUSE)
+            .map(|(_, _, policy)| *policy);
+        if let Some(policy) = recent {
+            return matches!(policy, ContentPolicy::UserOnly | ContentPolicy::UserAndOrgAdmins);
+        }
         let read = self.sync_policy(backend).await;
         let mut last = self.inner.control_policy.lock().unwrap_or_else(|p| p.into_inner());
         let policy = match read {
@@ -267,7 +363,7 @@ impl Workbench {
 
     /// Delivers waiting results, then, when `enabled`, reads the inbox and runs each command once. With `only`, reads
     /// only that synced thread's commands and results: another run's command is never claimed, and cannot fill the read.
-    pub(super) async fn control_commands_once(
+    pub(crate) async fn control_commands_once(
         &self,
         backend: &dyn Backend,
         enabled: bool,
@@ -278,14 +374,18 @@ impl Workbench {
         if !enabled || !self.sync_current(backend) {
             return;
         }
-        // A failed read is retried on the next pass, as a lease is.
+        // A failed read waits before the next, as a lease does: it reads the device directory too.
+        if self.control_read_waits() {
+            return;
+        }
         let read = match only {
             Some(thread) => backend.control_thread_inbox(thread),
             None => backend.control_inbox(),
         };
         let Ok(inbox) = remote(read).await else {
-            return;
+            return self.control_read_result(false);
         };
+        self.control_read_result(true);
         // Another runner reads this device's inbox too (a CLI's own runs): leave it the threads this store lacks, its
         // refused commands included.
         let own_only = only.is_none() && self.inner.host.shares_device_inbox();
@@ -318,6 +418,24 @@ impl Workbench {
             self.control_refused(backend, refused).await;
             self.control_results(backend, only).await;
         }
+    }
+
+    /// Whether the last inbox read failed too recently for another ([`lease_retry`]).
+    fn control_read_waits(&self) -> bool {
+        self.inner
+            .control_read_failed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some_and(|(at, failures)| at.elapsed() < lease_retry(failures))
+    }
+
+    /// Counts a failed inbox read, or clears the count after one that answered.
+    fn control_read_result(&self, answered: bool) {
+        let mut failed = self.inner.control_read_failed.lock().unwrap_or_else(|p| p.into_inner());
+        *failed = (!answered).then(|| {
+            let failures = failed.map_or(0, |(_, failures)| failures.saturating_add(1));
+            (Instant::now(), failures)
+        });
     }
 
     /// Rejects a command this computer refused before it opened, so the phone learns at once instead of waiting for
@@ -466,6 +584,8 @@ impl Workbench {
         let now = backend.control_now();
         let completed = match run {
             Ok(target) => {
+                // Before it runs, so the session names its sender while a long send works. The sender verified.
+                self.note_control_use(identity, &command.sender_device_id, Some(&target.local));
                 // The error's words can come from the agent: they stay out of the log and the session.
                 let done = performer
                     .perform(&target.local, command.waited(now), command.action)
@@ -490,6 +610,145 @@ impl Workbench {
             .control_complete(identity, &command.thread_id, &command.id, completed)
         {
             log(format_args!("the command's result was not recorded: {error}"));
+        }
+    }
+
+    /// Runs a command that came over the device link from `phone`, a verified holder (LINK.md). The same checks as a
+    /// mailbox command: the allowlist (`Action::valid`), the "never run twice" reservation by id, the content policy, the
+    /// switch and the per-phone grant. Nothing is claimed in Gateway, and no result goes there. `state` gets
+    /// `claimed` once the command is reserved, then `completed` or `rejected` with a reason code.
+    pub(crate) async fn control_direct(
+        &self,
+        backend: &dyn Backend,
+        phone: &str,
+        command: nexus_link::message::Command,
+        performer: &dyn Performer,
+        state: &(dyn Fn(&str, Option<&str>) + Send + Sync),
+    ) {
+        let (id, thread) = (command.id.as_str(), command.thread_id.as_str());
+        let uuid =
+            |value: &str| uuid::Uuid::try_parse(value).is_ok_and(|parsed| parsed.hyphenated().to_string() == value);
+        let Ok(action) = serde_json::from_value::<Action>(command.action.clone()) else {
+            return state("rejected", Some("invalid_action"));
+        };
+        if !uuid(id) || !uuid(thread) || !action.valid() {
+            return state("rejected", Some("invalid_action"));
+        }
+        let identity = backend.identity();
+        let target = match self.store().control_by_sync(identity, thread) {
+            Ok(Some(target)) => target,
+            _ => return state("rejected", Some("unknown_thread")),
+        };
+        let command = Command {
+            id: id.to_string(),
+            thread_id: thread.to_string(),
+            sender_device_id: phone.to_string(),
+            expires_at: backend.control_now().saturating_add(60_000),
+            sent_at: None,
+            action,
+        };
+        let run = {
+            let lock = self.session_sync_lock(&target.local);
+            let _guard = lock.lock().await;
+            // Bound first: the store's guard is not held while the receipt is read again.
+            let reserved = self.store().control_reserve(identity, thread, id);
+            match reserved {
+                Ok(true) => {}
+                // Sent before: say how it ended, and run nothing.
+                Ok(false) => {
+                    let earlier = self.store().control_receipt(identity, id).ok().flatten().flatten();
+                    return match earlier {
+                        Some(true) => state("completed", None),
+                        Some(false) => state("rejected", Some("duplicate")),
+                        None => state("rejected", Some("uncertain")),
+                    };
+                }
+                Err(error) => {
+                    log(format_args!(
+                        "the command could not be reserved, so it is rejected: {error}"
+                    ));
+                    return state("rejected", Some("unavailable"));
+                }
+            }
+            state("claimed", None);
+            let now = backend.control_now();
+            let policy = self.control_policy_allows(backend).await;
+            if !self.control_current(backend, &target) {
+                Err(None)
+            } else if !policy {
+                Err(Some(Rejection::ControlOff))
+            } else {
+                match self.control_rejection(backend, &command, performer, now) {
+                    None => Ok(()),
+                    Some(rejection) => Err(Some(rejection)),
+                }
+            }
+        };
+        let completed = match run {
+            Ok(()) => {
+                self.note_control_use(identity, phone, Some(&target.local));
+                let done = performer.perform(&target.local, None, command.action).await.is_ok();
+                if !done {
+                    log("the command could not run, so it is rejected");
+                    self.control_notice(&target.local, Rejection::Failed, true);
+                }
+                done
+            }
+            Err(rejection) => {
+                if let Some(rejection) = rejection {
+                    log(format_args!("the command is rejected: {rejection:?}"));
+                    self.control_notice(&target.local, rejection, true);
+                }
+                false
+            }
+        };
+        // Its result went over the link: nothing waits to be delivered to Gateway.
+        let store = self.store();
+        if let Err(error) = store
+            .control_complete(identity, thread, id, completed)
+            .and_then(|()| store.control_acknowledge(identity, thread, id))
+        {
+            log(format_args!("the command's result was not recorded: {error}"));
+        }
+        drop(store);
+        if completed {
+            state("completed", None);
+        } else {
+            state("rejected", Some("refused"));
+        }
+    }
+
+    /// Whether a phone's commands for `local` would run now, and why not: the code a `control` message carries.
+    pub(crate) async fn control_state(
+        &self,
+        backend: &dyn Backend,
+        phone: &str,
+        local: &str,
+        performer: &dyn Performer,
+    ) -> (bool, Option<&'static str>) {
+        let (identity, trust) = (backend.identity(), backend.device_trust());
+        let current = self
+            .store()
+            .sync_target(local)
+            .ok()
+            .flatten()
+            .is_some_and(|target| target.identity == *identity && !target.deleted);
+        let on = self.store().control_enabled_in(identity, trust).unwrap_or(false);
+        let allowed = self.store().control_allows_in(identity, trust, phone).unwrap_or(false);
+        if !self.sync_current(backend) || !current {
+            (false, Some("unavailable"))
+        } else if !on {
+            (false, Some("control_off"))
+        } else if !allowed {
+            (false, Some("not_allowed"))
+        } else if !self.control_policy_allows(backend).await {
+            (false, Some("policy"))
+        } else if performer.ended() {
+            (false, Some("ended"))
+        } else if !performer.ready() {
+            (false, Some("not_ready"))
+        } else {
+            (true, None)
         }
     }
 

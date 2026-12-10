@@ -135,9 +135,9 @@ fn install_source(workspace: &mut Workspace, source: &Source, rpc: &Rpc) {
             .expect("membership read")
             .is_some()
     );
-    workspace.browser_detach_runs = Some(rpc.runs(source.clone()));
+    workspace.returns.browser_runs = Some(rpc.runs(source.clone()));
     assert!(
-        workspace.navigation_place_sink.is_some(),
+        workspace.journal.place_sink.is_some(),
         "fixture navigation must stay in memory"
     );
 }
@@ -167,8 +167,8 @@ fn setup<'a>(
     (workspace, browser, cx)
 }
 fn key(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Key {
-    workspace.read_with(cx, |workspace, _| {
-        workspace.browser_detach_key(THREAD).expect("accepted source key")
+    workspace.read_with(cx, |workspace, cx| {
+        workspace.browser_detach_key(THREAD, cx).expect("accepted source key")
     })
 }
 fn owner(key: &Key, cx: &mut VisualTestContext) -> u64 {

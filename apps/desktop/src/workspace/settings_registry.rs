@@ -11,6 +11,7 @@
 //! places: each opens its destination at its own section.
 
 use super::SettingsSection;
+use crate::pages::PageExt as _;
 use crate::pages::PageId;
 use crate::pages::assistant_views::Part as AssistantPart;
 
@@ -354,7 +355,7 @@ impl Dest {
             Dest::Billing => "Billing",
             Dest::Data => "Data",
             Dest::Account => "Account",
-            Dest::Assistant => "Assistant",
+            Dest::Assistant => "Nexus",
         }
     }
 
@@ -652,7 +653,7 @@ impl Dest {
                     ),
                     field(
                         "Activity scope",
-                        "Which activities hold the computer awake: turns, background commands, wake-ups, sub-agents, linked sessions and other machines.",
+                        "Which activities hold the computer awake: turns, background commands, wake-ups, sub-agents, subsessions and other machines.",
                         "keep-awake-scope",
                         &["wake-up", "background command", "sub-agent"],
                         page,
@@ -713,6 +714,20 @@ impl Dest {
                         "Reduce animated effects in the app.",
                         "reduce-motion",
                         &["animations", "movement", "accessibility"],
+                        S::Appearance,
+                    ),
+                    field(
+                        "Agent logos",
+                        "Show which agent runs each session, as Claude's or Codex's mark.",
+                        "agent-logos",
+                        &["icon", "claude", "codex", "provider", "harness", "badge"],
+                        S::Appearance,
+                    ),
+                    field(
+                        "Minimal composer",
+                        "One line to type in, with the project, model and usage under it. Off: the classic box with its toolbar.",
+                        "minimal-composer",
+                        &["composer", "classic", "toolbar", "prompt box", "input", "compact"],
                         S::Appearance,
                     ),
                     field(
@@ -893,6 +908,13 @@ impl Dest {
                         app,
                     ),
                     field(
+                        "Credit Nexus as co-author",
+                        "Adds a Co-authored-by: Nexus line to commits made in Nexus sessions.",
+                        "commit-co-author",
+                        &["co-author", "coauthor", "commit", "trailer", "git", "attribution"],
+                        app,
+                    ),
+                    field(
                         "Desktop updates",
                         "Check your app version and available updates.",
                         "desktop-updates",
@@ -952,7 +974,7 @@ impl Dest {
             Dest::Subscriptions => vec![
                 field(
                     "Plan usage",
-                    "Your Claude and ChatGPT accounts on this computer, and what is left of each plan.",
+                    "Your Claude and ChatGPT accounts on this computer, and how much of each plan is used.",
                     "plan-usage",
                     &["quota", "limits", "claude max", "chatgpt"],
                     S::Page(PageId::Agents),
@@ -1539,7 +1561,7 @@ mod tests {
     }
 
     #[test]
-    fn destinations_match_the_nexus_apps_registry_in_order() {
+    fn destinations_match_the_nexus_desktop_registry_in_order() {
         let source = nav_source();
         // `entry("slug", "Label", …`: each destination, in the nav's order.
         let theirs: Vec<(String, String)> = source
@@ -1568,7 +1590,7 @@ mod tests {
     }
 
     #[test]
-    fn groups_match_the_nexus_apps_registry() {
+    fn groups_match_the_nexus_desktop_registry() {
         let source = nav_source();
         let ids = quoted_after(&source, "id: ");
         let ours: Vec<String> = Group::ALL
@@ -1597,11 +1619,13 @@ mod tests {
         "language",
         "shared-memory",
         "subsessions",
+        "commit-co-author",
         "watch-notice-limit",
+        "minimal-composer",
     ];
 
     #[test]
-    fn fields_aliases_and_keywords_match_the_nexus_apps_registry() {
+    fn fields_aliases_and_keywords_match_the_nexus_desktop_registry() {
         let source = nav_source();
         // This build's Assistant fields are its own views; the web row's are its Personality page's.
         for dest in Dest::ALL.into_iter().filter(|dest| *dest != Dest::Assistant) {

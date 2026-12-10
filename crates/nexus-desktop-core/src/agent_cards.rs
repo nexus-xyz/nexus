@@ -214,7 +214,7 @@ pub fn connector_name(id: &str) -> String {
 /// The approval card a waiting write carries (the kit's `AgentWriteAsk`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct WriteAsk {
-    /// `always-asks` for a write that is never learned away; else asks first.
+    /// A write that always asks: its tier is anything but `asks-first`, so an unknown or missing tier fails closed.
     pub always_asks: bool,
     /// Who or where it goes.
     pub to: Vec<String>,
@@ -225,8 +225,14 @@ pub struct WriteAsk {
     /// The person's own words, and when they said them (ISO 8601).
     pub why_said: Option<String>,
     pub why_at: Option<String>,
-    /// The entries of `to` its errand has not written to yet: the To line says "new to this errand".
+    /// The entries of `to` Nexus has not written to yet: the To line says "new recipient".
     pub new_to: Vec<String>,
+}
+
+/// Whether an approval card's tier makes the write always ask: any tier but `asks-first`. A tier this client does not
+/// know, or none, counts as always asking, so it is never approvable in the chat.
+fn asks_always(asks: &Value) -> bool {
+    asks.get("tier").and_then(Value::as_str) != Some("asks-first")
 }
 
 /// A waiting write's approval card, read strictly; None for another message or a write without one.
@@ -243,7 +249,7 @@ pub fn write_ask(message: &Message) -> Option<WriteAsk> {
     };
     let why = asks.get("why");
     Some(WriteAsk {
-        always_asks: asks.get("tier").and_then(Value::as_str) == Some("always-asks"),
+        always_asks: asks_always(asks),
         to: asks
             .get("to")
             .and_then(Value::as_array)
@@ -325,8 +331,13 @@ pub fn write_choices(message: &Message) -> Choices {
     let Message::PendingAction { in_chat, asks, .. } = message else {
         return Choices::default();
     };
-    let approve = in_chat.as_deref() == Some("approve-or-decline");
-    let decline = approve || in_chat.as_deref() == Some("decline-only");
+    // A payment always asks: the card never offers Approve for a write that always asks, whatever `inChat` says.
+    // The agent API's tier is the real control. This only decides what the card draws: a decision sent some other way
+    // is not re-checked here.
+    let always_asks = asks.as_ref().is_some_and(asks_always);
+    let offered_in_chat = in_chat.as_deref() == Some("approve-or-decline");
+    let approve = offered_in_chat && !always_asks;
+    let decline = offered_in_chat || in_chat.as_deref() == Some("decline-only");
     let offered = asks.as_ref().and_then(|asks| asks.get("always")) == Some(&Value::Bool(true));
     Choices {
         approve,
@@ -514,8 +525,8 @@ pub const WRITE_ALWAYS_NOTE: &str = "I won’t ask for this kind again. Change i
 
 /// What an edited card says (the kit's `WRITE_EDITED_LABEL`).
 pub const WRITE_EDITED_LABEL: &str = "Edited by you";
-/// What the To line says after a recipient its errand has not written to yet (the kit's `WRITE_NEW_TO_LABEL`).
-pub const WRITE_NEW_TO_LABEL: &str = "new to this errand";
+/// What the To line says after a recipient Nexus has not written to yet (the kit's `WRITE_NEW_TO_LABEL`).
+pub const WRITE_NEW_TO_LABEL: &str = "new recipient";
 
 /// How a field is edited: one line, several lines, a list of addresses, or a time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -704,7 +715,7 @@ pub fn write_edited(message: &Message) -> bool {
     matches!(message, Message::PendingAction { edited: true, .. })
 }
 
-/// The To line's entries, each with whether its errand has not written to it yet (the kit's `writeToEntries`).
+/// The To line's entries, each with whether Nexus has not written to it yet (the kit's `writeToEntries`).
 pub fn write_to_entries(ask: &WriteAsk) -> Vec<(String, bool)> {
     ask.to
         .iter()
@@ -712,8 +723,8 @@ pub fn write_to_entries(ask: &WriteAsk) -> Vec<(String, bool)> {
         .collect()
 }
 
-/// The To line as text (the kit's `writeToText`): "legal@example.com · new to this errand" for one new recipient. With
-/// several, each new one reads "(new to this errand)" after it. Empty without a recipient.
+/// The To line as text (the kit's `writeToText`): "legal@example.com · new recipient" for one new recipient. With
+/// several, each new one reads "(new recipient)" after it. Empty without a recipient.
 pub fn write_to_text(ask: &WriteAsk) -> String {
     let entries = write_to_entries(ask);
     match entries.as_slice() {
@@ -1011,6 +1022,52 @@ mod tests {
         assert_eq!(write_ask(&old), None);
     }
 
+    /// A write that always asks is never approvable in the chat, whatever `inChat` says, and a tier this client does
+    /// not know fails closed.
+    #[test]
+    fn a_write_that_always_asks_offers_no_approve_and_an_unknown_tier_fails_closed() {
+        let pending = |tier: Option<&str>, always: bool| {
+            let mut asks = json!({ "to": [], "why": {}, "always": always });
+            if let Some(tier) = tier {
+                asks["tier"] = json!(tier);
+            }
+            message(json!({
+                "kind": "pending_action", "card": "card_1", "inChat": "approve-or-decline", "amountUsd": "31.40",
+                "write": { "connector": "x", "operation": "y", "summary": "z", "effect": "irreversible" },
+                "asks": asks
+            }))
+        };
+        let asks_first = pending(Some("asks-first"), true);
+        assert!(!write_ask(&asks_first).expect("a card").always_asks);
+        assert_eq!(
+            write_choices(&asks_first),
+            Choices {
+                approve: true,
+                decline: true,
+                always: true
+            }
+        );
+        for tier in [
+            Some("always-asks"),
+            Some("Always-Asks"),
+            Some("book-travel"),
+            Some(""),
+            None,
+        ] {
+            let message = pending(tier, true);
+            assert!(write_ask(&message).expect("a card").always_asks, "{tier:?}");
+            assert_eq!(
+                write_choices(&message),
+                Choices {
+                    approve: false,
+                    decline: true,
+                    always: false
+                },
+                "{tier:?}"
+            );
+        }
+    }
+
     /// Approvals in the chat, as the kit's `agent-writes.ts` tests: the choices, the path and body, the answer
     /// and refusals.
     #[test]
@@ -1113,7 +1170,7 @@ mod tests {
     #[test]
     fn the_first_open_reads_strictly_and_shows_only_with_a_starter() {
         let body = json!({
-            "firstOpen": true, "line": "Hand me anything: errands, reminders, research.",
+            "firstOpen": true, "line": "Hand me anything: reminders, research.",
             "starters": ["Remind me tomorrow at 9", "Remind me tomorrow at 9", "Find a dinner spot", "Summarise my inbox",
                          "Track my packages", "One more"],
             "reads": ["Gmail", "GitHub", "Linear"], "accounts": true, "discover": true
@@ -1127,15 +1184,15 @@ mod tests {
         assert!(intro.accounts && intro.discover);
         assert_eq!(
             intro_headline(&intro, first_name_of("Maya Chen").as_deref(), "Nexus"),
-            "Hi Maya. Hand me anything: errands, reminders, research."
+            "Hi Maya. Hand me anything: reminders, research."
         );
         assert_eq!(
             intro_headline(&intro, None, "Nexus"),
-            "Hi, I'm Nexus. Hand me anything: errands, reminders, research."
+            "Hi, I'm Nexus. Hand me anything: reminders, research."
         );
         assert_eq!(
             intro_headline(&intro, None, "Ada"),
-            "Hi, I'm Ada. Hand me anything: errands, reminders, research."
+            "Hi, I'm Ada. Hand me anything: reminders, research."
         );
         assert_eq!(
             intro_reads(&intro, Some("Acme"), false, "Nexus").as_deref(),
@@ -1310,7 +1367,7 @@ mod tests {
     }
 
     #[test]
-    fn the_to_line_says_which_recipient_is_new_to_the_errand() {
+    fn the_to_line_says_which_recipient_is_new() {
         let ask = |to: &[&str], new: &[&str]| WriteAsk {
             always_asks: false,
             to: to.iter().map(|s| s.to_string()).collect(),
@@ -1324,12 +1381,12 @@ mod tests {
         assert_eq!(write_ask(&message).expect("an ask").new_to, ["legal@example.com"]);
         assert_eq!(
             write_to_text(&ask(&["legal@example.com"], &["legal@example.com"])),
-            "legal@example.com · new to this errand"
+            "legal@example.com · new recipient"
         );
         assert_eq!(write_to_text(&ask(&["a@x.io"], &[])), "a@x.io");
         assert_eq!(
             write_to_text(&ask(&["p@acme.com", "legal@example.com"], &["legal@example.com"])),
-            "p@acme.com · legal@example.com (new to this errand)"
+            "p@acme.com · legal@example.com (new recipient)"
         );
         assert_eq!(write_to_text(&ask(&[], &[])), "");
     }

@@ -5,6 +5,7 @@ import { phoneInvitationMessage, phonePairingDecisionMessage } from "@nexus/kit/
 import { expect, it, vi } from "vitest";
 import { loadDeviceKey } from "./device-key";
 import { connectPhone, type PhonePairingDelivery } from "./phone-connect";
+import { setDeviceTrustOwner, trustGatewayHere } from "./trust-pin";
 
 const storage = vi.hoisted(() => new Map<string, string>());
 vi.mock("./store", () => ({
@@ -163,4 +164,50 @@ it.each(["legacy", "pending", "cancelled"] as const)("handles a pending computer
   expect(receipt.computerId).toBe(invitation.computerId);
   expect(requests).toHaveLength(1);
   expect(mac.approvedBy).toBe(phone.id);
+});
+
+// `waiting`: Gateway offers its trust, and the person has not opted in on this phone: it stays on approvals.
+it.each(["gateway", "waiting", "approvals"] as const)("connects a scanned computer when Gateway vouches for the person's devices (%s trust)", async (trust) => {
+  storage.clear();
+  setDeviceTrustOwner("https://gateway.test", `person-${trust}`);
+  if (trust === "gateway") trustGatewayHere();
+  const macKey = await generateDeviceKey();
+  const phoneKey = await generateDeviceKey();
+  vi.mocked(loadDeviceKey).mockResolvedValue(phoneKey);
+  const scope = { gateway: "https://gateway.test", tenantId: "tenant", personId: "person" };
+  const createdAt = new Date().toISOString();
+  // Login-only: both trusted at sign-in, with no approval between them.
+  const mac: E2eDevice = {
+    id: "dev_computer", name: "Laptop", kind: "device", state: "trusted", createdAt, approvedAt: createdAt,
+    encryptionKey: b64u(macKey.encryptionKey), signingKey: b64u(macKey.signingKey), approvedBy: null, approvalSignature: null, revokedAt: null,
+  };
+  const phone: E2eDevice = { ...mac, id: "dev_phone", name: "iPhone", encryptionKey: b64u(phoneKey.encryptionKey), signingKey: b64u(phoneKey.signingKey) };
+  const unsigned = {
+    version: 2, scope, computerName: mac.name, inviterDeviceId: mac.id,
+    inviteId: "d9278c13-5429-4f13-81e5-fd57a06c9f44", computerId: "e07fe98b-4dcb-480a-ad93-d4428f9414b3",
+    encryptionKey: mac.encryptionKey, signingKey: mac.signingKey!,
+    expiresAt: Date.now() + 60_000, secret: b64u(new Uint8Array(32).fill(1)),
+  } satisfies Omit<PhoneInvitation, "signature">;
+  const invitation = { ...unsigned, signature: b64u(await sign(macKey, await phoneInvitationMessage(unsigned))) };
+  const requests: PhonePairingRequest[] = [];
+  const core = createCoreClient({ baseUrl: scope.gateway, apiKey: "test", fetch: async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    if (path === "/v1/tenants/me") return Response.json({ user: { id: scope.personId }, tenant: { id: scope.tenantId } });
+    if (path === "/v1/devices" && init?.method !== "POST") return Response.json({ devices: [phone, mac], ...(trust === "approvals" ? {} : { trust: "gateway" }) });
+    if (path === "/v1/devices/dev_computer/pairing-requests") {
+      if (init?.method !== "POST") return Response.json({ requests });
+      const request: PhonePairingRequest = { state: "pending", envelope: JSON.parse(String(init.body)) };
+      requests.push(request);
+      return Response.json(request);
+    }
+    throw new Error(`Unexpected request ${path}`);
+  } });
+  if (trust !== "gateway") {
+    await expect(connectPhone(core, scope.gateway, invitation, {})).rejects.toThrow("trusted devices");
+    expect(requests).toHaveLength(0);
+    return;
+  }
+  const receipt = await connectPhone(core, scope.gateway, invitation, {});
+  expect(receipt.computerId).toBe(invitation.computerId);
+  expect(requests).toHaveLength(1);
 });

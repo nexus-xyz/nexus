@@ -10,6 +10,25 @@ use serde_json::Value;
 
 use crate::gateway::{Gateway, Verb};
 
+/// The agent API through a backend, as [`crate::agent::Asks`]: at the base URL the settings name, read at each call
+/// as the Assistant's thread reads it.
+pub struct AgentApi(pub std::sync::Arc<dyn Backend>);
+
+impl crate::agent::Asks for AgentApi {
+    fn ask(&self, call: crate::agent::Call) -> crate::agent::Stream {
+        self.0.agent(agent_base(), call)
+    }
+}
+
+/// The agent API's base URL: the settings' `agents_api_url`, else the app's Gateway. Read at each call, so a changed
+/// setting applies to the next ask.
+pub fn agent_base() -> Option<String> {
+    nexus_desktop_core::agent::base_url(
+        crate::desktop_settings::load().agents_api_url.as_deref(),
+        &crate::gateway::app_gateway_url(),
+    )
+}
+
 /// Process-local authority from an accepted Account read; never serialized or placed on the wire.
 #[derive(Clone)]
 pub struct ExecutionAuthority {
@@ -35,10 +54,7 @@ pub enum AccountCredential {
     Fixture,
 }
 
-/// A Gateway call's answer, awaited on the UI's executor.
-pub type Request = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>> + 'static>>;
-/// A fresh call whose HTTP status remains available to capability-sensitive features.
-pub type DetailedRequest = std::pin::Pin<Box<dyn std::future::Future<Output = nexus_client::Result<Value>> + 'static>>;
+pub use crate::services::gateway_call::{DetailedRequest, Request};
 /// The app's current authenticated client, read in memory when a session starts.
 pub type SessionClient = std::sync::Arc<dyn Fn() -> Option<nexus_client::Client> + Send + Sync>;
 
@@ -119,7 +135,7 @@ pub trait Backend: Send + Sync {
     }
     /// Nexus UI's site (the UI's address without `/app`).
     fn site_url(&self) -> String;
-    /// The first refusal of this app's version (`revoked.rs`). Backends that never refuse it have none.
+    /// The first refusal of this app's version (`services/revoked.rs`). Backends that never refuse it have none.
     fn revoked(&self) -> Option<std::sync::Arc<crate::revoked::Latch>> {
         None
     }
@@ -139,11 +155,16 @@ pub trait Backend: Send + Sync {
     fn request(&self, verb: Verb, path: String, body: Option<Value>) -> Request;
     /// The readiness caller bounds this read; Gateway also cancels its HTTP call at the deadline.
     fn start_budget_snapshot(&self) -> Request {
-        self.request(Verb::Get, "/v1/spend".into(), None)
+        self.request(Verb::Get, nexus_client::spend::SPEND.into(), None)
     }
     /// `request` with Gateway's typed error (its `code`): the same cache and account guards.
     fn request_typed(&self, verb: Verb, path: String, body: Option<Value>) -> DetailedRequest {
         self.request_detailed(verb, path, body)
+    }
+    /// `request_typed` for a write sent with `key` as its `Idempotency-Key`, kept by the caller across tries, so a step
+    /// tried again later is applied once. A backend with no keys of its own sends it as `request_typed` does.
+    fn write_keyed(&self, verb: Verb, path: String, body: Option<Value>, _key: String) -> DetailedRequest {
+        self.request_typed(verb, path, body)
     }
     fn request_detailed(&self, verb: Verb, path: String, body: Option<Value>) -> DetailedRequest {
         let request = self.request(verb, path, body);
@@ -152,6 +173,19 @@ pub trait Backend: Send + Sync {
                 .await
                 .map_err(|message| nexus_client::error::Transport::Other(message).into())
         })
+    }
+
+    /// Whether this Gateway has projects on for the organization (`models/projects_mode.rs`): one read of the projects
+    /// list, with its status kept, so a 404 tells Local mode from a failure. The Gateway's reads go through the same
+    /// account and read-version guards as `request_typed`.
+    fn projects_probe(&self) -> DetailedRequest {
+        self.request_typed(Verb::Get, nexus_client::projects::LIST.into(), None)
+    }
+
+    /// The answer to `path` this account last read, and when (ms since 1970), from the saved reads (`warm_cache.rs`).
+    /// None with nothing saved, with local caching off, or for another account: its key names the account.
+    fn saved(&self, _path: &str) -> Option<(Value, i64)> {
+        None
     }
 
     /// A read that can show the scoped saved answer before it refreshes.
@@ -165,8 +199,8 @@ pub trait Backend: Send + Sync {
     }
     /// Chat's personal and library skill lists. A missing optional library is represented by null.
     fn skill_catalog(&self) -> Request {
-        let own = self.request(Verb::Get, "/v1/skills".into(), None);
-        let library = self.request(Verb::Get, "/v1/skill-library".into(), None);
+        let own = self.request(Verb::Get, nexus_client::skills::SKILLS.into(), None);
+        let library = self.request(Verb::Get, nexus_client::skills::LIBRARY.into(), None);
         Box::pin(async move {
             let (own, library) = futures::join!(own, library);
             Ok(serde_json::json!({"own":own?,"library":library?}))
@@ -299,6 +333,11 @@ pub trait Backend: Send + Sync {
     fn hear(&self) -> crate::voice::Hearing {
         crate::voice::Hearing::unavailable()
     }
+    /// Voice mode's voice (`voice/gateway_voice.rs`): one sentence of an answer as MP3. A backend with no voice refuses
+    /// as a Gateway with no key does, and the system voice speaks.
+    fn say(&self, _ask: crate::voice::gateway_voice::SpeechAsk) -> crate::voice::gateway_voice::Fetching {
+        crate::voice::gateway_voice::Fetching::refused(crate::voice::gateway_voice::Refusal::NotConfigured)
+    }
 
     // The palette.
 
@@ -377,8 +416,14 @@ impl Backend for Gateway {
     fn query(&self, path: String) -> Query {
         Gateway::query(self, path)
     }
+    fn saved(&self, path: &str) -> Option<(Value, i64)> {
+        Gateway::saved(self, path)
+    }
     fn request(&self, verb: Verb, path: String, body: Option<Value>) -> Request {
         Box::pin(Gateway::request(self, verb, path, body))
+    }
+    fn write_keyed(&self, verb: Verb, path: String, body: Option<Value>, key: String) -> DetailedRequest {
+        Box::pin(Gateway::write_keyed(self, verb, path, body, key))
     }
     fn start_budget_snapshot(&self) -> Request {
         Box::pin(Gateway::start_budget_snapshot(self))
@@ -530,6 +575,9 @@ impl Backend for Gateway {
     }
     fn hear(&self) -> crate::voice::Hearing {
         Gateway::hear(self)
+    }
+    fn say(&self, ask: crate::voice::gateway_voice::SpeechAsk) -> crate::voice::gateway_voice::Fetching {
+        Gateway::say(self, ask)
     }
     fn search(&self, seq: u64, query: String) {
         Gateway::search(self, seq, query)

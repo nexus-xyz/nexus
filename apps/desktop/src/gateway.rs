@@ -9,9 +9,9 @@
 //! all of them ([`Gateway::window`]).
 
 #[cfg(test)]
-mod chat_authority_tests;
+mod busy_model_tests;
 #[cfg(test)]
-mod credential_tests;
+mod chat_authority_tests;
 mod queries;
 #[cfg(test)]
 mod revoked_tests;
@@ -26,30 +26,10 @@ use nexus_client::{Client, ClientOptions, config, sse};
 use serde_json::{Value, json};
 
 use crate::dictation::{self, Dictation, DictationEvent, Problem, Socket};
-use crate::internal_access::Verdict;
 use crate::model::{AUTO, Message, ModelChoice, PageBlock, SessionSummary, text, title_from};
 
-/// `x-nexus-client` on every Gateway call from this build: `desktop/<version>`, the desktop app's surface and this
-/// build's own version ([`crate::channel::VERSION`], `0.11.0-internal.42` for an internal build). Gateway's desktop
-/// revocations (`desktop_revoked.rs`), logs and metrics read it.
-pub fn client() -> String {
-    format!("desktop/{}", crate::channel::VERSION)
-}
-
-/// `user-agent` on this build's own HTTP calls: `nexus-desktop/<version>`.
-pub fn user_agent() -> String {
-    format!("nexus-desktop/{}", crate::channel::VERSION)
-}
-
-/// The options every Gateway call from this build starts from: [`client`] and [`user_agent`].
-pub fn client_options(gateway: &str, token: Option<String>) -> ClientOptions {
-    ClientOptions {
-        api_key: token,
-        client: Some(client()),
-        user_agent: Some(user_agent()),
-        ..ClientOptions::new(gateway)
-    }
-}
+// Who this build says it is to Gateway, and the options every call starts from (`services/gateway_identity.rs`).
+pub use crate::services::gateway_identity::{client, client_options};
 
 /// A chat as `GET /v1/chat/sessions/{id}` answers it, for [`Event::Opened`].
 #[derive(Debug, Clone)]
@@ -401,6 +381,13 @@ pub struct Gateway {
 /// The Gateway the app uses now, for the usage signals' loop (`Gateway::start`): the newest one made.
 static SIGNALS_INNER: Mutex<std::sync::Weak<Inner>> = Mutex::new(std::sync::Weak::new());
 
+/// The signed-in or signed-out client of the Gateway in use now, for a reader that runs apart from the windows
+/// (`services/client_notices.rs`). None before the first Gateway starts.
+pub(crate) fn current_client() -> Option<Client> {
+    let inner = SIGNALS_INNER.lock().ok()?.upgrade()?;
+    inner.client.lock().ok().map(|client| client.clone())
+}
+
 /// What every window shares: the runtime, the address and the signed-in client.
 struct Inner {
     runtime: tokio::runtime::Handle,
@@ -408,7 +395,7 @@ struct Inner {
     ui_url: String,
     /// Every call goes through this client; its observer reports a refusal of this version to `revoked`.
     client: Mutex<Client>,
-    /// The first refusal of this version (`revoked.rs`), for every window.
+    /// The first refusal of this version (`services/revoked.rs`), for every window.
     revoked: Arc<crate::revoked::Latch>,
     /// Every window shares one restoration. Opening another window must not reread a failing keychain.
     restored: AtomicBool,
@@ -503,15 +490,15 @@ impl Side {
 
 /// Where dictation and voice mode stream speech: a short-lived token's socket, or why there is none.
 async fn voice_socket(client: Client) -> Result<Socket, Problem> {
-    match client.post("/v1/chat/voice-token", json!({})).await {
+    match client.post(nexus_client::chat::VOICE_SOCKET, json!({})).await {
         Ok(token) => Socket::from_json(&token).ok_or(Problem::Failed),
         Err(nexus_client::Error::Core(error)) if error.status == 503 => Err(Problem::Unavailable),
         Err(_) => Err(Problem::Failed),
     }
 }
 
-/// The Gateway this app uses: the organization's locked Gateway, else `NEXUS_URL`, else one picked at sign-in on an
-/// internal build, else the Nexus app's choice as its `settings::gateway_url` makes it (the person's, the managed one,
+/// The Gateway this app uses: the organization's locked Gateway, else `NEXUS_URL`, else one picked at sign-in on a
+/// development build, else the Nexus app's choice as its `settings::gateway_url` makes it (the person's, the managed one,
 /// production).
 pub fn app_gateway_url() -> String {
     let policy = crate::managed::policy();
@@ -588,7 +575,7 @@ impl Gateway {
     }
 
     /// A Gateway at `url` on `runtime`, signed out, with its own channel of events. Its clients report a refusal of
-    /// this version to the app's latch (`revoked.rs`); a unit test's Gateway has a latch of its own.
+    /// this version to the app's latch (`services/revoked.rs`); a unit test's Gateway has a latch of its own.
     fn at(runtime: tokio::runtime::Handle, url: &str) -> (Gateway, UnboundedReceiver<Event>) {
         #[cfg(not(test))]
         let revoked = crate::revoked::app().clone();
@@ -725,7 +712,7 @@ impl Gateway {
 
     /// Who is signed in (`GET /v1/tenants/me`).
     pub fn load_account(&self) {
-        self.read_event("/v1/tenants/me", |answer, _| {
+        self.read_event(nexus_client::account::TENANT, |answer, _| {
             answer
                 .ok()
                 .as_ref()
@@ -919,7 +906,10 @@ impl Gateway {
             let client = self.inner.client.lock().expect("client lock");
             (client.clone(), self.inner.cache_epoch.load(Ordering::SeqCst))
         };
-        let reads = self.request_batch(vec!["/v1/skills".into(), "/v1/skill-library".into()]);
+        let reads = self.request_batch(vec![
+            nexus_client::skills::SKILLS.into(),
+            nexus_client::skills::LIBRARY.into(),
+        ]);
         let gateway = self.clone();
         async move {
             let replies = reads.await?;
@@ -928,7 +918,7 @@ impl Gateway {
             };
             let own = own.answer.clone().map_err(|error| error.to_string())?;
             let value = optional_skill_library(library.answer.clone())?;
-            if let Some(key) = crate::warm_cache::key(&client, "/v1/skill-library") {
+            if let Some(key) = crate::warm_cache::key(&client, nexus_client::skills::LIBRARY) {
                 gateway.inner.cache.put_guarded(&key, &value, || {
                     gateway.inner.cache_epoch.load(Ordering::SeqCst) == expected
                         && gateway.inner.cache_revision.load(Ordering::SeqCst) == library.cache_version
@@ -943,7 +933,8 @@ impl Gateway {
             let client = self.inner.client.lock().expect("client lock");
             (client.clone(), self.inner.cache_epoch.load(Ordering::SeqCst))
         };
-        let keys = ["/v1/skills", "/v1/skill-library"].map(|path| crate::warm_cache::key(&client, path));
+        let keys = [nexus_client::skills::SKILLS, nexus_client::skills::LIBRARY]
+            .map(|path| crate::warm_cache::key(&client, path));
         let (values, stamp) = self.inner.cache.snapshot(&keys, &self.inner.cache_revision);
         let cached = match (&values[0], &values[1]) {
             (Some(own), Some(library)) => Some(json!({"own":own,"library":library})),
@@ -980,6 +971,26 @@ impl Gateway {
     ) -> impl std::future::Future<Output = nexus_client::Result<Value>> + 'static {
         let read = self.request_result(verb, path.into(), body);
         async move { read.await.answer }
+    }
+
+    /// `request_typed` for a write that keeps its own `Idempotency-Key` across tries: a step the person retries later
+    /// is sent with the key of its first try, so the Gateway applies it once.
+    pub fn write_keyed(
+        &self,
+        verb: Verb,
+        path: impl Into<String>,
+        body: Option<Value>,
+        key: String,
+    ) -> impl std::future::Future<Output = nexus_client::Result<Value>> + 'static {
+        let read = self.request_result_keyed(verb, path.into(), body, Some(key));
+        async move { read.await.answer }
+    }
+
+    /// This account's saved answer to `path` and when it was saved (`Backend::saved`). Another account's key differs,
+    /// so it never reads one.
+    pub fn saved(&self, path: &str) -> Option<(Value, i64)> {
+        let client = self.inner.client.lock().expect("client lock").clone();
+        self.inner.cache.get_saved(&crate::warm_cache::key(&client, path)?)
     }
 
     /// The saved value arrives independently of the refresh; stale accounts never update a live page.
@@ -1072,10 +1083,13 @@ impl Gateway {
     pub fn start_budget_snapshot(&self) -> impl std::future::Future<Output = Result<Value, String>> + 'static {
         let client = self.client();
         let task = self.inner.runtime.spawn(async move {
-            tokio::time::timeout(std::time::Duration::from_secs(25), client.get("/v1/spend"))
-                .await
-                .map_err(|_| "The budget check timed out.".to_string())?
-                .map_err(|error| error.to_string())
+            tokio::time::timeout(
+                std::time::Duration::from_secs(25),
+                client.get(nexus_client::spend::SPEND),
+            )
+            .await
+            .map_err(|_| "The budget check timed out.".to_string())?
+            .map_err(|error| error.to_string())
         });
         async move { task.await.map_err(|error| error.to_string())? }
     }
@@ -1267,15 +1281,17 @@ impl Gateway {
         crate::voice::ears::hear(&self.inner.runtime, token)
     }
 
+    /// Voice mode's voice: one sentence of an answer said by the Gateway (`POST /v1/chat/voice-speech`), as MP3.
+    pub fn say(&self, ask: crate::voice::gateway_voice::SpeechAsk) -> crate::voice::gateway_voice::Fetching {
+        crate::voice::gateway_voice::fetch(&self.inner.runtime, self.client(), ask)
+    }
+
     /// Search Gateway for the palette (`GET /v1/search`): chats, artifacts, people, teams and models.
     pub fn search(&self, seq: u64, query: String) {
         let gateway = self.clone();
         let (client, signed) = self.signed_client();
         self.inner.runtime.spawn(async move {
-            let path = format!(
-                "/v1/search?q={}&types=chats,artifacts,people,teams,models&limit=6",
-                nexus_client::url::enc(&query)
-            );
+            let path = nexus_client::library::search(&query);
             let results = client
                 .get(&path)
                 .await
@@ -1290,7 +1306,7 @@ impl Gateway {
         let gateway = self.clone();
         let (client, signed) = self.signed_client();
         self.inner.runtime.spawn(async move {
-            let mint = format!("/v1/artifacts/{}/frame", nexus_client::url::enc(&id));
+            let mint = nexus_client::library::artifact_frame(&id);
             let frame = client
                 .get(&mint)
                 .await
@@ -1318,7 +1334,7 @@ impl Gateway {
             .lock()
             .ok()
             .and_then(|mut frames| frames.take(&(id.clone(), version), std::time::Instant::now()));
-        let mint = format!("/v1/pages/{}/versions/{version}/frame", nexus_client::url::enc(&id));
+        let mint = nexus_client::library::page_frame(&id, version);
         if let Some((url, title, version_key)) = asked {
             self.send_signed(
                 self.signed_client().1,
@@ -1371,10 +1387,7 @@ impl Gateway {
         let client = self.client();
         self.inner.runtime.spawn(async move {
             let answer = client
-                .get(&format!(
-                    "/v1/pages/{}/versions/{version}/frame",
-                    nexus_client::url::enc(&id)
-                ))
+                .get(&nexus_client::library::page_frame(&id, version))
                 .await
                 .ok()
                 .and_then(|response| {
@@ -1392,10 +1405,7 @@ impl Gateway {
         let (client, signed) = self.signed_client();
         self.inner.runtime.spawn(async move {
             let frame = client
-                .get(&format!(
-                    "/v1/pages/{}/versions/latest/frame",
-                    nexus_client::url::enc(&id)
-                ))
+                .get(&nexus_client::library::page_frame(&id, "latest"))
                 .await
                 .map_err(|error| error.to_string())
                 .and_then(|response| {
@@ -1403,7 +1413,7 @@ impl Gateway {
                     // The version it showed, not the latest: a page tried again is the one that failed.
                     let version = (response.get("version").and_then(Value::as_i64))
                         .map_or_else(|| "latest".to_string(), |version| version.to_string());
-                    let mint = format!("/v1/pages/{}/versions/{version}/frame", nexus_client::url::enc(&id));
+                    let mint = nexus_client::library::page_frame(&id, version);
                     Ok(PageFrame {
                         url,
                         title: text(&response, "title"),
@@ -1420,9 +1430,9 @@ impl Gateway {
     /// (`library.tsx`). A Gateway without Pages answers 404 there: an empty Pages list, not an error.
     pub fn load_library(&self, org: Option<String>) {
         const PATHS: [&str; 3] = [
-            "/v1/artifacts?scope=shared_with_me&limit=50",
-            "/v1/artifacts?scope=shared_by_me&status=all&limit=50",
-            "/v1/pages?limit=100",
+            nexus_client::library::SHARED_WITH_ME,
+            nexus_client::library::SHARED_BY_ME,
+            nexus_client::library::PAGES_LIST,
         ];
         let (client, expected) = {
             let client = self.inner.client.lock().expect("client lock");
@@ -1501,7 +1511,7 @@ impl Gateway {
         let gateway = self.clone();
         let (client, signed) = self.signed_client();
         self.inner.runtime.spawn(async move {
-            let path_md = format!("/v1/artifacts/{}.md", nexus_client::url::enc(&id));
+            let path_md = nexus_client::library::artifact_markdown(&id);
             let read = client
                 .exchange(nexus_client::Method::GET, &path_md, &[], None)
                 .await
@@ -1606,6 +1616,8 @@ impl Gateway {
         }
         if signed_out {
             self.inner.cache.wipe();
+            // The projects snapshots (`project_store.rs`) are saved reads too.
+            crate::project_store::wipe_snapshots();
         }
         // Page addresses belong to the signed-in organization.
         if changed {
@@ -1673,7 +1685,6 @@ impl Gateway {
                 if !self.inner.restored.load(Ordering::SeqCst) {
                     log_sign_in(&token);
                     self.set_token(token);
-                    self.verify_saved();
                 }
             }
             Err(_) => {
@@ -1700,8 +1711,6 @@ impl Gateway {
         *pending = false;
         let signed_in = self.client().options().api_key.is_some();
         self.send_all(|| if signed_in { Event::SignedIn } else { Event::SignedOut });
-        drop(pending);
-        self.verify_saved();
     }
 
     /// Who is signed in, when the saved sign-in was already read (`preload`) and nothing waits on the keychain. None
@@ -1727,9 +1736,6 @@ impl Gateway {
             self.set_token(token);
         }
         drop(pending);
-        if read {
-            self.verify_saved();
-        }
         let client = self.client();
         self.send(if client.options().api_key.is_some() {
             Event::SignedIn
@@ -1741,48 +1747,6 @@ impl Gateway {
                 let _ = client.warm().await;
             });
         }
-    }
-
-    /// An internal build keeps a saved sign-in only for a verified employee (`internal_access.rs`). A refusal signs
-    /// out every window and forgets the token; an unknown answer keeps the session and asks again later.
-    fn verify_saved(&self) {
-        if !crate::internal_access::applies(crate::internal_access::gated(), &self.inner.url) {
-            return;
-        }
-        let (token, authority) = {
-            let client = self.inner.client.lock().expect("client lock");
-            (client.options().api_key.clone(), self.account_epoch())
-        };
-        let Some(token) = token else {
-            return;
-        };
-        let gateway = self.clone();
-        self.inner.runtime.spawn(async move {
-            let mut attempt = 0;
-            while authority.current() {
-                match crate::internal_access::check(&gateway.inner.url, &token).await {
-                    Verdict::Allowed => return,
-                    Verdict::Refused => return gateway.refuse_saved(&authority).await,
-                    Verdict::Unknown => {
-                        tokio::time::sleep(crate::internal_access::retry_after(attempt)).await;
-                        attempt += 1;
-                    }
-                }
-            }
-        });
-    }
-
-    /// Forget a refused saved sign-in only while it still owns the session: a switch, a sign-out or another sign-in
-    /// since the check moved the account epoch.
-    async fn refuse_saved(&self, authority: &crate::backend::ExecutionAuthority) {
-        let _write = self.inner.credential_writes.lock().await;
-        if !authority.current() {
-            return;
-        }
-        crate::keychain::forget_token(&self.inner.url);
-        self.set_token(None);
-        self.send_all(|| Event::SignedOut);
-        self.send_all(|| Event::SignInFailed(crate::internal_access::REFUSED.into()));
     }
 
     /// Start a device sign-in (`nexus auth login`'s flow) and wait for its approval in the browser.
@@ -1836,20 +1800,14 @@ impl Gateway {
             }
             match waited {
                 Ok(grant) => {
-                    let verdict = crate::internal_access::check(&gateway.inner.url, &grant.token).await;
-                    if verdict == Verdict::Allowed
-                        && gateway.finish_device_sign_in(&cancelled, grant.token.clone()).await
-                    {
+                    if gateway.finish_device_sign_in(&cancelled, grant.token.clone()).await {
                         return;
                     }
-                    // This grant never became the session. Revoke it after a refusal or a cancellation.
+                    // This grant never became the session. Revoke it after a cancellation.
                     let _ = client
                         .with_api_key(Some(grant.token))
-                        .post("/v1/auth/logout", json!({}))
+                        .post(nexus_client::account::LOGOUT, json!({}))
                         .await;
-                    if verdict != Verdict::Allowed && !cancelled.load(Ordering::SeqCst) {
-                        failed(verdict.message().into());
-                    }
                 }
                 Err(LoginError::Cancelled) => gateway.clear_device_attempt(&cancelled),
                 Err(LoginError::Denied) => failed("Sign-in was denied. Try again for a new code.".into()),
@@ -1942,13 +1900,9 @@ impl Gateway {
             };
             match token {
                 Ok(token) => {
-                    let verdict = crate::internal_access::check(&gateway.inner.url, &token).await;
                     let _write = gateway.inner.credential_writes.lock().await;
                     if !authority.current() {
                         return;
-                    }
-                    if verdict != Verdict::Allowed {
-                        return gateway.send(Event::SwitchFailed(verdict.message().into()));
                     }
                     gateway.keep_peer(leaving, entering);
                     crate::keychain::save_token(&gateway.inner.url, &token);
@@ -2002,17 +1956,12 @@ impl Gateway {
         let gateway = self.clone();
         let client = self.client().with_api_key(Some(key.clone()));
         self.inner.runtime.spawn(async move {
-            let me = client.get("/v1/tenants/me").await;
+            let me = client.get(nexus_client::account::TENANT).await;
             if let Err(error) = &me {
                 nexus_desktop_core::signals::key_sign_in_failed(error);
             }
             match me {
-                // The person's own key is not revoked on a refusal: it may serve them elsewhere.
                 Ok(_) => {
-                    let verdict = crate::internal_access::check(&gateway.inner.url, &key).await;
-                    if verdict != Verdict::Allowed {
-                        return gateway.send(Event::SignInFailed(verdict.message().into()));
-                    }
                     let _write = gateway.inner.credential_writes.lock().await;
                     crate::keychain::save_token(&gateway.inner.url, &key);
                     gateway.allow_future_restore();
@@ -2070,7 +2019,7 @@ impl Gateway {
 
     /// The 50 most recent chat sessions, archived ones left out.
     pub fn list_sessions(&self) {
-        self.read_event("/v1/chat/sessions?limit=50&archived=exclude", |answer, _| {
+        self.read_event(nexus_client::chat::RECENT, |answer, _| {
             vec![Event::Sessions(answer.map(|page| {
                 page.get("sessions")
                     .and_then(Value::as_array)
@@ -2082,18 +2031,15 @@ impl Gateway {
 
     pub fn open_session(&self, id: String) -> u64 {
         let read = self.inner.chat_read_sequence.fetch_add(1, Ordering::SeqCst);
-        self.read_event(
-            &format!("/v1/chat/sessions/{}", nexus_client::url::enc(&id)),
-            move |answer, cached| {
-                let chat = answer.map(|detail| OpenedChat::from_detail(id.clone(), &detail));
-                vec![Event::ChatRead {
-                    read,
-                    id: id.clone(),
-                    cached,
-                    chat,
-                }]
-            },
-        );
+        self.read_event(&nexus_client::chat::session(&id), move |answer, cached| {
+            let chat = answer.map(|detail| OpenedChat::from_detail(id.clone(), &detail));
+            vec![Event::ChatRead {
+                read,
+                id: id.clone(),
+                cached,
+                chat,
+            }]
+        });
         read
     }
 
@@ -2103,15 +2049,11 @@ impl Gateway {
     /// attachments). `ask` numbers the rewind; a late answer restores the prompt instead of sending it.
     pub fn rewind(&self, ask: u64, session: String, message: String, text: String, attachments: Vec<String>) {
         let gateway = self.clone();
-        let mut write = self.begin_write(&format!("/v1/chat/sessions/{}", nexus_client::url::enc(&session)));
+        let mut write = self.begin_write(&nexus_client::chat::session(&session));
         let client = write.client();
         self.inner.runtime.spawn(async move {
-            let at = nexus_client::url::enc(&session);
             let reads = attachments.iter().map(|attachment| {
-                let path = format!(
-                    "/v1/chat/sessions/{at}/attachments/{}",
-                    nexus_client::url::enc(attachment)
-                );
+                let path = nexus_client::chat::attachment(&session, attachment);
                 let client = &client;
                 async move { client.get(&path).await.map_err(|error| error.to_string()) }
             });
@@ -2119,10 +2061,7 @@ impl Gateway {
             let outcome = async {
                 let prompt = nexus_desktop_core::chat_rewind::restored_prompt(&text, read)?;
                 let detail = client
-                    .post(
-                        &format!("/v1/chat/sessions/{at}/rewind"),
-                        json!({ "messageId": message }),
-                    )
+                    .post(&nexus_client::chat::rewind(&session), json!({ "messageId": message }))
                     .await
                     .map_err(|error| error.to_string())?;
                 Ok((OpenedChat::from_detail(session, &detail), prompt))
@@ -2137,7 +2076,7 @@ impl Gateway {
 
     /// The chat models the person may pick, for the composer's model menu.
     pub fn list_models(&self) {
-        self.read_event("/v1/models?status=all", |answer, _| {
+        self.read_event(nexus_client::models::ALL, |answer, _| {
             let page = answer.ok();
             let choices = page
                 .as_ref()
@@ -2154,8 +2093,10 @@ impl Gateway {
     /// Whether Nexus can pay the next call (`GET /v1/spend`'s `nexusPays`) and, for an owner, the free start's price
     /// cap: the composer's pay notice and the model menu's "Free start" marks.
     pub fn load_pays(&self) {
-        self.read_event("/v1/spend", |answer, _| vec![Event::Spend(answer.ok())]);
-        self.read_event("/v1/people/me/budget", |answer, _| vec![Event::OwnBudget(answer.ok())]);
+        self.read_event(nexus_client::spend::SPEND, |answer, _| vec![Event::Spend(answer.ok())]);
+        self.read_event(nexus_client::spend::OWN_BUDGET, |answer, _| {
+            vec![Event::OwnBudget(answer.ok())]
+        });
         self.read_event(nexus_client::billing::SUMMARY, |answer, _| {
             let cap = answer
                 .ok()
@@ -2229,7 +2170,7 @@ impl Gateway {
 
     /// The person's API keys and sign-ins.
     pub fn list_tokens(&self) {
-        self.read_event("/v1/auth/tokens", |answer, _| {
+        self.read_event(nexus_client::account::TOKENS, |answer, _| {
             vec![Event::Tokens(answer.map(|response| crate::settings::tokens(&response)))]
         });
     }
@@ -2237,11 +2178,11 @@ impl Gateway {
     /// Make a personal API key named `label`. The key comes back once; the list is read again after.
     pub fn create_token(&self, label: String) {
         let gateway = self.clone();
-        let mut write = self.begin_write("/v1/auth/tokens");
+        let mut write = self.begin_write(nexus_client::account::TOKENS);
         let client = write.client();
         self.inner.runtime.spawn(async move {
             let made = client
-                .post("/v1/auth/tokens", json!({ "label": label }))
+                .post(nexus_client::account::TOKENS, json!({ "label": label }))
                 .await
                 .map_err(|error| error.to_string())
                 .and_then(|response| {
@@ -2257,13 +2198,13 @@ impl Gateway {
     /// Revoke keys or sign-ins one after another, then read the list again once. A failure does not stop the rest.
     pub fn revoke_tokens(&self, ids: Vec<String>) {
         let gateway = self.clone();
-        let mut write = self.begin_write("/v1/auth/tokens");
+        let mut write = self.begin_write(nexus_client::account::TOKENS);
         let client = write.client();
         self.inner.runtime.spawn(async move {
             let mut failed = 0;
             let mut first_error = None;
             for id in &ids {
-                let path = format!("/v1/auth/tokens/{}", nexus_client::url::enc(id));
+                let path = nexus_client::account::token(id);
                 if let Err(error) = client.delete(&path).await {
                     failed += 1;
                     first_error.get_or_insert(error.to_string());
@@ -2289,7 +2230,7 @@ impl Gateway {
         let gateway = self.clone();
         let (client, signed) = self.signed_client();
         self.inner.runtime.spawn(async move {
-            let path = format!("/v1/chat/sessions/{}/suggest", nexus_client::url::enc(&session));
+            let path = nexus_client::chat::suggest(&session);
             let Ok(suggested) = client.post(&path, json!({})).await else {
                 return;
             };
@@ -2321,8 +2262,8 @@ impl Gateway {
         let new_session = session.is_none();
         let write_path = session
             .as_ref()
-            .map(|id| format!("/v1/chat/sessions/{}", nexus_client::url::enc(id)))
-            .unwrap_or_else(|| "/v1/chat/sessions".into());
+            .map(|id| nexus_client::chat::session(id))
+            .unwrap_or_else(|| nexus_client::chat::SESSIONS.into());
         let mut write = self.begin_write(&write_path);
         let client = write.client();
         let (epoch, expected) = {
@@ -2348,7 +2289,7 @@ impl Gateway {
                     Some(id) => {
                         // Web search is the session's: the choice changed it since the last question.
                         if choices.patch_web_search {
-                            let path = format!("/v1/chat/sessions/{}", nexus_client::url::enc(&id));
+                            let path = nexus_client::chat::session(&id);
                             client.patch(&path, json!({ "webSearch": choices.web_search })).await?;
                             chat_authority(&auth, expected)?;
                         }
@@ -2362,7 +2303,7 @@ impl Gateway {
                             &prompt
                         });
                         let create = new_chat_body(&title, &choices);
-                        let made = client.post("/v1/chat/sessions", create).await?;
+                        let made = client.post(nexus_client::chat::SESSIONS, create).await?;
                         chat_authority(&auth, expected)?;
                         let id = text(&made, "id").unwrap_or_default();
                         gateway.send_read(
@@ -2378,55 +2319,82 @@ impl Gateway {
                     }
                 };
                 chat_authority(&auth, expected)?;
-                let _created_write = new_session
-                    .then(|| gateway.begin_write(&format!("/v1/chat/sessions/{}", nexus_client::url::enc(&id))));
+                let _created_write = new_session.then(|| gateway.begin_write(&nexus_client::chat::session(&id)));
                 let mut streamed = String::new();
                 // `npm run measure`'s view from the core: the request starts, and its first token comes off the wire.
                 let sent = nexus_desktop_core::metrics::now_ms();
                 let mut first = true;
                 let mut stored = false;
-                chat_authority(&auth, expected)?;
-                let outcome = client
-                    .stream_chat_message(&id, body, |chunk| {
-                        if !stored && let Some(question) = chunk.pointer("/nexus/question") {
-                            stored = true;
-                            gateway.send_read(
-                                &auth,
-                                expected,
-                                Event::Asked {
-                                    turn,
-                                    question: crate::model::Stored::from_message(question),
-                                },
-                            );
-                        }
-                        let tool = chunk.pointer("/nexus/tool");
-                        let writing = tool.and_then(|tool| tool.get("name")).and_then(Value::as_str);
-                        let running =
-                            tool.and_then(|tool| tool.get("status")).and_then(Value::as_str) == Some("running");
-                        if matches!(writing, Some("write_page" | "edit_page")) && running {
-                            gateway.send_read(&auth, expected, Event::WritingPage { turn });
-                        }
-                        if writing == Some("web_search") && running {
-                            gateway.send_read(&auth, expected, Event::SearchingWeb { turn });
-                        }
-                        if let Some(delta) = sse::delta(chunk) {
-                            if first {
-                                first = false;
-                                crate::measure::mark(nexus_desktop_core::metrics::FIRST_TOKEN_CORE);
-                                crate::measure::mark_at(nexus_desktop_core::metrics::SEND_CORE, sent);
+                // A busy model is asked again with the send's own key ([`nexus_remote::retry`]), and only before
+                // Gateway stored the question or streamed a word: then a resend cannot repeat anything.
+                let key = uuid::Uuid::new_v4().to_string();
+                let mut retry = nexus_remote::retry::BusyModel::default();
+                let outcome = loop {
+                    retry.send();
+                    chat_authority(&auth, expected)?;
+                    let sent = client
+                        .stream_chat_message(&id, body.clone(), Some(&key), |chunk| {
+                            if !stored && let Some(question) = chunk.pointer("/nexus/question") {
+                                stored = true;
+                                gateway.send_read(
+                                    &auth,
+                                    expected,
+                                    Event::Asked {
+                                        turn,
+                                        question: crate::model::Stored::from_message(question),
+                                    },
+                                );
                             }
-                            streamed.push_str(delta);
-                            gateway.send_read(
-                                &auth,
-                                expected,
-                                Event::Delta {
-                                    turn,
-                                    text: delta.to_string(),
-                                },
-                            );
+                            let tool = chunk.pointer("/nexus/tool");
+                            let writing = tool.and_then(|tool| tool.get("name")).and_then(Value::as_str);
+                            let running =
+                                tool.and_then(|tool| tool.get("status")).and_then(Value::as_str) == Some("running");
+                            if matches!(writing, Some("write_page" | "edit_page")) && running {
+                                gateway.send_read(&auth, expected, Event::WritingPage { turn });
+                            }
+                            if writing == Some("web_search") && running {
+                                gateway.send_read(&auth, expected, Event::SearchingWeb { turn });
+                            }
+                            if let Some(delta) = sse::delta(chunk) {
+                                if first {
+                                    first = false;
+                                    crate::measure::mark(nexus_desktop_core::metrics::FIRST_TOKEN_CORE);
+                                    crate::measure::mark_at(nexus_desktop_core::metrics::SEND_CORE, sent);
+                                }
+                                streamed.push_str(delta);
+                                gateway.send_read(
+                                    &auth,
+                                    expected,
+                                    Event::Delta {
+                                        turn,
+                                        text: delta.to_string(),
+                                    },
+                                );
+                            }
+                        })
+                        .await;
+                    match sent {
+                        Ok(outcome) => {
+                            retry.answered();
+                            break outcome;
                         }
-                    })
-                    .await?;
+                        Err(nexus_client::Error::Core(error))
+                            if !stored
+                                && streamed.is_empty()
+                                && nexus_remote::retry::busy_model(error.status, error.code.as_deref()) =>
+                        {
+                            let retry_after = error.interval.map(|seconds| seconds.ceil() as u64);
+                            match retry.busy(retry_after) {
+                                Some(wait) => tokio::time::sleep(wait).await,
+                                None => return Err(nexus_client::Error::Core(error)),
+                            }
+                        }
+                        Err(error) => {
+                            retry.failed();
+                            return Err(error);
+                        }
+                    }
+                };
                 let stored = crate::model::content(&outcome.message);
                 let page = PageBlock::from_message(&outcome.message);
                 let sources = nexus_desktop_core::chat::web_sources(&outcome.message);
@@ -2531,7 +2499,7 @@ async fn switch_org_token(client: &Client, id: String) -> Option<Result<String, 
     }
     Some(
         client
-            .post("/v1/orgs/switch", json!({ "org": id }))
+            .post(nexus_client::account::SWITCH_ORG, json!({ "org": id }))
             .await
             .map_err(|error| friendly(&error))
             .and_then(|answer| {
@@ -2799,8 +2767,8 @@ mod tests {
                 all
             })
         };
-        // A fake Gateway: the ask streams one event, and the next only once the app has read the first; then an
-        // errand's action, refused in Gateway's own shape.
+        // A fake Gateway: the ask streams one event, and the next only once the app has read the first; then a
+        // new note, refused in Gateway's own shape.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (read_first, first_read) = std::sync::mpsc::channel::<()>();
@@ -2860,9 +2828,8 @@ mod tests {
         );
         assert_eq!(streamed.last(), Some(&Chunk::End));
 
-        let act = Call::Act {
-            path: "/agent/errands/i1".into(),
-            body: r#"{"action":"done"}"#.into(),
+        let act = Call::AddNote {
+            body: r#"{"text":"Aisle seats"}"#.into(),
         };
         let refused = read(
             gateway.agent_via(true, Some("https://agents.test".into()), act),
@@ -2889,7 +2856,7 @@ mod tests {
             requests[0]
         );
         assert!(
-            requests[1].starts_with("post /v1/agent/errands/i1 http/1.1\r\n"),
+            requests[1].starts_with("post /v1/agent/memory/notes http/1.1\r\n"),
             "{}",
             requests[1]
         );
@@ -2897,6 +2864,130 @@ mod tests {
             assert!(request.contains("authorization: bearer tok\r\n"), "{request}");
             assert!(request.contains("idempotency-key: "), "{request}");
         }
+    }
+
+    /// A project rename (`project_store.rs`) the Gateway could not take at once is sent again with the same
+    /// idempotency key, so the Gateway applies it once.
+    #[test]
+    fn a_retried_project_rename_keeps_its_idempotency_key() {
+        use std::io::{Read, Write};
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut keys = Vec::new();
+            for answer in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 4096];
+                while !String::from_utf8_lossy(&request).ends_with('}') {
+                    let read = stream.read(&mut buffer).unwrap();
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                let text = String::from_utf8(request).unwrap().to_ascii_lowercase();
+                let line = format!("patch {} http/1.1\r\n", nexus_client::projects::one("web"));
+                assert!(text.starts_with(&line), "{text}");
+                keys.push(
+                    text.lines()
+                        .find_map(|line| line.strip_prefix("idempotency-key: "))
+                        .map(str::to_string),
+                );
+                let (status, body) = if answer == 0 {
+                    (
+                        "503 Service Unavailable",
+                        r#"{"error":{"code":"busy","message":"busy"}}"#,
+                    )
+                } else {
+                    ("200 OK", r#"{"id":"web","name":"Web"}"#)
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            keys
+        });
+        let (gateway, _events) = super::Gateway::at(runtime.handle().clone(), &url);
+        gateway.set_token(Some("tok".into()));
+        let answer = runtime.block_on(gateway.request_typed(
+            super::Verb::Patch,
+            nexus_client::projects::one("web"),
+            Some(serde_json::json!({"name": "Web"})),
+        ));
+        assert_eq!(answer.unwrap()["name"], "Web");
+        let keys = server.join().unwrap();
+        assert!(keys[0].is_some(), "the write carries a key");
+        assert_eq!(keys[0], keys[1], "the retry sends the same key");
+    }
+
+    /// A step of New project or Import (`project_writes.rs`) keeps its own key across tries: the write carries the
+    /// caller's key, once, with no body for a PUT that has none, and the client's own retry sends it again.
+    #[test]
+    fn a_keyed_write_sends_the_caller_s_key_once_and_retries_with_it() {
+        use std::io::{Read, Write};
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for answer in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 4096];
+                while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+                    let read = stream.read(&mut buffer).unwrap();
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                let text = String::from_utf8(request).unwrap().to_ascii_lowercase();
+                assert!(
+                    text.starts_with("put /v1/projects/chk/repos/github%3a7 http/1.1\r\n"),
+                    "{text}"
+                );
+                let keys: Vec<String> = text
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("idempotency-key: "))
+                    .map(str::to_string)
+                    .collect();
+                seen.push(keys);
+                let (status, body) = if answer == 0 {
+                    (
+                        "503 Service Unavailable",
+                        r#"{"error":{"code":"busy","message":"busy"}}"#,
+                    )
+                } else {
+                    ("200 OK", r#"{"id":"chk","name":"Checkout"}"#)
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            seen
+        });
+        let (gateway, _events) = super::Gateway::at(runtime.handle().clone(), &url);
+        gateway.set_token(Some("tok".into()));
+        let answer = runtime.block_on(gateway.write_keyed(
+            super::Verb::Put,
+            nexus_client::projects::repo("chk", "github:7"),
+            None,
+            "step-key-1".into(),
+        ));
+        assert_eq!(answer.unwrap()["id"], "chk");
+        let seen = server.join().unwrap();
+        assert_eq!(seen[0], ["step-key-1"], "the caller's key, sent once");
+        assert_eq!(seen[1], ["step-key-1"], "and again on the client's retry");
     }
 
     /// Every window shares the sign-in: a sign-out reaches each open window, and a closed window's side drops out.
@@ -3534,15 +3625,7 @@ mod tests {
     }
 }
 
-/// The HTTP method of a [`Gateway::request`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Verb {
-    Get,
-    Post,
-    Put,
-    Patch,
-    Delete,
-}
+pub use crate::services::gateway_call::Verb;
 
 /// The sign-in saved for `gateway`. `npm run measure` signs in with a key from its environment, in memory
 /// (`measure.rs`).

@@ -1,29 +1,25 @@
 //! Dictation in the composer, as the Nexus app's (`ui/src/components/nexus-ui/dictation/mic-button.tsx`,
 //! `kit/src/dictation.ts`): the mic button grows into a pill while it listens, with a blinking dot, the voice's level
 //! as bars, a timer and a stop button. The words go in where the caret was, live, and stay in the composer to read
-//! over before sending. Gateway's voice token says where to stream ([`crate::dictation`]).
+//! over before sending. Gateway's voice token says where to stream ([`crate::dictation`]). The side chat's composer
+//! dictates through the same state (`mic_actions.rs`); both draw it with `mic_view.rs`.
 
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Position, TextareaState};
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::Workspace;
+use super::side_chat::SideChat;
 use crate::dictation::{DictationEvent, compose};
-use crate::microphones::{Choice, Kind, Microphones};
-use crate::motion::{self, TweenExt as _};
+use crate::microphones::{Choice, Microphones};
 use crate::palette::Palette;
 
 /// The bars in the pill.
 pub(super) const BARS: usize = 22;
-/// The pill's width while listening, and how long it takes to grow from the button.
-const PILL: f32 = 188.;
-const GROW: Duration = Duration::from_millis(600);
 /// Said once per device, the first time the person dictates, so they know where their voice goes.
 const PRIVACY: &str = "While you dictate, your voice goes to our speech-to-text provider. It keeps no audio.";
 
@@ -35,6 +31,14 @@ pub(super) enum Mic {
     Listening,
     /// The microphone or the service said no; the button shows it until the next try.
     Refused,
+}
+
+/// Which of a conversation's fields dictates: its composer (with the reply box over a passage), or the editor in a sent
+/// message's place (`message_editor.rs`). The session and a side chat each have both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Field {
+    Composer,
+    Editor,
 }
 
 /// A dictation's state in the window.
@@ -60,8 +64,17 @@ pub(super) struct MicState {
     /// What the note under the composer offers after its words, while the note is dictation's.
     pub link: Option<NoteLink>,
     pub _listing: Option<Task<()>>,
-    /// Where the words go when not in the composer: a stacked reply's box (`stacked_replies.rs`).
+    /// Where the words go when not in the composer: a stacked reply's box (`stacked_replies.rs`), or a side chat's
+    /// composer.
     pub target: Option<Entity<TextareaState>>,
+    /// The side chat whose composer dictates, while the dictation is its: its composer shows the pill and the note.
+    pub side: Option<WeakEntity<SideChat>>,
+    /// The field that dictates, in the session or in the side chat `side`.
+    pub field: Field,
+    /// The side chat whose microphone menu is open.
+    pub side_menu: Option<WeakEntity<SideChat>>,
+    /// The field whose microphone menu is open, while one is (the session's `Overlay::MicMenu`, or `side_menu`).
+    pub menu_field: Field,
 }
 
 /// The action a dictation note ends with.
@@ -74,16 +87,13 @@ pub(super) enum NoteLink {
 }
 
 impl NoteLink {
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             NoteLink::Choose => "Choose a microphone",
             NoteLink::Privacy => "Open System Settings",
         }
     }
 }
-
-/// The menu's width: the longest names (PipeWire's descriptions) truncate, not the menu.
-const MENU_WIDTH: f32 = 264.;
 
 /// The note when the chosen microphone is not connected and dictation uses the default.
 fn fell_back_note(wanted: &str, using: Option<&str>) -> String {
@@ -100,15 +110,6 @@ fn problem_link(problem: crate::dictation::Problem) -> Option<NoteLink> {
         Problem::NoMicrophone => Some(NoteLink::Choose),
         Problem::Denied => Some(NoteLink::Privacy),
         Problem::Unavailable | Problem::Failed => None,
-    }
-}
-
-fn kind_icon(kind: Kind) -> Lucide {
-    match kind {
-        Kind::BuiltIn => Lucide::Laptop,
-        Kind::Headset => Lucide::Headphones,
-        Kind::Usb => Lucide::Usb,
-        Kind::Other => Lucide::Mic,
     }
 }
 
@@ -130,11 +131,35 @@ impl MicState {
             link: None,
             _listing: None,
             target: None,
+            side: None,
+            field: Field::Composer,
+            side_menu: None,
+            menu_field: Field::Composer,
         }
     }
 
     pub fn busy(&self) -> bool {
         matches!(self.mic, Mic::Starting | Mic::Listening)
+    }
+
+    /// Whether the dictation is the side chat `chat`'s, or with None, the session's (its composer, reply box or editor).
+    pub(super) fn owned_by(&self, chat: Option<EntityId>) -> bool {
+        self.side.as_ref().map(|side| side.entity_id()) == chat
+    }
+
+    /// Whether the dictation is `field`'s, in the side chat `chat` or, with None, in the session.
+    pub(super) fn owns(&self, chat: Option<EntityId>, field: Field) -> bool {
+        self.owned_by(chat) && self.field == field
+    }
+
+    /// Whether `field` dictates now, in the side chat `chat` or, with None, in the session.
+    pub(super) fn listening_in(&self, chat: Option<EntityId>, field: Field) -> bool {
+        self.busy() && self.owns(chat, field)
+    }
+
+    /// Whether the side chat `chat`'s microphone menu is open.
+    pub(super) fn side_menu_open(&self, chat: EntityId) -> bool {
+        self.side_menu.as_ref().is_some_and(|menu| menu.entity_id() == chat)
     }
 
     /// Whether this dictation shows the privacy note: it has not yet been shown with a dictation that started, in this
@@ -157,16 +182,85 @@ impl MicState {
 }
 
 impl Workspace {
+    /// The session composer's mic: stop its dictation, or start one there (a side chat's ends first).
     pub(super) fn toggle_dictation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.dictation.mic {
-            Mic::Idle | Mic::Refused => self.start_dictation_into(None, window, cx),
-            Mic::Starting | Mic::Listening => self.stop_dictation(cx),
+        if self.dictation.listening_in(None, Field::Composer) {
+            self.stop_dictation(cx);
+        } else {
+            self.start_dictation_into(None, window, cx);
+        }
+    }
+
+    /// The mic of the editor in a sent message's place, in the session or the open Gateway chat: stop its dictation, or
+    /// start one into `input` (another field's ends first).
+    pub(super) fn toggle_edit_dictation(
+        &mut self,
+        input: Entity<TextareaState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dictation.listening_in(None, Field::Editor) {
+            self.stop_dictation(cx);
+        } else {
+            self.start_dictating(Some(input), Field::Editor, window, cx);
+        }
+    }
+
+    /// A message's editor opened: the composer goes quiet, so its dictation stops. Its words stay, and the last ones
+    /// still land there.
+    pub(super) fn quiet_composer_dictation(&mut self, cx: &mut Context<Self>) {
+        if self.dictation.listening_in(None, Field::Composer) {
+            self.stop_dictation(cx);
+        }
+    }
+
+    /// The editor in the session or the Gateway chat sends or closes: its dictation ends now, keeping what is already
+    /// in it.
+    pub(super) fn cancel_edit_dictation(&mut self) {
+        if self.dictation.owns(None, Field::Editor) {
+            self.drop_dictation();
+        }
+    }
+
+    /// The editor field open in the session or the open Gateway chat, if any.
+    fn edit_input(&self) -> Option<&Entity<TextareaState>> {
+        let session = match &self.view {
+            super::View::Code(view) => view.editing.as_ref().map(|editing| &editing.input),
+            _ => None,
+        };
+        session.or_else(|| {
+            self.chat_edits
+                .rewind
+                .as_ref()
+                .and_then(|open| open.editor.as_ref())
+                .map(|(input, _)| input)
+        })
+    }
+
+    /// The editor that dictates closed some other way (another session or chat opened, the side chat moved on).
+    fn dictating_editor_gone(&self, cx: &App) -> bool {
+        let Some(target) = self
+            .dictation
+            .target
+            .as_ref()
+            .filter(|_| self.dictation.field == Field::Editor)
+        else {
+            return false;
+        };
+        match &self.dictation.side {
+            Some(chat) => !chat
+                .upgrade()
+                .is_some_and(|chat| chat.read(cx).edit_input() == Some(target)),
+            None => self.edit_input() != Some(target),
         }
     }
 
     /// The text field dictation writes into: `target`, or the composer.
     fn dictation_field(&self) -> Entity<TextareaState> {
-        self.dictation.target.clone().unwrap_or_else(|| self.composer.clone())
+        self.dictation
+            .target
+            .clone()
+            .unwrap_or_else(|| self.composer.text.clone())
     }
 
     /// Start dictating into `target`, or into the composer when it is None.
@@ -176,11 +270,26 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.start_dictating(target, Field::Composer, window, cx);
+    }
+
+    /// Start dictating into `target` (the composer when None), which is `field`'s.
+    pub(super) fn start_dictating(
+        &mut self,
+        target: Option<Entity<TextareaState>>,
+        field: Field,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(account) = self.account_gateway() else { return };
         if let Some(mut handle) = self.dictation.handle.take() {
             handle.cancel();
         }
+        // A side chat that dictated folds its pill away; `start_side_dictation` names the side chat again.
+        self.notify_dictating_side(cx);
+        self.dictation.side = None;
         self.dictation.target = target;
+        self.dictation.field = field;
         let (value, cursor) = {
             let state = self.dictation_field().read(cx);
             (state.value().to_string(), state.cursor())
@@ -211,6 +320,7 @@ impl Workspace {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
                 let Ok(busy) = this.update(cx, |this, cx| {
                     cx.notify();
+                    this.notify_dictating_side(cx);
                     this.dictation.busy()
                 }) else {
                     break;
@@ -237,11 +347,20 @@ impl Workspace {
             self.dictation.mic = Mic::Idle;
             self.mic_note = None;
         }
+        self.notify_dictating_side(cx);
         cx.notify();
     }
 
-    /// End a dictation now, keeping what is already in the composer (on send, or a new chat).
+    /// End the session composer's dictation now, keeping what is already in the composer (on send, or a new chat). A
+    /// side chat's dictation goes on: it ends with its own send (`end_side_dictation`).
     pub(super) fn cancel_dictation(&mut self) {
+        if self.dictation.owned_by(None) {
+            self.drop_dictation();
+        }
+    }
+
+    /// End the session's dictation now, wherever it writes: the words already in place stay, late ones are dropped.
+    fn drop_dictation(&mut self) {
         if let Some(mut handle) = self.dictation.handle.take() {
             handle.cancel();
         }
@@ -254,6 +373,15 @@ impl Workspace {
 
     pub(super) fn on_dictation(&mut self, id: u64, event: DictationEvent, window: &mut Window, cx: &mut Context<Self>) {
         if id != self.dictation.id || self.dictation.handle.is_none() {
+            return;
+        }
+        // An editor that closed without its Send or Cancel takes its dictation with it, so no words go out of sight.
+        if self.dictating_editor_gone(cx) {
+            match self.dictation.side.as_ref().map(|side| side.entity_id()) {
+                Some(chat) => self.end_side_dictation(chat, cx),
+                None => self.cancel_edit_dictation(),
+            }
+            cx.notify();
             return;
         }
         match event {
@@ -294,11 +422,12 @@ impl Workspace {
                 let line = head.matches('\n').count() as u32;
                 let character = head.rsplit('\n').next().unwrap_or("").chars().count() as u32;
                 field.update(cx, |state, cx| {
-                    state.set_value(text.clone(), window, cx);
+                    state.set_value(super::slash::mention::pills::content(&text), window, cx);
                     state.set_cursor_position(Position { line, character }, window, cx);
                 });
                 if self.dictation.target.is_none() {
-                    self.composer_empty = text.trim().is_empty();
+                    self.composer
+                        .edit(cx, |composer, _| composer.empty = text.trim().is_empty());
                 }
                 self.suggestion = None;
                 self.dictation.last = text;
@@ -318,26 +447,37 @@ impl Workspace {
                 self.dictation.link = problem_link(problem);
             }
         }
+        self.notify_dictating_side(cx);
         cx.notify();
     }
 
-    /// Open the microphone menu and read the system's microphones for it, off the UI thread.
-    pub(super) fn open_mic_menu(&mut self, cx: &mut Context<Self>) {
+    /// Open `field`'s microphone menu and read the system's microphones for it, off the UI thread.
+    pub(super) fn open_mic_menu(&mut self, field: Field, cx: &mut Context<Self>) {
         if self.dictation.busy() {
             return;
         }
+        self.close_side_mic_menu(cx);
         self.overlay.close_attach_menu();
         self.open_overlay(Overlay::MicMenu);
+        self.dictation.menu_field = field;
+        self.list_microphones(cx);
+        cx.notify();
+    }
+
+    /// Read the system's microphones for an open menu, off the UI thread.
+    pub(super) fn list_microphones(&mut self, cx: &mut Context<Self>) {
         self.dictation.microphones = None;
         let listing = cx.background_executor().spawn(async { crate::microphones::list() });
         self.dictation._listing = Some(cx.spawn(async move |this, cx| {
             let microphones = listing.await;
             let _ = this.update(cx, |this, cx| {
                 this.dictation.microphones = Some(microphones);
+                if let Some(chat) = this.dictation.side_menu.as_ref().and_then(WeakEntity::upgrade) {
+                    chat.update(cx, |_, cx| cx.notify());
+                }
                 cx.notify();
             });
         }));
-        cx.notify();
     }
 
     pub(super) fn close_mic_menu(&mut self) {
@@ -346,10 +486,12 @@ impl Workspace {
     }
 
     /// Use `choice` from now on (None: the system default), and save it on this computer.
-    fn choose_microphone(&mut self, choice: Option<Choice>, cx: &mut Context<Self>) {
+    pub(super) fn choose_microphone(&mut self, choice: Option<Choice>, cx: &mut Context<Self>) {
         self.close_mic_menu();
+        self.close_side_mic_menu(cx);
         if let Err(problem) = crate::paths::save_dictation_microphone(choice.as_ref()) {
-            self.composer_note = Some(problem.into());
+            self.composer
+                .edit(cx, |composer, _| composer.note = Some(problem.into()));
         }
         self.dictation.choice = choice;
         // A note that asked for a microphone has its answer.
@@ -360,23 +502,34 @@ impl Workspace {
                 self.dictation.mic = Mic::Idle;
             }
         }
+        self.notify_dictating_side(cx);
         cx.notify();
     }
 
-    fn open_sound_settings(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_sound_settings(&mut self, cx: &mut Context<Self>) {
         self.close_mic_menu();
+        self.close_side_mic_menu(cx);
         if !crate::microphones::open_sound_settings() {
-            self.composer_note = Some("Nexus couldn't open the sound settings.".into());
+            self.composer.edit(cx, |composer, _| {
+                composer.note = Some("Nexus couldn't open the sound settings.".into())
+            });
         }
         cx.notify();
     }
 
-    fn follow_note_link(&mut self, link: NoteLink, cx: &mut Context<Self>) {
+    /// Follow the dictation note's link. Choose opens the microphone menu of the field that shows the note.
+    pub(super) fn follow_note_link(&mut self, link: NoteLink, cx: &mut Context<Self>) {
+        let field = self.dictation.field;
         match link {
-            NoteLink::Choose => self.open_mic_menu(cx),
+            NoteLink::Choose => match self.dictation.side.clone() {
+                Some(chat) => self.open_side_mic_menu(chat, field, cx),
+                None => self.open_mic_menu(field, cx),
+            },
             NoteLink::Privacy => {
                 if !crate::microphones::open_privacy_settings() {
-                    self.composer_note = Some("Nexus couldn't open the system settings.".into());
+                    self.composer.edit(cx, |composer, _| {
+                        composer.note = Some("Nexus couldn't open the system settings.".into())
+                    });
                 }
                 cx.notify();
             }
@@ -385,11 +538,16 @@ impl Workspace {
 
     /// The link at the end of dictation's note under the composer, while that note shows.
     pub(super) fn render_mic_note_link(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.mic_note.as_ref()?;
+        self.composer_mic_note()?;
+        self.mic_note_link("mic-note-link", palette, cx)
+    }
+
+    /// The link that follows dictation's note, when the note has one.
+    fn mic_note_link(&self, id: &'static str, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let link = self.dictation.link?;
         Some(
             div()
-                .id("mic-note-link")
+                .id(id)
                 .text_color(palette.foreground)
                 .underline()
                 .cursor_pointer()
@@ -399,340 +557,42 @@ impl Workspace {
         )
     }
 
-    /// The mic and, at its right, the chevron that opens the microphone menu (above them, right-aligned).
-    fn render_mic_split(&self, button: Stateful<Div>, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let open = self.overlay.mic_menu();
-        let chevron = div()
-            .id("mic-choose")
-            .w(px(24.))
-            .h(px(30.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(6.))
-            .text_color(if open { palette.foreground } else { palette.faint })
-            .cursor_pointer()
-            .hover(|style| style.text_color(palette.strong))
-            .when(!open, |chevron| {
-                chevron.tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new("Choose a microphone").build(window, cx)
-                })
-            })
-            // Opens only: while the menu is open the window's backdrop covers this, and a press there closes it.
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.open_mic_menu(cx);
-                }),
-            )
-            .child(Icon::new(Lucide::ChevronDown).size(px(12.)).with_tween(
-                "mic-chevron",
-                if open { 1. } else { 0. },
-                motion::Tween::new(motion::COLLAPSE, motion::ease_out),
-                |icon, turn| icon.rotate(radians(std::f32::consts::PI * turn)),
-            ));
-        let split = h_flex()
-            .id("mic-split")
-            .flex_none()
-            .rounded(px(8.))
-            .when(open, |split| split.bg(palette.control_fill(true)))
-            .child(button)
-            .child(chevron);
-        div()
-            .relative()
-            .flex_none()
-            .child(split)
-            .when_some(motion::presence("mic-menu", open, cx), |frame, phase| {
-                let menu = phase.menu("mic-menu", 4., self.render_mic_menu(palette, cx));
-                frame.child(super::code_dock::menu_layer(menu, Anchor::BottomRight))
-            })
-            .into_any_element()
-    }
-
-    /// The microphone menu: the system default, each microphone, and the system's sound settings.
-    fn render_mic_menu(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let state = &self.dictation;
-        let chosen = state.choice.as_ref().map(|choice| choice.id.as_str());
-        let row = |id: ElementId, icon: Lucide, name: SharedString, sub: Option<SharedString>, checked: bool| {
-            h_flex()
-                .id(id)
-                .min_h(px(30.))
-                .py(px(4.))
-                .px(px(8.))
-                .gap(px(8.))
-                .rounded(px(8.))
-                .cursor_pointer()
-                .hover(|style| super::code_dock::menu_item_hover(style, palette))
-                .child(
-                    div()
-                        .w(px(15.))
-                        .flex_none()
-                        .children(checked.then(|| super::glyph(Lucide::Check, palette.foreground).size(px(15.)))),
-                )
-                .child(super::glyph(icon, palette.icon).size(px(15.)))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().truncate().child(name))
-                        .children(
-                            sub.map(|sub| div().text_size(px(11.)).text_color(palette.faint).truncate().child(sub)),
-                        ),
-                )
-        };
-        let quiet = |text: &'static str| {
-            div()
-                .px(px(8.))
-                .py(px(6.))
-                .text_size(px(12.))
-                .text_color(palette.faint)
-                .child(text)
-        };
-        let default_name = state
-            .microphones
-            .as_ref()
-            .and_then(|microphones| microphones.default.clone())
-            .map(SharedString::from);
-        let mut menu = super::code_dock::menu_box("mic-menu", MENU_WIDTH, palette)
-            .text_size(px(13.))
-            .child(
-                div()
-                    .px(px(8.))
-                    .pt(px(6.))
-                    .pb(px(2.))
-                    .text_size(px(11.))
-                    .text_color(palette.faint)
-                    .child("Microphone"),
-            )
-            .child(
-                row(
-                    "mic-default".into(),
-                    Lucide::Mic,
-                    "System default".into(),
-                    default_name,
-                    chosen.is_none(),
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.choose_microphone(None, cx))),
-            );
-        match &state.microphones {
-            None => menu = menu.child(quiet("Looking for microphones…")),
-            Some(microphones) => {
-                for (ix, microphone) in microphones.list.iter().enumerate() {
-                    let choice = Choice {
-                        id: microphone.id.clone(),
-                        name: microphone.name.clone(),
-                    };
-                    menu = menu.child(
-                        row(
-                            ("mic-device", ix).into(),
-                            kind_icon(microphone.kind),
-                            microphone.name.clone().into(),
-                            None,
-                            chosen == Some(microphone.id.as_str()),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| this.choose_microphone(Some(choice.clone()), cx))),
-                    );
-                }
-                // The chosen one is unplugged: it stays chosen, and says so.
-                if let Some(choice) = state
-                    .choice
-                    .as_ref()
-                    .filter(|choice| microphones.find(&choice.id).is_none())
-                {
-                    let again = choice.clone();
-                    menu = menu.child(
-                        row(
-                            "mic-missing".into(),
-                            Lucide::MicOff,
-                            choice.name.clone().into(),
-                            Some("Not connected".into()),
-                            true,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| this.choose_microphone(Some(again.clone()), cx))),
-                    );
-                }
-                if microphones.list.is_empty() {
-                    menu = menu.child(quiet("No other microphones found."));
-                }
-            }
-        }
-        menu.child(div().h(px(1.)).mx(px(6.)).my(px(4.)).bg(palette.border))
-            .child(
-                row(
-                    "mic-sound-settings".into(),
-                    Lucide::SlidersHorizontal,
-                    "Sound settings…".into(),
-                    None,
-                    false,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.open_sound_settings(cx))),
-            )
-    }
-
+    /// The session composer's mic (`mic_view.rs`). A side chat's dictation shows in the side chat, and the editor's in
+    /// the editor, not here.
     pub(super) fn render_mic(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         if let Some(reason) = self.account_control_reason() {
-            return div()
-                .id("mic")
-                .size(px(30.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(palette.faint)
-                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(reason).build(window, cx))
-                .child(Icon::new(Lucide::MicOff).size(px(16.)))
-                .into_any_element();
+            return super::mic_view::disabled_mic(reason, palette);
         }
-        // A dictation that ends folds its pill back into the button and fades out, as a menu leaves, instead of
-        // vanishing; the button then fades back in.
-        let phase = motion::presence("mic-pill", self.dictation.busy(), cx);
-        let state = &self.dictation;
-        let leaving = matches!(phase, Some(motion::Phase::Leaving { .. }));
-        match state.mic {
-            Mic::Idle | Mic::Refused if leaving => self.render_mic_pill(true, palette, cx),
-            Mic::Idle | Mic::Refused => {
-                let refused = state.mic == Mic::Refused;
-                let tip: SharedString = match &state.choice {
-                    Some(choice) => format!("Dictate · {}", choice.name).into(),
-                    None => "Dictate".into(),
-                };
-                let button = div()
-                    .id("mic")
-                    .size(px(30.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(8.))
-                    .text_color(if refused { palette.destructive } else { palette.muted })
-                    .cursor_pointer()
-                    .hover(|style| style.bg(palette.control_fill(false)).text_color(palette.strong))
-                    .active(|style| style.bg(palette.control_fill(true)))
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_dictation(window, cx)))
-                    .child(Icon::new(if refused { Lucide::MicOff } else { Lucide::Mic }).size(px(16.)));
-                let button = self.render_mic_split(button, palette, cx);
-                if state.id == 0 {
-                    // No dictation yet: the button loads with the composer and does not move.
-                    button
-                } else {
-                    // Back after a dictation: it fades in once, where the pill folded away.
-                    motion::fade_in(div().child(button), ("mic-back", state.id as usize)).into_any_element()
-                }
-            }
-            _ => self.render_mic_pill(false, palette, cx),
-        }
+        let look = self.dictation.look(None, Field::Composer, self.overlay.mic_menu());
+        let actions = super::mic_actions::composer_actions(cx.weak_entity());
+        super::mic_view::render_mic(&look, &actions, palette, cx)
     }
 
-    /// The listening pill: it grows out of the 30px button, and when `leaving`, folds back into it and fades out. A
-    /// leaving pill takes no clicks.
-    fn render_mic_pill(&self, leaving: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let state = &self.dictation;
-        let seconds = state.started.map_or(0, |at| at.elapsed().as_secs());
-        let timer = format!("{}:{:02}", seconds / 60, seconds % 60);
-        let starting = state.mic == Mic::Starting;
-        let bars = h_flex()
-            .gap(px(2.))
-            .h(px(16.))
-            .items_center()
-            .children(state.levels.iter().enumerate().map(|(ix, level)| {
-                let height = 3. + (level * 1.8).min(1.) * 13.;
-                let bar = div().w(px(2.)).h(px(height)).rounded_full().bg(palette.muted);
-                if starting {
-                    // Before the first sound, the bars breathe in a wave.
-                    bar.with_animation(
-                        ("mic-breathe", ix),
-                        Animation::new(Duration::from_millis(1200))
-                            .repeat()
-                            .with_max_fps(crate::motion::LOOP_FPS),
-                        move |bar, delta| {
-                            let phase = (delta + ix as f32 / BARS as f32) * std::f32::consts::TAU;
-                            bar.h(px(3. + (phase.sin() + 1.) * 2.5))
-                        },
-                    )
-                    .into_any_element()
-                } else {
-                    bar.into_any_element()
-                }
-            }));
-        let dot = div()
-            .size(px(7.))
-            .flex_none()
-            .rounded_full()
-            .bg(palette.destructive)
-            .with_animation(
-                "mic-dot",
-                Animation::new(Duration::from_millis(1600))
-                    .repeat()
-                    .with_max_fps(crate::motion::LOOP_FPS),
-                |dot, delta| dot.opacity(if delta < 0.5 { 1. } else { 0.35 }),
-            );
-        let stop = div()
-            .id("mic-stop")
-            .size(px(24.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .bg(palette.strong)
-            .when(!leaving, |stop| {
-                stop.cursor_pointer()
-                    .hover(|style| style.opacity(0.85))
-                    .on_click(cx.listener(|this, _, _, cx| this.stop_dictation(cx)))
-            })
-            .child(
-                div()
-                    .size(px(8.))
-                    .rounded(px(2.))
-                    .border(px(1.5))
-                    .border_color(palette.background),
-            );
-        // Grows out of the 30px button over `GROW`; leaving, folds back over `MENU_OUT`, from wherever it is.
-        let (target, tween) = if leaving {
-            (0., motion::Tween::new(motion::MENU_OUT, motion::ease_out))
-        } else {
-            (1., motion::Tween::new(GROW, motion::ease_out).from(0.))
+    /// Dictation in the editor in a sent message's place, in the session or the open Gateway chat: its mic, writing
+    /// into `input`, and dictation's note while the editor dictates.
+    pub(super) fn render_edit_dictation(
+        &self,
+        input: &Entity<TextareaState>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> super::message_editor::Dictation {
+        let mic = match self.account_control_reason() {
+            Some(reason) => super::mic_view::disabled_mic(reason, palette),
+            None => {
+                let look = self.dictation.look(None, Field::Editor, self.overlay.mic_menu());
+                let actions = super::mic_actions::edit_actions(cx.weak_entity(), input.clone());
+                super::mic_view::render_mic(&look, &actions, palette, cx)
+            }
         };
-        h_flex()
-            .id("mic-pill")
-            .relative()
-            .h(px(32.))
-            .flex_none()
-            .overflow_hidden()
-            .pl(px(12.))
-            .pr(px(3.))
-            .gap(px(8.))
-            .rounded_full()
-            .bg(palette.selected)
-            .child(dot)
-            .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(bars))
-            .child(
-                div()
-                    .flex_none()
-                    .font_family("Geist Mono")
-                    .text_size(px(11.))
-                    .text_color(palette.muted)
-                    .child(timer),
-            )
-            .child(stop)
-            .when(leaving, |pill| {
-                pill.child(div().id("mic-leaving").absolute().inset_0().occlude())
-            })
-            .when_some(state.choice.as_ref().filter(|_| !leaving), |pill, choice| {
-                let tip: SharedString = format!("Listening on {}", choice.name).into();
-                pill.tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-                })
-            })
-            .with_tween(("mic-width", state.id as usize), target, tween, move |pill, grown| {
-                let pill = pill.w(px(30. + (PILL - 30.) * grown));
-                if leaving { pill.opacity(grown) } else { pill }
-            })
-            .into_any_element()
+        let note = self
+            .mic_note
+            .clone()
+            .filter(|_| self.dictation.owns(None, Field::Editor))
+            .map(|note| {
+                let link = self.mic_note_link("edit-mic-note-link", palette, cx);
+                super::message_editor::note_line(note, link, palette)
+            });
+        super::message_editor::Dictation { mic, note }
     }
 }
 
@@ -758,6 +618,77 @@ mod tests {
         assert!(state.privacy_note_heard());
         assert!(!state.privacy_note_heard());
         assert!(!state.privacy_note_due(|| unreachable!()));
+    }
+
+    /// One dictation in the window: only the composer it belongs to shows the pill or the refusal.
+    #[test]
+    fn only_the_dictating_composer_shows_it() {
+        let mut state = MicState::new();
+        assert!(state.owned_by(None));
+        let side = Some(EntityId::from(7u64));
+        state.mic = Mic::Listening;
+        assert!(state.look(None, Field::Composer, false).listening);
+        assert!(!state.look(side, Field::Composer, false).listening);
+        state.mic = Mic::Refused;
+        assert!(state.look(None, Field::Composer, false).refused);
+        assert!(!state.look(side, Field::Composer, true).refused);
+        assert!(state.look(side, Field::Composer, true).menu_open);
+    }
+
+    /// The editor in a message's place and the composer under it each show only their own dictation and menu.
+    #[test]
+    fn the_editor_and_its_composer_show_only_their_own_dictation() {
+        let mut state = MicState::new();
+        state.mic = Mic::Listening;
+        state.field = Field::Editor;
+        assert!(state.listening_in(None, Field::Editor));
+        assert!(!state.listening_in(None, Field::Composer));
+        assert!(state.look(None, Field::Editor, false).listening);
+        assert!(!state.look(None, Field::Composer, false).listening);
+        // One menu at a time: the open one is the field's that opened it.
+        state.menu_field = Field::Editor;
+        assert!(state.look(None, Field::Editor, true).menu_open);
+        assert!(!state.look(None, Field::Composer, true).menu_open);
+        // A refusal shows on the editor's mic only.
+        state.mic = Mic::Refused;
+        assert!(state.look(None, Field::Editor, false).refused);
+        assert!(!state.look(None, Field::Composer, false).refused);
+        // The pill's motion is each field's own, so both can be drawn at once.
+        assert_ne!(
+            state.look(None, Field::Editor, false).field,
+            state.look(None, Field::Composer, false).field
+        );
+    }
+
+    /// A side chat's editor dictating is not the session's editor, nor the side chat's composer.
+    #[test]
+    fn a_side_chats_editor_owns_only_its_own_dictation() {
+        let mut state = MicState::new();
+        state.mic = Mic::Starting;
+        state.field = Field::Editor;
+        state.side = Some(WeakEntity::new_invalid());
+        let chat = state.side.as_ref().map(|side| side.entity_id());
+        assert!(state.listening_in(chat, Field::Editor));
+        assert!(!state.listening_in(chat, Field::Composer));
+        assert!(!state.listening_in(None, Field::Editor));
+        assert!(!state.look(None, Field::Editor, false).listening);
+    }
+
+    /// A missing or refused microphone says how to fix it, and the note ends with the fix.
+    #[test]
+    fn a_missing_or_refused_microphone_says_how_to_fix_it() {
+        use crate::dictation::Problem;
+        assert_eq!(
+            Problem::NoMicrophone.message(),
+            "No microphone found. Connect one, then try again."
+        );
+        assert_eq!(problem_link(Problem::NoMicrophone), Some(NoteLink::Choose));
+        assert_eq!(problem_link(Problem::Denied), Some(NoteLink::Privacy));
+        assert_eq!(problem_link(Problem::Failed), None);
+        assert_eq!(
+            fell_back_note("USB Mic", None),
+            "USB Mic isn't connected. Using the system default."
+        );
     }
 
     #[test]

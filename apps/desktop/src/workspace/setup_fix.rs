@@ -37,7 +37,7 @@ impl Workspace {
     pub(crate) fn fixer(&self, cx: &mut Context<Self>) -> Fixer {
         let this = cx.entity().downgrade();
         Fixer::new(
-            self.org_scope.account.as_ref().map(|account| account.org.clone()),
+            self.org_scope.account(cx).map(|account| account.org.clone()),
             move |key, fix, window, cx| match fix {
                 // The call site's own step may update the workspace: it runs outside this window's update.
                 Fix::Do { run, .. } => run(window, cx),
@@ -86,7 +86,7 @@ impl Workspace {
             }
             _ => self.open_native(page, window, cx),
         }
-        self.setup.return_at = (!from_settings && matches!(self.view, View::Settings(_))).then_some(self.history_at);
+        self.setup.return_at = (!from_settings && matches!(self.view, View::Settings(_))).then_some(self.journal.at);
     }
 
     /// Settings on screen were opened by a fix: once it lands, the person goes back to what it blocked.
@@ -98,7 +98,7 @@ impl Workspace {
     pub(super) fn fix_back(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let at = self.setup.return_at?;
         let stayed = matches!(self.view, View::Settings(_))
-            && self.history.get(at..=self.history_at).is_some_and(|places| {
+            && self.journal.places.get(at..=self.journal.at).is_some_and(|places| {
                 places
                     .iter()
                     .all(|place| matches!(place, Place::Settings(_) | Place::SettingsField(..)))
@@ -106,7 +106,7 @@ impl Workspace {
         if !stayed {
             return None;
         }
-        let before = at.checked_sub(1).and_then(|before| self.history.get(before));
+        let before = at.checked_sub(1).and_then(|before| self.journal.places.get(before));
         let label = match before {
             Some(Place::Code(_) | Place::NewCode | Place::Chat(_)) => "Back to session",
             _ => "Back",
@@ -224,7 +224,7 @@ impl Workspace {
 
     /// The account was read: its permissions now, and once per organization the owners and admins a line names.
     pub(super) fn read_setup_access(&mut self, cx: &mut Context<Self>) {
-        let Some(account) = &self.org_scope.account else {
+        let Some(account) = self.org_scope.account(cx).cloned() else {
             return;
         };
         let org = account.org.clone();
@@ -236,7 +236,7 @@ impl Workspace {
         let Some(gateway) = self.account_gateway() else {
             return;
         };
-        let request = gateway.query("/v1/orgs/members".into());
+        let request = gateway.query(nexus_client::account::MEMBERS.into());
         self.setup.members = Some(cx.spawn(async move |this, cx| {
             let answer = request.await;
             let updated = this.update(cx, |this, cx| {

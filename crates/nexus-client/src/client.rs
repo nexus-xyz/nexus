@@ -7,7 +7,11 @@
 //! to twice, when the connection drops after sending or Gateway answers 502, 503 (not `cutover_paused`), 504 or 409
 //! `idempotency_in_progress`: Gateway applies a write at most once. A read (GET, HEAD) is retried the same way, also
 //! when the connection is refused (a restarting Gateway), and waits a 503's `Retry-After` (up to 5 s) when it has one.
-//! A stream is sent once, never retried.
+//! A stream is sent once, never retried, except after a 429.
+//!
+//! Gateway's rate limit (`rate_limit.rs`): a 429, or an answer that leaves no call in the window, holds every call of
+//! the client and its clones until the window starts over. A call refused with 429 is sent again after the hold, up to
+//! twice, whatever its method, unless [`ClientOptions::retry`] is off.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,8 +24,9 @@ pub use reqwest::{Method, StatusCode};
 
 use crate::error::{Error, Result, failed_answer, failed_answer_after, parse_answer, retryable, transport};
 use crate::etag::{Etags, etag_of, has_if_match, needs_if_match, read_path};
+use crate::rate_limit::{Hold, LIMITED_RETRIES};
+use crate::shared_read::SharedReads;
 use crate::sse::{ChatOutcome, ChatStream, Decoder};
-use crate::url::enc;
 
 /// Waits before the first and second retry of a write or a read.
 pub(crate) const RETRY_DELAYS_MS: [u64; 2] = [250, 1_000];
@@ -32,6 +37,17 @@ pub(crate) const RETRY_AFTER_MAX: Duration = Duration::from_secs(5);
 /// A read (GET, HEAD) is safe to send again.
 pub(crate) fn is_read(method: &Method) -> bool {
     *method == Method::GET || *method == Method::HEAD
+}
+
+/// The `Idempotency-Key` a caller gave among `extra`, if any, and the other headers.
+pub(crate) fn take_key(extra: &[(String, String)]) -> (Option<String>, Vec<(String, String)>) {
+    let is_key = |name: &str| name.eq_ignore_ascii_case("idempotency-key");
+    let given = extra
+        .iter()
+        .find(|(name, value)| is_key(name) && !value.trim().is_empty())
+        .map(|(_, value)| value.trim().to_string());
+    let rest = extra.iter().filter(|(name, _)| !is_key(name)).cloned().collect();
+    (given, rest)
 }
 
 /// How many times a call may be sent: a read, or a write with an idempotency key, up to three times; else once.
@@ -174,6 +190,10 @@ pub struct Client {
     http: reqwest::Client,
     observer: Option<Observer>,
     etags: Etags,
+    /// Gateway's rate limit for this credential, shared by the clones (`rate_limit.rs`).
+    hold: Hold,
+    /// The reads every client of this credential shares (`shared_read.rs`).
+    shared: SharedReads,
 }
 
 /// The connection pool every async client shares unless given its own: idle connections are kept (and pinged over
@@ -210,9 +230,13 @@ impl Client {
             .strip_suffix('/')
             .unwrap_or(&options.base_url)
             .to_string();
+        let hold = Hold::of(&base, options.api_key.as_deref());
+        let shared = SharedReads::of(&base, options.api_key.as_deref(), &options.headers);
         Client {
             options,
             base,
+            hold,
+            shared,
             http,
             observer: None,
             etags: Etags::default(),
@@ -244,6 +268,8 @@ impl Client {
 
     /// The same Gateway and connection pool with another credential (`None`: signed out).
     pub fn with_api_key(&self, api_key: Option<String>) -> Client {
+        let hold = Hold::of(&self.base, api_key.as_deref());
+        let shared = SharedReads::of(&self.base, api_key.as_deref(), &self.options.headers);
         Client {
             options: ClientOptions {
                 api_key,
@@ -254,6 +280,8 @@ impl Client {
             observer: self.observer.clone(),
             // Another person's versions are not this one's.
             etags: Etags::default(),
+            hold,
+            shared,
         }
     }
 
@@ -296,7 +324,10 @@ impl Client {
             request = request.header(crate::CLIENT_HEADER, client);
         }
         if path == "/v1/agents/access" {
-            request = request.header(nexus_agents::AGENT_LAUNCHERS_HEADER, nexus_agents::Agent::commands(","));
+            request = request.header(
+                nexus_agents::AGENT_LAUNCHERS_HEADER,
+                nexus_agents::Agent::setup_commands(","),
+            );
         }
         if let Some(body) = body {
             if !extra.iter().any(|(name, _)| name.eq_ignore_ascii_case("content-type")) {
@@ -311,8 +342,9 @@ impl Client {
     }
 
     /// One HTTP exchange, raw: `extra` headers on top of the client's, the body as given. With idempotency, a write
-    /// carries a key and is retried safely. An edit of an editable resource carries `If-Match` (`etag.rs`). Never
-    /// fails on Gateway's error statuses: they are in the answer.
+    /// carries a key and is retried safely. An edit of an editable resource carries `If-Match` (`etag.rs`). A plain
+    /// read of a shared path is shared with every client of this credential (`shared_read.rs`). Never fails on
+    /// Gateway's error statuses: they are in the answer.
     pub async fn exchange(
         &self,
         method: Method,
@@ -320,6 +352,14 @@ impl Client {
         extra: &[(String, String)],
         body: Option<Bytes>,
     ) -> Result<Exchange> {
+        if method == Method::GET
+            && extra.is_empty()
+            && let Some(answer) = self.shared.read(path, || self.send(Method::GET, path, &[], None)).await
+        {
+            let answer = answer?;
+            self.etags.learn(&method, path, answer.status, etag_of(&answer.headers));
+            return Ok(answer);
+        }
         let mut headers = extra.to_vec();
         if needs_if_match(&method, path) && !has_if_match(extra) {
             if self.etags.get(path).is_none()
@@ -335,6 +375,9 @@ impl Client {
         let exchange = self.send(method.clone(), path, &headers, body).await?;
         self.etags
             .learn(&method, path, exchange.status, etag_of(&exchange.headers));
+        if !is_read(&method) {
+            self.shared.wrote(path, exchange.status);
+        }
         Ok(exchange)
     }
 
@@ -347,14 +390,24 @@ impl Client {
         body: Option<Bytes>,
     ) -> Result<Exchange> {
         let read = is_read(&method);
-        let key = (!read && self.options.idempotency).then(|| uuid::Uuid::new_v4().to_string());
+        // A caller that keeps one write across its own retries (a step tried again later) gives its key; it replaces
+        // the fresh one, and is never sent twice.
+        let (given, extra) = take_key(extra);
+        let key = if read {
+            None
+        } else {
+            given.or_else(|| self.options.idempotency.then(|| uuid::Uuid::new_v4().to_string()))
+        };
+        let extra = extra.as_slice();
         let attempts = if self.options.retry {
             attempts(read, key.is_some())
         } else {
             1
         };
         let mut attempt = 0;
+        let mut limited = 0;
         loop {
+            self.hold.wait().await;
             let result = async {
                 let response = self
                     .request(&method, path, extra, body.clone(), key.as_deref())
@@ -372,6 +425,12 @@ impl Client {
             .await;
             match result {
                 Ok(exchange) => {
+                    self.hold.learn(exchange.status, &exchange.headers);
+                    // Refused before Gateway did anything: sent again once the hold above has passed.
+                    if exchange.status == 429 && self.options.retry && limited < LIMITED_RETRIES {
+                        limited += 1;
+                        continue;
+                    }
                     if attempt + 1 < attempts
                         && retry_answer(read, exchange.status, &String::from_utf8_lossy(&exchange.body))
                     {
@@ -443,7 +502,8 @@ impl Client {
     }
 
     /// Send a request and hand back the answer's status, headers and body as it arrives (server-sent events, a
-    /// download). Sent once: a stream is never retried, though a write carries an `Idempotency-Key`.
+    /// download). A 429 means Gateway refused the stream before it started, so the client can retry.
+    /// Each attempt uses the same `Idempotency-Key`. A caller can pass one in `extra`.
     pub async fn stream(
         &self,
         method: Method,
@@ -456,15 +516,27 @@ impl Client {
         impl Stream<Item = Result<Bytes>> + Send + use<>,
     )> {
         let write = method != Method::GET && method != Method::HEAD;
-        let key = (write && self.options.idempotency).then(|| uuid::Uuid::new_v4().to_string());
-        let response = self
-            .request(&method, path, extra, body, key.as_deref())
-            .timeout(self.options.stream_timeout)
-            .send()
-            .await
-            .map_err(|error| self.observe_failure(&error))?;
-        let status = response.status().as_u16();
-        let headers = header_pairs(response.headers());
+        let (given, extra) = take_key(extra);
+        let key = given.or_else(|| (write && self.options.idempotency).then(|| uuid::Uuid::new_v4().to_string()));
+        let mut limited = 0;
+        let (response, status, headers) = loop {
+            self.hold.wait().await;
+            let response = self
+                .request(&method, path, &extra, body.clone(), key.as_deref())
+                .timeout(self.options.stream_timeout)
+                .send()
+                .await
+                .map_err(|error| self.observe_failure(&error))?;
+            let status = response.status().as_u16();
+            let headers = header_pairs(response.headers());
+            self.hold.learn(status, &headers);
+            // A refused stream never started: sent again once the hold has passed, as a call is.
+            if status == 429 && self.options.retry && limited < LIMITED_RETRIES {
+                limited += 1;
+                continue;
+            }
+            break (response, status, headers);
+        };
         self.observe(Answer {
             path,
             status,
@@ -479,21 +551,27 @@ impl Client {
 
     /// Post a chat message and read the answer as it streams. `on_chunk` gets every event as it arrives (the
     /// first carries the stored question, the deltas the text, the last the stored answer). A refusal (403, 402) or a
-    /// failure mid-way is Gateway's error, with `details` naming the session and the stored message.
+    /// failure mid-way is Gateway's error, with `details` naming the session and the stored message. `key` is the
+    /// send's own `Idempotency-Key`, kept by a caller that sends it again; None takes a fresh one. A busy model's
+    /// refusal (429, 529) carries its `Retry-After` in seconds as `interval`.
     pub async fn stream_chat_message(
         &self,
         id: &str,
         body: Value,
+        key: Option<&str>,
         mut on_chunk: impl FnMut(&Value),
     ) -> Result<ChatOutcome> {
         let mut body = body;
         if let Value::Object(map) = &mut body {
             map.insert("stream".into(), Value::Bool(true));
         }
-        let path = format!("/v1/chat/sessions/{}/messages", enc(id));
+        let path = crate::chat::messages(id);
         let bytes = Bytes::from(serde_json::to_vec(&body).unwrap_or_default());
-        let accept = [("accept".to_string(), "text/event-stream".to_string())];
-        let (status, headers, mut stream) = self.stream(Method::POST, &path, &accept, Some(bytes)).await?;
+        let mut extra = vec![("accept".to_string(), "text/event-stream".to_string())];
+        if let Some(key) = key {
+            extra.push(("idempotency-key".to_string(), key.to_string()));
+        }
+        let (status, headers, mut stream) = self.stream(Method::POST, &path, &extra, Some(bytes)).await?;
         let event_stream = headers
             .iter()
             .any(|(name, value)| name == "content-type" && value.contains("text/event-stream"));
@@ -503,7 +581,10 @@ impl Client {
                 text.extend_from_slice(&chunk?);
             }
             let mut error = failed_answer(status, &String::from_utf8_lossy(&text));
-            error.interval = None;
+            error.interval = matches!(status, 429 | 529)
+                .then(|| retry_after(&headers)?.trim().parse::<u64>().ok())
+                .flatten()
+                .map(|seconds| seconds as f64);
             return Err(error.into());
         }
         let mut decoder = Decoder::new();
@@ -551,6 +632,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_caller_s_idempotency_key_is_taken_out_of_the_extra_headers() {
+        let extra = vec![
+            ("x-other".to_string(), "1".to_string()),
+            ("Idempotency-Key".to_string(), " step-1 ".to_string()),
+        ];
+        let (key, rest) = take_key(&extra);
+        assert_eq!(key.as_deref(), Some("step-1"));
+        assert_eq!(rest, vec![("x-other".to_string(), "1".to_string())]);
+        let (key, rest) = take_key(&[("idempotency-key".into(), " ".into())]);
+        assert_eq!(key, None, "an empty key is no key");
+        assert!(rest.is_empty());
+    }
+
+    /// The header names every agent this client sets up, OpenCode included: Gateway answers only the rows it names.
+    #[test]
     fn advertises_launchers_on_agent_access_requests() {
         let client = Client::new(ClientOptions::new("http://localhost"));
         for method in [Method::GET, Method::PUT] {
@@ -560,9 +656,9 @@ mod tests {
                 .expect("build agent access request");
             // Grok is listed only with nexus-agents' `grok` feature.
             let launchers = if nexus_agents::Agent::ALL.contains(&nexus_agents::Agent::Grok) {
-                "claude,codex,agy,cursor-agent,grok"
+                "claude,codex,agy,opencode,grok"
             } else {
-                "claude,codex,agy,cursor-agent"
+                "claude,codex,agy,opencode"
             };
             assert_eq!(request.headers()[nexus_agents::AGENT_LAUNCHERS_HEADER], launchers);
         }

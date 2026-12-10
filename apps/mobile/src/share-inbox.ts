@@ -31,8 +31,8 @@ export const INBOX_LIMITS = {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** Why the extension left an item out. */
-export type SkipReason = "unsupported" | "too-large" | "too-many" | "unreadable";
+/** Why the extension left an item out. `cut`: Ask Nexus kept only the first part of long text, or the first links. */
+export type SkipReason = "unsupported" | "too-large" | "too-many" | "unreadable" | "cut";
 
 export interface SharedImage {
   /** Its file in the import's folder: `image-<n>.<ext>`. */
@@ -58,7 +58,7 @@ export interface SharedImport {
 
 const ID = /^[A-Za-z0-9-]{1,64}$/;
 const IMAGE_FILE = /^image-\d{1,2}\.[A-Za-z0-9]{1,8}$/;
-const REASONS: readonly SkipReason[] = ["unsupported", "too-large", "too-many", "unreadable"];
+const REASONS: readonly SkipReason[] = ["unsupported", "too-large", "too-many", "unreadable", "cut"];
 
 const str = (value: unknown, max: number) => (typeof value === "string" ? value.slice(0, max) : "");
 
@@ -150,6 +150,7 @@ const WHY: Record<SkipReason, string> = {
   "too-large": `larger than ${INBOX_LIMITS.imageBytes / MB} MB`,
   "too-many": `a message takes at most ${INBOX_LIMITS.images} photos`,
   unreadable: "it couldn't be read",
+  cut: `Nexus keeps the first ${INBOX_LIMITS.textCharacters.toLocaleString("en-US")} characters and ${INBOX_LIMITS.urls} links`,
 };
 
 /** The items the extension left out, and why, in one line; undefined when it kept everything. */
@@ -165,14 +166,14 @@ export type Destination = "chat" | "assistant";
 /** Where an import may go: a new chat always; the Assistant only for words it takes, in a build that has it. */
 export function destinationsFor(shared: Pick<SharedImport, "text" | "urls" | "images">, assistant: boolean): { to: Destination; label: string; why?: string }[] {
   const assistantWhy = !assistant
-    ? "This build has no Assistant."
+    ? "This build can't send to Nexus."
     : shared.images.length
-      ? "The Assistant doesn't take photos. Use a new chat."
+      ? "Nexus doesn't take photos. Use a new chat."
       : draftOf(shared).length > AGENT_MAX_CHARS
-        ? `The Assistant takes at most ${AGENT_MAX_CHARS.toLocaleString("en-US")} characters. Use a new chat.`
+        ? `Nexus takes at most ${AGENT_MAX_CHARS.toLocaleString("en-US")} characters. Use a new chat.`
         : undefined;
   return [
     { to: "chat", label: "New chat" },
-    { to: "assistant", label: "Assistant", why: assistantWhy },
+    { to: "assistant", label: "Nexus", why: assistantWhy },
   ];
 }

@@ -9,6 +9,7 @@ import { transientError } from "./connection-errors";
 import { haptic } from "./haptics";
 import { connectPhone, PhoneConnectionScopeError, type PhonePairingDelivery } from "./phone-connect";
 import { connectionSignal } from "./reconnect";
+import { phoneTrustMode } from "./trust-pin";
 
 type Attempt =
   | { kind: "connecting" }
@@ -81,7 +82,8 @@ export function usePhoneConnection({ invitation, core, gateway, active }: {
           if (signal.aborted) return;
           if (finished && self?.id === paired.deviceId && self.state === "trusted") {
             const reader = { deviceId: self.id, holder: paired.holder };
-            const trust = await trustedDevices(devices, { ...reader, ...paired.holder });
+            // With `gateway`, Gateway vouches for the person's devices: there is no approver to confirm.
+            const trust = await trustedDevices(devices, { ...reader, ...paired.holder, trust: phoneTrustMode(directory) });
             if (signal.aborted) return;
             if (self.approvedBy && !trust.trusted.has(self.approvedBy)) {
               if (invitation.version === 1 || self.approvedBy !== invitation.inviterDeviceId) {
@@ -99,8 +101,8 @@ export function usePhoneConnection({ invitation, core, gateway, active }: {
               await confirmDeviceApprover(devices, { ...reader, ...paired.holder }, pairingQrText(invitation.inviterDeviceId, fingerprint));
             }
             if (signal.aborted) return;
+            // Approved: the screen says connected, with the success haptic, once the computer is listed and verified.
             setAttempt({ kind: "connected", computerId: paired.computerId });
-            haptic("success");
             return;
           }
           if (self?.state === "revoked") throw new Error("This phone was disconnected. Pair it again from a trusted device.");
@@ -142,7 +144,6 @@ export function usePhoneConnection({ invitation, core, gateway, active }: {
     confirm() {
       if (attempt.kind !== "confirm") return;
       setResult({ owner, attempt: { kind: "connected", computerId: attempt.computerId } });
-      haptic("success");
     },
   };
 }

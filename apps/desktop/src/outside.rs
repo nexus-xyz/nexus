@@ -16,7 +16,7 @@
 //!   for it before the person approves; a prompt left for two minutes denies.
 //! - A start goes through New session's choices: the organization's remembered agent, model, mode and folder or
 //!   worktree, the client's picks over them, and never a permission mode above the remembered one. The Nexus app hands
-//!   its starts to its window because its choices live there; this build keeps them in Rust (`paths.rs`).
+//!   its starts to its window because its choices live there; this build keeps them in Rust (`services/paths.rs`).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -440,22 +440,20 @@ mod tests {
     }
 
     #[test]
-    fn cursor_and_opencode_keep_their_fresh_and_saved_choices() {
-        for (agent, default) in [
-            (SessionAgent::Cursor, PermissionMode::AcceptEdits),
-            (SessionAgent::Opencode, PermissionMode::Default),
-        ] {
-            let asked = Asked {
-                agent: Some(agent),
-                ..Asked::default()
-            };
-            assert_eq!(choose(&asked, &Value::Null, false, None, true).mode, default);
-            let saved = json!({"agentModes": {(agent.as_str()): "acceptEdits"}});
-            assert_eq!(
-                choose(&asked, &saved, false, None, true).mode,
-                PermissionMode::AcceptEdits
-            );
-        }
+    fn opencode_keeps_its_fresh_and_saved_choices() {
+        let asked = Asked {
+            agent: Some(SessionAgent::Opencode),
+            ..Asked::default()
+        };
+        assert_eq!(
+            choose(&asked, &Value::Null, false, None, true).mode,
+            PermissionMode::Default
+        );
+        let saved = json!({"agentModes": {"opencode": "acceptEdits"}});
+        assert_eq!(
+            choose(&asked, &saved, false, None, true).mode,
+            PermissionMode::AcceptEdits
+        );
     }
 
     #[test]

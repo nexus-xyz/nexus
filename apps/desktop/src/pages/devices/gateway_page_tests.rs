@@ -1,5 +1,6 @@
-//! In gateway mode the open page registers this computer with no click, once; in approvals mode it waits for the
-//! person, as before. A computer that relied on approvals follows Gateway's own trust only after the person opts in.
+//! Every computer, a new one too, follows Gateway's own trust only after the person opts in: until then the page offers
+//! Trust Gateway's list. Once it follows Gateway, the open page registers this computer with no click, once. In
+//! approvals mode it waits for the person, as before.
 
 #[path = "../budgets_test_support.rs"]
 #[allow(dead_code)] // The shared fixture has fields this page does not read.
@@ -7,7 +8,7 @@ mod support;
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use super::{DeviceTrust, DevicesPage, Key, Load, Verb};
@@ -25,10 +26,16 @@ struct Page<'a> {
     /// How often the page told session sync that the device key changed.
     handed: Rc<Cell<u32>>,
     key: (String, String),
+    /// Held for the whole test: the page and the tests open the app's one key store file, which does not take two
+    /// openers at once.
+    _store: MutexGuard<'static, ()>,
 }
+
+static STORE: Mutex<()> = Mutex::new(());
 
 /// The Devices page with this computer's key read and the directory not read yet.
 fn open(cx: &mut TestAppContext) -> Page<'_> {
+    let store = STORE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     support::init(cx);
     // The key store work runs on its own thread (`off_thread`), outside the test scheduler.
     cx.executor().allow_parking();
@@ -59,6 +66,7 @@ fn open(cx: &mut TestAppContext) -> Page<'_> {
         auto_registered: false,
         key: Load::Ready(Key::new(key)),
         devices: Load::Loading,
+        last_seen: Default::default(),
         name: cx.new(|cx| InputState::new(window, cx)),
         code: cx.new(|cx| InputState::new(window, cx)),
         found: None,
@@ -88,6 +96,7 @@ fn open(cx: &mut TestAppContext) -> Page<'_> {
         gateway,
         handed,
         key: keys,
+        _store: store,
     }
 }
 
@@ -142,6 +151,19 @@ fn me(key: &(String, String), state: &str) -> Value {
         "approvedAt": "2026-11-26T10:00:00Z", "revokedAt": null })
 }
 
+/// The person opted in to Gateway's trust on this computer before the page read the directory.
+fn opted_in(page: &Entity<DevicesPage>, person: &str, cx: &mut VisualTestContext) {
+    let owner = super::approver::owner(
+        gateway_url(page, cx).as_str(),
+        &json!({ "kind": "person", "userId": person }),
+    )
+    .expect("owner");
+    super::approver::store()
+        .expect("store")
+        .trust_gateway(&owner)
+        .expect("opted in");
+}
+
 fn phone() -> Value {
     let key = DeviceKey::generate();
     json!({ "id": "dev_phone", "name": "iPhone", "encryptionKey": e2e::b64u(&key.encryption_key()),
@@ -158,13 +180,13 @@ fn gateway_mode_registers_this_computer_with_no_click_once(cx: &mut TestAppConte
         gateway,
         handed,
         key,
+        _store,
     } = open(cx);
+    let person = person();
+    opted_in(&page, &person, cx);
     let directory = take(&gateway, false).expect("the page reads the directory");
     support::answer(directory, json!({ "trust": "gateway", "devices": [phone()] }), cx);
-    // A new computer: no pin and no approvals remembered, so it follows Gateway's trust.
-    answer_whoami(&gateway, &person(), &page, cx, |page| {
-        page.trust == DeviceTrust::Gateway
-    });
+    answer_whoami(&gateway, &person, &page, cx, |page| page.trust == DeviceTrust::Gateway);
 
     let registration = take(&gateway, true).expect("the page registers this computer itself");
     let body = registration.body.clone().expect("a body");
@@ -203,8 +225,15 @@ fn gateway_mode_registers_this_computer_with_no_click_once(cx: &mut TestAppConte
 
 #[gpui_kit::test]
 fn a_refused_registration_is_not_sent_again_by_itself(cx: &mut TestAppContext) {
-    let Page { page, cx, gateway, .. } = open(cx);
+    let Page {
+        page,
+        cx,
+        gateway,
+        _store,
+        ..
+    } = open(cx);
     let person = person();
+    opted_in(&page, &person, cx);
     support::answer(
         take(&gateway, false).expect("the directory"),
         json!({ "trust": "gateway", "devices": [] }),
@@ -238,6 +267,7 @@ fn waits_for_the_person(directory: Value, cx: &mut TestAppContext) {
         cx,
         gateway,
         handed,
+        _store,
         ..
     } = open(cx);
     support::answer(take(&gateway, false).expect("the directory"), directory, cx);
@@ -249,6 +279,51 @@ fn waits_for_the_person(directory: Value, cx: &mut TestAppContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(take(&gateway, true).is_none(), "Request approval waits for a click");
     assert_eq!(handed.get(), 0);
+    refuse_the_rest(&gateway, cx);
+}
+
+#[gpui_kit::test]
+fn a_new_computer_offers_the_opt_in_and_follows_gateway_trust_only_after_it(cx: &mut TestAppContext) {
+    let Page {
+        page,
+        cx,
+        gateway,
+        handed,
+        key,
+        _store,
+    } = open(cx);
+    // A new computer: no pin and no approvals remembered. Gateway's answer alone does not move it.
+    support::answer(
+        take(&gateway, false).expect("the directory"),
+        json!({ "trust": "gateway", "devices": [phone()] }),
+        cx,
+    );
+    answer_whoami(&gateway, &person(), &page, cx, |page| page.gateway_waits.is_some());
+    page.update(cx, |page, cx| {
+        assert_eq!(page.trust, DeviceTrust::Approvals);
+        assert!(page.render_trust_gateway(cx).is_some(), "the page offers the opt-in");
+        let parts = page.parts();
+        assert!(parts.pairing && parts.add_device && parts.connection_code);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(take(&gateway, true).is_none(), "nothing registers by itself");
+    assert_eq!(handed.get(), 0);
+
+    // The person opts in on this computer.
+    page.update(cx, |page, cx| page.trust_gateway(cx));
+    wait(&page, cx, |page| page.trust == DeviceTrust::Gateway);
+    page.update(cx, |page, cx| {
+        assert!(page.gateway_waits.is_none());
+        assert!(page.render_trust_gateway(cx).is_none());
+    });
+    assert_eq!(handed.get(), 1, "session sync reads the list again");
+    let registration = take(&gateway, true).expect("then the page registers this computer");
+    assert_eq!(
+        registration.body.as_ref().and_then(|body| body["signingKey"].as_str()),
+        Some(&*key.1)
+    );
+    support::answer(registration, me(&key, "trusted"), cx);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
     refuse_the_rest(&gateway, cx);
 }
 
@@ -270,6 +345,7 @@ fn a_computer_that_relied_on_approvals_follows_gateway_trust_only_after_the_pers
         gateway,
         handed,
         key,
+        _store,
     } = open(cx);
     let person = person();
     let owner = super::approver::owner(
@@ -279,7 +355,7 @@ fn a_computer_that_relied_on_approvals_follows_gateway_trust_only_after_the_pers
     .expect("owner");
     let store = super::approver::store().expect("store");
     // Under approvals the phone approved this computer, and the person confirmed the phone's code here: this computer
-    // relied on approvals. A computer that only read approvals relied on nothing, and follows Gateway at once.
+    // relied on approvals.
     let me_key = page.read_with(cx, |page, _| match &page.key {
         Load::Ready(key) => key.key.clone(),
         _ => unreachable!("the key is read"),

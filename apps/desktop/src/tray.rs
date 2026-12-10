@@ -6,7 +6,7 @@
 //! Feedback…, Check for Updates… and Quit Nexus. Signed out, Sign In… takes the place of the chat items. While a screen
 //! recording runs, the menu is Finish Recording and Cancel Recording, the item shows the recording's time, and a click
 //! on it stops the recording. Send Feedback… opens the window's feedback dialog (`workspace/feedback_dialog.rs`).
-//! Check for Updates… checks (`updates.rs`) and opens the app window's Settings › This computer at Desktop updates,
+//! Check for Updates… checks (`services/updates.rs`) and opens the app window's Settings › This computer at Desktop updates,
 //! where the result shows. Once a verified update is ready (`updates::offered`), Restart to Update takes its place, so a
 //! person with the windows closed still has the offer. A refused restart (Code sessions still running) opens the same
 //! place, which says why. macOS only announces updates, so its menu keeps Check for Updates…, and Settings offers the
@@ -44,7 +44,7 @@ pub struct MenuState {
     /// A recording runs: the menu is Finish and Cancel. [`sync`] reads it from `record.rs`.
     pub recording: bool,
     /// A verified update is ready: Restart to Update takes Check for Updates…'s place. [`sync`] reads it from
-    /// `updates.rs`.
+    /// `services/updates.rs`.
     pub update_ready: bool,
 }
 
@@ -249,9 +249,9 @@ fn menu(state: &MenuState) -> Menu {
 // macOS tints the black template mark to suit the menu bar. Windows and Linux draw the app icon with its graphite tile,
 // which shows on a light or a dark bar (`assets/icons`).
 #[cfg(target_os = "macos")]
-const ICON: &[u8] = crate::assets::held!("icons/tray.png");
+const ICON: &[u8] = nexus_desktop_ui::held!("icons/tray.png");
 #[cfg(not(target_os = "macos"))]
-const ICON: &[u8] = crate::assets::held!("icons/32x32.png");
+const ICON: &[u8] = nexus_desktop_ui::held!("icons/32x32.png");
 
 fn icon() -> Result<Icon, String> {
     let image = image::load_from_memory_with_format(ICON, image::ImageFormat::Png)
@@ -398,7 +398,7 @@ pub fn is_up(cx: &App) -> bool {
 }
 
 /// Show `state` in the menu, when it changed. Whether a recording runs is read here, from `record.rs`, and whether an
-/// update is ready, from `updates.rs`.
+/// update is ready, from `services/updates.rs`.
 pub fn sync(cx: &mut App, mut state: MenuState) {
     state.recording = crate::record::is_recording(cx);
     state.update_ready = crate::updates::offered().is_some();

@@ -26,12 +26,14 @@ use nexus_agents::{Agent, AgentEntry};
 
 pub mod agents;
 pub mod antigravity_models;
+pub mod antigravity_permissions;
 pub mod claude_models;
 pub mod codex_models;
 mod codex_rollouts;
 pub mod grok;
 mod grok_models;
 pub mod launch;
+pub mod model_alias;
 pub mod models;
 pub mod native_memory;
 pub mod opencode_models;
@@ -39,8 +41,8 @@ mod output;
 pub use output::stdout_within;
 mod shell;
 pub use agents::{
-    CLAUDE_NO_USAGE_ENV, CODEX_KEY_ENV, LocalAgentT, antigravity_login, antigravity_settings, claude_plan,
-    read_claude_account, read_claude_status, read_codex_status,
+    CLAUDE_NO_USAGE_ENV, CODEX_KEY_ENV, LocalAgentT, antigravity_config, antigravity_login, antigravity_settings,
+    claude_plan, read_claude_account, read_claude_status, read_codex_status,
 };
 pub use shell::{MissingBinary, bin_variable, find_agent, profile_dir, profile_under, route_variable};
 
@@ -1039,6 +1041,72 @@ mod tests {
     /// `/usage` on agy 1.5.11 signed in through Google Cloud (a Gemini Enterprise license), as recorded on 2026-11-18.
     const CLOUD_USAGE: &str = include_str!("../../nexus-client/tests/fixtures/agy-1.5.11-usage-google-cloud.json");
 
+    /// `/usage` on agy 1.5.23 with a personal Google AI plan, recorded on 2026-12-03.
+    const GEMINI_FOUR_USAGE: &str = include_str!("../../nexus-client/tests/fixtures/agy-1.5.23-usage.json");
+
+    /// `agy models` on agy 1.5.23 with a personal Google AI plan, recorded on 2026-12-03.
+    pub(super) const GEMINI_FOUR_MODELS: &str =
+        include_str!("../../nexus-client/tests/fixtures/agy-1.5.23-models.stdout");
+
+    #[test]
+    fn matches_recorded_model_ids_to_quota_groups() {
+        let groups = read_antigravity_usage(GEMINI_FOUR_USAGE).expect("quota groups");
+        assert_eq!(groups.len(), 2);
+        let gemini = &groups[0];
+        assert_eq!(gemini.name, "Gemini Models");
+        assert_eq!(
+            gemini.models,
+            [
+                "Gemini 4 Neon",
+                "Gemini 4 Carbon",
+                "Gemini 4 Hydrogen",
+                "Orchestrator (Neon)",
+                "Orchestrator (Carbon)",
+                "Orchestrator (Argon)",
+            ]
+        );
+        assert_eq!(gemini.buckets.len(), 2);
+        for (bucket, (window, remaining, reset)) in gemini.buckets.iter().zip([
+            ("weekly", 0.479_222_595_691_680_9, "2026-12-08T19:19:40Z"),
+            ("5h", 0.305_017_143_487_930_3, "2026-12-03T16:16:44Z"),
+        ]) {
+            assert_eq!(bucket.window, window);
+            assert!((bucket.remaining - remaining).abs() < 1e-9);
+            assert_eq!(bucket.resets_at.as_deref(), Some(reset));
+        }
+
+        let claude = &groups[1];
+        assert_eq!(claude.name, "Claude and GPT models");
+        assert_eq!(claude.models, ["Claude Opus 5.5", "Claude Sonnet 5.5"]);
+
+        let listed = read_antigravity_models(GEMINI_FOUR_MODELS).expect("model list");
+        let gemini_four = listed.iter().filter(|(id, _)| id.starts_with("gemini-4-"));
+        assert_eq!(gemini_four.clone().count(), 11);
+        for (id, _) in gemini_four {
+            assert_eq!(quota_group_of(&groups, id), Some(gemini), "{id}");
+        }
+        for id in ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"] {
+            assert_eq!(quota_group_of(&groups, id), Some(gemini), "{id}");
+        }
+
+        for prefix in ["claude-opus-5-5-", "claude-sonnet-5-5-"] {
+            let variants = listed.iter().filter(|(id, _)| id.starts_with(prefix));
+            assert_eq!(variants.clone().count(), 3, "{prefix}");
+            for (id, _) in variants {
+                assert_eq!(quota_group_of(&groups, id), Some(claude), "{id}");
+            }
+        }
+
+        // agy's usage group lists labels like "Orchestrator (Neon)". The ids lack those prefixes and match no group.
+        let orchestrators = listed
+            .iter()
+            .filter(|(id, _)| id.starts_with("gemini-pro-orchestrator"));
+        assert_eq!(orchestrators.clone().count(), 3);
+        for (id, _) in orchestrators {
+            assert_eq!(quota_group_of(&groups, id), None, "{id}");
+        }
+    }
+
     #[test]
     fn google_cloud_sign_in_answers_placeholder_quota() {
         let groups = read_antigravity_usage(CLOUD_USAGE).expect("an answer");
@@ -1217,6 +1285,7 @@ mod tests {
                 "{model}"
             );
         }
+        // The older fixture lists only Flash in its Gemini group, so Hydrogen matches no group.
         assert_eq!(quota_group_of(&groups, "gemini-4-hydrogen"), None);
         assert_eq!(quota_group_of(&groups, ""), None);
         assert_eq!(version_triple("1.5.8"), Some((1, 5, 8)));

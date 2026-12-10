@@ -30,7 +30,7 @@ fn init(cx: &mut App) {
     }
 }
 impl Workspace {
-    pub(super) fn browser_detach_key(&self, session: &str) -> Option<Key> {
+    pub(super) fn browser_detach_key(&self, session: &str, cx: &App) -> Option<Key> {
         let code = self.code.as_ref()?;
         let (data, scope) = code.store_source();
         let origin = crate::side::browser::agent::LocalOrigin {
@@ -38,7 +38,7 @@ impl Workspace {
             scope: scope.into(),
             machine: None,
         };
-        if !self.owns_browser_origin(&origin, session) {
+        if !self.owns_browser_origin(&origin, session, cx) {
             return None;
         }
         if self.session_account_gateway().is_none() {
@@ -55,9 +55,9 @@ impl Workspace {
         })
     }
     pub(super) fn browser_origin(&self, session: &str, window: WindowId, cx: &App) -> Option<Origin> {
-        let key = self.browser_detach_key(session)?;
+        let key = self.browser_detach_key(session, cx)?;
         #[cfg(test)]
-        let runs = self.browser_detach_runs.clone().or_else(|| self.runs(session))?;
+        let runs = self.returns.browser_runs.clone().or_else(|| self.runs(session))?;
         #[cfg(not(test))]
         let runs = self.runs(session)?;
         if runs.source() != key.source {
@@ -392,6 +392,16 @@ pub(in crate::workspace) fn return_to_session(key: &Key, cx: &mut App) {
 }
 pub(super) fn retry(owner: u64, cx: &mut App) {
     outputs::retry(owner, cx);
+}
+/// Whether any browser waits to come back to a window. Reads only the registry: no source, store or file. A window
+/// looks for its own returned browser only then (`sync_returned_browser`), since nothing else can come back.
+pub(super) fn returning(cx: &App) -> bool {
+    cx.try_global::<Registry>().is_some_and(|registry| {
+        registry
+            .entries
+            .iter()
+            .any(|entry| matches!(entry.presentation, Presentation::Returning { .. }))
+    })
 }
 pub(super) fn notice(key: &Key, cx: &App) -> Option<(u64, String, bool)> {
     outputs::notice(key, cx)

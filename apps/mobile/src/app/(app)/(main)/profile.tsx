@@ -9,7 +9,7 @@ import { font, useTheme } from "@/theme";
 /**
  * Your profile, pushed from Account (brand v5's P68c on the phone): your photo's place leading, then your name and
  * email, and the time zone and language this phone uses. Read on the phone: your name and photo change in Nexus UI.
- * The design's "Your data and account" (export, leave, delete) waits on the Gateway, which has none of the three.
+ * Delete account sits at its foot, where your account is (`delete-account.tsx`); Settings keeps Sign out.
  */
 export default function Profile() {
   const core = useCore();
@@ -36,6 +36,10 @@ export default function Profile() {
         {me?.user?.email ? <Row label="Email" value={me.user.email} /> : null}
         <Row label="Time zone" value={zone} />
         {language ? <Row label="Language" value={language} /> : null}
+      </Section>
+      {/* Your account's end, where your account is (App Review 5.1.1(v)): a card of its own, with what it does. */}
+      <Section footer="Deletes your account and its data for good.">
+        <Row label="Delete account" tone="danger" href="/delete-account" />
       </Section>
     </Page>
   );

@@ -15,13 +15,21 @@ use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, Via}
 use crate::mcp_servers::{McpServer, Values};
 use crate::plans::PlanUsage;
 
+mod acp_http;
 pub(crate) mod antigravity;
 pub(crate) mod claude;
 pub(crate) mod codex;
-pub(crate) mod cursor;
 pub(crate) mod grok;
 pub(crate) mod nexus;
 pub(crate) mod opencode;
+mod opencode_launch;
+mod opencode_mcp;
+
+#[cfg(feature = "opencode")]
+pub use opencode_mcp::opencode_read_actions;
+
+#[cfg(test)]
+mod mcp_delivery_tests;
 
 pub use antigravity::args as legacy_acp_args;
 pub use nexus::Nexus;
@@ -46,8 +54,7 @@ pub const EVERY_MODE: [PermissionMode; 5] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModeSettings(pub Vec<(&'static str, String)>);
 
-/// What one run's arguments read besides [`Start`]. Only Antigravity reads them. `wb_overview` gives the store
-/// owner's, so an app over the background service reports what the service runs ([`crate::runs_as`]).
+/// The launch settings that `wb_overview` reports from the workbench that starts the agent ([`crate::runs_as`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunFacts {
@@ -56,6 +63,12 @@ pub struct RunFacts {
     /// Whether agy offers its `auto` mode, as its last run said ([`crate::driver::Out::AutoOffered`]); None when no
     /// run has said.
     pub auto_offered: Option<bool>,
+    /// The live OpenCode run's read-only opt-in, when it received the built-in Nexus server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opencode_mcp_reads: Option<bool>,
+    /// The app tools delivered to this run, when reporting a particular live session.
+    #[serde(skip)]
+    pub app_tools: Option<crate::orchestra::Toolsets>,
 }
 
 /// A plan read's executable, subscription environment, and login.
@@ -110,13 +123,14 @@ pub struct LauncherDelivery {
 }
 
 /// How the app's session-scoped server reaches the agent.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum AppTools {
     ClaudeOptions {
         reads_project_mcp: bool,
         disallow_native_shell: bool,
     },
     CodexOverride,
+    AcpHttp(&'static crate::acp::AppHttp),
     NotOffered,
 }
 
@@ -154,12 +168,20 @@ impl McpStatus {
     }
 }
 
+/// The names an agent uses to call the MCP tools described in its prompt.
+#[derive(Clone, Copy, Debug)]
+pub enum ToolNames {
+    Bare,
+    /// Use the `<server>__<tool>` form.
+    ServerQualified,
+}
+
 pub enum Instructions {
     All {
         file: bool,
     },
     /// Only the guidance for the tools a session-protocol agent gets ([`crate::driver::session_tool_instructions`]).
-    SessionTools,
+    SessionTools(ToolNames),
     /// The agent builds its prompt itself.
     OwnPrompt,
 }
@@ -170,7 +192,7 @@ impl Instructions {
     pub(crate) fn text(self) -> String {
         match self {
             Self::All { .. } => crate::driver::instructions(),
-            Self::SessionTools => crate::driver::session_tool_instructions(),
+            Self::SessionTools(names) => crate::driver::session_tool_instructions_with(names),
             Self::OwnPrompt => String::new(),
         }
     }
@@ -300,8 +322,10 @@ pub trait Harness: Sync {
     fn mode_settings(&self, mode: PermissionMode, run: &RunFacts) -> ModeSettings;
     /// The Nexus modes the agent supports.
     fn offered_modes(&self) -> &'static [PermissionMode];
-    /// True when this change requires a restart regardless of the agent's launch mode.
-    fn mode_change_requires_restart(&self, _current: PermissionMode, _next: PermissionMode) -> bool {
+    /// The message to show when this agent does not offer Auto.
+    fn no_auto_reason(&self) -> Option<&'static str>;
+    /// True when the running agent needs a new start to use `next` given its launch mode.
+    fn mode_change_requires_restart(&self, _started: PermissionMode, _next: PermissionMode) -> bool {
         false
     }
     /// The mode a new desktop Code session uses when the person has no saved choice.
@@ -367,8 +391,6 @@ pub fn harness(agent: SessionAgent) -> &'static dyn Harness {
         SessionAgent::Claude => &nexus_agents::Claude,
         SessionAgent::Codex => &nexus_agents::Codex,
         SessionAgent::Antigravity => &nexus_agents::Antigravity,
-        #[cfg(feature = "cursor")]
-        SessionAgent::Cursor => &nexus_agents::Cursor,
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => &nexus_agents::Opencode,
         #[cfg(feature = "grok")]
@@ -452,8 +474,6 @@ mod tests {
                 "anthropic/claude-fable-5.1",
             ),
             SessionAgent::Antigravity => ("Antigravity", "Antigravity", "gemini-3.8-flash", "gemini-3.8-flash"),
-            #[cfg(feature = "cursor")]
-            SessionAgent::Cursor => ("Cursor", "Cursor", "default", "default"),
             #[cfg(feature = "grok")]
             SessionAgent::Grok => ("Grok", "Grok", "default", "default"),
             #[cfg(feature = "opencode")]
@@ -484,9 +504,7 @@ mod tests {
                 SessionAgent::Antigravity => &[Low, Medium, High],
                 SessionAgent::Nexus => &[],
                 #[cfg(feature = "grok")]
-                SessionAgent::Grok => &[],
-                #[cfg(feature = "cursor")]
-                SessionAgent::Cursor => &[],
+                SessionAgent::Grok => &[Low, Medium, High],
                 #[cfg(feature = "opencode")]
                 SessionAgent::Opencode => &[],
             };
@@ -503,8 +521,6 @@ mod tests {
                 SessionAgent::Nexus => (false, false, false),
                 #[cfg(feature = "grok")]
                 SessionAgent::Grok => (true, false, false),
-                #[cfg(feature = "cursor")]
-                SessionAgent::Cursor => (false, false, false),
                 #[cfg(feature = "opencode")]
                 SessionAgent::Opencode => (false, false, false),
             };

@@ -32,7 +32,7 @@ Ask whether the person wants a result back through you, or owns the new session;
   A subsession in another project can start subsessions of its own, up to the depth limit, but can't hand off.
 - If `start_session` answers `project_not_open`, `project_untrusted` or `cross_project_off`, tell the person why.
   For `project_not_open`, ask the person to open or unarchive the project.
-  For `project_untrusted`, ask the person to right-click the project in the Nexus sidebar and choose Trust project.
+  For `project_untrusted`, tell the person what the refusal message says.
   For `cross_project_off`, ask the person to turn on cross-project subsessions in Settings.
   Then wait. Do not start the work another way.
 - Start an independent session with `nexus sessions start "<prompt>" --project <owner/repo or the project's folder>`.
@@ -70,3 +70,9 @@ Do this only when you need the result.
   If shared memory is unavailable, say so.
 
 Turns the person starts in a subsession stay there. Use `report_to_parent` when the parent needs to know.
+
+## Browser state
+
+- Primary CEF tabs, Back/Forward, Settings positions and Gateway chats/queues survive close/reopen.
+  Local Code CEF tabs detach/return with pages/history. Tools/approvals keep their source/session; parked calls pause.
+  Identity/credential changes and quit clear owners. Servo/popups are excluded. Live platform acceptance remains pending.

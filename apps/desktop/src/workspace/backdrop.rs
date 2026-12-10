@@ -713,29 +713,31 @@ pub(super) fn frost_or(radius: f32, tint: Hsla, ring: Option<Hsla>, plain: Optio
 }
 
 impl Workspace {
-    /// The art drawn on the screen now, if any: only a new session's screen and a new chat's have one.
-    pub(super) fn backdrop_art(&self) -> Option<Art> {
+    /// The art drawn on the screen now, if any: only a new session's screen and a new chat's have one. The panel draws
+    /// no art, so its menus are never frosted glass over nothing.
+    pub(super) fn backdrop_art(&self, cx: &App) -> Option<Art> {
         let screen = match self.view {
+            _ if self.panel => false,
             View::NewCode => true,
-            View::Chat => self.entries.is_empty() && !self.chat_open.loading,
+            View::Chat => self.open_chat.entries(cx).is_empty() && !self.chat_open.loading,
             _ => false,
         };
         screen.then(|| self.backdrop.art(today())).flatten()
     }
 
     /// Whether panels on this screen draw as frosted glass (also the home's, while they leave: `launch_motion.rs`).
-    pub(super) fn frosted(&self) -> bool {
-        self.backdrop_art().is_some() || self.launch_ghost()
+    pub(super) fn frosted(&self, cx: &App) -> bool {
+        self.backdrop_art(cx).is_some() || self.launch_ghost()
     }
 
     /// The art drawn now: the screen's, or the home's while it dissolves under a session just started.
-    fn drawn_art(&self) -> Option<Art> {
-        self.backdrop_art().or_else(|| self.launch_art())
+    fn drawn_art(&self, cx: &App) -> Option<Art> {
+        self.backdrop_art(cx).or_else(|| self.launch_art())
     }
 
     /// Whether the screen's art moves: Motion is on and the person did not ask for less motion.
     fn backdrop_moves(&self, cx: &App) -> bool {
-        self.drawn_art().is_some() && self.backdrop.motion && !cx.reduce_motion()
+        self.drawn_art(cx).is_some() && self.backdrop.motion && !cx.reduce_motion()
     }
 
     /// Run the art's clock while it moves on a window that is on screen and has the focus, and ask for its next frame,
@@ -757,8 +759,8 @@ impl Workspace {
                 .timer(Duration::from_secs_f32(1. / live::FPS))
                 .await;
             let job = this
-                .update(cx, |this, _| {
-                    let art = this.drawn_art()?;
+                .update(cx, |this, cx| {
+                    let art = this.drawn_art(cx)?;
                     let layout = this.backdrop_motion.layout.get()?;
                     Some((art, layout, this.backdrop_motion.seconds(Instant::now())))
                 })
@@ -833,7 +835,7 @@ impl Workspace {
     /// The art behind the window (`art_layer`): put it right after the window's ground, under the head and the sidebar
     /// card. It draws only while a screen with an art marks itself (`render_backdrop`).
     pub(super) fn render_backdrop_layer(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        self.backdrop_layer(self.backdrop_art(), false, palette, cx)
+        self.backdrop_layer(self.backdrop_art(cx), false, palette, cx)
     }
 
     /// `art` filling its `relative` parent, on its own: the leaving home's in `launch_motion.rs`, which fades it out

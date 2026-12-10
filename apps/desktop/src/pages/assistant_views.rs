@@ -1,12 +1,12 @@
-//! The Assistant's views beside its chat, as Nexus UI's `/app/<org>/agent?view=…`: Errands, Discover,
+//! The Assistant's views beside its chat, as Nexus UI's `/app/<org>/agent?view=…`: Discover,
 //! What Nexus knows, Approvals, Passwords and payments and Privacy. Each is its own GPUI view in
 //! `assistant_views/`, drawn from the design boards. Each reads the agent API as the chat does, through the backend that holds the person's token
 //! (`Backend::agent`), with only the calls `crate::agent::Call` builds from the core's rules. The strict readers and the
-//! words are `nexus_desktop_core`'s (`agent_approvals`, `agent_discover`, `agent_errands`, `agent_memory`,
+//! words are `nexus_desktop_core`'s (`agent_approvals`, `agent_discover`, `agent_memory`,
 //! `agent_privacy`, `agent_vault`).
 //!
 //! The workspace draws the strip over the chat and these views ([`strip`]), and opens them with its own [`Moves`]:
-//! Discover's "Try it" hands a line to the chat, and What Nexus knows opens an errand. A part that cannot read says so
+//! Discover's "Try it" hands a line to the chat. A part that cannot read says so
 //! in one line, and the rest of the view still works.
 
 use crate::workspace::glass::FloatingGround;
@@ -25,11 +25,9 @@ use nexus_desktop_core::agent::Problem;
 
 mod approvals;
 mod discover;
-mod errands;
 mod memory;
 mod overview;
 mod privacy;
-mod proactivity;
 mod routines;
 mod vault;
 mod watches;
@@ -38,7 +36,6 @@ mod watches;
 pub use approvals::ApprovalsPage;
 #[cfg(test)]
 pub use discover::{DiscoverPage, Section};
-pub use errands::{ErrandsPage, mark as errand_mark};
 #[cfg(test)]
 pub use memory::{LineMode, MemoryPage};
 pub use overview::{LEDE as OVERVIEW_LEDE, OpenChat, OpenPart, OverviewPage, build as build_overview};
@@ -46,58 +43,31 @@ pub use overview::{LEDE as OVERVIEW_LEDE, OpenChat, OpenPart, OverviewPage, buil
 pub use privacy::Asking;
 pub use privacy::PrivacyPage;
 #[cfg(test)]
-pub use proactivity::{ProactivityPanel, lede as proactivity_lede, local_zone};
-pub use proactivity::{WhySheet, why_sheet};
-#[cfg(test)]
 pub use routines::RoutinesPage;
 #[cfg(test)]
 pub use vault::VaultPart;
 pub use vault::{VaultPage, asks as vault_asks};
 
 /// What a view gets from the window: whether the account is Personal, the Assistant's name and the person's, how to
-/// hand a line to the chat and open another view (an errand, for Errands), what Errands read or changed, and how
-/// Privacy tells the sidebar's row that the person paused or resumed.
+/// hand a line to the chat and open another view, and how Privacy tells the sidebar's row that the person paused or resumed.
 #[derive(Clone, Default)]
 pub struct Moves {
     pub personal: bool,
     /// The person's display name, for Approvals' two voices.
     pub person: Option<String>,
+    /// The signed-in person's user id, so Approvals' trust list does not offer them themselves.
+    pub self_id: Option<String>,
     pub hand_off: Option<HandOff>,
     pub open: Option<Open>,
-    /// Tell the window what Errands read or changed: the sidebar's rows and the chat's card follow it.
-    pub errands: Option<ErrandsNote>,
-    /// Tell the window what Routines read and which routine it shows: the sidebar's rows follow it.
+    /// Tell the window what Routines read and which routine it shows: the conversation list's rows follow it.
     pub routines: Option<RoutinesNote>,
-    /// Open Errands with the New errand box holding this text (⇧⌘J, or ⌘K's New errand).
-    pub new_errand: Option<String>,
+    /// The routine Routines opens on: a row of the conversation list.
+    pub routine: Option<String>,
     pub paused: Option<Paused>,
-    /// Open Errands on this project's page: its errands, and Ask Nexus about it.
-    pub project: Option<String>,
-    /// The organization's name, for "Acme projects only" and "Acme · project"; "Personal" for the person's own.
-    pub organization: Option<String>,
-    /// Open a `nexus://new?…` link as a New session draft, never sent: an errand's Hand off to a session. The
-    /// same path as the chat's session card (`Workspace::open_prompt_link`). None: the menu has no Hand off.
-    pub open_draft: Option<HandOff>,
 }
 
 /// The pause changed: the sidebar's Assistant row says Paused, or no longer.
 pub type Paused = Rc<dyn Fn(bool, &mut Window, &mut App)>;
-
-/// What Errands tells the window.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Noted {
-    /// The list as it read it.
-    Listed(Vec<nexus_desktop_core::agent_errands::Errand>),
-    /// An errand started or changed: the window reads the list again.
-    Changed,
-    /// The errand open now, or none.
-    Opened(Option<String>),
-    /// Open this project's page: a filed errand's "in Fundraise" link.
-    Project(String),
-}
-
-/// Errands' word to the window.
-pub type ErrandsNote = Rc<dyn Fn(Noted, &mut Window, &mut App)>;
 
 /// What Routines tells the window.
 #[derive(Clone, Debug, PartialEq)]
@@ -113,8 +83,8 @@ pub type RoutinesNote = Rc<dyn Fn(RoutinesNoted, &mut Window, &mut App)>;
 
 /// Send a line to the chat.
 pub type HandOff = Rc<dyn Fn(String, &mut Window, &mut App)>;
-/// Open a view of the Assistant, on one errand for Errands.
-pub type Open = Rc<dyn Fn(PageId, Option<String>, &mut Window, &mut App)>;
+/// Open a view of the Assistant.
+pub type Open = Rc<dyn Fn(PageId, &mut Window, &mut App)>;
 /// The strip's pick.
 pub type Pick = Rc<dyn Fn(PageId, &mut Window, &mut App)>;
 
@@ -132,10 +102,10 @@ impl Moves {
         }
     }
 
-    /// Open a view of the Assistant, on one errand for Errands.
-    pub fn open(&self, ctx: &Ctx, id: PageId, errand: Option<String>, window: &mut Window, cx: &mut App) {
+    /// Open a view of the Assistant.
+    pub fn open(&self, ctx: &Ctx, id: PageId, window: &mut Window, cx: &mut App) {
         match &self.open {
-            Some(open) => open(id, errand, window, cx),
+            Some(open) => open(id, window, cx),
             None => (ctx.navigate)(id, window, cx),
         }
     }
@@ -143,37 +113,25 @@ impl Moves {
 
 /// The view for `id`, one of `PageId::is_assistant_view`.
 pub fn build(id: PageId, ctx: Ctx, moves: Moves, window: &mut Window, cx: &mut App) -> AnyView {
-    build_on(id, ctx, moves, None, window, cx)
-}
-
-/// The view for `id`; Errands opens on `errand` once its list is read, and Routines on the routine of that id.
-pub fn build_on(
-    id: PageId,
-    ctx: Ctx,
-    moves: Moves,
-    errand: Option<String>,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyView {
     match id {
-        PageId::AgentErrands => errands::build(ctx, moves, errand, window, cx).into(),
         PageId::AgentDiscover => discover::build(ctx, moves, window, cx).into(),
         PageId::AgentMemory => memory::build(ctx, moves, window, cx).into(),
         PageId::AgentVault => vault::build(ctx, window, cx).into(),
         PageId::AgentPrivacy => privacy::build(ctx, moves, window, cx).into(),
         PageId::AgentWatches => watches::build(ctx, moves, window, cx).into(),
-        PageId::AgentRoutines => routines::build(ctx, moves, errand, window, cx).into(),
+        PageId::AgentRoutines => {
+            let routine = moves.routine.clone();
+            routines::build(ctx, moves, routine, window, cx).into()
+        }
         _ => approvals::build(ctx, moves, window, cx).into(),
     }
 }
 
-/// A view that Settings › Assistant lists and opens inside Settings. Proactivity has no view of its own beside the
-/// chat (it is a panel on Approvals): Settings opens the panel alone.
+/// A view that Settings › Assistant lists and opens inside Settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Part {
     Memory,
     Approvals,
-    Proactivity,
     Watches,
     Vault,
     Privacy,
@@ -181,20 +139,12 @@ pub enum Part {
 
 impl Part {
     /// The list's order on Settings › Assistant.
-    pub const ALL: [Part; 6] = [
-        Part::Memory,
-        Part::Approvals,
-        Part::Proactivity,
-        Part::Watches,
-        Part::Vault,
-        Part::Privacy,
-    ];
+    pub const ALL: [Part; 5] = [Part::Memory, Part::Approvals, Part::Watches, Part::Vault, Part::Privacy];
 
     pub fn title(self) -> &'static str {
         match self {
             Part::Memory => "Memory",
             Part::Approvals => "Approvals",
-            Part::Proactivity => "Proactivity",
             Part::Watches => "Watches",
             Part::Vault => "Passwords and payments",
             Part::Privacy => "Privacy and trust",
@@ -206,7 +156,6 @@ impl Part {
         match self {
             Part::Memory => "What it noted about you. Import, export or forget it.",
             Part::Approvals => "What it does freely, what it asks first, and what it always asks.",
-            Part::Proactivity => "How often Nexus writes first, and its quiet hours.",
             Part::Watches => "Standing instructions. They tell and ask; they never act on their own.",
             Part::Vault => "The logins and the card Nexus may use. It never sees a password or a card number.",
             Part::Privacy => "Revoke all access, and what Nexus can see in each account.",
@@ -218,7 +167,6 @@ impl Part {
         match self {
             Part::Memory => "memory",
             Part::Approvals => "approvals",
-            Part::Proactivity => "proactivity",
             Part::Watches => "watches",
             Part::Vault => "vault",
             Part::Privacy => "privacy",
@@ -229,7 +177,6 @@ impl Part {
         match self {
             Part::Memory => &["memory", "notes", "what nexus knows", "forget", "export", "import"],
             Part::Approvals => &["approvals", "tiers", "asks first", "spend", "learned rules"],
-            Part::Proactivity => &["proactivity", "quiet hours", "writes first", "brief", "dial"],
             Part::Watches => &["watches", "standing instructions", "alerts"],
             Part::Vault => &[
                 "passwords",
@@ -250,18 +197,17 @@ impl Part {
         match self {
             Part::Memory => Lucide::Brain,
             Part::Approvals => Lucide::ShieldCheck,
-            Part::Proactivity => Lucide::Bell,
             Part::Watches => Lucide::Eye,
             Part::Vault => Lucide::KeyRound,
             Part::Privacy => Lucide::Lock,
         }
     }
 
-    /// The Assistant's view that draws it beside the chat: Approvals holds Proactivity.
+    /// The Assistant's view that draws it beside the chat.
     pub fn page(self) -> PageId {
         match self {
             Part::Memory => PageId::AgentMemory,
-            Part::Approvals | Part::Proactivity => PageId::AgentApprovals,
+            Part::Approvals => PageId::AgentApprovals,
             Part::Watches => PageId::AgentWatches,
             Part::Vault => PageId::AgentVault,
             Part::Privacy => PageId::AgentPrivacy,
@@ -270,24 +216,18 @@ impl Part {
 
     /// The part a view of the Assistant is, when Settings lists it.
     pub fn of_page(id: PageId) -> Option<Part> {
-        Part::ALL
-            .into_iter()
-            .find(|part| *part != Part::Proactivity && part.page() == id)
+        Part::ALL.into_iter().find(|part| part.page() == id)
     }
 }
 
-/// The view for `part`, to draw inside Settings: the same views as beside the chat, and Proactivity's panel alone.
+/// The view for `part`, to draw inside Settings: the same views as beside the chat.
 pub fn build_part(part: Part, ctx: Ctx, moves: Moves, window: &mut Window, cx: &mut App) -> AnyView {
-    match part {
-        Part::Proactivity => proactivity::alone(ctx, moves.name(), window, cx).into(),
-        other => build(other.page(), ctx, moves, window, cx),
-    }
+    build(part.page(), ctx, moves, window, cx)
 }
 
 /// The views, in the strip's order: the chat first.
-pub const STRIP: [PageId; 8] = [
+pub const STRIP: [PageId; 7] = [
     PageId::Agent,
-    PageId::AgentErrands,
     PageId::AgentDiscover,
     PageId::AgentMemory,
     PageId::AgentApprovals,
@@ -571,6 +511,7 @@ pub fn confirm(
 #[cfg(test)]
 mod tests {
     use super::{Chunk, Gather, PageId, Reply, STRIP, strip_label};
+    use crate::pages::PageExt as _;
 
     #[test]
     fn gathers_an_answer_and_reads_a_broken_one_as_a_502() {
@@ -623,7 +564,6 @@ mod tests {
             STRIP.map(strip_label),
             [
                 "Chat",
-                "Errands",
                 "Discover",
                 "Memory",
                 "Approvals",

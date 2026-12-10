@@ -1,7 +1,6 @@
 import { NEVER_TRAINS, PAUSE_TITLE, pausedLine, revokedText, revokeText, type AgentClient, type AgentPrivacyView } from "@nexus/kit";
 import { useEffect, useState } from "react";
 import { Alert } from "react-native";
-import { ERRANDS_ON } from "@/agent-errands";
 import { useAuth } from "@/auth";
 import { Blank, Empty, Footnote, Loading, Page, Row, Section } from "@/list";
 import { accountHead, clock, neverLine, pauseText, privacyFailed, shortList } from "@/privacy-words";
@@ -9,8 +8,8 @@ import { useToast } from "@/toast";
 
 type Read = { kind: "loading" } | { kind: "view"; view: AgentPrivacyView } | { kind: "off" } | { kind: "problem"; text: string };
 
-/** What Pause stops, naming only what the phone has: errands only in a build with them, and no watches. */
-const STOPS = ERRANDS_ON ? "Every errand, brief and message stops at once." : "Every brief and message stops at once.";
+/** What Pause stops, naming only what the phone has: no watches. */
+const STOPS = "Every brief and message stops at once.";
 
 /**
  * Account › Assistant › Privacy (A11): Pause and Resume, Revoke all access, and what Nexus can see per
@@ -40,7 +39,7 @@ function PrivacyPage({ agent }: { agent: AgentClient }) {
         else if (call.kind === "off") setRead({ kind: "off" });
         else setRead({ kind: "problem", text: privacyFailed(call) });
       },
-      () => !controller.signal.aborted && setRead({ kind: "problem", text: "Nexus could not reach the Assistant. Try again in a moment." }),
+      () => !controller.signal.aborted && setRead({ kind: "problem", text: "Could not reach Nexus. Try again in a moment." }),
     );
     return () => controller.abort();
   }, [agent, reads]);
@@ -61,7 +60,7 @@ function PrivacyPage({ agent }: { agent: AgentClient }) {
       },
       () => {
         setWorking(false);
-        Alert.alert("That did not run", "Nexus could not reach the Assistant. Try again in a moment.");
+        Alert.alert("That did not run", "Could not reach Nexus. Try again in a moment.");
       },
     );
   };
@@ -78,7 +77,7 @@ function PrivacyPage({ agent }: { agent: AgentClient }) {
       },
       () => {
         setWorking(false);
-        Alert.alert("That did not run", "Nexus could not reach the Assistant. Try again in a moment.");
+        Alert.alert("That did not run", "Could not reach Nexus. Try again in a moment.");
       },
     );
   };
@@ -102,7 +101,7 @@ function PrivacyPage({ agent }: { agent: AgentClient }) {
         </Section>
       ) : (
         <Section footer={`${STOPS} Nothing is deleted.`}>
-          <Row label="Pause the Assistant" tone="primary" disabled={working} onPress={askPause} />
+          <Row label="Pause Nexus" tone="primary" disabled={working} onPress={askPause} />
         </Section>
       )}
       <Section footer="Ends every agent link and disconnects your own accounts. You can reconnect one at a time.">

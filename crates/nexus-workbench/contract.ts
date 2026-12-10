@@ -31,6 +31,8 @@ export interface StoredProjectDefaults {
   model?: string | null;
   mode?: PermissionMode;
   workspace?: "folder" | "worktree";
+  /** Where `start_session` with `location: "auto"` runs a subsession. Absent: this computer. */
+  runsOn?: "local" | "cloud";
 }
 /** What a project's own Claude settings would turn on (`.claude/settings*.json`, `.mcp.json`, and the skills, subagents and commands under `.claude`), or its OpenCode config (`opencode.json(c)`, `.opencode/`). */
 export interface ClaudeSettingsFound {
@@ -85,6 +87,18 @@ export interface LimitStop {
   /** When the limit resets, epoch ms. Null: the agent did not say, or another Claude account has room (Continue now moves there). */
   resetsAt: number | null;
   scheduled: boolean;
+}
+
+/** A Gateway project's repository in a local project (project_links.rs): where its sessions show in the sidebar. */
+export interface ProjectLink {
+  gatewayProjectId: string;
+  /** The repository both name, as `host/owner/name` in lower case. */
+  repoKey: string;
+  localProjectId: string;
+  /** Made by the person: an automatic refresh keeps it. Absent: automatic. */
+  manual?: boolean;
+  /** When it was made (ms since 1970). */
+  linkedAt: number;
 }
 
 export interface Project {
@@ -245,6 +259,18 @@ export interface CloudSetup {
    * all are there. An older host leaves it out.
    */
   leftOut?: CloudSetupLeftOut[];
+  /**
+   * Every repository the setup checks out, primary first, each with its folder and base branch (null: the default
+   * branch). Empty when idle. An older host leaves it out.
+   */
+  repos?: CloudSetupRepo[];
+}
+
+/** One repository a cloud machine's setup checks out: `owner/name`, its folder's name and its base branch. */
+export interface CloudSetupRepo {
+  repo: string;
+  folder: string;
+  branch: string | null;
 }
 
 /** A repository of the machine's project that its setup left out. `repo` is `owner/name`. */
@@ -267,6 +293,22 @@ export interface Worktree {
   pullRequests?: string[];
   /** Someone else's pull request, checked out to review: never pushed, no pull request opened from it. */
   review?: { number: number; url: string } | null;
+  /** A subsession's: what its branch changed against `base` when its last turn ended. Absent until measured. */
+  changes?: BranchChanges;
+}
+
+/** What a branch changed against its base (`branch_changes.rs`). */
+export interface BranchChanges {
+  /** At most 200, by path. */
+  files: { path: string; added: number; removed: number; status: "added" | "modified" | "deleted" | "renamed" }[];
+  /** Every changed file, past the cap too. */
+  fileCount: number;
+  added: number;
+  removed: number;
+  /** Some of it was not committed. Absent: false. */
+  uncommitted?: boolean;
+  /** The turn end it was measured at. */
+  seq: number;
 }
 
 /** What the pull request page's merge button does. */
@@ -616,6 +658,21 @@ export interface DiffTargets {
   commits: Commit[];
 }
 
+/**
+ * What a merge of a subsession's branch into its parent did (`wb_subsession_merge`): merged (`commit` on `into`), nothing
+ * to merge, or a conflict in `paths` that was aborted, leaving the parent's folder as it was.
+ */
+export type MergeOutcome =
+  | { kind: "merged"; branch: string; into: string; commit: string }
+  | { kind: "upToDate"; branch: string; into: string }
+  | { kind: "conflict"; branch: string; into: string; paths: string[] };
+
+/** What "Keep this one" did (`wb_subsession_keep`): the kept attempt's merge, and the siblings it archived. */
+export interface Kept {
+  merge: MergeOutcome;
+  discarded: string[];
+}
+
 /** A session, as the sidebar and the header show it. ("Thread" in the code, "session" on screen.) */
 export interface ThreadSummary {
   id: string;
@@ -625,6 +682,8 @@ export interface ThreadSummary {
   /** The model asked for, or null for the organization's default (`nexus/auto`). */
   model: string | null;
   permissionMode: PermissionMode;
+  /** The mode the running agent started in. Absent when stopped or from older hosts. */
+  startedMode?: PermissionMode;
   /** The effort asked for, or null for the model's default. */
   effort: Effort | null;
   via: Via;
@@ -664,6 +723,9 @@ export interface ThreadSummary {
   settledBy?: number;
   /** "Keep in list": a merge never settles it. */
   keepListed?: boolean;
+  /** A subsession: the head of its branch whose merge into its parent's branch archived it. Kept after it is
+   * restored, so no merge archives it again. */
+  mergedHead?: string;
   /** null: the session works in its project's folder. */
   worktree: Worktree | null;
   /** Changes the running agent has not answered yet, shown over the values above. Absent when there are none. */
@@ -676,7 +738,10 @@ export interface ThreadSummary {
   sourceThreadId?: string | null;
   /** A side chat (side-chat.ts): a fork of its session (`sourceThreadId`) in that session's folder, shown in the session's side pane and never in the sidebar. Absent: not one. */
   sideChat?: boolean;
-  /** Who started it: "agent" (its parent's agent) or "crew" (the person, from the new-session screen). */
+  /**
+   * Who started it: "agent" (its parent's agent), "person" (the person, under the parent: `wb_subsession_start`) or
+   * "crew" (the person, from the new-session screen).
+   */
   spawnedBy?: string | null;
   /** The session that handed its work to this one and was archived (`handoff_session`). Absent otherwise. */
   handoffFrom?: HandoffFrom | null;
@@ -1032,7 +1097,34 @@ export type WbEvent =
   /** Something the app says about the session ("Stopped when Nexus quit", "Agent stopped after 30 idle minutes"). */
   | { kind: "notice"; text: string }
   | { kind: "agentSwitched"; from: Agent; to: Agent; text: string }
+  /** A voice call held in the session ended: its end-of-call card. Nexus writes it; no agent reads it. */
+  | ({ kind: "voiceCall" } & VoiceCall)
+  /** An approved purchase reached its confirmation page: its receipt. Nexus writes it; no agent reads it. */
+  | ({ kind: "receipt" } & Receipt)
+  /** The session's mode changed; it applies to this session alone. Label `mode` in your own words, or show `text`. */
+  | { kind: "modeChanged"; agent: Agent; mode: PermissionMode; text: string }
   | { kind: "error"; text: string; detail: string | null };
+
+/** A session's voice call as its end-of-call card shows it. Times are ms since 1970. */
+export interface VoiceCall {
+  startedAt: number;
+  /** "4 min", or "40 s" for a call under a minute. */
+  length: string;
+  /** "4 min · 2 questions". */
+  line: string;
+  /** `done` names things done or asked for, not only questions. */
+  acted: boolean;
+  done: string[];
+  turns: { who: "you" | "nexus"; text: string; at: number }[];
+}
+
+/** A purchase's receipt. `amount` as the page showed it, absent when it showed none. `at`: ms since 1970. */
+export interface Receipt {
+  merchant: string;
+  amount?: string;
+  url: string;
+  at: number;
+}
 
 /** `timedOut`: stopped after ten minutes. `stopped`: stopped by the person (`wb_setup_stop`). `failed` also covers a script that could not start. */
 export type SetupStatus = "running" | "done" | "failed" | "timedOut" | "stopped";
@@ -1162,6 +1254,8 @@ export type SentFile = { name: string; data: string } | { name: string; upload: 
 
 export interface Commands {
   wb_computer_list: { args: Record<string, never>; result: import("@nexus/kit").ComputerList };
+  /** Remove from list: an offline computer leaves the list and keeps its device. `online`: Gateway refused, it is online. `unsupported`: an older Gateway with no such route. */
+  wb_computer_remove_from_list: { args: { computerId: string }; result: "removed" | "online" | "unsupported" };
   wb_computer_info: { args: Record<string, never>; result: import("./remote-computers").ComputerInfo };
   wb_computer_name_set: { args: { name: string }; result: import("./remote-computers").ComputerInfo };
   wb_computer_join_begin: { args: { link: string }; result: { inviteId: string; computerId: string; computerName: string; state: "pending" | "approved" | "cancelled" | "expired" } };
@@ -1180,6 +1274,8 @@ export interface Commands {
   /** `reason`: why Remote control is unavailable, or can't take commands now. Absent when nothing stands in its way. */
   wb_code_control: { args: Record<string, never>; result: { available: boolean; enabled: boolean; reason?: string } };
   wb_code_control_set: { args: { enabled: boolean }; result: Commands["wb_code_control"]["result"] };
+  /** The device whose command this computer last ran in the session, in the last 10 minutes; null otherwise. `at`: Unix ms. */
+  wb_control_recent: { args: { threadId: string }; result: { deviceId: string; name?: string; at: number } | null };
   /** The session's pull request: the watch's last read, or a read now (which starts a watch when it finds one open). */
   wb_pull_watch: { args: { threadId: string }; result: PullWatch };
   /** Every pull request the core watches or read. */
@@ -1239,6 +1335,9 @@ export interface Commands {
    * project as saved. Offered when the core's features have "project-pin-archive".
    */
   wb_project_update: { args: { projectId: string; pinned?: boolean; archived?: boolean }; result: Project };
+  wb_project_rename: { args: { projectId: string; name: string }; result: Project };
+  /** Replaces `gateway`'s automatic links; the person's own links stay, and a `manual` one given is saved. */
+  wb_project_links_set: { args: { gateway: string; links: ProjectLink[] }; result: null };
   /** The command run in each new worktree of the project before its first turn. Null: none. */
   wb_project_setup: { args: { projectId: string }; result: string | null };
   /** Sets it (trimmed; blank or null takes it away) and answers with what was saved. Applies to worktrees made from now on. */
@@ -1325,6 +1424,10 @@ export interface Commands {
   wb_check_failed: { args: { threadId: string; name: string; url: string | null }; result: null };
   /** The pull request watch found the branch's pull request: the session saves its link, when it has none. */
   wb_link_pull_request: { args: { threadId: string; url: string }; result: ThreadSummary | null };
+  /** A voice call held in the session ended: its end-of-call card goes in the session's log as a `voiceCall` event. */
+  wb_voice_call: { args: { threadId: string; call: VoiceCall }; result: null };
+  /** An approved purchase in the session's browser reached its confirmation: its receipt goes in the log. */
+  wb_receipt: { args: { threadId: string; receipt: Receipt }; result: null };
   /**
    * Moves a session that works in its project's folder into a new worktree on a branch of its own, with what the folder
    * had not committed (staged, unstaged, untracked), and leaves the folder clean. The agent stops, and the next message
@@ -1332,6 +1435,16 @@ export interface Commands {
    * Offered when the core's features have "move-to-worktree".
    */
   wb_move_to_worktree: { args: { threadId: string }; result: ThreadSummary };
+  /**
+   * Merges subsession `threadId`'s branch into the branch checked out where its parent works (its worktree, else the
+   * repository the subsession's worktree came from). Fails, changing nothing, while either agent is in a turn, when the
+   * subsession left work uncommitted, or when the parent's folder has uncommitted changes. A conflict is aborted.
+   */
+  wb_subsession_merge: { args: { threadId: string }; result: MergeOutcome };
+  /** "Keep this one": merges subsession `threadId`, then archives its siblings of the same fan-out (none after a conflict). */
+  wb_subsession_keep: { args: { threadId: string }; result: Kept };
+  /** Stops subsession `threadId` (and the ones it started) if it runs, with no halt, then archives it. True when it ran. */
+  wb_subsession_discard: { args: { threadId: string }; result: boolean };
   /**
    * Commits what changed (as `title`), pushes the branch, and opens its pull request with the GitHub CLI against the
    * worktree's base, or finds the open one (the push updated it). Fails while the agent is in a turn.
@@ -1630,6 +1743,13 @@ export interface Commands {
   wb_side_chat: { args: { threadId: string }; result: ThreadSummary };
   /** Closes a side chat: deleted (true) when the person never wrote in it, kept (false) otherwise. */
   wb_side_chat_close: { args: { threadId: string }; result: boolean };
+  /**
+   * Starts a subsession of the session that the person asked for ("Run in a subsession" on their message), with `text`
+   * as its first message: `spawnedBy` "person", the session's agent, model, effort and mode, a worktree of its own,
+   * and the same limits and refusals as an agent's `start_session`, with no consent card. Its result comes back to the
+   * session like any subsession's. A proposal that revisits design decision D4 (only agents start subsessions).
+   */
+  wb_subsession_start: { args: { threadId: string; text: string }; result: ThreadSummary };
 }
 
 /** Events the core emits to every window, for the signed-in organization's sessions only. */

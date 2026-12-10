@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { provider, providerOf, providerRank } from "./providers";
+import { agentMaker, provider, providerOf, providerRank } from "./providers";
 
 describe("providers", () => {
+  it("draws a coding agent with its maker's mark, as the desktop does", () => {
+    expect(["claude", "codex", "antigravity", "grok"].map((agent) => providerOf(agentMaker(agent)))).toEqual(["anthropic", "openai", "google", "xai"]);
+    expect(agentMaker("nexus")).toBe("nexus");
+    expect(agentMaker("opencode")).toBe("opencode");
+  });
+
   it("names the provider of an id or a bare family name, as Nexus UI does", () => {
     expect(providerOf("anthropic/claude-sonnet-5.5")).toBe("anthropic");
     expect(providerOf("claude-haiku-5-5")).toBe("anthropic");

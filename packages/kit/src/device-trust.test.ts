@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { E2eDevice } from "./api";
-import { DeviceTrustError, confirmDeviceApprover, deviceTrustMode, handoverOf, memoryDeviceTrust, rememberDeviceTrust, trustedDevices } from "./device-trust";
+import { DeviceTrustError, confirmDeviceApprover, handoverOf, memoryDeviceTrust, rememberDeviceTrust, trustedDevices, unconfirmedApprover } from "./device-trust";
 import { approvalMessage, b64u, type DeviceKey, generateDeviceKey, handoverMessage, sealHandover, sign } from "./e2e";
 import { deviceFingerprint } from "./pairing";
 import { type Handover, handoverPayload, readHandoverPayload, sealHandoverFor } from "./handover";
@@ -41,6 +41,19 @@ describe("device trust: the runner's check, in the kit", () => {
     expect(handoverOf(list, trust)?.holders.map((holder) => holder.id)).toEqual(["dev_d", "dev_p"]);
     const signed = await handed(phone, "dev_d", d!, { holders: [holder("dev_a", a!)], revoked: [] });
     expect(ids((await trustedDevices(list.map((row) => row.id === phone.id ? signed : row), reader("dev_p", p!), store)).trusted)).toEqual(["dev_a", "dev_d", "dev_p"]);
+  });
+
+  it("names an approver not confirmed here, until it is confirmed", async () => {
+    const [d, p] = await keys();
+    const approver = await row("dev_d", d!);
+    const list = [approver, await row("dev_p", p!, { id: "dev_d", key: d! })];
+    const store = memoryDeviceTrust();
+    expect((await unconfirmedApprover(list, reader("dev_p", p!), store))?.id).toBe("dev_d");
+    expect(await unconfirmedApprover(list, { ...reader("dev_p", p!), trust: "gateway" }, store)).toBeUndefined();
+    // A revoked approver is not one to confirm: only pairing again helps. (A revocation is remembered, so its own store.)
+    expect(await unconfirmedApprover(list.map((row) => row.id === "dev_d" ? { ...row, state: "revoked" as const } : row), reader("dev_p", p!), memoryDeviceTrust())).toBeUndefined();
+    await confirmDeviceApprover(list, reader("dev_p", p!), (await deviceFingerprint(approver)).code, store);
+    expect(await unconfirmedApprover(list, reader("dev_p", p!), store)).toBeUndefined();
   });
 
   it("refuses duplicate ids and discards legacy automatic trust while preserving revocations", async () => {
@@ -198,14 +211,6 @@ describe("device trust: Gateway vouches (trust gateway)", () => {
   /** A device Gateway registered as trusted at once: no approver and no signature, with `approvedAt` set. */
   const vouched = async (id: string, key: DeviceKey, state: E2eDevice["state"] = "trusted") => ({ ...(await row(id, key, undefined, state)), approvedAt: "2026-11-01T00:01:00Z" });
   const gateway = (id: string, key: DeviceKey) => ({ ...me(id, key), trust: "gateway" as const });
-
-  it("reads the mode from the list: absent or unknown is approvals", () => {
-    expect(deviceTrustMode({ trust: "gateway" })).toBe("gateway");
-    expect(deviceTrustMode({ trust: "approvals" })).toBe("approvals");
-    expect(deviceTrustMode({})).toBe("approvals");
-    expect(deviceTrustMode({ trust: "other" })).toBe("approvals");
-    expect(deviceTrustMode(undefined)).toBe("approvals");
-  });
 
   it("trusts an unapproved device Gateway lists as trusted; approvals mode refuses it", async () => {
     const [a, b] = await keys();

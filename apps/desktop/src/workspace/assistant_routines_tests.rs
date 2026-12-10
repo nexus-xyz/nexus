@@ -29,10 +29,10 @@ fn make(window: &mut Window, cx: &mut Context<Workspace>, backend: &BackendProbe
     workspace.auth = Auth::SignedIn;
     workspace.code_scope = Some(format!("{}|org-a", backend.url));
     workspace.side.open = false;
-    workspace.navigation_place_sink = Some(Rc::new(RefCell::new(vec![])));
+    workspace.journal.place_sink = Some(Rc::new(RefCell::new(vec![])));
     let account = Account::from_json(&json!({"tenant":{"id":"org-a","slug":"org-a","name":"Acme","kind":"company"},"user":{"id":"person-a","personId":"person-a","name":"A","email":"a@example.test"},"role":"member","permissions":[]})).expect("account wire fixture");
     workspace.accept_navigation_identity(&account, cx);
-    workspace.org_scope.account = Some(account);
+    workspace.org_scope.put_account(Some(account), cx);
     workspace.agent = true;
     workspace
 }
@@ -185,7 +185,7 @@ fn no_routines_no_rows(cx: &mut TestAppContext) {
     answer(&backend, is_list, 200, json!({ "routines": [], "max": 10 }), cx);
     workspace.read_with(cx, |workspace, _| assert!(workspace.assistant.routines.is_empty()));
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.open_assistant(PageId::AgentRoutines, None, window, cx)
+        workspace.open_assistant(PageId::AgentRoutines, window, cx)
     });
     cx.run_until_parked();
     answer(&backend, is_list, 404, json!({}), cx);

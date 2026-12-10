@@ -15,6 +15,7 @@ use gpui_kit::{
 
 use super::Workspace;
 use crate::palette::Palette;
+use gpui_kit::App;
 
 /// The dock's height at the last frame, in logical pixels.
 #[derive(Clone, Default)]
@@ -33,14 +34,14 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        floating_dock(dock, self.dock_height.clone(), palette, cx, |this, _| {
-            this.remeasure_tails()
+        floating_dock(dock, self.dock_height.clone(), palette, cx, |this, cx| {
+            this.remeasure_tails(cx)
         })
     }
 
     /// The tails of the chat's and the Code session's lists: the item after the last.
-    fn remeasure_tails(&mut self) {
-        let tail = self.entries.len();
+    fn remeasure_tails(&mut self, cx: &App) {
+        let tail = self.open_chat.entries(cx).len();
         self.chat_list.list.remeasure_items(tail..tail + 1);
         if let super::View::Code(view) = &self.view {
             let tail = view.blocks.len();

@@ -15,6 +15,33 @@ use serde_json::Value;
 
 use super::{Auth, Workspace};
 
+/// The projects model's calls (`models/gateway_projects.rs`) go through the account's guards.
+impl crate::models::gateway_projects::ProjectsGateway for AccountGateway {
+    fn list(&self) -> DetailedRequest {
+        self.projects_probe()
+    }
+
+    fn rename(&self, id: &str, name: &str) -> DetailedRequest {
+        self.request_typed(
+            Verb::Patch,
+            nexus_client::projects::one(id),
+            Some(serde_json::json!({ "name": name })),
+        )
+    }
+
+    fn saved_list(&self) -> Option<(Value, i64)> {
+        self.saved(nexus_client::projects::LIST)
+    }
+
+    fn read(&self, path: &str) -> DetailedRequest {
+        self.request_typed(Verb::Get, path.to_string(), None)
+    }
+
+    fn write_keyed(&self, verb: Verb, path: String, body: Option<Value>, key: String) -> DetailedRequest {
+        AccountGateway::write_keyed(self, verb, path, body, key)
+    }
+}
+
 /// The active backend. A connected URL exists even before the person signs in.
 pub(crate) struct GatewayAccess {
     backend: Arc<dyn Backend>,
@@ -186,9 +213,28 @@ impl AccountGateway {
             })
     }
 
+    /// A write with the caller's own `Idempotency-Key` (`Backend::write_keyed`).
+    pub(crate) fn write_keyed(&self, verb: Verb, path: String, body: Option<Value>, key: String) -> DetailedRequest {
+        self.dispatch(|gate| gate.write_keyed(verb, path, body, key))
+            .unwrap_or_else(|| {
+                Box::pin(async { Err(nexus_client::error::Transport::Other(ACCOUNT_CHANGED.into()).into()) })
+            })
+    }
+
+    pub(crate) fn projects_probe(&self) -> DetailedRequest {
+        self.dispatch(|gate| gate.projects_probe()).unwrap_or_else(|| {
+            Box::pin(async { Err(nexus_client::error::Transport::Other(ACCOUNT_CHANGED.into()).into()) })
+        })
+    }
+
     pub(crate) fn query(&self, path: String) -> Query {
         self.dispatch(|gate| gate.query(path))
             .unwrap_or_else(|| account_changed().into())
+    }
+
+    /// This account's saved answer to `path`, and when it was saved (`Backend::saved`).
+    pub(crate) fn saved(&self, path: &str) -> Option<(Value, i64)> {
+        self.dispatch(|gate| gate.saved(path)).flatten()
     }
 
     pub(crate) fn skill_query(&self) -> Query {
@@ -257,6 +303,17 @@ impl AccountGateway {
             .unwrap_or_else(crate::voice::Hearing::unavailable)
     }
 
+    /// Voice mode's voice: the Gateway's, while this account is signed in, with the system voice to fall back on.
+    pub(crate) fn voice(&self) -> Box<dyn crate::voice::speaker::Speaker> {
+        let gateway = self.clone();
+        let say: crate::voice::gateway_voice::Say = std::rc::Rc::new(move |ask| {
+            gateway.dispatch(|gate| gate.say(ask)).unwrap_or_else(|| {
+                crate::voice::gateway_voice::Fetching::refused(crate::voice::gateway_voice::Refusal::Failed)
+            })
+        });
+        crate::voice::gateway_voice::voice(say, crate::voice::speaker::system())
+    }
+
     fn live_client(&self) -> Option<nexus_client::Client> {
         self.dispatch(|gate| gate.session_client()()).flatten()
     }
@@ -281,8 +338,7 @@ impl AccountGateway {
         machines: &crate::machines::Machines,
         settings: &nexus_desktop_core::settings::Settings,
     ) {
-        if let Some(client) = self.live_client() {
-            machines.set_account_client(Some(client));
+        if self.live_client().is_some() {
             machines.sync(settings);
         }
     }
@@ -368,6 +424,18 @@ account_events! {
     fn drop_peer(org: &str);
 }
 
+/// Voice's senses in the app: this account's ears, and the agent API the Assistant asks, both closed once the account
+/// signs out.
+impl crate::voice::pane::Senses for AccountGateway {
+    fn hear(&self) -> crate::voice::Hearing {
+        AccountGateway::hear(self)
+    }
+
+    fn ask(&self, call: crate::agent::Call) -> crate::agent::Stream {
+        self.agent(crate::backend::agent_base(), call)
+    }
+}
+
 #[cfg(test)]
 impl AccountGateway {
     pub(crate) fn fixture(backend: Arc<dyn Backend>) -> Self {
@@ -420,5 +488,27 @@ impl Workspace {
         if let Some(account) = self.account_gateway() {
             account.sign_out();
         }
+    }
+}
+
+#[cfg(test)]
+mod senses_tests {
+    use std::sync::Arc;
+
+    use super::AccountGateway;
+    use crate::voice::pane::Senses;
+    use crate::workspace::navigation::test_backend::BackendProbe;
+
+    #[test]
+    fn voice_asks_the_agent_api_through_the_accounts_backend() {
+        let probe = BackendProbe::new();
+        let gateway = AccountGateway::fixture(Arc::new(probe.clone()));
+        let call = crate::agent::Call::Ask {
+            body: "{\"message\":\"hi\"}".into(),
+        };
+        let _stream = Senses::ask(&gateway, call.clone());
+        let calls = probe.agent_calls.lock().expect("agent calls");
+        assert_eq!(calls.len(), 1, "one call reaches the backend");
+        assert_eq!(calls[0].0, call);
     }
 }

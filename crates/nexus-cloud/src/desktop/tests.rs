@@ -11,6 +11,24 @@ fn times_parse_as_unix_ms() {
     assert_eq!(parse_time("yesterday"), None);
 }
 
+/// An app started from the Dock has no Homebrew folder on `PATH`: its `gh` is found in a usual install folder, and
+/// plain `gh` (looked up on `PATH`) is what is left when no folder has one.
+#[cfg(unix)]
+#[test]
+fn local_gh_is_found_in_a_usual_install_folder() {
+    let root = std::env::temp_dir().join(format!("nexus-local-gh-{}", uuid::Uuid::new_v4().simple()));
+    let (empty, brew) = (root.join("empty"), root.join("brew"));
+    for dir in [&empty, &brew] {
+        std::fs::create_dir_all(dir).expect("scratch folder");
+    }
+    // A stand-in `gh` in the second folder only.
+    nexus_workbench::process::write_fake_script(&brew.join("gh"), "#!/bin/sh\necho gho_token\n");
+    assert_eq!(local_gh(&[empty.clone(), brew.clone()]), brew.join("gh"));
+    assert_eq!(local_gh(std::slice::from_ref(&empty)), PathBuf::from("gh"));
+    assert_eq!(local_gh(&[]), PathBuf::from("gh"));
+    std::fs::remove_dir_all(&root).expect("clean up");
+}
+
 #[test]
 fn ports_skip_ssh_boat_and_the_host() {
     let ss = "LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=1,fd=3))\n\
@@ -153,4 +171,58 @@ fn a_cloud_machine_serializes_as_the_contract_says() {
         json!("install")
     );
     assert!(reserved_port(47984) && reserved_port(22) && !reserved_port(3000));
+}
+
+/// With the switch on, the machine's device sign-in keeps `gh`'s sign-in in a folder in memory, hands the token to
+/// the app once and removes the folder: nothing lands in the machine's home, and git is not pointed at `gh`. Off, the
+/// scripts are as before.
+#[cfg(unix)]
+#[test]
+fn the_device_sign_in_keeps_no_github_token_on_disk_with_the_switch() {
+    assert_eq!(gh_sign_in_scripts(false), (GH_LOGIN, GH_SETUP_GIT));
+    let (login, after) = gh_sign_in_scripts(true);
+    assert!(!login.contains("setup-git") && !after.contains("setup-git"));
+
+    let root = std::env::temp_dir().join(format!("nexus-gh-memory-{}", uuid::Uuid::new_v4().simple()));
+    let (home, memory, bin) = (root.join("home"), root.join("run"), root.join("bin"));
+    for dir in [&home, &memory, &bin] {
+        std::fs::create_dir_all(dir).expect("scratch folder");
+    }
+    // A stand-in `gh` that keeps its sign-in where GH_CONFIG_DIR says, as the real one does.
+    nexus_workbench::process::write_fake_script(
+        &bin.join("gh"),
+        "#!/bin/sh\ncfg=\"${GH_CONFIG_DIR:-$HOME/.config/gh}\"\ncase \"$1 $2\" in\n\
+         \"auth login\") mkdir -p \"$cfg\" && echo gho_device > \"$cfg/hosts.yml\" && echo '! First copy your one-time code: AB12-CD34' ;;\n\
+         \"auth token\") cat \"$cfg/hosts.yml\" ;;\n\
+         \"api user\") echo ada ;;\n\
+         esac\n",
+    );
+    let run = |script: &str| {
+        let out = nexus_workbench::process::command("sh")
+            .args(["-c", script])
+            .env("HOME", &home)
+            .env("XDG_RUNTIME_DIR", &memory)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .output()
+            .expect("sh runs");
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).to_string())
+    };
+    let (ok, said) = run(login);
+    assert!(ok, "{said}");
+    assert_eq!(
+        parse_device_code(said.lines().next().unwrap_or_default()).0.as_deref(),
+        Some("AB12-CD34")
+    );
+    assert!(
+        memory.join("nexus-gh-sign-in/hosts.yml").is_file(),
+        "held in memory until the app reads it"
+    );
+    let (ok, said) = run(after);
+    assert!(ok);
+    let fields = parse(&said);
+    assert_eq!(fields.get("token").map(String::as_str), Some("gho_device"));
+    assert_eq!(fields.get("user").map(String::as_str), Some("ada"));
+    assert!(!memory.join("nexus-gh-sign-in").exists(), "gone once read");
+    assert!(!home.join(".config/gh").exists(), "nothing in the machine's home");
+    std::fs::remove_dir_all(&root).expect("clean up");
 }

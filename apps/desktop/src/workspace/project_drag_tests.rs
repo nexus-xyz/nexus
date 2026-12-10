@@ -148,9 +148,9 @@ fn a_project_dragged_below_another_lands_there_and_keeps_its_place(cx: &mut Test
     let p2 = cx.debug_bounds("project-drop-code:p2").unwrap();
     let to = point(p2.center().x, p2.bottom() - px(4.));
     drag(cx, from, to);
-    workspace.update_in(cx, |workspace, _, _| {
+    workspace.update_in(cx, |workspace, _, cx| {
         assert_eq!(
-            workspace.sidebar.project_drag.over,
+            workspace.sidebar.state(cx).project_drag.over,
             Some(Spot {
                 key: "code:p2".into(),
                 after: true
@@ -160,11 +160,14 @@ fn a_project_dragged_below_another_lands_there_and_keeps_its_place(cx: &mut Test
     });
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
-    workspace.update_in(cx, |workspace, _, _| {
+    workspace.update_in(cx, |workspace, _, cx| {
         assert_eq!(workspace.groups.groups.project_order(), ["code:p2", "code:p1"]);
-        assert!(workspace.sidebar.project_drag.lifted.is_none(), "the drag is over");
         assert!(
-            !workspace.sidebar.folded_projects.contains("p1"),
+            workspace.sidebar.state(cx).project_drag.lifted.is_none(),
+            "the drag is over"
+        );
+        assert!(
+            !workspace.sidebar.state(cx).folded_projects.contains("p1"),
             "a drag never folds the project it moved"
         );
     });
@@ -183,7 +186,7 @@ fn esc_cancels_a_project_drag_and_nothing_lands(cx: &mut TestAppContext) {
     let to = point(p2.center().x, p2.bottom() - px(4.));
     drag(cx, from, to);
     workspace.update_in(cx, |workspace, window, cx| {
-        assert!(workspace.sidebar.project_drag.over.is_some());
+        assert!(workspace.sidebar.state(cx).project_drag.over.is_some());
         assert!(workspace.cancel_project_drag(window, cx), "a drag went on");
         assert!(!cx.has_active_drag(), "GPUI let go of it too");
         assert!(!workspace.cancel_project_drag(window, cx), "nothing left to cancel");
@@ -193,4 +196,83 @@ fn esc_cancels_a_project_drag_and_nothing_lands(cx: &mut TestAppContext) {
     workspace.update_in(cx, |workspace, _, _| {
         assert!(workspace.groups.groups.project_order().is_empty(), "nothing moved");
     });
+}
+
+#[test]
+fn sections_and_projects_never_take_each_others_drags() {
+    let mut state = ProjectDragState::default();
+    let section = ProjectSlot {
+        key: "section:a".into(),
+        pinned: false,
+        listed: ["section:a", "section:b", "section:c"].map(String::from).into(),
+    };
+    state.lift("section:b".into(), false);
+    assert!(!state.moved(&slot("a", false), true, false));
+    assert!(state.moved(&section, true, false));
+    assert_eq!(
+        state.dropped(&section).unwrap(),
+        ["section:b", "section:a", "section:c"]
+    );
+    state.lift("a".into(), false);
+    assert!(!state.moved(&section, true, true));
+}
+
+fn section_fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, _, cx| {
+        let one = workspace.groups.groups.add_section("One", 1);
+        let two = workspace.groups.groups.add_section("Two", 2);
+        workspace.groups.groups.set_section_order(&[one, two]);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    (workspace, cx)
+}
+
+#[gpui_kit::test]
+fn dragging_a_section_reorders_the_drawn_list_without_folding_it(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = section_fixture(cx);
+    let from = bounds_center(cx, "project-drag-section:s1");
+    let target = cx.debug_bounds("project-drop-section:s2").unwrap();
+    let to = point(target.center().x, target.bottom() - px(4.));
+    drag(cx, from, to);
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, _, cx| {
+        let names: Vec<_> = workspace
+            .groups
+            .groups
+            .sections()
+            .iter()
+            .filter(|section| section.id != crate::project_groups::DEFAULT_SECTION)
+            .map(|section| section.name.as_str())
+            .collect();
+        assert_eq!(names, ["Two", "One"]);
+        assert!(!workspace.sidebar.state(cx).folded_sections.contains("s1"));
+        assert!(workspace.sidebar.state(cx).project_drag.lifted.is_none());
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(bounds_center(cx, "project-drag-section:s2").y < bounds_center(cx, "project-drag-section:s1").y);
+}
+
+#[gpui_kit::test]
+fn escape_cancels_a_section_drag(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = section_fixture(cx);
+    let from = bounds_center(cx, "project-drag-section:s1");
+    let target = cx.debug_bounds("project-drop-section:s2").unwrap();
+    let to = point(target.center().x, target.bottom() - px(4.));
+    let before = workspace.read_with(cx, |workspace, _| workspace.groups.groups.sections().to_vec());
+    drag(cx, from, to);
+    workspace.update_in(cx, |workspace, window, cx| {
+        assert!(workspace.cancel_project_drag(window, cx));
+        assert!(!cx.has_active_drag());
+    });
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(
+        workspace.read_with(cx, |workspace, _| workspace.groups.groups.sections().to_vec()),
+        before
+    );
 }

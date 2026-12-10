@@ -55,7 +55,7 @@ impl Workspace {
             .values()
             .map(|(chat, _)| {
                 let gateway = chat.read(cx).summary.via == Via::Nexus;
-                (chat.clone(), self.budget_line_for(gateway))
+                (chat.clone(), self.budget_line_for(gateway, cx))
             })
             .collect();
         if lines.is_empty() {

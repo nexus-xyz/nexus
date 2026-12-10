@@ -183,9 +183,11 @@ impl GatewaysPage {
             end,
             palette,
         );
+        // The card's first row; locked, its only one.
+        let edge = if locked { ui::CardEdge::ONLY } else { ui::CardEdge::TOP };
         self.ctx
             .settings_fields
-            .field("gateway-address", row, None, cx)
+            .card_field("gateway-address", row, None, edge, cx)
             .into_any_element()
     }
 
@@ -222,7 +224,9 @@ impl GatewaysPage {
 
     /// The list's last row: "Add a gateway", which unfolds into the address field and Add and switch.
     fn render_add(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let head = ui::focusable(ui::card_row().id("gateway-add-toggle"), palette)
+        // The card's last row: its head meets the card's bottom edge while the form is folded.
+        let edge = ui::CardEdge::BOTTOM.above(self.adding);
+        let head = ui::card_focusable(ui::card_edge(ui::card_row(), edge).id("gateway-add-toggle"), palette)
             .cursor_pointer()
             .hover(|style| style.bg(palette.hover))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_adding(window, cx)))
@@ -252,7 +256,7 @@ impl GatewaysPage {
         let focus = self.address.read(cx).focus_handle(cx);
         self.ctx
             .settings_fields
-            .field("add-gateway", body, Some(focus), cx)
+            .card_field("add-gateway", body, Some(focus), ui::CardEdge::BOTTOM, cx)
             .into_any_element()
     }
 
@@ -474,6 +478,7 @@ impl Render for GatewaysPage {
                     "Coding agent routing",
                     "Send coding agents through the gateway or your own AI plan.",
                     false,
+                    ui::CardEdge::ONLY,
                     palette,
                 )
                 .on_click(cx.listener(|this, _, window, cx| {

@@ -3,15 +3,15 @@
 //! window draws after each answer, so a panic in a render fails the test.
 use super::super::navigation::test_backend::BackendProbe;
 use super::super::overlay::OverlaySlot as _;
-use super::super::{Auth, NewErrand, View, Workspace, machine_source::MachineSource};
+use super::super::{Auth, NewConversation, View, Workspace, machine_source::MachineSource};
 use super::ListState;
 use crate::agent::{Call, Chunk, Entry};
-use crate::gateway::Account;
+use crate::gateway::{Account, Verb};
 use crate::pages::PageId;
 use crate::pages::agent::AgentPage;
 use chrono::{Duration, Utc};
 use gpui_kit::{Context, Entity, Task, TestAppContext, VisualTestContext, Window};
-use nexus_desktop_core::agent_conversations::NEW_TITLE;
+use nexus_desktop_core::agent_conversations::{ARCHIVE_FAILED, NEW_TITLE};
 use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
@@ -31,10 +31,10 @@ fn make(window: &mut Window, cx: &mut Context<Workspace>, backend: &BackendProbe
     workspace.auth = Auth::SignedIn;
     workspace.code_scope = Some(format!("{}|org-a", backend.url));
     workspace.side.open = false;
-    workspace.navigation_place_sink = Some(Rc::new(RefCell::new(vec![])));
+    workspace.journal.place_sink = Some(Rc::new(RefCell::new(vec![])));
     let account = Account::from_json(&json!({"tenant":{"id":"org-a","slug":"org-a","name":"Acme","kind":"company"},"user":{"id":"person-a","personId":"person-a","name":"A","email":"a@example.test"},"role":"member","permissions":[]})).expect("account wire fixture");
     workspace.accept_navigation_identity(&account, cx);
-    workspace.org_scope.account = Some(account);
+    workspace.org_scope.put_account(Some(account), cx);
     workspace.agent = true;
     workspace
 }
@@ -156,7 +156,7 @@ fn two_conversations_and_the_first_opens_again_from_the_list(cx: &mut TestAppCon
 
     // ⇧⌘J over the thread: a new, empty conversation with the composer focused. The view stays the thread.
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.on_new_errand(&NewErrand, window, cx)
+        workspace.on_new_conversation(&NewConversation, window, cx)
     });
     cx.run_until_parked();
     workspace.read_with(cx, |workspace, _| {
@@ -187,7 +187,7 @@ fn two_conversations_and_the_first_opens_again_from_the_list(cx: &mut TestAppCon
         Some("c2".into())
     );
 
-    // The title opens the list and reads it again. c1 has a reply since the person left it (an errand, or Slack).
+    // The title opens the list and reads it again. c1 has a reply since the person left it (from Slack).
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.toggle_conversation_list(window, cx)
     });
@@ -259,7 +259,7 @@ fn two_conversations_and_the_first_opens_again_from_the_list(cx: &mut TestAppCon
 }
 
 /// The agent API has the list off (404): the title is plain text and opens nothing, `+` still starts a conversation,
-/// and the list is not read again. ⇧⌘J away from the thread still opens a new errand.
+/// and the list is not read again. ⇧⌘J away from the thread opens it on a new conversation.
 #[gpui_kit::test]
 fn a_list_that_is_off_hides_the_list_and_keeps_new_conversation(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
@@ -284,13 +284,14 @@ fn a_list_that_is_off_hides_the_list_and_keeps_new_conversation(cx: &mut TestApp
     assert_eq!(title(&workspace, cx), NEW_TITLE);
 
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.open_assistant(PageId::AgentMemory, None, window, cx);
-        workspace.on_new_errand(&NewErrand, window, cx);
+        workspace.open_assistant(PageId::AgentMemory, window, cx);
+        workspace.on_new_conversation(&NewConversation, window, cx);
     });
     cx.run_until_parked();
     workspace.read_with(cx, |workspace, _| {
-        assert!(matches!(workspace.view, View::Page(PageId::AgentErrands)))
+        assert!(matches!(workspace.view, View::Page(PageId::Agent)))
     });
+    page.read_with(cx, |page, _| assert_eq!(page.conversation(), None));
 }
 
 fn routine(id: &str, title: &str, paused: bool, last: Value) -> Value {
@@ -420,4 +421,281 @@ fn a_list_that_fails_says_so_and_opens(cx: &mut TestAppContext) {
         assert!(workspace.overlay.conversation_list());
         assert!(workspace.conversation_list_on());
     });
+}
+
+/// Done when: an answer that ends makes the page read the conversation's children from Gateway, the cards hold what
+/// the shared fixture says, and Stop reaches that session's own route, once. A failed read keeps the cards. Leaving
+/// the conversation drops them.
+#[gpui_kit::test]
+fn an_answer_that_ends_reads_the_children_and_stop_reaches_the_session(cx: &mut TestAppContext) {
+    use nexus_client::agent_routes;
+    use nexus_desktop_core::agent_children::Lifecycle;
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let fixture_body: Value = serde_json::from_str(include_str!(
+        "../../../../crates/nexus-desktop-core/tests/fixtures/assistant_children.json"
+    ))
+    .expect("the shared fixture is JSON");
+    backend.answers.lock().expect("answers").push((
+        Verb::Get,
+        agent_routes::conversation_children("c_1"),
+        fixture_body,
+    ));
+    let (workspace, cx) = fixture(cx, &backend);
+    let page = open(&workspace, cx);
+    answer(
+        &backend,
+        is_list,
+        json_reply(200, json!({ "conversations": [], "next": null })),
+        cx,
+    );
+    assert!(
+        page.read_with(cx, |page, _| page.child_list().is_empty()),
+        "no conversation, no children"
+    );
+
+    ask(&workspace, &backend, "Fix the decoder tests", "c_1", true, cx);
+    cx.run_until_parked();
+    let reads = backend.reads.lock().expect("reads").clone();
+    assert!(
+        reads
+            .iter()
+            .any(|path| *path == agent_routes::conversation_children("c_1")),
+        "{reads:?}"
+    );
+    let states: Vec<_> = page.read_with(cx, |page, _| {
+        page.child_list().iter().map(|child| child.lifecycle).collect()
+    });
+    assert_eq!(
+        states,
+        [
+            Some(Lifecycle::NeedsYou),
+            Some(Lifecycle::Failed),
+            None,
+            Some(Lifecycle::NeedsYou)
+        ]
+    );
+
+    let id = "cs_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    // Only what Stop sends: the shell may have written before (presence).
+    let from = backend.sent.lock().expect("sent").len();
+    page.update(cx, |page, cx| page.stop_child(id, cx));
+    cx.run_until_parked();
+    let writes: Vec<_> = backend.sent.lock().expect("sent")[from..]
+        .iter()
+        .filter(|(verb, _, _)| *verb != Verb::Get)
+        .map(|(_, path, body)| (path.clone(), body.clone()))
+        .collect();
+    assert_eq!(writes, [(agent_routes::session_stop(id), None)]);
+
+    // Steering: the relayed prompt's answers, Take over and Hand back each reach the session's own route, once. A
+    // child with no prompt takes no answer.
+    let taken = "cs_dddddddddddddddddddddddddddddddddddddddd";
+    let from = backend.sent.lock().expect("sent").len();
+    page.update(cx, |page, cx| {
+        assert!(page.answer_child(id, "r2", true, "", cx));
+        assert!(page.answer_child(id, "r2", false, "Not on main.", cx));
+        assert!(
+            !page.answer_child(id, "r1", true, "", cx),
+            "a click answers only the prompt it was drawn for, not one a poll put in its place"
+        );
+        assert!(
+            !page.answer_child(taken, "r2", true, "", cx),
+            "a taken-over child relays no prompt"
+        );
+        page.relay_child(id, false, cx);
+        page.relay_child(taken, true, cx);
+    });
+    cx.run_until_parked();
+    let writes: Vec<_> = backend.sent.lock().expect("sent")[from..]
+        .iter()
+        .filter(|(verb, _, _)| *verb != Verb::Get)
+        .map(|(_, path, body)| (path.clone(), body.clone()))
+        .collect();
+    assert_eq!(
+        writes,
+        [
+            (
+                agent_routes::session_approvals(id),
+                Some(json!({ "requestId": "r2", "decision": "allow" }))
+            ),
+            (
+                agent_routes::session_approvals(id),
+                Some(json!({ "requestId": "r2", "decision": "deny", "message": "Not on main." }))
+            ),
+            (agent_routes::session_take_over(id), None),
+            (agent_routes::session_hand_back(taken), None),
+        ]
+    );
+
+    // A body that is not a list keeps the cards as they were.
+    *backend.answers.lock().expect("answers") = vec![(
+        Verb::Get,
+        agent_routes::conversation_children("c_1"),
+        json!({ "error": "down" }),
+    )];
+    page.update(cx, |page, cx| page.read_children(cx));
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |page, _| page.child_list().len()), 4);
+
+    // A new conversation drops the cards of the one left, so Stop and Tell it… cannot reach its sessions.
+    page.update_in(cx, |page, window, cx| page.start_over(window, cx));
+    assert!(page.read_with(cx, |page, _| page.child_list().is_empty()));
+
+    // Opening another conversation reads its own children at once, beside its read-back.
+    backend.reads.lock().expect("reads").clear();
+    let opened = page.update_in(cx, |page, window, cx| page.open_conversation("c_2", window, cx));
+    assert!(opened);
+    assert!(page.read_with(cx, |page, _| page.child_list().is_empty()));
+    let reads = backend.reads.lock().expect("reads").clone();
+    assert!(
+        reads
+            .iter()
+            .any(|path| *path == agent_routes::conversation_children("c_2")),
+        "{reads:?}"
+    );
+}
+
+fn row_ids(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+    workspace.read_with(cx, |workspace, _| {
+        let rows = &workspace.assistant.conversations.rows;
+        rows.iter().map(|row| row.id.clone()).collect()
+    })
+}
+
+fn archive(workspace: &Entity<Workspace>, backend: &BackendProbe, id: &str, status: u16, cx: &mut VisualTestContext) {
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.archive_listed_conversation(id, window, cx)
+    });
+    let call = Call::archive(id).expect("an id");
+    answer(backend, |sent| *sent == call, json_reply(status, json!({})), cx);
+}
+
+fn reads(backend: &BackendProbe) -> Vec<Call> {
+    let calls = backend.agent_calls.lock().expect("agent calls");
+    calls
+        .iter()
+        .filter(|(call, _)| matches!(call, Call::MarkRead { .. }))
+        .map(|(call, _)| call.clone())
+        .collect()
+}
+
+/// The dot is the agent API's `unread`, or a reply not seen here. Opening a conversation reads it up to the row shown,
+/// and an answer that ends in the open one reads it up to now.
+#[gpui_kit::test]
+fn opening_a_conversation_or_an_answer_ending_in_it_reads_it_at_the_agent_api(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let (workspace, cx) = fixture(cx, &backend);
+    let page = open(&workspace, cx);
+    let updated = Utc::now() - Duration::minutes(5);
+    let mut unread = row("c1", "Plan my day", updated);
+    unread["unread"] = json!(true);
+    let rows = json!({ "conversations": [unread, row("c2", "Book the dentist", updated)], "next": null });
+    answer(&backend, is_list, json_reply(200, rows), cx);
+    let dots = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let open = workspace.assistant_conversation(cx);
+            let list = &workspace.assistant.conversations;
+            let seen = &workspace.assistant.marks.seen;
+            list.rows
+                .iter()
+                .filter(|row| seen.dot(row, open.as_deref()))
+                .map(|row| row.id.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(dots(&workspace, cx), ["c1"], "the agent API's mark on a first list");
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_listed_conversation("c1", window, cx)
+    });
+    assert_eq!(reads(&backend), [Call::mark_read("c1", Some(updated)).expect("an id")]);
+    let read = Call::Read {
+        path: "/agent/conversations/c1".into(),
+    };
+    answer(
+        &backend,
+        |call| *call == read,
+        json_reply(200, json!({ "turns": [] })),
+        cx,
+    );
+    answer(
+        &backend,
+        |call| matches!(call, Call::MarkRead { .. }),
+        json_reply(200, json!({})),
+        cx,
+    );
+    // The dot went at once, and stays gone when the person leaves c1.
+    page.update_in(cx, |page, window, cx| page.start_over(window, cx));
+    assert_eq!(
+        page.read_with(cx, |page, _| page.conversation().map(String::from)),
+        None
+    );
+    assert!(dots(&workspace, cx).is_empty());
+
+    ask(&workspace, &backend, "And the gym?", "c3", true, cx);
+    assert_eq!(
+        reads(&backend).last(),
+        Call::mark_read("c3", None).as_ref(),
+        "up to now"
+    );
+}
+
+/// Archive: done or gone (404) drops the row, and an open thread on it moves to a new conversation. A failure keeps
+/// the row and shows the list's failure line.
+#[gpui_kit::test]
+fn an_archived_conversation_leaves_the_list_and_the_thread_moves_off_it(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let (workspace, cx) = fixture(cx, &backend);
+    let page = open(&workspace, cx);
+    let now = Utc::now();
+    let rows = json!({ "conversations": [
+        row("c1", "Plan my day", now),
+        row("c2", "Book the dentist", now - Duration::minutes(1)),
+        row("c3", "Trip to Lisbon", now - Duration::days(5)),
+    ], "next": null });
+    answer(&backend, is_list, json_reply(200, rows.clone()), cx);
+    ask(&workspace, &backend, "Plan my day", "c1", true, cx);
+    // The list is open, so each row draws with its archive button.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_conversation_list(window, cx)
+    });
+    answer(&backend, is_list, json_reply(200, rows), cx);
+
+    archive(&workspace, &backend, "c2", 200, cx);
+    assert_eq!(row_ids(&workspace, cx), ["c1", "c3"], "done");
+    archive(&workspace, &backend, "c3", 404, cx);
+    assert_eq!(row_ids(&workspace, cx), ["c1"], "gone already");
+
+    archive(&workspace, &backend, "c1", 503, cx);
+    assert_eq!(row_ids(&workspace, cx), ["c1"], "a failure keeps the row");
+    workspace.read_with(cx, |workspace, _| {
+        let list = &workspace.assistant.conversations;
+        assert!(list.archive_failed, "its own line");
+        assert_eq!(list.state, ListState::Ready, "the list still reads");
+    });
+    assert!(
+        cx.debug_bounds("assistant-archive-failed").is_some(),
+        "the line draws: {ARCHIVE_FAILED}"
+    );
+    assert_eq!(
+        page.read_with(cx, |page, _| page.conversation().map(String::from)),
+        Some("c1".into())
+    );
+
+    archive(&workspace, &backend, "c1", 200, cx);
+    assert!(row_ids(&workspace, cx).is_empty());
+    workspace.read_with(cx, |workspace, _| {
+        assert!(
+            !workspace.assistant.conversations.archive_failed,
+            "the next archive clears the line"
+        )
+    });
+    page.read_with(cx, |page, _| {
+        assert_eq!(page.conversation(), None, "the open one moved to a new conversation");
+        assert!(page.entries().is_empty());
+    });
+    assert_eq!(title(&workspace, cx), NEW_TITLE);
 }

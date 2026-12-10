@@ -11,6 +11,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::palette::Palette;
+/// The buttons and their parts live in the ui crate; these paths keep them where they were.
+pub use crate::ui::buttons::{
+    CONTROL_HEIGHT, PRESSED, button, button_base, focusable, ghost_button, lift, primary_button, thumb,
+};
 
 /// The content width for reading and simple settings forms, excluding gutters.
 pub const READ_WIDTH: f32 = 720.;
@@ -26,14 +30,6 @@ pub const PAGE_GUTTER: f32 = 48.;
 pub const MONO: &str = "Geist Mono";
 /// How far a list row's fill reaches past the column on each side.
 pub const ROW_BLEED: f32 = 8.;
-/// The height of every button and text field on a page.
-pub const CONTROL_HEIGHT: f32 = 28.;
-
-/// The fill of a picked chip or segment: a step above `selected`, so it reads in dark where `hover` and `selected`
-/// are a shade apart.
-pub fn thumb(palette: Palette) -> Hsla {
-    palette.thumb
-}
 
 /// A field's or chip's fill inside a card: darker than the card in dark (an inset well), the board's soft fill (black
 /// at 5%) in light.
@@ -42,21 +38,6 @@ pub fn inset(palette: Palette) -> Hsla {
         palette.background
     } else {
         palette.selected
-    }
-}
-
-/// A soft drop under a filled surface in light; nothing in dark, where the fill alone lifts it.
-pub fn lift(palette: Palette) -> Vec<BoxShadow> {
-    if palette.dark {
-        Vec::new()
-    } else {
-        vec![BoxShadow {
-            color: black().opacity(0.06),
-            offset: point(px(0.), px(1.)),
-            blur_radius: px(2.),
-            spread_radius: px(0.),
-            inset: false,
-        }]
     }
 }
 
@@ -308,72 +289,19 @@ pub fn stat(label_text: impl Into<SharedString>, value: impl Into<SharedString>,
         )
 }
 
-/// Keyboard focus for a page control. GPUI synthesizes clicks from Enter and Space for focused elements.
-/// A ring outside the bounds keeps layout stable, including the 33px switch.
-pub fn focusable(control: Stateful<Div>, palette: Palette) -> Stateful<Div> {
+/// Keyboard focus for a full-width row of a `card_frame`: `focusable`'s ring, drawn inside the row. Outside, the card
+/// would clip it to a rectangle, so it would cover the card's hairline and show square past its rounded corners. Give
+/// the row its corners with `card_edge`.
+pub fn card_focusable(control: Stateful<Div>, palette: Palette) -> Stateful<Div> {
     control.tab_index(0).focus_visible(move |style| {
         style.shadow(vec![BoxShadow {
             color: palette.muted,
             offset: point(px(0.), px(0.)),
             blur_radius: px(0.),
             spread_radius: px(2.),
-            inset: false,
+            inset: true,
         }])
     })
-}
-
-/// A pressed button's opacity: the dip that shows the press landed. A disabled button has no pressed state.
-const PRESSED: f32 = 0.8;
-
-/// A button's shape, 28px tall, with no fill or hover yet.
-fn button_base(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
-    h_flex()
-        .id(id)
-        .flex_none()
-        .h(px(CONTROL_HEIGHT))
-        .px(px(12.))
-        .justify_center()
-        .rounded(px(crate::tokens::radius::CONTROL))
-        .text_size(px(13.))
-        .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer()
-        .child(text.into())
-}
-
-/// A secondary button: a soft fill that deepens on hover.
-pub fn button(id: impl Into<ElementId>, text: impl Into<SharedString>, palette: Palette) -> Stateful<Div> {
-    // `selected` in dark, so the fill still reads on a raised card; the soft grey in light.
-    focusable(button_base(id, text), palette)
-        .bg(if palette.dark { palette.selected } else { palette.hover })
-        .text_color(palette.foreground)
-        .hover(|style| style.bg(thumb(palette)))
-        .active(|style| style.opacity(PRESSED))
-}
-
-/// A quiet button inside a row: text only until hovered. Set its text color after for a red one.
-pub fn ghost_button(id: impl Into<ElementId>, text: impl Into<SharedString>, palette: Palette) -> Stateful<Div> {
-    focusable(button_base(id, text), palette)
-        .text_color(palette.muted)
-        .hover(|style| style.bg(palette.hover))
-        .active(|style| style.opacity(PRESSED))
-}
-
-/// The page's main action, filled.
-pub fn primary_button(id: impl Into<ElementId>, text: impl Into<SharedString>, palette: Palette) -> Stateful<Div> {
-    focusable(h_flex().id(id), palette)
-        .flex_none()
-        .h(px(CONTROL_HEIGHT))
-        .px(px(12.))
-        .justify_center()
-        .rounded(px(crate::tokens::radius::CONTROL))
-        .bg(palette.primary)
-        .text_size(px(13.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(palette.primary_foreground)
-        .cursor_pointer()
-        .hover(|style| style.opacity(0.9))
-        .active(|style| style.opacity(PRESSED))
-        .child(text.into())
 }
 
 /// Permission actions share one size and outline; only the affirmative action gets the primary fill.
@@ -594,6 +522,95 @@ pub fn card_row() -> Div {
         .items_center()
 }
 
+/// The radius of a row's corner where it meets its `card_frame`'s rounded corner: the card's radius less its 1 px ring.
+pub const CARD_ROW_RADIUS: f32 = crate::tokens::GROUP_RADIUS - 1.;
+
+/// Which rounded edges of its card a full-width row meets. GPUI clips a card's rows to a rectangle, not to the card's
+/// rounded corners. So a row that fills (on hover, when selected or open, or when Settings opens on it) rounds the
+/// corners it shares with the card itself, with `card_edge`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CardEdge {
+    pub top: bool,
+    pub bottom: bool,
+}
+
+impl CardEdge {
+    /// A row with a row above it and a row below it.
+    pub const MIDDLE: Self = Self {
+        top: false,
+        bottom: false,
+    };
+    /// The card's first row, with a row below it.
+    pub const TOP: Self = Self {
+        top: true,
+        bottom: false,
+    };
+    /// The card's last row, with a row above it.
+    pub const BOTTOM: Self = Self {
+        top: false,
+        bottom: true,
+    };
+    /// The card's only row.
+    pub const ONLY: Self = Self {
+        top: true,
+        bottom: true,
+    };
+
+    /// The row at `ix` of a card's `count` rows.
+    pub fn of(ix: usize, count: usize) -> Self {
+        Self {
+            top: ix == 0,
+            bottom: ix + 1 == count,
+        }
+    }
+
+    /// The row at `ix` of rows that show only where `shown` is true, as `group` leaves out a `None` row. A row that
+    /// does not show meets no edge.
+    pub fn among(shown: &[bool], ix: usize) -> Self {
+        if !shown.get(ix).copied().unwrap_or(false) {
+            return Self::MIDDLE;
+        }
+        Self {
+            top: !shown[..ix].contains(&true),
+            bottom: !shown[ix + 1..].contains(&true),
+        }
+    }
+
+    /// This edge, less its bottom while `more` shows under the row in the same card.
+    pub fn above(self, more: bool) -> Self {
+        Self {
+            bottom: self.bottom && !more,
+            ..self
+        }
+    }
+
+    /// The row's corners: `radius` where it meets the card, square elsewhere.
+    pub fn corners(self, radius: f32) -> Corners<Pixels> {
+        let at = |meets: bool| if meets { px(radius) } else { px(0.) };
+        Corners {
+            top_left: at(self.top),
+            top_right: at(self.top),
+            bottom_right: at(self.bottom),
+            bottom_left: at(self.bottom),
+        }
+    }
+}
+
+/// Rounds the corners a full-width row shares with its `card_frame` (`CardEdge`), so its fill follows the card's
+/// curve.
+pub fn card_edge<E: Styled>(row: E, edge: CardEdge) -> E {
+    edge_corners(row, edge, CARD_ROW_RADIUS)
+}
+
+/// `card_edge` for a card of another shape: `radius` is the card's radius less its ring.
+pub fn edge_corners<E: Styled>(row: E, edge: CardEdge, radius: f32) -> E {
+    let corners = edge.corners(radius);
+    row.rounded_tl(corners.top_left)
+        .rounded_tr(corners.top_right)
+        .rounded_br(corners.bottom_right)
+        .rounded_bl(corners.bottom_left)
+}
+
 /// The hairline between two rows of a card. It starts at the rows' text, so the card's edge stays clean.
 pub fn card_rule(palette: Palette) -> Div {
     div().h(px(1.)).ml(px(16.)).bg(palette.border)
@@ -724,13 +741,15 @@ fn icon_tile_frame(palette: Palette) -> Div {
 }
 
 /// A card row that opens another page: its icon, its name over one line of detail, and a chevron, or "Browser" and an
-/// arrow when the page opens in the browser. The whole row is the target; hover fills it.
+/// arrow when the page opens in the browser. The whole row is the target; hover fills it, with the corners `edge`
+/// shares with its card.
 pub fn nav_row(
     id: impl Into<ElementId>,
     icon_name: Lucide,
     title: impl Into<SharedString>,
     detail: impl Into<SharedString>,
     in_browser: bool,
+    edge: CardEdge,
     palette: Palette,
 ) -> Stateful<Div> {
     let end = if in_browser {
@@ -744,7 +763,7 @@ pub fn nav_row(
     } else {
         h_flex().flex_none().child(icon(Lucide::ChevronRight, palette.faint))
     };
-    focusable(card_row().id(id), palette)
+    card_focusable(card_edge(card_row(), edge).id(id), palette)
         .cursor_pointer()
         .hover(|style| style.bg(palette.hover))
         .active(|style| style.opacity(PRESSED))
@@ -965,18 +984,7 @@ pub fn dollars(value: &serde_json::Value) -> String {
     }
 }
 
-/// A count with thousands split: `12,340`.
-pub fn count(value: u64) -> String {
-    let digits = value.to_string();
-    let mut out = String::new();
-    for (ix, digit) in digits.chars().enumerate() {
-        if ix > 0 && (digits.len() - ix) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
-}
+pub(crate) use crate::ui::format::count;
 
 /// A text field of a JSON object, or empty.
 pub fn text<'a>(value: &'a serde_json::Value, key: &str) -> &'a str {

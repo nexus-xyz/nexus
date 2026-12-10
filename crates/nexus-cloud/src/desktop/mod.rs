@@ -51,6 +51,7 @@
 pub mod files;
 pub mod gateway;
 pub mod history;
+pub mod sessions;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -60,6 +61,9 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
+use nexus_credentials::machine_ssh_key::KEY_FILE;
+use nexus_credentials::person_github::KEYCHAIN_ACCOUNT as GITHUB_ACCOUNT;
+use nexus_credentials::plan_sign_in::{ANTHROPIC_ACCOUNT as CLAUDE_ACCOUNT, looks_like_setup_token};
 use nexus_desktop_core::secrets::Vault;
 use nexus_desktop_core::settings::{MachineSetting, Settings};
 use nexus_remote::activity;
@@ -68,9 +72,9 @@ use nexus_remote::forward::{self, Forwards};
 use nexus_remote::install::{Fetch, Installer, Source, parse};
 use nexus_remote::machine::{Backoff, Link, OpenError, Opened, Reached, Remote, Sink, SocketOpened, SshLink, Status};
 use nexus_remote::ssh::{Target, ssh_error};
-use nexus_workbench::cloud_agent::cloud_agent;
+use nexus_workbench::cloud_agent::plan_sign_in_env;
 use nexus_workbench::event::SessionAgent;
-use nexus_workbench::process::async_command;
+use nexus_workbench::process::{async_command, usual_dirs};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
@@ -80,8 +84,7 @@ use crate::link::{CloudLink, PLAYWRIGHT_MCP, Progress, Provision, WAKE_DEADLINE,
 use crate::{Error as CloudError, Machine, Provider, State as ProviderState, wait_ready};
 use gateway::{GatewayCloud, GatewayMachine, Unavailable};
 
-/// The two sign-ins' keychain accounts, their hints and the token check, shared with every desktop shell.
-pub use nexus_desktop_core::cloud::{CLAUDE_ACCOUNT, GITHUB_ACCOUNT, hint, looks_like_setup_token};
+pub use nexus_desktop_core::cloud::hint;
 
 /// The keychain account an older app kept machine `id`'s stop-only key in; removed when the machine is forgotten.
 fn old_stop_account(id: &str) -> String {
@@ -300,6 +303,36 @@ pub struct CloudProgress {
     pub step: CloudStep,
     pub detail: Option<String>,
     pub error: Option<String>,
+    /// Gateway's code when Gateway refused the step (`cloud_trial_limit`), so the app words it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+/// Why a step failed: its words, and Gateway's code when Gateway refused it.
+struct Failure {
+    message: String,
+    code: Option<String>,
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Failure {
+        Failure { message, code: None }
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(message: &str) -> Failure {
+        message.to_string().into()
+    }
+}
+
+impl From<CloudError> for Failure {
+    fn from(error: CloudError) -> Failure {
+        Failure {
+            code: error.code().map(str::to_string),
+            message: error.to_string(),
+        }
+    }
 }
 
 /// A repository a session can clone (`CloudRepo`).
@@ -374,7 +407,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Options {
         Options {
-            local_gh: PathBuf::from("gh"),
+            local_gh: local_gh(&usual_dirs(std::env::var_os("HOME").map(PathBuf::from).as_deref())),
             backoff: Backoff::default(),
             poll: Duration::from_secs(30),
             sync_fresh: Duration::from_secs(15),
@@ -382,6 +415,17 @@ impl Default for Options {
             wake_wait: WAKE_DEADLINE + Duration::from_secs(120),
         }
     }
+}
+
+/// This computer's `gh`: the first of `dirs` (the usual install folders) that has it, since an app started from the
+/// Dock or Finder does not get the login shell's `PATH` and so misses Homebrew's folder. Else plain `gh`, found on
+/// `PATH`.
+fn local_gh(dirs: &[PathBuf]) -> PathBuf {
+    let name = if cfg!(windows) { "gh.exe" } else { "gh" };
+    dirs.iter()
+        .map(|dir| dir.join(name))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from("gh"))
 }
 
 /// How a machine's host is reached.
@@ -575,13 +619,13 @@ pub fn playwright_config() -> String {
 }
 
 /// The machine's `agent.env` from the plan sign-ins kept on this device, or None with none. One line per agent plan,
-/// named by the agent's `CloudAgent::token_var` (nexus-host's `agent_files::plan_credential` reads the same names).
+/// named by the agent's plan credential (nexus-host's `agent_files::plan_credential` reads the same names).
 /// Only Claude's today: a ChatGPT plan never goes to a cloud machine until Nexus can use Sign in with ChatGPT, and then
 /// its token is one more line here.
 pub fn agent_env(claude: Option<String>) -> Option<String> {
     let lines: String = [(SessionAgent::Claude, claude)]
         .into_iter()
-        .filter_map(|(agent, value)| Some((cloud_agent(agent).token_var()?, value?)))
+        .filter_map(|(agent, value)| Some((plan_sign_in_env(agent)?, value?)))
         .map(|(key, value)| format!("{key}={}\n", value.trim()))
         .collect();
     (!lines.is_empty()).then_some(lines)
@@ -730,9 +774,46 @@ echo "user=$(gh api user -q .login 2>/dev/null)"
 echo "token=$(gh auth token --hostname github.com 2>/dev/null)"
 "#;
 
+/// [`GH_LOGIN`] with [`crate::link::GIT_CREDENTIAL_FLAG`] on: `gh` keeps the sign-in in a folder of its own in the
+/// machine's memory (`$XDG_RUNTIME_DIR`, else `/dev/shm`), never on its disk, and the folder goes when the sign-in
+/// fails or is stopped. [`GH_TAKE_TOKEN`] reads it once, for the app's keychain, and removes it. The machine's own
+/// `gh` and git are left as they are: the next connect sets the machine up (`crate::link::Provision`).
+const GH_LOGIN_IN_MEMORY: &str = r#"export GH_NO_UPDATE_NOTIFIER=1 BROWSER=true
+d="${XDG_RUNTIME_DIR:-}"; { [ -n "$d" ] && [ -d "$d" ] && [ -w "$d" ]; } || d=/dev/shm
+export GH_CONFIG_DIR="$d/nexus-gh-sign-in"
+rm -rf "$GH_CONFIG_DIR"
+(umask 077 && mkdir -p "$GH_CONFIG_DIR") || { echo "X No folder in memory for the GitHub sign-in."; exit 1; }
+trap 'rm -rf "$GH_CONFIG_DIR"; exit 1' HUP INT TERM
+gh auth login --hostname github.com --git-protocol https --web 2>&1
+s=$?
+[ "$s" -eq 0 ] || rm -rf "$GH_CONFIG_DIR"
+exit "$s"
+"#;
+
+/// After [`GH_LOGIN_IN_MEMORY`]: who it is and the token, for the app's keychain; then the folder goes.
+const GH_TAKE_TOKEN: &str = r#"export GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
+d="${XDG_RUNTIME_DIR:-}"; { [ -n "$d" ] && [ -d "$d" ] && [ -w "$d" ]; } || d=/dev/shm
+export GH_CONFIG_DIR="$d/nexus-gh-sign-in"
+echo "user=$(gh api user -q .login 2>/dev/null)"
+echo "token=$(gh auth token --hostname github.com 2>/dev/null)"
+rm -rf "$GH_CONFIG_DIR"
+"#;
+
+/// The scripts of GitHub's device sign-in on a machine: the sign-in, then what reads its result.
+fn gh_sign_in_scripts(git_credential: bool) -> (&'static str, &'static str) {
+    if git_credential {
+        (GH_LOGIN_IN_MEMORY, GH_TAKE_TOKEN)
+    } else {
+        (GH_LOGIN, GH_SETUP_GIT)
+    }
+}
+
 /// The repositories the machine's `gh` can see, the person's and their organizations', two pages of the most
 /// recently pushed.
 const GH_REPOS: &str = r#"export GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
+if [ -f "${NEXUS_HOST_DIR:-$HOME/.nexus/host}/gh-credential" ]; then
+  export PATH="$HOME/.local/bin:$PATH"
+fi
 for page in 1 2; do
   gh api "user/repos?affiliation=owner,collaborator,organization_member&sort=pushed&per_page=100&page=$page" \
     --jq '.[] | [.full_name, .html_url, (.private | tostring), (.pushed_at // "")] | @tsv' || exit 1
@@ -1012,22 +1093,29 @@ impl Cloud {
 
     /// Asks Gateway for the machine of new session `session_id` (`t_<request id>`), saves it and returns it at once; it
     /// starts in the background (`cloud:progress`). Asked again for the same session, Gateway answers the same machine.
-    pub async fn create(&self, session_id: &str, title: &str) -> Result<MachineView, String> {
+    pub async fn create(&self, session_id: &str, title: &str) -> Result<MachineView, CloudError> {
         self.create_for(session_id, title, None).await
     }
 
     /// The same, for a session that clones `repo`: Gateway may start its machine from a saved copy of it.
-    pub async fn create_for(&self, session_id: &str, title: &str, repo: Option<&str>) -> Result<MachineView, String> {
+    /// A refusal keeps Gateway's code, so the app can say why.
+    pub async fn create_for(
+        &self,
+        session_id: &str,
+        title: &str,
+        repo: Option<&str>,
+    ) -> Result<MachineView, CloudError> {
         let inner = &self.inner;
-        let owner = inner.owner()?;
+        let owner = inner.owner().map_err(CloudError::Other)?;
         let session_id = session_id.trim();
-        if !session_id.starts_with("t_") || !gateway::valid_id(session_id) {
-            return Err(format!("{session_id:?} is not a session id."));
+        // The desktop's own session id (`t_`), not Gateway's (`cs_`): it goes in a machine's path.
+        if !session_id.starts_with("t_") || !gateway::valid_machine_id(session_id) {
+            return Err(CloudError::Other(format!("{session_id:?} is not a session id.")));
         }
         // A sync waits, so it never forgets the machine between Gateway's answer and the save.
         let _sync = inner.sync_lock.lock().await;
         // Asked after the wait: a sign-in that changed meanwhile asks Gateway for nothing.
-        let gateway = inner.provider(owner)?;
+        let gateway = inner.provider(owner).map_err(CloudError::Other)?;
         // The person's own GitHub sign-in for the machines: Gateway gives the saved copy only to a person GitHub lets
         // read the repository, and asks GitHub that with it. Without one, the machine clones as before.
         let github = repo
@@ -1036,22 +1124,19 @@ impl Cloud {
         let made = gateway
             .create_machine(session_id, title, repo, github.as_deref())
             .await
-            .map_err(|error| {
-                inner.refused(owner, &error);
-                error.to_string()
-            })?;
+            .inspect_err(|error| inner.refused(owner, error))?;
         // An answer for a sign-in the person left saves nothing.
         inner
             .while_owner(owner, || {
                 inner.set_unavailable(None);
-                let machine = inner.add(&made, repo)?;
+                let machine = inner.add(&made, repo).map_err(CloudError::Other)?;
                 let live = inner.live_of(&machine.id);
                 if !live.creating() && live.remote().is_none() {
                     inner.spawn_bring_up(owner, &machine.id, &live);
                 }
                 Ok(inner.view(machine))
             })
-            .ok_or_else(|| CHANGED.to_string())?
+            .ok_or_else(|| CloudError::Other(CHANGED.into()))?
     }
 
     /// Picks up a failed create or wake where it stopped.
@@ -1367,7 +1452,8 @@ impl Cloud {
         let owner = self.inner.owner()?;
         let target = self.awake_as(owner, id).await?;
         let live = self.inner.live_get(id).ok_or_else(|| CHANGED.to_string())?;
-        let mut command = target.command(GH_LOGIN, &[])?;
+        let (login, after) = gh_sign_in_scripts(crate::link::git_credential_on());
+        let mut command = target.command(login, &[])?;
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1434,7 +1520,7 @@ impl Cloud {
                 emit(json!({ "machine": machine, "state": "failed", "error": error }));
                 return;
             }
-            let setup = target.run(GH_SETUP_GIT, &[], None, Duration::from_secs(60)).await;
+            let setup = target.run(after, &[], None, Duration::from_secs(60)).await;
             let fields = setup.ok().map(|o| parse(&o.stdout)).unwrap_or_default();
             let user = fields.get("user").cloned().filter(|u| !u.is_empty());
             // The token comes back to this computer's keychain, so every new machine gets it.
@@ -2019,7 +2105,7 @@ impl Inner {
             cloud: Some(CloudSetting {
                 provider: machine.provider.clone(),
                 size: machine.size.clone(),
-                key: dir.join("id_ed25519"),
+                key: dir.join(KEY_FILE),
                 known_hosts: dir.join("known_hosts"),
                 state,
                 error: machine.error.clone().or(error),
@@ -2183,15 +2269,21 @@ impl Inner {
     /// Says a step of machine `id` on `cloud:progress`. A machine this device does not have (forgotten, or a sign-in
     /// the person left) says nothing.
     fn progress(&self, id: &str, step: CloudStep, detail: Option<&str>, error: Option<&str>) {
-        if self.setting(id).is_none() {
-            return;
-        }
-        let progress = CloudProgress {
+        self.say(CloudProgress {
             machine: id.to_string(),
             step,
             detail: detail.map(String::from),
             error: error.map(String::from),
-        };
+            code: None,
+        });
+    }
+
+    fn say(&self, progress: CloudProgress) {
+        let id = progress.machine.as_str();
+        if self.setting(id).is_none() {
+            return;
+        }
+        let step = progress.step;
         if let Some(live) = self.live_get(id) {
             if let Ok(mut last) = live.step.lock() {
                 *last = Some(step);
@@ -2205,18 +2297,24 @@ impl Inner {
     }
 
     /// A step failed: said on `cloud:progress`, kept for a call waiting on it.
-    fn fail(&self, id: &str, step: CloudStep, error: impl Into<String>) -> String {
-        let error = error.into();
-        self.progress(id, step, None, Some(&error));
+    fn fail(&self, id: &str, step: CloudStep, failure: impl Into<Failure>) -> String {
+        let Failure { message, code } = failure.into();
+        self.say(CloudProgress {
+            machine: id.to_string(),
+            step,
+            detail: None,
+            error: Some(message.clone()),
+            code,
+        });
         if let Some(live) = self.live_get(id) {
-            live.set_failed(Some(error.clone()));
+            live.set_failed(Some(message.clone()));
         }
-        error
+        message
     }
 
     /// [`Inner::fail`] for a step of sign-in `owner`: once another sign-in replaced it, nothing is said or kept (the
     /// same machine may be listed again for the new one), and the step only ends.
-    fn fail_as(&self, owner: Owner, id: &str, step: CloudStep, error: impl Into<String>) -> String {
+    fn fail_as(&self, owner: Owner, id: &str, step: CloudStep, error: impl Into<Failure>) -> String {
         if self.owns(owner) {
             self.fail(id, step, error)
         } else {
@@ -2381,6 +2479,7 @@ impl Inner {
             git_name: git("user.name").await,
             git_email: git("user.email").await,
             github_token: secrets.github,
+            git_credential: crate::link::git_credential_on(),
             claude_md: Some(AGENT_INSTRUCTIONS.into()),
         })
     }
@@ -2402,7 +2501,7 @@ impl Inner {
     fn stop(&self, owner: Owner, id: &str, step: CloudStep, error: CloudError) -> OpenError {
         OpenError {
             heals: error.heals(),
-            message: self.fail_as(owner, id, step, error.to_string()),
+            message: self.fail_as(owner, id, step, error),
         }
     }
 
@@ -2669,6 +2768,14 @@ impl Inner {
                 id,
                 CloudStep::Setup,
                 Some("GitHub did not take the saved sign-in on the machine; connect GitHub again in Settings"),
+                None,
+            );
+        }
+        if fields.get("ghCredential").map(String::as_str) == Some("failed") {
+            self.progress(
+                id,
+                CloudStep::Setup,
+                Some("GitHub CLI could not use the machine credential"),
                 None,
             );
         }

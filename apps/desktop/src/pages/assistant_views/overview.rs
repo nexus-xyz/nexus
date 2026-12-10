@@ -1,5 +1,5 @@
 //! Settings › Assistant: what the Assistant knows and does, one row per view. A row opens its view inside Settings;
-//! "Open the Assistant" opens its chat. The pause is Privacy's own: the same read, dialog, words and paused bar
+//! "Open Nexus" opens its chat. The pause is Privacy's own: the same read, dialog, words and paused bar
 //! (`privacy.rs`), drawn here as a settings row.
 
 use std::rc::Rc;
@@ -15,8 +15,8 @@ use nexus_desktop_core::agent_privacy as words;
 
 /// The page's line under its title.
 pub const LEDE: &str = "Your Nexus: what it knows and what it does without asking.";
-const PAUSE_TITLE: &str = "Pause the Assistant";
-const PAUSE_DETAIL: &str = "Every errand, watch, brief and message stops at once. Nothing is deleted.";
+const PAUSE_TITLE: &str = "Pause Nexus";
+const PAUSE_DETAIL: &str = "Every task, watch, brief and message stops at once. Nothing is deleted.";
 
 /// Open one of the parts inside Settings.
 pub type OpenPart = Rc<dyn Fn(Part, &mut Window, &mut App)>;
@@ -89,7 +89,7 @@ impl Render for OverviewPage {
                 .or_else(|| status.map(|status| ui::footnote(status.to_string(), palette).into_any_element()));
             (pause, said, page.dialog(palette, cx))
         });
-        let rows = Part::ALL.map(|part| {
+        let rows = Part::ALL.into_iter().enumerate().map(|(ix, part)| {
             let open = self.open_part.clone();
             Some(
                 ui::nav_row(
@@ -98,6 +98,7 @@ impl Render for OverviewPage {
                     part.title(),
                     part.description(),
                     false,
+                    ui::CardEdge::of(ix, Part::ALL.len()),
                     palette,
                 )
                 .on_click(move |_, window, cx| open(part, window, cx))
@@ -111,7 +112,7 @@ impl Render for OverviewPage {
             .child(ui::lead(LEDE, palette))
             .child(
                 h_flex().child(
-                    ui::button("assistant-settings-open", "Open the Assistant →", palette)
+                    ui::button("assistant-settings-open", "Open Nexus →", palette)
                         .on_click(move |_, window, cx| open_chat(window, cx)),
                 ),
             )

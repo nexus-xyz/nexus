@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { AGENT_MAX_CHARS } from "@nexus/kit";
 import { describe, expect, it } from "vitest";
-import { askNexusHref, askNexusLabel, handedWords } from "./assistant-handoff";
+import { askNexusHref, handedWords } from "./assistant-handoff";
 import { clock, greetingOf, NOT_SENT, nextQueued, QUEUED, receiptAfter, receiptAfterFailure, receiptLine, SENDING, type Receipt } from "./assistant-thread";
 
 // The thread's send states: Not sent · Retry, and what waits while offline. A session transcript shows no Delivered
@@ -48,10 +48,8 @@ describe("what waits for the connection", () => {
   });
 });
 
-describe("Ask Nexus in Search (A21·B e)", () => {
-  it("names the typed words and opens the Assistant with them", () => {
-    expect(askNexusLabel("  dinner friday ")).toBe("Ask Nexus “dinner friday”");
-    expect(askNexusLabel("   ")).toBeUndefined();
+describe("Handing words to the Assistant", () => {
+  it("opens the Assistant with the words", () => {
     expect(askNexusHref(" dinner ")).toEqual({ pathname: "/agent", params: { ask: "dinner" } });
     expect(askNexusHref("x".repeat(AGENT_MAX_CHARS + 5)).params.ask).toHaveLength(AGENT_MAX_CHARS);
   });
@@ -63,10 +61,13 @@ describe("Ask Nexus in Search (A21·B e)", () => {
     expect(handedWords(undefined)).toBeUndefined();
   });
 
-  it("is Search's first row, only with words typed and the Assistant in this build", () => {
+});
+
+describe("Search in the drawer", () => {
+  it("finds sessions only: no Ask Nexus row, settings, artifacts or other places", () => {
     const panel = readFileSync(new URL("./search-panel.tsx", import.meta.url), "utf8");
-    expect(panel).toContain("const label = agent ? askNexusLabel(query) : undefined;");
-    expect(panel).toContain("return [ask, ...sessions, native, settings, ...rest, places]");
-    expect(panel).toContain('if (item.kind === "ask") return onNavigate(askNexusHref(item.query));');
+    expect(panel).toContain('types: "chats"');
+    expect(panel).toContain('result.entity === "session"');
+    expect(panel).not.toMatch(/askNexus|findSettings|PLACES|"artifact"/);
   });
 });

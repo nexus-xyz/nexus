@@ -59,6 +59,22 @@ impl Engine {
             None => self.api.computer_list().await,
         }
     }
+    pub async fn computer_remove_from_list(
+        &self,
+        computer_id: String,
+    ) -> Result<nexus_workbench::computer::ListRemoval, String> {
+        match &self.service {
+            Some(remote) => {
+                Self::relay(
+                    remote,
+                    "wb_computer_remove_from_list",
+                    json!({"computerId":computer_id}),
+                )
+                .await
+            }
+            None => self.api.computer_remove_from_list(computer_id).await,
+        }
+    }
     pub async fn computer_request(
         &self,
         computer_id: String,
@@ -463,13 +479,19 @@ impl Engine {
     }
 
     /// Opens a pull request from the session's branch with `title` and `body`.
-    pub async fn pull_request(&self, thread_id: &str, title: &str, body: &str) -> Result<ThreadSummary, String> {
+    pub async fn pull_request(
+        &self,
+        thread_id: &str,
+        title: &str,
+        body: &str,
+        footer: Option<&nexus_workbench::attribution::PrFooter>,
+    ) -> Result<ThreadSummary, String> {
         match &self.service {
             Some(remote) => {
-                let args = json!({ "threadId": thread_id, "title": title, "body": body });
+                let args = json!({ "threadId": thread_id, "title": title, "body": body, "footer": footer });
                 Self::relay(remote, "wb_pull_request", args).await
             }
-            None => self.api.pull_request(thread_id, title, body).await,
+            None => self.api.pull_request(thread_id, title, body, footer).await,
         }
     }
 
@@ -567,6 +589,32 @@ impl Engine {
         match &self.service {
             Some(remote) => Self::relay(remote, "wb_thread_update", Self::args(args)).await,
             None => self.api.thread_update(args).await,
+        }
+    }
+
+    /// Records a voice call's end-of-call card in the session's log (`wb_voice_call`).
+    pub async fn voice_call(&self, thread_id: String, call: nexus_workbench::event::VoiceCall) -> Result<(), String> {
+        match &self.service {
+            Some(remote) => {
+                Self::relay::<Value>(remote, "wb_voice_call", json!({ "threadId": thread_id, "call": call }))
+                    .await
+                    .map(drop)
+            }
+            None => self.api.voice_call(thread_id, call).await.map(drop),
+        }
+    }
+
+    /// Records a purchase's receipt in the session's log (`wb_receipt`).
+    pub async fn receipt(&self, thread_id: String, receipt: nexus_workbench::event::Receipt) -> Result<(), String> {
+        match &self.service {
+            Some(remote) => Self::relay::<Value>(
+                remote,
+                "wb_receipt",
+                json!({ "threadId": thread_id, "receipt": receipt }),
+            )
+            .await
+            .map(drop),
+            None => self.api.receipt(thread_id, receipt).await.map(drop),
         }
     }
 
@@ -879,6 +927,34 @@ impl Engine {
                 Self::relay::<Value>(remote, "wb_project_update", args).await.map(drop)
             }
             None => self.api.project_update(project_id, pinned, archived).await.map(drop),
+        }
+    }
+
+    /// Rename a project in the list; its folder keeps its name.
+    pub async fn project_rename(&self, project_id: String, name: String) -> Result<(), String> {
+        match &self.service {
+            Some(remote) => {
+                let args = json!({ "projectId": project_id, "name": name });
+                Self::relay::<Value>(remote, "wb_project_rename", args).await.map(drop)
+            }
+            None => self.api.project_rename(project_id, name).await.map(drop),
+        }
+    }
+
+    /// Replace `gateway`'s automatic links to its projects (`nexus_workbench::project_links`).
+    pub async fn project_links_set(
+        &self,
+        gateway: String,
+        links: Vec<nexus_workbench::project_links::ProjectLink>,
+    ) -> Result<(), String> {
+        match &self.service {
+            Some(remote) => {
+                let args = json!({ "gateway": gateway, "links": links });
+                Self::relay::<Value>(remote, "wb_project_links_set", args)
+                    .await
+                    .map(drop)
+            }
+            None => self.api.project_links_set(gateway, links).await,
         }
     }
 

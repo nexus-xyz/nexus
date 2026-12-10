@@ -10,11 +10,15 @@
 #![allow(dead_code, unused_imports)]
 
 pub mod access;
+pub(crate) mod agent;
 pub mod fix;
+pub(crate) mod github_cli;
 pub mod line;
 pub mod locked;
+pub mod org_lock;
 pub mod plans_off;
 pub mod quiet;
+pub mod setting_locks;
 pub mod state;
 
 use std::rc::Rc;

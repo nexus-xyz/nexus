@@ -10,8 +10,9 @@ use nexus_client::config::{ManagedConfig, load_managed_config, managed_config_pa
 
 use crate::chat_width::ChatWidth;
 use crate::policy::{self, Policy};
+use nexus_workbench::event::SessionAgent;
 use nexus_workbench::session_choice::Preference;
-use nexus_workbench::{Limits, Subsessions, WatchNoticeLimit};
+use nexus_workbench::{Limits, SubsessionAgents, Subsessions, WatchNoticeLimit};
 use serde::{Deserialize, Serialize};
 
 /// Where a fresh install points before anyone changes it: production Nexus Gateway.
@@ -63,6 +64,10 @@ pub struct Settings {
     /// limit. A running Codex session keeps its account. Default false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotate_codex_accounts: Option<bool>,
+    /// The logins no session switches to near a limit, as `agent:account` ([`OWN_LOGIN`] for the agent's own login):
+    /// an account the person keeps for other work. Empty: every signed-in login takes part.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rotation_skips: Vec<String>,
     /// The agents (`claude`, `codex`) whose plan account the person chose themselves, in Settings or in "Choose your
     /// Claude account". With more than one login of an agent and no choice here, New session asks first: Nexus never
     /// picks one of several by itself.
@@ -77,6 +82,9 @@ pub struct Settings {
     /// sandbox, in every mode. Read as agy starts. Default false ([`Settings::antigravity_sandboxed`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub antigravity_sandbox: Option<bool>,
+    /// Whether OpenCode may run the built-in Nexus server's read-only tools without asking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opencode_allow_mcp_reads: Option<bool>,
     /// Whether Code sessions show a system notification when they finish or need the person. Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_notifications: Option<bool>,
@@ -152,6 +160,10 @@ pub struct Settings {
         deserialize_with = "lenient_keep_awake_sessions"
     )]
     pub keep_awake_sessions: std::collections::BTreeMap<String, crate::keep_awake::SessionAwake>,
+    /// "Keep this computer awake while Remote control is on" (Settings › Keep awake). Off unless the person turned it
+    /// on; on a laptop it holds only while on power.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_awake_remote_control: Option<bool>,
     /// The Code workbench's remote machines (src/machines.rs): servers reached over SSH, and cloud machines the app
     /// started (src/cloud.rs). "This computer" is not listed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -202,6 +214,10 @@ pub struct Settings {
     /// ([`Settings::cross_project_subsessions_on`]); written only once the person changed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cross_project_subsessions: Option<bool>,
+    /// The person's per-agent switches in Settings › Subsessions, by agent id (`antigravity`): whether an agent may
+    /// start sessions of it. An agent not here keeps its default ([`SubsessionAgents::default`]: all but Antigravity).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub subsession_agents: BTreeMap<String, bool>,
     /// The Gateways signed in to before, other than the current one (`gateway_url`, whose organization and kind are
     /// `org` and `kind`). Settings lists them to switch back without signing in again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -210,8 +226,8 @@ pub struct Settings {
     /// (src/pr_watch.rs), by session id, with how many times it was.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pull_request_wakes: BTreeMap<String, AutoWake>,
-    /// The agent API's base URL for the agent pane (src/agent.rs); `NEXUS_AGENTS_API_URL` wins. None: the pane says
-    /// the agent is not available here.
+    /// The agent API's base URL for the agent pane (nexus-desktop-models' agent.rs); `NEXUS_AGENTS_API_URL` wins.
+    /// None: the pane says the agent is not available here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agents_api_url: Option<String>,
     /// How wide the conversation and the composer are (Settings › Appearance; [`crate::chat_width`]). None: the
@@ -222,6 +238,14 @@ pub struct Settings {
         deserialize_with = "lenient_chat_width"
     )]
     pub chat_width: Option<ChatWidth>,
+    /// The "Made with Nexus" footer on pull requests Nexus opens from a session: `off` (the default),
+    /// `ownRepos` (only repositories the person owns) or `always`. A value that does not read is off.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_pr_footer"
+    )]
+    pub pr_footer: Option<PrFooterMode>,
     /// The interface's language as a locale code (`es`, `pt-BR`; Settings › Appearance, the GPUI app's `i18n.rs`).
     /// None: the computer's language when the app has it, else English.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -239,9 +263,23 @@ pub struct Settings {
     /// (`follow-edits`). Default true ([`Settings::follows_edits`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow_edits: Option<bool>,
+    /// "Show replies" (Settings › Appearance): `paragraph`, `whole` or `word`. None, or a value that does not read, is
+    /// the default, paragraph by paragraph ([`Settings::reply_streaming`]).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_reply_streaming"
+    )]
+    pub reply_streaming: Option<nexus_workbench::reply_stream::ReplyStreaming>,
 }
 
 impl Settings {
+    /// "Show replies": how an agent's reply appears while it writes it. Paragraph by paragraph unless the person
+    /// chose another.
+    pub fn reply_streaming(&self) -> nexus_workbench::reply_stream::ReplyStreaming {
+        self.reply_streaming.unwrap_or_default()
+    }
+
     /// "Follow the agent's edits" (Settings › App): on unless the person turned it off.
     pub fn follows_edits(&self) -> bool {
         self.follow_edits.unwrap_or(true)
@@ -256,6 +294,11 @@ impl Settings {
     pub fn keep_awake_options(&self) -> crate::keep_awake::KeepAwake {
         self.keep_awake_options.unwrap_or_default()
     }
+
+    /// "Keep this computer awake while Remote control is on": off unless the person turned it on.
+    pub fn keeps_awake_for_remote_control(&self) -> bool {
+        self.keep_awake_remote_control.unwrap_or(false)
+    }
 }
 
 /// [`Settings::org_accounts`]' name for an agent's own login.
@@ -265,6 +308,24 @@ pub const OWN_LOGIN: &str = "own";
 pub type AgentAccountSetter = fn(&mut Settings, Option<String>);
 
 impl Settings {
+    /// The accounts of `agent` the person left out of switching ([`Settings::rotation_skips`]), None for its own login.
+    pub fn rotation_skips_of(&self, agent: &str) -> Vec<Option<String>> {
+        self.rotation_skips
+            .iter()
+            .filter_map(|key| key.strip_prefix(agent)?.strip_prefix(':'))
+            .map(|account| (account != OWN_LOGIN).then(|| account.to_string()))
+            .collect()
+    }
+
+    /// Leaves `account` of `agent` (None: its own login) out of switching, or puts it back.
+    pub fn set_rotation_skip(&mut self, agent: &str, account: Option<&str>, skip: bool) {
+        let key = format!("{agent}:{}", account.unwrap_or(OWN_LOGIN));
+        self.rotation_skips.retain(|each| *each != key);
+        if skip {
+            self.rotation_skips.push(key);
+        }
+    }
+
     /// The account `org` chose for `agent`: `Some(None)` for its own login, `None` when it chose none yet.
     pub fn org_account(&self, org: &str, agent: &str) -> Option<Option<String>> {
         let pick = self.org_accounts.get(org)?.get(agent)?;
@@ -342,6 +403,10 @@ impl Settings {
     /// Antigravity's Sandbox switch: off unless the person turned it on.
     pub fn antigravity_sandboxed(&self) -> bool {
         self.antigravity_sandbox.unwrap_or(false)
+    }
+
+    pub fn opencode_allows_mcp_reads(&self) -> bool {
+        self.opencode_allow_mcp_reads.unwrap_or(false)
     }
 
     /// Make `to` the current Gateway. `from`, the current one, is kept in `gateways` when it is signed in, and `to`'s
@@ -633,6 +698,47 @@ fn lenient_keep_awake_sessions<'de, D: serde::Deserializer<'de>>(
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
+/// Whether new pull requests carry the Nexus footer, and where (`Settings::pr_footer`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PrFooterMode {
+    #[default]
+    Off,
+    OwnRepos,
+    Always,
+}
+
+fn lenient_pr_footer<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<PrFooterMode>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok().flatten())
+}
+
+impl Settings {
+    /// What a new pull request carries: nothing while off, else the footer, limited to the person's own repositories
+    /// in `ownRepos`. `handle` is the person's handle when the app knows it, for the link's `via`.
+    pub fn pr_footer_for(&self, handle: Option<&str>) -> Option<nexus_workbench::attribution::PrFooter> {
+        let own_repos_only = match self.pr_footer.unwrap_or_default() {
+            PrFooterMode::Off => return None,
+            PrFooterMode::OwnRepos => true,
+            PrFooterMode::Always => false,
+        };
+        let link = nexus_workbench::attribution::footer_link(handle);
+        Some(nexus_workbench::attribution::PrFooter {
+            text: nexus_workbench::attribution::footer_text(&link),
+            own_repos_only,
+        })
+    }
+}
+
+fn lenient_reply_streaming<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<nexus_workbench::reply_stream::ReplyStreaming>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .and_then(nexus_workbench::reply_stream::ReplyStreaming::parse))
+}
+
 fn lenient_chat_width<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<ChatWidth>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).ok().flatten())
@@ -763,8 +869,20 @@ impl Settings {
         self.cross_project_subsessions = Some(on);
     }
 
+    /// The person's choice for `agent` in Settings › Subsessions, as the page saves it.
+    pub fn set_subsession_agent(&mut self, agent: SessionAgent, on: bool) {
+        self.subsession_agents.insert(agent.as_str().to_string(), on);
+    }
+
     /// The workbench settings for subsessions and watched command wake-ups.
     pub fn subsessions(&self) -> Subsessions {
+        let agents = self
+            .subsession_agents
+            .iter()
+            .filter_map(|(id, on)| Some((SessionAgent::parse(id)?, *on)))
+            .fold(SubsessionAgents::default(), |agents, (agent, on)| {
+                agents.with(agent, on)
+            });
         Subsessions {
             on: self.subsessions_on(),
             first_start: self.subsessions_first_start.unwrap_or_default(),
@@ -772,6 +890,7 @@ impl Settings {
             watch_notice_limit: self.watch_notice_limit,
             cross_agent_off: !self.cross_agent_subsessions_on(),
             cross_project_on: self.cross_project_subsessions_on(),
+            agents,
         }
     }
 }
@@ -1259,6 +1378,31 @@ mod tests {
         }
     }
 
+    /// A file written before the per-agent switches keeps Antigravity off for subsessions. Only a switch the person
+    /// changed is written, it reaches the engine, and an agent id this build does not know is kept but ignored.
+    #[test]
+    fn subsession_agents_keep_antigravity_off_until_turned_on() {
+        let older: Settings =
+            serde_json::from_str(r#"{"subsessions":true}"#).expect("a file without the switches reads");
+        assert_eq!(older.subsessions().agents, SubsessionAgents::default());
+        assert!(!older.subsessions().agents.allows(SessionAgent::Antigravity));
+        let mut set = Settings::default();
+        set.set_subsession_agent(SessionAgent::Antigravity, true);
+        set.set_subsession_agent(SessionAgent::Codex, false);
+        let saved = serde_json::to_value(&set).expect("the settings serialize");
+        assert_eq!(
+            saved,
+            serde_json::json!({ "subsessionAgents": { "antigravity": true, "codex": false } })
+        );
+        let mut again: Settings = serde_json::from_value(saved).expect("the setting reads");
+        assert_eq!(again, set, "it round-trips");
+        let agents = again.subsessions().agents;
+        assert!(agents.allows(SessionAgent::Antigravity) && agents.allows(SessionAgent::Claude));
+        assert!(!agents.allows(SessionAgent::Codex));
+        again.subsession_agents.insert("gemini".into(), false);
+        assert_eq!(again.subsessions().agents, agents, "an unknown agent changes nothing");
+    }
+
     #[test]
     fn watch_notice_limit_defaults_and_round_trips() {
         use serde_json::json;
@@ -1325,6 +1469,7 @@ mod tests {
                 watch_notice_limit: WatchNoticeLimit::default(),
                 cross_agent_off: false,
                 cross_project_on: true,
+                agents: SubsessionAgents::default(),
             }
         );
         assert_eq!(
@@ -1409,6 +1554,24 @@ mod tests {
         std::fs::write(&path, r#"{"org": "acme", "orchestration": {"maxStarts": "lots"}}"#).expect("write");
         assert_eq!(load(&path).org.as_deref(), Some("acme"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_pull_request_footer_is_off_unless_chosen_and_a_bad_value_is_off() {
+        let read = |json: &str| serde_json::from_str::<Settings>(json).expect("settings");
+        assert_eq!(read("{}").pr_footer_for(None), None);
+        assert_eq!(read(r#"{"prFooter":"nonsense"}"#).pr_footer_for(None), None);
+        assert_eq!(read(r#"{"prFooter":"off"}"#).pr_footer_for(None), None);
+        let own = read(r#"{"prFooter":"ownRepos"}"#)
+            .pr_footer_for(Some("maya"))
+            .expect("own repos footer");
+        assert!(own.own_repos_only);
+        assert_eq!(own.text, "Made with Nexus · https://nexus.inc?via=maya");
+        let always = read(r#"{"prFooter":"always"}"#)
+            .pr_footer_for(None)
+            .expect("always footer");
+        assert!(!always.own_repos_only);
+        assert_eq!(always.text, "Made with Nexus · https://nexus.inc");
     }
 
     #[test]
@@ -1565,5 +1728,27 @@ mod tests {
         assert_eq!(load(&path), settings);
         assert_eq!(load(&dir.join("missing.json")), Settings::default());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn show_replies_reads_leniently_and_defaults_to_paragraphs() {
+        use nexus_workbench::reply_stream::ReplyStreaming;
+        let read = |json: serde_json::Value| serde_json::from_value::<Settings>(json).expect("reads");
+        assert_eq!(read(serde_json::json!({})).reply_streaming(), ReplyStreaming::Paragraph);
+        assert_eq!(
+            read(serde_json::json!({ "replyStreaming": "word" })).reply_streaming(),
+            ReplyStreaming::Word
+        );
+        // An older or unknown value is the default, and the rest of the file still reads.
+        let old = read(serde_json::json!({ "replyStreaming": "token", "org": "acme" }));
+        assert_eq!((old.reply_streaming, old.org.as_deref()), (None, Some("acme")));
+        let whole = Settings {
+            reply_streaming: Some(ReplyStreaming::Whole),
+            ..Settings::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&whole).unwrap_or_default()["replyStreaming"],
+            serde_json::json!("whole")
+        );
     }
 }

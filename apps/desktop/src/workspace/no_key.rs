@@ -68,10 +68,9 @@ pub(super) fn add_key(provider: &str) -> Fix {
 }
 
 impl Workspace {
-    fn org_label(&self) -> String {
+    fn org_label(&self, cx: &App) -> String {
         self.org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .map(|account| account.org_name.clone())
             .unwrap_or_default()
     }
@@ -107,7 +106,7 @@ impl Workspace {
 
     /// The strip's line: "Use Max plan" when a plan can start it, and "Add key".
     pub(super) fn no_key_line(&self, no_key: &NoKey, cx: &mut Context<Self>) -> SetupLine {
-        let org = self.org_label();
+        let org = self.org_label(cx);
         let mut line = SetupLine::new(START, Lucide::KeyRound, what(&org, &no_key.provider));
         if let Some(plan) = &no_key.plan {
             let this = cx.entity().downgrade();
@@ -130,8 +129,8 @@ impl Workspace {
     }
 
     /// The New session's missing key, if that is what blocks it.
-    pub(super) fn start_no_key(&self) -> Option<NoKey> {
-        self.start_blocker_items()
+    pub(super) fn start_no_key(&self, cx: &App) -> Option<NoKey> {
+        self.start_blocker_items(cx)
             .iter()
             .find_map(|item| item.no_key().cloned())
     }
@@ -139,7 +138,7 @@ impl Workspace {
     /// Send was pressed while the key is missing: hold it, and send it once the key lands. False when something else
     /// blocks the start.
     pub(super) fn hold_for_key(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(no_key) = self.start_no_key() else {
+        let Some(no_key) = self.start_no_key(cx) else {
             return false;
         };
         let start: FixKey = START.into();
@@ -177,7 +176,7 @@ impl Workspace {
                 if let Some(runner) = &workspace.runner {
                     runner.load_access();
                 }
-                if chat && matches!(workspace.view, View::Chat) && workspace.chat_waits_for_key() {
+                if chat && matches!(workspace.view, View::Chat) && workspace.chat_waits_for_key(cx) {
                     workspace.retry(cx);
                 }
             });
@@ -191,15 +190,16 @@ impl Workspace {
     /// send updates this workspace.
     pub(super) fn key_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let start: FixKey = START.into();
-        if !state::waiting(&start, cx) || !matches!(self.view, View::NewCode) || self.start_no_key().is_some() {
+        if !state::waiting(&start, cx) || !matches!(self.view, View::NewCode) || self.start_no_key(cx).is_some() {
             return;
         }
         window.defer(cx, move |window, cx| setup::done(&start, window, cx));
     }
 
     /// The last chat answer was refused for a missing key.
-    fn chat_waits_for_key(&self) -> bool {
-        self.entries
+    fn chat_waits_for_key(&self, cx: &App) -> bool {
+        self.open_chat
+            .entries(cx)
             .last()
             .and_then(|entry| entry.error.as_ref())
             .is_some_and(|error| crate::pay_notice::missing_key(error).is_some())
@@ -214,7 +214,7 @@ impl Workspace {
 
     /// A refused chat answer's line, in place of its red error: "Add key" and, under the last answer, Try again.
     pub(super) fn chat_no_key_line(&self, provider: &str, last: bool, cx: &mut Context<Self>) -> SetupLine {
-        let org = self.org_label();
+        let org = self.org_label(cx);
         let mut line = SetupLine::new(CHAT, Lucide::KeyRound, what(&org, provider)).fix("Add key", add_key(provider));
         if last {
             let this = cx.entity().downgrade();
@@ -292,7 +292,7 @@ mod tests {
                 models: None,
                 problem: None,
             }];
-            let no_key = workspace.start_no_key().expect("the missing key blocks the start");
+            let no_key = workspace.start_no_key(cx).expect("the missing key blocks the start");
             assert_eq!(no_key.provider, "Anthropic");
             assert_eq!(no_key.plan, None, "plans are off");
             let palette = Palette::for_choice(ThemeChoice::Dark, gpui_kit::WindowAppearance::Dark);
@@ -300,13 +300,18 @@ mod tests {
 
             workspace
                 .composer
+                .text
                 .update(cx, |input, cx| input.set_value("Profile the decoder", window, cx));
-            workspace.composer_empty = false;
+            workspace.composer.edit(cx, |composer, _| composer.empty = false);
             workspace.submit_code("Profile the decoder".into(), false, window, cx);
-            assert_eq!(workspace.composer_note, None, "the line is the item: no note under it");
+            assert_eq!(
+                workspace.composer.state(cx).note,
+                None,
+                "the line is the item: no note under it"
+            );
             assert!(state::waiting(&START.into(), cx));
             assert!(state::waiting(&providers::key_added("anthropic"), cx));
-            assert_eq!(workspace.composer.read(cx).value().as_ref(), "Profile the decoder");
+            assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "Profile the decoder");
 
             // Still no key: nothing goes.
             workspace.key_check(window, cx);
@@ -317,7 +322,7 @@ mod tests {
             workspace.code_form.access = Some(access(
                 json!({ "route": "gateway", "access": "byok", "available": true }),
             ));
-            assert!(workspace.start_no_key().is_none());
+            assert!(workspace.start_no_key(cx).is_none());
             workspace.key_check(window, cx);
         });
         cx.run_until_parked();

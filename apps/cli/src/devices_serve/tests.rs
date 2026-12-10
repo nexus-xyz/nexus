@@ -9,7 +9,9 @@ use base64::Engine as _;
 use nexus_client::e2e::{self, DeviceKey};
 use nexus_workbench::computer::Invitation;
 use nexus_workbench::session_sync::Identity;
-use nexus_workbench::session_sync::control_loop::{device_grants, revoke_device_grant, set_cli_control};
+use nexus_workbench::session_sync::control_loop::{
+    device_grants, regrant_device, revoke_device_grant, set_cli_control,
+};
 use serde_json::{Value, json};
 use sha2::Digest as _;
 
@@ -275,6 +277,22 @@ impl World {
             decisions: Mutex::default(),
         });
         let url = serve(fake.clone());
+        // The person opted in to Gateway's trust on this computer and turned Phone control on.
+        let keys = config.join("session-sync-keys.sqlite3");
+        KeyStore::open(&keys)
+            .expect("keys")
+            .trust_gateway(&nexus_workbench::session_sync::approver::owner(&url, PERSON))
+            .expect("opted in");
+        let identity = Identity {
+            scope: crate::session_log::scope(&url, TENANT),
+            user: PERSON.into(),
+        };
+        set_cli_control(
+            &Store::open(&config.join("session-log.sqlite3")).expect("log"),
+            &identity,
+            true,
+        )
+        .expect("Phone control on");
         let agent = root.join("bin").join("claude");
         // A stand-in Claude Code: it notes each start, and a session's process waits on its input as the real one does.
         nexus_workbench::process::write_fake_script(
@@ -285,7 +303,7 @@ impl World {
             places: Places {
                 dir: config.join("computer"),
                 log: config.join("session-log.sqlite3"),
-                keys: config.join("session-sync-keys.sqlite3"),
+                keys,
                 home: root.clone(),
                 desktop: None,
             },
@@ -569,6 +587,30 @@ async fn a_revoked_or_unapproved_phone_is_refused() {
     })
     .await;
     assert!(serving.workbench.threads().expect("threads").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn under_gateway_trust_a_device_revoked_here_is_refused_until_granted_again() {
+    let world = World::new();
+    let folder = world.add_folder();
+    let serving = world.serving().await;
+    let said = Mutex::new(Vec::new());
+    let phone = ("dev_phone", &world.phone);
+    let describe = || json!({ "kind": "describeProjects" });
+    beside(&world, &serving, &said, async {
+        let presence = world.presence(true).await;
+        // `nexus devices phone revoke`: the phone had no grant here, and is refused all the same.
+        let store = Store::open(&world.places.store()).expect("store");
+        assert!(!revoke_device_grant(&store, &world.identity(), "dev_phone").expect("revoke"));
+        let refused = world.ask(&presence, phone, describe());
+        assert_eq!(world.reply(&refused).await["code"], "device_not_connected");
+
+        // `nexus devices phone grant`: it is let back in.
+        regrant_device(&store, &world.identity(), "dev_phone").expect("grant");
+        let again = world.ask(&presence, phone, describe());
+        assert_eq!(world.reply(&again).await["projects"][0]["id"], folder);
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -2,7 +2,7 @@
 //! closes whichever is open before it reaches a running turn's Stop or an approval's Deny (`escape_tests.rs`).
 //!
 //! Not here, because each can stay open beside a menu or is not one: a title being renamed in its row or the top bar,
-//! the Add project dialog with its clone form (`clone_form` is also that dialog's Clone step), Rewind's editor, the
+//! the Add project dialog with its clone form (`clones.form` is also that dialog's Clone step), Rewind's editor, the
 //! share sheets, a Code session's pull request form (`pr_form`: its typed title and description and a create in flight
 //! outlive a popup opened over it; a top bar panel still replaces it, and Esc closes it after any overlay), the crash
 //! prompt (it holds the crash until answered, and stays while it sends), a server's folder field, the focus a session
@@ -14,11 +14,13 @@ use super::Workspace;
 use super::chat_menu::ChatMenu;
 use super::chat_rows::RowMenu;
 use super::code_title::TopPanel;
+use super::feedback_dialog::FeedbackOpen;
 use super::image_viewer::ImageViewer;
 use super::link_menu::LinkPopup;
 use super::new_code::LaunchMenu;
 use super::org_menu::OrgMenu;
 use super::page_card_menu::CardMenu;
+use super::search::PaletteOpen;
 use super::session_menu::SessionMenu;
 use gpui_kit::Context;
 
@@ -33,6 +35,9 @@ pub(super) enum Overlay {
     PanelMenu,
     /// A sidebar project's menu (Pin, Archive), by the project's id.
     ProjectMenu(String),
+    /// A section's menu (New section, Rename, Move up, Move down, Delete section), by the section's id
+    /// (`sidebar_sections.rs`).
+    SectionMenu(String),
     /// A Code session's menu, from its row or the top bar.
     SessionMenu(SessionMenu),
     /// The open chat's "More actions" menu.
@@ -53,6 +58,8 @@ pub(super) enum Overlay {
     TeamMenu,
     /// The sidebar's "+" menu over the groups (`sidebar_groups.rs`).
     AddGroupMenu,
+    /// The ⋯ menu of Gateway mode's "On this computer" head: Import (`project_import_view.rs`).
+    LocalHeadMenu,
     /// The prompt stash's menu (`stash.rs`).
     StashMenu,
     /// The usage popover over the composer's usage gauge (`usage_meter.rs`).
@@ -62,16 +69,18 @@ pub(super) enum Overlay {
     /// The open Code session's top bar panel: its meter, commands, git panel, pull request card, Cloud. Opening one
     /// also closes the pull request form (`pr_form`), as one top bar panel replaced another before.
     CodeTop(TopPanel),
-    /// The search palette, with the organizations its `@` scope lists once they are read.
-    Palette(Option<OrgMenu>),
+    /// The search palette: its own view, which owns the query, rows and the `@` scope's organizations.
+    Palette(PaletteOpen),
     /// An image shown full size over the window.
     ImageViewer(ImageViewer),
-    /// Send Feedback… (`feedback_dialog.rs`).
-    Feedback,
+    /// Send Feedback…: its own view, which owns the form (`feedback_dialog.rs`).
+    Feedback(FeedbackOpen),
     /// The Assistant's ⋯ in the title bar: New conversation and its views (A24·c, `assistant_title.rs`).
     AssistantMenu,
     /// The Assistant's conversations, under the title over the thread (`assistant_conversations.rs`).
     ConversationList,
+    /// A subsession block's ⋯ menu (Open, Discard), by the child's session id (`subsession_card/view.rs`).
+    SubsessionMenu(String),
 }
 
 impl Workspace {
@@ -111,7 +120,9 @@ impl Workspace {
         match &self.overlay {
             None => return false,
             Some(Overlay::SessionMenu(_)) => {
-                self.renaming = None;
+                if self.rename.as_ref().is_some_and(|open| open.target.is_row()) {
+                    self.rename = None;
+                }
                 self.restore_session_anchor(window, cx);
             }
             Some(Overlay::MicMenu) => self.close_mic_menu(),
@@ -216,10 +227,10 @@ slots! {
         MicMenu: mic_menu, close_mic_menu;
         TeamMenu: team_menu, close_team_menu;
         AddGroupMenu: add_group_menu, close_add_group_menu;
+        LocalHeadMenu: local_head_menu, close_local_head_menu;
         StashMenu: stash_menu, close_stash_menu;
         UsageMeter: usage_meter, close_usage_meter;
         TeamSharing: team_sharing, close_team_sharing;
-        Feedback: feedback, close_feedback;
         AssistantMenu: assistant_menu, close_assistant_menu;
         ConversationList: conversation_list, close_conversation_list;
     }
@@ -230,12 +241,15 @@ slots! {
     by_ref {
         OrgMenu(OrgMenu): org_menu, org_menu_mut, close_org_menu;
         ProjectMenu(String): project_menu, project_menu_mut, close_project_menu;
+        SectionMenu(String): section_menu, section_menu_mut, close_section_menu;
         SessionMenu(SessionMenu): session_menu, session_menu_mut, close_session_menu;
         RowMenu(RowMenu): row_menu, row_menu_mut, close_row_menu;
         CardMenu(CardMenu): card_menu, card_menu_mut, close_card_menu;
         LinkPopup(LinkPopup): link_popup, link_popup_mut, close_link_popup;
         ImageViewer(ImageViewer): image_viewer, image_viewer_mut, close_image_viewer;
         CodeTop(TopPanel): code_top, code_top_mut, close_code_top;
-        Palette(Option<OrgMenu>): palette, palette_mut, close_palette;
+        Palette(PaletteOpen): palette, palette_mut, close_palette;
+        Feedback(FeedbackOpen): feedback, feedback_mut, close_feedback;
+        SubsessionMenu(String): subsession_menu, subsession_menu_mut, close_subsession_menu;
     }
 }

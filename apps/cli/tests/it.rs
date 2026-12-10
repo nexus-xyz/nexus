@@ -4,6 +4,7 @@ mod account;
 mod agent_chat;
 mod agent_protocol;
 mod agent_share;
+mod agent_trust;
 mod agents;
 mod analytics;
 mod artifacts;
@@ -17,6 +18,8 @@ mod design_systems;
 mod device_login;
 mod exports;
 mod help;
+#[cfg(unix)]
+mod host_redaction;
 mod jobs;
 mod machines;
 mod members;
@@ -35,11 +38,13 @@ mod proxy_errors;
 mod recipes;
 mod review_status;
 mod routines;
+mod runner;
 mod service_accounts;
 #[cfg(unix)]
 mod session_sync_e2e;
 #[cfg(unix)]
 mod sessions;
+mod sessions_cloud;
 mod shared_memory;
 mod sign_in;
 mod skill_promotions;

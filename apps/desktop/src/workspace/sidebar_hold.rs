@@ -19,6 +19,7 @@ use gpui_kit::*;
 use super::Workspace;
 use super::overlay::Overlay;
 use super::sidebar::ROW;
+use super::sidebar::Sidebar;
 use crate::code::CodeSession;
 use crate::motion;
 
@@ -210,6 +211,16 @@ impl SidebarHold {
         shown.ids.clone()
     }
 
+    /// The person moved a session into or out of `list` (a project's lead id, or a section's key) with no new order
+    /// to say so: a drop on a section's head, or on its own project's head from a section, or Move to section. The
+    /// list's next change shows at once, hold or not, as a drop's does; else the row would wait, unseen, for the
+    /// pointer to leave the sidebar.
+    pub fn adopt(&self, list: &str, now: Instant) {
+        if let Some(shown) = self.projects.borrow_mut().get_mut(list) {
+            shown.dropped = Some((now + ADOPT, None));
+        }
+    }
+
     /// Whether a row of `project` moves now.
     pub fn moving(&self, project: &str, now: Instant) -> bool {
         self.projects
@@ -262,12 +273,12 @@ impl SidebarHold {
 
     /// Watches the pointer over the card it is drawn in (absolute, filling it). It reads every move, as a menu over
     /// the card does not hide the card from it, and draws the sidebar again when the pointer leaves.
-    pub fn watch(&self, workspace: WeakEntity<Workspace>) -> impl IntoElement {
+    pub fn watch(&self, sidebar: WeakEntity<Sidebar>) -> impl IntoElement {
         let inside = self.inside.clone();
         canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
-                let (moved, left) = ((inside.clone(), workspace.clone()), (inside.clone(), workspace.clone()));
+                let (moved, left) = ((inside.clone(), sidebar.clone()), (inside.clone(), sidebar.clone()));
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                     if phase == DispatchPhase::Capture {
                         pointer(&moved.0, bounds.contains(&event.position), &moved.1, cx);
@@ -299,10 +310,10 @@ fn ask_frame(window: &mut Window) {
 }
 
 /// The pointer is `now` on the card or off it. Leaving it ends the hold: the sidebar draws again.
-fn pointer(inside: &Cell<bool>, now: bool, workspace: &WeakEntity<Workspace>, cx: &mut App) {
+fn pointer(inside: &Cell<bool>, now: bool, sidebar: &WeakEntity<Sidebar>, cx: &mut App) {
     if inside.replace(now)
         && !now
-        && let Err(error) = workspace.update(cx, |_, cx| cx.notify())
+        && let Err(error) = sidebar.update(cx, |_, cx| cx.notify())
     {
         eprintln!("nexus-desktop-gpui: the sidebar's hold had no window: {error}");
     }
@@ -310,11 +321,17 @@ fn pointer(inside: &Cell<bool>, now: bool, workspace: &WeakEntity<Workspace>, cx
 
 impl Workspace {
     /// Whether the sidebar holds its rows: the pointer is on its card, one of its menus is open, or a drag goes on.
-    pub(super) fn sidebar_held(&self, cx: &App) -> bool {
-        self.sidebar.hold.inside.get()
+    pub(super) fn sidebar_held(&self, sb: &Sidebar, cx: &App) -> bool {
+        sb.hold.inside.get()
             || cx.has_active_drag()
             || match &self.overlay {
-                Some(Overlay::ProjectMenu(_) | Overlay::RowMenu(_) | Overlay::AddGroupMenu) => true,
+                Some(
+                    Overlay::ProjectMenu(_)
+                    | Overlay::SectionMenu(_)
+                    | Overlay::RowMenu(_)
+                    | Overlay::AddGroupMenu
+                    | Overlay::LocalHeadMenu,
+                ) => true,
                 Some(Overlay::SessionMenu(menu)) => !menu.in_title,
                 _ => false,
             }
@@ -324,6 +341,7 @@ impl Workspace {
     /// held while the sidebar holds.
     pub(super) fn hold_sessions<'a>(
         &self,
+        sb: &Sidebar,
         project: &str,
         sessions: Vec<&'a CodeSession>,
         cx: &App,
@@ -332,11 +350,8 @@ impl Workspace {
         let current: Vec<&str> = tree.iter().map(|(session, _)| session.id.as_str()).collect();
         let now = cx.background_executor().now();
         let dragged = self.groups.groups.session_order(project);
-        let held = self.sidebar_held(cx);
-        let shown = self
-            .sidebar
-            .hold
-            .order(project, &current, dragged, held, now, cx.reduce_motion());
+        let held = self.sidebar_held(sb, cx);
+        let shown = sb.hold.order(project, &current, dragged, held, now, cx.reduce_motion());
         let by_id: HashMap<&str, &'a CodeSession> = tree
             .iter()
             .map(|(session, _)| (session.id.as_str(), *session))

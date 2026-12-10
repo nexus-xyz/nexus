@@ -26,7 +26,7 @@ impl Workspace {
         if !matches!(self.view, View::Chat) || self.chat_turns.asking.is_some() {
             return None;
         }
-        let input = self.composer.read(cx);
+        let input = self.composer.text.read(cx);
         if !input.selected_range().is_empty() {
             return None;
         }
@@ -37,14 +37,29 @@ impl Workspace {
         self.chat_skills.dismissed = None;
         self.chat_skills.active = 0;
         self.chat_skills.key.clear();
-        cx.notify();
+        // The skills menu is the composer's: typing draws the composer, not the window.
+        self.composer.edit(cx, |_, cx| cx.notify());
+        // A `/` typed reads the list now: the Workspace was not notified, so its render does not.
+        self.read_chat_skills(cx);
     }
 
-    pub(super) fn sync_chat_skills(&mut self, cx: &mut Context<Self>) {
+    /// The composer's text changed without an edit (its caret moved, or it blinked): a caret on a token reads the list
+    /// if no read has started. Cheap when there is nothing to read, as it runs at each blink.
+    pub(super) fn chat_skills_caret(&mut self, cx: &mut Context<Self>) {
+        let skills = &self.chat_skills;
+        if skills.rows.is_some() || skills.loading || skills.error.is_some() || !matches!(self.view, View::Chat) {
+            return;
+        }
+        self.read_chat_skills(cx);
+    }
+
+    /// Reads the skill list when the composer holds a `/` token, and forgets a list another scope read. Typing, the
+    /// caret, the view, the account and the Gateway changing call it; drawing does not.
+    pub(super) fn read_chat_skills(&mut self, cx: &mut Context<Self>) {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let Some(account) = &self.org_scope.account else {
+        let Some(account) = self.org_scope.account(cx) else {
             return;
         };
         let scope = format!(
@@ -104,7 +119,7 @@ impl Workspace {
     }
 
     fn chat_skill_rows(&self, cx: &App) -> Option<(Token, Vec<Skill>)> {
-        if !self.composer_focused {
+        if !self.composer.state(cx).focused {
             return None;
         }
         let token = self.chat_skill_token(cx)?;
@@ -171,19 +186,19 @@ impl Workspace {
     }
 
     fn pick_chat_skill(&mut self, token: &Token, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.composer.read(cx).value().to_string();
+        let text = self.composer.text.read(cx).value().to_string();
         let (text, caret) = model::choose(&text, token, name);
         let prefix = &text[..caret];
         let position = Position {
             line: prefix.bytes().filter(|b| *b == b'\n').count() as u32,
             character: prefix.rsplit('\n').next().unwrap_or("").encode_utf16().count() as u32,
         };
-        self.composer.update(cx, |input, cx| {
+        self.composer.text.update(cx, |input, cx| {
             input.set_value(text, window, cx);
             input.set_cursor_position(position, window, cx);
             input.focus(window, cx);
         });
-        self.composer_empty = false;
+        self.composer.edit(cx, |composer, _| composer.empty = false);
         cx.notify();
     }
 
@@ -217,7 +232,7 @@ impl Workspace {
                     Some("org") => "organization".to_string(),
                     Some("team") => self
                         .org_scope
-                        .account
+                        .account(cx)
                         .iter()
                         .flat_map(|account| account.teams.iter())
                         .find(|t| Some(t.id.as_str()) == skill.team_id.as_deref())
@@ -285,7 +300,7 @@ impl Workspace {
                         .child("Try again")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.chat_skills.error = None;
-                            this.sync_chat_skills(cx);
+                            this.read_chat_skills(cx);
                             cx.notify();
                         })),
                 );
@@ -342,3 +357,7 @@ struct SkillMenu {
     blocked: Vec<String>,
     active: usize,
 }
+
+#[cfg(test)]
+#[path = "chat_skills_trigger_tests.rs"]
+mod trigger_tests;

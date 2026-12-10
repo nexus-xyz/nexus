@@ -29,16 +29,28 @@ impl Limit {
         Self::Spend,
     ];
 
+    /// The cards the page draws, each under its heading: what one session may do, what a whole tree of sessions may
+    /// do, and what this computer runs at once. Spend leads its card: it is the one limit with a cost.
+    pub(super) const GROUPS: [(&'static str, &'static [Self]); 3] = [
+        ("Each session", &[Self::Workers, Self::Depth]),
+        (
+            "Each session you start, with its subsessions",
+            &[Self::Spend, Self::Starts, Self::AutomaticTurns, Self::EmptyWaits],
+        ),
+        ("This computer", &[Self::Sessions, Self::Worktrees]),
+    ];
+
+    /// Its name inside its card, whose heading says what it counts.
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::Workers => "Workers per session",
-            Self::Sessions => "Sessions on this computer",
+            Self::Workers => "Live subsessions",
+            Self::Sessions => "Live subsessions",
             Self::Worktrees => "Child worktrees",
-            Self::Starts => "Starts per tree",
-            Self::AutomaticTurns => "Automatic turns per tree",
+            Self::Starts => "Starts",
+            Self::AutomaticTurns => "Automatic turns",
             Self::EmptyWaits => "Empty waits",
             Self::Depth => "Nesting depth",
-            Self::Spend => "Spend per tree",
+            Self::Spend => "Spend",
         }
     }
 
@@ -47,10 +59,12 @@ impl Limit {
             Self::Workers => "Live subsessions from one session.",
             Self::Sessions => "Live subsessions on this computer.",
             Self::Worktrees => "Worktrees that live subsessions can use.",
-            Self::Starts => "Subsessions a tree can start.",
-            Self::AutomaticTurns => "Turns a tree can take on its own.",
+            Self::Starts => "Subsessions they can start in all.",
+            Self::AutomaticTurns => "Turns they can take on their own.",
             Self::EmptyWaits => "Waits that return no result.",
-            Self::Depth => return format!("Levels below the top session. The maximum is {MAX_DEPTH}."),
+            Self::Depth => {
+                return format!("Levels of subsessions below the session you start. The maximum is {MAX_DEPTH}.");
+            }
             Self::Spend => "Estimated cost at list price, in US dollars.",
         }
         .into()

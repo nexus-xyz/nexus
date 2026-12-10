@@ -143,6 +143,8 @@ pub enum Prepared {
         model: Option<String>,
         team: Option<String>,
         args: Vec<String>,
+        /// The key the agent runs on ([`nexus_client::agent_routes::AgentKey::key`]).
+        agent_token: nexus_client::agent_routes::AgentKey,
     },
 }
 
@@ -228,7 +230,7 @@ impl ProviderSet {
 /// What Settings shows of a kind before any instance of it exists.
 pub trait ProviderUi {
     fn entry(&self) -> &'static KindEntry;
-    /// One sentence on what the kind runs on.
+    /// A line on what the kind runs on and what it needs.
     fn summary(&self) -> &'static str;
 }
 
@@ -246,7 +248,10 @@ impl ProviderUi for ProviderKind {
             ProviderKind::OpenAiCompatible => {
                 "An agent runs on a model server you choose, such as one on this computer."
             }
-            ProviderKind::NexusCloud => "Agents run through Nexus Gateway, on your organization's models and policies.",
+            ProviderKind::NexusCloud => {
+                "Sign in with your Nexus account. Agents use your organization's models and policies through Nexus \
+                 Gateway, and can run on Nexus cloud machines."
+            }
         }
     }
 }
@@ -307,6 +312,7 @@ pub(crate) async fn open_gateway_session(
         model: opened.model,
         team: opened.team,
         args: opened.args,
+        agent_token: opened.agent_token,
     })
 }
 

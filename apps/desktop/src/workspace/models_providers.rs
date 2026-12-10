@@ -6,11 +6,12 @@
 //! (`GET /v1/models?status=all`). `PROFILES` adds only the text the Gateway does not serve: who each provider is, as
 //! the web tab's `explorer/providers.ts`. Change the two together.
 
+use crate::ui::format;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::model_menu::maker_mark;
+use super::model_menu::{maker_mark, provider_model_maker};
 use crate::catalog::{self, CacheWrite, CatalogModel, CatalogProvider, ProviderRates};
 use crate::palette::Palette;
 
@@ -359,7 +360,10 @@ fn section(provider: &Provider, models: &[&CatalogModel], palette: Palette) -> D
                             .flex_1()
                             .min_w(px(0.))
                             .gap(px(8.))
-                            .child(maker_mark(&model.maker, 14., palette))
+                            .when_some(
+                                provider_model_maker(Some(&model.id), Some(&model.maker)),
+                                |row, maker| row.child(maker_mark(&maker, 14., palette)),
+                            )
                             .child(
                                 v_flex()
                                     .min_w(px(0.))
@@ -374,10 +378,10 @@ fn section(provider: &Provider, models: &[&CatalogModel], palette: Palette) -> D
                                     ),
                             ),
                     )
-                    .child(number(&catalog::usd(model.input)))
-                    .child(number(&catalog::usd(model.output)))
-                    .child(number(&catalog::tokens(model.context)))
-                    .child(number(&catalog::tokens(model.max_output)))
+                    .child(number(&format::usd_per_million(model.input)))
+                    .child(number(&format::usd_per_million(model.output)))
+                    .child(number(&format::context_window(model.context)))
+                    .child(number(&format::context_window(model.max_output)))
             }))
             .child(
                 div()

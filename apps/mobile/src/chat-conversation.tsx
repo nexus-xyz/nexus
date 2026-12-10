@@ -11,18 +11,19 @@ import Reanimated, { interpolate, LayoutAnimationConfig, useAnimatedStyle, useSh
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { agreeTo, providerName, providersFor } from "@/ai-consent";
-import { answerText } from "@/answer-text";
 import { useArtifacts, useAuth, useCore, useStored } from "@/auth";
 import { isDataFile, resend, type ResentFile } from "@/chat-files";
 import { addSuggestionToDraft, nextStepModel } from "@/chat-next-step";
 import { ChatNextStep } from "@/chat-next-step-card";
 import { fromStored, isImage, keepSent, readImage, toInput, type ComposerImage } from "@/chat-images";
-import { haloOf } from "@/composer-halo";
+import { cloudDraftAttachments } from "@/cloud-attachments";
 import { Composer } from "@/conversation-composer";
 import { ComposerPicker, ComposerSend, composerControls, INPUT_PAD } from "@/composer-controls";
 import { ConsentSheet, keptConsent } from "@/consent-sheet";
 import { ScreenKeyboardAvoidingView } from "@/screen-keyboard";
 import { useScreenFocused } from "@/screen-focus";
+import { useFocusOnOpen } from "@/focus-on-open";
+import { OpeningMark, useArrival, useOpening, type Opening } from "@/opening";
 import { contextUse } from "@/context";
 import { ContextRing } from "@/context-ring";
 import { TextInput } from "@/controls";
@@ -35,7 +36,8 @@ import { EXPAND_FROM, LINE, LONG_PASTE, MAX_LINES, insertSlash, insertedRun, lin
 import { ModelSheet } from "@/model-sheet";
 import { clearIncomingShare, incomingChatShares } from "@/incoming-chat-share";
 import { formatQuotedPrompt, readQuotedPrompt } from "@/quoted-prompt";
-import { UNANSWERED } from "@/voice";
+import { UNANSWERED, type VoiceReply } from "@/voice";
+import { spokenText } from "@/voice-spoken";
 import { useVoiceMode, voiceAvailable, VoiceModeView } from "@/voice-mode";
 import { PastedFiles, type Pasted } from "@/pasted-files";
 import { cannotSendQueued, queueFailure, restoreQueue, storeQueue, type Queued, type StoredQueue } from "@/chat-queue";
@@ -56,9 +58,8 @@ import { AUTO } from "@/meta";
 import { nameOf, useModelCatalog } from "@/models";
 import { splitCurrent } from "@/current-models";
 import { ProviderMark } from "@/provider-mark";
-import { DURATION, timing } from "@/motion";
+import { DURATION, OPENING, timing } from "@/motion";
 import { swapIn, Thinking } from "@/thinking";
-import { NexusMark } from "@/nexus-mark";
 import { explainRefusal, freeStartPays, payLineParts, payLineText, payNotice, storedDetails, usageLine, type FreeStartModels, type Plan } from "@/plan";
 import { PlanLine, PlanNotice } from "@/plan-notice";
 import { phoneTitle } from "@/phone-billing-words";
@@ -76,6 +77,9 @@ import { BAR_HEIGHT, EdgeFade, SidebarButton, TopBar } from "@/top-bar";
 import { font, text, useTheme, type Theme } from "@/theme";
 import { ACCESSIBILITY_FONT_SCALE, CHROME_FONT_SCALE, isAccessibilitySize } from "@/text-size";
 import { usePlan } from "@/use-plan";
+
+/** How long Analyze Photo waits for the new chat's transition before it opens the camera. */
+const CAMERA_DELAY_MS = 500;
 
 /**
  * `previews`: a question's images as attached, until Gateway has them (never kept on the device). `details`: a refusal's
@@ -224,9 +228,21 @@ export default function Session() {
   const [draft, setDraft] = useState(() => takeTransferredDraft(core) ?? kept.load() ?? "");
   const currentDraft = useRef(draft);
   currentDraft.current = draft;
+  // Analyze Photo's wait for the transition. Leaving the chat in that time cancels the camera.
+  const cameraTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    if (!screenFocused) clearTimeout(cameraTimer.current);
+  }, [screenFocused]);
+  useEffect(() => () => clearTimeout(cameraTimer.current), []);
   // Shared from another app, into a new chat only: its words go after the unsent draft, which stays, and
-  // its photos into the tray. Nothing is sent until Send.
+  // its photos into the tray. Analyze Photo opens the camera here instead. Nothing is sent until Send.
   useSharedHandoff("chat", !id, (shared) => {
+    if (shared.camera) {
+      // After the screen's transition: iOS drops a camera presented while another screen is still moving.
+      clearTimeout(cameraTimer.current);
+      cameraTimer.current = setTimeout(() => void attached.attach("camera"), CAMERA_DELAY_MS);
+      return;
+    }
     const next = withExisting(currentDraft.current, shared.text);
     currentDraft.current = next;
     setDraft(next);
@@ -242,13 +258,15 @@ export default function Session() {
     selection.current = { start: caret, end: caret };
   });
   const answering = useRef<AbortController | null>(null);
+  // Voice mode's ear on the answer while it streams.
+  const voiceText = useRef<((delta: string) => void) | undefined>(undefined);
   const retrying = useRef(false);
   // The consent question is open, or its providers' names are loading: a second tap meanwhile sends nothing.
   const asking = useRef(false);
   const [question, setQuestion] = useState<{ names: string[]; answer: (allow: boolean) => void } | null>(null);
   const [busy, setBusy] = useState(false);
   const [searchingWeb, setSearchingWeb] = useState(false);
-  // The message field has focus: a new chat's ice halo brightens its edge, as Nexus UI's chat home does.
+  // The message field has focus: the composer's ring strengthens, as the desktop's does.
   const [focused, setFocused] = useState(false);
   const composerGesture = useMemo(() => Gesture.Native().disallowInterruption(true).shouldActivateOnStart(true), []);
   // Free or pay as you go, and what is left of the free start: a used-up one says so above the composer.
@@ -394,7 +412,10 @@ export default function Session() {
           const delta = chunk.choices[0]?.delta.content;
           const tool = chunk.nexus?.tool;
           if (tool || delta) setSearchingWeb(tool?.name === "web_search");
-          if (delta) replaceAnswer((a) => ({ ...a, content: a.content + delta }));
+          if (delta) {
+            replaceAnswer((a) => ({ ...a, content: a.content + delta }));
+            voiceText.current?.(delta);
+          }
         },
         controller.signal,
         queued ? `mobile-queue:${queued.id}` : undefined,
@@ -959,11 +980,23 @@ export default function Session() {
     </LayoutAnimationConfig>
   );
 
-  const voice = useVoiceMode(async (words) => {
-    if (!await consented()) return { problem: "Allow the model provider in order to send." };
-    const reply = await send(words, [], false);
-    const spoken = reply && !failed(reply) ? answerText(reply.content).trim() : "";
-    return spoken ? { say: spoken, needsYou: false } : UNANSWERED;
+  // Voice mode: the words go as a message, and the answer is said as it streams, without its Markdown or code. A turn
+  // said over an answer still streaming waits for it; that answer stays in the chat, unspoken.
+  const latestSend = useRef(send);
+  latestSend.current = send;
+  const voiceTurn = useRef<Promise<unknown>>(Promise.resolve());
+  const voice = useVoiceMode((words, text) => {
+    const turn = voiceTurn.current.then(async (): Promise<VoiceReply> => {
+      if (!await consented()) return { answer: "", needsYou: false, problem: "Allow the model provider in order to send." };
+      voiceText.current = text;
+      const reply = await latestSend.current(words, [], false).finally(() => {
+        if (voiceText.current === text) voiceText.current = undefined;
+      });
+      const spoken = reply && !failed(reply) ? spokenText(reply.content) : "";
+      return spoken ? { answer: spoken, needsYou: false } : UNANSWERED;
+    });
+    voiceTurn.current = turn.catch(() => undefined);
+    return turn;
   });
   const [resumeTyping, setResumeTyping] = useState(false);
   useEffect(() => {
@@ -978,6 +1011,14 @@ export default function Session() {
     Keyboard.dismiss();
     voice.start();
   };
+  // A new chat is empty until its first message. The first one a launch shows plays the app's opening, and its message
+  // field takes focus as the screen opens, after the opening.
+  const empty = !id && !messages.length;
+  const opening = useOpening(!id);
+  const greetingArrives = useArrival(opening, OPENING.textAt, OPENING.text, OPENING.textRise);
+  const dockArrives = useArrival(opening, OPENING.dockAt, OPENING.dock, OPENING.dockRise);
+  const overlay = !!(sheet || answerMenu || question || picking || attaching || editing || editorAttach || sendMenu || choosingTeam || openQuote || restoring || showContext);
+  useFocusOnOpen(editorInput, empty && screenFocused && !overlay, opening.playing ? OPENING.afterSplash + OPENING.total : undefined);
 
   if (voice.open) return (
     <View style={[styles.screen, { paddingTop: insets.top, backgroundColor: theme.screen }]}>
@@ -1033,7 +1074,7 @@ export default function Session() {
             scrolledFor.current = messages.length;
             if (atBottom.current) list.current?.scrollToEnd({ animated: added });
           }}
-          ListEmptyComponent={id ? undefined : <Greeting theme={theme} name={name} planLine={usage?.usedUp ? undefined : freeLine} room={listHeight === undefined ? undefined : listHeight - top - 4 - dock - 8} />}
+          ListEmptyComponent={id ? undefined : <Greeting theme={theme} opening={opening} arrives={greetingArrives} name={name} planLine={usage?.usedUp ? undefined : freeLine} room={listHeight === undefined ? undefined : listHeight - top - 4 - dock - 8} />}
           keyboardShouldPersistTaps="handled"
           ListFooterComponent={id && last && nextModel ? (
             <ChatNextStep key={`${id}:${last.id}`} core={core} sessionId={id} consent={(signal) => consented(nextModel, signal)}
@@ -1137,7 +1178,7 @@ export default function Session() {
           centerInset={id ? 112 : 64}
           centered={!id}
         />
-        <View style={styles.dock} pointerEvents="box-none" onLayout={(e) => setDock(e.nativeEvent.layout.height)}>
+        <Reanimated.View style={[styles.dock, dockArrives]} pointerEvents="box-none" onLayout={(e) => setDock(e.nativeEvent.layout.height)}>
           {/* What is there when the screen opens is shown, not played in. */}
           <LayoutAnimationConfig skipEntering>
             {suggestionsVisible ? <HistorySuggestions /> : null}
@@ -1154,8 +1195,10 @@ export default function Session() {
           {reference ? <ComposerReferences query={reference.query} pending={referencePending} onPick={(read) => addReference(read, reference)}
             onClose={() => setDismissedReference(draft)} /> : null}
           {slash !== null ? <SlashMenu entries={[...skills, ...COMMANDS]} query={slash} onPick={pickSlash} /> : null}
-          <Composer theme={theme} halo={haloOf({ busy, chat: id, sent: messages.length })} focused={focused} box={lines > 1 || pastes.length > 0}>
-            {!id ? <RunOn canRunOnComputer={!attached.images.length && !pastes.length} draft={draft} onLeaveChat={() => kept.remove()} /> : null}
+          <Composer theme={theme} focused={focused} box={lines > 1 || pastes.length > 0}>
+            {!id ? <RunOn canRunOnComputer={!attached.images.length && !pastes.length} draft={draft}
+              attachments={() => cloudDraftAttachments(attached.images, pastes)} disabled={attached.preparing || referencePending}
+              onLeaveChat={() => kept.remove()} /> : null}
             <ImageTray images={attached.images} problem={attached.problem} preparing={attached.preparing} onRemove={removeImage} theme={theme} />
             <ComposerQuotes quotes={quotes} onOpen={(quote) => { haptic("tap"); setOpenQuote(quote); }} onRemove={removeQuote} />
             {referencePending && !reference ? (
@@ -1247,7 +1290,7 @@ export default function Session() {
               {sendButton(true)}
             </View>
           </Composer>
-        </View>
+        </Reanimated.View>
         <RestoreSheet question={restoring} onClose={() => setRestoring(null)} onRestore={(q) => void restore(q)} />
         <ShareSheet actions={sheet} onClose={() => setSheet(null)} onError={(message) => Alert.alert("Couldn't do that", message)} />
         <AnswerSheet
@@ -1393,9 +1436,16 @@ function ChatActions({ theme, onShare, onNew }: { theme: Theme; onShare: () => v
 
 /**
  * The empty session's Nexus mark and greeting. On Free, a line
- * says so and what is left, and opens Billing.
+ * says so and what is left, and opens Billing. In the app's opening the mark assembles and the words arrive after it.
  */
-function Greeting({ theme, name, planLine, room }: { theme: Theme; name?: string; planLine?: string; room?: number }) {
+function Greeting({ theme, opening, arrives, name, planLine, room }: {
+  theme: Theme;
+  opening: Opening;
+  arrives: ReturnType<typeof useArrival>;
+  name?: string;
+  planLine?: string;
+  room?: number;
+}) {
   // `room` is what the list shows between the top bar and the dock. With the keyboard up it can be less than the
   // greeting's height, and the dock (suggestions and composer) would then sit over it: the greeting fades out instead.
   const [needs, setNeeds] = useState<number>();
@@ -1414,13 +1464,16 @@ function Greeting({ theme, name, planLine, room }: { theme: Theme; name?: string
         accessibilityElementsHidden={!fits}
         importantForAccessibility={fits ? "auto" : "no-hide-descendants"}
       >
-        <NexusMark size={40} />
-        {/* Push-out keeps a last word from standing alone on its line, as the Mac panel's `text-wrap: balance`. Already a
-            28 pt headline, it grows only to the first accessibility size, so the whole line fits above the composer. */}
-        <Text style={[styles.greetingTitle, { color: theme.foreground }]} accessibilityRole="header" lineBreakStrategyIOS="push-out" maxFontSizeMultiplier={ACCESSIBILITY_FONT_SCALE}>
-          {greeting(name)}
-        </Text>
-        {planLine ? <PlanLine label={planLine} theme={theme} /> : null}
+        {/* Assembled 28 pt under its place, the middle of the mark and the words under it. */}
+        <OpeningMark opening={opening} size={40} lift={28} />
+        <Reanimated.View style={[styles.greetingWords, arrives]}>
+          {/* Push-out keeps a last word from standing alone on its line, as the Mac panel's `text-wrap: balance`. Already
+              a 28 pt headline, it grows only to the first accessibility size, so the whole line fits above the composer. */}
+          <Text style={[styles.greetingTitle, { color: theme.foreground }]} accessibilityRole="header" lineBreakStrategyIOS="push-out" maxFontSizeMultiplier={ACCESSIBILITY_FONT_SCALE}>
+            {greeting(name)}
+          </Text>
+          {planLine ? <PlanLine label={planLine} theme={theme} /> : null}
+        </Reanimated.View>
       </Reanimated.View>
     </View>
   );
@@ -1440,6 +1493,7 @@ const styles = StyleSheet.create({
   staleText: { ...text.sm, fontFamily: font.regular, textAlign: "center", marginBottom: 12 },
   greeting: { flex: 1, justifyContent: "center", paddingHorizontal: 32 },
   greetingContent: { alignItems: "center", gap: 18 },
+  greetingWords: { alignItems: "center", gap: 18 },
   greetingTitle: { ...text.xxl, fontFamily: font.display, textAlign: "center" },
   heading: { alignItems: "center" },
   title: { ...text.secondary, fontFamily: font.medium },

@@ -15,8 +15,6 @@ pub enum SessionAgent {
     Nexus,
     /// Google's Antigravity (`agy acp`, [`crate::acp`]): on the person's Google plan only, with no Gateway route.
     Antigravity,
-    #[cfg(feature = "cursor")]
-    Cursor,
     #[cfg(feature = "opencode")]
     Opencode,
     #[cfg(feature = "grok")]
@@ -25,14 +23,11 @@ pub enum SessionAgent {
 
 impl SessionAgent {
     /// Every agent, in the order the app lists them.
-    pub const ALL: [SessionAgent;
-        4 + cfg!(feature = "cursor") as usize + cfg!(feature = "opencode") as usize + cfg!(feature = "grok") as usize] = [
+    pub const ALL: [SessionAgent; 4 + cfg!(feature = "opencode") as usize + cfg!(feature = "grok") as usize] = [
         SessionAgent::Claude,
         SessionAgent::Codex,
         SessionAgent::Nexus,
         SessionAgent::Antigravity,
-        #[cfg(feature = "cursor")]
-        SessionAgent::Cursor,
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode,
         #[cfg(feature = "grok")]
@@ -45,8 +40,6 @@ impl SessionAgent {
             SessionAgent::Codex => "codex",
             SessionAgent::Nexus => "nexus",
             SessionAgent::Antigravity => "antigravity",
-            #[cfg(feature = "cursor")]
-            SessionAgent::Cursor => "cursor",
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => "opencode",
             #[cfg(feature = "grok")]
@@ -60,8 +53,6 @@ impl SessionAgent {
             "codex" => Some(SessionAgent::Codex),
             "nexus" => Some(SessionAgent::Nexus),
             "antigravity" => Some(SessionAgent::Antigravity),
-            #[cfg(feature = "cursor")]
-            "cursor" => Some(SessionAgent::Cursor),
             #[cfg(feature = "opencode")]
             "opencode" => Some(SessionAgent::Opencode),
             #[cfg(feature = "grok")]
@@ -84,8 +75,6 @@ impl SessionAgent {
             SessionAgent::Codex => SessionKind::Coding(nexus_agents::Agent::Codex),
             SessionAgent::Nexus => SessionKind::Nexus,
             SessionAgent::Antigravity => SessionKind::Coding(nexus_agents::Agent::Antigravity),
-            #[cfg(feature = "cursor")]
-            SessionAgent::Cursor => SessionKind::Coding(nexus_agents::Agent::Cursor),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => SessionKind::Coding(nexus_agents::Agent::Opencode),
             #[cfg(feature = "grok")]
@@ -146,14 +135,10 @@ impl TryFrom<nexus_agents::Agent> for SessionAgent {
             nexus_agents::Agent::Claude => Ok(SessionAgent::Claude),
             nexus_agents::Agent::Codex => Ok(SessionAgent::Codex),
             nexus_agents::Agent::Antigravity => Ok(SessionAgent::Antigravity),
-            #[cfg(feature = "cursor")]
-            nexus_agents::Agent::Cursor => Ok(SessionAgent::Cursor),
             #[cfg(feature = "opencode")]
             nexus_agents::Agent::Opencode => Ok(SessionAgent::Opencode),
             #[cfg(feature = "grok")]
             nexus_agents::Agent::Grok => Ok(SessionAgent::Grok),
-            #[cfg(not(feature = "cursor"))]
-            nexus_agents::Agent::Cursor => Err(agent),
             #[cfg(not(feature = "opencode"))]
             nexus_agents::Agent::Opencode => Err(agent),
             #[cfg(not(feature = "grok"))]
@@ -349,10 +334,14 @@ pub struct Worktree {
     /// An older session or host has only `pull_request`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pull_requests: Vec<String>,
-    /// Someone else's pull request, checked out to review: its worktree is under the reviews folder, and the app
-    /// neither pushes it nor opens a pull request from it. None for sessions saved before reviews existed.
+    /// The pull request this session reviews. Forks retain it because they copy the review's files.
+    /// The app neither pushes the worktree nor opens a pull request from it.
     #[serde(default)]
     pub review: Option<Review>,
+    /// What its branch changed against `base`, as a subsession's last turn left it ([`crate::branch_changes`]): taken
+    /// at the end of each of a subsession's turns. None: not taken yet, not a subsession, or an older session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<crate::branch_changes::BranchChanges>,
 }
 
 impl Worktree {
@@ -488,6 +477,9 @@ pub struct ThreadSummary {
     /// What the running agent accepts; None with no live process. Never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<Box<AgentCapabilities>>,
+    /// The mode the running agent started in. Absent when stopped or from older hosts. Never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_mode: Option<PermissionMode>,
     /// The session whose agent (or whose person, for a crew) started this one; absent for a session the person
     /// started (desktop-linked-sessions.md).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -501,7 +493,8 @@ pub struct ThreadSummary {
     /// session and never in the sidebar. A session that is not one writes the same bytes as before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub side_chat: bool,
-    /// Who started it: `agent` (its parent's agent, `start_session`) or `crew` (a crew the person started).
+    /// Who started it: `agent` (its parent's agent, `start_session`), `person` (the person, under the parent: "Run in
+    /// a subsession", `Workbench::start_person_child`) or `crew` (a crew the person started).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawned_by: Option<String>,
     /// The session that handed its work to this one and was archived (`handoff_session`). Absent otherwise.
@@ -564,6 +557,9 @@ pub struct ThreadSummary {
     /// on. Never stored: the limit is the app's setting.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub at_depth_limit: bool,
+    /// The live OpenCode process's read-only opt-in for its built-in Nexus server. Never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opencode_mcp_reads: Option<bool>,
     /// The person's plan refused its last turn at a usage limit (`Workbench::continue_at_resets`). Absent: it did not,
     /// or the person has since sent a message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -586,6 +582,7 @@ pub struct SpendTrip {
 /// what it reads ([`ThreadSummary::take_live`], [`ThreadSummary::with_live`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LiveFields {
+    pub started_mode: Option<PermissionMode>,
     pub waits_on: Vec<String>,
     pub pending_results: u32,
     pub start_choices: Vec<crate::session_choice::StartChoice>,
@@ -597,6 +594,7 @@ pub struct LiveFields {
     pub background_total: u32,
     pub wake: Option<Wake>,
     pub at_depth_limit: bool,
+    pub opencode_mcp_reads: Option<bool>,
 }
 
 /// A wake-up a session's agent set for itself (Claude Code's `ScheduleWakeup`, [`crate::wake`]).
@@ -616,6 +614,7 @@ impl ThreadSummary {
     /// Its never-stored fields, as the workbench filled them.
     pub fn take_live(&self) -> LiveFields {
         LiveFields {
+            started_mode: self.started_mode,
             waits_on: self.waits_on.clone(),
             pending_results: self.pending_results,
             start_choices: self.start_choices.clone(),
@@ -627,12 +626,14 @@ impl ThreadSummary {
             background_total: self.background_total,
             wake: self.wake.clone(),
             at_depth_limit: self.at_depth_limit,
+            opencode_mcp_reads: self.opencode_mcp_reads,
         }
     }
 
     /// Puts `live` back on a summary read from the store. An unanswered start choice asks the person, as
     /// `fill_live_fields` says.
     pub fn with_live(&mut self, live: &LiveFields) {
+        self.started_mode = live.started_mode;
         self.waits_on = live.waits_on.clone();
         self.pending_results = live.pending_results;
         self.start_choices = live.start_choices.clone();
@@ -644,6 +645,7 @@ impl ThreadSummary {
         self.background_total = live.background_total;
         self.wake = live.wake.clone();
         self.at_depth_limit = live.at_depth_limit;
+        self.opencode_mcp_reads = live.opencode_mcp_reads;
         if !self.start_choices.is_empty() {
             self.status = ThreadStatus::Approval;
         }
@@ -664,8 +666,8 @@ fn is_zero(n: &u32) -> bool {
     *n == 0
 }
 
-/// Who wrote a `User` row other than the person: one of the app's linked sessions (desktop-linked-sessions.md, "Who
-/// wrote a row"). A row without one is the person's.
+/// Who wrote a `User` row other than the person: another session, such as its parent (desktop-linked-sessions.md,
+/// "Who wrote a row"). A row without one is the person's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Sender {
@@ -986,6 +988,13 @@ pub enum WbEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         left: Option<LeftConversation>,
     },
+    /// The session's saved permission mode changed. The change applies to this session alone. A surface with its own
+    /// names for the modes labels `mode` for `agent`; any other shows `text` ("Mode: Ask first").
+    ModeChanged {
+        agent: SessionAgent,
+        mode: PermissionMode,
+        text: String,
+    },
     TurnStart {
         turn_id: String,
     },
@@ -1152,10 +1161,67 @@ pub enum WbEvent {
     Notice {
         text: String,
     },
+    /// A voice call held in the session ended (the desktop's voice mode): its end-of-call card. Nexus writes it, not
+    /// the agent, and no agent reads it.
+    VoiceCall(VoiceCall),
+    /// A purchase the person approved in the session's browser reached its confirmation page: its receipt. Nexus
+    /// writes it, not the agent.
+    Receipt(Receipt),
     Error {
         text: String,
         detail: Option<String>,
     },
+}
+
+/// A purchase's receipt: where it was paid, how much the page said, and its confirmation page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Receipt {
+    /// The site's host (`shop.example.com`).
+    pub merchant: String,
+    /// The price as the page showed it (`$12.00`, `12,00 €`). None: the page showed none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<String>,
+    /// The confirmation page's address.
+    pub url: String,
+    /// When the confirmation showed, ms since 1970.
+    pub at: i64,
+}
+
+/// A session's voice call as its end-of-call card shows it: how long, what it did or asked, and what each side said.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceCall {
+    /// When the call started, ms since 1970.
+    pub started_at: i64,
+    /// "4 min", or "40 s" for a call under a minute.
+    pub length: String,
+    /// The line under the card's title: "4 min · 2 questions".
+    pub line: String,
+    /// Whether `done` names things done or asked for, not only questions.
+    pub acted: bool,
+    /// One line each: what was done, or what was asked.
+    pub done: Vec<String>,
+    /// What each side said, in order.
+    pub turns: Vec<VoiceLine>,
+}
+
+/// One side of a voice call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceLine {
+    pub who: VoiceSide,
+    pub text: String,
+    /// When it was said, ms since 1970.
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum VoiceSide {
+    /// The person.
+    You,
+    Nexus,
 }
 
 impl WbEvent {
@@ -1269,8 +1335,6 @@ mod tests {
                 "codex",
                 "nexus",
                 "antigravity",
-                #[cfg(feature = "cursor")]
-                "cursor",
                 #[cfg(feature = "opencode")]
                 "opencode",
                 #[cfg(feature = "grok")]
@@ -1287,16 +1351,13 @@ mod tests {
             SessionAgent::Codex => 1,
             SessionAgent::Nexus => 2,
             SessionAgent::Antigravity => 3,
-            #[cfg(feature = "cursor")]
-            SessionAgent::Cursor => 4,
             #[cfg(feature = "opencode")]
-            SessionAgent::Opencode => 4 + cfg!(feature = "cursor") as usize,
+            SessionAgent::Opencode => 4,
             #[cfg(feature = "grok")]
-            SessionAgent::Grok => 4 + cfg!(feature = "cursor") as usize + cfg!(feature = "opencode") as usize,
+            SessionAgent::Grok => 4 + cfg!(feature = "opencode") as usize,
         }
     }
-    const PLACES: usize =
-        4 + cfg!(feature = "cursor") as usize + cfg!(feature = "opencode") as usize + cfg!(feature = "grok") as usize;
+    const PLACES: usize = 4 + cfg!(feature = "opencode") as usize + cfg!(feature = "grok") as usize;
 
     /// `ALL` is written by hand: every variant is in it once, at its place.
     #[test]
@@ -1311,13 +1372,10 @@ mod tests {
     /// Every coding agent offered in a local session uses the same id as the catalog.
     #[test]
     fn coding_agents_round_trip_through_session_agents() {
-        use nexus_agents::Agent::{Cursor, Grok, Opencode};
+        use nexus_agents::Agent::{Grok, Opencode};
 
-        #[cfg(not(feature = "cursor"))]
-        {
-            assert_eq!(SessionAgent::try_from(Cursor), Err(Cursor));
-            assert_eq!(SessionAgent::parse(Cursor.as_str()), None);
-        }
+        assert_eq!(SessionAgent::parse("cursor"), None);
+
         #[cfg(not(feature = "opencode"))]
         {
             assert_eq!(SessionAgent::try_from(Opencode), Err(Opencode));
@@ -1330,7 +1388,6 @@ mod tests {
         }
         for coding in nexus_agents::Agent::ALL
             .into_iter()
-            .filter(|&agent| cfg!(feature = "cursor") || agent != Cursor)
             .filter(|&agent| cfg!(feature = "opencode") || agent != Opencode)
             .filter(|&agent| cfg!(feature = "grok") || agent != Grok)
         {
@@ -1359,8 +1416,6 @@ mod tests {
             SessionAgent::Codex => SessionKind::Coding(nexus_agents::Agent::Codex),
             SessionAgent::Nexus => SessionKind::Nexus,
             SessionAgent::Antigravity => SessionKind::Coding(nexus_agents::Agent::Antigravity),
-            #[cfg(feature = "cursor")]
-            SessionAgent::Cursor => SessionKind::Coding(nexus_agents::Agent::Cursor),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => SessionKind::Coding(nexus_agents::Agent::Opencode),
             #[cfg(feature = "grok")]
@@ -1374,6 +1429,8 @@ mod tests {
     #[test]
     fn live_fields_go_back_on_a_stored_summary_whole() {
         let mut pushed = stored_summary();
+        pushed.started_mode = Some(PermissionMode::AcceptEdits);
+        pushed.capabilities = Some(Box::new(AgentCapabilities::default()));
         pushed.waits_on = vec!["child".into()];
         pushed.pending_results = 2;
         pushed.crew_paused = true;
@@ -1394,6 +1451,8 @@ mod tests {
         assert_ne!(live, LiveFields::default());
         let mut read = stored_summary();
         read.with_live(&live);
+        assert!(read.capabilities.is_none());
+        pushed.capabilities = None;
         assert_eq!(read, pushed);
         // Empty live fields clear what an earlier push put back.
         read.with_live(&LiveFields::default());
@@ -1413,6 +1472,8 @@ mod tests {
                 permission_mode: PermissionMode::Default,
                 workspace: "here".into(),
                 can_remember: false,
+                cross_project: false,
+                review: None,
             }],
             ..LiveFields::default()
         };

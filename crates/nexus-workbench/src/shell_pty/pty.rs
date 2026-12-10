@@ -14,6 +14,10 @@ use crate::process::Shell;
 
 /// How long a reaped shell's last bytes may take to reach its output.
 const LAST_BYTES: Duration = Duration::from_millis(300);
+/// How long after a resize the size is kept against a program in the shell that writes the old one back. Bash's line
+/// editor (readline) reads the size and writes the same value back each time it starts to read a line. A resize that
+/// lands between the two is lost until the next one.
+const HOLD_SIZE: Duration = Duration::from_secs(10);
 
 pub(super) struct State {
     pub output: Output,
@@ -21,6 +25,8 @@ pub(super) struct State {
     pub exit_code: Option<u32>,
     /// The last read, write or resize: a shell nobody used for long is an orphan ([`super::Shells::reap`]).
     pub used: Instant,
+    /// The size of the last resize, and when it was asked: kept for [`HOLD_SIZE`].
+    pub resized: Option<(PtySize, Instant)>,
 }
 
 pub(super) struct Pty {
@@ -163,6 +169,7 @@ impl Pty {
                 exited: false,
                 exit_code: None,
                 used: Instant::now(),
+                resized: None,
             }),
             changed: watch::Sender::new(0),
         });
@@ -174,6 +181,9 @@ impl Pty {
                 match reader.read(&mut buffer) {
                     Ok(0) | Err(_) => break,
                     Ok(read) => {
+                        // Before the output shows: what the shell printed after it wrote back an old size (a prompt)
+                        // is read only once the size is right again.
+                        output.keep_size();
                         output.state().output.push(&buffer[..read]);
                         output.changed.send_modify(|n| *n += 1);
                     }
@@ -212,12 +222,40 @@ impl Pty {
     }
 
     pub(super) fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
-        self.state().used = Instant::now();
-        self.master
-            .lock()
-            .map_err(|_| "The shell is gone.".to_string())?
-            .resize(size(cols, rows))
-            .map_err(|e| e.to_string())
+        let size = size(cols, rows);
+        // The terminal's lock first, then the state's, here and in `keep_size`: a size kept never undoes a newer resize.
+        let master = self.master.lock().map_err(|_| "The shell is gone.".to_string())?;
+        {
+            let mut state = self.state();
+            state.used = Instant::now();
+            state.resized = Some((size, Instant::now()));
+        }
+        master.resize(size).map_err(|e| e.to_string())
+    }
+
+    /// Sets the last resize's size again when the terminal no longer has it, for [`HOLD_SIZE`] after that resize.
+    fn keep_size(&self) {
+        let Ok(master) = self.master.lock() else {
+            return;
+        };
+        let wanted = {
+            let mut state = self.state();
+            match state.resized {
+                Some((size, at)) if at.elapsed() < HOLD_SIZE => size,
+                Some(_) => {
+                    state.resized = None;
+                    return;
+                }
+                None => return,
+            }
+        };
+        if master
+            .get_size()
+            .is_ok_and(|now| (now.cols, now.rows) != (wanted.cols, wanted.rows))
+            && let Err(error) = master.resize(wanted)
+        {
+            eprintln!("nexus-workbench: shell: keeping the size: {error}");
+        }
     }
 
     /// Hangs the shell up and ends its process group, then everything else in its session: an interactive shell puts

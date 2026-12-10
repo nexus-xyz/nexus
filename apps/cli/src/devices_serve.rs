@@ -43,7 +43,7 @@ pub use host::{ServeHost, ServeMachine, agent_env};
 pub use phone::phone_command;
 
 /// The service's store, in [`dir`].
-const STORE_FILE: &str = "sessions.sqlite3";
+const STORE_FILE: &str = nexus_workbench::session_sync::control_records::SERVE_STORE_FILE;
 /// The desktop app's store, in its data folder.
 const DESKTOP_STORE: &str = "workbench.sqlite3";
 /// How often the service asks Gateway whether the desktop app answers the phone here.
@@ -51,7 +51,7 @@ const DESKTOP_CHECK: Duration = Duration::from_secs(15);
 
 /// The service's folder in the CLI's config folder: its store, its lock (`run/`) and its log.
 pub fn dir(ctx: &crate::Context) -> PathBuf {
-    crate::session_log::dir(ctx).join("computer")
+    nexus_workbench::session_sync::control_records::serve_dir(&crate::session_log::dir(ctx))
 }
 
 fn home(ctx: &crate::Context) -> PathBuf {
@@ -194,6 +194,10 @@ pub fn desktop_serves(computers: &Value, desktop: &str, now: i64) -> bool {
 
 /// Asks once whether the desktop app answers the phone here. None: Gateway did not say, so nothing changes.
 async fn desktop_check(host: &ServeHost, desktop: Option<&Path>) -> Option<bool> {
+    // Without the mailbox the desktop's record no longer expires: its link host's lock says whether it runs.
+    if !nexus_workbench::device_link::legacy_mailbox(&|name| std::env::var(name).ok()) {
+        return Some(desktop.is_some_and(nexus_workbench::device_link::host_running));
+    }
     let Some(desktop) = desktop.and_then(desktop_computer) else {
         return Some(false);
     };
@@ -303,7 +307,7 @@ fn follow_switch(places: &Places, host: &ServeHost, ours: &Store) -> std::result
     let backend = host.backend();
     let (identity, trust) = (backend.identity(), backend.device_trust());
     let wanted = cli_control_in(&Store::open(&places.log)?, identity, trust)?;
-    set_granted_control(ours, identity, wanted)
+    set_granted_control(ours, identity, trust, wanted)
 }
 
 /// The line for a session the phone started, with how to open it here.
@@ -340,6 +344,14 @@ fn started_line(serving: &Serving, id: &str) -> Option<String> {
         "Your phone started a {} session in {folder}.{open}",
         nexus_workbench::driver::label(summary.agent)
     ))
+}
+
+/// How often the service reads its device link host's state.
+const LINK_CHECK: Duration = Duration::from_secs(2);
+
+/// The line for the device link host's state.
+pub fn link_line(state: &nexus_workbench::device_link::LinkState) -> String {
+    format!("Remote control link: {}.", state.describe())
 }
 
 /// Runs the service until `stop` turns true, then stops its agents the way quitting the desktop app does.
@@ -394,6 +406,18 @@ pub async fn run(serving: &Serving, places: &Places, mut stop: watch::Receiver<b
             wb.reap_idle();
         }
     };
+    // Where the device link host stands (LINK.md, Reliability), each time it changes.
+    let linked = async {
+        let mut shown = None;
+        loop {
+            tokio::time::sleep(LINK_CHECK).await;
+            let now = wb.link_state();
+            if shown.as_ref() != Some(&now) {
+                say(&link_line(&now));
+                shown = Some(now);
+            }
+        }
+    };
     let loops = async {
         tokio::join!(
             wb.run_session_sync_until_shutdown(),
@@ -401,7 +425,8 @@ pub async fn run(serving: &Serving, places: &Places, mut stop: watch::Receiver<b
             switch,
             desktop,
             started,
-            upkeep
+            upkeep,
+            linked
         )
     };
     tokio::select! {
@@ -564,7 +589,10 @@ fn serve(cmd: &Cmd) -> Result<i32> {
 
 /// The service file's variables: the CLI's config file, so the service signs in as the person who installed it.
 fn service_env(ctx: &crate::Context) -> Vec<(&'static str, String)> {
-    let mut env = vec![("NEXUS_CONFIG", ctx.config_path.to_string_lossy().into_owned())];
+    let mut env = vec![(
+        nexus_credentials::machine_key::CLI_CONFIG_ENV,
+        ctx.config_path.to_string_lossy().into_owned(),
+    )];
     if let Some(store) = ctx.var(crate::device_key::STORE_VARIABLE) {
         env.push((crate::device_key::STORE_VARIABLE, store));
     }

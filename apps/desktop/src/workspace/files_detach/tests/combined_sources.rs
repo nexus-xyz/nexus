@@ -47,10 +47,10 @@ fn accept_source(
             workspace.update(cx, |workspace, cx| {
                 workspace.accept_navigation_identity(account, cx);
                 workspace.gateway_account_authority = Some(proof.clone());
-                workspace.org_scope.account = Some(account.clone());
+                workspace.org_scope.put_account(Some(account.clone()), cx);
                 install_source(workspace, &source.source(), rpc);
-                workspace.files_fixture_runs = None;
-                workspace.browser_detach_runs = None;
+                workspace.returns.files_runs = None;
+                workspace.returns.browser_runs = None;
                 assert!(
                     workspace.runs(THREAD).is_none(),
                     "fresh runtime readiness must not grant ownership"
@@ -93,12 +93,12 @@ fn equal_ids_in_different_stores_return_files_and_browser_to_two_distinct_pendin
     let (files_owner, _, old_detached_files) = detach(&files_workspace, cx);
     let (browser_workspace, original_b_files, cx) = setup(cx, &probe, &browser_source, &rpc);
     isolate_navigation(&browser_workspace, cx);
-    let (account, proof) = browser_workspace.read_with(cx, |workspace, _| {
+    let (account, proof) = browser_workspace.read_with(cx, |workspace, cx| {
         (
             workspace
                 .org_scope
-                .account
-                .clone()
+                .account(cx)
+                .cloned()
                 .expect("actual accepted same Account"),
             workspace
                 .gateway_account_authority
@@ -120,9 +120,9 @@ fn equal_ids_in_different_stores_return_files_and_browser_to_two_distinct_pendin
         (window.window_handle(), browser)
     });
     cx.run_until_parked();
-    let browser_key = browser_workspace.read_with(cx, |workspace, _| {
+    let browser_key = browser_workspace.read_with(cx, |workspace, cx| {
         workspace
-            .browser_detach_key(THREAD)
+            .browser_detach_key(THREAD, cx)
             .expect("production Browser source key")
     });
     assert_eq!(files_key.session, browser_key.session);
@@ -155,25 +155,27 @@ fn equal_ids_in_different_stores_return_files_and_browser_to_two_distinct_pendin
     let (a_window, a) = made.borrow()[0].clone();
     let (b_window, b) = made.borrow()[1].clone();
     assert_ne!(a_window.window_id(), b_window.window_id());
-    a.read_with(cx, |workspace, _| {
-        assert!(workspace.org_scope.account.is_none() && workspace.code.is_none());
+    a.read_with(cx, |workspace, cx| {
+        assert!(workspace.org_scope.account(cx).is_none() && workspace.code.is_none());
         assert!(
             workspace
-                .files_return
+                .returns
+                .files
                 .as_ref()
                 .is_some_and(|ticket| ticket.key == files_key)
         );
-        assert!(workspace.browser_return.is_none());
+        assert!(workspace.returns.browser.is_none());
     });
-    b.read_with(cx, |workspace, _| {
-        assert!(workspace.org_scope.account.is_none() && workspace.code.is_none());
+    b.read_with(cx, |workspace, cx| {
+        assert!(workspace.org_scope.account(cx).is_none() && workspace.code.is_none());
         assert!(
             workspace
-                .browser_return
+                .returns
+                .browser
                 .as_ref()
                 .is_some_and(|ticket| ticket.key == browser_key)
         );
-        assert!(workspace.files_return.is_none());
+        assert!(workspace.returns.files.is_none());
     });
     let mut a_visual = VisualTestContext::from_window(a_window, &cx.cx);
     let mut b_visual = VisualTestContext::from_window(b_window, &cx.cx);
@@ -204,8 +206,8 @@ fn equal_ids_in_different_stores_return_files_and_browser_to_two_distinct_pendin
         workspace.fixture_session_browser(THREAD).is_none()
     }));
     assert!(
-        b.read_with(&mut b_visual, |workspace, _| workspace.org_scope.account.is_none()
-            && workspace.browser_return.is_some()),
+        b.read_with(&mut b_visual, |workspace, cx| workspace.org_scope.account(cx).is_none()
+            && workspace.returns.browser.is_some()),
         "source A readiness cannot adopt source B's Browser"
     );
     assert!(page_probe.alive() && page_probe.parked());

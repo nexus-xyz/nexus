@@ -17,8 +17,9 @@
  * The memory holds ids and public keys only. {@link deviceTrustStore} keeps it: IndexedDB in the browser, the app's
  * store on the phone ({@link setDeviceTrustStore}).
  *
- * When the list's `trust` is `gateway`, Gateway vouches for every device the person signs in on, and the
- * check above does not run: see {@link gatewayDeviceTrust}.
+ * When this device follows `gateway` trust, Gateway vouches for every device the person signs in on, and the
+ * check above does not run: see {@link gatewayDeviceTrust}. It follows it only after the person opts in here: see
+ * `device-trust-pin.ts`.
  */
 import type { E2eDevice } from "./api";
 import { b64u, fromB64u, type Holder, verify } from "./e2e";
@@ -78,11 +79,6 @@ export interface DeviceTrust {
  */
 export type DeviceTrustMode = "approvals" | "gateway";
 
-/** The mode of a devices list (`DeviceList`). An absent `trust`, or any other value, is `approvals`. */
-export function deviceTrustMode(list: object | null | undefined): DeviceTrustMode {
-  return !!list && "trust" in list && list.trust === "gateway" ? "gateway" : "approvals";
-}
-
 let configured: DeviceTrustStore | undefined;
 let browser: DeviceTrustStore | undefined;
 
@@ -118,7 +114,7 @@ export function memoryDeviceTrust(): DeviceTrustStore {
 /**
  * The holders this device trusts, with its memory in `store`. `self` is this device: its id and its own public keys.
  * With `self.holder`, its X25519 private key, it also reads the handover its approver sealed to it. `self.trust` is the
- * list's mode ({@link deviceTrustMode}); absent is `approvals`.
+ * mode this device follows (`settleDeviceTrust`), never the list's own; absent is `approvals`.
  * Rejects with {@link DeviceTrustError}, and with the store's error: a caller refuses on either.
  */
 type Self = { deviceId: string; encryptionKey: Uint8Array; signingKey: Uint8Array; holder?: Holder; trust?: DeviceTrustMode };
@@ -268,6 +264,22 @@ async function recoveryChain(
     current = approver;
   }
   return chain;
+}
+
+/**
+ * This device's approver while the person has not confirmed it here ({@link confirmDeviceApprover}): until then this
+ * device trusts no other, so it opens no key copy and reaches no computer. `undefined` once confirmed, with `gateway`
+ * trust, or when the approver is not a trusted device Gateway lists (then only pairing again helps).
+ */
+export async function unconfirmedApprover(
+  devices: E2eDevice[],
+  self: Self,
+  store: DeviceTrustStore = deviceTrustStore(),
+): Promise<E2eDevice | undefined> {
+  if (self.trust === "gateway") return undefined;
+  const trust = await trustedDevices(devices, self, store);
+  const approver = devices.find((device) => device.id === trust.me.approvedBy);
+  return approver?.state === "trusted" && !trust.revoked.has(approver.id) && !trust.trusted.has(approver.id) ? approver : undefined;
 }
 
 /** Confirms only this device's direct approver, using the code read on that approver's own screen. */

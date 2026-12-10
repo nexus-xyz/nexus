@@ -8,7 +8,9 @@
 
 mod accounts;
 mod computer_setup;
+mod opencode_reads;
 mod plans_off;
+mod read_permissions;
 mod sandbox;
 mod sign_in_card;
 
@@ -60,12 +62,15 @@ pub fn build(ctx: DeviceCtx, account: Option<Ctx>, window: &mut Window, cx: &mut
         plans.update(cx, |plans, cx| plans.connect(agent, account, cx));
     }
     let sandbox = cx.new(|cx| sandbox::Sandbox::new(ctx.clone(), cx));
+    let read_permissions = cx.new(read_permissions::ReadPermissions::new);
+    let opencode_reads = cx.new(|cx| opencode_reads::OpencodeReads::new(ctx.clone(), cx));
     let view = cx.new(|cx| {
         cx.observe(&plans, |_, _, cx| cx.notify()).detach();
         // A sign-in finished in a terminal: read it when the window comes back to the front.
         cx.observe_window_activation(window, |page: &mut AgentsPage, window, cx| {
             if window.is_window_active() {
                 page.plans.update(cx, |plans, cx| plans.window_active(cx));
+                page.read_permissions.update(cx, |perms, cx| perms.refresh(cx));
             }
         })
         .detach();
@@ -74,6 +79,8 @@ pub fn build(ctx: DeviceCtx, account: Option<Ctx>, window: &mut Window, cx: &mut
         let mut page = AgentsPage {
             code_input,
             sandbox,
+            read_permissions,
+            opencode_reads,
             ctx,
             access: if account.is_some() {
                 Load::Loading
@@ -163,7 +170,7 @@ fn local_access() -> Access {
 
 fn read_entry(entry: &Value) -> Option<AgentEntry> {
     let agent = entry.get("agent")?.as_str()?;
-    if SessionAgent::parse(agent).is_some_and(|agent| !agent.supported_on_current_platform()) {
+    if !SessionAgent::parse(agent)?.supported_on_current_platform() {
         return None;
     }
     let routes = entry
@@ -409,6 +416,9 @@ struct AgentsPage {
     code_input: Entity<InputState>,
     /// Antigravity's Sandbox switch, a row of its section.
     sandbox: Entity<sandbox::Sandbox>,
+    /// Antigravity's read-only Nexus MCP allow list, a row of its section.
+    read_permissions: Entity<read_permissions::ReadPermissions>,
+    opencode_reads: Entity<opencode_reads::OpencodeReads>,
     /// The agent whose update runs. One at a time: two npm installs at once can clash.
     updating: Option<String>,
     /// The last failed update: (agent, text).
@@ -499,6 +509,7 @@ impl AgentsPage {
     fn check_all(&mut self, cx: &mut Context<Self>) {
         self.check_computer(cx);
         self.plans.update(cx, |plans, cx| plans.check(cx));
+        self.read_permissions.update(cx, |perms, cx| perms.refresh(cx));
         self.load(cx);
     }
 
@@ -776,13 +787,21 @@ impl AgentsPage {
             )
             .into_any_element()
         });
-        let sandbox_row = (plan_agent(&entry.agent) == Some(SessionAgent::Antigravity))
-            .then(|| self.sandbox.clone().into_any_element());
+        let agent = SessionAgent::parse(&entry.agent);
+        let sandbox_row = (agent == Some(SessionAgent::Antigravity)).then(|| self.sandbox.clone().into_any_element());
+        let read_permissions_row = if agent == Some(SessionAgent::Antigravity) {
+            Some(self.read_permissions.clone().into_any_element())
+        } else if agent == Some(SessionAgent::Opencode) {
+            Some(self.opencode_reads.clone().into_any_element())
+        } else {
+            None
+        };
         let card = ui::group(
             [
                 Some(pays_row.into_any_element()),
                 Some(computer_row.into_any_element()),
                 sandbox_row,
+                read_permissions_row,
                 start_row,
             ],
             palette,
@@ -854,7 +873,7 @@ impl AgentsPage {
         }
         // Every agent's section is a place a setup line opens ("Coding agents ›"). Claude's and Codex's anchors are
         // `CLAUDE_ROUTING` and `CODEX_ROUTING`.
-        let anchor = SessionAgent::parse(&entry.agent).map(crate::agents::setup::anchor);
+        let anchor = SessionAgent::parse(&entry.agent).map(crate::setup::agent::anchor);
         match anchor {
             Some(anchor) => self.ctx.settings_fields.field(anchor, section, None, cx),
             None => section,
@@ -1266,6 +1285,62 @@ mod tests {
         );
     }
 
+    /// Gateway's answer for OpenCode: a `gateway` route that an organization key pays for (it names no provider, the
+    /// model picks one), and a subscription route. Settings › Agents shows it, and its section refuses nothing.
+    #[test]
+    fn reads_an_opencode_row_with_both_routes() {
+        let answer = serde_json::json!({
+            "agentSubscriptions": true,
+            "agents": [{
+                "agent": "opencode", "name": "OpenCode",
+                "install": "curl -fsSL https://opencode.ai/install | bash",
+                "route": "gateway", "from": "default",
+                "routes": [
+                    {"route": "gateway", "access": "byok", "available": true},
+                    {"route": "subscription", "access": "subscription", "available": true,
+                     "plan": "configured provider", "vendor": "OpenCode", "login": "opencode auth login"}
+                ]
+            }]
+        });
+        let access = read_access(&answer);
+        assert!(!access.unsupported);
+        // A platform that cannot run OpenCode (Windows) hides its row, as `read_entry` does for any agent.
+        if !SessionAgent::parse("opencode").is_some_and(SessionAgent::supported_on_current_platform) {
+            assert!(
+                access.agents.is_empty(),
+                "the row stays hidden where OpenCode cannot run"
+            );
+            return;
+        }
+        let opencode = access.agents.first().expect("the OpenCode row");
+        assert_eq!(opencode.agent, "opencode");
+        assert_eq!(opencode.name, "OpenCode");
+        assert_eq!(opencode.route, Route::Gateway);
+        let routes: Vec<Route> = opencode.routes.iter().map(|view| view.route).collect();
+        assert_eq!(routes, [Route::Gateway, Route::Subscription]);
+        assert!(opencode.routes.iter().all(|view| view.available));
+        assert_eq!(route_button(opencode, Route::Gateway), "Nexus");
+        assert_eq!(route_button(opencode, Route::Subscription), "configured provider plan");
+        assert_eq!(plan_locked(opencode, &access), None);
+        assert_eq!(
+            pays_line(opencode),
+            "Your organization's own provider key (BYOK) pays. Nexus meters and checks every call."
+        );
+        // Its section's steps run on that row without a refusal.
+        let steps = agent_setup::setup_steps(
+            &opencode.raw,
+            opencode.route,
+            SetupOptions {
+                local: None,
+                signed_in: Some(true),
+                agent_subscriptions: Some(true),
+                cli_install: None,
+            },
+        );
+        assert!(!steps.iter().any(|step| step.id == "route_unsupported"));
+        assert_eq!(heading_status(&steps).0, "1 step left");
+    }
+
     #[test]
     fn a_gateway_without_routes_gets_the_catalog() {
         let access = read_access(&Value::Null);
@@ -1273,20 +1348,19 @@ mod tests {
         assert!(access.agents.iter().any(|entry| entry.agent == "claude"));
     }
 
-    /// The desktop runs Antigravity: every agent Gateway lists has a card, as does one this build does not know.
     #[test]
-    fn every_listed_agent_has_a_card() {
+    fn access_keeps_supported_agents_when_gateway_lists_an_unknown_agent() {
         let mut answer = answer();
         if let Some(agents) = answer["agents"].as_array_mut() {
             agents.push(serde_json::json!({ "agent": "antigravity", "name": "Antigravity", "routes": [] }));
-            agents.push(serde_json::json!({ "agent": "devin", "name": "Devin", "routes": [] }));
+            agents.push(serde_json::json!({ "agent": "cursor", "name": "Cursor", "routes": [] }));
         }
         let shown: Vec<String> = read_access(&answer)
             .agents
             .into_iter()
             .map(|entry| entry.agent)
             .collect();
-        assert_eq!(shown, ["claude", "codex", "antigravity", "devin"]);
+        assert_eq!(shown, ["claude", "codex", "antigravity"]);
     }
 
     #[test]

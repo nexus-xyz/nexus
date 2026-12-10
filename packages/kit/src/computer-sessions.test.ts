@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { E2eDevice } from "./api";
 import { approvalMessage, b64u, importDeviceSecret, openEvent, sign, unlockContentKey, verify } from "./e2e";
-import { computerPresenceMessage, computerReplyMessage, computerRequestHash, computerRequestMessage, openComputerReply, parseComputerPresence, parseComputerReplyEnvelope, parseComputerRequestEnvelope, readComputerModelSettings, readComputerResult, readComputerSelection, sealComputerRequest, verifyComputerPresence } from "./computer-sessions";
+import { checkComputerPresence, computerPresenceMessage, computerReplyMessage, computerRequestHash, computerRequestMessage, openComputerReply, parseComputerPresence, parseComputerReplyEnvelope, parseComputerRequestEnvelope, readComputerModelSettings, readComputerResult, readComputerSelection, computerRequestPayload, readLinkComputerReply, sealComputerRequest, verifyComputerPresence } from "./computer-sessions";
 import { binary, integer, object, sealObject, text } from "./computer-protocol";
 import type { ComputerOperation, ComputerPresence, ComputerSessionSettings } from "./computer-types";
 import { parsePhoneInvitation, phoneInvitationLink, phonePairingMessage, sealPhonePairing, verifyPhoneInvitation } from "./phone-link";
@@ -61,6 +61,24 @@ describe("computer request and reply interoperability", () => {
     expect(await openComputerReply({ request, reply, holder: sender.holder, devices: vouched, trust: "gateway" })).toMatchObject({ kind: "created" });
   });
 
+  it("says why a listed computer is not a destination", async () => {
+    const { sender, devices, runner } = await paired();
+    const check = (value: ComputerPresence, list = devices, reader: typeof sender & { trust?: "gateway" } = sender) =>
+      checkComputerPresence({ presence: value, scope: presence.scope, reader, devices: list });
+    expect(await check(presence)).toEqual({ presence });
+    const elsewhere = { ...presence, scope: { ...presence.scope, tenantId: "ten_other" } };
+    elsewhere.signature = b64u(await sign(runner, computerPresenceMessage(elsewhere)));
+    expect(await check(elsewhere)).toEqual({ problem: { reason: "organization", tenantId: "ten_other" } });
+    expect(await check({ ...presence, signature: b64u(new Uint8Array(64)) })).toEqual({ problem: { reason: "invalid" } });
+    expect(await check({ ...presence, name: 7 } as unknown as ComputerPresence)).toEqual({ problem: { reason: "invalid" } });
+    // A fresh memory: the approver was never confirmed on this phone.
+    setDeviceTrustStore(memoryDeviceTrust());
+    expect(await check(presence)).toEqual({ problem: { reason: "unconfirmed" } });
+    const roots = devices.map((device) => ({ ...device, approvedBy: null, approvalSignature: null }));
+    expect(await check(presence, roots)).toEqual({ problem: { reason: "untrusted" } });
+    expect(await check(presence, roots, { ...sender, trust: "gateway" })).toEqual({ presence });
+  });
+
   it("requires the anchored live computer before sealing a new operation", async () => {
     const { sender, devices, runner } = await paired();
     expect(await verifyComputerPresence({ presence, scope: presence.scope, reader: sender, devices })).toEqual(presence);
@@ -70,6 +88,30 @@ describe("computer request and reply interoperability", () => {
     await expect(sealComputerRequest({ scope: presence.scope, computer: presence, operation: { kind: "describeProjects" }, sender, devices, now: presence.expiresAt + 1 })).rejects.toThrow("offline");
     const revoked = devices.map((device) => device.id === "dev_runner" ? { ...device, state: "revoked" as const } : device);
     await expect(sealComputerRequest({ scope: presence.scope, computer: presence, operation: { kind: "describeProjects" }, sender, devices: revoked, now })).rejects.toThrow("trusted");
+  });
+
+  it("gives the device link the same plaintext the mailbox seals, and reads its reply", async () => {
+    const { sender, devices, runner } = await paired();
+    const operation: ComputerOperation = { kind: "describeBranches", projectId: "p1", revision: "r1" };
+    const sealed = await sealComputerRequest({ scope: presence.scope, computer: presence, operation, sender, devices, now, id: "0192f3a4-0000-7000-8000-0000000000aa" });
+    const key = await unlockContentKey(runner, sealed.id, 0, sealed.runnerDeviceId, binary(sealed.lockedKey));
+    const opened = JSON.parse(new TextDecoder().decode(await openEvent(key, sealed.id, 0, binary(sealed.sealed))));
+    // Online on the link, the presence's expiry no longer matters.
+    const linked = await computerRequestPayload({ scope: presence.scope, computer: presence, operation, sender, devices, now: presence.expiresAt + 60_000, online: true, id: sealed.id, expiresAt: presence.expiresAt + 70_000 });
+    expect(Object.keys(linked.payload).sort()).toEqual(Object.keys(opened).sort());
+    expect({ ...linked.payload, issuedAt: 0, expiresAt: 0 }).toEqual({ ...opened, issuedAt: 0, expiresAt: 0 });
+    await expect(computerRequestPayload({ scope: presence.scope, computer: presence, operation, sender, devices, now: presence.expiresAt + 1 })).rejects.toThrow("offline");
+
+    const route = { id: sealed.id, computerId: presence.computerId, runnerDeviceId: sealed.runnerDeviceId, senderDeviceId: sender.deviceId };
+    const reply = { version: 1, kind: "computerReply", scope: presence.scope, computerId: presence.computerId, requestId: sealed.id, requestHash: "x", runnerDeviceId: sealed.runnerDeviceId, recipientDeviceId: sender.deviceId, result: { kind: "branches", projectId: "p1", revision: "r1", branches: ["main"] } };
+    expect(readLinkComputerReply(route, reply)).toEqual({ kind: "branches", projectId: "p1", revision: "r1", branches: ["main"] });
+    expect(() => readLinkComputerReply(route, { ...reply, requestId: "0192f3a4-0000-7000-8000-0000000000bb" })).toThrow();
+    expect(() => readLinkComputerReply(route, { ...reply, recipientDeviceId: "dev_other" })).toThrow();
+    expect(() => readLinkComputerReply(route, reply.result)).toThrow();
+    // A refusal the computer made before it read the request names nothing: the link matched it by id.
+    expect(readLinkComputerReply(route, { version: 1, kind: "computerReply", result: { kind: "refused", code: "no_host", message: "Run `nexus devices serve` on this computer." } }))
+      .toEqual({ kind: "refused", code: "no_host", message: "Run `nexus devices serve` on this computer." });
+    expect(() => readLinkComputerReply(route, { version: 1, kind: "computerReply", computerId: "0192f3a4-0000-7000-8000-0000000000cc", result: { kind: "refused", code: "x", message: "y" } })).toThrow();
   });
 
   it("keeps start admission short and the requested project inside recipient-only ciphertext", async () => {
@@ -285,6 +327,20 @@ describe("desktop-first phone invitation", () => {
     await expect(verifyPhoneInvitation({ invitation, scope: presence.scope, devices: swapped, reader: sender, now })).rejects.toThrow("keys");
     await expect(verifyPhoneInvitation({ invitation, scope: { ...presence.scope, personId: "usr_other" }, devices, reader: sender, now })).rejects.toThrow("same Nexus account");
     await expect(verifyPhoneInvitation({ invitation, scope: presence.scope, devices, reader: sender, now: invitation.expiresAt })).rejects.toThrow("expired");
+  });
+
+  it("accepts a scanned computer Gateway vouches for when trust is gateway, with no approval", async () => {
+    const { sender, devices } = await paired();
+    setDeviceTrustStore(memoryDeviceTrust());
+    const vouched = devices.map((device) => ({ ...device, approvedBy: null, approvalSignature: null }));
+    const gateway = { ...sender, trust: "gateway" as const };
+    await expect(verifyPhoneInvitation({ invitation, scope: presence.scope, devices: vouched, reader: sender, now })).rejects.toThrow("trusted");
+    expect((await verifyPhoneInvitation({ invitation, scope: presence.scope, devices: vouched, reader: gateway, now })).id).toBe("dev_runner");
+    expect((await sealPhonePairing({ invitation, sender: gateway, devices: vouched, now })).inviterDeviceId).toBe("dev_runner");
+    // Gateway's word does not lift a revocation, nor another account's invitation.
+    const revoked = vouched.map((device) => device.id === "dev_runner" ? { ...device, state: "revoked" as const } : device);
+    await expect(verifyPhoneInvitation({ invitation, scope: presence.scope, devices: revoked, reader: gateway, now })).rejects.toThrow();
+    await expect(verifyPhoneInvitation({ invitation, scope: { ...presence.scope, personId: "usr_other" }, devices: vouched, reader: gateway, now })).rejects.toThrow("same Nexus account");
   });
 
   it("accepts an invitation from a computer clock up to 30 seconds ahead of the phone's", async () => {

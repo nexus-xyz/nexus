@@ -4,6 +4,13 @@ use crate::pages::usage_caps::{self, Cap, Verdict};
 /// The chart's height.
 const CHART_H: f32 = 220.;
 
+/// The budget panel's figures column, beside the budget or under it.
+const FIGURES_W: f32 = 320.;
+
+/// The least width the budget column takes beside the figures. Under both widths together (about 720 px of
+/// content) the figures wrap under the budget.
+const BUDGET_MIN_W: f32 = 400.;
+
 fn ready<T>(load: &Load<T>) -> Option<&T> {
     match load {
         Load::Ready(value) => Some(value),
@@ -40,12 +47,21 @@ impl UsagePage {
             Load::Ready(spend) if spend.budget.is_some_and(|b| b > 0.) => self.render_pace(spend, palette),
             _ => self.render_spent(palette, cx),
         };
+        // The two columns wrap: side by side when both fit, the figures under the budget when not. The figures carry a
+        // left and a top divider, and the row sits 1 px up and left inside the clipping card, so only the divider
+        // between the columns shows: the left one beside, the top one stacked.
         ui::card_frame(palette).child(
             h_flex()
+                .flex_wrap()
                 .items_stretch()
+                .ml(px(-1.))
+                .mt(px(-1.))
                 .child(
                     v_flex()
-                        .flex_1()
+                        .debug_selector(|| "usage-budget".into())
+                        // Beside the figures it takes all the spare width; on its own line it fills it.
+                        .flex_grow(1000.)
+                        .flex_basis(px(BUDGET_MIN_W))
                         .min_w(px(0.))
                         .justify_center()
                         .px(px(24.))
@@ -54,11 +70,14 @@ impl UsagePage {
                 )
                 .child(
                     v_flex()
-                        .w(px(320.))
-                        .flex_none()
+                        .debug_selector(|| "usage-figures".into())
+                        .flex_grow(1.)
+                        .flex_basis(px(FIGURES_W))
+                        .min_w(px(0.))
                         .justify_center()
                         .py(px(6.))
                         .border_l_1()
+                        .border_t_1()
                         .border_color(palette.border)
                         .children(self.figures(palette)),
                 ),
@@ -100,11 +119,14 @@ impl UsagePage {
         v_flex()
             .child(ui::label("Spent this month", palette).text_size(px(12.)))
             .child(
+                // "of $10 budget" wraps under the amount when the two do not fit on one line.
                 h_flex()
+                    .flex_wrap()
                     .items_baseline()
-                    .gap(px(8.))
+                    .gap_x(px(8.))
                     .child(
                         div()
+                            .debug_selector(|| "usage-budget-amount".into())
                             .text_size(px(32.))
                             .line_height(px(38.))
                             .font_weight(FontWeight::LIGHT)
@@ -113,6 +135,7 @@ impl UsagePage {
                     )
                     .child(
                         div()
+                            .debug_selector(|| "usage-budget-of".into())
                             .text_size(px(14.))
                             .text_color(palette.muted)
                             .child(format!("of {} budget", budget_text(budget))),
@@ -127,25 +150,41 @@ impl UsagePage {
                 palette,
             )))
             .child(
+                // The month's start, what is left and the reset: three labels apart, wrapping when they do not fit.
                 h_flex()
+                    .flex_wrap()
                     .justify_between()
+                    .gap_x(px(12.))
+                    .gap_y(px(2.))
                     .text_size(px(11.))
                     .text_color(palette.faint)
-                    .child(short_date(&format!("{}-01", &iso_day(today())[..7])))
-                    .child(if spend.reserved > 0. {
+                    .child(
+                        caption_label("usage-budget-start")
+                            .child(short_date(&format!("{}-01", &iso_day(today())[..7]))),
+                    )
+                    .child(caption_label("usage-budget-left").child(if spend.reserved > 0. {
                         format!("{} held for calls in flight", cents(spend.reserved))
                     } else {
                         format!("{} left", cents(spend.remaining.max(0.)))
-                    })
-                    .child(format!("Resets {resets}")),
+                    }))
+                    .child(caption_label("usage-budget-resets").child(format!("Resets {resets}"))),
             )
             .when_some(line, |column, line| {
                 column.child(
                     h_flex()
+                        .items_start()
                         .mt(px(12.))
                         .gap(px(8.))
-                        .child(parts::dot(mark))
-                        .child(div().text_size(px(13.)).text_color(palette.foreground).child(line)),
+                        .child(parts::dot(mark).mt(px(6.)))
+                        .child(
+                            div()
+                                .debug_selector(|| "usage-budget-pace".into())
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_size(px(13.))
+                                .text_color(palette.foreground)
+                                .child(line),
+                        ),
                 )
             })
     }
@@ -779,6 +818,14 @@ impl UsagePage {
     }
 }
 
+/// One label of the line under the budget's meter: it keeps its words on one line, and the row wraps instead.
+fn caption_label(selector: &'static str) -> Div {
+    div()
+        .flex_none()
+        .whitespace_nowrap()
+        .debug_selector(move || selector.into())
+}
+
 /// A share as a small grey meter and its percent.
 fn share_cell(width: f32, meter_width: f32, value: f64, palette: Palette) -> Div {
     h_flex()
@@ -786,5 +833,10 @@ fn share_cell(width: f32, meter_width: f32, value: f64, palette: Palette) -> Div
         .flex_none()
         .gap(px(8.))
         .child(meter(meter_width, value, 0., palette.muted, palette))
-        .child(div().text_size(px(12.)).text_color(palette.faint).child(percent(value)))
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(palette.faint)
+                .child(share_percent(value)),
+        )
 }

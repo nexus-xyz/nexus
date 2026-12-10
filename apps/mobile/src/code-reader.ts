@@ -5,19 +5,22 @@
  * restart empties. Nothing decrypted is written to the device or sent anywhere.
  */
 import { CoreError, type CoreClient, type createCoreClient, type E2eDevice, type SyncedThread } from "@nexus/kit";
-import { deviceTrustMode, type DeviceTrustMode } from "@nexus/kit/device-trust";
+import { type DeviceTrustMode, unconfirmedApprover } from "@nexus/kit/device-trust";
 import { b64u, type DeviceKey } from "@nexus/kit/e2e";
 import { deviceStatus, thisDevice } from "@nexus/kit/pairing";
 import { followThread } from "@nexus/kit/synced-follow";
-import { gatewayKeyCopies, openSyncedEvent, type OpenedEvent, SyncedKeyError, type SyncedReader, ThreadKeys } from "@nexus/kit/synced-sessions";
+import { gatewayKeyCopies, openSyncedEvent, type OpenedEvent, readLinkEvent, SyncedKeyError, type SyncedReader, ThreadKeys } from "@nexus/kit/synced-sessions";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useComputerLink } from "./use-computer-links";
 import { AppState, Platform } from "react-native";
 import { commandFeed } from "./command-feed";
 import { latestTitle, mergeEvents, readerState, waitsOnYou, type ReaderState, type TitleState } from "./code-sessions";
 import { createDeviceKey, forgetDeviceKey, loadDeviceKey } from "./device-key";
 import { ensureGatewayDevice, needsGatewayRegistration, type PhoneDevice } from "./gateway-device";
 import { connectionSignal } from "./reconnect";
+import { cachedDevicesClient, forgetDevices, keepDevices } from "./remote-cache";
+import { phoneTrustMode } from "./trust-pin";
 
 type Core = ReturnType<typeof createCoreClient>;
 
@@ -25,6 +28,13 @@ type Core = ReturnType<typeof createCoreClient>;
 const PENDING_POLL_MS = 3000;
 /** Events per read: a session opens on its last 100 and pages back 100 at a time. */
 export const EVENTS_PAGE = 100;
+/** How often a list or session with a locked thread asks again for its key copy. */
+export const LOCKED_POLL_MS = 15_000;
+/** Timed reads in a row with no new copy before the timer stops: 10 minutes. */
+const LOCKED_POLL_ROUNDS = 40;
+/** A watch the computer does not know yet (`unknown_thread`) is asked for again this often, this many times. */
+export const WATCH_RETRY_MS = 5000;
+export const WATCH_RETRIES = 3;
 /** Titles opened at once on the list. */
 const TITLE_WORKERS = 4;
 
@@ -33,9 +43,12 @@ export const DEVICE_NAME = Platform.OS === "android" ? "Android phone" : Platfor
 
 const PHONE_KEYS = { load: loadDeviceKey, create: createDeviceKey, forget: forgetDeviceKey };
 
-/** This phone's device, registered when Gateway vouches for the person's devices (`gateway-device.ts`). */
+/**
+ * This phone's device, registered when Gateway vouches for the person's devices (`gateway-device.ts`). The devices
+ * list comes through `remote-cache.ts`: read again on a trust change or after 10 minutes, not on every call.
+ */
 export function ensurePhoneDevice(core: Pick<CoreClient, "e2eDevices" | "registerE2eDevice">): Promise<PhoneDevice> {
-  return ensureGatewayDevice(core, PHONE_KEYS, DEVICE_NAME, () => connectionSignal());
+  return ensureGatewayDevice(cachedDevicesClient(core), PHONE_KEYS, DEVICE_NAME, () => connectionSignal());
 }
 
 /**
@@ -81,8 +94,10 @@ export function useReader(core: Core): Reader {
     setNow(Date.now());
     return core.e2eDevices(connectionSignal()).then(
       (list) => {
+        // The newest list: remote control reads it from here until the next trust change.
+        keepDevices(core, list);
         if (current.current !== core) return;
-        setDirectory({ core, devices: list.devices, trust: deviceTrustMode(list) });
+        setDirectory({ core, devices: list.devices, trust: phoneTrustMode(list) });
         setFailure(undefined);
       },
       (error: unknown) => { if (current.current === core) setFailure(message(error)); },
@@ -148,6 +163,7 @@ export function useReader(core: Core): Reader {
         const made = fresh ? (await forgetDeviceKey(), await createDeviceKey()) : (key ?? (await createDeviceKey()));
         setKey(made);
         await core.registerE2eDevice({ name: DEVICE_NAME, encryptionKey: b64u(made.encryptionKey), signingKey: b64u(made.signingKey) });
+        forgetDevices(core);
         await read();
       } catch (error) {
         setFailure(message(error));
@@ -187,17 +203,38 @@ function threadKeys(core: Core, ready: Ready, threadId: string): ThreadKeys {
 
 /**
  * The threads this phone holds a key copy for, every page of `GET /v1/devices/{id}/keys`. Read again when the list
- * shows a thread no read covered, so a session synced since does not read as locked.
+ * shows a thread no read covered, so a session synced since does not read as locked. A computer gives this phone its
+ * copies later (after approval, or as it syncs), so while a listed thread is still locked it reads again on focus, back
+ * in the foreground, and every {@link LOCKED_POLL_MS}; one read at a time, and none while every thread opens.
  */
 export function useHeldThreads(core: Core, reader: SyncedReader | undefined, threads: readonly SyncedThread[]): Set<string> | undefined {
   const [state, setState] = useState<{ core: Core; deviceId: string; held: Set<string>; asked: Set<string> }>();
+  const [round, setRound] = useState(0);
   const deviceId = reader?.deviceId;
   const current = state?.core === core && state.deviceId === deviceId ? state : undefined;
   const unasked = threads.filter((thread) => thread.keyVersion !== null && !current?.held.has(thread.threadId) && !current?.asked.has(thread.threadId));
+  const locked = !!current && threads.some((thread) => thread.keyVersion !== null && thread.lastSeq !== null && !current.held.has(thread.threadId));
   const pending = current ? unasked.map((thread) => thread.threadId).join(",") : "first";
+  const lockedNow = useRef(locked);
+  lockedNow.current = locked;
+  const reading = useRef(false);
+  // Reads in a row that found no new copy: the timer stops after LOCKED_POLL_ROUNDS (a teammate's thread never gets
+  // one); focus and the foreground ask again.
+  const idle = useRef(0);
+  useFocusEffect(useCallback(() => {
+    const again = (fresh: boolean) => {
+      if (fresh) idle.current = 0;
+      if (lockedNow.current && !reading.current && idle.current < LOCKED_POLL_ROUNDS && AppState.currentState === "active") setRound((n) => n + 1);
+    };
+    again(true);
+    const timer = setInterval(() => again(false), LOCKED_POLL_MS);
+    const listener = AppState.addEventListener("change", (next) => { if (next === "active") again(true); });
+    return () => { clearInterval(timer); listener.remove(); };
+  }, []));
   useEffect(() => {
-    if (!deviceId || !pending) return;
+    if (!deviceId || (!pending && !round)) return;
     let live = true;
+    reading.current = true;
     const asked = new Set(threads.map((thread) => thread.threadId));
     (async () => {
       const held = new Set<string>();
@@ -207,15 +244,36 @@ export function useHeldThreads(core: Core, reader: SyncedReader | undefined, thr
         for (const copy of page.keys) held.add(copy.threadId);
         after = page.nextAfter ?? undefined;
       } while (after && live);
-      if (live) setState({ core, deviceId, held, asked });
-    })().catch(() => live && setState({ core, deviceId, held: current?.held ?? new Set(), asked }));
+      if (!live) return;
+      idle.current = [...held].some((id) => !current?.held.has(id)) ? 0 : idle.current + 1;
+      setState({ core, deviceId, held, asked });
+    })().catch(() => live && setState({ core, deviceId, held: current?.held ?? new Set(), asked })).finally(() => { if (live) reading.current = false; });
+    return () => {
+      live = false;
+      reading.current = false;
+    };
+    // `threads` is read when a read starts; `pending` and `round` say when one starts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [core, deviceId, pending, round]);
+  return current?.held;
+}
+
+/**
+ * The device that approved this phone while the person has not confirmed it here (`unconfirmedApprover`): Gateway lists
+ * the phone as trusted, yet it opens no key copy. Checked again with each new directory read.
+ */
+export function useUnconfirmedApprover(ready: Ready | undefined): E2eDevice | undefined {
+  const [found, setFound] = useState<{ ready: Ready; approver?: E2eDevice }>();
+  useEffect(() => {
+    if (!ready || ready.reader.trust === "gateway") return;
+    let live = true;
+    const { deviceId, holder } = ready.reader;
+    unconfirmedApprover(ready.devices, { deviceId, ...holder, holder }).then((approver) => { if (live) setFound({ ready, approver }); }, () => undefined);
     return () => {
       live = false;
     };
-    // `threads` is read when a read starts; `pending` says when one starts.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [core, deviceId, pending]);
-  return current?.held;
+  }, [ready]);
+  return found && found.ready === ready ? found.approver : undefined;
 }
 
 /** Titles opened this launch, by thread and the last event they were read from: memory only. */
@@ -303,8 +361,10 @@ export interface ThreadView {
 }
 
 /**
- * One session: its last page, opened; earlier pages on request; then its live stream, reopened after a drop. The
- * follow restarts at once when the app returns to the foreground, so it never waits out the follow's backoff.
+ * One session: its last page from Gateway's history, opened; earlier pages on request; then its live part. While a
+ * device link to its computer is live, the computer sends the events on it (no Gateway stream); otherwise Gateway's
+ * stream follows, reopened after a drop. The follow restarts at once when the app returns to the foreground, so it
+ * never waits out the follow's backoff.
  */
 export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: string): ThreadView {
   const [thread, setThread] = useState<SyncedThread>();
@@ -315,10 +375,22 @@ export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: 
   const [missing, setMissing] = useState(false);
   const [error, setError] = useState<string>();
   const [loadingOlder, setLoadingOlder] = useState(false);
-  const [keyHeld, setKeyHeld] = useState<{ threadId: string; keyVersion: number; held: boolean }>();
+  // `missing`: Gateway had no copy for this phone, so one may come later.
+  const [keyHeld, setKeyHeld] = useState<{ threadId: string; keyVersion: number; held: boolean; missing?: boolean }>();
   const [attempt, setAttempt] = useState(0);
   const keys = useRef<ThreadKeys | undefined>(undefined);
   const first = useRef<number | undefined>(undefined);
+  /** The newest event held: a follow starts after it. */
+  const lastSeen = useRef(-1);
+  /** The loaded history's helpers, once its last page is in. */
+  const [loaded, setLoaded] = useState<{
+    open: (batch: Parameters<typeof openSyncedEvent>[1][]) => Promise<OpenedEvent[]>;
+    summarize: (summary: SyncedThread) => void;
+    gone: () => void;
+    fail: (failure: unknown) => void;
+    feed: ReturnType<typeof commandFeed>;
+    signal: AbortSignal;
+  }>();
 
   // Back in the foreground: restart the follow now. The stream may have dropped while the app was away.
   useEffect(() => {
@@ -338,12 +410,7 @@ export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: 
     keys.current = these;
     setError(undefined);
     const feed = commandFeed(core, threadId);
-    let release: (() => void) | undefined;
-    const closeFeed = () => {
-      release?.();
-      release = undefined;
-    };
-    const open = (batch: Parameters<typeof openSyncedEvent>[1][]) => Promise.all(batch.map((event) => openSyncedEvent(these, event)));
+    const open =(batch: Parameters<typeof openSyncedEvent>[1][]) => Promise.all(batch.map((event) => openSyncedEvent(these, event)));
     // Whether this phone holds the current key: the composer unlocks on it, not on the last event's state.
     const checkKey = (summary: SyncedThread) => {
       const version = summary.keyVersion;
@@ -352,7 +419,7 @@ export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: 
         () => !signal.aborted && setKeyHeld({ threadId, keyVersion: version, held: true }),
         (failure: unknown) => {
           // A failed read is not a missing key: keep what is known and ask again with the next summary.
-          if (!signal.aborted && failure instanceof SyncedKeyError) setKeyHeld({ threadId, keyVersion: version, held: false });
+          if (!signal.aborted && failure instanceof SyncedKeyError) setKeyHeld({ threadId, keyVersion: version, held: false, missing: failure.kind === "none" });
         },
       );
     };
@@ -372,51 +439,143 @@ export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: 
       if (failure instanceof CoreError && failure.status === 404) return setMissing(true);
       setError(message(failure));
     };
+    lastSeen.current = -1;
     (async () => {
       const summary = await core.syncedThread(threadId);
       if (signal.aborted) return;
       summarize(summary);
-      let last = -1;
       if (summary.lastSeq !== null) {
         const page = await core.syncedEvents(threadId, { before: summary.lastSeq + 1, limit: EVENTS_PAGE });
         const opened = await open(page.events);
         if (signal.aborted) return;
         first.current = page.events[0]?.seq;
-        last = page.events.at(-1)?.seq ?? -1;
+        lastSeen.current = page.events.at(-1)?.seq ?? -1;
         setEvents(opened);
         setMore(page.more);
       }
-      await followThread({
-        after: last,
-        stream: (after, onAdvance, streamSignal, onOpen, commands) => core.streamSyncedThread(threadId, after, onAdvance, streamSignal, onOpen, undefined, commands),
-        // Phone control's receipts ride this stream: the session's control reads them from the feed.
-        onCommandsLive: () => {
-          if (!signal.aborted) release ??= feed.open();
-        },
-        onCommand: (command) => {
-          if (!signal.aborted) feed.publish(command);
-        },
-        read: (after) => core.syncedEvents(threadId, { after, limit: EVENTS_PAGE }),
-        onEvents: async (fresh) => {
-          const opened = await open(fresh);
-          if (signal.aborted) return;
-          setEvents((held) => mergeEvents(held, opened));
-          // Status, usage and cost are readable: the header's come from Gateway.
-          core.syncedThread(threadId).then((next) => !signal.aborted && summarize(next), () => undefined);
-        },
-        onDeleted: gone,
-        onState: (state) => {
-          if (state === "reconnecting") closeFeed();
-          if (!signal.aborted) setLive(state);
-        },
-        signal,
-      });
-    })().catch(fail).finally(closeFeed);
+      // History is in: the follow (link or Gateway) starts after it.
+      setLoaded({ open, summarize, gone, fail, feed, signal });
+    })().catch(fail);
+    return () => {
+      controller.abort();
+      setLoaded(undefined);
+    };
+  }, [core, ready, threadId, attempt]);
+
+  // The computer the session runs on, as its history names it: its device link carries the live session.
+  const computerId = useMemo(() => {
+    const origin = latestTitle(events)?.origin;
+    return origin?.kind === "computer" ? origin.computerId : undefined;
+  }, [events]);
+  const { links, status: linkStatus } = useComputerLink(computerId);
+  // Once a link could not open, a computer that is trying again follows Gateway meanwhile instead of waiting.
+  const failedLink = useRef(false);
+  if (linkStatus === "live") failedLink.current = false;
+  else if (linkStatus === "offline") failedLink.current = true;
+  // The computer ended this session's watch for good (section 10.8): Gateway's stream follows it instead.
+  const [refused, setRefused] = useState<{ threadId: string; attempt: number }>();
+  const watchRefused = refused?.threadId === threadId && refused.attempt === attempt;
+  // In the background nothing follows: links close there, and Gateway's stream must not open in their place.
+  const [foreground, setForeground] = useState(AppState.currentState === "active");
+  useEffect(() => {
+    const listener = AppState.addEventListener("change", (next) => setForeground(next === "active"));
+    return () => listener.remove();
+  }, []);
+  const mode: "link" | "wait" | "gateway" = !foreground ? "wait"
+    : linkStatus === "live" && !watchRefused ? "link"
+      : linkStatus === "connecting" && !failedLink.current && !watchRefused ? "wait" : "gateway";
+
+  /**
+   * The live part. On a live device link: the computer's watch, after the last event held (it sends the gap), and no
+   * Gateway stream. Without one (the computer is off, or does not speak the link): Gateway's stream, which reads the gap
+   * from history once and then follows. While a first link opens, neither.
+   */
+  useEffect(() => {
+    if (!loaded || loaded.signal.aborted) return;
+    const { open, summarize, gone, fail, feed } = loaded;
+    const controller = new AbortController();
+    const { signal } = controller;
+    if (mode === "wait") {
+      // A link that drops and resumes is not news: a session that was live stays live while it resumes.
+      setLive((current) => current === "live" ? current : "connecting");
+      return () => controller.abort();
+    }
+    if (mode === "link" && links && computerId) {
+      setLive("live");
+      let unwatch: (() => void) | undefined;
+      let retry: ReturnType<typeof setTimeout> | undefined;
+      let retries = 0;
+      const watch = () => {
+        unwatch = links.watch(computerId, threadId, lastSeen.current, {
+          events: (fresh) => {
+            const opened = fresh.map(readLinkEvent);
+            for (const event of opened) if (event.seq > lastSeen.current) lastSeen.current = event.seq;
+            setEvents((held) => mergeEvents(held, opened));
+          },
+          thread: (summary) => setThread((held) => held && {
+            ...held,
+            ...(summary.status !== undefined ? { status: summary.status as SyncedThread["status"] } : {}),
+            ...(summary.lastSeq !== undefined ? { lastSeq: summary.lastSeq } : {}),
+            ...(typeof summary.model === "string" ? { model: summary.model } : {}),
+            ...(typeof summary.agent === "string" ? { agent: summary.agent } : {}),
+          }),
+          error: (code) => {
+            if (signal.aborted) return;
+            unwatch?.();
+            unwatch = undefined;
+            // A `nexus claude` run may still be re-attaching to the computer's host: ask again, a few times.
+            if (code === "unknown_thread" && retries < WATCH_RETRIES) {
+              retries++;
+              retry = setTimeout(() => { if (!signal.aborted) watch(); }, WATCH_RETRY_MS);
+              return;
+            }
+            setRefused({ threadId, attempt });
+          },
+        });
+      };
+      watch();
+      return () => {
+        controller.abort();
+        clearTimeout(retry);
+        unwatch?.();
+      };
+    }
+    let release: (() => void) | undefined;
+    const closeFeed = () => {
+      release?.();
+      release = undefined;
+    };
+    void followThread({
+      after: lastSeen.current,
+      stream: (after, onAdvance, streamSignal, onOpen, commands) => core.streamSyncedThread(threadId, after, onAdvance, streamSignal, onOpen, undefined, commands),
+      // Phone control's receipts ride this stream: the session's control reads them from the feed.
+      onCommandsLive: () => {
+        if (!signal.aborted) release ??= feed.open();
+      },
+      onCommand: (command) => {
+        if (!signal.aborted) feed.publish(command);
+      },
+      read: (after) => core.syncedEvents(threadId, { after, limit: EVENTS_PAGE }),
+      onEvents: async (fresh) => {
+        const opened = await open(fresh);
+        if (signal.aborted) return;
+        for (const event of opened) if (event.seq > lastSeen.current) lastSeen.current = event.seq;
+        setEvents((held) => mergeEvents(held, opened));
+        // Status, usage and cost are readable: the header's come from Gateway.
+        core.syncedThread(threadId).then((next) => !signal.aborted && summarize(next), () => undefined);
+      },
+      onDeleted: gone,
+      onState: (state) => {
+        if (state === "reconnecting") closeFeed();
+        if (!signal.aborted) setLive(state);
+      },
+      signal,
+    }).catch(fail).finally(closeFeed);
     return () => {
       controller.abort();
       closeFeed();
     };
-  }, [core, ready, threadId, attempt]);
+  }, [core, threadId, loaded, mode, links, computerId, attempt]);
 
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
 
@@ -439,5 +598,23 @@ export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: 
   }, [core, threadId, loadingOlder]);
 
   const known = keyHeld?.threadId === threadId && keyHeld.keyVersion === (thread?.keyVersion ?? 0) ? keyHeld.held : undefined;
+  // No copy for this phone yet: a computer may give it one (after approval, or as it syncs). Ask now and then, and
+  // load the session again when one is there.
+  const waitsForCopy = known === false && !!keyHeld?.missing && !!ready && !!thread?.keyVersion;
+  const version = thread?.keyVersion;
+  const readerId = ready?.reader.deviceId;
+  useEffect(() => {
+    if (!waitsForCopy || !version || !readerId) return;
+    const fetchCopy = gatewayKeyCopies(core, threadId, readerId);
+    let rounds = 0;
+    let asking = false;
+    const timer = setInterval(() => {
+      if (asking || AppState.currentState !== "active") return;
+      if (++rounds > LOCKED_POLL_ROUNDS) return clearInterval(timer);
+      asking = true;
+      fetchCopy(version).then((copy) => { if (copy) setAttempt((n) => n + 1); }, () => undefined).finally(() => { asking = false; });
+    }, LOCKED_POLL_MS);
+    return () => clearInterval(timer);
+  }, [core, threadId, readerId, version, waitsForCopy]);
   return { thread, events, more, live, deleted, missing, error, loadingOlder, loadOlder, keyHeld: known, retry };
 }

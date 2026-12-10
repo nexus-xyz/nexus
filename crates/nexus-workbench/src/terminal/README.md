@@ -22,6 +22,23 @@ A stop request revokes input immediately.
 The process stays running until its exit is confirmed.
 A failed spawn keeps a receipt with no exit code.
 
+## Commands left running
+
+Agents must not leave commands running that nobody needs.
+`terminal_stop` hangs up a command the agent controls and ends its whole process group.
+`terminal_interrupt` only sends Ctrl+C, which many servers and watchers ignore.
+`terminal_run` with `keep_running` marks a command that must outlive the turn, such as a server the person asked for.
+
+When a turn completes and no other turn follows, Nexus checks the session's commands.
+It sends one notice naming each agent-written command that still runs under agent control.
+Commands that are watched or marked `keep_running` are not named.
+Nexus skips a sub-agent's command while the sub-agent runs.
+After the sub-agent ends, a later notice can name the command and the sub-agent that started it.
+Codex children set a parent too. A child that ends after its parent's turn starts no new parent turn. The notice names its command at the next completed turn.
+Each command is named at most once, so the reminder cannot loop.
+After the person's Stop or a failed turn, no reminder is sent: the person decides.
+A command's background children end when it exits, and every command stops when its session is deleted.
+
 ## Recovery and privacy
 
 SQLite keeps command metadata, transitions, and request fingerprints in the existing workbench store.

@@ -1,0 +1,555 @@
+//! The window's Gateway projects (`models/gateway_projects.rs`) against a scripted Backend, drawn: GPUI only checks a
+//! view's parts (one hover style per element, for one) when they draw.
+#[path = "team_sessions/test_backend.rs"]
+mod test_backend;
+
+use std::sync::Arc;
+
+use futures::channel::mpsc;
+use gpui_kit::{Entity, Task, TestAppContext, VisualTestContext};
+use nexus_client::projects::{LIST as PROBE_PATH, one};
+use serde_json::{Value, json};
+use test_backend::BackendFixture;
+
+use super::super::overlay::{Overlay, OverlaySlot as _};
+use super::super::{Auth, Workspace, machine_source::MachineSource};
+use crate::code::CodeProject;
+use crate::gateway::{Account, Verb};
+use crate::models::gateway_projects::{REFRESH, RETRY, refresh_after};
+use crate::projects_mode::Mode;
+
+fn account(org: &str, person: &str) -> Account {
+    let mut account = Account::from_json(&json!({
+        "tenant": {"id": org, "slug": org, "name": "Acme", "kind": "organization"},
+        "user": {"id": person, "email": "reader@example.test"}
+    }))
+    .expect("account");
+    account.person_id = Some(person.into());
+    account
+}
+
+fn scope(org: &str, person: &str) -> String {
+    format!("https://gateway.example.test|{person}|{org}")
+}
+
+fn list(names: &[(&str, &str, &[&str])]) -> Value {
+    json!({
+        "data": names.iter().map(|(id, name, repos)| json!({
+            "id": id, "name": name, "role": "admin", "ownerKind": "org",
+            "repos": repos.iter().map(|full| json!({"repoKey": "github:1", "fullName": full})).collect::<Vec<_>>()
+        })).collect::<Vec<_>>()
+    })
+}
+
+fn seeded() -> Value {
+    list(&[
+        ("web", "Web App", &["acme/web", "acme/web-e2e"]),
+        ("pay", "Payments API", &["acme/payments"]),
+    ])
+}
+
+fn folder(id: &str, remote: Option<&str>, pinned: bool) -> CodeProject {
+    CodeProject {
+        id: id.into(),
+        name: id.into(),
+        branch: Some("main".into()),
+        pinned,
+        remotes: remote.map(String::from).into_iter().collect(),
+        sessions: Vec::new(),
+        machine: None,
+        added_at: 1,
+        empty_workspace: false,
+    }
+}
+
+fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, Arc<BackendFixture>, &mut VisualTestContext) {
+    cx.update(gpui_kit::init);
+    let backend = BackendFixture::new();
+    let (_, events) = mpsc::unbounded();
+    let (_, arrivals) = mpsc::unbounded();
+    let gate = backend.clone();
+    let (workspace, cx) = cx.add_window_view(move |window, cx| {
+        let mut workspace =
+            Workspace::with_machine_source(gate, events, arrivals, false, MachineSource::isolated(), window, cx);
+        workspace._code_poll = Task::ready(());
+        workspace._subscriptions.clear();
+        // The window follows its projects model, as it does outside tests.
+        let projects_mode = workspace.org_scope.projects_mode.clone();
+        workspace
+            ._subscriptions
+            .extend(Workspace::follow_projects(&projects_mode, cx));
+        // And what its sidebar asks of it (`SidebarEvent`).
+        let sidebar = workspace.sidebar.view.clone();
+        workspace._subscriptions.push(cx.subscribe_in(
+            &sidebar,
+            window,
+            |this, _, event: &super::super::sidebar::SidebarEvent, window, cx| this.on_sidebar_event(event, window, cx),
+        ));
+        workspace.auth = Auth::SignedIn;
+        workspace
+    });
+    (workspace, backend, cx)
+}
+
+fn read(workspace: &Entity<Workspace>, account: Account, cx: &mut VisualTestContext) {
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.projects_account_read(&account, cx);
+        workspace.org_scope.put_account(Some(account), cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+fn answer(backend: &BackendFixture, value: nexus_client::Result<Value>, cx: &mut VisualTestContext) {
+    let pending = backend.take(PROBE_PATH);
+    let _ = pending.answer.send(value);
+    cx.run_until_parked();
+}
+
+fn offline() -> nexus_client::Result<Value> {
+    Err(nexus_client::Error::Transport(nexus_client::Transport::Unreachable(
+        "offline".into(),
+    )))
+}
+
+fn status(code: u16) -> nexus_client::Result<Value> {
+    Err(nexus_client::error::failed_answer(code, r#"{"error":{"code":"x","message":"x"}}"#).into())
+}
+
+fn names(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+    workspace.read_with(cx, |workspace, cx| {
+        let mode = workspace.org_scope.projects_mode.read(cx);
+        mode.gateway_projects()
+            .map(|listed| listed.projects.iter().map(|project| mode.name_of(project)).collect())
+            .unwrap_or_default()
+    })
+}
+
+fn draw(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+fn drawn(cx: &mut VisualTestContext, selector: &'static str) -> bool {
+    draw(cx);
+    cx.debug_bounds(selector).is_some()
+}
+
+fn probes(backend: &BackendFixture) -> usize {
+    backend
+        .pending
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|pending| pending.path == PROBE_PATH && !pending.answer.is_canceled())
+        .count()
+}
+
+#[gpui_kit::test]
+fn the_saved_list_draws_at_once_then_the_read_replaces_it(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("snap", "p1"), Mode::Gateway).unwrap();
+    backend.save(PROBE_PATH, list(&[("web", "Web App", &["acme/web"])]), 1_000);
+    read(&workspace, account("snap", "p1"), cx);
+    assert_eq!(
+        names(&workspace, cx),
+        ["Web App"],
+        "the saved list, before the read answers"
+    );
+    assert!(drawn(cx, "project-gw:web"));
+    answer(&backend, Ok(seeded()), cx);
+    assert_eq!(names(&workspace, cx), ["Web App", "Payments API"]);
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(!workspace.projects_offline(cx));
+        let mode = workspace.org_scope.projects_mode.read(cx);
+        assert!(mode.gateway_projects().unwrap().read_at_ms > 1_000);
+        // A good read is read again a few minutes later; one that could not reach the Gateway, soon.
+        assert!(mode.refresh_scheduled());
+    });
+    assert_eq!(refresh_after(false), REFRESH);
+    assert_eq!(refresh_after(true), RETRY);
+    assert!(RETRY < REFRESH);
+    assert_eq!(probes(&backend), 0);
+}
+
+#[gpui_kit::test]
+fn an_answer_for_another_account_is_dropped(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("drop-a", "p1"), Mode::Gateway).unwrap();
+    crate::projects_mode::save(&scope("drop-b", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("drop-a", "p1"), cx);
+    let left = backend.take(PROBE_PATH);
+    // Another organization, with a saved list of its own.
+    *backend.marker.lock().unwrap() = Some("account-b".into());
+    backend.save(PROBE_PATH, list(&[("b1", "B only", &[])]), 2_000);
+    read(&workspace, account("drop-b", "p1"), cx);
+    assert_eq!(names(&workspace, cx), ["B only"]);
+    let _ = left.answer.send(Ok(seeded()));
+    cx.run_until_parked();
+    assert_eq!(names(&workspace, cx), ["B only"], "A's answer changes nothing in B");
+    // A's saved read is never B's either.
+    workspace.read_with(cx, |workspace, _| {
+        assert!(workspace.account_gateway().unwrap().saved(PROBE_PATH).is_some());
+    });
+    *backend.marker.lock().unwrap() = Some("account-a".into());
+    workspace.read_with(cx, |workspace, _| {
+        assert!(workspace.account_gateway().unwrap().saved(PROBE_PATH).is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn offline_the_saved_list_shows_with_its_line_and_writes_are_off(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("off", "p1"), Mode::Gateway).unwrap();
+    backend.save(PROBE_PATH, seeded(), 1_000);
+    read(&workspace, account("off", "p1"), cx);
+    answer(&backend, offline(), cx);
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(workspace.projects_offline(cx));
+        assert_eq!(
+            workspace.org_scope.projects_mode.read(cx).mode(),
+            Mode::Gateway,
+            "the mode stays"
+        );
+    });
+    assert_eq!(names(&workspace, cx), ["Web App", "Payments API"]);
+    assert!(drawn(cx, "projects-offline"));
+    // A rename offline sends nothing, and nothing is queued.
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.rename_gateway_project("web", "Web".into(), cx)
+    });
+    cx.run_until_parked();
+    assert!(
+        !backend
+            .pending
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|pending| pending.path.starts_with(&one("")))
+    );
+    assert_eq!(names(&workspace, cx), ["Web App", "Payments API"]);
+    // The menu still opens the project page, which says what it cannot load offline.
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.open_overlay(Overlay::ProjectMenu("gw:web".into()));
+        cx.notify();
+    });
+    assert!(drawn(cx, "project-members"));
+    assert!(!drawn(cx, "projects:off"), "no note: the rows open the page");
+    // It tries again (`refresh_after`, soon offline), and the line goes when the Gateway answers.
+    workspace.update_in(cx, |workspace, _, cx| workspace.projects_refresh(cx));
+    answer(&backend, Ok(seeded()), cx);
+    assert!(!drawn(cx, "projects-offline"));
+}
+
+#[gpui_kit::test]
+fn an_offline_start_with_no_account_read_draws_the_last_account_s_list(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    // An earlier run read this sign-in's account: Gateway mode, with a saved list.
+    *backend.marker.lock().unwrap() = Some("account-offline".into());
+    crate::projects_mode::save(&scope("cold-off", "p1"), Mode::Gateway).unwrap();
+    crate::projects_mode::remember(
+        "https://gateway.example.test",
+        "account-offline",
+        &scope("cold-off", "p1"),
+    )
+    .unwrap();
+    backend.save(PROBE_PATH, seeded(), 1_000);
+    // This run: signed in, and the account read never answers.
+    workspace.update_in(cx, |workspace, _, cx| workspace.projects_signed_in(cx));
+    cx.run_until_parked();
+    assert_eq!(names(&workspace, cx), ["Web App", "Payments API"]);
+    answer(&backend, offline(), cx);
+    assert!(drawn(cx, "projects-offline"));
+    assert!(drawn(cx, "project-gw:web"));
+    // Its menu has the Gateway's parts, with no account read; they open the page.
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.open_overlay(Overlay::ProjectMenu("gw:web".into()));
+        cx.notify();
+    });
+    assert!(drawn(cx, "project-members"));
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.overlay.close_project_menu();
+        cx.notify();
+    });
+    // The account read, when it comes, keeps all of it: the same scope.
+    read(&workspace, account("cold-off", "p1"), cx);
+    assert_eq!(names(&workspace, cx), ["Web App", "Payments API"]);
+}
+
+#[gpui_kit::test]
+fn a_first_start_with_nothing_saved_shows_skeleton_rows(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("cold", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("cold", "p1"), cx);
+    assert!(drawn(cx, "projects-loading"));
+    answer(&backend, Ok(seeded()), cx);
+    assert!(!drawn(cx, "projects-loading"));
+    assert!(drawn(cx, "project-gw:pay"));
+}
+
+#[gpui_kit::test]
+fn the_rows_wait_for_this_computers_first_read_and_then_arrive_together(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("cold", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("cold", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    // The Gateway list is in, but this computer's projects and sessions are still being read: one skeleton, no rows
+    // that show empty and then fill.
+    workspace.update(cx, |workspace, cx| {
+        workspace.code_scope = Some("scope".into());
+        workspace.code_list.loaded = false;
+        cx.notify();
+    });
+    assert!(drawn(cx, "projects-loading"));
+    assert!(!drawn(cx, "project-gw:pay"));
+    workspace.update(cx, |workspace, cx| {
+        workspace.code_list.loaded = true;
+        cx.notify();
+    });
+    assert!(!drawn(cx, "projects-loading"));
+    assert!(drawn(cx, "project-gw:pay"));
+}
+
+fn machine(id: &str, repo: &str, status: nexus_remote::machine::Status) -> crate::machines::CloudView {
+    crate::machines::CloudView {
+        id: id.into(),
+        name: id.into(),
+        info: crate::cloud::CloudInfo {
+            provider: "nexus".into(),
+            size: "small".into(),
+            state: crate::cloud::CloudState::Ready,
+            error: None,
+            sleeping_since: None,
+            session_id: Some(format!("s-{id}")),
+            title: Some("Fix login redirect".into()),
+            queued_until: None,
+            stop_reason: None,
+            repo: Some(format!("https://github.com/{repo}")),
+        },
+        status,
+        progress: None,
+        read: false,
+    }
+}
+
+#[gpui_kit::test]
+fn one_group_s_cloud_sessions_load_or_fail_alone(cx: &mut TestAppContext) {
+    use nexus_remote::machine::Status;
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("slow", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("slow", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    // Web App's cloud session is still connecting: a skeleton row in its group; Payments API draws as it is.
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.projects = vec![folder("l-pay", Some("https://github.com/acme/payments"), false)];
+        workspace.cloud_machines = vec![machine("m1", "acme/web", Status::Connecting { attempt: 1 })];
+        cx.notify();
+    });
+    assert!(drawn(cx, "cloud-skeleton"));
+    assert!(drawn(cx, "project-gw:pay"));
+    assert!(!drawn(cx, "cloud-failed"));
+    // It could not be read: one line with Retry, in that group only.
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.cloud_machines = vec![machine(
+            "m1",
+            "acme/web",
+            Status::Unreachable {
+                error: "refused".into(),
+                retry_in_secs: 30,
+            },
+        )];
+        cx.notify();
+    });
+    assert!(!drawn(cx, "cloud-skeleton"));
+    assert!(drawn(cx, "cloud-failed"));
+    assert!(drawn(cx, "project-gw:pay"));
+}
+
+#[gpui_kit::test]
+fn a_refused_rename_comes_back_with_its_line(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("rename", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("rename", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.rename_gateway_project("pay", "Payments".into(), cx)
+    });
+    assert_eq!(names(&workspace, cx), ["Web App", "Payments"], "it shows at once");
+    let write = backend.take(&one("pay"));
+    assert_eq!(write.verb, Verb::Patch);
+    assert_eq!(write.body, Some(json!({"name": "Payments"})));
+    let _ = write.answer.send(status(409));
+    cx.run_until_parked();
+    assert_eq!(names(&workspace, cx), ["Web App", "Payments API"], "rolled back");
+    workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(
+            workspace.org_scope.projects_mode.read(cx).error_of("pay").as_deref(),
+            Some("Couldn't rename to Payments. That name is taken in Acme.")
+        );
+    });
+    assert!(drawn(cx, "project-error"));
+    // The next action on the sidebar clears it.
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace
+            .sidebar
+            .edit(cx, |sidebar, cx| sidebar.fold_project("gw:web", true, cx))
+    });
+    cx.run_until_parked();
+    assert!(!drawn(cx, "project-error"));
+    // A rename the Gateway takes keeps its name.
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.rename_gateway_project("pay", "Payments".into(), cx)
+    });
+    let write = backend.take(&one("pay"));
+    let _ = write
+        .answer
+        .send(Ok(json!({"id": "pay", "name": "Payments", "repos": []})));
+    cx.run_until_parked();
+    assert_eq!(names(&workspace, cx), ["Web App", "Payments"]);
+}
+
+#[gpui_kit::test]
+fn folders_link_by_remote_and_the_rest_stay_on_this_computer(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("links", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("links", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.projects = vec![
+            folder("l-web", Some("git@github.com:Acme/Web.git"), true),
+            folder("l-pay", Some("https://github.com/acme/payments"), false),
+            folder("l-notes", Some("https://github.com/me/notes"), false),
+            folder("l-plain", None, false),
+        ];
+        cx.notify();
+    });
+    workspace.read_with(cx, |workspace, cx| {
+        let gateway = workspace.gateway_view(cx).expect("Gateway mode, listed");
+        let leads = gateway.leads();
+        let listed: Vec<_> = workspace.projects.iter().map(|project| (project, Vec::new())).collect();
+        let (groups, rest) = gateway.groups(&leads, listed);
+        let members = |at: usize| groups[at].members.iter().map(|p| p.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(members(0), ["l-web"]);
+        assert_eq!(members(1), ["l-pay"]);
+        let rest: Vec<_> = rest.iter().map(|(project, _)| project.id.as_str()).collect();
+        assert_eq!(rest, ["l-notes", "l-plain"]);
+        // The pinned folder's project starts pinned; Local mode's pin stays on the folder.
+        assert!(leads[0].pinned && !leads[1].pinned);
+    });
+    assert!(drawn(cx, "projects-on-this-computer"));
+    assert!(drawn(cx, "project-l-notes"));
+    assert!(!drawn(cx, "project-l-web"), "a linked folder is in its project's group");
+}
+
+#[gpui_kit::test]
+fn local_mode_and_back_lose_nothing(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("switch", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("switch", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.projects = vec![folder("l-web", Some("https://github.com/acme/web"), false)];
+        workspace
+            .groups
+            .groups
+            .set_project_order(vec!["repo:github.com/acme/web".into()]);
+        workspace
+            .groups
+            .groups
+            .set_gateway_order(vec!["gw:pay".into(), "gw:web".into()]);
+        cx.notify();
+    });
+    assert!(drawn(cx, "project-gw:web"));
+    // The organization turns projects off: Local mode, as it was.
+    workspace.update_in(cx, |workspace, _, cx| workspace.projects_refresh(cx));
+    answer(&backend, status(404), cx);
+    workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(workspace.org_scope.projects_mode.read(cx).mode(), Mode::Local)
+    });
+    assert!(!drawn(cx, "project-gw:web"));
+    assert!(drawn(cx, "project-l-web"));
+    assert!(!drawn(cx, "projects-on-this-computer"));
+    // And on again: the groups and both orders are as they were.
+    workspace.update_in(cx, |workspace, _, cx| workspace.projects_refresh(cx));
+    answer(&backend, Ok(seeded()), cx);
+    assert!(drawn(cx, "project-gw:web"));
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.groups.groups.project_order(), ["repo:github.com/acme/web"]);
+        assert_eq!(workspace.groups.groups.gateway_order(), ["gw:pay", "gw:web"]);
+        assert_eq!(workspace.projects.len(), 1);
+    });
+}
+
+#[gpui_kit::test]
+fn a_hidden_project_waits_under_archived_and_comes_back(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("hide", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("hide", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.projects = vec![folder("l-pay", Some("https://github.com/acme/payments"), false)];
+        workspace.hide_gateway_project("pay", true, cx);
+        workspace.sidebar.edit(cx, |sidebar, _| {
+            sidebar.archived_open = true;
+            sidebar.archived_fold_motion = super::super::folder_motion::Transition::settled(1.);
+        });
+        workspace
+            .chat_sessions
+            .edit(cx, |sessions| sessions.set_archived(Ok(Vec::new())));
+    });
+    assert!(!drawn(cx, "project-gw:pay"));
+    assert!(drawn(cx, "project-l-pay"), "its folder's sessions stay in sight");
+    assert!(drawn(cx, "hidden-project"));
+    workspace.update_in(cx, |workspace, _, cx| workspace.hide_gateway_project("pay", false, cx));
+    assert!(drawn(cx, "project-gw:pay"));
+    assert!(!drawn(cx, "hidden-project"));
+}
+
+/// Every part Gateway mode adds, drawn in both modes: a part that sets a second hover style panics only when drawn.
+#[gpui_kit::test]
+fn every_new_part_draws_in_both_modes(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    let open_everything = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, _, cx| {
+            workspace.projects = vec![
+                folder("l-web", Some("https://github.com/acme/web"), false),
+                folder("l-notes", None, false),
+            ];
+            workspace.sidebar.edit(cx, |sidebar, _| {
+                sidebar.archived_open = true;
+                sidebar.archived_fold_motion = super::super::folder_motion::Transition::settled(1.);
+            });
+            workspace
+                .chat_sessions
+                .edit(cx, |sessions| sessions.set_archived(Ok(Vec::new())));
+            cx.notify();
+        });
+        for menu in ["gw:web", "l-web"] {
+            workspace.update_in(cx, |workspace, _, cx| {
+                workspace.open_overlay(Overlay::ProjectMenu(menu.into()));
+                cx.notify();
+            });
+            draw(cx);
+        }
+    };
+    // Local mode.
+    // Its own organization: the saved modes share one file per test process.
+    read(&workspace, account("parts-gateway", "p1"), cx);
+    answer(&backend, status(404), cx);
+    open_everything(&workspace, cx);
+    // Gateway mode: loading, listed, a refused write, offline, a hidden project, a rename being typed.
+    workspace.update_in(cx, |workspace, _, cx| workspace.projects_refresh(cx));
+    answer(&backend, Ok(seeded()), cx);
+    open_everything(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.rename_gateway_project("web", "Web".into(), cx);
+        workspace.begin_project_rename("gw:pay", "Payments API", window, cx);
+    });
+    let write = backend.take(&one("web"));
+    let _ = write.answer.send(status(403));
+    cx.run_until_parked();
+    draw(cx);
+    workspace.update_in(cx, |workspace, _, cx| workspace.hide_gateway_project("pay", true, cx));
+    workspace.update_in(cx, |workspace, _, cx| workspace.projects_refresh(cx));
+    answer(&backend, offline(), cx);
+    open_everything(&workspace, cx);
+}

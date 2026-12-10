@@ -19,18 +19,20 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-111113?style=flat-square" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20Windows-111113?style=flat-square" alt="Runs on macOS, Linux and Windows">
-  <a href="https://github.com/nexus-xyz/nexus-apps/stargazers"><img src="https://img.shields.io/github/stars/nexus-xyz/nexus-apps?style=flat-square&color=111113" alt="GitHub stars"></a>
+  <a href="https://github.com/nexus-xyz/nexus/stargazers"><img src="https://img.shields.io/github/stars/nexus-xyz/nexus?style=flat-square&color=111113" alt="GitHub stars"></a>
 </p>
 
 <h3 align="center">
   <a href="https://nexus.inc/download">Download</a> &nbsp;·&nbsp;
   <a href="https://nexus.inc">Website</a> &nbsp;·&nbsp;
   <a href="https://nexus.inc/docs">Docs</a> &nbsp;·&nbsp;
-  <a href="CONTRIBUTING.md">Contribute</a>
+  <a href="CONTRIBUTING.md">Contribute</a> &nbsp;·&nbsp;
+  <a href="https://github.com/nexus-xyz/nexus/discussions">Discussions</a> &nbsp;·&nbsp;
+  <a href="https://x.com/nexusinc">X</a>
 </h3>
 
-Nexus is one place for all your coding agents. Run Claude Code, Codex, Cursor, OpenCode and Antigravity side by side,
-each one unmodified, on your own computer or on a cloud machine. Every session gets a workbench with a browser, a
+Nexus is one place for all your coding agents. Run Claude Code, Codex, Grok, OpenCode and Antigravity side by side.
+Run each agent unmodified on your computer or on a cloud machine. Every session gets a workbench with a browser, a
 terminal, files and changes, and you can follow and answer your agents from your phone.
 
 This repository holds the native desktop app for macOS, Linux and Windows, the `nexus` command line, and the phone app.
@@ -84,7 +86,7 @@ Point it at another Gateway with the `NEXUS_URL` environment variable.
 <td width="50%" valign="top">
   <img src="docs/assets/readme/agents.png" width="100%" alt="The model picker: Auto or a specific agent and model, who pays for the session, the reasoning level and the permissions.">
   <h3>Every agent, one place</h3>
-  <p>Run Claude Code, Codex, Cursor, OpenCode and Antigravity in parallel sessions. Pick the agent and model per session, and choose who pays: your own plan or your team's budget.</p>
+  <p>Run Claude Code, Codex, Grok, OpenCode and Antigravity in parallel sessions. Pick the agent and model per session. Pay with your own plan or your team's budget.</p>
 </td>
 <td width="50%" valign="top">
   <img src="docs/assets/readme/workbench.png" width="100%" alt="The Changes tab of the workbench, showing the uncommitted diff of a test fix.">
@@ -119,16 +121,22 @@ Point it at another Gateway with the `NEXUS_URL` environment variable.
 The app is one Rust crate that draws its windows with GPUI. A root `Workspace` view holds the sidebar, the main area,
 the side pane and the overlays. Calls to the Gateway go through `nexus-client`. Coding sessions, the workbench and
 the shared host service live in the `nexus-workbench`, `nexus-host` and `nexus-remote` crates. Embedded web pages run
-in CEF, in a separate web host process, so a page crash does not stop the app. Longer
-architecture and contributor guides will come later.
+in CEF, in a separate web host process, so a page crash does not stop the app. [ARCHITECTURE.md](ARCHITECTURE.md)
+maps the repository, and the [contributor guide](docs/guides/contributing.md) says where code goes.
+
+| Path | What it is |
+| --- | --- |
+| `apps/desktop` | Nexus Desktop. |
+| `apps/cli` | The `nexus` CLI. See [The `nexus` CLI](#the-nexus-cli). |
+| `apps/mobile` | The phone app. See [The mobile app](#the-mobile-app). |
+| `packages/kit` | `@nexus/kit`, the TypeScript kit the phone app uses. |
+| `crates/` | The shared Rust crates. See [Crates](#crates). |
+| `vendor/` | Patched copies of GPUI's crates and `global-hotkey`. See [vendor/README.md](vendor/README.md). |
 
 ## Build from source
 
-You need Rust 1.97.
-
-```sh
-rustup toolchain install 1.97
-```
+You need Rust 1.97, installed with [rustup](https://rustup.rs). `rust-toolchain.toml` pins it, so rustup installs it
+the first time you run `cargo` in the repository.
 
 Then install the system packages for your platform.
 
@@ -142,7 +150,7 @@ Then install the system packages for your platform.
 Build and run from the repository root:
 
 ```sh
-cargo +1.97 run -p nexus-desktop-gpui --locked --release
+cargo run -p nexus-desktop-gpui --locked --release
 ```
 
 The first build takes several minutes. Use the committed `Cargo.lock`.
@@ -151,13 +159,58 @@ A debug build of GPUI is much slower, so use `--release` to judge how the app fe
 For a faster edit loop, use the `fast` profile:
 
 ```sh
-cargo +1.97 run -p nexus-desktop-gpui --locked --profile fast
+cargo run -p nexus-desktop-gpui --locked --profile fast
 ```
 
 Two optional settings save time when you build more than once:
 
 - `CEF_PATH=$HOME/.cache/nexus-cef` shares one download of the embedded browser (CEF) between checkouts.
 - `NEXUS_BUILD_SHA=local` stops each commit from rebuilding the app for its version string.
+
+### Stand-in logos
+
+Some logos are not in this repository, because they are not cleared for open-source use.
+The repository's `.cargo/config.toml` sets `NEXUS_HELD_STAND_INS=1`, so `build.rs` draws a plain stand-in for each
+missing logo. A build from source therefore shows stand-ins where an official package shows those logos.
+The tests that check a real logo's drawing skip in such a build.
+
+### Prebuilt rich-text renderer
+
+`apps/desktop/rich-text/assets/renderer.js` and `renderer.css` are prebuilt files. The app loads them in its
+embedded browser to draw rich Markdown, with math and diagrams. Their source is not published yet. We plan to
+publish it later.
+The third-party packages in the bundle, and their licenses, are listed in `renderer.js.packages.json` beside them.
+
+## The `nexus` CLI
+
+`apps/cli` is the `nexus` command-line tool. It signs in to Nexus, chats with models, starts coding agents
+(`nexus claude`, `nexus codex`), manages a team's settings, and runs the Nexus MCP server (`nexus mcp`).
+It needs the same Rust toolchain as the app, but not the app's system packages.
+
+Build and run it from the repository root:
+
+```sh
+cargo run -p nexus-cli --locked -- help
+```
+
+Build it on its own, with `-p nexus-cli`, not with `--workspace`. The desktop app turns on features of shared crates
+that the CLI leaves off, so a workspace build gives a different CLI.
+
+## Crates
+
+The crates in `crates/` are shared by the app and the CLI. Five are meant for crates.io (`publish = ["crates-io"]`).
+None is published there yet.
+
+| Crate | What it is |
+| --- | --- |
+| [`nexus-client`](crates/nexus-client) | The client core for the Nexus API: HTTP, sign-in, config, streaming. |
+| [`nexus-agents`](crates/nexus-agents) | The coding agents Nexus launches, and the facts about each one. |
+| [`nexus-providers`](crates/nexus-providers) | How a coding agent's session is reached and paid. Plain values, no I/O. |
+| [`nexus-local-agents`](crates/nexus-local-agents) | What this machine has of each coding agent: binary, version, sign-in. |
+| [`nexus-agent-memory`](crates/nexus-agent-memory) | Local memory notes that coding agents share. |
+
+The other crates (`nexus-workbench`, `nexus-host`, `nexus-remote` and the `nexus-desktop-*` crates, among others) are
+internal to this repository and are not published. Each of the five has a README with a short example.
 
 ## The mobile app
 
@@ -183,8 +236,8 @@ npm run typecheck:kit
 (cd apps/mobile && npm run typecheck)
 ```
 
-Nexus's store builds come from `mobile-v*` tags (`.github/workflows/mobile-release.yml`). An admin pushes the tag, or
-a person with write access asks for the release (`apps/mobile/README.md`, "Releases").
+Nexus's store builds come from a run by hand on `main` (`.github/workflows/mobile-release.yml`), which makes the
+`mobile-v*` tag. Anyone with write access starts one (`apps/mobile/README.md`, "Releases").
 
 ### The kit as a dependency
 
@@ -198,11 +251,15 @@ asset's integrity:
 ```
 
 To bump a pin, change the sha to a newer `kit-*` release and run `npm install`.
+GitHub marks each `kit-*` release as a prerelease, which sets it apart from the apps on the Releases tab. The download URL is the same.
 
 ## Contributing
 
-We welcome bug reports, fixes and features. Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
+We welcome bug reports, fixes and features. Anyone may open a pull request.
+Only members of Nexus (the [nexus-xyz](https://github.com/nexus-xyz) organization on GitHub) merge them.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 All participants follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+For help, see [SUPPORT.md](SUPPORT.md). To find release notes, see [CHANGELOG.md](CHANGELOG.md). [RELEASING.md](RELEASING.md) says how each artifact is released.
 To report a security problem, follow [SECURITY.md](SECURITY.md).
 What the app sends over the network, and how to turn usage data off, is in [PRIVACY.md](PRIVACY.md).
 Project decisions are described in [GOVERNANCE.md](GOVERNANCE.md).

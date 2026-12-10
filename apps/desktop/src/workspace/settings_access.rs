@@ -55,10 +55,15 @@ pub(super) fn render_locked_section(
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let dest = section.dest();
-    let rows = locked_fields(section, visibility)
-        .map(|field| {
+    let locked = locked_fields(section, visibility).collect::<Vec<_>>();
+    let count = locked.len();
+    let rows = locked
+        .into_iter()
+        .enumerate()
+        .map(|(ix, field)| {
             let row = ui::requires_sign_in_row(field.label, field.description, palette);
-            Some(fields.field(field.anchor, row, None, cx).into_any_element())
+            let edge = ui::CardEdge::of(ix, count);
+            Some(fields.card_field(field.anchor, row, None, edge, cx).into_any_element())
         })
         .collect::<Vec<_>>();
     v_flex()

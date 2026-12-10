@@ -4,10 +4,322 @@
 //! Not [`crate::agents`], which is how `nexus claude` and `nexus codex` launch. Each path is named once here. The
 //! caller sends the call with its own transport and reads the answer as it always did.
 
+use crate::url::enc;
+
 /// `GET` and `PUT`: which coding agents the organization lets this person use.
 pub const ACCESS: &str = "/v1/agents/access";
 /// `GET`: the agent sessions the organization has run, newest first.
 pub const SESSIONS: &str = "/v1/agents/sessions";
+
+/// `GET`: the sessions an Assistant conversation started.
+pub fn conversation_children(conversation: &str) -> String {
+    format!("/v1/agents/conversations/{}/children", enc(conversation))
+}
+
+/// `POST`: the coding agent's own key for one agent session, in place of the person's sign-in. Gateway answers
+/// `{ "token", "expiresAt", "chatCompletions"? }`. The key reaches only that session's model calls and usage report,
+/// and Gateway's OpenAI-compatible chat route too when `chatCompletions` is `true` ([`CHAT_COMPLETIONS`]).
+pub fn agent_session_token(session: &str) -> String {
+    format!("/v1/agents/sessions/{}/token", enc(session))
+}
+
+/// The field of an [`agent_session_token`] answer that says whether the key also reaches Gateway's OpenAI-compatible
+/// chat route (`POST /v1/chat/completions`), which OpenCode's provider calls. Only `true` counts: a Gateway that
+/// answers `false`, or names no such field, keeps that route to the launch's own key.
+pub const CHAT_COMPLETIONS: &str = "chatCompletions";
+
+/// The prefix of the key [`agent_session_token`] answers with.
+pub const AGENT_SESSION_TOKEN_PREFIX: &str = "nxa_";
+
+/// The key in an [`agent_session_token`] answer. `None` for any other answer.
+pub fn agent_session_key(answer: Option<&serde_json::Value>) -> Option<String> {
+    answer
+        .and_then(|answer| answer.get("token"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|token| token.starts_with(AGENT_SESSION_TOKEN_PREFIX) && token.len() > AGENT_SESSION_TOKEN_PREFIX.len())
+        .map(String::from)
+}
+
+/// The Nexus key an agent's launch puts in its environment ([`AgentKey::key`]). Its `Debug` names the kind only.
+#[derive(Clone, PartialEq, Eq)]
+pub enum AgentKey {
+    /// The agent's own key for its session ([`agent_session_token`]).
+    Session(String),
+    /// The launch's own key (the sign-in's, or a cloud machine's): this Gateway mints no session key for it
+    /// ([`mint_result`]), or the agent calls routes a session key does not reach ([`key_without_session`],
+    /// [`mint_result_for`]).
+    SignIn,
+    /// No key: the agent runs only on its own login and sends Nexus no usage.
+    None,
+}
+
+impl std::fmt::Debug for AgentKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            AgentKey::Session(_) => "AgentKey::Session(..)",
+            AgentKey::SignIn => "AgentKey::SignIn",
+            AgentKey::None => "AgentKey::None",
+        })
+    }
+}
+
+impl AgentKey {
+    /// The key for the launch: the session's, `sign_in`, or empty.
+    pub fn key<'a>(&'a self, sign_in: &'a str) -> &'a str {
+        match self {
+            AgentKey::Session(key) => key,
+            AgentKey::SignIn => sign_in,
+            AgentKey::None => "",
+        }
+    }
+
+    /// The session's own key, when the launch runs on one.
+    pub fn session(&self) -> Option<&str> {
+        match self {
+            AgentKey::Session(key) => Some(key),
+            AgentKey::SignIn | AgentKey::None => None,
+        }
+    }
+}
+
+/// The key `agent` on `route` runs on without a session key; `None` when it runs on one, which the launch asks
+/// Gateway for ([`mint_result_for`]).
+pub fn key_without_session(agent: crate::agent_entries::Agent, route: crate::agents::Route) -> Option<AgentKey> {
+    use crate::agent_entries::Agent;
+    use crate::agents::Route;
+    match (agent, route) {
+        // The key reaches their provider's API and the session's usage route, all they call with it.
+        (Agent::Claude | Agent::Codex, _) => None,
+        // OpenCode's provider calls Gateway's OpenAI-compatible chat route: it runs on the session key only where
+        // Gateway's answer says the key reaches that route ([`CHAT_COMPLETIONS`], [`mint_result_for`]).
+        (Agent::Opencode, Route::Gateway) => None,
+        // On their own login they take no Nexus key.
+        (Agent::Opencode, Route::Subscription) | (Agent::Antigravity | Agent::Grok, _) => Some(AgentKey::None),
+    }
+}
+
+/// Whether `agent` calls Gateway's OpenAI-compatible chat route with its key ([`CHAT_COMPLETIONS`]).
+fn calls_chat_completions(agent: crate::agent_entries::Agent) -> bool {
+    agent == crate::agent_entries::Agent::Opencode
+}
+
+/// The code of the 403 a cloud machine's own key gets on a route outside its machine's reach.
+pub const MACHINE_TOKEN_SCOPE: &str = "machine_token_scope";
+
+/// What Gateway's answer to [`agent_session_token`] means for the launch ([`mint_result`]). It holds no key, so a
+/// launch can log it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mint {
+    /// An `nxa_` key: the agent runs on it.
+    Minted,
+    /// A route Gateway does not offer (404 or 405, [`crate::Error::is_not_offered`]): session keys are off there. The
+    /// launch's own key, as before.
+    NotOffered,
+    /// An `nxa_` key that does not reach a route the agent calls: OpenCode's chat route, on a Gateway whose answer does
+    /// not say `chatCompletions: true` ([`CHAT_COMPLETIONS`]). The launch's own key, as before, quietly.
+    NotReached,
+    /// 403 [`MACHINE_TOKEN_SCOPE`]: a cloud machine's key may not mint one. The launch's own key (the machine's).
+    MachineScope,
+    /// Any other 4xx: Gateway refused this key. The launch's own key.
+    Refused { status: u16, code: Option<String> },
+    /// A 5xx, a transport failure (unreachable, timeout, a body that is not JSON), or an answer without an `nxa_`
+    /// key: the launch stops, so the agent never starts on the launch's own key in place of a session key.
+    Failed(String),
+}
+
+impl Mint {
+    /// The warning a launch that keeps its own key logs; `None` when there is nothing to say.
+    pub fn warning(&self) -> Option<String> {
+        match self {
+            Mint::Minted | Mint::NotOffered | Mint::NotReached | Mint::Failed(_) => None,
+            Mint::MachineScope => Some(format!(
+                "a cloud machine may not mint the agent's session key (403 {MACHINE_TOKEN_SCOPE}); the agent runs on the machine's own sign-in"
+            )),
+            Mint::Refused { status, code } => Some(format!(
+                "Nexus Gateway refused the agent's session key (HTTP {status}{}); the agent runs on the launch's own sign-in",
+                code.as_deref().map(|code| format!(" {code}")).unwrap_or_default()
+            )),
+        }
+    }
+}
+
+/// Gateway's answer to [`agent_session_token`] read ([`Mint`]), and the key the launch runs on. A [`Mint::Failed`]
+/// launch does not start, and its key is [`AgentKey::None`].
+pub fn mint_result(answer: Result<serde_json::Value, crate::Error>) -> (Mint, AgentKey) {
+    use crate::Error;
+    match answer {
+        Ok(answer) => match agent_session_key(Some(&answer)) {
+            Some(key) => (Mint::Minted, AgentKey::Session(key)),
+            None => (
+                Mint::Failed("Nexus Gateway answered without the agent's session key.".into()),
+                AgentKey::None,
+            ),
+        },
+        Err(error) if error.is_not_offered() => (Mint::NotOffered, AgentKey::SignIn),
+        Err(Error::Core(error)) if error.status == 403 && error.code.as_deref() == Some(MACHINE_TOKEN_SCOPE) => {
+            (Mint::MachineScope, AgentKey::SignIn)
+        }
+        Err(Error::Core(error)) if (400..500).contains(&error.status) => (
+            Mint::Refused {
+                status: error.status,
+                code: error.code,
+            },
+            AgentKey::SignIn,
+        ),
+        Err(error) => (
+            Mint::Failed(format!("Nexus Gateway did not issue the agent's session key: {error}")),
+            AgentKey::None,
+        ),
+    }
+}
+
+/// How long a session's agent link lives at most, should its server end without unlinking it.
+pub const SESSION_LINK_HOURS: u64 = nexus_credentials::agent_link::MAX_HOURS;
+
+/// `POST /v1/agent-links`'s body for a session's agent link labelled `label`: `connectors.use` only, since whether it
+/// may write is its person's setting and the organization's allowlist, never the link's grant. A session link
+/// is deleted when it ends, and lives at most [`SESSION_LINK_HOURS`].
+pub fn session_link_body(label: &str) -> serde_json::Value {
+    let expires = std::time::SystemTime::now() + std::time::Duration::from_secs(SESSION_LINK_HOURS * 3600);
+    serde_json::json!({
+        "agent": "nexus-mcp",
+        "label": label,
+        "grant": ["connectors.use"],
+        "expiresAt": crate::local_sessions::iso(expires),
+        "session": true,
+    })
+}
+
+/// The id and token in `POST /v1/agent-links`'s answer.
+pub fn session_link_of(answer: &serde_json::Value) -> Option<(String, String)> {
+    Some((
+        answer["id"].as_str()?.to_string(),
+        answer["token"].as_str()?.to_string(),
+    ))
+}
+
+/// Asks the app for the session's link labelled with this text, and answers `POST /v1/agent-links`'s `{ id, token }`:
+/// the app makes it with its own key, which this server never holds, when Gateway refuses the tools key the link
+/// (`mcp::SessionLink::made_by_app`).
+pub type AppLinkMaker = dyn Fn(&str) -> crate::Result<serde_json::Value> + Send + Sync;
+
+/// `POST`: the agent's tools key: what Nexus's own agent, the built-in `nexus` MCP server and a cloud machine's `nexus`
+/// CLI run on, in place of the launch's own key. Gateway answers `{ "token", "expiresAt", "tools": true, "routes" }`.
+/// The key names no session and reaches only the tool routes Gateway lists: pages, design systems, connector reads,
+/// who it is, the organization's settings, and model calls on no session. A connector change goes as the session's
+/// agent link, which the key makes itself: Gateway lets it make only that link (`connectors.use`, a session link) and
+/// end only the links it made.
+pub const AGENT_TOOLS_TOKEN_PATH: &str = "/v1/agents/tools-token";
+
+/// The key in an [`AGENT_TOOLS_TOKEN_PATH`] answer, when Gateway says it carries the tools grant (`tools: true`). `None`
+/// for any other answer.
+pub fn agent_tools_key(answer: Option<&serde_json::Value>) -> Option<String> {
+    let answer = answer.filter(|answer| answer.get("tools") == Some(&serde_json::Value::Bool(true)))?;
+    agent_session_key(Some(answer))
+}
+
+/// Gateway's answer to [`AGENT_TOOLS_TOKEN_PATH`] read, as [`mint_result`] reads a session key's: the tools key, `None`
+/// when the launch keeps its own key (the route is not offered, or Gateway refused this key with a 4xx), and
+/// [`Mint::Failed`] when the launch stops (a 5xx, a transport failure, or an answer without a tools key).
+pub fn tools_mint_result(answer: Result<serde_json::Value, crate::Error>) -> (Mint, Option<String>) {
+    use crate::Error;
+    match answer {
+        Ok(answer) => match agent_tools_key(Some(&answer)) {
+            Some(key) => (Mint::Minted, Some(key)),
+            None => (
+                Mint::Failed("Nexus Gateway answered without the agent's tools key.".into()),
+                None,
+            ),
+        },
+        Err(error) if error.is_not_offered() => (Mint::NotOffered, None),
+        Err(Error::Core(error)) if error.status == 403 && error.code.as_deref() == Some(MACHINE_TOKEN_SCOPE) => {
+            (Mint::MachineScope, None)
+        }
+        Err(Error::Core(error)) if (400..500).contains(&error.status) => (
+            Mint::Refused {
+                status: error.status,
+                code: error.code,
+            },
+            None,
+        ),
+        Err(error) => (
+            Mint::Failed(format!("Nexus Gateway did not issue the agent's tools key: {error}")),
+            None,
+        ),
+    }
+}
+
+/// The warning a launch that keeps its own key for the tools logs ([`tools_mint_result`]); `None` when there is
+/// nothing to say.
+pub fn tools_warning(mint: &Mint) -> Option<String> {
+    match mint {
+        Mint::Minted | Mint::NotOffered | Mint::NotReached | Mint::Failed(_) => None,
+        Mint::MachineScope => Some(format!(
+            "a cloud machine may not mint the agent's tools key (403 {MACHINE_TOKEN_SCOPE}); the tools run on the machine's own sign-in"
+        )),
+        Mint::Refused { status, code } => Some(format!(
+            "Nexus Gateway refused the agent's tools key (HTTP {status}{}); the tools run on the launch's own sign-in",
+            code.as_deref().map(|code| format!(" {code}")).unwrap_or_default()
+        )),
+    }
+}
+
+/// [`mint_result`] for `agent`: a minted key that does not reach a route the agent calls with it (OpenCode's chat
+/// route, unless the answer says `chatCompletions: true`) is [`Mint::NotReached`], and the launch keeps its own key, so
+/// the agent never starts on a key its model calls would be refused with. Every other answer reads as [`mint_result`]
+/// reads it.
+pub fn mint_result_for(
+    agent: crate::agent_entries::Agent,
+    answer: Result<serde_json::Value, crate::Error>,
+) -> (Mint, AgentKey) {
+    let chat = answer
+        .as_ref()
+        .is_ok_and(|answer| answer.get(CHAT_COMPLETIONS) == Some(&serde_json::Value::Bool(true)));
+    match mint_result(answer) {
+        (Mint::Minted, _) if calls_chat_completions(agent) && !chat => (Mint::NotReached, AgentKey::SignIn),
+        read => read,
+    }
+}
+
+/// `POST`: starts a cloud session. `GET`: the person's cloud sessions.
+pub const CLOUD_SESSIONS: &str = "/v1/sessions";
+
+/// `GET`: one cloud session.
+pub fn session(session: &str) -> String {
+    format!("/v1/sessions/{}", enc(session))
+}
+
+/// `GET`: a page of a cloud machine's stored events for one thread (`after`, `before`, `limit`).
+pub fn cloud_history_events(machine: &str, thread: &str) -> String {
+    format!("/v1/cloud/machines/{}/history/{}/events", enc(machine), enc(thread))
+}
+
+/// `POST`: stops a session.
+pub fn session_stop(session: &str) -> String {
+    format!("/v1/sessions/{}/stop", enc(session))
+}
+
+/// `POST` `{ "text" }`: a message to a session.
+pub fn session_messages(session: &str) -> String {
+    format!("/v1/sessions/{}/messages", enc(session))
+}
+
+/// `POST` `{ "requestId", "decision", "message"? }`: the person's answer to a session's open prompt, as its child
+/// card relays it.
+pub fn session_approvals(session: &str) -> String {
+    format!("/v1/sessions/{}/approvals", enc(session))
+}
+
+/// `POST`: the person takes over a session their Assistant conversation started; the conversation relays none of
+/// its prompts until they hand it back.
+pub fn session_take_over(session: &str) -> String {
+    format!("/v1/sessions/{}/take-over", enc(session))
+}
+
+/// `POST`: hands a session the person took over back to their Assistant conversation.
+pub fn session_hand_back(session: &str) -> String {
+    format!("/v1/sessions/{}/hand-back", enc(session))
+}
 
 #[cfg(test)]
 #[path = "agent_routes_tests.rs"]

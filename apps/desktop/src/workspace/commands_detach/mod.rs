@@ -23,7 +23,7 @@ pub(in crate::workspace) use returning::Ticket;
 pub(crate) use returning::{closed, source_closed};
 impl Workspace {
     /// A pending ticket is a locator only; the original accepted reader must be present.
-    pub(in crate::workspace) fn commands_key(&self, session: &str) -> Option<Key> {
+    pub(in crate::workspace) fn commands_key(&self, session: &str, cx: &App) -> Option<Key> {
         if !self.navigation_allowed()
             || self
                 .gateway_account_authority
@@ -39,20 +39,16 @@ impl Workspace {
             return None;
         }
         let identity = self.terminal_identity.as_ref()?;
-        let account = self.org_scope.account.as_ref()?;
+        let account = self.org_scope.account(cx)?;
         if self.current_identity(account).as_ref() != Some(identity) {
             return None;
         }
         let code = self.code.as_ref()?;
-        if code.is_local_session(session) {
-            return None;
-        }
         let (data, scope) = code.store_source();
         if scope != format!("{}|{}", self.gateway.url(), account.org) {
             return None;
         }
-        code.summary(session).ok()??;
-        let folder = code.folder(session).ok()?;
+        let folder = code.local_source(session)?;
         Some(Key {
             identity: identity.clone(),
             source: Source::Local {
@@ -68,13 +64,19 @@ impl Workspace {
         &self,
         session: &str,
         window: WindowId,
+        cx: &App,
     ) -> Result<(Key, Rc<crate::code_run::CodeRunner>, Guard), String> {
-        let origin = self.commands_origin(session, window)?;
+        let origin = self.commands_origin(session, window, cx)?;
         Ok((origin.key, origin.runner, origin.guard))
     }
-    pub(in crate::workspace) fn commands_origin(&self, session: &str, window: WindowId) -> Result<Origin, String> {
+    pub(in crate::workspace) fn commands_origin(
+        &self,
+        session: &str,
+        window: WindowId,
+        cx: &App,
+    ) -> Result<Origin, String> {
         let key = self
-            .commands_key(session)
+            .commands_key(session, cx)
             .ok_or("This local Commands source is not ready.")?;
         let runner = self.runner.clone().ok_or("The original command owner is not ready.")?;
         if !runner.commands_in_process() {
@@ -358,6 +360,16 @@ pub(super) fn focus(key: &Key, cx: &mut App) {
         let _ = window.update(cx, |_, window, _| window.activate_window());
     }
 }
+/// Whether any Commands tool waits to come back to a window. Reads only the registry: no source, store or file. A window
+/// looks for its own returned Commands tool only then (`sync_returned_commands`), since nothing else can come back.
+pub(super) fn returning(cx: &App) -> bool {
+    cx.try_global::<Registry>().is_some_and(|registry| {
+        registry
+            .entries
+            .iter()
+            .any(|entry| matches!(entry.presentation, Presentation::Returning { .. }))
+    })
+}
 pub(super) fn notice(key: &Key, cx: &App) -> Option<String> {
     let id = owner(key, cx)?;
     cx.try_global::<Registry>()?.id(id)?.problem.clone()
@@ -426,7 +438,13 @@ pub(crate) fn revoke_stale(cx: &mut App) {
         .into_iter()
         .filter_map(|(id, guard)| (!guard()).then_some(id))
         .collect::<Vec<_>>();
+    if retired.is_empty() {
+        return;
+    }
     remove_retired(&retired, cx);
+    // Nothing else announces a revoked source, since its guard turns false on its own. The windows draw again, so one
+    // that showed these Commands, or kept their place for them, follows in the next frame.
+    cx.refresh_windows();
 }
 fn remove_retired(ids: &[u64], cx: &mut App) {
     let removed = {

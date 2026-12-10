@@ -69,14 +69,7 @@ fn a_pick_whose_session_is_gone_does_not_take_the_esc(cx: &mut TestAppContext) {
     workspace.update_in(cx, |workspace, window, cx| {
         // A session was picked (Ctrl-click, Cmd on a Mac), then deleted, or the organization changed: no bar shows.
         assert!(workspace.pick_click("gone", gpui_kit::Modifiers::secondary_key(cx), cx));
-        assert!(
-            workspace
-                .render_bulk_bar(
-                    crate::palette::Palette::for_choice(workspace.theme, window.appearance()),
-                    cx
-                )
-                .is_none()
-        );
+        assert_eq!(workspace.picked_count(workspace.sidebar.state(cx)), 0, "no bar shows");
         workspace.chat_turns.asking = Some(7);
         workspace.on_keystroke(&escape(), window, cx);
         assert_eq!(workspace.chat_turns.asking, None, "Esc stops the answer the first time");
@@ -95,6 +88,8 @@ fn every_overlay(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Works
         Overlay::OrgMenu(OrgMenu::Loading),
         Overlay::PanelMenu,
         Overlay::ProjectMenu("project".into()),
+        Overlay::SectionMenu("section".into()),
+        Overlay::SubsessionMenu("child".into()),
         Overlay::SessionMenu(SessionMenu {
             id: "session".into(),
             page: MenuPage::Main,
@@ -113,13 +108,18 @@ fn every_overlay(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Works
         Overlay::MicMenu,
         Overlay::TeamMenu,
         Overlay::AddGroupMenu,
+        Overlay::LocalHeadMenu,
         Overlay::StashMenu,
         Overlay::UsageMeter,
         Overlay::TeamSharing,
         Overlay::CodeTop(TopPanel::Meter("session".into())),
-        Overlay::Palette(None),
+        Overlay::Palette(crate::workspace::search::PaletteOpen::new(
+            crate::workspace::palette_view::PaletteSource::default(),
+            window,
+            cx,
+        )),
         Overlay::ImageViewer(ImageViewer::sample()),
-        Overlay::Feedback,
+        Overlay::Feedback(crate::workspace::feedback_dialog::FeedbackOpen::sample(window, cx)),
         Overlay::AssistantMenu,
         Overlay::ConversationList,
         Overlay::CardMenu(crate::workspace::page_card_menu::CardMenu {
@@ -135,7 +135,7 @@ fn every_overlay(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Works
     every
 }
 
-const KINDS: usize = 23;
+const KINDS: usize = 26;
 
 fn kind(overlay: &Overlay) -> usize {
     match overlay {
@@ -157,11 +157,14 @@ fn kind(overlay: &Overlay) -> usize {
         Overlay::CodeTop(_) => 15,
         Overlay::Palette(_) => 16,
         Overlay::ImageViewer(_) => 17,
-        Overlay::Feedback => 18,
+        Overlay::Feedback(_) => 18,
         Overlay::AssistantMenu => 19,
         Overlay::TeamSharing => 20,
         Overlay::ConversationList => 21,
         Overlay::CardMenu(_) => 22,
+        Overlay::LocalHeadMenu => 23,
+        Overlay::SectionMenu(_) => 24,
+        Overlay::SubsessionMenu(_) => 25,
     }
 }
 
@@ -214,7 +217,7 @@ fn opening_an_overlay_closes_the_one_before_it(cx: &mut TestAppContext) {
         assert!(workspace.overlay.palette().is_some());
         // Send Feedback… replaces the palette.
         workspace.open_feedback(window, cx);
-        assert!(workspace.overlay.feedback());
+        assert!(workspace.overlay.feedback().is_some());
         assert!(workspace.overlay.palette().is_none());
     });
 }
@@ -224,7 +227,7 @@ fn a_typed_pull_request_form_outlives_a_popup_opened_over_it(cx: &mut TestAppCon
     use crate::workspace::{code_title::TopPanel, link_menu::LinkPopup};
     let (workspace, cx) = fixture(cx);
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.archived_code = vec![crate::workspace::session_keys::tests::session("session")];
+        workspace.code_list.archived = vec![crate::workspace::session_keys::tests::session("session")];
         // The person opens the pull request form, types a description and sends the create.
         workspace.open_pr_form("session", window, cx);
         let form = workspace.pr_form.as_mut().expect("the form opens");
@@ -257,4 +260,29 @@ fn a_typed_pull_request_form_outlives_a_popup_opened_over_it(cx: &mut TestAppCon
         workspace.open_overlay(Overlay::CodeTop(TopPanel::Meter("session".into())));
         assert!(workspace.pr_form.is_none(), "the meter's card replaces the form");
     });
+}
+
+/// Typing in the palette and moving its cursor redraw the palette, not the window (`palette_view.rs`).
+#[gpui_kit::test]
+fn typing_in_the_palette_does_not_redraw_the_workspace(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_palette(window, cx));
+    cx.run_until_parked();
+    let redraws = Rc::new(Cell::new(0));
+    let counted = redraws.clone();
+    let _watch = cx.update(|_, cx| cx.observe(&workspace, move |_, _| counted.set(counted.get() + 1)));
+    let palette = workspace.read_with(cx, |workspace, _| workspace.overlay.palette().unwrap().entity.clone());
+    let palette_redraws = Rc::new(Cell::new(0));
+    let counted = palette_redraws.clone();
+    let _watch_palette = cx.update(|_, cx| cx.observe(&palette, move |_, _| counted.set(counted.get() + 1)));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.palette_typed("new".into(), cx);
+        assert!(workspace.palette_key("down", false, window, cx));
+        assert!(workspace.palette_key("up", false, window, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(redraws.get(), 0, "the window stayed as it was");
+    assert!(palette_redraws.get() > 0, "the palette drew again");
 }

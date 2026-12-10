@@ -102,9 +102,17 @@ pub fn start() -> UnboundedReceiver<Shown> {
 
 /// The workspace of `window` drew `on_screen` (a Code session's id, or None), in a window that has the focus or not.
 pub fn viewing(window: u64, focused: bool, on_screen: Option<&str>) {
+    #[cfg(test)]
+    TOLD.with(|told| told.borrow_mut().push((window, on_screen.map(String::from))));
     if let Some(thread_id) = STATE.get().and_then(|state| state.viewing(window, focused, on_screen)) {
         crate::pr_watch::seen(&thread_id);
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What each [`viewing`] call told, in order: tests read it, as the app's [`STATE`] is never set in tests.
+    pub static TOLD: std::cell::RefCell<Vec<(u64, Option<String>)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// `window` closed: it shows nothing any more.
@@ -241,7 +249,7 @@ fn with_moment_buttons(moment: Moment, mut buttons: Buttons) -> Buttons {
 
 /// A session of this computer as its store holds it, and its project's name. None when the store has no such session.
 fn local_session(thread_id: &str) -> Option<(ThreadSummary, Option<String>)> {
-    let store = crate::local_store::open_reading_in(&crate::paths::data_dir()?).ok()??;
+    let store = crate::local_store::open_in(&crate::paths::data_dir()?).ok()??;
     let session = store.thread(thread_id).ok()??.summary;
     let project = store
         .project(&session.project_id)

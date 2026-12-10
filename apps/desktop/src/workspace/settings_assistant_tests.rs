@@ -8,9 +8,7 @@ use super::super::{SettingsSection, View, Workspace};
 use super::views_tests::{answer, calls, fixture, privacy_body};
 use crate::agent::Call;
 use crate::pages::PageId;
-use crate::pages::assistant_views::{
-    ApprovalsPage, Asking, MemoryPage, OverviewPage, Part, PrivacyPage, ProactivityPanel, VaultPage,
-};
+use crate::pages::assistant_views::{ApprovalsPage, Asking, MemoryPage, OverviewPage, Part, PrivacyPage, VaultPage};
 use gpui_kit::{AnyView, Entity, TestAppContext, VisualTestContext};
 use nexus_desktop_core::agent_privacy::Request;
 use serde_json::json;
@@ -86,7 +84,6 @@ fn the_assistant_row_opens_its_page_and_views_inside_settings(cx: &mut TestAppCo
     let expect = |part: Part, view: &AnyView| match part {
         Part::Memory => assert!(view.clone().downcast::<MemoryPage>().is_ok()),
         Part::Approvals => assert!(view.clone().downcast::<ApprovalsPage>().is_ok()),
-        Part::Proactivity => assert!(view.clone().downcast::<ProactivityPanel>().is_ok()),
         Part::Vault => assert!(view.clone().downcast::<VaultPage>().is_ok()),
         Part::Privacy => assert!(view.clone().downcast::<PrivacyPage>().is_ok()),
         Part::Watches => {}
@@ -96,25 +93,24 @@ fn the_assistant_row_opens_its_page_and_views_inside_settings(cx: &mut TestAppCo
         expect(part, &view);
     }
     assert!(calls(&backend).contains(&Call::Memory));
-    assert!(calls(&backend).contains(&Call::Proactivity));
 
     // Back goes to the page before, in Settings.
     workspace.update_in(cx, |workspace, window, cx| workspace.go(-1, window, cx));
     cx.run_until_parked();
     let _vault = shown(&workspace, SettingsSection::AssistantView(Part::Vault), cx);
 
-    // A link from a view to another view Settings lists stays in Settings; an errand opens beside the Assistant.
+    // A link from a view to another view Settings lists stays in Settings; Discover opens beside the Assistant.
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.open_assistant_from_settings(PageId::AgentApprovals, None, window, cx)
+        workspace.open_assistant_from_settings(PageId::AgentApprovals, window, cx)
     });
     cx.run_until_parked();
     let _approvals = shown(&workspace, SettingsSection::AssistantView(Part::Approvals), cx);
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.open_assistant_from_settings(PageId::AgentErrands, Some("i7".into()), window, cx)
+        workspace.open_assistant_from_settings(PageId::AgentDiscover, window, cx)
     });
     cx.run_until_parked();
     workspace.update(cx, |workspace, _| {
-        assert!(matches!(workspace.view, View::Page(PageId::AgentErrands)))
+        assert!(matches!(workspace.view, View::Page(PageId::AgentDiscover)))
     });
 }
 
@@ -128,7 +124,6 @@ fn an_assistant_search_hit_opens_its_view_inside_settings(cx: &mut TestAppContex
     for (query, part) in [
         ("passwords", Part::Vault),
         ("revoke all", Part::Privacy),
-        ("quiet hours", Part::Proactivity),
         ("memory", Part::Memory),
     ] {
         let hit = search(query, &visibility)

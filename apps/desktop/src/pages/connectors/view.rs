@@ -88,7 +88,11 @@ impl ConnectorsPage {
         }
         let rows: Vec<Option<AnyElement>> = cards
             .iter()
-            .map(|card| Some(self.render_card(card, rights, palette, cx).into_any_element()))
+            .enumerate()
+            .map(|(ix, card)| {
+                let edge = ui::CardEdge::of(ix, cards.len());
+                Some(self.render_card(card, rights, edge, palette, cx).into_any_element())
+            })
             .collect();
         let page = page.child(ui::group(rows, palette));
         if footnote.is_empty() {
@@ -98,8 +102,16 @@ impl ConnectorsPage {
         }
     }
 
-    /// One connector inside its group's card: the row, and under it the open row's well.
-    fn render_card(&self, card: &Card, rights: Rights, palette: Palette, cx: &mut Context<Self>) -> Div {
+    /// One connector inside its group's card, at `edge` of it: the row, and under it the open row's well. Open, the
+    /// row and its well share one fill.
+    fn render_card(
+        &self,
+        card: &Card,
+        rights: Rights,
+        edge: ui::CardEdge,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let name = card.connector.name.clone();
         let open = self.open.as_deref() == Some(name.as_str());
         let toggle_card = card.clone();
@@ -140,12 +152,11 @@ impl ConnectorsPage {
                 None => div().into_any_element(),
             }
         };
-        let head = ui::focusable(
-            ui::card_row().id(SharedString::from(format!("connector-{name}"))),
+        let head = ui::card_focusable(
+            ui::card_edge(ui::card_row(), edge.above(open)).id(SharedString::from(format!("connector-{name}"))),
             palette,
         )
         .cursor_pointer()
-        .when(open, |row| row.bg(ui::inset(palette)))
         .when(!open, |row| row.hover(|style| style.bg(palette.hover)))
         .active(|style| style.opacity(0.8))
         .on_click(cx.listener(move |this, _, window, cx| this.toggle(&toggle_card, window, cx)))
@@ -165,7 +176,9 @@ impl ConnectorsPage {
             },
             palette.icon,
         ));
-        let mut block = v_flex().child(head);
+        let mut block = ui::card_edge(v_flex(), edge)
+            .when(open, |block| block.bg(ui::inset(palette)))
+            .child(head);
         if open {
             let details = match self.side {
                 Side::Mine => self.render_mine_details(card, rights, palette, cx),
@@ -175,20 +188,15 @@ impl ConnectorsPage {
         }
         // A setup line opens Settings on this row (`Fix::open_at`).
         match super::row_anchor(&name) {
-            Some(anchor) => self.ctx.settings_fields.field(anchor, block, None, cx),
+            Some(anchor) => self.ctx.settings_fields.card_field(anchor, block, None, edge, cx),
             None => block,
         }
     }
 
     /// An open row's well, lined up with the row's text: the card's 16px inset, the 28px tile and the row's 16px gap.
+    /// Its fill is the open row's (`render_card`).
     pub(super) fn well(&self, card: &Card, palette: Palette) -> Div {
-        let mut details = v_flex()
-            .pl(px(60.))
-            .pr(px(16.))
-            .pt(px(2.))
-            .pb(px(16.))
-            .gap(px(16.))
-            .bg(ui::inset(palette));
+        let mut details = v_flex().pl(px(60.)).pr(px(16.)).pt(px(2.)).pb(px(16.)).gap(px(16.));
         if let Some((key, result)) = &self.notice
             && *key == card.connector.name
         {

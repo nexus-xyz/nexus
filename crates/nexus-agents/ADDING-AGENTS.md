@@ -1,15 +1,15 @@
 # Add a coding agent to Nexus
 
-This guide is for engineers and coding agents who add a coding agent. Cursor is the worked example.
+This guide is for engineers and coding agents who add a coding agent. Grok is the worked example.
 It says where each part of an agent lives, and in which order to add the parts.
 A path is relative to the crate named next to it: `src/lib.rs` in `nexus-agents` is this crate's `src/lib.rs`.
 
 ## The words
 
-- **Coding agent.** A program Nexus launches, such as `cursor-agent`.
-  In code it is a type in this crate (`pub struct Cursor;`) and a variant of the closed `Agent` enum.
-- **Id.** The agent's name in the API, in policies, in sessions and in stored rows (`cursor`).
-  An id never changes once it ships. The command a person types can differ (`cursor-agent`).
+- **Coding agent.** A program Nexus launches, such as `grok`.
+  In code it is a type in this crate (`pub struct Grok;`) and a variant of the closed `Agent` enum.
+- **Id.** The agent's name in the API, in policies, in sessions and in stored rows (`grok`).
+  Keep the id stable. For Grok, the executable is also `grok`.
 - **Fact.** A plain value that more than one domain reads: the agent's names, plan, vendor, install and sign-in
   commands, profile folder and the like.
   Facts are the agent's `AgentEntry`, in its own file in this crate's `src/agents/`.
@@ -79,7 +79,9 @@ A domain trait that `of!` reaches needs `Sync` as a supertrait, as `AgentT` has.
 In `nexus-workbench`:
 
 1. Add the agent to `SessionAgent` in `src/event.rs`. Update its list, id, parser and catalog conversions.
-   Match their feature gates across builds. Cursor shows how to keep an agent out of a build that does not offer it.
+   Match their feature gates across builds. See the `grok` gate in `src/event.rs`.
+   Grok implements `AgentT` in [its catalog entry](src/agents/grok.rs).
+   It implements `Harness` in [its harness](../nexus-workbench/src/harness/grok.rs).
 2. Implement `Harness` in `src/harness/<agent>.rs`, and wire it into `src/harness/mod.rs`.
    This controls launch, models, permissions, plans, sync and tools. The dispatch must build with features off.
    Set `Harness::answers_asks` to false for third-party agents. Nexus forwards their permission requests.
@@ -87,7 +89,29 @@ In `nexus-workbench`:
 3. Give unsupported capabilities explicit values. Test the agent's offered modes and launch behavior.
 4. Leave `Harness::syncs` off until the server side accepts the agent's synced sessions (step 6).
 
+#### Nexus tools
+
+Until you choose a delivery, return `McpDelivery::NotOffered` from `mcp_servers`.
+Return `None` from `mcp_launcher`.
+Return `AppTools::NotOffered` from `app_tools`.
+
+- Set `Harness::mcp_servers` to choose how configured MCP servers reach the agent.
+- Set `Harness::mcp_launcher` when the agent needs arguments and variables for the shared launcher.
+- Set `Harness::app_tools` to choose whether the agent receives the app's session tools.
+- For ACP agents that receive servers in the session, use the shared `mcp_servers::session_servers` helper.
+- Set `AppTools::AcpHttp` and the ACP profile's app HTTP settings for an authenticated loopback server.
+- Give the harness a pre-launch check. Reuse the cached ACP initialize probe for agents that advertise HTTP support.
+- Supply the agent's native shell tool name for startup notices.
+- Pass the native session fence in the built-in server's launchable environment.
+- Use the agent's permission settings for Nexus tools. Derive read-only exceptions from the tool catalog.
+- Set the ACP `Profile` hooks `mcp_tool_name` and `mcp_tool_output` when the agent wraps or renames tool calls.
+- Pass `ToolNames::ServerQualified` in `Instructions::SessionTools` when the agent calls tools as `<server>__<tool>`.
+  Pass `ToolNames::Bare` when the agent uses the tool's own name.
+- Update the [MCP delivery guard test](../nexus-workbench/src/harness/mcp_delivery_tests.rs) with the agent's delivery, launcher and app tool choices.
+
 ### 4. Cloud and desktop
+
+Read `crates/nexus-credentials/ADDING-CREDENTIALS.md` when a sign-in reaches a cloud machine.
 
 1. Implement `CloudAgent` in `nexus-workbench`'s `src/cloud_agent/<agent>.rs`, and add its dispatch.
    Return a reason from `CloudAgent::refused` for each unsupported route. Set `SessionFeatures::local_only` when
@@ -118,8 +142,8 @@ An agent also needs a half on the server, which Nexus maintains outside this rep
 - the stored rows and synced sessions that name it.
 
 Say in your pull request that the agent needs its server half, or open an issue that names the agent.
-Nexus adds that half and then refreshes `nexus-client`'s `contract/` folder, a byte-for-byte copy of the server's
-API contract. Do not edit `contract/` by hand. An agent does not ship until its server half does.
+After Nexus adds the server half, follow the [MCP contract refresh steps](../../docs/openapi/README.md#refresh-the-mcp-contract).
+An agent does not ship until its server half does.
 
 ## Checks
 
@@ -140,4 +164,4 @@ with `cargo test --locked -p nexus-cli --test it plan_tier`.
 - Each entry states every field of every part, with no `..`, `Default` or copied part
   (`every_entry_states_every_field`).
 - `of!` names every agent: `Agent::entry` reaches each entry through it.
-- An id never changes once it ships: stored rows, policies and the phone's readers hold it.
+- Readers can still receive old ids in stored rows and policies.

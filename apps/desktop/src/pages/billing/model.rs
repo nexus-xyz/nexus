@@ -31,17 +31,6 @@ pub(super) fn decimal(text: &str) -> Option<(bool, &str, &str)> {
         .then_some((negative, whole, fraction))
 }
 
-pub(super) fn thousands(whole: &str) -> String {
-    let mut out = String::new();
-    for (ix, digit) in whole.chars().enumerate() {
-        if ix > 0 && (whole.len() - ix) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
-}
-
 /// Money as the page shows it: thousands split, cents only when there are some (`$1,180`, `$184.20`, `$0.000042`).
 pub(super) fn money(text: &str) -> String {
     let Some((negative, whole, fraction)) = decimal(text) else {
@@ -54,7 +43,7 @@ pub(super) fn money(text: &str) -> String {
     } else {
         format!(".{fraction:0<2}")
     };
-    format!("{sign}${}{fraction}", thousands(whole))
+    format!("{sign}${}{fraction}", crate::ui::format::thousands(whole))
 }
 
 /// Money to the cent, for a receipt or what is owed: `$184.20`. Sub-cent digits are cut, not rounded.
@@ -64,7 +53,7 @@ pub(super) fn cents(text: &str) -> String {
     };
     let sign = if negative { "-" } else { "" };
     let fraction = format!("{fraction:0<2}");
-    format!("{sign}${}.{}", thousands(whole), &fraction[..2])
+    format!("{sign}${}.{}", crate::ui::format::thousands(whole), &fraction[..2])
 }
 
 pub(super) fn number(text: &str) -> f64 {
@@ -257,6 +246,35 @@ pub(super) fn day_label(at: &str) -> String {
     }
 }
 
+/// An ISO time as a short UTC day without its year: `3 Nov`.
+pub(super) fn short_day(at: &str) -> String {
+    let parts = (
+        at.get(5..7).and_then(|month| month.parse::<usize>().ok()),
+        at.get(8..10).filter(|day| day.chars().all(|c| c.is_ascii_digit())),
+    );
+    match parts {
+        (Some(month @ 1..=12), Some(day)) if at.len() >= 10 => {
+            format!("{} {}", day.trim_start_matches('0'), &MONTHS[month - 1][..3])
+        }
+        _ => at.to_string(),
+    }
+}
+
+/// Now, in milliseconds since 1970.
+pub(super) fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|since| since.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// An ISO 8601 time in milliseconds since 1970, or `None` when it does not parse.
+pub(super) fn iso_ms(at: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(at)
+        .ok()
+        .map(|at| at.timestamp_millis())
+}
+
 // ------------------------------------------------------------------ What Gateway answers
 
 #[derive(Debug, Clone, PartialEq)]
@@ -318,6 +336,13 @@ pub(super) fn brand_name(brand: &str) -> String {
 }
 
 impl Method {
+    /// What a wait for a payment method compares; `none` without one.
+    pub(super) fn key(method: Option<&Method>) -> String {
+        method
+            .map(|method| format!("{}:{}:{}:{}", method.kind, method.brand, method.bank, method.last4))
+            .unwrap_or_else(|| "none".into())
+    }
+
     /// `Visa ·· 4242`.
     pub(super) fn short(&self) -> String {
         match self.kind.as_str() {
@@ -413,8 +438,12 @@ pub(super) fn past_due_invoice(due: &PastDue, receipts: &[Receipt]) -> Option<St
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Allowance {
     pub(super) reset_at: String,
+    /// What was used and what is left.
     pub(super) ai: Option<(String, String)>,
     pub(super) cloud: Option<(f64, f64)>,
+    /// What the month includes, pooled across the seats.
+    pub(super) ai_included: Option<String>,
+    pub(super) cloud_included: Option<f64>,
 }
 
 impl Allowance {
@@ -427,7 +456,13 @@ impl Allowance {
         let cloud = allowance
             .get("cloud")
             .and_then(|meter| Some((meter["usedHours"].as_f64()?, meter["leftHours"].as_f64()?)));
-        Some(Self { reset_at, ai, cloud })
+        Some(Self {
+            reset_at,
+            ai,
+            cloud,
+            ai_included: allowance["ai"]["includedUsd"].as_str().map(String::from),
+            cloud_included: allowance["cloud"]["includedHours"].as_f64(),
+        })
     }
 }
 
@@ -448,6 +483,14 @@ pub(super) struct Billing {
     pub(super) after: Option<After>,
     pub(super) pricing: Pricing,
     pub(super) past_due: Option<PastDue>,
+    /// The plan, while its subscription holds it.
+    pub(super) plan: Option<plans::LivePlan>,
+    /// The plan can't change now: Stripe's payment for it is still settling, or plan controls are unavailable.
+    pub(super) plan_locked: bool,
+    /// A free period from a partner code.
+    pub(super) trial: Option<free_period::Trial>,
+    /// The backup card: `None` from an older Gateway, which takes none.
+    pub(super) additional: Option<Option<Method>>,
 }
 
 pub(super) fn object(value: &Value, key: &str) -> Option<Value> {
@@ -462,14 +505,15 @@ pub(super) fn parse_billing(answer: &Value) -> Option<Billing> {
         exp_month: card.get("expMonth").and_then(Value::as_u64).unwrap_or(0) as u32,
         exp_year: card.get("expYear").and_then(Value::as_i64).unwrap_or(0),
     });
+    let read_method = |method: Value| Method {
+        kind: ui::text(&method, "type").to_string(),
+        brand: ui::text(&method, "brand").to_string(),
+        bank: ui::text(&method, "bankName").to_string(),
+        last4: ui::text(&method, "last4").to_string(),
+    };
     // An older Gateway sends only the card: it stands for the method.
     let method = match answer.get("defaultPaymentMethod") {
-        Some(Value::Object(_)) => object(answer, "defaultPaymentMethod").map(|method| Method {
-            kind: ui::text(&method, "type").to_string(),
-            brand: ui::text(&method, "brand").to_string(),
-            bank: ui::text(&method, "bankName").to_string(),
-            last4: ui::text(&method, "last4").to_string(),
-        }),
+        Some(Value::Object(_)) => object(answer, "defaultPaymentMethod").map(read_method),
         Some(_) => None,
         None => card.as_ref().map(|card| Method {
             kind: "card".into(),
@@ -558,10 +602,17 @@ pub(super) fn parse_billing(answer: &Value) -> Option<Billing> {
             blocked_from: due.get("blockedFrom").and_then(Value::as_str).map(String::from),
             invoice: due.get("invoiceUrl").and_then(Value::as_str).map(String::from),
         }),
+        plan: plans::parse_plan(plan),
+        plan_locked: answer.get("planSettlementPending").and_then(Value::as_bool) == Some(true)
+            || answer.get("planManagementError").is_some_and(|error| !error.is_null()),
+        trial: free_period::parse_trial(&answer["trial"]),
+        additional: answer
+            .get("additionalPaymentMethod")
+            .map(|_| object(answer, "additionalPaymentMethod").map(read_method)),
     })
 }
 
-/// How the organization pays, in the summary's first cell (`payMode`, plans left out: they are dormant).
+/// How the organization pays, in the summary's first cell (`payMode`). A plan's name, when it has one, replaces it.
 pub(super) fn pay_mode(billing: &Billing) -> (&'static str, String, bool) {
     let credits = billing.credits.is_some();
     let after = billing.after.as_ref().is_some_and(|after| after.enabled);
@@ -874,7 +925,11 @@ pub(super) fn receipts_csv(receipts: &[Receipt]) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Me {
     pub(super) name: String,
+    /// Holds `org.billing`: reads and changes billing, buys seats and chooses plans.
     pub(super) owner: bool,
+    /// An owner or admin: gives and takes seats.
+    pub(super) assigns_seats: bool,
+    pub(super) user_id: String,
 }
 
 pub(super) fn parse_me(answer: &Value) -> Me {
@@ -887,6 +942,11 @@ pub(super) fn parse_me(answer: &Value) -> Me {
             .get("permissions")
             .and_then(Value::as_array)
             .is_some_and(|list| list.iter().any(|held| held.as_str() == Some("org.billing"))),
+        assigns_seats: matches!(ui::text(answer, "role"), "owner" | "admin"),
+        user_id: answer
+            .get("user")
+            .map(|user| ui::text(user, "id").to_string())
+            .unwrap_or_default(),
     }
 }
 
@@ -910,6 +970,38 @@ pub(super) fn plain(error: &str) -> String {
 pub(super) enum WaitKind {
     Card,
     Credits,
+    /// A plan from Stripe Checkout, or a plan change the bank or Stripe still confirms.
+    Plan,
+    /// The backup card.
+    Backup,
+}
+
+impl WaitKind {
+    /// What the page says while it waits, once what it waits for shows, and when it takes too long.
+    pub(super) fn words(self) -> [&'static str; 3] {
+        match self {
+            WaitKind::Card => [
+                "Finish on Stripe's page in your browser. The card shows here once Stripe sends it.",
+                "The card is saved.",
+                "Stripe hasn't sent the card yet. It shows here within a few minutes; open this page again to check.",
+            ],
+            WaitKind::Credits => [
+                "Pay on Stripe's page in your browser. The credits show here once Stripe sends the payment.",
+                "Your Nexus credits are added.",
+                "Stripe hasn't sent the payment yet. The credits show here within a few minutes; open this page again to check.",
+            ],
+            WaitKind::Plan => [
+                "Finish on Stripe's page in your browser. The plan shows here once Stripe sends it.",
+                "Your plan is on.",
+                "Stripe hasn't sent the plan yet. It shows here within a few minutes; open this page again to check.",
+            ],
+            WaitKind::Backup => [
+                "Finish on Stripe's page in your browser. The backup card shows here once Stripe sends it.",
+                "The backup card is saved.",
+                "Stripe hasn't sent the backup card yet. It shows here within a few minutes; open this page again to check.",
+            ],
+        }
+    }
 }
 
 /// What an owner chose before Stripe's page: turned on once Stripe's card reaches Gateway.
@@ -949,6 +1041,8 @@ pub(super) fn watched_key(kind: WaitKind, billing: &Billing) -> String {
             .as_ref()
             .map(|(purchased, _)| purchased.clone())
             .unwrap_or_else(|| "none".into()),
+        WaitKind::Plan => plans::plan_key(billing.plan.as_ref()),
+        WaitKind::Backup => Method::key(billing.additional.as_ref().and_then(Option::as_ref)),
     }
 }
 
@@ -975,6 +1069,16 @@ pub(super) enum Busy {
     Buy,
     Limit,
     Receipt(String),
+    /// A plan card's action, by the plan's key.
+    Plan(String),
+    /// The seat count changes, or its confirm is open.
+    Seats,
+    /// A member's seat, by their user id.
+    Seat(String),
+    /// The free period's choice, by the choice.
+    Trial(String),
+    /// The backup card becomes the primary, or goes.
+    Backup,
 }
 
 #[derive(Debug, Clone)]

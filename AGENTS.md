@@ -82,6 +82,9 @@ The rules in `.review-bot/rules/` outside `shared/` belong to this repository.
 
 ### Where new code goes
 
+- Cloud session code follows a spec that Nexus maintainers keep.
+  It covers `crates/nexus-host`, `crates/nexus-cloud`, `apps/desktop/src/cloud/`, `apps/desktop/src/machines/` and `crates/nexus-workbench/src/cloud_agent/`.
+  Open a GitHub issue before you change that code, so a maintainer can match the change to the spec.
 - Keep sorting, grouping, labels, defaults and parsing in plain functions with unit tests.
   Call these functions from the view.
 - Put session logic shared by Desktop and the host or CLI in `nexus-workbench`.
@@ -90,7 +93,7 @@ The rules in `.review-bot/rules/` outside `shared/` belong to this repository.
   Keep feature fields off `Workspace`.
 - Split a file when it gains a separate responsibility.
   Move large inline test modules to sibling `*_tests.rs` files.
-- Reuse [`motion`](apps/desktop/src/motion.rs) for animation.
+- Reuse [`motion`](crates/nexus-desktop-ui/src/motion.rs) for animation.
   Use [`MenuTrigger::menu_trigger`](apps/desktop/src/workspace/code_dock.rs) for menu triggers.
   Use [`wakeups::pace`](apps/desktop/src/wakeups.rs) for polling.
   Search for existing formatters before adding one.
@@ -98,6 +101,18 @@ The rules in `.review-bot/rules/` outside `shared/` belong to this repository.
   Use the [account context](apps/desktop/src/workspace/gateway_access.rs) for signed-in Desktop operations.
   Let that dependency determine which operations are available.
   Do not add availability lists.
+
+### Agent tools
+
+Agents use and test Nexus through MCP tools, such as the `nexus_app` server in `crates/nexus-workbench/src/orchestra/`.
+Keep these tools in step with the product.
+
+- When you build something new, decide whether an agent must be able to use it through an MCP tool or app action.
+  If it must, build the tool in the same PR or in a PR stacked on it.
+  Write the decision and its reason in the PR body.
+- When you cannot test a change end to end with the MCP tools that exist, decide whether a new MCP tool would make the test possible.
+  If it would, build the tool, then use it to run the test.
+  Write in the PR body which test the tool made possible.
 
 ### Ids and agents
 

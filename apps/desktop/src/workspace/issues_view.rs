@@ -103,13 +103,13 @@ impl Workspace {
         if self.account_gateway().is_none() {
             return;
         }
-        self.visit(Place::Issues);
+        self.visit(Place::Issues, cx);
         if !matches!(self.view, View::Issues) {
-            self.reset_chat();
-            self.set_view(View::Issues);
+            self.reset_chat(cx);
+            self.set_view(View::Issues, cx);
         }
         self.overlay.close_person_menu();
-        self.title = "Issues".into();
+        self.open_chat.edit_head(cx, |head| head.set_title("Issues".into()));
         self.load_issues(cx);
         cx.notify();
     }
@@ -140,7 +140,9 @@ impl Workspace {
     fn triage(&mut self, issue: &Issue, window: &mut Window, cx: &mut Context<Self>) {
         self.open_new_code(window, cx);
         let text = triage_prompt(issue);
-        self.composer.update(cx, |state, cx| state.set_value(text, window, cx));
+        self.composer
+            .text
+            .update(cx, |state, cx| state.set_value(text, window, cx));
         self.focus_composer(window, cx);
     }
 

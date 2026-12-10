@@ -5,21 +5,19 @@
 //! or Tab or a click puts "/name " in place of the word, Esc closes the menu for that text.
 //!
 //! The agent's names are what Claude Code reported when it started (its `commands` event, kept in the session's log):
-//! a new session, or one whose agent has not started yet, lists Nexus's commands only. Codex reports none.
+//! a session whose agent has not started yet borrows the list from the latest session of the same agent in its project
+//! on this computer, else in any project here (`recent_sources`), so its skills show before the first message. Codex
+//! reports none.
 //!
 //! Nexus commands run local controls or typed session commands. Side chats remain separate work. `/name <name>` sets the
 //! open session's unique name through the same update as the store's other session changes, `/name --clear` clears it
 //! and `/name` alone shows it. `/rename` is the same command: it replaces Claude Code's own `/rename`, which the menu
 //! no longer lists (`REPLACED`).
 
-use crate::workspace::glass::FloatingGround;
-use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::OverlaySlot;
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::api::UpdateArgs;
@@ -30,12 +28,15 @@ use super::new_code::LaunchMenu;
 use super::settings_view::SettingsSection;
 use super::side_pane::Tool;
 use super::{View, Workspace};
-use crate::file_icons::FileIcon;
+use crate::code::CodeProject;
 use crate::palette::Palette;
 
 // Declared here, not in `workspace/mod.rs`.
+#[path = "composer_menu.rs"]
+mod composer_menu;
 #[path = "mention.rs"]
 pub(super) mod mention;
+pub(super) use composer_menu::{Glyph, MenuLook, MenuRow, RowKind, menu_row_child, render_menu};
 use mention::{MentionQuery, MentionState};
 
 /// What a Nexus command opens.
@@ -51,13 +52,99 @@ pub(super) enum Action {
     Help,
     SideChat,
     Compact,
+    /// How full the session's context is, as a note under the composer.
+    Context,
+    /// A fresh conversation: the new session form, on the open session's project, agent and model.
+    Clear,
     Restart,
     /// The session's unique name: shown alone, set or cleared with an argument (`Submission::Name`).
     Name,
 }
 
+impl Action {
+    /// Typed while a turn runs, it waits in the queue (`QueuedCommand`) and runs when the turn ends. Every other
+    /// command runs at once: a model or effort picked during a turn applies from the next one.
+    pub(super) fn waits_for_turn(self) -> bool {
+        match self {
+            Action::Compact | Action::Context | Action::Clear => true,
+            Action::Browser
+            | Action::Terminal
+            | Action::Status
+            | Action::Model
+            | Action::Effort
+            | Action::Permissions
+            | Action::Mcp
+            | Action::Help
+            | Action::SideChat
+            | Action::Restart
+            | Action::Name => false,
+        }
+    }
+}
+
+/// A Nexus command typed during a turn: a row in the composer's "On queue" list until the turn ends, when it runs,
+/// or until its X takes it back. It lives with the open session's view, in memory: closing the view or the app
+/// drops it, and nothing about it is saved.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct QueuedCommand {
+    pub id: u64,
+    pub action: Action,
+    /// `/compact`'s instructions.
+    pub instructions: Option<String>,
+}
+
+impl QueuedCommand {
+    /// What its queue row reads: the command as typed.
+    pub(super) fn line(&self) -> String {
+        let name = UI_COMMANDS
+            .iter()
+            .find(|(action, ..)| *action == self.action)
+            .map_or("", |(_, name, _)| name);
+        match &self.instructions {
+            Some(instructions) => format!("/{name} {instructions}"),
+            None => format!("/{name}"),
+        }
+    }
+}
+
+/// The queue's commands with `command` added last, its id one past the largest.
+pub(super) fn enqueue(queue: &mut Vec<QueuedCommand>, action: Action, instructions: Option<String>) {
+    let id = queue.iter().map(|command| command.id + 1).max().unwrap_or(0);
+    queue.push(QueuedCommand {
+        id,
+        action,
+        instructions,
+    });
+}
+
+/// What `/context` says: the share of the window the session uses, as the top bar's meter reads it.
+pub(super) fn context_note(context: Option<(u64, u64)>) -> String {
+    match context.filter(|(_, window)| *window > 0) {
+        Some((tokens, window)) => {
+            let percent =
+                super::code_title::code_meter::share(Some((tokens, window))).map_or(0, |(_, percent)| percent);
+            format!(
+                "Context: {percent}% used ({} of {} tokens).",
+                crate::ui::format::compact_caps(tokens),
+                crate::ui::format::compact_caps(window)
+            )
+        }
+        None => "This agent doesn't report context use.".into(),
+    }
+}
+
+/// An open session's rules over its commands: `/compact` runs only where the agent reported compaction. A turn that
+/// runs refuses none of `Action::waits_for_turn`'s commands: they queue.
+pub(super) fn session_rules(commands: &mut [SlashCommand], compact: bool) {
+    for command in commands {
+        if command.action == Some(Action::Compact) && !compact {
+            command.reason = Some("This process or host has not reported compaction support. Resume the agent first.");
+        }
+    }
+}
+
 /// Nexus's own commands (`UI_COMMANDS`), in the Nexus app's order, with its hints.
-const UI_COMMANDS: [(Action, &str, &str); 14] = [
+const UI_COMMANDS: [(Action, &str, &str); 16] = [
     (Action::Browser, "browser", "Open this session’s browser"),
     (Action::Terminal, "terminal", "Open a terminal in this session’s folder"),
     (Action::Status, "status", "Show this session’s connection details"),
@@ -65,6 +152,8 @@ const UI_COMMANDS: [(Action, &str, &str); 14] = [
     (Action::Effort, "effort", "Open reasoning effort and permissions"),
     (Action::Permissions, "permissions", "Open the Nexus permission mode"),
     (Action::Compact, "compact", "Compact this conversation"),
+    (Action::Context, "context", "Show how full this session’s context is"),
+    (Action::Clear, "clear", "Start a fresh conversation in a new session"),
     (Action::Restart, "restart", "End the agent; the next message resumes it"),
     (
         Action::Name,
@@ -83,7 +172,7 @@ const UI_COMMANDS: [(Action, &str, &str); 14] = [
 ];
 
 /// Nexus's commands as the search palette lists them (the Nexus app's palette runs `slashCommands`' controls too).
-pub(super) fn palette_commands() -> [(Action, &'static str, &'static str); 14] {
+pub(super) fn palette_commands() -> [(Action, &'static str, &'static str); 16] {
     UI_COMMANDS
 }
 
@@ -109,6 +198,38 @@ pub(super) struct SlashState {
     scroll: ScrollHandle,
     /// The "@" and "#" menu (`mention.rs`), which shares this one's popup.
     pub(super) mention: MentionState,
+    /// The agent's commands a session that has not started borrows (`recent_sources`).
+    recent: Recent,
+}
+
+/// The commands borrowed for one project and agent, read once on the first "/" typed.
+#[derive(Default)]
+struct Recent {
+    key: Option<(Option<String>, SessionAgent)>,
+    commands: Option<Vec<String>>,
+    /// Keeps the read alive: dropping it cancels the read.
+    _read: Option<Task<()>>,
+}
+
+/// The sessions whose reported commands a new session in `project` with `agent` borrows, the best first: the
+/// project's, then any other project's on this computer (Claude Code's user skills and plugins are the same in each),
+/// the latest first. A server's project borrows none: its skills are the server's.
+fn recent_sources(projects: &[CodeProject], project: Option<&str>, agent: SessionAgent) -> Vec<String> {
+    if projects
+        .iter()
+        .any(|p| Some(p.id.as_str()) == project && p.machine.is_some())
+    {
+        return Vec::new();
+    }
+    let mut sessions: Vec<(bool, i64, &str)> = projects
+        .iter()
+        .filter(|p| p.machine.is_none())
+        .flat_map(|p| p.sessions.iter().map(move |s| (Some(p.id.as_str()) == project, s)))
+        .filter(|(_, s)| s.agent == agent && s.machine.is_none())
+        .map(|(own, s)| (own, s.updated_at, s.id.as_str()))
+        .collect();
+    sessions.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+    sessions.into_iter().map(|(_, _, id)| id.to_string()).collect()
 }
 
 impl SlashState {
@@ -194,6 +315,7 @@ pub(super) fn menu_rows(rows: &[SlashCommand]) -> Vec<MenuRow> {
                 name: format!("/{}", row.name).into(),
                 hint: row.reason.map_or(row.hint.clone(), str::to_string).into(),
                 dim: row.reason.is_some(),
+                ..Default::default()
             }
         })
         .collect()
@@ -361,23 +483,24 @@ impl Workspace {
                     .code_session()
                     .map_or(SessionAgent::Claude, |session| session.agent);
                 let mut commands = slash_commands(agent, view.commands.as_deref(), self.code_running());
-                for command in &mut commands {
-                    if command.action == Some(Action::Compact) {
-                        command.reason = if self.code_running() {
-                            Some("Wait for the turn and queued work to finish.")
-                        } else if !self.code_session().is_some_and(|session| session.compact) {
-                            Some("This process or host has not reported compaction support. Resume the agent first.")
-                        } else {
-                            None
-                        };
-                    }
-                }
+                session_rules(
+                    &mut commands,
+                    self.code_session().is_some_and(|session| session.compact),
+                );
                 commands
             }
             View::Code(_) | View::NewCode => {
-                let mut commands = slash_commands(self.code_form.agent, None, false);
+                let key = (self.code_form.project.clone(), self.code_form.agent);
+                let recent = &self.slash.recent;
+                let borrowed = (recent.key.as_ref() == Some(&key))
+                    .then_some(recent.commands.as_deref())
+                    .flatten();
+                let mut commands = slash_commands(self.code_form.agent, borrowed, false);
                 for command in &mut commands {
-                    if matches!(command.action, Some(Action::Compact | Action::Restart | Action::Name)) {
+                    if matches!(
+                        command.action,
+                        Some(Action::Compact | Action::Context | Action::Clear | Action::Restart | Action::Name)
+                    ) {
                         command.reason = Some("Start a session first.");
                     }
                 }
@@ -397,10 +520,10 @@ impl Workspace {
     /// The "/" word at the caret and the rows for it. Inside a message the rows are the agent's commands only, and none
     /// is refused: the word goes to the agent as text, not as a command.
     fn slash_rows(&self, cx: &App) -> Option<(SlashAt, Vec<SlashCommand>)> {
-        if !self.composer_focused || !matches!(self.view, View::Code(_) | View::NewCode) {
+        if !self.composer.state(cx).focused || !matches!(self.view, View::Code(_) | View::NewCode) {
             return None;
         }
-        let composer = self.composer.read(cx);
+        let composer = self.composer.text.read(cx);
         let slash = self.slash.word(
             &composer.value(),
             composer.cursor(),
@@ -408,6 +531,47 @@ impl Workspace {
         )?;
         let rows = rows_for(&slash, self.slash_list());
         (!rows.is_empty()).then_some((slash, rows))
+    }
+
+    /// A "/" typed in a session that has not started: read the commands it borrows (`recent_sources`), once per
+    /// project and agent, away from the UI thread. The composer draws again when they land.
+    pub(super) fn slash_recent_typed(&mut self, cx: &mut Context<Self>) {
+        let fresh = match &self.view {
+            View::NewCode => true,
+            View::Code(view) => view.is_draft(),
+            _ => false,
+        };
+        if !fresh || !self.composer.text.read(cx).value().contains('/') {
+            return;
+        }
+        let key = (self.code_form.project.clone(), self.code_form.agent);
+        if self.slash.recent.key.as_ref() == Some(&key) {
+            return;
+        }
+        let Some(reader) = self.code.as_ref().map(crate::code::CodeStore::reader) else {
+            return;
+        };
+        let (project, agent) = key.clone();
+        let read = cx.background_executor().spawn(async move {
+            let projects = reader.overview().0.unwrap_or_default();
+            // ponytail: at most 8 log reads; a person whose last 8 sessions never started sees Nexus's commands only.
+            recent_sources(&projects, project.as_deref(), agent)
+                .iter()
+                .take(8)
+                .find_map(|id| reader.commands(id))
+        });
+        let read = cx.spawn(async move |this, cx| {
+            let commands = read.await;
+            let _ = this.update(cx, |this, cx| {
+                this.slash.recent.commands = commands;
+                this.composer.edit(cx, |_, cx| cx.notify());
+            });
+        });
+        self.slash.recent = Recent {
+            key: Some(key),
+            commands: None,
+            _read: Some(read),
+        };
     }
 
     fn slash_active(&self, query: &str, rows: usize) -> usize {
@@ -429,7 +593,7 @@ impl Workspace {
         if self.slash_matches(cx).is_none() {
             return false;
         }
-        self.slash.dismiss(self.composer.read(cx).value().to_string());
+        self.slash.dismiss(self.composer.text.read(cx).value().to_string());
         cx.notify();
         true
     }
@@ -451,15 +615,22 @@ impl Workspace {
     /// Put "/name " in place of the "/" word at the caret, or say why the command can't run.
     fn slash_complete(&mut self, command: &SlashCommand, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(reason) = command.reason {
-            self.composer_note = Some(reason.into());
+            self.composer
+                .edit(cx, |composer, _| composer.note = Some(reason.into()));
             cx.notify();
             return;
         }
         let Some((slash, _)) = self.slash_rows(cx) else {
             return;
         };
-        mention::put_token(&self.composer, &slash.at, &format!("/{}", command.name), window, cx);
-        self.composer_empty = false;
+        mention::put_token(
+            &self.composer.text,
+            &slash.at,
+            &format!("/{}", command.name),
+            window,
+            cx,
+        );
+        self.composer.edit(cx, |composer, _| composer.empty = false);
         self.slash.picked();
         cx.notify();
     }
@@ -469,7 +640,8 @@ impl Workspace {
     pub(super) fn slash_submit(&mut self, prompt: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(question) = super::side_chat::side_question(prompt) {
             if !matches!(self.view, View::Code(_)) {
-                self.composer_note = Some("Start a session first.".into());
+                self.composer
+                    .edit(cx, |composer, _| composer.note = Some("Start a session first.".into()));
                 cx.notify();
             } else {
                 self.create_side_chat((!question.is_empty()).then(|| question.to_string()), window, cx);
@@ -479,12 +651,13 @@ impl Workspace {
         match submission(prompt, &self.slash_list()) {
             Submission::Text => false,
             Submission::Refused(reason) => {
-                self.composer_note = Some(reason.into());
+                self.composer
+                    .edit(cx, |composer, _| composer.note = Some(reason.into()));
                 cx.notify();
                 true
             }
             Submission::Compact(instructions) => {
-                // The agent's own refusal: Codex's names Codex. Nexus, agy and Cursor never reach here, because their
+                // The agent's own refusal: Codex's names Codex. Nexus and agy never reach here, because their
                 // /compact is refused above until they report compaction.
                 let refusal = self.code_session().and_then(|session| {
                     nexus_workbench::harness::harness(session.agent)
@@ -492,26 +665,37 @@ impl Workspace {
                         .compact_instructions_refusal
                 });
                 if let Some(refusal) = refusal {
-                    self.composer_note = Some(refusal.into());
+                    self.composer
+                        .edit(cx, |composer, _| composer.note = Some(refusal.into()));
                 } else {
-                    self.composer.update(cx, |state, cx| state.set_value("", window, cx));
-                    self.composer_empty = true;
-                    self.session_command(Action::Compact, Some(instructions), cx);
+                    self.composer
+                        .text
+                        .update(cx, |state, cx| state.set_value("", window, cx));
+                    self.composer.edit(cx, |composer, _| composer.empty = true);
+                    if self.turn_busy() {
+                        self.queue_command(Action::Compact, Some(instructions), cx);
+                    } else {
+                        self.session_command(Action::Compact, Some(instructions), cx);
+                    }
                 }
                 cx.notify();
                 true
             }
             Submission::Name(name) => {
-                self.composer.update(cx, |state, cx| state.set_value("", window, cx));
-                self.composer_empty = true;
-                self.composer_note = None;
+                self.composer
+                    .text
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                self.composer.edit(cx, |composer, _| composer.empty = true);
+                self.composer.edit(cx, |composer, _| composer.note = None);
                 self.name_session(name, cx);
                 true
             }
             Submission::Action(action) => {
-                self.composer.update(cx, |state, cx| state.set_value("", window, cx));
-                self.composer_empty = true;
-                self.composer_note = None;
+                self.composer
+                    .text
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                self.composer.edit(cx, |composer, _| composer.empty = true);
+                self.composer.edit(cx, |composer, _| composer.note = None);
                 self.run_slash_action(action, window, cx);
                 true
             }
@@ -521,6 +705,10 @@ impl Workspace {
     pub(super) fn run_slash_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_slash_popups(cx);
         let session = matches!(self.view, View::Code(_));
+        if session && action.waits_for_turn() && self.turn_busy() {
+            self.queue_command(action, None, cx);
+            return;
+        }
         match action {
             Action::Browser => self.pick_tool(Tool::Browser, window, cx),
             Action::Terminal => self.pick_tool(Tool::Terminal, window, cx),
@@ -534,11 +722,25 @@ impl Workspace {
             Action::Help => self.open_settings(SettingsSection::Shortcuts, window, cx),
             Action::SideChat => self.create_side_chat(None, window, cx),
             Action::Compact | Action::Restart => self.session_command(action, None, cx),
+            Action::Context => {
+                self.composer.set_note(
+                    Some(match self.code_session() {
+                        Some(session) => context_note(session.context).into(),
+                        None => "Start a session first.".into(),
+                    }),
+                    cx,
+                );
+                cx.notify();
+            }
+            Action::Clear => self.clear_conversation(window, cx),
             Action::Name => {
-                self.composer_note = Some(match self.code_session() {
-                    Some(session) => name_note(session.name.as_deref()).into(),
-                    None => "Start a session first.".into(),
-                });
+                self.composer.set_note(
+                    Some(match self.code_session() {
+                        Some(session) => name_note(session.name.as_deref()).into(),
+                        None => "Start a session first.".into(),
+                    }),
+                    cx,
+                );
                 cx.notify();
             }
         }
@@ -548,7 +750,8 @@ impl Workspace {
     /// as the runner's error under the composer, and the store keeps the old name.
     fn name_session(&mut self, name: String, cx: &mut Context<Self>) {
         let Some(session) = self.code_session() else {
-            self.composer_note = Some("Start a session first.".into());
+            self.composer
+                .edit(cx, |composer, _| composer.note = Some("Start a session first.".into()));
             cx.notify();
             return;
         };
@@ -563,12 +766,106 @@ impl Workspace {
         );
     }
 
+    /// The open session's turn is not over: it runs, or it waits for the person's answer.
+    pub(super) fn turn_busy(&self) -> bool {
+        self.code_running()
+            || self
+                .code_session()
+                .is_some_and(|session| session.status == crate::code::Status::NeedsYou)
+    }
+
+    /// Put `action` in the open session's queue: it runs when the turn ends (`run_due_command`).
+    fn queue_command(&mut self, action: Action, instructions: Option<String>, cx: &mut Context<Self>) {
+        let View::Code(view) = &mut self.view else {
+            return;
+        };
+        enqueue(&mut view.dock.commands, action, instructions);
+        self.composer.set_note(None, cx);
+        cx.notify();
+    }
+
+    /// The X on a queued command's row: it leaves the queue and never runs.
+    pub(super) fn take_back_command(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let View::Code(view) = &mut self.view {
+            view.dock.commands.retain(|command| command.id != id);
+        }
+        cx.notify();
+    }
+
+    /// Whether the open session's queue holds a command whose turn has ended.
+    pub(super) fn command_due(&self) -> bool {
+        matches!(&self.view, View::Code(view) if !view.dock.commands.is_empty()) && !self.turn_busy()
+    }
+
+    /// The turn ended: the first queued command runs. One at a time, so a `/compact` that starts work holds the rest
+    /// until it ends too.
+    pub(super) fn run_due_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.command_due() {
+            return;
+        }
+        let View::Code(view) = &mut self.view else {
+            return;
+        };
+        let command = view.dock.commands.remove(0);
+        match (command.action, command.instructions) {
+            (Action::Compact, Some(instructions)) => self.session_command(Action::Compact, Some(instructions), cx),
+            (action, _) => self.run_slash_action(action, window, cx),
+        }
+        // The next waits its own check: it runs now unless this one started a turn.
+        self.settle_due_command(cx);
+        cx.notify();
+    }
+
+    /// A turn that ended with commands queued runs the first after this update. A turn ends when the Code list's read
+    /// lands (`refresh_code_overview`), which calls this; so does each command that runs.
+    pub(super) fn settle_due_command(&mut self, cx: &mut Context<Self>) {
+        if !self.command_due() {
+            return;
+        }
+        let this = cx.entity().downgrade();
+        let window = self.window_handle;
+        cx.defer(move |cx| {
+            let ran = window.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| this.run_due_command(window, cx))
+            });
+            if let Err(error) = ran.and_then(|ran| ran) {
+                eprintln!("nexus-desktop-gpui: queued command: {error}");
+            }
+        });
+    }
+
+    /// `/clear`: the new session form on the open session's project, with its agent, model, effort and mode. The old
+    /// session stays as it is; the new one starts with the next message.
+    fn clear_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.code_session() else {
+            self.composer.set_note(Some("Start a session first.".into()), cx);
+            cx.notify();
+            return;
+        };
+        let (project, agent, model, effort, mode) = (
+            session.project_id.clone(),
+            session.agent,
+            session.model.clone(),
+            session.effort,
+            session.mode,
+        );
+        self.open_new_code_in(project, window, cx);
+        self.code_form.take_agent(agent);
+        self.code_form.model = model;
+        self.code_form.effort = effort;
+        self.code_form.mode = mode;
+        cx.notify();
+    }
+
     /// A stale model popup must not take Enter or arrows from a slash command in the composer.
     pub(super) fn prepare_slash_key(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if matches!(self.view, View::Code(_) | View::NewCode) && self.composer.focus_handle(cx).is_focused(window) && {
-            let composer = self.composer.read(cx);
-            slash_at(&composer.value(), composer.cursor()).is_some()
-        } {
+        if matches!(self.view, View::Code(_) | View::NewCode)
+            && self.composer.text.focus_handle(cx).is_focused(window)
+            && {
+                let composer = self.composer.text.read(cx);
+                slash_at(&composer.value(), composer.cursor()).is_some()
+            }
+        {
             self.dismiss_slash_popups(cx);
         }
     }
@@ -583,25 +880,37 @@ impl Workspace {
     }
 
     /// Slash and palette commands use the same validated local/service/server API.
-    fn session_command(&mut self, action: Action, instructions: Option<String>, cx: &mut Context<Self>) {
+    pub(super) fn session_command(&mut self, action: Action, instructions: Option<String>, cx: &mut Context<Self>) {
         let Some(session) = self.code_session() else {
-            self.composer_note = Some("Start a session first.".into());
+            self.composer
+                .edit(cx, |composer, _| composer.note = Some("Start a session first.".into()));
             cx.notify();
             return;
         };
         if action == Action::Compact && (self.code_running() || !session.compact) {
-            self.composer_note =
-                Some("Wait for the turn to finish and resume an agent with compaction support.".into());
+            self.composer.set_note(
+                Some("Wait for the turn to finish and resume an agent with compaction support.".into()),
+                cx,
+            );
             cx.notify();
             return;
         }
         let id = session.id.clone();
         let Some(runs) = self.runs(&id) else {
-            self.refuse_read_only();
+            self.refuse_read_only(cx);
             cx.notify();
             return;
         };
-        let read = if action == Action::Compact {
+        let compact = action == Action::Compact;
+        // One compaction at a time per session: Try again must not send a second command.
+        if compact
+            && !self
+                .compaction_of(&id)
+                .is_some_and(|state| state.begin(instructions.clone()))
+        {
+            return;
+        }
+        let read = if compact {
             runs.call(
                 "wb_compact",
                 serde_json::json!({"threadId": id, "instructions": instructions}),
@@ -614,13 +923,67 @@ impl Workspace {
                 .await
                 .unwrap_or_else(|_| Err("The command's answer was lost.".into()));
             let _ = this.update(cx, |this, cx| {
+                // A failed compaction is the transcript's notice (`compaction.rs`), not the composer's note.
+                let error = if compact {
+                    if let Some(state) = this.compaction_of(&id) {
+                        state.finish(result.map(|_| ()));
+                    }
+                    cx.notify();
+                    None
+                } else {
+                    result.err()
+                };
                 if this.code_session().is_some_and(|session| session.id == id) {
-                    this.composer_note = result.err().map(Into::into);
+                    let note = error.map(Into::into);
+                    this.composer.edit(cx, |composer, _| composer.note = note);
                     cx.notify();
                 }
             });
         })
         .detach();
+    }
+
+    /// The `/compact` state of the open code session `id`.
+    fn compaction_of(&mut self, id: &str) -> Option<&mut super::compaction::State> {
+        match &mut self.view {
+            View::Code(view) if view.id == id => Some(&mut view.compaction),
+            _ => None,
+        }
+    }
+
+    /// The failed-compaction notice for the end of the open session's transcript.
+    pub(super) fn compaction_failed_line(
+        &self,
+        view: &super::code_view::CodeView,
+        cx: &mut Context<Self>,
+    ) -> Option<crate::setup::SetupLine> {
+        let detail = view.compaction.failure()?;
+        let (again, away) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let (id, gone) = (view.id.clone(), view.id.clone());
+        let retry = crate::setup::Fix::act(move |_, cx| {
+            let sent = again.update(cx, |this, cx| {
+                // Try again: the same instructions, once. Nothing goes out while a compaction runs.
+                let retry = this.compaction_of(&id).and_then(|state| state.retry_with());
+                if let Some(instructions) = retry {
+                    this.session_command(Action::Compact, instructions, cx);
+                }
+            });
+            if let Err(error) = sent {
+                eprintln!("nexus-desktop-gpui: compact again: {error}");
+            }
+        });
+        let dismiss = crate::setup::Fix::act(move |_, cx| {
+            let done = away.update(cx, |this, cx| {
+                if let Some(state) = this.compaction_of(&gone) {
+                    state.clear();
+                }
+                cx.notify();
+            });
+            if let Err(error) = done {
+                eprintln!("nexus-desktop-gpui: dismiss the compaction notice: {error}");
+            }
+        });
+        Some(super::compaction::failed_line(detail, retry, Some(dismiss)))
     }
 
     fn open_launch_menu(&mut self, menu: LaunchMenu, window: &mut Window, cx: &mut Context<Self>) {
@@ -651,6 +1014,7 @@ impl Workspace {
             below,
             phase,
             palette,
+            MenuLook::SLASH,
             move |this: &mut Workspace, ix, window, cx| {
                 if let Some(picked) = rows.get(ix) {
                     this.slash_complete(picked, window, cx);
@@ -669,166 +1033,215 @@ pub(super) fn name_note(name: Option<&str>) -> String {
     }
 }
 
-/// One row of a composer menu (slash or mention): its group's label, glyph, name, and the hint after it.
-#[derive(Clone)]
-pub(super) struct MenuRow {
-    pub group: &'static str,
-    pub icon: Glyph,
-    pub name: SharedString,
-    pub hint: SharedString,
-    /// Can't be picked now: drawn at 60%.
-    pub dim: bool,
-}
-
-/// A menu row's glyph: a Lucide icon in the row's text color, or a file's type icon in its own colors.
-#[derive(Clone, Copy)]
-pub(super) enum Glyph {
-    Icon(Lucide),
-    File(FileIcon),
-}
-
-impl From<Lucide> for Glyph {
-    fn from(icon: Lucide) -> Self {
-        Self::Icon(icon)
-    }
-}
-
-/// The child index of row `active` in a menu's list, its group headers counted (a header starts each run of rows of
-/// one group).
-pub(super) fn menu_row_child<G: PartialEq>(groups: impl Iterator<Item = G>, active: usize) -> usize {
-    let mut child = 0;
-    let mut last = None;
-    for (ix, group) in groups.enumerate() {
-        if last.as_ref() != Some(&group) {
-            child += 1;
-            last = Some(group);
-        }
-        if ix == active {
-            return child;
-        }
-        child += 1;
-    }
-    child
-}
-
-/// A composer menu (`.wb-slash`, v5), the slash menu's and the mention menu's: 300px, the menu fill and pop shadow, a
-/// group header over each run of one group, then 30px rows of an icon, the name and the hint in small mono on the
-/// right. Above the composer, or below a new session's. A press on a row calls `pick` with its index. It rises from
-/// the composer (or drops toward a new session's box) and leaves the same way, as `phase` says.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn render_menu<T: 'static>(
-    id: &'static str,
-    scroll: &ScrollHandle,
-    rows: Vec<MenuRow>,
-    active: usize,
-    below: bool,
-    phase: crate::motion::Phase,
-    palette: Palette,
-    pick: impl Fn(&mut T, usize, &mut Window, &mut Context<T>) + 'static,
-    cx: &mut Context<T>,
-) -> AnyElement {
-    let pick = Rc::new(pick);
-    let mut list = v_flex()
-        .id(id)
-        .track_scroll(scroll)
-        .occlude()
-        .w(px(300.))
-        .max_h(px(320.))
-        .overflow_y_scroll()
-        .p(px(5.))
-        .rounded(px(12.))
-        .floating_scroll_ground(12., palette.menu, &palette)
-        .shadow(palette.pop_shadow(palette.border))
-        .text_size(px(13.));
-    let mut group = None;
-    for (ix, row) in rows.into_iter().enumerate() {
-        if group != Some(row.group) {
-            // No rule between the groups (no hairlines): the gap says it.
-            list = list.child(
-                div()
-                    .px(px(8.))
-                    .pt(px(if group.is_some() { 14. } else { 8. }))
-                    .pb(px(4.))
-                    .text_size(px(11.5))
-                    .text_color(palette.faint)
-                    .child(row.group),
-            );
-            group = Some(row.group);
-        }
-        let on = ix == active;
-        let pick = pick.clone();
-        list = list.child(
-            h_flex()
-                .id((id, ix))
-                .h(px(30.))
-                .flex_none()
-                .px(px(8.))
-                .gap(px(8.))
-                .rounded(px(8.))
-                .text_color(if on { palette.foreground } else { palette.muted })
-                .when(on, |row| row.bg(palette.menu_hover))
-                .when(row.dim, |row| row.opacity(0.6))
-                .cursor_pointer()
-                .hover(|style| menu_item_hover(style, palette))
-                // On press, not click: the composer keeps the focus (the Nexus app's mousedown).
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        pick(this, ix, window, cx);
-                    }),
-                )
-                .child(match row.icon {
-                    Glyph::Icon(icon) => Icon::new(icon)
-                        .size(px(14.))
-                        .text_color(if on { palette.foreground } else { palette.icon })
-                        .into_any_element(),
-                    Glyph::File(icon) => img(icon.asset(palette.dark))
-                        .flex_none()
-                        .size(px(14.))
-                        .into_any_element(),
-                })
-                // The name first: it keeps up to 70% of the row, and the hint takes what is left, on the right. A row
-                // without a hint (a session) gives the name all of it.
-                .child(
-                    div()
-                        .flex_none()
-                        .max_w(relative(if row.hint.is_empty() { 1. } else { 0.7 }))
-                        .truncate()
-                        .child(row.name),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .text_right()
-                        .truncate()
-                        .font_family("Geist Mono")
-                        .text_size(px(11.))
-                        .text_color(palette.faint)
-                        .child(row.hint),
-                ),
-        );
-    }
-    let layer = deferred(
-        anchored()
-            .anchor(if below { Anchor::TopLeft } else { Anchor::BottomLeft })
-            .offset(point(px(0.), px(if below { 8. } else { -8. })))
-            .snap_to_window_with_margin(px(12.))
-            .child(phase.menu(id, if below { -4. } else { 4. }, list)),
-    )
-    .with_priority(2);
-    let corner = div().absolute().left_0();
-    if below { corner.bottom_0() } else { corner.top_0() }
-        .child(layer)
-        .into_any_element()
-}
+#[cfg(test)]
+#[path = "slash_trigger_tests.rs"]
+mod trigger_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, Submission, match_commands, name_note, slash_at, slash_commands, slash_query, submission};
+    use super::{
+        Action, Submission, context_note, enqueue, match_commands, name_note, recent_sources, session_rules, slash_at,
+        slash_commands, slash_query, submission,
+    };
+    use crate::code::{CodeProject, CodeSession};
     use crate::workspace::overlay::{Overlay, OverlaySlot};
     use nexus_workbench::event::SessionAgent;
+
+    fn session(id: &str, agent: &str, updated: i64) -> CodeSession {
+        let summary = serde_json::from_value(serde_json::json!({
+            "id": id, "projectId": "p", "title": id, "agent": agent, "model": null,
+            "permissionMode": "default", "via": "nexus", "status": "idle", "costUsd": 0.0,
+            "nexusSessions": [], "contextTokens": null, "contextWindow": null,
+            "createdAt": 0, "updatedAt": updated, "archived": false
+        }))
+        .unwrap();
+        CodeSession::of(summary)
+    }
+
+    fn project(id: &str, machine: Option<&str>, sessions: Vec<CodeSession>) -> CodeProject {
+        CodeProject {
+            id: id.into(),
+            name: id.into(),
+            branch: None,
+            pinned: false,
+            remotes: vec![],
+            machine: machine.map(String::from),
+            added_at: 0,
+            empty_workspace: false,
+            sessions,
+        }
+    }
+
+    #[test]
+    fn a_new_session_borrows_the_project_s_latest_commands_then_any_project_s() {
+        let projects = vec![
+            project(
+                "a",
+                None,
+                vec![session("a-old", "claude", 1), session("a-new", "claude", 5)],
+            ),
+            project(
+                "b",
+                None,
+                vec![session("b-newest", "claude", 9), session("b-codex", "codex", 10)],
+            ),
+            project("srv", Some("m1"), vec![session("srv-1", "claude", 20)]),
+        ];
+        let sources = |project| recent_sources(&projects, project, SessionAgent::Claude);
+        // Its own project's sessions first, the latest first; then the rest of this computer's; never a server's,
+        // never another agent's.
+        assert_eq!(sources(Some("a")), ["a-new", "a-old", "b-newest"]);
+        // A project with no session of its own, or none picked, borrows from the others.
+        assert_eq!(sources(Some("empty")), ["b-newest", "a-new", "a-old"]);
+        assert_eq!(sources(None), ["b-newest", "a-new", "a-old"]);
+        // A server's project borrows nothing: its skills are the server's.
+        assert!(sources(Some("srv")).is_empty());
+        assert_eq!(recent_sources(&projects, Some("b"), SessionAgent::Codex), ["b-codex"]);
+        assert!(recent_sources(&[], Some("a"), SessionAgent::Claude).is_empty());
+    }
+
+    #[test]
+    fn context_clear_and_compact_wait_for_the_turn_and_pickers_do_not() {
+        let waits: Vec<Action> = super::UI_COMMANDS
+            .iter()
+            .map(|(action, ..)| *action)
+            .filter(|action| action.waits_for_turn())
+            .collect();
+        assert_eq!(waits, [Action::Compact, Action::Context, Action::Clear]);
+        // A running turn refuses none of them; only a missing compaction refuses /compact.
+        let mut commands = slash_commands(SessionAgent::Claude, None, true);
+        session_rules(&mut commands, true);
+        for text in ["/compact", "/context", "/clear"] {
+            assert!(matches!(submission(text, &commands), Submission::Action(a) if a.waits_for_turn()));
+        }
+        session_rules(&mut commands, false);
+        assert!(matches!(submission("/compact", &commands), Submission::Refused(r) if r.contains("compaction")));
+        assert_eq!(submission("/context", &commands), Submission::Action(Action::Context));
+        assert!(matches!(submission("/clear now", &commands), Submission::Refused(_)));
+    }
+
+    #[test]
+    fn context_says_the_share_used_or_that_the_agent_reports_none() {
+        assert_eq!(
+            context_note(Some((76_000, 200_000))),
+            "Context: 38% used (76K of 200K tokens)."
+        );
+        assert_eq!(context_note(None), "This agent doesn't report context use.");
+        assert_eq!(context_note(Some((10, 0))), "This agent doesn't report context use.");
+    }
+
+    #[test]
+    fn a_queued_command_gets_the_next_id_and_reads_as_typed() {
+        let mut queue = Vec::new();
+        enqueue(&mut queue, Action::Context, None);
+        enqueue(&mut queue, Action::Compact, Some("keep the tests".into()));
+        queue.remove(0);
+        enqueue(&mut queue, Action::Clear, None);
+        let rows: Vec<(u64, String)> = queue.iter().map(|command| (command.id, command.line())).collect();
+        assert_eq!(rows, [(1, "/compact keep the tests".into()), (2, "/clear".into())]);
+    }
+
+    /// The queue item's transitions in a workspace: typed during a turn it is queued; X removes it; when the turn
+    /// ends the first runs and leaves the queue (done), one at a time. `/model` opens its picker at once.
+    #[gpui_kit::test]
+    fn commands_typed_during_a_turn_queue_and_run_when_it_ends(cx: &mut gpui_kit::TestAppContext) {
+        use crate::code::{CodeProject, CodeSession, Status};
+        use crate::workspace::{View, Workspace, code_dock::Menu, code_view::CodeView, machine_source::MachineSource};
+        use std::sync::Arc;
+
+        let _agents = crate::code_run::fixture_agents(Vec::new());
+        cx.update(gpui_kit::init);
+        let (gateway, _events) = crate::gateway::Gateway::start();
+        let (_send, events) = futures::channel::mpsc::unbounded();
+        let (_arrive, arrivals) = futures::channel::mpsc::unbounded();
+        let (workspace, cx) = cx.add_window_view(|window, cx| {
+            Workspace::with_machine_source(
+                Arc::new(gateway),
+                events,
+                arrivals,
+                false,
+                MachineSource::isolated(),
+                window,
+                cx,
+            )
+        });
+        let lines = |workspace: &Workspace| -> Vec<String> {
+            match &workspace.view {
+                View::Code(view) => view.dock.commands.iter().map(|command| command.line()).collect(),
+                _ => Vec::new(),
+            }
+        };
+        workspace.update_in(cx, |workspace, window, cx| {
+            let mut s1 = session("s1", "claude", 1);
+            s1.status = Status::NeedsYou;
+            s1.context = Some((50_000, 200_000));
+            s1.compact = true;
+            workspace.projects = vec![CodeProject {
+                id: "p".into(),
+                name: "docs".into(),
+                branch: None,
+                pinned: false,
+                remotes: Vec::new(),
+                sessions: vec![s1],
+                machine: None,
+                added_at: 0,
+                empty_workspace: false,
+            }];
+            workspace.view = View::Code(CodeView::new("s1".into(), window, cx));
+            assert!(workspace.turn_busy());
+
+            // queued: each waits in order, and nothing runs.
+            for text in ["/context", "/compact keep tests", "/clear"] {
+                assert!(workspace.slash_submit(text, window, cx));
+            }
+            assert_eq!(lines(workspace), ["/context", "/compact keep tests", "/clear"]);
+            assert_eq!(workspace.composer.state(cx).note, None);
+            workspace.run_due_command(window, cx);
+            assert_eq!(lines(workspace).len(), 3, "nothing runs while the turn is open");
+
+            // removed: X takes one back, and it never runs.
+            let clear = match &workspace.view {
+                View::Code(view) => view.dock.commands[2].id,
+                _ => unreachable!(),
+            };
+            workspace.take_back_command(clear, cx);
+            assert_eq!(lines(workspace), ["/context", "/compact keep tests"]);
+
+            // /model does not queue: its picker opens during the turn.
+            assert!(workspace.slash_submit("/model", window, cx));
+            assert!(matches!(&workspace.view, View::Code(view) if view.dock.menu == Some(Menu::Model)));
+            assert_eq!(lines(workspace).len(), 2);
+
+            // running -> done: the turn ends, the first runs and leaves the queue; the next waits its own check.
+            for project in &mut workspace.projects {
+                for session in &mut project.sessions {
+                    session.status = Status::Idle;
+                }
+            }
+            assert!(workspace.command_due());
+            workspace.run_due_command(window, cx);
+            assert_eq!(lines(workspace), ["/compact keep tests"]);
+            assert_eq!(
+                workspace.composer.state(cx).note.as_deref(),
+                Some("Context: 25% used (50K of 200K tokens).")
+            );
+            workspace.run_due_command(window, cx);
+            assert!(lines(workspace).is_empty());
+            assert!(!workspace.command_due());
+
+            // /clear when idle: the new session form, on the same project and agent; the old session stays.
+            let mut s2 = session("s2", "codex", 2);
+            s2.model = Some("gpt-5".into());
+            workspace.projects[0].sessions.push(s2);
+            workspace.view = View::Code(CodeView::new("s2".into(), window, cx));
+            assert!(workspace.slash_submit("/clear", window, cx));
+            assert!(matches!(workspace.view, View::NewCode));
+            assert_eq!(workspace.code_form.project.as_deref(), Some("p"));
+            assert_eq!(workspace.code_form.agent, SessionAgent::Codex);
+            assert_eq!(workspace.code_form.model.as_deref(), Some("gpt-5"));
+            assert_eq!(workspace.projects[0].sessions.len(), 2);
+        });
+    }
 
     #[test]
     fn the_menu_opens_on_a_bare_slash_word() {
@@ -867,7 +1280,7 @@ mod tests {
             .map(|command| command.name)
             .collect();
         assert_eq!(
-            names[..14],
+            names[..16],
             [
                 "browser",
                 "terminal",
@@ -876,6 +1289,8 @@ mod tests {
                 "effort",
                 "permissions",
                 "compact",
+                "context",
+                "clear",
                 "restart",
                 "name",
                 "rename",
@@ -885,8 +1300,8 @@ mod tests {
                 "side"
             ]
         );
-        assert_eq!(names[14..], ["tdd", "agent:model"]);
-        assert_eq!(slash_commands(SessionAgent::Codex, Some(&reported), false).len(), 14);
+        assert_eq!(names[16..], ["tdd", "agent:model"]);
+        assert_eq!(slash_commands(SessionAgent::Codex, Some(&reported), false).len(), 16);
     }
 
     #[test]
@@ -910,6 +1325,8 @@ mod tests {
             ("effort", Action::Effort),
             ("permissions", Action::Permissions),
             ("compact", Action::Compact),
+            ("context", Action::Context),
+            ("clear", Action::Clear),
             ("restart", Action::Restart),
             ("name", Action::Name),
             ("rename", Action::Name),
@@ -1098,16 +1515,23 @@ mod tests {
         workspace.update_in(cx, |workspace, window, cx| {
             // Shown alone: the name the session has.
             assert!(workspace.slash_submit("/name", window, cx));
-            assert_eq!(workspace.composer_note.as_deref(), Some("This session is named alpha."));
-            workspace.composer_note = None;
+            assert_eq!(
+                workspace.composer.state(cx).note.as_deref(),
+                Some("This session is named alpha.")
+            );
+            workspace.composer.edit(cx, |composer, _| composer.note = None);
             assert!(workspace.slash_submit("/rename", window, cx));
-            assert_eq!(workspace.composer_note.as_deref(), Some("This session is named alpha."));
+            assert_eq!(
+                workspace.composer.state(cx).note.as_deref(),
+                Some("This session is named alpha.")
+            );
             // Taken: never a prompt, and the update goes to the store.
             workspace
                 .composer
+                .text
                 .update(cx, |input, cx| input.set_value("/name taken", window, cx));
             assert!(workspace.slash_submit("/name taken", window, cx));
-            assert!(workspace.composer.read(cx).value().is_empty());
+            assert!(workspace.composer.text.read(cx).value().is_empty());
         });
         let refusal = loop {
             if let CodeEvent::Failed(error) = next() {
@@ -1116,7 +1540,13 @@ mod tests {
         };
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.on_code_events(vec![CodeEvent::Failed(refusal)], window, cx);
-            let note = workspace.composer_note.as_deref().unwrap_or_default().to_string();
+            let note = workspace
+                .composer
+                .state(cx)
+                .note
+                .as_deref()
+                .unwrap_or_default()
+                .to_string();
             assert!(note.contains("taken by"), "the store's refusal shows: {note}");
         });
         assert_eq!(
@@ -1144,9 +1574,12 @@ mod tests {
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.view = View::NewCode;
             for prompt in ["/name", "/name beta"] {
-                workspace.composer_note = None;
+                workspace.composer.edit(cx, |composer, _| composer.note = None);
                 assert!(workspace.slash_submit(prompt, window, cx));
-                assert_eq!(workspace.composer_note.as_deref(), Some("Start a session first."));
+                assert_eq!(
+                    workspace.composer.state(cx).note.as_deref(),
+                    Some("Start a session first.")
+                );
             }
         });
         assert_eq!(name_of(&store), None);
@@ -1205,13 +1638,13 @@ mod tests {
                         view.dock.menu = Some(Menu::Model);
                     }
                     let prompt = format!("/{command}");
-                    workspace.composer.update(cx, |input, cx| {
+                    workspace.composer.text.update(cx, |input, cx| {
                         input.set_value(prompt.clone(), window, cx);
                         input.focus(window, cx);
                     });
                     // The global key interceptor runs before the text area's Enter action.
                     workspace.on_keystroke(&Keystroke::parse("enter").unwrap(), window, cx);
-                    assert_eq!(workspace.composer.read(cx).value().as_ref(), prompt);
+                    assert_eq!(workspace.composer.text.read(cx).value().as_ref(), prompt);
                     assert!(workspace.slash_submit(&prompt, window, cx));
                     if let View::Code(view) = &workspace.view {
                         assert_eq!(view.dock.menu, Some(menu));
@@ -1220,7 +1653,7 @@ mod tests {
                         // The model panel holds the effort and the permissions too.
                         assert_eq!(workspace.overlay.launch_menu(), Some(LaunchMenu::Model));
                     }
-                    assert!(workspace.composer.read(cx).value().is_empty());
+                    assert!(workspace.composer.text.read(cx).value().is_empty());
                     assert_eq!(workspace.draft.files[0].bytes.as_slice(), b"keep this attachment");
                 }
             }

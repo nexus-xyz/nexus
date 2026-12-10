@@ -15,6 +15,8 @@ Gateway's session store is the HTTP schema for `head`, `append` and `delete`.
 `head` reads `GET /v1/threads/{threadId}`: `lastSeq` is the head, and 404 `thread_not_found` means an empty log.
 `append` posts the batch to `POST /v1/threads/{threadId}/events` and returns its `lastSeq`.
 `delete` calls `DELETE /v1/threads/{threadId}`, and treats 404 as already deleted.
+`archives` reads `GET /v1/threads?archived=include` page by page, at most ten pages of 200.
+`set_archived` calls `PUT /v1/threads/{threadId}/archived` with `{"archived": true}` or `false`.
 Gateway names a key epoch `keyVersion` and starts it at 1, so send `epoch + 1`.
 Gateway takes `sealed` as base64url without padding.
 After a rotation, Gateway refuses a new event sealed with an older key version (409 `key_version_behind`).
@@ -42,17 +44,25 @@ An approver sends its own handover with each approval (`approver::handover`, `ga
 When `GET /v1/devices` says `trust: "gateway"`, Gateway vouches for the person's devices (`trust::verify_gateway`).
 Then every listed device in state `trusted` is a holder, except a recovery key and an id this computer saw revoked.
 No approval chain, approver code or handover is needed, and nothing is remembered as verified.
-Remote control is then on until the person turns it off on this computer (`code_control_choices`).
+Remote control stays off until the person turns it on, on this computer (`code_control_choices`).
 A switch stored before that table stays as it was, off included.
 An absent or other `trust` keeps the approvals rules above.
-This computer pins its trust per person (`sync_trust_pins`, `KeyStore::settle_trust`).
-A computer that remembers a verified device or a confirmed approver relied on approvals, and keeps them when Gateway says `gateway`.
-It follows Gateway's trust only after the person opts in on the Devices page (`KeyStore::trust_gateway`).
+This computer pins its trust per person (`sync_trust_choices`, `KeyStore::settle_trust`).
+Pins from earlier builds (`sync_trust_pins`) are dropped, so each computer asks once more.
+Every computer keeps approvals when Gateway says `gateway`, a new one too.
+It follows Gateway's trust only after the person opts in (`KeyStore::trust_gateway`).
+The opt-in is Trust Gateway's list on the Devices page, or `nexus devices trust gateway`.
 A return to approvals needs no opt-in, and a later Gateway trust needs a new one.
-A computer that never relied on approvals follows Gateway's trust, even when it read approvals before.
-Remember revocations durably and refresh the directory before preparing each batch's key.
-Each read of phone commands verifies the directory again, and checks each command's sender against it.
-A claim, a result or a lease names only this device, so it reuses this device's id from a verification in the last 30 seconds.
+Remember revocations durably, and verify a directory read at most 5 seconds before each batch's key (`DIRECTORY_FRESH`).
+Each read of phone commands verifies that directory too, and checks each command's sender against it.
+Callers that ask at once share one read, and pairing reads it fresh.
+The run loop uploads a thread whose agent is in a turn (`running`) at most every 10 seconds (`UPLOAD_GAP`).
+The first events after a quiet spell, a full batch and a deletion go at once.
+A thread's events also go at once when its agent stops: a turn's end, an approval or a question.
+A CLI run's notices and approvals (`cli_events`) go at once too.
+A claim, a result, a lease or a presence names only this device, so it reuses this device's id from a verification in the last 30 seconds.
+A refused presence waits longer each time, from 15 seconds up to a minute (`PRESENCE_EVERY`).
+Without the live stream, the local-children queue is read every 20 seconds.
 A verification that refuses this device forgets that id.
 Persist keys and locked copies before returning a `ContentKey`.
 The key store holds each key only as this device's own HPKE copy.
@@ -112,8 +122,40 @@ The words are fixed and never carry an agent's or an error's text.
 A command whose sender did not verify may come from Gateway alone, so its notice comes at most once per thread in 10 minutes.
 A thread gone from this computer, or bound to another account, gets no notice.
 
+A device that joins the trusted holders gets every synced thread's keys at once, all epochs, without an upload.
+The backend counts each directory read that finds a holder it had not seen, its first read included
+(`Backend::holders_gained`). When the count changes, the next pass lists the encrypted, confirmed threads, the most
+recently updated first, and keeps the ones whose stored keys a holder lacks by this computer's own records
+(`Backend::lacking_copies`, no network). Each pass then takes as many of them as it has room for, and `key` gives the
+missing copies. A phone approved here reads the directory at once, so its sessions unlock within a pass.
+The idle wave, two threads every 15 seconds, stays the backstop.
+
+Approving a phone through a connection code turns Remote control on, in the same transaction as the invitation
+(`control_approved_in`), in the pairing preview too. It records the phone's grant and scopes nothing: every trusted
+device the switch allowed before still may, and a scope the person chose (`set_granted_control`) stays. A later off by
+the person stays off. `nexus devices phone` turns the CLI's Phone control on the same way.
+
 `code_control()` says why Remote control can't work (`Settings::reason`), and the Devices page shows it beside the switch.
 The reasons are sync off, a device that isn't registered or trusted yet, an approver not confirmed, a policy that keeps content on the computer, and a clock far from Gateway's.
+`code_control()` also says what the last presence means for the phone (`Settings::presence`): why it failed, from the
+directory's refusal, an unreachable Gateway or Gateway's status and code, or that the phone sees the computer with
+Remote control off. A change in the outcome is logged with the backend's fixed text. A presence that goes out clears it.
+It lists the person's other trusted devices whose signed commands this computer opens, as the last verified directory
+read named them (`Settings::controllers`, `Backend::controllers`): whether each was connected here with a connection
+code, whether it can control this computer now, and when it was last used here (`Controller::last_used`).
+
+Who controls this computer is local. When a verified command passes its checks, just before it runs, the runner keeps
+its sender and the time: the device's last use (`code_control_devices`, the 64 most recent per account) and the
+thread's last sender (`code_control_thread_senders`, one row per thread, dropped after 30 days). A request to the
+computer (`computer/worker.rs`) that passes its checks counts as the device's use too, and a session it starts names
+its sender. A rejected or refused command counts for nothing, and no content is kept. `controlled_from(thread)`
+(`wb_control_recent`) gives the thread's sender for 10 minutes, with its name from the last verified directory read
+(`Backend::device_name`): the desktop's session bar says "Controlled from iPhone · 2 min ago". Each store keeps its own
+runners' record: a `nexus claude` run's commands are in the CLI's session log, not the desktop's store.
+`control_records.rs` reads the others' files, read only and bounded. `nexus devices list` and `nexus devices phone list`
+read all three for their "Last used here" column. The desktop and its service read the CLI's two
+(`Config::control_records`), for the same account, so Settings › Devices' "Last used" is the latest across all three.
+The session bar needs no CLI file: the desktop lists only its own sessions, never a `nexus claude` run's thread.
 When this device's trust does not verify, its lease still goes out, disabled, signed by its own key for its own id.
 The phone then reads "Remote control off" and not "offline". An enabled lease always needs a verified directory.
 
@@ -129,12 +171,11 @@ Under Gateway's device trust, `nexus auth login` registers the computer, as the 
 A run that finds no key registers it too.
 Under approvals, `nexus devices pair` makes the computer a trusted device, as before.
 The CLI follows the same trust pin as the desktop (`KeyStore::settle_trust`).
-A CLI that relied on approvals opts in to Gateway's trust with `nexus devices trust gateway`.
+A CLI opts in to Gateway's trust with `nexus devices trust gateway`, a new one too.
 Session sync and Phone control need a person's sign-in: an API key's sign-in cannot use them.
 
 Phone control of a CLI run follows the trust the CLI follows (`cli_control_in`).
-Under Gateway's trust it is on until the person runs `nexus devices control off`.
-Under approvals it is off until the person runs `nexus devices control on`.
+Under approvals and under Gateway's trust alike, it is off until the person runs `nexus devices control on`.
 The CLI keeps that switch in its own store, as the desktop keeps its own.
 Each run takes only its own thread's commands from the device inbox, through `control_loop.rs`.
 The desktop's runner uses the same run-once loop for every thread.
@@ -177,13 +218,27 @@ The phone starts only in the folders the person added with `nexus devices folder
 the person opened. Remote control is the CLI's Phone control switch, copied into the service's store at each pass
 (`set_granted_control`). Under approvals it stays scoped to granted devices: `nexus devices phone` makes the desktop's
 signed invitation (`Api::phone_invitation_begin`) as a QR code, and approving the phone's request by its code grants it
-(`code_control_device_grants`), as the desktop's pairing preview does. `nexus devices phone list` and `revoke` read and
-remove the grants. It runs on `Workbench::attach`, which recovers nothing, beside a running service.
+(`code_control_device_grants`), as the desktop's pairing preview does. `nexus devices phone revoke` removes a grant and
+revokes the device here, in either trust (`code_control_revoked_devices`). Under approvals a new code grants it back;
+under Gateway's trust `nexus devices phone grant` does, and leaves the switch as it is.
+`nexus devices phone list` shows every trusted device but this computer, each with its grant or revoke here, its "Last used here" from
+every runner's record and its "Last seen" from Gateway's presence. It runs on `Workbench::attach`, which recovers nothing, beside a running service.
 The CLI's own runs keep their rule: under approvals, any trusted device while Phone control is on.
 Under Gateway's trust any of the person's trusted devices may control the service, as the desktop.
 When the desktop app's own computer is awake with Remote control on, the service's host says `Host::serves_computer`
 false: it publishes one presence that says phone control is off, then none, and takes no request.
 `nexus devices serve --install` writes a per-user launchd agent on macOS or a systemd `--user` unit on Linux.
+
+## One archive on every device
+
+A synced session has one archive, in Gateway. The web app and the person's other devices read it.
+The desktop app compares archives with Gateway every minute (`archive.rs`). The CLI does not.
+`session_sync_threads.archived_synced` keeps the last archive that this computer and Gateway agreed on.
+When the two sides differ, the side that left the agreed value changed, and the other side takes its value.
+Before a first agreement, an archive on either side wins.
+A session archived elsewhere is archived here through `Workbench::update`, as the app archives one. A running session waits until it stops.
+A session that Gateway does not list is left alone.
+A Gateway that does not say whether a thread is archived changes nothing.
 
 ## Durable state
 

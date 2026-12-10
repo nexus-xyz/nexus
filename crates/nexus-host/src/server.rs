@@ -372,6 +372,16 @@ impl Server {
             };
         }
         match request.call.as_str() {
+            crate::mcp::REDACT_CALL if peer == Peer::Local => Reply {
+                id: request.id,
+                answer: match &self.tools_host {
+                    Some(host) => match host.redact_mcp_body(request.args).await {
+                        Ok(value) => Answer::Ok(value),
+                        Err(error) => Answer::Error(error),
+                    },
+                    None => Answer::Error(crate::secrets::UNAVAILABLE.into()),
+                },
+            },
             "host_status" => Reply {
                 id: request.id,
                 answer: match self.status() {
@@ -497,6 +507,10 @@ impl Server {
         }
         let provision = serde_json::from_value::<nexus_workbench::provision::HostProvision>(args)
             .map_err(|e| format!("Not a machine setup: {e}."))?;
+        if let Some(secrets) = self.tools_host.as_ref().and_then(|host| host.history_secrets()) {
+            let github = provision.github.as_ref().and_then(|github| github.token.as_deref());
+            secrets.remember(github.map(str::trim));
+        }
         let report = tokio::task::spawn_blocking(move || crate::provision::apply(&places, &provision))
             .await
             .map_err(|e| format!("The machine setup stopped: {e}"))??;
@@ -1082,6 +1096,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn desktop_and_ssh_handoffs_supply_opencode_read_permissions() {
+        use nexus_workbench::Host as _;
+
+        let mut server = local_service(true);
+        let host = server.local.as_ref().expect("the desktop service").clone();
+        let relay = crate::app_relay::AppRelay::bind(server.hub.clone(), Arc::new(|| (String::new(), String::new())))
+            .expect("tools socket");
+        host.set_app_tools(crate::app_relay::AppTools::new("fixture".into(), relay));
+
+        let mcp = json!({"servers": [], "values": {}, "opencodeAllowMcpReads": true});
+        let packet = json!({"hello":{
+            "token": server.token,
+            "protocol": PROTOCOL,
+            "signIn": {"localMcp": mcp, "accounts": []}
+        }});
+        let mut input = futures::stream::iter([Ok(Message::text(packet.to_string()))]);
+        hello(&mut input, &server, Peer::Local).await.expect("signed-out hello");
+        assert!(host.opencode_allow_mcp_reads());
+        local_hello(&server, Peer::Local, false)
+            .await
+            .expect("older signed-out hello");
+        assert!(!host.opencode_allow_mcp_reads());
+
+        let sign_in = serde_json::from_value(json!({
+            "gateway": "https://gateway.invalid", "token": "fixture", "scope": "gw|org", "mcp": mcp
+        }))
+        .expect("signed-in hello");
+        server.sign_in(&sign_in).expect("service sign-in");
+        assert!(host.opencode_allow_mcp_reads());
+
+        server.local = None;
+        for allow in [false, true] {
+            let reply = server
+                .answer(
+                    Request {
+                        id: 1,
+                        call: nexus_workbench::mcp_servers::SERVICE_CALL.into(),
+                        args: json!({"opencodeAllowMcpReads": allow}),
+                    },
+                    Peer::Local,
+                )
+                .await;
+            assert_eq!(reply.answer, Answer::Ok(Value::Null));
+            assert_eq!(host.opencode_allow_mcp_reads(), allow);
+        }
+    }
+
+    #[tokio::test]
     async fn local_hello_requires_a_local_peer_the_flag_and_a_signed_out_service() {
         nexus_client::install_tls();
         let server = local_service(true);
@@ -1177,11 +1239,13 @@ mod tests {
                     agent: SessionAgent::Claude,
                     account: Some("a_1".into()),
                     rotate: false,
+                    skip: Vec::new(),
                 },
                 Choice {
                     agent: SessionAgent::Codex,
                     account: None,
                     rotate: true,
+                    skip: Vec::new(),
                 },
             ])
         );
