@@ -1270,6 +1270,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             "wb_session_start_answer",
             json!({ "threadId": t, "requestId": "r", "choice": "here", "remember": false }),
         ),
+        ("wb_app_action_undo", json!({ "token": "u_gone" })),
         ("wb_project_setup_set", json!({ "projectId": p, "script": null })),
         ("wb_project_scripts", json!({ "projectId": p })),
         (
