@@ -7,7 +7,7 @@ use nexus_desktop_core::keep_awake::{KeepAwake, SessionAwake};
 use nexus_workbench::awake::{Activity, Hold};
 
 /// The sessions with their own choice, by session id (`Settings::keep_awake_sessions`).
-pub(crate) type Sessions = std::collections::BTreeMap<String, SessionAwake>;
+pub type Sessions = std::collections::BTreeMap<String, SessionAwake>;
 
 /// A session's hold clock resets once it held nothing for this long.
 const SESSION_BREAK_MS: i64 = 5 * 60_000;
@@ -20,7 +20,7 @@ pub(crate) struct Read {
 
 /// A hold that keeps the computer awake now, and when it stops by itself: a wake-up's grace or a limit.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Kept {
+pub struct Kept {
     pub hold: Hold,
     pub ends_at: Option<i64>,
 }
