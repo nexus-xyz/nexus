@@ -1,5 +1,5 @@
 //! A Code session and its project as the sidebar and the Workbench read them: the data the Code store builds from
-//! the workbench's thread summaries (`code.rs`), with no view. `crate::code` re-exports these at their old paths.
+//! the workbench's thread summaries (`code.rs`), with no view. The app's `crate::code` re-exports these at their old paths.
 
 use nexus_workbench::event::{Effort, PermissionMode, SessionAgent, ThreadStatus};
 

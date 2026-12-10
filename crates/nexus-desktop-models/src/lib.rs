@@ -1,0 +1,21 @@
+//! State without a view, one owner per domain (`ARCHITECTURE.md`). A model is a GPUI `Entity` that changes only
+//! through its own methods. Models never reach into `workspace`, `features`, `pages` or `side`: this crate uses only
+//! the services crate below it, and the app re-exports it as `crate::models`.
+
+// Moved from the app as they were, under the shared crates' stricter clippy (`-D warnings` in the crates job). The
+// style lints below are the app's, left for follow-ups so this move stays a move.
+#![allow(clippy::manual_split_once, clippy::unnecessary_sort_by)]
+
+pub mod code_sessions;
+pub mod gateway_projects;
+pub mod local_clone;
+pub mod plain_project;
+pub mod project_create;
+pub mod project_import;
+pub mod project_part_writes;
+pub mod project_parts;
+pub mod project_parts_parse;
+pub mod project_repo_base;
+pub mod project_store;
+pub mod project_writes;
+pub mod projects_mode;

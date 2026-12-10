@@ -5,8 +5,8 @@
 
 use serde_json::Value;
 
-use crate::models::code_sessions::CodeProject;
-use crate::models::plain_project::PlainProject;
+use crate::code_sessions::CodeProject;
+use crate::plain_project::PlainProject;
 
 /// Who owns a project.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,7 +60,7 @@ pub struct ProjectSummary {
 /// The repository a git remote names, as `host/owner/name` in lower case: https and ssh forms, any case, with or
 /// without `.git`, give one key.
 pub fn repo_key(remote: &str) -> Option<String> {
-    let repo = crate::links::repo_ref(remote)?;
+    let repo = nexus_desktop_services::links::repo_ref(remote)?;
     let path = repo.path.trim_end_matches('/');
     let path = path.strip_suffix(".git").unwrap_or(path);
     Some(format!("{}/{}", repo.host, path).to_lowercase())
@@ -250,11 +250,11 @@ pub fn rename_error(error: &nexus_client::Error, to: &str, org: &str) -> String 
 /// at once and offline. It lives apart from the saved reads (`warm_cache.rs`), which any write of the account clears.
 /// It follows the organization's local cache policy, and a sign-out wipes it as it wipes the saved reads.
 fn snapshots_file() -> Option<std::path::PathBuf> {
-    Some(crate::paths::cache_dir().join("projects-snapshots.json"))
+    Some(nexus_desktop_services::paths::cache_dir().join("projects-snapshots.json"))
 }
 
 fn snapshots_allowed() -> bool {
-    cfg!(test) || crate::managed::policy().allow_local_cache
+    cfg!(test) || nexus_desktop_services::managed::policy().allow_local_cache
 }
 
 static SNAPSHOTS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -303,6 +303,7 @@ pub fn wipe_snapshots() {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn save_snapshot_at(file: &std::path::Path, scope: &str, value: &Value, at: i64) -> Result<(), String> {
     let _lock = SNAPSHOTS_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     write_snapshot(file, scope, value, at)

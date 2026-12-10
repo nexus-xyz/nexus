@@ -16,9 +16,9 @@ use serde_json::Value;
 
 use super::project_store::{AutoLink, ProjectSummary, auto_links, offline, parse_list, parse_project, rename_error};
 use super::projects_mode::{ProjectsEvent, ProjectsMode};
-use crate::models::code_sessions::CodeProject;
-use crate::services::gateway_call::DetailedRequest;
-use crate::services::gateway_call::Verb;
+use crate::code_sessions::CodeProject;
+use nexus_desktop_services::gateway_call::DetailedRequest;
+use nexus_desktop_services::gateway_call::Verb;
 
 /// After a good read, the list is read again this often.
 pub const REFRESH: Duration = Duration::from_secs(5 * 60);
@@ -158,7 +158,7 @@ impl ProjectsMode {
         had
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn refresh_scheduled(&self) -> bool {
         self.store.next.is_some()
     }
@@ -183,7 +183,7 @@ impl ProjectsMode {
     pub(super) fn listed(&mut self, answer: Option<&nexus_client::Result<Value>>, cx: &mut Context<Self>) {
         match answer {
             Some(Ok(value)) => {
-                let now = crate::services::clock::now_ms();
+                let now = nexus_desktop_services::clock::now_ms();
                 // Kept only in Gateway mode: Local mode has no list to keep.
                 if self.store.take(value, now)
                     && self.mode.gateway()

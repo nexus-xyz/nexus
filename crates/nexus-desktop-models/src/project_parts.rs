@@ -60,7 +60,7 @@ impl<T> Part<T> {
         match answer {
             Ok(value) => {
                 self.value = Some(value);
-                self.read_at_ms = crate::services::clock::now_ms();
+                self.read_at_ms = nexus_desktop_services::clock::now_ms();
                 self.error = None;
                 self.offline = false;
             }
@@ -135,7 +135,7 @@ impl ProjectsMode {
     }
 
     /// The setup status a project's chip shows, once read. Gateway mode only.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn setup_status(&self, id: &str) -> Option<SetupStatus> {
         self.setup_of(id).and_then(|setup| setup.status)
     }
@@ -377,7 +377,7 @@ impl ProjectsMode {
         }
         self.store.parts.poll = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(crate::wakeups::pace(VERIFY_POLL, cx))
+                .timer(nexus_desktop_services::wakeups::pace(VERIFY_POLL, cx))
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.store.parts.poll = None;
@@ -395,7 +395,7 @@ impl ProjectsMode {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl ProjectsMode {
     /// A chip's status without a read, for the view tests.
     pub fn set_setup_for_test(&mut self, id: &str, setup: Setup) {

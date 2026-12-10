@@ -40,6 +40,8 @@ nexus-desktop-core = { path = "../../crates/nexus-desktop-core" }
 # Widgets, tokens, appearance and view helpers, with no app state (`crate::ui`).
 nexus-desktop-ui = { path = "../../crates/nexus-desktop-ui" }
 nexus-desktop-services = { path = "../../crates/nexus-desktop-services" }
+# State without a view (`src/models` before step 4 item 3).
+nexus-desktop-models = { path = "../../crates/nexus-desktop-models" }
 # The MCP list's checks and the values a save keeps (`mcp::check`, `mcp::merge`).
 nexus-desktop-mcp = { path = "../../crates/nexus-desktop-mcp" }
 # The session browser's rules (`src/side/browser/`, `src/web/handlers.rs`): the addresses it opens, the popup rule and
@@ -153,6 +155,8 @@ tempfile = "=3.27.0"
 nexus-desktop-ui = { path = "../../crates/nexus-desktop-ui", features = ["test-support"] }
 # Stand-in folders, settings and OS calls in the app's tests, as in the crate's own (`paths.rs`).
 nexus-desktop-services = { path = "../../crates/nexus-desktop-services", features = ["test-support"] }
+# The models' test-only reads, for the app's tests.
+nexus-desktop-models = { path = "../../crates/nexus-desktop-models", features = ["test-support"] }
 # GPUI's test platform (`TestAppContext`): a window with no display, for the tests that click.
 gpui-pre = { version = "=0.3.11", features = ["test-support"] }
 nexus-cloud = { path = "../../crates/nexus-cloud", features = ["fake"] }

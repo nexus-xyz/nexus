@@ -11,7 +11,7 @@ use super::project_create::new_key;
 use super::project_part_writes::{SecretSave, refusal};
 use super::project_store::RepoRef;
 use super::projects_mode::ProjectsMode;
-use crate::services::gateway_call::Verb;
+use nexus_desktop_services::gateway_call::Verb;
 
 /// The PUT's body: the base to set, or `null` to go back to the default branch.
 pub fn base_body(branch: Option<&str>) -> Value {

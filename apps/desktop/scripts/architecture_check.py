@@ -174,6 +174,8 @@ def find_items(desktop: Path) -> tuple[dict[str, list[Item]], list[str]]:
 
 # The folders the crate split moves first, bottom up (ARCHITECTURE.md, "Plan for step 4").
 SPLIT_FOLDERS = ["ui", "services", "models"]
+# Then one crate per feature. A feature may use the layers above, not another feature.
+FEATURE_FOLDERS = ["pages", "side", "chat_bar", "agents", "voice", "web"]
 
 
 def same_layer_names(main_rs: list[str]) -> dict[str, str]:
@@ -189,7 +191,7 @@ def same_layer_names(main_rs: list[str]) -> dict[str, str]:
 
 
 def split_readiness(desktop: Path) -> dict[str, dict]:
-    """Per folder of SPLIT_FOLDERS that exists: what blocks it from leaving for its own crate.
+    """Per folder of SPLIT_FOLDERS, then FEATURE_FOLDERS, that exists: what blocks it from leaving for its own crate.
 
     `imports`: `crate::<name>` paths to the app's top-level modules (name -> uses). It leaves out the folder itself and the
     folders below it in SPLIT_FOLDERS, the names main.rs re-exports from those, and `crate::workspace` (counted on its
@@ -202,8 +204,9 @@ def split_readiness(desktop: Path) -> dict[str, dict]:
     # Only the app's own modules: a glob import in main.rs (`use gpui_kit::*`) also makes `crate::gpui` resolve.
     top = set(re.findall(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([a-z_]\w*)\s*;", "\n".join(main_rs), re.M)) | set(own)
     report: dict[str, dict] = {}
-    for layer, folder in enumerate(SPLIT_FOLDERS):
-        allowed = set(SPLIT_FOLDERS[: layer + 1])
+    layers = [(folder, set(SPLIT_FOLDERS[: n + 1])) for n, folder in enumerate(SPLIT_FOLDERS)]
+    layers += [(folder, set(SPLIT_FOLDERS) | {folder}) for folder in FEATURE_FOLDERS]
+    for folder, allowed in layers:
         root = src / folder
         if not root.is_dir():
             continue

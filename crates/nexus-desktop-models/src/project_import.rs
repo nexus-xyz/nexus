@@ -4,8 +4,8 @@
 //! new project with it; the rest stay on this computer. Nothing local is deleted. The sheet that runs it is
 //! `workspace/project_import_run.rs`.
 
-use crate::models::code_sessions::CodeProject;
-use crate::models::plain_project::PlainProject;
+use crate::code_sessions::CodeProject;
+use crate::plain_project::PlainProject;
 use crate::project_create::{LinkedRepo, linked_for};
 use crate::project_store::{ProjectSummary, remotes_key};
 

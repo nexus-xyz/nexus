@@ -69,7 +69,7 @@ impl Sender {
         write: &Write,
         project: Option<&str>,
         create: Option<Value>,
-    ) -> Option<crate::services::gateway_call::DetailedRequest> {
+    ) -> Option<nexus_desktop_services::gateway_call::DetailedRequest> {
         let (verb, path, body) = step_call(&write.step, project, create)?;
         Some(self.gateway.write_keyed(verb, path, body, write.key.clone()))
     }
@@ -528,7 +528,7 @@ impl ProjectsMode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::project_create::{LinkedRepo, Owner};
+    use crate::project_create::{LinkedRepo, Owner};
 
     #[test]
     fn progress_names_the_running_step_and_its_place() {
@@ -568,25 +568,25 @@ mod tests {
     struct NoGateway;
 
     impl ProjectsGateway for NoGateway {
-        fn list(&self) -> crate::services::gateway_call::DetailedRequest {
+        fn list(&self) -> nexus_desktop_services::gateway_call::DetailedRequest {
             unreachable!()
         }
-        fn rename(&self, _: &str, _: &str) -> crate::services::gateway_call::DetailedRequest {
+        fn rename(&self, _: &str, _: &str) -> nexus_desktop_services::gateway_call::DetailedRequest {
             unreachable!()
         }
         fn saved_list(&self) -> Option<(Value, i64)> {
             None
         }
-        fn read(&self, _: &str) -> crate::services::gateway_call::DetailedRequest {
+        fn read(&self, _: &str) -> nexus_desktop_services::gateway_call::DetailedRequest {
             unreachable!()
         }
         fn write_keyed(
             &self,
-            _: crate::services::gateway_call::Verb,
+            _: nexus_desktop_services::gateway_call::Verb,
             _: String,
             _: Option<Value>,
             _: String,
-        ) -> crate::services::gateway_call::DetailedRequest {
+        ) -> nexus_desktop_services::gateway_call::DetailedRequest {
             unreachable!()
         }
     }
