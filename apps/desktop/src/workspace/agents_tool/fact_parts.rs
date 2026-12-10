@@ -1,9 +1,71 @@
-//! The parts the Overview's facts are drawn from: a headline number, a bar split into slices, and a legend row.
+//! The parts the Overview is drawn from: the fold head every section and fact shares, a headline number, a bar split
+//! into slices, and a legend row.
 use super::rows::tabular;
+use crate::motion::TweenExt as _;
 use crate::palette::Palette;
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+
+/// A fold's details start under its label: the head's inset, chevron and gap.
+pub(in crate::workspace) const DETAILS_INSET: f32 = 30.;
+
+/// A fold's head, the same for the Overview's sections and the dock's facts: a 28 px row with one chevron that turns a
+/// quarter as it opens (`COLLAPSE`, `ease_out`), a 12.5 px medium label, the summary on the right in `faint`, and an
+/// optional 22 px action after it. The caller adds the click; an action stops its own click from folding.
+pub(in crate::workspace) fn fold_head(
+    id: SharedString,
+    label: SharedString,
+    open: bool,
+    summary: Option<AnyElement>,
+    action: Option<AnyElement>,
+    p: Palette,
+) -> Stateful<Div> {
+    let chevron = crate::pages::ui::icon(gpui_kit::assets::IconName::ChevronRight, p.icon)
+        .size(px(14.))
+        .flex_none()
+        .with_tween(
+            SharedString::from(format!("{id}-chevron")),
+            if open { 0.25 } else { 0. },
+            crate::motion::Tween::new(crate::motion::COLLAPSE, crate::motion::ease_out),
+            |icon, quarter| icon.transform(Transformation::rotate(percentage(quarter))),
+        );
+    let selector = id.clone();
+    h_flex()
+        .id(id)
+        .debug_selector(move || selector.to_string())
+        .flex_none()
+        .w_full()
+        .h(px(28.))
+        .pl_2()
+        .pr(px(if action.is_some() { 3. } else { 8. }))
+        .gap_2()
+        .rounded(px(8.))
+        .cursor_pointer()
+        .hover(|style| style.bg(p.hover))
+        .child(chevron)
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(p.foreground)
+                .child(label),
+        )
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w(px(0.))
+                .justify_end()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(px(12.))
+                .font_features(tabular())
+                .text_color(p.faint)
+                .children(summary),
+        )
+        .children(action)
+}
 
 /// The fact's total: a 15 px number, what it counts in `faint`, and an optional note at the right.
 pub(super) fn headline(total: String, unit: String, right: Option<(String, Hsla)>, p: Palette) -> impl IntoElement {

@@ -2,7 +2,6 @@
 //! over three folds. Closed, each fold is one 28 px row; open, the dock grows up to [`DOCK_MAX`] of the tab and scrolls
 //! on its own, so the agents above keep the rest.
 use super::*;
-use crate::motion::TweenExt as _;
 use crate::palette::Palette;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -297,54 +296,21 @@ impl Workspace {
             .agents
             .as_ref()
             .is_some_and(|state| state.facts_open.contains(label));
-        // One chevron that turns a quarter as the fact opens, on the fold's own curve (as a server's details do). The
-        // "›" and "⌄" glyphs sat at different heights and widths, so the open one dropped below the label's line.
-        let chevron = crate::pages::ui::icon(gpui_kit::assets::IconName::ChevronRight, p.icon)
-            .size(px(14.))
-            .with_tween(
-                SharedString::from(format!("agent-fact-chevron-{label}")),
-                if open { 0.25 } else { 0. },
-                crate::motion::Tween::new(crate::motion::COLLAPSE, crate::motion::ease_out),
-                |icon, quarter| icon.transform(Transformation::rotate(percentage(quarter))),
-            );
-        // A 28 px row: the chevron, the label, and its summary on the right.
-        h_flex()
-            .id(label)
-            .debug_selector(move || format!("agent-fact-{label}"))
-            .flex_none()
-            .h(px(28.))
-            .px_2()
-            .gap_2()
-            .rounded(px(8.))
-            .cursor_pointer()
-            .hover(|style| style.bg(p.hover))
-            .child(chevron)
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.foreground)
-                    .child(label),
-            )
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .justify_end()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_size(px(12.))
-                    .text_color(p.faint)
-                    .child(value),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(state) = &mut this.side.agents
-                    && !state.facts_open.remove(label)
-                {
-                    state.facts_open.insert(label);
-                }
-                cx.notify();
-            }))
+        super::fact_parts::fold_head(
+            SharedString::from(format!("agent-fact-{label}")),
+            label.into(),
+            open,
+            Some(value),
+            None,
+            p,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if let Some(state) = &mut this.side.agents
+                && !state.facts_open.remove(label)
+            {
+                state.facts_open.insert(label);
+            }
+            cx.notify();
+        }))
     }
 }

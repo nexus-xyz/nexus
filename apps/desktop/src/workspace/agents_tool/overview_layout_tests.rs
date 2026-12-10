@@ -10,6 +10,8 @@ const ID: &str = "overview-layout";
 
 fn overview(events: Vec<WbEvent>, cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
+    // The sections fold on the wall clock (`motion::reveal`): reduced motion lands each fold in one frame.
+    cx.update(|cx| cx.set_reduce_motion(true));
     let (gateway, _) = crate::gateway::Gateway::start();
     let (_, arrive) = futures::channel::mpsc::unbounded();
     let (_, arrivals) = futures::channel::mpsc::unbounded();
@@ -205,6 +207,28 @@ fn a_waiting_agent_gets_a_card_above_the_tree(cx: &mut TestAppContext) {
     );
 }
 
+/// Opens the Commands section with a click on its head: commands that serve no port start folded.
+fn open_commands(cx: &mut VisualTestContext) {
+    assert!(
+        cx.debug_bounds("background-commands").is_none(),
+        "commands that serve no port start folded"
+    );
+    let head = cx.debug_bounds("section-commands").expect("the Commands head");
+    cx.simulate_click(head.center(), Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn sections_fold_on_a_click_on_their_head(cx: &mut TestAppContext) {
+    let (_, cx) = overview(vec![agent("child", "Inspect layout")], cx);
+    let head = cx.debug_bounds("section-agents").expect("the Agents head");
+    assert_eq!(head.size.height, px(28.), "a 28 px head, as the dock's");
+    assert!(cx.debug_bounds("crew-row-child").is_some(), "Agents starts open");
+    cx.simulate_click(head.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("crew-row-child").is_none(), "folded, the rows hide");
+}
+
 #[gpui_kit::test]
 fn many_commands_fold_under_more_and_unfold_on_click(cx: &mut TestAppContext) {
     let count = model::COMMANDS_SHOWN + 3;
@@ -212,6 +236,7 @@ fn many_commands_fold_under_more_and_unfold_on_click(cx: &mut TestAppContext) {
         .map(|ix| command(&format!("sh{ix}"), &format!("npm run watch:{ix}")))
         .collect();
     let (workspace, cx) = overview(events, cx);
+    open_commands(cx);
     let ids = command_ids(&workspace, cx);
     assert_eq!(ids.len(), count, "every command is live");
     for (ix, id) in ids.iter().enumerate() {
@@ -243,6 +268,14 @@ fn the_keys_skip_folded_commands(cx: &mut TestAppContext) {
         .map(|ix| command(&format!("sh{ix}"), &format!("serve {ix}")))
         .collect();
     let (workspace, cx) = overview(events, cx);
+    workspace.update(cx, |workspace, cx| {
+        for _ in 0..count + 4 {
+            workspace.agent_key("down", cx);
+        }
+        let cursor = workspace.side.agents.as_ref().unwrap().cursor.clone();
+        assert_eq!(cursor.as_deref(), Some("lead"), "a folded section's rows are skipped");
+    });
+    open_commands(cx);
     let ids = command_ids(&workspace, cx);
     let last_shown = ids[model::COMMANDS_SHOWN - 1].clone();
     workspace.update(cx, |workspace, cx| {
