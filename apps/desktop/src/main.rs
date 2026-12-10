@@ -19,7 +19,8 @@ mod cloud;
 mod code;
 mod code_media;
 mod code_run;
-mod command_tray;
+// The command tray (`crates/nexus-desktop-command-tray`), at its old `crate::command_tray` path.
+pub(crate) use nexus_desktop_command_tray as command_tray;
 mod editor_choice;
 mod gateway;
 mod inbox;
@@ -38,7 +39,8 @@ mod pr_watch;
 mod prefs;
 mod pull_page;
 mod record;
-mod rich_text;
+// Rich Markdown in a web view (`crates/nexus-desktop-rich-text`), at its old `crate::rich_text` path.
+pub(crate) use nexus_desktop_rich_text as rich_text;
 mod selection;
 mod service;
 mod settings_fields;

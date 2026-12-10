@@ -202,6 +202,31 @@ async fn find_lists_matches_and_do_refuses_an_unknown_id() {
     );
 }
 
+/// The toolset's context budget: at most 300 tokens a session (P0 measured about 4 bytes a token for both agents),
+/// whatever the catalog holds. The instructions line also fits the ~250 characters Codex shows its model.
+#[test]
+fn the_toolset_costs_at_most_300_tokens_and_codex_sees_its_whole_line() {
+    let schemas = serde_json::to_string(&definitions()).expect("JSON");
+    let bytes = schemas.len() + INSTRUCTIONS.len();
+    assert!(
+        bytes <= 1_200,
+        "the app toolset takes {bytes} bytes, about {} tokens",
+        bytes / 4
+    );
+    assert!(
+        INSTRUCTIONS.len() <= 250,
+        "Codex shows about 250 characters: {}",
+        INSTRUCTIONS.len()
+    );
+    assert!(INSTRUCTIONS.split_whitespace().count() <= 40);
+    // The catalog grows; the tools do not.
+    assert_eq!(definitions().len(), 2);
+    assert!(
+        !schemas.contains("session.archive"),
+        "no action is named in the schemas"
+    );
+}
+
 #[test]
 fn the_definitions_name_the_toolset_s_tools_in_order() {
     let names: Vec<String> = definitions()

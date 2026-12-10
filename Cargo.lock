@@ -5763,6 +5763,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-desktop-command-tray"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "gpui-pre",
+ "nexus-desktop-ui",
+]
+
+[[package]]
 name = "nexus-desktop-core"
 version = "0.1.0"
 dependencies = [
@@ -5827,10 +5836,12 @@ dependencies = [
  "nexus-credentials",
  "nexus-desktop-agents",
  "nexus-desktop-chat-bar",
+ "nexus-desktop-command-tray",
  "nexus-desktop-core",
  "nexus-desktop-mcp",
  "nexus-desktop-models",
  "nexus-desktop-record",
+ "nexus-desktop-rich-text",
  "nexus-desktop-services",
  "nexus-desktop-ui",
  "nexus-desktop-updates",
@@ -5925,6 +5936,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-desktop-rich-text"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "gpui-kit",
+ "gpui-pre",
+ "nexus-desktop-ui",
+ "nexus-desktop-web",
+ "serde_json",
+]
+
+[[package]]
 name = "nexus-desktop-services"
 version = "0.1.0"
 dependencies = [
@@ -5955,6 +5978,7 @@ dependencies = [
  "notify",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-contacts",
  "objc2-foundation 0.3.2",
  "objc2-local-authentication",
  "percent-encoding",
@@ -6607,6 +6631,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "73ad74d880bb43877038da939b7427bba67e9dd42004a18b809ba7d87cee241c"
 dependencies = [
  "bitflags 2.13.2",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
+name = "objc2-contacts"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b034b578389f89a85c055eacc8d8b368be5f04a6c1b07f672bf3aec21d0ef621"
+dependencies = [
+ "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
 ]
