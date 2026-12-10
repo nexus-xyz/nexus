@@ -130,6 +130,7 @@ pub mod restack;
 pub mod resume_recovery;
 mod rewind;
 pub mod rotate;
+pub mod run_job;
 pub mod run_mark;
 mod running_work;
 pub mod runs_as;

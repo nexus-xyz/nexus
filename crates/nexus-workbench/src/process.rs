@@ -241,13 +241,16 @@ pub fn retire_after(mut child: tokio::process::Child, grace: std::time::Duration
 /// The agent exited and was just reaped: ends what it left running in its process group (MCP servers, shells), which
 /// would otherwise live on as orphans and could keep its output open. Call it right after the reap: a group with a
 /// process left in it keeps its id from being reused, and an empty one leaves only an instant for a new process to
-/// take the id and lead a group under it. Not on Windows, where a dead process's id is soon reused, and `taskkill /T`
-/// could reach someone else's processes.
+/// take the id and lead a group under it. On Windows it closes the agent's job ([`crate::run_job`]); an agent with no
+/// job is left alone there, since a dead process's id is soon reused, and `taskkill /T` could reach someone else's
+/// processes.
 pub fn end_leftovers(pid: Option<u32>) {
     #[cfg(unix)]
     signal(pid, true);
     #[cfg(not(unix))]
-    let _ = pid;
+    if let Some(pid) = pid {
+        crate::run_job::release(pid);
+    }
 }
 
 #[cfg(unix)]
@@ -265,8 +268,11 @@ fn signal(pid: Option<u32>, force: bool) {
 
 #[cfg(not(unix))]
 fn signal(pid: Option<u32>, _force: bool) {
-    // Windows (after v1): `taskkill /T /F` ends the process tree.
-    if let Some(pid) = pid {
+    // Windows: the agent's job holds its whole tree ([`crate::run_job`]). An agent with no job (a plan probe) falls
+    // back to `taskkill /T /F`, which ends the tree its pid still leads.
+    if let Some(pid) = pid
+        && !crate::run_job::end(pid)
+    {
         let _ = command("taskkill")
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .stdout(Stdio::null())
