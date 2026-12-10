@@ -10,6 +10,25 @@ use serde_json::Value;
 
 use crate::gateway::{Gateway, Verb};
 
+/// The agent API through a backend, as [`crate::agent::Asks`]: at the base URL the settings name, read at each call
+/// as the Assistant's thread reads it.
+pub struct AgentApi(pub std::sync::Arc<dyn Backend>);
+
+impl crate::agent::Asks for AgentApi {
+    fn ask(&self, call: crate::agent::Call) -> crate::agent::Stream {
+        self.0.agent(agent_base(), call)
+    }
+}
+
+/// The agent API's base URL: the settings' `agents_api_url`, else the app's Gateway. Read at each call, so a changed
+/// setting applies to the next ask.
+pub fn agent_base() -> Option<String> {
+    nexus_desktop_core::agent::base_url(
+        crate::desktop_settings::load().agents_api_url.as_deref(),
+        &crate::gateway::app_gateway_url(),
+    )
+}
+
 /// Process-local authority from an accepted Account read; never serialized or placed on the wire.
 #[derive(Clone)]
 pub struct ExecutionAuthority {
@@ -35,10 +54,7 @@ pub enum AccountCredential {
     Fixture,
 }
 
-/// A Gateway call's answer, awaited on the UI's executor.
-pub type Request = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>> + 'static>>;
-/// A fresh call whose HTTP status remains available to capability-sensitive features.
-pub type DetailedRequest = std::pin::Pin<Box<dyn std::future::Future<Output = nexus_client::Result<Value>> + 'static>>;
+pub use crate::services::gateway_call::{DetailedRequest, Request};
 /// The app's current authenticated client, read in memory when a session starts.
 pub type SessionClient = std::sync::Arc<dyn Fn() -> Option<nexus_client::Client> + Send + Sync>;
 

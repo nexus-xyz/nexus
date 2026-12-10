@@ -103,7 +103,7 @@ Pull requests run the same checks, so keep them green.
 If you have [just](https://github.com/casey/just), `just --list` shows shortcuts for some of these commands. It is optional.
 The CLI and the shared crates fail on any clippy warning. The desktop app is not clippy-clean yet, so add no new
 warnings there.
-GPUI tests use `TestAppContext` and run without a display. `apps/desktop/src/pages/ui_tests.rs` and `apps/desktop/src/motion/mark.rs` show the pattern.
+GPUI tests use `TestAppContext` and run without a display. `apps/desktop/src/pages/ui_tests.rs` and `crates/nexus-desktop-ui/src/motion/mark.rs` show the pattern.
 
 Every fix lands with its test. For a bug fix, write a test that fails before your change and passes after it.
 For a feature, add tests for the behavior you add. If a change cannot be tested, say why in the pull request.

@@ -69,6 +69,38 @@ pub(super) fn send_shown(has_draft: bool, busy: bool, code: bool, enabled: bool,
     trading || if busy { code && enabled } else { has_draft }
 }
 
+/// What the strip shows at the box's width. Each step down drops words, never a capability: a chip that loses its
+/// name keeps its icon and its tooltip, and the effort lives on in the model panel. Both halves truncate, so a chip
+/// is never drawn over another.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct StripTier {
+    /// The section and machine chips show their icon only (box under 600px).
+    pub where_icons: bool,
+    /// The plan chip drops its chevron (box under 600px).
+    pub plan_chevron: bool,
+    /// The effort has its own chip after the model (box 520px and up); under that, the model panel holds it.
+    pub effort: bool,
+    /// The project chip stops at 120px (box under 520px).
+    pub short_project: bool,
+    /// Where and who take a row each (box under 360px).
+    pub two_rows: bool,
+}
+
+/// The tier for a box `width` px wide.
+pub(super) fn strip_tier(width: f32) -> StripTier {
+    StripTier {
+        where_icons: width < 600.,
+        plan_chevron: width >= 600.,
+        effort: width >= 520.,
+        short_project: width < 520.,
+        two_rows: width < 360.,
+    }
+}
+
 #[cfg(test)]
 #[path = "composer_strip_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "composer_strip_layout_tests.rs"]
+mod layout_tests;

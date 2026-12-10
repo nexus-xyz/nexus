@@ -10,8 +10,8 @@ use nexus_workbench::event::{SessionAgent, Via};
 
 use super::no_key::NoKey;
 use super::{View, Workspace, glyph};
-use crate::agents::setup as agent_setup;
 use crate::palette::Palette;
+use crate::setup::agent as agent_setup;
 use crate::setup::{self, SetupLine};
 
 #[derive(Clone)]

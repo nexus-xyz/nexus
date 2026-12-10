@@ -15,15 +15,15 @@
 # Linux: target/package/nexus-desktop-<version>-linux-x86_64.tar.xz. CEF sits beside the binary, which finds
 # it through its `$ORIGIN` rpath (build.rs).
 # macOS: target/package/nexus-desktop-<version>-macos-<arch>.dmg, `arm64` or `x86_64`, holding `Nexus.app` with
-# CEF's framework for that arch and Chromium's helper apps (src/web/mac.rs). It is signed ad hoc, or with a Developer
-# ID and notarized:
+# CEF's framework for that arch and Chromium's helper apps (crates/nexus-desktop-web/src/mac.rs). It is signed ad hoc,
+# or with a Developer ID and notarized:
 #   APPLE_SIGNING_IDENTITY="Developer ID Application: … (TEAMID)"  sign with it, hardened runtime, packaging/macos/*.entitlements
 #   APPLE_API_KEY_PATH, APPLE_API_KEY, APPLE_API_ISSUER            also notarize and staple the app and the .dmg (needs jq)
 # The release workflow sets both, from Nexus's signing secrets.
 #
-# What keeps the package small: the `dist` profile (thin LTO, stripped), only CEF's English locale (src/web/host.rs
-# sets it), xz or LZMA compression instead of gzip or zip, and on macOS one small helper binary (src/helper.rs) in
-# the four helper apps instead of four copies of the app.
+# What keeps the package small: the `dist` profile (thin LTO, stripped), only CEF's English locale
+# (crates/nexus-desktop-web/src/host.rs sets it), xz or LZMA compression instead of gzip or zip, and on macOS one small
+# helper binary (src/helper.rs) in the four helper apps instead of four copies of the app.
 # Windows: packaging/package.ps1.
 set -euo pipefail
 
@@ -65,7 +65,7 @@ mkdir -p "$out"
 # CEF's files a running app needs. The rest of the distribution is for building (headers, the wrapper's sources,
 # cmake files), or `chrome-sandbox`, the setuid helper. A package cannot install it setuid root, and an unprivileged
 # copy makes Chromium abort, so Linux uses the namespace sandbox instead, when asked for (`sandbox_on` in
-# src/web/host.rs).
+# crates/nexus-desktop-web/src/host.rs).
 copy_cef_runtime() {
   local from="$1" to="$2"
   local entry name
@@ -74,7 +74,7 @@ copy_cef_runtime() {
     case "$name" in
       include | libcef_dll | cmake | CMakeLists.txt | archive.json | chrome-sandbox | *.lib | bootstrap*.exe) ;;
       locales)
-        # Only English: see `locale` in src/web/host.rs. Chromium also reads the gendered variants
+        # Only English: see `locale` in crates/nexus-desktop-web/src/host.rs. Chromium also reads the gendered variants
         # (`en-US_FEMININE.pak` and the others): without them every page's renderer stops.
         mkdir -p "$to/locales"
         cp "$entry"/en-US.pak "$entry"/en-US_*.pak "$to/locales/"
@@ -179,6 +179,8 @@ PLIST
       # Dictation, and the screen recordings for agents (src/record.rs): the reasons macOS shows in its permission prompts.
       echo "  <key>NSMicrophoneUsageDescription</key><string>Nexus uses the microphone for dictation and for voice mode in the Assistant, and records your voice with the screen when you record something for an agent (⌥⇧S). The recording stays on this Mac.</string>"
       echo "  <key>NSSpeechRecognitionUsageDescription</key><string>Nexus transcribes what you say in a screen recording on this Mac, so an agent can read it. Your voice is not sent anywhere.</string>"
+      # The Assistant's text cards (crates/nexus-desktop-services/src/contacts.rs): Nexus finds the person you asked it to text.
+      echo "  <key>NSContactsUsageDescription</key><string>Nexus finds the person you ask it to text in your contacts, and opens Messages with your text. Your contacts stay on this Mac.</string>"
       echo "  <key>NSAppleEventsUsageDescription</key><string>Nexus notes the address of the browser tab you record, so an agent knows which page it is.</string>"
     fi
     echo "</dict>"
@@ -224,7 +226,8 @@ package_macos() {
   cp "$built/$bin" "$contents/MacOS/"
   strip -x "$contents/MacOS/$bin"
   cp -R "$framework" "$contents/Frameworks/"
-  # Only English: see `locale` in src/web/host.rs. The framework keeps each locale in `Resources/<locale>.lproj`.
+  # Only English: see `locale` in crates/nexus-desktop-web/src/host.rs. The framework keeps each locale in
+  # `Resources/<locale>.lproj`.
   local resources="$contents/Frameworks/Chromium Embedded Framework.framework/Resources"
   [[ -d "$resources/en.lproj" ]] || { echo "no en.lproj in CEF's framework" >&2; exit 1; }
   find "$resources" -maxdepth 1 -name '*.lproj' ! -name en.lproj -exec rm -rf {} +
@@ -233,7 +236,8 @@ package_macos() {
   write_plist "$contents/Info.plist" "$bin" "xyz.nexus.desktop-gpui" "Nexus" 0
   # Chromium starts its helpers from "<executable> Helper.app" and its variants, beside the framework. Each holds the
   # small helper binary (src/helper.rs), under the name Chromium expects. No " (Alerts)" helper: it only shows
-  # Chromium's notifications, which the app turns off (src/web/handlers.rs), and macOS would list it in Notifications.
+  # Chromium's notifications, which the app turns off (crates/nexus-desktop-web/src/handlers.rs), and macOS would list it
+  # in Notifications.
   for suffix in "" " (GPU)" " (Renderer)" " (Plugin)"; do
     helper_name="$bin Helper$suffix"
     helper_app="$contents/Frameworks/$helper_name.app"

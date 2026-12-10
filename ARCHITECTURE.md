@@ -15,7 +15,7 @@ For where code goes and how to test it, read [docs/guides/contributing.md](docs/
 - `@nexus/kit`, the TypeScript Gateway client that the phone app uses (`packages/kit`).
 
 Every client talks to Nexus Gateway. Gateway is not in this repository.
-Its HTTP contract is in [docs/openapi/](docs/openapi/).
+The Gateway serves its [HTTP contract](https://api.nexus.inc/v1/openapi.json).
 
 ## How the pieces talk
 
@@ -104,7 +104,7 @@ These rules hold today. Each one names where it is enforced or written.
 - **A Gateway path is named once, in `nexus-client`.** Its modules hold each `/v1/` path as a constant or a function.
   An example is `crates/nexus-client/src/notifications.rs`.
   The desktop ratchet counts `"/v1/` literals in the app and blocks growth.
-- **The desktop app reads `NEXUS_*` settings in one file**, `apps/desktop/src/services/config.rs`.
+- **The desktop app reads `NEXUS_*` settings in one file**, `crates/nexus-desktop-services/src/config.rs`.
   The ratchet counts reads elsewhere and blocks growth.
 - **The desktop architecture counts only go down.** `apps/desktop/scripts/architecture_check.py` compares them with `architecture_baseline.json`.
   CI runs it in `.github/workflows/architecture.yml`.

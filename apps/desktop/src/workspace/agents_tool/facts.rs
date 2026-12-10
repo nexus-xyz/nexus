@@ -1,23 +1,38 @@
-//! Session facts read from the same summary as the crew.
+//! Session facts read from the same summary as the crew, in a dock pinned to the bottom of the Overview: a hairline
+//! over three folds. Closed, each fold is one 28 px row; open, the dock grows up to [`DOCK_MAX`] of the tab and scrolls
+//! on its own, so the agents above keep the rest.
 use super::*;
 use crate::motion::TweenExt as _;
 use crate::palette::Palette;
-use gpui_kit::component::h_flex;
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 
+/// The most of the Overview's height the open folds take. Past it the dock scrolls.
+pub(super) const DOCK_MAX: f32 = 0.6;
+/// A fold's details start under its label: the head's inset, chevron and gap.
+const DETAILS_INSET: f32 = 30.;
+
 impl Workspace {
-    pub(super) fn render_agent_facts(
-        &self,
-        mut body: Stateful<Div>,
-        p: Palette,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    /// The facts dock, once the session's summary is read.
+    pub(super) fn render_agent_facts(&self, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         use crate::ui::format::{compact_caps, usd_rounded_cents};
         use crate::workspace::code_title::code_meter::permissions;
-        let state = self.side.agents.as_ref().unwrap();
-        let Some(summary) = &state.summary else {
-            return body;
-        };
+        let state = self.side.agents.as_ref()?;
+        let summary = state.summary.as_ref()?;
+        let mut body = v_flex()
+            .id("agents-facts")
+            .debug_selector(|| "agents-facts".into())
+            .flex_none()
+            .w_full()
+            .max_h(relative(DOCK_MAX))
+            .overflow_y_scroll()
+            .border_t_1()
+            .border_color(p.border)
+            .px_2()
+            .pt_1()
+            .pb_2()
+            .text_size(px(12.5))
+            .text_color(p.foreground);
         if let Some((used, capacity)) = summary
             .context_tokens
             .zip(summary.context_window)
@@ -176,13 +191,12 @@ impl Workspace {
             p,
             cx,
         ));
-        body
+        Some(body.into_any_element())
     }
 
     /// One fact: its heading, what always shows under it (the session's cost split), and its details, which unfold
     /// and fold on the fold's curve (`motion::reveal`) rather than appearing in one frame. The details are built while
-    /// folded too, so folding fades them out instead of dropping them. The overview's 12 px gap sits above each part
-    /// that shows, so a folded fact takes the same room as before.
+    /// folded too, so folding fades them out instead of dropping them. They start under the label, not the chevron.
     fn agent_fact(
         &self,
         label: &'static str,
@@ -192,20 +206,27 @@ impl Workspace {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
-        use gpui_kit::component::v_flex;
         let open = self
             .side
             .agents
             .as_ref()
             .is_some_and(|state| state.facts_open.contains(label));
+        let inset = |part: Div| part.w_full().pl(px(DETAILS_INSET)).pr_2();
         v_flex()
             .w_full()
             .child(self.agent_fact_heading(label, value, p, cx))
-            .children(under.map(|under| div().w_full().pt_3().child(under)))
+            .children(under.map(|under| inset(div()).pt_1().pb_1().child(under)))
             .child(crate::motion::reveal(
                 SharedString::from(format!("agent-fact-details-{label}")),
                 open,
-                Some(v_flex().w_full().pt_3().gap_3().children(lines).into_any_element()),
+                Some(
+                    inset(v_flex())
+                        .pt_1()
+                        .pb(px(10.))
+                        .gap_2()
+                        .children(lines)
+                        .into_any_element(),
+                ),
             ))
     }
 
@@ -223,27 +244,43 @@ impl Workspace {
             .is_some_and(|state| state.facts_open.contains(label));
         // One chevron that turns a quarter as the fact opens, on the fold's own curve (as a server's details do). The
         // "›" and "⌄" glyphs sat at different heights and widths, so the open one dropped below the label's line.
-        let chevron = crate::pages::ui::icon(gpui_kit::assets::IconName::ChevronRight, p.faint)
-            .size(px(12.))
+        let chevron = crate::pages::ui::icon(gpui_kit::assets::IconName::ChevronRight, p.icon)
+            .size(px(14.))
             .with_tween(
                 SharedString::from(format!("agent-fact-chevron-{label}")),
                 if open { 0.25 } else { 0. },
                 crate::motion::Tween::new(crate::motion::COLLAPSE, crate::motion::ease_out),
                 |icon, quarter| icon.transform(Transformation::rotate(percentage(quarter))),
             );
-        div()
+        // A 28 px row: the chevron, the label, and its summary on the right.
+        h_flex()
             .id(label)
-            .mt_2()
-            .py_1()
-            .text_size(px(12.))
-            .text_color(p.muted)
+            .debug_selector(move || format!("agent-fact-{label}"))
+            .flex_none()
+            .h(px(28.))
+            .px_2()
+            .gap_2()
+            .rounded(px(8.))
             .cursor_pointer()
+            .hover(|style| style.bg(p.hover))
+            .child(chevron)
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(chevron)
-                    .child(label)
-                    .child(div().flex_1().min_w(px(0.)).truncate().text_color(p.faint).child(value)),
+                div()
+                    .flex_none()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.foreground)
+                    .child(label),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_right()
+                    .text_size(px(12.))
+                    .text_color(p.faint)
+                    .child(value),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(state) = &mut this.side.agents
