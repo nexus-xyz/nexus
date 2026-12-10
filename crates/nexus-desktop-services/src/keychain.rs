@@ -6,7 +6,8 @@
 //!   item the Nexus app saved (`xyz.nexus.desktop`) is read once and copied there. It shows a dialog only
 //!   when the old item does not trust this app yet. The old item stays in place. `keychain-moves-<service>.json` in
 //!   this build's data folder records which ones were tried.
-//! - **Linux:** the owner-only file `vault.json` (`Vault::native`), which never asks for anything.
+//! - **Linux:** the owner-only file `vault.json` (`Vault::native`), which never asks for anything. With
+//!   `NEXUS_DESKTOP_LINUX_KEYRING` on, the Secret Service, moving each entry there from the file (`secrets::Keyring`).
 //! - **Windows:** no per-app rule, so the Nexus app's items are read in place, as before, and held.
 //! - `NEXUS_DESKTOP_KEYCHAIN_SERVICE` names the old service instead (development, and the manual test with
 //!   throwaway items). On macOS the own service is then that name with `-gpui` added.

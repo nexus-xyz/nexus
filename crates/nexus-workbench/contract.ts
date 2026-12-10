@@ -1621,6 +1621,11 @@ export interface Commands {
   wb_session_start_preference: { args: { projectId: string }; result: SessionStartPreference };
   wb_session_start_preference_set: { args: { projectId: string; preference: SessionStartPreference }; result: SessionStartPreference };
   wb_session_start_answer: { args: { threadId: string; requestId: string; choice: "new" | "here"; remember: boolean }; result: null };
+  /**
+   * The person's Undo on an agent's app action (`wb:app_action`): replays the change's undo steps once. Refused when
+   * the undo is gone (used, expired after 30 minutes, or Nexus restarted).
+   */
+  wb_app_action_undo: { args: { token: string }; result: { undone: { id: string; result: unknown }[] } };
   wb_approve: {
     /** Claude uses question text and joined labels. Codex uses question IDs and answer arrays. */
     args: { threadId: string; requestId: string; decision: Decision; message: string | null; suggestion: number | null; answers: Record<string, string | string[]> | null };
@@ -1765,6 +1770,18 @@ export interface Events {
   /** The open secret requests, all of them, after each change. */
   "wb:secrets": SecretRequest[];
   "wb:browser-requests": BrowserRequest[];
+  /** An agent changed the app through an app action: one window shows `text`, with Undo when `undo` is given. */
+  "wb:app_action": AppActionNotice;
+}
+
+/** What an agent's app action did, naming its session: "“Clean up” archived 2 sessions." */
+export interface AppActionNotice {
+  threadId: string;
+  /** The action's id, such as `session.archive`. */
+  action: string;
+  text: string;
+  /** The token `wb_app_action_undo` takes. Absent: the change has no undo. */
+  undo?: string;
 }
 
 /** A mode's name and what it does; `agents`: where an agent does it differently (Codex's Auto), what it does there. */

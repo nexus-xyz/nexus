@@ -1,0 +1,258 @@
+//! The catalog of actions an agent may take on the Nexus app: archive or pin a session, pin or archive a project, list
+//! them. Each entry has a stable id (`session.archive`), a one-line summary, a JSON schema for its arguments, a risk
+//! [`Tier`] and where it runs ([`Runs`]). Agents reach it through two tools, `find_app_action` and `do_app_action`, so
+//! the context an agent pays for stays the same as the catalog grows.
+//!
+//! A store-backed action calls the same [`Workbench`] function as the app's own `wb_*` command, so the sidebar
+//! updates through the usual event. Each change returns the steps that undo it ([`Outcome::undo`]).
+//!
+//! Who may act on what is not decided here: a runner finds each target through [`Targets`], which refuses what the
+//! caller may not touch.
+//!
+//! A change's undo steps stay for a while under a token ([`undo`]): the agent gets the token, the person an Undo
+//! notice, and `app.undo` replays the steps.
+
+mod owned;
+mod store;
+mod undo;
+
+use serde_json::{Map, Value, json};
+
+use crate::Workbench;
+use crate::event::Project;
+use crate::linked::{OrchCode, OrchError};
+use crate::store::ThreadRecord;
+pub use owned::Owned;
+pub(crate) use undo::Undos;
+pub use undo::{Notice, UNDO, done_text};
+
+/// The most sessions or projects one call may change.
+pub const MAX_ITEMS: usize = 20;
+
+/// What an action risks, which decides whether it runs, asks first or is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tier {
+    /// Changes nothing. Runs in every mode.
+    Read,
+    /// Changes what the person can undo at once. Runs without asking, except in Plan mode.
+    Reversible,
+    /// Hard to undo. The person confirms each call.
+    Confirm,
+}
+
+impl Tier {
+    pub fn label(self) -> &'static str {
+        match self {
+            Tier::Read => "read",
+            Tier::Reversible => "reversible",
+            Tier::Confirm => "confirm",
+        }
+    }
+}
+
+/// A store-backed runner: the workbench, how to find targets, and the call's arguments.
+pub type StoreRun = fn(&Workbench, &dyn Targets, &Map<String, Value>) -> Result<Outcome, OrchError>;
+
+/// Where an action runs.
+#[derive(Clone, Copy)]
+pub enum Runs {
+    /// In the process that owns the session store, with no window needed.
+    Store(StoreRun),
+    /// Replays the undo steps an earlier change kept ([`Workbench::undo_app_action`]): it needs the calling session,
+    /// so the tool runs it, not [`run_store`].
+    Undo,
+}
+
+/// One entry in the catalog.
+pub struct Action {
+    /// Stable: agents, the palette and shortcuts name the action by it.
+    pub id: &'static str,
+    /// One line an agent reads to choose the action.
+    pub summary: &'static str,
+    /// The JSON schema of its arguments.
+    pub args: fn() -> Value,
+    pub tier: Tier,
+    pub runs: Runs,
+}
+
+impl Action {
+    /// What `find_app_action` lists for this action.
+    pub fn describe(&self) -> Value {
+        json!({"id": self.id, "summary": self.summary, "tier": self.tier.label(), "args": (self.args)()})
+    }
+}
+
+/// A call to an action: its id and arguments. An undo is a list of these.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Step {
+    pub id: &'static str,
+    pub args: Value,
+}
+
+/// What an action did, and the steps that put things back. A read, or a change that changed nothing, has no undo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outcome {
+    pub result: Value,
+    pub undo: Vec<Step>,
+}
+
+/// How a runner finds the sessions and projects it acts on. Each lookup refuses a target the caller may not touch.
+pub trait Targets {
+    fn session(&self, id: &str) -> Result<ThreadRecord, OrchError>;
+    /// Every session the caller may touch.
+    fn sessions(&self) -> Result<Vec<ThreadRecord>, OrchError>;
+    fn project(&self, id: &str) -> Result<Project, OrchError>;
+    fn projects(&self) -> Result<Vec<Project>, OrchError>;
+}
+
+/// Every action, in the order `find_app_action` lists them.
+pub const CATALOG: &[Action] = &[
+    Action {
+        id: "session.list",
+        summary: "List the person's sessions: id, title, project, status. Filter by project or title.",
+        args: store::session_list_args,
+        tier: Tier::Read,
+        runs: Runs::Store(store::session_list),
+    },
+    Action {
+        id: "project.list",
+        summary: "List the person's projects: id, name, folder, pinned, archived.",
+        args: store::no_args,
+        tier: Tier::Read,
+        runs: Runs::Store(store::project_list),
+    },
+    Action {
+        id: "session.archive",
+        summary: "Archive sessions, in any project. The person can restore them.",
+        args: store::session_ids_args,
+        tier: Tier::Reversible,
+        runs: Runs::Store(store::session_archive),
+    },
+    Action {
+        id: "session.restore",
+        summary: "Bring archived sessions back.",
+        args: store::session_ids_args,
+        tier: Tier::Reversible,
+        runs: Runs::Store(store::session_restore),
+    },
+    Action {
+        id: "session.pin",
+        summary: "Pin sessions at the top of their project, or unpin them.",
+        args: store::session_pin_args,
+        tier: Tier::Reversible,
+        runs: Runs::Store(store::session_pin),
+    },
+    Action {
+        id: "session.rename",
+        summary: "Rename a session.",
+        args: store::session_rename_args,
+        tier: Tier::Reversible,
+        runs: Runs::Store(store::session_rename),
+    },
+    Action {
+        id: "session.snooze",
+        summary: "Snooze sessions out of the list for some minutes, or wake them.",
+        args: store::session_snooze_args,
+        tier: Tier::Reversible,
+        runs: Runs::Store(store::session_snooze),
+    },
+    Action {
+        id: "project.pin",
+        summary: "Pin projects at the top of the sidebar, or unpin them.",
+        args: store::project_pin_args,
+        tier: Tier::Reversible,
+        runs: Runs::Store(store::project_pin),
+    },
+    Action {
+        id: "project.archive",
+        summary: "Archive projects. Their sessions, settings and worktrees stay.",
+        args: store::project_ids_args,
+        tier: Tier::Reversible,
+        runs: Runs::Store(store::project_archive),
+    },
+    Action {
+        id: "project.restore",
+        summary: "Bring archived projects back.",
+        args: store::project_ids_args,
+        tier: Tier::Reversible,
+        runs: Runs::Store(store::project_restore),
+    },
+    Action {
+        id: UNDO,
+        summary: "Undo a change you made, by the undo token do_app_action returned.",
+        args: undo_args,
+        tier: Tier::Reversible,
+        runs: Runs::Undo,
+    },
+];
+
+fn undo_args() -> Value {
+    json!({"type": "object", "properties": {"token": {"type": "string"}}, "required": ["token"],
+        "additionalProperties": false})
+}
+
+/// The action with this id.
+pub fn action(id: &str) -> Option<&'static Action> {
+    CATALOG.iter().find(|action| action.id == id)
+}
+
+/// The actions that match `query`, best first. A word matches when the id or the summary contains it, ignoring case;
+/// a match in the id ranks higher.
+/// No query, or one with no words, lists every action.
+pub fn find(query: Option<&str>) -> Vec<&'static Action> {
+    let words: Vec<String> = query
+        .unwrap_or_default()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    if words.is_empty() {
+        return CATALOG.iter().collect();
+    }
+    let mut scored: Vec<(usize, &Action)> = CATALOG
+        .iter()
+        .filter_map(|action| {
+            // A word in the id counts twice: it names what the action is about.
+            let summary = action.summary.to_lowercase();
+            let score: usize = words
+                .iter()
+                .map(|word| {
+                    if action.id.contains(word.as_str()) {
+                        2
+                    } else {
+                        usize::from(summary.contains(word.as_str()))
+                    }
+                })
+                .sum();
+            (score > 0).then_some((score, action))
+        })
+        .collect();
+    // Stable: equal scores keep the catalog's order.
+    scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    scored.into_iter().map(|(_, action)| action).collect()
+}
+
+/// Runs `action` with `args` against the store. The caller has already decided the call may run.
+pub fn run_store(
+    workbench: &Workbench,
+    targets: &dyn Targets,
+    action: &Action,
+    args: &Value,
+) -> Result<Outcome, OrchError> {
+    let empty = Map::new();
+    let args = match args {
+        Value::Object(args) => args,
+        Value::Null => &empty,
+        _ => return Err(OrchError::new(OrchCode::BadInput, "The arguments are one JSON object.")),
+    };
+    match action.runs {
+        Runs::Store(run) => run(workbench, targets, args),
+        Runs::Undo => Err(OrchError::new(
+            OrchCode::BadInput,
+            "app.undo runs only through do_app_action.",
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests;

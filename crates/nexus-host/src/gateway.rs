@@ -68,8 +68,8 @@ async fn project_secrets_into(dir: &Path, agent: &str, env: &mut HashMap<String,
 }
 
 /// The environment agents start with: the host's, with a `PATH` that also has where agents are usually installed
-/// (`~/.local/bin`, npm's global folder), and the session's GitHub token for `gh` when the host holds one. The login
-/// shell's `PATH` is asked once; a plain `shell` (tests) asks no shell.
+/// (`~/.local/bin`, npm's global folder). Provisioned machines use the GitHub CLI wrapper for a credential per call.
+/// Other machines use the session's GitHub token when the host holds one. The login shell's `PATH` is asked once.
 fn agent_env(shell: &Shell) -> HashMap<String, String> {
     static PATH: OnceLock<String> = OnceLock::new();
     let mut env: HashMap<String, String> = std::env::vars().collect();
@@ -81,8 +81,21 @@ fn agent_env(shell: &Shell) -> HashMap<String, String> {
             .clone(),
         Shell::Plain(_) => process::agent_path(current.as_deref(), home.as_deref(), shell),
     };
-    env.insert("PATH".into(), path);
-    crate::git_push::add_agent_token(&mut env);
+    if let Some(home) = &home
+        && crate::files::Paths::from_env(home)
+            .dir
+            .join(crate::git_push::GH_MARKER)
+            .is_file()
+    {
+        let shim = home.join(".local/bin");
+        let dirs = std::iter::once(shim).chain(std::env::split_paths(&path));
+        let path = std::env::join_paths(dirs).map_or(path, |paths| paths.to_string_lossy().into_owned());
+        env.insert("PATH".into(), path);
+        crate::git_push::no_prompts(&mut env);
+    } else {
+        env.insert("PATH".into(), path);
+        crate::git_push::add_agent_token(&mut env);
+    }
     env
 }
 
@@ -835,14 +848,14 @@ impl Host for HeadlessHost {
                 auto,
                 prices: &known_prices,
             };
-            let cloud = cloud_tools.is_some();
+            let cloud = cloud_tools.is_some() || runners.as_ref().is_some_and(|runners| runners.is_cloud_machine());
             // On a cloud machine, the agent's `nexus` CLI and the built-in tools run on the agent's tools key where Gateway
             // offers one: the machine's own key otherwise. The built-in server still makes the session's connector link
             // with the machine's key, which it reads from the host's credentials (`nexus_client::machine_key`). With the
             // app's tools (the app's service, a person's own server), the built-in server runs on it too, and this
             // host's socket makes its connector link with this host's key (`app_relay::AppRelay::make_links_with`).
             let app_builtin = offers_tools && app_tools.as_ref().is_some_and(|tools| tools.relay.is_some());
-            let tools = if (cloud && app_tools.is_none()) || app_builtin {
+            let tools = if (cloud_tools.is_some() && app_tools.is_none()) || app_builtin {
                 nexus_workbench::agent_launch::agent_tools_key(&client, request.agent).await?
             } else {
                 None

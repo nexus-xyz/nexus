@@ -811,6 +811,9 @@ fn gh_sign_in_scripts(git_credential: bool) -> (&'static str, &'static str) {
 /// The repositories the machine's `gh` can see, the person's and their organizations', two pages of the most
 /// recently pushed.
 const GH_REPOS: &str = r#"export GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
+if [ -f "${NEXUS_HOST_DIR:-$HOME/.nexus/host}/gh-credential" ]; then
+  export PATH="$HOME/.local/bin:$PATH"
+fi
 for page in 1 2; do
   gh api "user/repos?affiliation=owner,collaborator,organization_member&sort=pushed&per_page=100&page=$page" \
     --jq '.[] | [.full_name, .html_url, (.private | tostring), (.pushed_at // "")] | @tsv' || exit 1
@@ -1860,7 +1863,9 @@ impl Inner {
     /// account while `owner` is the sign-in.
     fn refused(&self, owner: Owner, error: &CloudError) {
         match error {
-            CloudError::Unauthorized(_) => self.revoke(owner, Unavailable::SignedOut),
+            CloudError::Unauthorized(_) | CloudError::Api { status: 401, .. } => {
+                self.revoke(owner, Unavailable::SignedOut);
+            }
             _ => {
                 self.while_owner(owner, || self.note_unavailable(error));
             }
@@ -2765,6 +2770,14 @@ impl Inner {
                 id,
                 CloudStep::Setup,
                 Some("GitHub did not take the saved sign-in on the machine; connect GitHub again in Settings"),
+                None,
+            );
+        }
+        if fields.get("ghCredential").map(String::as_str) == Some("failed") {
+            self.progress(
+                id,
+                CloudStep::Setup,
+                Some("GitHub CLI could not use the machine credential"),
                 None,
             );
         }

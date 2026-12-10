@@ -110,6 +110,15 @@ pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String
         said(file.report, agent_md_in(folder, file.name, block));
     }
 
+    let use_helper = provision.git_credential && has_push_grant(places);
+    if !use_helper {
+        for name in [crate::git_push::GH_MARKER, crate::git_push::GH_PENDING] {
+            let path = places.root.join(name);
+            if path.is_file() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
     if let Some(github) = &provision.github {
         let line = |value: &Option<String>| {
             value
@@ -126,8 +135,7 @@ pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String
         }
         let token = line(&github.token).filter(|token| !token.chars().any(char::is_whitespace));
         if let Some(token) = token.as_deref()
-            && provision.git_credential
-            && has_push_grant(places)
+            && use_helper
         {
             for (key, outcome) in helper_only(places, token) {
                 said(key, outcome);
@@ -139,6 +147,10 @@ pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String
                 said("setupGit", setup_git);
             }
         }
+    }
+    if use_helper {
+        let outcome = crate::git_push::install_gh(&crate::files::Paths::at(places.root.clone()), &places.home);
+        said("ghCredential", if outcome.is_ok() { "set" } else { "failed" });
     }
     for first_run in first_run_files() {
         said(first_run.report, first_run_marks(&places.home, &first_run));

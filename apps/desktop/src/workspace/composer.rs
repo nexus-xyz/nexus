@@ -332,7 +332,11 @@ pub(super) fn attach_ring(id: impl Into<ElementId>, open: bool, palette: Palette
                 .text_color(palette.foreground)
         })
         .active(|style| style.bg(palette.control_fill(true)))
-        .child(Icon::new(Lucide::Plus).size(px(16.)))
+        .child(
+            div()
+                .debug_selector(|| "composer-attach-icon".into())
+                .child(Icon::new(Lucide::Plus).size(px(16.))),
+        )
 }
 
 /// Send (`.composer-send`): a 28px filled circle with an arrow, faded while there is nothing to send.

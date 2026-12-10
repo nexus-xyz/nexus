@@ -21,6 +21,7 @@ pub mod local_provider;
 pub mod opencode_config;
 pub use nexus_local_agents::antigravity_models;
 pub mod api;
+pub mod app_actions;
 pub mod app_socket;
 pub mod app_store;
 pub mod app_tools;
@@ -130,6 +131,7 @@ pub mod restack;
 pub mod resume_recovery;
 mod rewind;
 pub mod rotate;
+pub mod run_mark;
 mod running_work;
 pub mod runs_as;
 pub mod schedules;
@@ -157,6 +159,7 @@ pub mod stream_snapshot;
 pub mod subagent;
 pub mod sync;
 pub mod terminal;
+pub mod tied_spawn;
 mod title;
 mod tool_images;
 pub mod tool_rows;
@@ -466,6 +469,9 @@ pub enum Emit {
     Projects(Vec<Project>),
     /// The limits a session's agent reported for its plan (`wb:plan`), so the app shows them during the turn.
     Plan(plan_book::PlanReport),
+    /// An agent changed the app through an action (`wb:app_action`): the window shows a notice that names the session,
+    /// with Undo when the change has one ([`app_actions::Notice`]). Never stored.
+    AppAction(app_actions::Notice),
 }
 
 impl Emit {
@@ -477,6 +483,7 @@ impl Emit {
             Emit::Thread(_) => "wb:thread",
             Emit::Projects(_) => "wb:projects",
             Emit::Plan(_) => "wb:plan",
+            Emit::AppAction(_) => "wb:app_action",
         }
     }
 }
@@ -490,6 +497,7 @@ impl serde::Serialize for Emit {
             Emit::Thread(thread) => thread.serialize(serializer),
             Emit::Projects(projects) => projects.serialize(serializer),
             Emit::Plan(report) => report.serialize(serializer),
+            Emit::AppAction(notice) => notice.serialize(serializer),
         }
     }
 }
@@ -1215,6 +1223,8 @@ struct Inner {
     triggers: tokio::sync::OnceCell<schedules::trigger::Server>,
     terminals: terminal::Terminals,
     session_choices: Mutex<session_choice::Choices>,
+    /// The undo of each recent change an agent made through an app action, by its token ([`app_actions`]).
+    app_undos: Mutex<app_actions::Undos>,
     /// Where hooks come from ([`hooks`]): set only by the app that owns the store.
     hooks: Mutex<Option<Arc<dyn hooks::Source>>>,
     /// Who hears of each thread's first agent action ([`first_action`]).
@@ -2056,6 +2066,7 @@ impl Workbench {
                 triggers: tokio::sync::OnceCell::new(),
                 terminals,
                 session_choices: Mutex::new(session_choice::Choices::default()),
+                app_undos: Mutex::default(),
                 hooks: Mutex::new(None),
                 first_action: Mutex::default(),
                 agy_auto: Mutex::default(),
@@ -5879,14 +5890,20 @@ impl Workbench {
                 return fail(self, UNSAVED.into(), Some(error));
             }
         }
+        live.protocol()
+            .agent_temp_dir(process::child_temp_dir(&launch.spawn.env, &launch.spawn.cwd));
         launch.spawn.env.insert("NEXUS_SESSION_ID".into(), thread_id.clone());
+        // Every process of this run carries it, also one that leaves the harness's process group ([`run_mark`]).
+        let run = run_mark::RunMark::new();
+        launch.spawn.env.insert(run_mark::RUN_VAR.into(), run.to_string());
         let billing = plans::session_poll::SessionPoll::open(agent, self.inner.host.as_ref(), &launch.spawn);
         let started = Instant::now();
+        // Tied: the harness ends with this process, even when it is killed ([`tied_spawn`]).
         let spawned = if live.saved_provider {
-            local_provider::while_allowed(self.inner.host.as_ref(), || process::spawn(&launch.spawn))
+            local_provider::while_allowed(self.inner.host.as_ref(), || tied_spawn::spawn_tied(&launch.spawn))
                 .and_then(|child| child)
         } else {
-            process::spawn(&launch.spawn)
+            tied_spawn::spawn_tied(&launch.spawn)
         };
         let mut child = match spawned {
             Ok(child) => {
@@ -5970,6 +5987,7 @@ impl Workbench {
         })();
         if let Err(error) = saved {
             self.end_unread(&thread_id, &live, child, started).await;
+            run_mark::end_run(run);
             return fail(self, UNSAVED.into(), Some(error));
         }
 
@@ -6088,6 +6106,7 @@ impl Workbench {
                         // with it: a process the agent left behind keeps its token, and no call from it is taken.
                         live.mark_reaped();
                         process::end_leftovers(pid);
+                        run_mark::end_run(run.clone());
                         drained_by = Some(tokio::time::Instant::now() + process::DRAIN);
                     }
                     () = tokio::time::sleep_until(drained_by.unwrap_or_else(tokio::time::Instant::now)),
@@ -6100,6 +6119,7 @@ impl Workbench {
                     let status = exit.await;
                     live.mark_reaped();
                     process::end_leftovers(pid);
+                    run_mark::end_run(run.clone());
                     status
                 }
             };
