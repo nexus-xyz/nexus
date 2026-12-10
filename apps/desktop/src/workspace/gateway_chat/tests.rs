@@ -14,6 +14,7 @@ mod frame_demand;
 mod incremental;
 mod receipts;
 mod redraw;
+mod settled_rows;
 mod stream_bench;
 mod transactions;
 mod transcript_pane;
