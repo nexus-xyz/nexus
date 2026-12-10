@@ -31,7 +31,7 @@ const SHELLS: [&str; 9] = ["sh", "bash", "shell", "zsh", "fish", "powershell", "
 const MAX_COMMAND: usize = 32_000;
 
 /// Runs a command in the session's terminal. The Code session gives one; every other answer has none.
-pub(crate) type RunCommand = Arc<dyn Fn(SharedString, &mut Window, &mut App) + Send + Sync>;
+pub type RunCommand = Arc<dyn Fn(SharedString, &mut Window, &mut App) + Send + Sync>;
 
 thread_local! {
     /// The code copied last, and when: its block says "Copied" for a moment.
@@ -39,7 +39,7 @@ thread_local! {
 }
 
 /// Whether Run shows on a block of `code` fenced as `language`: a shell, with a command that isn't blank or huge.
-pub(crate) fn runnable(language: &str, code: &str) -> bool {
+pub fn runnable(language: &str, code: &str) -> bool {
     SHELLS.contains(&language.to_lowercase().as_str())
         && !code.trim().is_empty()
         && code.encode_utf16().count() <= MAX_COMMAND
@@ -111,12 +111,7 @@ fn run_button(palette: Palette) -> Stateful<Div> {
 
 /// An icon button of the corner: a 24 square, the 14 icon centred, the hover fill fading under the pointer, and its
 /// name as a tooltip. An answer's math uses it for "Show LaTeX" and Retry (`rich_text`).
-pub(crate) fn icon_button(
-    id: impl Into<ElementId>,
-    icon: Lucide,
-    tip: &'static str,
-    palette: Palette,
-) -> Stateful<Div> {
+pub fn icon_button(id: impl Into<ElementId>, icon: Lucide, tip: &'static str, palette: Palette) -> Stateful<Div> {
     let id = id.into();
     div()
         .id(id.clone())
@@ -172,7 +167,7 @@ fn copy_glyph(done: bool, palette: Palette) -> impl IntoElement {
 
 /// Copy: the glyph's square, and "Copied" growing in to its left for [`COPIED_FOR`]. Error messages use it too
 /// (`code_view.rs`, `transcript.rs`).
-pub(crate) fn copy_button(code: SharedString, palette: Palette) -> impl IntoElement {
+pub fn copy_button(code: SharedString, palette: Palette) -> impl IntoElement {
     let done = copied(&code);
     let said = done.then(|| {
         div()
@@ -203,7 +198,7 @@ pub(crate) fn copy_button(code: SharedString, palette: Palette) -> impl IntoElem
 
 /// The block's head, at its top right: the language in Geist Mono 12, faint, then Run (when `run` is given and the
 /// block is a shell command), then Copy, all on one 24 line with no fill behind them.
-pub(crate) fn actions(block: &CodeBlock, palette: Palette, run: Option<&RunCommand>) -> AnyElement {
+pub fn actions(block: &CodeBlock, palette: Palette, run: Option<&RunCommand>) -> AnyElement {
     let code = block.code();
     let language = block.lang().filter(|language| !language.is_empty());
     let run = run
@@ -293,7 +288,7 @@ mod view_tests {
     impl Render for Answer {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let palette = Palette::for_choice(ThemeChoice::Dark, WindowAppearance::Dark);
-            div().w(px(640.)).child(crate::workspace::transcript::prose_running(
+            div().w(px(640.)).child(crate::prose::prose_running(
                 TextView::new(&self.text),
                 palette,
                 self.run.clone(),

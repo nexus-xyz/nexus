@@ -230,7 +230,7 @@ impl ChatBar {
                     .text_size(px(14.5))
                     .line_height(px(22.))
                     .text_color(palette.foreground)
-                    .child(crate::workspace::prose(
+                    .child(crate::ui::prose::prose(
                         crate::external_link::text_view(&self.answer).selectable(true),
                         palette,
                     )),
@@ -303,7 +303,7 @@ impl Render for ChatBar {
                         .h(px(HEADER))
                         .px(px(18.))
                         .gap(px(12.))
-                        .child(crate::pages::agent::avatar("chat-bar-mark", 22., thinking, palette))
+                        .child(crate::motion::avatar("chat-bar-mark", 22., thinking, palette))
                         .child(
                             div()
                                 .flex_1()

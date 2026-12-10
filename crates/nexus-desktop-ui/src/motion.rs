@@ -25,7 +25,7 @@ pub use crew_ring::{RingArc, crew_ring};
 pub use dot_strip::dot_strip;
 pub use field::field;
 pub use hover::hover_fill;
-pub use mark::breathing_mark;
+pub use mark::{avatar, breathing_mark};
 pub use presence::{Phase, presence, presence_for, presence_of, presence_of_for};
 pub use reveal::reveal;
 pub use settle_up::settle_up;
