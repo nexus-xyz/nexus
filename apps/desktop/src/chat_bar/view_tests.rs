@@ -31,7 +31,7 @@ fn the_bar_asks_through_the_agent_it_was_given_and_clears_its_composer(cx: &mut 
     let agent: Arc<dyn Asks> = Arc::new(fake.clone());
     cx.update(|cx| {
         gpui_kit::init(cx);
-        cx.set_global(crate::pages::Theme(crate::palette::Palette::for_choice(
+        cx.set_global(crate::palette::Theme(crate::palette::Palette::for_choice(
             crate::palette::ThemeChoice::Dark,
             gpui_kit::WindowAppearance::Dark,
         )));

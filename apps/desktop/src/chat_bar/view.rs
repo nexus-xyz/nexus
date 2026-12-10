@@ -240,7 +240,7 @@ impl ChatBar {
         match &self.body {
             Body::Empty => None,
             Body::Thinking(line) => {
-                let rest = crate::pages::agent::quiet_ink(palette);
+                let rest = crate::palette::quiet_ink(palette);
                 let line = SharedString::from(line.clone());
                 let shown = if cx.reduce_motion() {
                     div().text_color(rest).child(line).into_any_element()
