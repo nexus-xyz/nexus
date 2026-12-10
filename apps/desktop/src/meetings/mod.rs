@@ -61,6 +61,11 @@ struct Meetings {
 
 impl Global for Meetings {}
 
+/// Whether `start` ran. Before it (and in windows tested without it), every entry point does nothing.
+fn started(cx: &App) -> bool {
+    cx.has_global::<Meetings>()
+}
+
 fn access(cx: &App) -> Option<Access> {
     crate::windows::gateway(cx).meetings()
 }
@@ -134,7 +139,10 @@ fn notify(note: Note, cx: &mut App) {
 
 /// The account changed (signed in, or switched): read whether meetings are on for it.
 pub fn account(email: Option<String>, cx: &mut App) {
-    let Some(access) = access(cx).filter(|_| cfg!(target_os = "macos")) else {
+    if !cfg!(target_os = "macos") || !started(cx) {
+        return;
+    }
+    let Some(access) = access(cx) else {
         return;
     };
     let asked = access.runtime.spawn(access.api.status());
@@ -166,6 +174,9 @@ pub fn account(email: Option<String>, cx: &mut App) {
 
 /// Signed out: no meetings, and a capture in progress stops.
 pub fn signed_out(cx: &mut App) {
+    if !started(cx) {
+        return;
+    }
     if let Some(meetings) = cx.try_global::<Meetings>()
         && let Some(capture) = &meetings.capture
     {
@@ -230,6 +241,9 @@ fn notice_dismissed(cx: &mut App) {
 
 /// The notice from the menu, to read again.
 pub fn show_notice(cx: &mut App) {
+    if !started(cx) {
+        return;
+    }
     windows::open_notice(false, cx);
 }
 
@@ -290,6 +304,9 @@ fn follow_clock(cx: &mut App) {
 
 /// Stop: the countdown cancels with nothing created; a capture stops.
 pub fn stop(cx: &mut App) {
+    if !started(cx) {
+        return;
+    }
     let meetings = cx.global_mut::<Meetings>();
     let counting = meetings.capture.is_none() && meetings.waiting.take().is_some();
     if let Some(capture) = &meetings.capture {
@@ -326,7 +343,21 @@ mod tests {
     use gpui_kit::TestAppContext;
     use nexus_client::meetings::MeetingsStatus;
 
-    use super::{Meetings, Row, enabled, row};
+    use super::{Meetings, Row, account, enabled, row, show_notice, signed_out, stop, take_notes};
+
+    /// The sign-in reader and the tray reach these in windows that never ran `start`, as the app's tests open them.
+    #[gpui_kit::test]
+    fn before_start_every_entry_point_does_nothing(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            signed_out(cx);
+            account(Some("ana@example.com".into()), cx);
+            take_notes(cx);
+            stop(cx);
+            show_notice(cx);
+            assert!(!cx.has_global::<Meetings>());
+            assert_eq!(row(cx), Row::Hidden);
+        });
+    }
 
     #[gpui_kit::test]
     fn without_the_gateways_word_meetings_stay_hidden(cx: &mut TestAppContext) {
