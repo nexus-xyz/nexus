@@ -1238,6 +1238,7 @@ impl CodeRunner {
             reload_linked_limits(&self.runtime, remote);
         }
         apply_accounts(workbench, settings);
+        nexus_workbench::attribution::set_agent_footer(settings.pr_footer_for(None));
         workbench.set_reply_streaming(settings.reply_streaming());
         if let Err(error) = workbench.set_branch_prefix(&settings.branch_prefix_or_default()) {
             log::warn!("branch prefix: {error}");

@@ -138,9 +138,14 @@ fn a_streamed_token_tells_the_answer_and_not_the_entries_or_the_main_area(cx: &m
     let _agents = crate::code_run::fixture_agents(vec![]);
     let probe = Probe::new();
     let (workspace, cx) = fixture(cx, &probe);
+    // The activity pill's breathing dot draws the composer on its own clock; held still, the token alone draws.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
     let a = ask(&workspace, cx, &probe, "Question");
     named(&probe, &a, "a");
     delta(&probe, &a, "An");
+    cx.run_until_parked();
+    // The first frame the composer draws cached lays it out once, to keep; the tokens after it reuse that.
+    delta(&probe, &a, " answer");
     cx.run_until_parked();
     let (center, entries) = workspace.read_with(cx, |workspace, _| {
         (
@@ -160,8 +165,9 @@ fn a_streamed_token_tells_the_answer_and_not_the_entries_or_the_main_area(cx: &m
     });
     let transcript = drawn::count(Region::ChatTranscript);
     let main = drawn::count(Region::Center);
+    let composer = drawn::count(Region::Composer);
 
-    delta(&probe, &a, " answer");
+    delta(&probe, &a, " here");
     cx.run_until_parked();
     let (main_told, entries_told) = told.get();
     assert_eq!(main_told, 0, "the token does not tell the main area");
@@ -178,6 +184,11 @@ fn a_streamed_token_tells_the_answer_and_not_the_entries_or_the_main_area(cx: &m
         drawn::count(Region::Center) > main,
         "the main area draws with it, as its parent"
     );
+    assert_eq!(
+        drawn::count(Region::Composer),
+        composer,
+        "the composer did not change: it keeps its cached layout and paint"
+    );
     let shown = workspace.read_with(cx, |workspace, cx| {
         workspace
             .open_chat
@@ -185,7 +196,7 @@ fn a_streamed_token_tells_the_answer_and_not_the_entries_or_the_main_area(cx: &m
             .last()
             .map(|entry| entry.streamed.clone())
     });
-    assert_eq!(shown.as_deref(), Some("An answer"));
+    assert_eq!(shown.as_deref(), Some("An answer here"));
 }
 
 /// A token that changes more than the answer's text still tells the entries: the first text after a web search ends
@@ -234,4 +245,37 @@ fn the_transcript_follows_only_the_streaming_answer(cx: &mut TestAppContext) {
     complete(&probe, &a, "An answer");
     cx.run_until_parked();
     assert!(!following(&workspace, cx), "an ended answer is not");
+}
+
+/// A cached composer still draws when what it shows changes: the Workspace's state, or its own text.
+#[gpui_kit::test]
+fn the_cached_composer_draws_when_the_workspace_or_its_text_changes(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (workspace, cx) = fixture(cx, &probe);
+    let a = ask(&workspace, cx, &probe, "Question");
+    named(&probe, &a, "a");
+    delta(&probe, &a, "An");
+    cx.run_until_parked();
+
+    let composer = drawn::count(Region::Composer);
+    workspace.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(
+        drawn::count(Region::Composer) > composer,
+        "a Workspace change draws the composer"
+    );
+
+    let composer = drawn::count(Region::Composer);
+    let height =
+        |cx: &mut gpui_kit::VisualTestContext| cx.debug_bounds("composer-stack").expect("the composer").size.height;
+    let one_line = height(cx);
+    let text = workspace.read_with(cx, |workspace, _| workspace.composer.text.clone());
+    cx.update(|window, cx| text.update(cx, |text, cx| text.set_value("one\ntwo\nthree\nfour", window, cx)));
+    cx.run_until_parked();
+    assert!(
+        drawn::count(Region::Composer) > composer,
+        "typed text draws the composer"
+    );
+    assert!(height(cx) > one_line, "the composer grows with its text");
 }
