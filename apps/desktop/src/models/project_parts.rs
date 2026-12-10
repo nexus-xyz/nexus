@@ -60,7 +60,7 @@ impl<T> Part<T> {
         match answer {
             Ok(value) => {
                 self.value = Some(value);
-                self.read_at_ms = crate::code::now_ms();
+                self.read_at_ms = crate::services::clock::now_ms();
                 self.error = None;
                 self.offline = false;
             }
