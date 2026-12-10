@@ -54,6 +54,27 @@ impl Workspace {
                 )
                 .into_any_element(),
             ];
+            lines.push(
+                h_flex()
+                    .id("agents-autocompact-limit")
+                    .debug_selector(|| "agents-autocompact-limit".into())
+                    .w_full()
+                    .justify_between()
+                    .gap_2()
+                    .child(div().text_color(p.muted).child("Auto-compact at"))
+                    .child(
+                        div().font_features(super::rows::tabular()).child(
+                            state
+                                .autocompact
+                                .map(compact_caps)
+                                .unwrap_or_else(|| "Not reported".into()),
+                        ),
+                    )
+                    .into_any_element(),
+            );
+            if state.autocompact.is_some() {
+                lines.push(fact_parts::hint("Last reported by /autocompact for this model.", p).into_any_element());
+            }
             if let View::Code(view) = &self.view
                 && view.id == state.id
                 && view.loaded
