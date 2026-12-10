@@ -66,7 +66,7 @@ fn a_start_leaves_the_strip_its_home_showed() {
 #[test]
 fn a_wide_box_names_every_chip() {
     let tier = strip_tier(760.);
-    assert!(!tier.where_icons && tier.plan_chevron && tier.plan_name && tier.effort);
+    assert!(!tier.where_icons && tier.plan_chevron && tier.effort);
     assert!(!tier.short_project && !tier.two_rows);
     assert_eq!(strip_tier(600.), tier);
 }
@@ -75,13 +75,13 @@ fn a_wide_box_names_every_chip() {
 fn a_medium_box_keeps_icons_for_section_and_machine() {
     let tier = strip_tier(560.);
     assert!(tier.where_icons && !tier.plan_chevron);
-    assert!(tier.plan_name && tier.effort && !tier.short_project);
+    assert!(tier.effort && !tier.short_project);
 }
 
 #[test]
 fn a_narrow_box_moves_the_effort_into_the_panel() {
     let tier = strip_tier(480.);
-    assert!(!tier.effort && !tier.plan_name && tier.short_project);
+    assert!(!tier.effort && tier.short_project);
     assert!(!tier.two_rows);
 }
 
@@ -89,11 +89,4 @@ fn a_narrow_box_moves_the_effort_into_the_panel() {
 fn a_panel_box_takes_two_rows() {
     assert!(strip_tier(340.).two_rows);
     assert!(!strip_tier(360.).two_rows);
-}
-
-#[test]
-fn the_plan_chip_shows_the_name_before_the_at() {
-    assert_eq!(short_name("ruy@example.com"), "ruy");
-    assert_eq!(short_name("Claude account"), "Claude account");
-    assert_eq!(short_name("@odd"), "@odd");
 }
