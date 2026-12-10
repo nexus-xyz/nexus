@@ -425,7 +425,7 @@ pub trait Protocol: Send {
     fn app_http_capability(&mut self, _probe: crate::acp::AppHttpProbe) {}
     /// Evidence that a run's authenticated MCP server was asked for its tools.
     fn app_http_discovery(&mut self, _discovered: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
-    /// The temporary directory from the child process's launch environment, if supplied.
+    /// The temporary directory resolved from the child process's launch environment.
     fn agent_temp_dir(&mut self, _path: PathBuf) {}
     /// The model the host resolved for this run (for example, after Auto routing).
     fn launch_model(&mut self, _model: &str) {}

@@ -75,6 +75,20 @@ impl ResultStatus {
     }
 }
 
+/// A failed turn reports its error before any earlier progress text.
+pub(super) fn turn_result_text(
+    status: TurnStatus,
+    error: Option<&str>,
+    last_text: impl FnOnce() -> crate::Result<Option<String>>,
+) -> crate::Result<Option<String>> {
+    if status == TurnStatus::Error
+        && let Some(error) = error
+    {
+        return Ok(Some(error.to_owned()));
+    }
+    Ok(last_text()?.or_else(|| error.map(str::to_owned)))
+}
+
 /// A linked session's result: what its last turn left. Its id, agent and status come from its row and its log, never
 /// from its text; its branch, base and changes from its worktree ([`crate::event::Worktree`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1126,13 +1140,9 @@ impl Workbench {
     fn result_of(&self, view: &View, end: &End) -> crate::Result<SessionResult> {
         let summary = &view.record.summary;
         let status = ResultStatus::of(end.status);
-        let text = if let Some(error) = end.error.as_ref().filter(|_| status == ResultStatus::Failed) {
-            Some(error.clone())
-        } else {
-            self.reader()
-                .last_text(&summary.id, end.after, end.seq)?
-                .or_else(|| end.error.clone())
-        };
+        let text = turn_result_text(end.status, end.error.as_deref(), || {
+            self.reader().last_text(&summary.id, end.after, end.seq)
+        })?;
         let text = match text {
             Some(text) => text,
             // An agent that failed before it answered says why in an error line of that turn: an ACP agent with no

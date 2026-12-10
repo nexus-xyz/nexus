@@ -2,23 +2,13 @@ use std::path::Path;
 
 use serde_json::Value;
 
-pub(super) fn notice(raw: &Value, session_id: &str, temp_dir: Option<&Path>) -> Option<String> {
-    if !is_bind_error(raw, session_id) {
-        return None;
-    }
-    let fallback;
-    let path = match temp_dir {
-        Some(path) => path,
-        None => {
-            fallback = std::env::temp_dir();
-            &fallback
-        }
-    };
-    Some(format_notice(path, free_space(path)))
+pub(super) fn notice(raw: &Value, session_id: &str, temp_dir: &Path) -> Option<String> {
+    is_bind_error(raw, session_id).then(|| format_notice(temp_dir, free_space(temp_dir)))
 }
 
 fn is_bind_error(raw: &Value, session_id: &str) -> bool {
     super::mcp::tool_error_message(raw)
+        .filter(|message| !message.contains(['\r', '\n']))
         .and_then(|message| message.strip_prefix("workspace session not found: "))
         .and_then(|tail| tail.strip_suffix(" — call bind_local_session() first"))
         == Some(session_id)
@@ -34,13 +24,19 @@ fn free_space(path: &Path) -> Option<FreeSpace> {
     let stats = nix::sys::statvfs::statvfs(path).ok()?;
     Some(FreeSpace {
         inodes: available_inodes(u128::from(stats.files()), u128::from(stats.files_available())),
-        bytes: u128::from(stats.blocks_available()) * u128::from(stats.fragment_size()),
+        bytes: u128::from(stats.blocks_available())
+            * allocation_unit(u128::from(stats.fragment_size()), u128::from(stats.block_size())),
     })
 }
 
 #[cfg(any(unix, test))]
 fn available_inodes(total: u128, available: u128) -> Option<u128> {
     (total != 0).then_some(available)
+}
+
+#[cfg(any(unix, test))]
+fn allocation_unit(fragment_size: u128, block_size: u128) -> u128 {
+    if fragment_size == 0 { block_size } else { fragment_size }
 }
 
 #[cfg(not(unix))]

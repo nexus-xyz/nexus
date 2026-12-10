@@ -7,6 +7,13 @@ fn recognizes_only_the_grok_bind_failure() {
     let message = "workspace session not found: test-session — call bind_local_session() first";
     let error = json!({"error": "tool_execution_failed", "message": message});
     assert!(is_bind_error(&error, session_id));
+    for session_id in ["test\nsession", "test\rsession"] {
+        let message = format!("workspace session not found: {session_id} — call bind_local_session() first");
+        assert!(!is_bind_error(
+            &json!({"error": "tool_execution_failed", "message": message}),
+            session_id
+        ));
+    }
     assert!(!is_bind_error(&error, "different-session"));
     assert!(!is_bind_error(
         &json!({"error": "tool_execution_failed", "message": "File not found. call bind_local_session() first"}),
@@ -57,4 +64,10 @@ fn notice_keeps_space_when_the_filesystem_reports_no_inode_limit() {
         }),
     );
     assert_eq!(text.lines().nth(1), Some("/tmp: 6.1 GB free"));
+}
+
+#[test]
+fn the_allocation_unit_uses_the_block_size_when_the_fragment_size_is_zero() {
+    assert_eq!(allocation_unit(0, 4096), 4096);
+    assert_eq!(allocation_unit(1024, 4096), 1024);
 }

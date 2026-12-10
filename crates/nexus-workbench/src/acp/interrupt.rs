@@ -8,27 +8,23 @@ impl Driver {
             out.push(Out::Reply(cancel.to_string()));
         }
         for (request_id, asking) in self.asking.drain() {
-            out.push(Driver::answer(
-                &asking.rpc,
-                json!({ "outcome": { "outcome": "cancelled" } }),
-            ));
+            if let Some(call) = asking.call {
+                self.open_calls.remove(&call);
+            }
+            out.push(Self::cancelled_approval(&asking.rpc));
             out.push(Out::Cancelled { request_id });
         }
         out
     }
 
-    pub(super) fn cancel_on_tool_failure(&mut self, raw: &Value, out: &mut Vec<Out>) {
-        if self.tool_failure.is_some() {
-            return;
-        }
-        if let Some(session_id) = self.session.as_deref()
-            && let Some(failure) = self.profile.tool_session_failure
-            && let Some(text) = failure(raw, session_id, self.agent_temp_dir.as_deref())
-        {
-            self.own_output();
-            self.tool_failure = Some(text.clone());
-            out.push(Out::Event(WbEvent::Notice { text }));
-            out.extend(self.cancel());
-        }
+    pub(super) fn cancelled_approval(rpc: &Value) -> Out {
+        Self::answer(rpc, json!({ "outcome": { "outcome": "cancelled" } }))
+    }
+
+    pub(super) fn cancel_for_tool_failure(&mut self, text: String, out: &mut Vec<Out>) {
+        self.own_output();
+        self.tool_failure = Some(text.clone());
+        out.push(Out::Event(WbEvent::Notice { text }));
+        out.extend(self.cancel());
     }
 }

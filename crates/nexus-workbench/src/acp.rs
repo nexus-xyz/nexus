@@ -164,7 +164,7 @@ type McpToolName = for<'a> fn(&'a Value, &[String]) -> Option<McpTool<'a>>;
 /// Extracts the MCP result text from the agent's protocol payload.
 type McpToolOutput = for<'a> fn(&'a Value, &'a [Value]) -> Option<&'a str>;
 
-type ToolSessionFailure = fn(&Value, &str, Option<&Path>) -> Option<String>;
+type ToolSessionFailure = fn(&Value, &str, &Path) -> Option<String>;
 
 pub(crate) fn tool_content_text(entry: &Value) -> Option<&str> {
     if entry["type"] == "content" {
@@ -320,7 +320,7 @@ pub struct Driver {
     /// stands for it, so no answer ends it: a silence does ([`Protocol::quiet`]), or Stop.
     own_turn: bool,
     tool_failure: Option<String>,
-    agent_temp_dir: Option<PathBuf>,
+    agent_temp_dir: PathBuf,
     /// Tool calls the agent started and has not ended.
     open_calls: HashSet<String>,
     next_rpc: u64,
@@ -385,7 +385,7 @@ impl Driver {
             prompted: None,
             own_turn: false,
             tool_failure: None,
-            agent_temp_dir: None,
+            agent_temp_dir: crate::process::child_temp_dir(&HashMap::new(), Path::new(start.cwd)),
             open_calls: HashSet::new(),
             next_rpc: 0,
             #[cfg(feature = "grok")]
@@ -1398,23 +1398,40 @@ impl Driver {
                 }
             }
             let (output, truncated) = cap(mcp_output.map_or_else(|| output.join("\n"), String::from));
+            let is_error = call.status == "failed";
+            let failure = if is_error
+                && !asked
+                && self.tool_failure.is_none()
+                && let Some(session_id) = self.session.as_deref()
+                && let Some(failure) = self.profile.tool_session_failure
+            {
+                failure(&call.raw_output, session_id, &self.agent_temp_dir)
+            } else {
+                None
+            };
             out.push(Out::Event(WbEvent::ToolResult {
                 id,
                 output,
                 images: Vec::new(),
-                is_error: call.status == "failed",
+                is_error,
                 truncated,
                 parent: None,
             }));
-        }
-        if !asked && let Some(raw) = update.get("rawOutput") {
-            self.cancel_on_tool_failure(raw, &mut out);
+            if let Some(text) = failure {
+                self.cancel_for_tool_failure(text, &mut out);
+            }
         }
         out
     }
 
     /// The agent asks before a tool runs.
     fn approve(&mut self, rpc: Value, params: &Value) -> Vec<Out> {
+        if self.tool_failure.is_some() {
+            if let Some(call) = params.pointer("/toolCall/toolCallId").and_then(Value::as_str) {
+                self.open_calls.remove(call);
+            }
+            return vec![Self::cancelled_approval(&rpc)];
+        }
         let call = params.get("toolCall").cloned().unwrap_or(Value::Null);
         self.own_output();
         let mut out = self.taken(true);
@@ -1613,7 +1630,7 @@ impl Protocol for Driver {
     }
 
     fn agent_temp_dir(&mut self, path: PathBuf) {
-        self.agent_temp_dir = Some(path);
+        self.agent_temp_dir = path;
     }
 
     fn session_mcp(&mut self, mcp: SessionMcp) {
