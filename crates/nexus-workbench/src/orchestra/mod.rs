@@ -6,6 +6,7 @@
 //! the host's launch and the spawn, so no host changes for it. The side pane's browser tools become a
 //! second toolset here later.
 
+pub mod actions;
 pub mod grant;
 pub mod http;
 pub(crate) use http::{CREW_INSTRUCTIONS, REPORT_INSTRUCTIONS, TERMINAL_INSTRUCTIONS};
@@ -104,6 +105,7 @@ impl AppToolAccess {
             Self::Full => tools,
             Self::SubsessionsOnly => Toolsets {
                 terminal: false,
+                app: false,
                 ..tools
             },
             Self::ReportOnly => Toolsets {
@@ -126,6 +128,9 @@ pub(crate) fn definitions(
     }
     if toolsets.terminal {
         listed.extend(crate::terminal::definitions(steers_mid_turn));
+    }
+    if toolsets.app {
+        listed.extend(actions::definitions());
     }
     listed
 }

@@ -78,7 +78,13 @@ pub(super) fn tool_output(raw: &Value) -> Option<&str> {
             return Some(text.strip_suffix('\r').unwrap_or(text));
         }
         Some(output)
-    } else if raw["error"].as_str() == Some("tool_execution_failed") {
+    } else {
+        tool_error_message(raw)
+    }
+}
+
+pub(super) fn tool_error_message(raw: &Value) -> Option<&str> {
+    if raw["error"].as_str() == Some("tool_execution_failed") {
         raw["message"].as_str()
     } else {
         None

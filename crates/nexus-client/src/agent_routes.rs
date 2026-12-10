@@ -173,6 +173,34 @@ pub fn mint_result(answer: Result<serde_json::Value, crate::Error>) -> (Mint, Ag
     }
 }
 
+/// Applies the mint result on a cloud machine. A refused mint stops the launch.
+pub fn mint_result_on_cloud_machine(
+    agent: crate::agent_entries::Agent,
+    answer: Result<serde_json::Value, crate::Error>,
+) -> (Mint, AgentKey) {
+    // Gateway uses the same not_found code for a disabled route and a missing agent session.
+    let resource_missing = matches!(
+        &answer,
+        Err(crate::Error::Core(error))
+            if error.status == 404
+                && !matches!(error.message.as_str(), "no such endpoint" | "HTTP 404")
+                && !error.message.eq_ignore_ascii_case("not found")
+    );
+    let result = mint_result_for(agent, answer);
+    let status = match result.0 {
+        Mint::MachineScope => 403,
+        Mint::Refused { status, .. } => status,
+        Mint::NotOffered if resource_missing => 404,
+        _ => return result,
+    };
+    (
+        Mint::Failed(format!(
+            "Nexus Gateway refused the session key for this cloud machine (HTTP {status}). Start a local session or ask your administrator to check session token access."
+        )),
+        AgentKey::None,
+    )
+}
+
 /// How long a session's agent link lives at most, should its server end without unlinking it.
 pub const SESSION_LINK_HOURS: u64 = nexus_credentials::agent_link::MAX_HOURS;
 

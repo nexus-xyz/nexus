@@ -19,7 +19,8 @@ mod cloud;
 mod code;
 mod code_media;
 mod code_run;
-mod command_tray;
+// The command tray (`crates/nexus-desktop-command-tray`), at its old `crate::command_tray` path.
+pub(crate) use nexus_desktop_command_tray as command_tray;
 mod editor_choice;
 mod gateway;
 mod inbox;

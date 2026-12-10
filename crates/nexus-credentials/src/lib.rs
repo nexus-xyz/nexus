@@ -5,6 +5,7 @@ use std::time::Duration;
 pub mod agent_link;
 pub mod agent_session;
 pub mod agent_tools;
+pub mod desktop_sign_in;
 pub mod github_setup;
 pub mod host_socket;
 pub mod loopback_grant;
@@ -30,10 +31,11 @@ pub enum Kind {
     AgentLink,
     MachineSshKey,
     LoopbackGrant,
+    DesktopSignIn,
 }
 
 impl Kind {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::MachineKey,
         Self::AgentSession,
         Self::AgentTools,
@@ -44,6 +46,7 @@ impl Kind {
         Self::AgentLink,
         Self::MachineSshKey,
         Self::LoopbackGrant,
+        Self::DesktopSignIn,
     ];
 
     pub fn parse(value: &str) -> Option<Self> {
@@ -62,6 +65,7 @@ impl Kind {
             Self::AgentLink => "agent-link",
             Self::MachineSshKey => "machine-ssh-key",
             Self::LoopbackGrant => "loopback-grant",
+            Self::DesktopSignIn => "desktop-sign-in",
         }
     }
 
@@ -77,6 +81,7 @@ impl Kind {
             Self::AgentLink => &agent_link::AgentLink,
             Self::MachineSshKey => &machine_ssh_key::MachineSshKey,
             Self::LoopbackGrant => &loopback_grant::LoopbackGrant,
+            Self::DesktopSignIn => &desktop_sign_in::DesktopSignIn,
         }
     }
 
