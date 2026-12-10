@@ -200,6 +200,28 @@ impl Shell for GpuiShell {
         }
     }
 
+    fn attach_pull_requests(&self, thread_id: &str, urls: &[String]) -> Changed {
+        if let Some(machine) = server_of(thread_id) {
+            let args = json!({ "threadId": thread_id, "urls": urls });
+            return crate::machines::get().pull_change(&machine, "wb_attach_pull_requests", args);
+        }
+        match service() {
+            Some(service) => service.attach_pull_requests(thread_id, urls),
+            None => on_workbench::attach_pull_requests(self.workbench(), thread_id, urls),
+        }
+    }
+
+    fn detach_pull_requests(&self, thread_id: &str, urls: &[String]) -> Changed {
+        if let Some(machine) = server_of(thread_id) {
+            let args = json!({ "threadId": thread_id, "urls": urls });
+            return crate::machines::get().pull_change(&machine, "wb_detach_pull_requests", args);
+        }
+        match service() {
+            Some(service) => service.detach_pull_requests(thread_id, urls),
+            None => on_workbench::detach_pull_requests(self.workbench(), thread_id, urls),
+        }
+    }
+
     fn queue(&self, thread_id: &str, text: &str) -> Changed {
         if let Some(machine) = server_of(thread_id) {
             let args = json!({ "threadId": thread_id, "text": text, "images": [] });

@@ -284,8 +284,10 @@ pub fn tools_mint_result_for(
     tools_mint_result(answer)
 }
 
-/// [`tools_mint_result_for`] on a cloud machine: Nexus's own agent never runs on the machine's key there. A route that
-/// is not offered, or a refused key, stops the launch, as a refused session key does ([`mint_result_on_cloud_machine`]).
+/// [`tools_mint_result_for`] on a cloud machine. A refused key stops the launch, as a refused session key does
+/// ([`mint_result_on_cloud_machine`]). A route that is not offered (Gateway's `NEXUS_AGENT_TOOLS_TOKENS` off, its
+/// default) keeps the launch's own key, as [`mint_result_on_cloud_machine`] keeps it for a session key: otherwise
+/// Nexus's agent stops on every cloud machine of a Gateway that has not turned the route on.
 pub fn tools_mint_result_on_cloud_machine(
     session: Option<&str>,
     answer: Result<serde_json::Value, crate::Error>,
@@ -294,8 +296,7 @@ pub fn tools_mint_result_on_cloud_machine(
     let why = match &result.0 {
         Mint::MachineScope => "HTTP 403".to_string(),
         Mint::Refused { status, .. } => format!("HTTP {status}"),
-        Mint::NotOffered => "the route is off".to_string(),
-        Mint::Minted | Mint::NotReached | Mint::Failed(_) => return result,
+        Mint::Minted | Mint::NotOffered | Mint::NotReached | Mint::Failed(_) => return result,
     };
     (
         Mint::Failed(format!(

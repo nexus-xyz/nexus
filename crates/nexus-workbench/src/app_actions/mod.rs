@@ -13,11 +13,14 @@
 //! notice, and `app.undo` replays the steps.
 //!
 //! A Confirm-tier action asks the person first, on a card in the calling session ([`confirm`]).
+//!
+//! A window-backed action runs in a Nexus window ([`window`]); with none open it is refused with `ui_unavailable`.
 
 mod confirm;
 mod owned;
 mod store;
 mod undo;
+pub mod window;
 
 use serde_json::{Map, Value, json};
 
@@ -30,6 +33,7 @@ pub use confirm::{ActionRequest, MAX_WAITING};
 pub use owned::Owned;
 pub(crate) use undo::Undos;
 pub use undo::{Notice, UNDO, done_text};
+pub use window::{WindowCall, WindowCommand, WindowRun};
 
 /// The most sessions or projects one call may change.
 pub const MAX_ITEMS: usize = 20;
@@ -63,6 +67,8 @@ pub type StoreRun = fn(&Workbench, &dyn Targets, &Map<String, Value>) -> Result<
 pub enum Runs {
     /// In the process that owns the session store, with no window needed.
     Store(StoreRun),
+    /// In a Nexus window: the runner checks the call and answers the command the window runs ([`window`]).
+    Window(WindowRun),
     /// Replays the undo steps an earlier change kept ([`Workbench::undo_app_action`]): it needs the calling session,
     /// so the tool runs it, not [`run_store`].
     Undo,
@@ -125,6 +131,13 @@ pub const CATALOG: &[Action] = &[
         args: store::no_args,
         tier: Tier::Read,
         runs: Runs::Store(store::project_list),
+    },
+    Action {
+        id: "window.read",
+        summary: "Read what the person's Nexus window shows: the open session or page, the side pane, the sidebar.",
+        args: window::read_args,
+        tier: Tier::Read,
+        runs: Runs::Window(window::read),
     },
     Action {
         id: "session.archive",
@@ -259,10 +272,23 @@ pub fn run_store(
     };
     match action.runs {
         Runs::Store(run) => run(workbench, targets, args),
+        Runs::Window(_) => Err(OrchError::new(
+            OrchCode::BadInput,
+            format!("{} runs in a window, through do_app_action.", action.id),
+        )),
         Runs::Undo => Err(OrchError::new(
             OrchCode::BadInput,
             "app.undo runs only through do_app_action.",
         )),
+    }
+}
+
+/// The arguments as one JSON object: none is an empty one.
+pub(crate) fn args_object(args: &Value) -> Result<Map<String, Value>, OrchError> {
+    match args {
+        Value::Object(args) => Ok(args.clone()),
+        Value::Null => Ok(Map::new()),
+        _ => Err(OrchError::new(OrchCode::BadInput, "The arguments are one JSON object.")),
     }
 }
 

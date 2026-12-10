@@ -104,7 +104,14 @@ fn run(workbench: &Workbench, caller: &str, args: &Map<String, Value>) -> Result
         // The person answers on a card; the agent hears the answer as a message.
         return workbench.ask_app_action(caller, action, args.clone());
     }
-    let outcome = app_actions::run_store(workbench, &Owned::new(workbench), action, args)?;
+    let targets = Owned::new(workbench);
+    let outcome = match action.runs {
+        // The window that shows the caller runs it; none open answers `ui_unavailable`.
+        Runs::Window(run) => {
+            app_actions::window::run_window(workbench, &targets, caller, run, &app_actions::args_object(args)?)?
+        }
+        _ => app_actions::run_store(workbench, &targets, action, args)?,
+    };
     if action.tier == Tier::Read || outcome.undo.is_empty() {
         // A read, or a change that changed nothing: nothing to show or undo.
         return Ok(json!({"status": "done", "result": outcome.result}));
