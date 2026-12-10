@@ -2385,9 +2385,9 @@ impl Workbench {
                     return Err(error);
                 }
             };
+            // The steer's row and the message's delivery are one write: see `send_parent_steer`.
             match self.steer_running_child(&parent, child_id, text, &root, pauses, id) {
-                Ok(seq) => {
-                    self.inbox_steered(child_id, id, seq)?;
+                Ok(_) => {
                     return Ok(SentMessage {
                         message_id: Some(id.0),
                         status: MessageStatus::Steered,
@@ -2419,12 +2419,23 @@ impl Workbench {
                 }
             }
         }
-        // A message that wakes an archived idle child brings it back, as a message from its parent always has.
-        if child.summary.archived {
+        // A message that wakes an archived idle child brings it back, as a message from its parent always has. The pump
+        // delivers only to a session that is not archived, so it comes back first, and is archived again when the
+        // inbox refuses the message.
+        let unarchived = child.summary.archived;
+        if unarchived {
             self.change(child_id, |record| record.summary.archived = false)?;
         }
         let child = self.reader().thread(child_id)?.unwrap_or(child);
-        let accepted = self.inbox_send(&parent, &child, text, &roots).await?;
+        let accepted = match self.inbox_send(&parent, &child, text, &roots).await {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                if unarchived && let Err(failed) = self.change(child_id, |record| record.summary.archived = true) {
+                    eprintln!("nexus-workbench: {child_id}: {failed}");
+                }
+                return Err(error);
+            }
+        };
         // The message that reached the limit pauses the whole tree: every session in it shows the pause.
         if pauses {
             self.show_result_resume_pause(&root);

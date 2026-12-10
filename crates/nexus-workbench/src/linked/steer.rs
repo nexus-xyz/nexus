@@ -121,10 +121,12 @@ impl Workbench {
         Ok(seq)
     }
 
-    /// The steer's `User` row seq.
+    /// The steer's `User` row seq. The row and its message's change to `delivered` are one transaction
+    /// ([`Workbench::log_inbox_delivery`]), so no restart finds a row that names a message still pending. A steer the
+    /// agent did not take puts the message back in the inbox and cancels the row, in one transaction too.
     fn send_parent_steer(&self, child_id: &str, text: String, from: Sender, inbox_id: InboxId) -> crate::Result<i64> {
         let live = self.live(child_id).ok_or(BUSY)?;
-        let row = self.append(
+        let row = self.log_inbox_delivery(
             child_id,
             WbEvent::User {
                 text: text.clone(),
@@ -138,14 +140,13 @@ impl Workbench {
             images: vec![],
             person: false,
         };
-        match self.begin_turn(child_id, &live, true, Some((say, row.seq)), false) {
-            Ok(true) => Ok(row.seq),
-            Ok(false) => {
-                self.append(child_id, WbEvent::QueueCancel { seq: row.seq })?;
-                Err(BUSY.into())
-            }
-            Err(error) => Err(self.not_taken(child_id, row.seq, error)),
-        }
+        let error = match self.begin_turn(child_id, &live, true, Some((say, row.seq)), false) {
+            Ok(true) => return Ok(row.seq),
+            Ok(false) => BUSY.to_string(),
+            Err(error) => error,
+        };
+        self.undeliver(child_id, &[inbox_id.0])?;
+        Err(error)
     }
 }
 
