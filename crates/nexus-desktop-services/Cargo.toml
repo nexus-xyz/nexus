@@ -56,6 +56,8 @@ objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSResponder",
 objc2-foundation = "0.3.2"
 objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "block2", "LAContext", "LAError"] }
 block2 = "0.6.1"
+# The Assistant's text cards (`contacts.rs`): this Mac's contacts, read on the Mac, through Contacts.
+objc2-contacts = { version = "0.3.2", default-features = false, features = ["std", "block2", "CNContact", "CNContactFetchRequest", "CNContactStore", "CNFetchRequest", "CNLabeledValue", "CNPhoneNumber"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Dictation from a chosen microphone (`dictation.rs`): PipeWire's ALSA device opened with the source's name.
