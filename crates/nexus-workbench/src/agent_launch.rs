@@ -798,8 +798,20 @@ pub async fn agent_tools_key_for(
     policy: SessionKeyPolicy,
 ) -> Result<Option<String>, String> {
     let body = agent_routes::tools_token_body(session);
-    let session = body.get("session").and_then(Value::as_str);
-    let answer = client.post(agent_routes::AGENT_TOOLS_TOKEN_PATH, body.clone()).await;
+    let sent = body.get("session").and_then(Value::as_str).map(String::from);
+    if let Some(dropped) = session.filter(|_| sent.is_none()) {
+        eprintln!(
+            "nexus-workbench: warning: {}: {dropped:?} is not a cloud session id; the tools key names no session",
+            label(agent)
+        );
+    } else if sent.is_none() && policy == SessionKeyPolicy::CloudMachine {
+        eprintln!(
+            "nexus-workbench: {}: this host knows no cloud session; the tools key names no session",
+            label(agent)
+        );
+    }
+    let session = sent.as_deref();
+    let answer = client.post(agent_routes::AGENT_TOOLS_TOKEN_PATH, body).await;
     if let (Some(session), Ok(answer)) = (session, &answer)
         && agent_routes::tools_key_session(answer).is_none()
     {

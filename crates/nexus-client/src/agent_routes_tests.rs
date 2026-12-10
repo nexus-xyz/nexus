@@ -317,13 +317,16 @@ fn a_tools_key_answer_without_its_session_names_no_session() {
         tools_mint_result_for(Some(SESSION), Ok(named.clone())),
         (Mint::Minted, Some("nxa_abc.def".into()))
     );
-    // A key for another session, or for one this host did not ask about, stops the launch.
+    // A request that named no session reads any answer as before.
+    assert_eq!(
+        tools_mint_result_for(None, Ok(named)),
+        (Mint::Minted, Some("nxa_abc.def".into()))
+    );
+    // A key for another session than the one the request named stops the launch.
     let other = json!({ "token": "nxa_abc.def", "tools": true, "session": "cs_other" });
-    for (session, answer) in [(Some(SESSION), other), (None, named)] {
-        let (mint, key) = tools_mint_result_for(session, Ok(answer));
-        assert!(matches!(mint, Mint::Failed(message) if message.contains("another session")));
-        assert_eq!(key, None);
-    }
+    let (mint, key) = tools_mint_result_for(Some(SESSION), Ok(other));
+    assert!(matches!(mint, Mint::Failed(message) if message.contains("another session")));
+    assert_eq!(key, None);
 }
 
 #[test]

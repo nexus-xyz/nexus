@@ -42,12 +42,15 @@ async fn the_tools_key_request_names_the_cloud_session_when_the_host_knows_it() 
     )
     .await;
     assert_eq!(key, Ok(Some("nxa_tools".into())));
+    // A request that names no session keeps the key, as before.
     let key = agent_tools_key_for(&client, SessionAgent::Nexus, None, SessionKeyPolicy::Local).await;
-    // The answer names a session this request did not: the launch stops.
-    assert!(matches!(key, Err(message) if message.contains("another session")));
+    assert_eq!(key, Ok(Some("nxa_tools".into())));
+    // An id that is not a cloud session's is not sent.
+    let key = agent_tools_key_for(&client, SessionAgent::Nexus, Some("t_thread"), SessionKeyPolicy::Local).await;
+    assert_eq!(key, Ok(Some("nxa_tools".into())));
     assert_eq!(
         *bodies.lock().expect("request bodies"),
-        [json!({ "session": SESSION }), json!({})]
+        [json!({ "session": SESSION }), json!({}), json!({})]
     );
     server.abort();
 }
@@ -87,4 +90,18 @@ async fn a_cloud_machine_refuses_the_launch_when_no_tools_key_is_offered() {
         assert_eq!(local, Ok(None), "{case}");
         server.abort();
     }
+}
+
+#[tokio::test]
+async fn an_answer_for_another_session_stops_the_launch() {
+    let other = json!({ "token": "nxa_tools", "tools": true, "session": "cs_other" });
+    let (client, _, server) = gateway(Some((200, other))).await;
+    for policy in [SessionKeyPolicy::CloudMachine, SessionKeyPolicy::Local] {
+        let key = agent_tools_key_for(&client, SessionAgent::Nexus, Some(SESSION), policy).await;
+        assert!(
+            matches!(&key, Err(message) if message.contains("another session")),
+            "{policy:?}: {key:?}"
+        );
+    }
+    server.abort();
 }

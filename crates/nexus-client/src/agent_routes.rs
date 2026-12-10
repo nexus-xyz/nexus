@@ -233,8 +233,9 @@ pub type AppLinkMaker = dyn Fn(&str) -> crate::Result<serde_json::Value> + Send 
 
 /// `POST`: the agent's tools key: what Nexus's own agent, the built-in `nexus` MCP server and a cloud machine's `nexus`
 /// CLI run on, in place of the launch's own key. Gateway answers `{ "token", "expiresAt", "tools": true, "routes" }`.
-/// The key names no session and reaches only the tool routes Gateway lists: pages, design systems, connector reads,
-/// who it is, the organization's settings, and model calls on no session. A connector change goes as the session's
+/// The key names the cloud session the request names ([`tools_token_body`]), or no session. It reaches only the tool
+/// routes Gateway lists: pages, design systems, connector reads, who it is, the organization's settings, and model
+/// calls on no session. A connector change goes as the session's
 /// agent link, which the key makes itself: Gateway lets it make only that link (`connectors.use`, a session link) and
 /// end only the links it made.
 pub const AGENT_TOOLS_TOKEN_PATH: &str = "/v1/agents/tools-token";
@@ -265,14 +266,15 @@ pub fn tools_key_session(answer: &serde_json::Value) -> Option<String> {
         .map(String::from)
 }
 
-/// [`tools_mint_result`] for a request that named `session`. An answer that names another session stops the launch.
+/// [`tools_mint_result`] for a request that named `session`. When the request named a session, an answer that names
+/// another session stops the launch. A request that named none reads the answer as [`tools_mint_result`] does.
 pub fn tools_mint_result_for(
     session: Option<&str>,
     answer: Result<serde_json::Value, crate::Error>,
 ) -> (Mint, Option<String>) {
     let named = answer.as_ref().ok().and_then(tools_key_session);
-    if let Some(named) = named.as_deref()
-        && session != Some(named)
+    if let (Some(session), Some(named)) = (session, named.as_deref())
+        && session != named
     {
         return (
             Mint::Failed("Nexus Gateway answered with a tools key for another session.".into()),

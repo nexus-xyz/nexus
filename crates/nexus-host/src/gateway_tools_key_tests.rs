@@ -123,17 +123,21 @@ fn nexus_request(url: &str) -> LaunchRequest {
 #[tokio::test]
 async fn the_nexus_agent_on_a_cloud_machine_asks_for_a_tools_key_that_names_its_session() {
     nexus_client::install_tls();
-    let dir = tempfile::tempdir().expect("host folder");
-    let tools = json!({ "token": "nxa_tools", "tools": true, "session": SESSION });
-    let (url, bodies, server) = gateway((200, tools)).await;
-    let host = cloud_host(&url, dir.path());
-    // The launch may still stop later (no `nexus` runtime here), but never on the tools key.
-    let launched = host.launch(nexus_request(&url)).await;
-    if let Err(message) = &launched {
-        assert!(!message.contains("tools key"), "{message}");
+    // A Gateway that repeats the session, and an older one that does not: both give the key.
+    let named = json!({ "token": "nxa_tools", "tools": true, "session": SESSION });
+    let older = json!({ "token": "nxa_tools", "tools": true });
+    for tools in [named, older] {
+        let dir = tempfile::tempdir().expect("host folder");
+        let (url, bodies, server) = gateway((200, tools.clone())).await;
+        let host = cloud_host(&url, dir.path());
+        // The launch may still stop later (no `nexus` runtime here), but never on the tools key.
+        let launched = host.launch(nexus_request(&url)).await;
+        if let Err(message) = &launched {
+            assert!(!message.contains("tools key"), "{tools}: {message}");
+        }
+        assert_eq!(*bodies.lock().expect("tools bodies"), [json!({ "session": SESSION })]);
+        server.abort();
     }
-    assert_eq!(*bodies.lock().expect("tools bodies"), [json!({ "session": SESSION })]);
-    server.abort();
 }
 
 #[tokio::test]
