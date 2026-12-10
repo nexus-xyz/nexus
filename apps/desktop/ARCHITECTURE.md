@@ -165,6 +165,9 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
    - `nexus-desktop-web` (`crates/nexus-desktop-web`): done, the first one. Web views in CEF and the web host process.
      `main.rs` names it `crate::web`. Its build script finds CEF's resources with the app's (`build/cef.rs`); the app's
      keeps the rpath. Its stand-in pages for the app's tests sit behind its `test-support` feature.
+   - `nexus-desktop-agents` (`crates/nexus-desktop-agents`): done. Each session agent's words and controls. `main.rs`
+     names it `crate::agents`. `PageId` went to the models crate first (what only the pages know of a page stays there
+     as `PageExt`), and the agent setup line went to `setup/agent.rs`. Its build script includes `build/held.rs`.
 5. The binary keeps `main`, the windows, the tray and the thin `Workspace` shell.
 
 How each move ships:
@@ -185,8 +188,9 @@ What the `ui` crate's move carried, beyond its imports. The next crates meet the
 
 - Translations. `rust_i18n::i18n!` builds one table per crate. The table is in `nexus-desktop-ui` (`i18n.rs`, on
   `apps/desktop/locales/`), and the app reads it through `i18n::tr`. Its test scans the app's `tr(` calls too.
-- Stand-in marks. `build/held.rs` stages the `held!` logos. Both build scripts include it: the `ui` crate's for its
-  `assets.rs`, the app's for `tray.rs` and the `ui` crate's `assets.rs`, so both crates see `cfg(nexus_marks_held)`.
+- Stand-in marks. `build/held.rs` stages the `held!` logos. Three build scripts include it: the `ui` crate's for its
+  `assets.rs`, the app's for `tray.rs` and the `ui` crate's `assets.rs`, and the `agents` crate's for the `ui` crate's
+  `assets.rs`, so each crate sees `cfg(nexus_marks_held)`. A feature crate whose tests check a mark adds the same.
 - Asset paths. The `ui` crate embeds `apps/desktop/assets/` with relative paths. `scripts/file_icons.py` writes the
   table's paths.
 

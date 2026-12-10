@@ -4,7 +4,7 @@ use chrono::{Local, TimeZone};
 use nexus_workbench::plans::PlanUsage;
 
 use super::Grok;
-use crate::agents::{AgentUi, PlanUsageDetails};
+use crate::{AgentUi, PlanUsageDetails};
 
 /// Explain when Grok fetched the number or how to check usage when it cannot be shown.
 pub(super) fn details(agent: &Grok, plan: &PlanUsage, now: i64) -> Option<PlanUsageDetails> {
