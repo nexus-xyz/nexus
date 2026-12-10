@@ -44,11 +44,83 @@ impl Sizing {
 pub(super) struct CachedComposer {
     view: AnyView,
     sizing: Rc<Sizing>,
+    marks: Rc<super::composer_marks::Marks>,
 }
 
 impl CachedComposer {
-    pub(super) fn new(view: AnyView, sizing: Rc<Sizing>) -> Self {
-        CachedComposer { view, sizing }
+    pub(super) fn new(view: AnyView, sizing: Rc<Sizing>, marks: Rc<super::composer_marks::Marks>) -> Self {
+        CachedComposer { view, sizing, marks }
+    }
+}
+
+/// The composer drawn as a plain child, where it draws its own looping marks (`composer_marks.rs`). It says so as it
+/// lays out, just before the composer draws: a view that only builds it and drops it changes nothing.
+pub(super) struct PlainComposer {
+    view: AnyView,
+    marks: Rc<super::composer_marks::Marks>,
+}
+
+impl PlainComposer {
+    pub(super) fn new(view: AnyView, marks: Rc<super::composer_marks::Marks>) -> Self {
+        PlainComposer { view, marks }
+    }
+}
+
+impl IntoElement for PlainComposer {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for PlainComposer {
+    type RequestLayoutState = AnyElement;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, AnyElement) {
+        self.marks.set_overlaid(false);
+        let mut element = self.view.clone().into_any_element();
+        (element.request_layout(window, cx), element)
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        element: &mut AnyElement,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        element.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        element: &mut AnyElement,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        element.paint(window, cx);
     }
 }
 
@@ -88,7 +160,10 @@ impl Element for CachedComposer {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, AnyElement) {
-        let changed = window.is_view_dirty(self.view.entity_id()) || window.is_refreshing();
+        // A composer last drawn elsewhere drew its looping marks itself; here it leaves them to their view.
+        self.marks.set_overlaid(true);
+        let changed =
+            window.is_view_dirty(self.view.entity_id()) || window.is_refreshing() || !self.marks.drawn_as_placed();
         let mut element = match self.sizing.height() {
             Some(height) if !changed => {
                 self.sizing.cached_at.set(Some(height));

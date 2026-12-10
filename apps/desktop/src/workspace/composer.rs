@@ -389,7 +389,14 @@ pub(super) fn queue_pill(
 }
 
 /// Stop: a 28px ring with a square, and an arc in `tone` turning on it while the work goes on (still when `still`).
-pub(super) fn stop_ring(id: &'static str, tone: Hsla, still: bool, palette: Palette) -> Stateful<Div> {
+/// With `marks`, a turning arc is left to the chat dock's marks view (`composer_marks.rs`), and only its place drawn.
+pub(super) fn stop_ring(
+    id: &'static str,
+    tone: Hsla,
+    still: bool,
+    marks: Option<&Rc<super::composer_marks::Marks>>,
+    palette: Palette,
+) -> Stateful<Div> {
     // The ring's own box (the border is drawn inside it), so the arc lies on the hairline, not beside it.
     let arc = svg()
         .path(crate::assets::STOP_ARC)
@@ -400,10 +407,15 @@ pub(super) fn stop_ring(id: &'static str, tone: Hsla, still: bool, palette: Pale
         .text_color(tone);
     let arc = if still {
         arc.into_any_element()
+    } else if let Some(marks) = marks {
+        let place = div().absolute().top(px(-1.)).left(px(-1.)).size(px(28.));
+        marks
+            .place(super::composer_marks::Mark::Arc, tone, place)
+            .into_any_element()
     } else {
         arc.with_animation(
             "stop-arc",
-            Animation::new(Duration::from_millis(1100))
+            Animation::new(super::composer_marks::ARC_TURN)
                 .repeat()
                 .with_max_fps(crate::motion::LOOP_FPS),
             |arc, delta| arc.with_transformation(Transformation::rotate(percentage(delta))),
@@ -538,6 +550,9 @@ pub(super) struct ComposerFrame {
     pub(super) text: Entity<gpui_kit::component::input::TextareaState>,
     /// The composer's height as it last drew, so the chat can draw it cached (`composer_cache.rs`).
     sizing: Rc<super::composer_cache::Sizing>,
+    /// Its looping marks, which the chat's dock paints in a view of their own (`composer_marks.rs`).
+    pub(super) marks: Rc<super::composer_marks::Marks>,
+    pub(super) marks_view: Entity<super::composer_marks::MarksView>,
 }
 
 impl ComposerFrame {
@@ -550,9 +565,12 @@ impl ComposerFrame {
     ) -> Self {
         let model = cx.new(|cx| ComposerState::new(&text, search, window, cx));
         let sizing = Rc::new(super::composer_cache::Sizing::default());
+        let marks = Rc::new(super::composer_marks::Marks::default());
+        let marks_view = cx.new(|_| super::composer_marks::MarksView::new(marks.clone()));
         let view = cx.new(|cx| ComposerView {
             workspace: workspace.downgrade(),
             sizing: sizing.clone(),
+            marks: marks.clone(),
             _state: cx.observe(&model, |_, _, cx| cx.notify()),
             _workspace_changed: cx.observe(workspace, |_, _, cx| cx.notify()),
         });
@@ -561,6 +579,8 @@ impl ComposerFrame {
             view,
             text,
             sizing,
+            marks,
+            marks_view,
         }
     }
 
@@ -596,13 +616,19 @@ impl ComposerFrame {
 
     /// The composer where a view puts it.
     pub(super) fn element(&self) -> AnyElement {
-        self.view.clone().into_any_element()
+        super::composer_cache::PlainComposer::new(self.view.clone().into(), self.marks.clone()).into_any_element()
     }
 
     /// The composer where a view puts it, cached on a frame where it did not change (`composer_cache.rs`): a streamed
-    /// token then draws the transcript and not the composer.
+    /// token then draws the transcript and not the composer. Place `marks_element` beside it, after it.
     pub(super) fn cached_element(&self) -> AnyElement {
-        super::composer_cache::CachedComposer::new(self.view.clone().into(), self.sizing.clone()).into_any_element()
+        super::composer_cache::CachedComposer::new(self.view.clone().into(), self.sizing.clone(), self.marks.clone())
+            .into_any_element()
+    }
+
+    /// The view that paints a cached composer's looping marks over it (`composer_marks.rs`). It takes no room.
+    pub(super) fn marks_element(&self) -> AnyElement {
+        self.marks_view.clone().into_any_element()
     }
 }
 
@@ -613,6 +639,8 @@ pub(super) struct ComposerView {
     workspace: WeakEntity<Workspace>,
     /// Its height as it last drew (`composer_cache.rs`).
     sizing: Rc<super::composer_cache::Sizing>,
+    /// Where it left its looping marks, when the chat's dock paints them (`composer_marks.rs`).
+    marks: Rc<super::composer_marks::Marks>,
     _state: Subscription,
     /// It draws from the Workspace's data, and a cached composer draws again only when told: any change to the
     /// Workspace tells it.
@@ -627,6 +655,7 @@ impl Render for ComposerView {
         let Some(workspace) = self.workspace.upgrade() else {
             return div().into_any_element();
         };
+        self.marks.begin();
         let composer = workspace.update(cx, |workspace, cx| {
             let palette = Palette::for_choice(workspace.theme, window.appearance());
             workspace.render_composer(palette, cx).into_any_element()
@@ -1067,13 +1096,13 @@ impl Workspace {
                                 cx.weak_entity(),
                             ))
                             .id("composer-text")
-                                .when_some(
-                                    match &self.view {
-                                        View::Code(_) => Some((self.code_pane.height() * 0.25).clamp(38., 240.)),
-                                        _ => None,
-                                    },
-                                    |area, height| area.max_h(px(height)).overflow_y_scroll(),
-                                ),
+                            .when_some(
+                                match &self.view {
+                                    View::Code(_) => Some((self.code_pane.height() * 0.25).clamp(38., 240.)),
+                                    _ => None,
+                                },
+                                |area, height| area.max_h(px(height)).overflow_y_scroll(),
+                            ),
                         )
                         .child(
                             composer_line_tools()
@@ -1313,6 +1342,13 @@ impl Workspace {
         let dot = div().size(px(6.)).flex_none().rounded_full().bg(tone);
         let dot = if still {
             dot.into_any_element()
+        } else if self.composer.marks.overlaid() {
+            // In the chat's dock the dot breathes in a view of its own, so its ticks keep the composer cached.
+            let place = div().size(px(6.)).flex_none();
+            self.composer
+                .marks
+                .place(super::composer_marks::Mark::Dot, tone, place)
+                .into_any_element()
         } else {
             dot.with_animation(
                 "composer-activity-dot",
@@ -1655,7 +1691,8 @@ impl Workspace {
             Some(activity) => (activity.kind.tone(palette), self.activity_still(activity, cx)),
             None => (palette.working(), cx.reduce_motion()),
         };
-        stop_ring("stop", tone, still, palette)
+        let marks = self.composer.marks.overlaid().then_some(&self.composer.marks);
+        stop_ring("stop", tone, still, marks, palette)
             .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
             .on_click(self.composer.ask(ComposerEvent::Stop))
             .into_any_element()

@@ -315,7 +315,7 @@ impl SideChat {
                 .on_click(cx.listener(|this, _, window, cx| this.send(true, window, cx))),
         );
         let mut stop = Some(
-            stop_ring("stop-side-chat", p.working(), cx.reduce_motion(), p)
+            stop_ring("stop-side-chat", p.working(), cx.reduce_motion(), None, p)
                 .debug_selector(|| "side-stop".into())
                 // The session's Stop title: what stopping does to this agent (`interrupt_title`).
                 .tooltip({
