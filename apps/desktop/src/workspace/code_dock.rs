@@ -1370,7 +1370,15 @@ impl Workspace {
             .children(self.render_continue_bar(view, palette, cx))
             .children(self.render_waiting_messages(palette, cx))
             .children(self.render_usage_warning(palette, cx))
-            .child(self.composer.element())
+            // Cached on a frame where it did not change, as in the chat's dock (`composer_cache.rs`): the session's
+            // output draws its transcript and not the composer. Its looping marks paint over it from their own view
+            // (`composer_marks.rs`); the box holds both, so the dock's gap stays one.
+            .child(
+                div()
+                    .w_full()
+                    .child(self.composer.cached_element())
+                    .child(self.composer.marks_element()),
+            )
             .into_any_element()
     }
 

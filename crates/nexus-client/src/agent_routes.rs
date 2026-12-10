@@ -17,10 +17,16 @@ pub fn conversation_children(conversation: &str) -> String {
 }
 
 /// `POST`: the coding agent's own key for one agent session, in place of the person's sign-in. Gateway answers
-/// `{ "token", "expiresAt" }`. The key reaches only that session's model calls and usage report.
+/// `{ "token", "expiresAt", "chatCompletions"? }`. The key reaches only that session's model calls and usage report,
+/// and Gateway's OpenAI-compatible chat route too when `chatCompletions` is `true` ([`CHAT_COMPLETIONS`]).
 pub fn agent_session_token(session: &str) -> String {
     format!("/v1/agents/sessions/{}/token", enc(session))
 }
+
+/// The field of an [`agent_session_token`] answer that says whether the key also reaches Gateway's OpenAI-compatible
+/// chat route (`POST /v1/chat/completions`), which OpenCode's provider calls. Only `true` counts: a Gateway that
+/// answers `false`, or names no such field, keeps that route to the launch's own key.
+pub const CHAT_COMPLETIONS: &str = "chatCompletions";
 
 /// The prefix of the key [`agent_session_token`] answers with.
 pub const AGENT_SESSION_TOKEN_PREFIX: &str = "nxa_";
@@ -40,7 +46,8 @@ pub enum AgentKey {
     /// The agent's own key for its session ([`agent_session_token`]).
     Session(String),
     /// The launch's own key (the sign-in's, or a cloud machine's): this Gateway mints no session key for it
-    /// ([`mint_result`]), or the agent calls routes a session key does not reach ([`key_without_session`]).
+    /// ([`mint_result`]), or the agent calls routes a session key does not reach ([`key_without_session`],
+    /// [`mint_result_for`]).
     SignIn,
     /// No key: the agent runs only on its own login and sends Nexus no usage.
     None,
@@ -76,18 +83,24 @@ impl AgentKey {
 }
 
 /// The key `agent` on `route` runs on without a session key; `None` when it runs on one, which the launch asks
-/// Gateway for ([`mint_result`]).
+/// Gateway for ([`mint_result_for`]).
 pub fn key_without_session(agent: crate::agent_entries::Agent, route: crate::agents::Route) -> Option<AgentKey> {
     use crate::agent_entries::Agent;
     use crate::agents::Route;
     match (agent, route) {
         // The key reaches their provider's API and the session's usage route, all they call with it.
         (Agent::Claude | Agent::Codex, _) => None,
-        // OpenCode's provider calls Gateway's OpenAI-compatible chat route, which a session key does not reach.
-        (Agent::Opencode, Route::Gateway) => Some(AgentKey::SignIn),
+        // OpenCode's provider calls Gateway's OpenAI-compatible chat route: it runs on the session key only where
+        // Gateway's answer says the key reaches that route ([`CHAT_COMPLETIONS`], [`mint_result_for`]).
+        (Agent::Opencode, Route::Gateway) => None,
         // On their own login they take no Nexus key.
         (Agent::Opencode, Route::Subscription) | (Agent::Antigravity | Agent::Grok, _) => Some(AgentKey::None),
     }
+}
+
+/// Whether `agent` calls Gateway's OpenAI-compatible chat route with its key ([`CHAT_COMPLETIONS`]).
+fn calls_chat_completions(agent: crate::agent_entries::Agent) -> bool {
+    agent == crate::agent_entries::Agent::Opencode
 }
 
 /// The code of the 403 a cloud machine's own key gets on a route outside its machine's reach.
@@ -102,6 +115,9 @@ pub enum Mint {
     /// A route Gateway does not offer (404 or 405, [`crate::Error::is_not_offered`]): session keys are off there. The
     /// launch's own key, as before.
     NotOffered,
+    /// An `nxa_` key that does not reach a route the agent calls: OpenCode's chat route, on a Gateway whose answer does
+    /// not say `chatCompletions: true` ([`CHAT_COMPLETIONS`]). The launch's own key, as before, quietly.
+    NotReached,
     /// 403 [`MACHINE_TOKEN_SCOPE`]: a cloud machine's key may not mint one. The launch's own key (the machine's).
     MachineScope,
     /// Any other 4xx: Gateway refused this key. The launch's own key.
@@ -115,7 +131,7 @@ impl Mint {
     /// The warning a launch that keeps its own key logs; `None` when there is nothing to say.
     pub fn warning(&self) -> Option<String> {
         match self {
-            Mint::Minted | Mint::NotOffered | Mint::Failed(_) => None,
+            Mint::Minted | Mint::NotOffered | Mint::NotReached | Mint::Failed(_) => None,
             Mint::MachineScope => Some(format!(
                 "a cloud machine may not mint the agent's session key (403 {MACHINE_TOKEN_SCOPE}); the agent runs on the machine's own sign-in"
             )),
@@ -235,7 +251,7 @@ pub fn tools_mint_result(answer: Result<serde_json::Value, crate::Error>) -> (Mi
 /// nothing to say.
 pub fn tools_warning(mint: &Mint) -> Option<String> {
     match mint {
-        Mint::Minted | Mint::NotOffered | Mint::Failed(_) => None,
+        Mint::Minted | Mint::NotOffered | Mint::NotReached | Mint::Failed(_) => None,
         Mint::MachineScope => Some(format!(
             "a cloud machine may not mint the agent's tools key (403 {MACHINE_TOKEN_SCOPE}); the tools run on the machine's own sign-in"
         )),
@@ -243,6 +259,23 @@ pub fn tools_warning(mint: &Mint) -> Option<String> {
             "Nexus Gateway refused the agent's tools key (HTTP {status}{}); the tools run on the launch's own sign-in",
             code.as_deref().map(|code| format!(" {code}")).unwrap_or_default()
         )),
+    }
+}
+
+/// [`mint_result`] for `agent`: a minted key that does not reach a route the agent calls with it (OpenCode's chat
+/// route, unless the answer says `chatCompletions: true`) is [`Mint::NotReached`], and the launch keeps its own key, so
+/// the agent never starts on a key its model calls would be refused with. Every other answer reads as [`mint_result`]
+/// reads it.
+pub fn mint_result_for(
+    agent: crate::agent_entries::Agent,
+    answer: Result<serde_json::Value, crate::Error>,
+) -> (Mint, AgentKey) {
+    let chat = answer
+        .as_ref()
+        .is_ok_and(|answer| answer.get(CHAT_COMPLETIONS) == Some(&serde_json::Value::Bool(true)));
+    match mint_result(answer) {
+        (Mint::Minted, _) if calls_chat_completions(agent) && !chat => (Mint::NotReached, AgentKey::SignIn),
+        read => read,
     }
 }
 

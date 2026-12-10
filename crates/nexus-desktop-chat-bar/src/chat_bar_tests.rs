@@ -14,7 +14,7 @@ fn the_bar_asks_from_the_desktop_surface_in_the_threads_conversation() {
     let mut pane = pane();
     pane.conversation = Some("c1".into());
     let call = pane.ask("Summarise this", Instant::now()).expect("asks");
-    let crate::agent::Call::Ask { body } = call else {
+    let nexus_desktop_models::agent::Call::Ask { body } = call else {
         panic!("an ask");
     };
     let body: serde_json::Value = serde_json::from_str(&body).expect("json");
@@ -67,4 +67,23 @@ fn the_bar_is_a_mac_feature() {
     if !cfg!(target_os = "macos") {
         assert!(!enabled());
     }
+}
+
+#[gpui_kit::test]
+fn the_shortcut_opens_nothing_until_the_app_hands_in_its_windows(cx: &mut gpui_kit::TestAppContext) {
+    cx.update(|cx| {
+        show(cx);
+        assert!(open(cx).is_none(), "no host yet");
+        install(
+            Host {
+                running: |_| false,
+                agent: |_| unreachable!("the windows are not up, so the bar asks nothing"),
+                conversation: |_| None,
+                open_answer: |_, _| {},
+            },
+            cx,
+        );
+        show(cx);
+        assert!(open(cx).is_none(), "the windows are not up");
+    });
 }

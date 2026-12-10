@@ -13,7 +13,8 @@ pub(crate) use nexus_desktop_agents as agents;
 pub(crate) use nexus_desktop_voice as voice;
 mod app_socket;
 mod backend;
-mod chat_bar;
+// The Mac chat bar (`crates/nexus-desktop-chat-bar`), at its old `crate::chat_bar` path.
+pub(crate) use nexus_desktop_chat_bar as chat_bar;
 mod cloud;
 mod code;
 mod code_media;
@@ -374,6 +375,8 @@ fn main() {
         let commands = tray::start(cx, window_at_launch);
         // Screen recordings for agents (macOS): the recorder, before the shortcut that starts it.
         record::start(cx);
+        // What the Mac chat bar takes from the windows, before the shortcut that opens it.
+        chat_bar::install(windows::chat_bar_host(), cx);
         // The global shortcuts and the login item (`prefs.rs`).
         prefs::start(cx);
         keep_awake::start(cx);

@@ -118,6 +118,17 @@ pub fn next_rest(angle: f32) -> f32 {
     ((angle - 1e-4).max(0.) / SIXTH).ceil() * SIXTH
 }
 
+/// Nexus's avatar: the F5 mark in one ink, still at rest and breathing while it thinks (A13·A). `id` keeps its turn,
+/// so a reply's mark eases to rest where the thinking one was. The Assistant's thread and the chat bar draw it.
+pub fn avatar(
+    id: impl Into<ElementId>,
+    size: f32,
+    thinking: bool,
+    palette: crate::palette::Palette,
+) -> impl IntoElement {
+    breathing_mark(id, size, palette.foreground).breathing(thinking)
+}
+
 /// The F5 mark breathing and turning, `size` pixels in one ink. `id` keeps its angle and its breath across frames.
 pub fn breathing_mark(id: impl Into<ElementId>, size: f32, color: Hsla) -> BreathingMark {
     BreathingMark {

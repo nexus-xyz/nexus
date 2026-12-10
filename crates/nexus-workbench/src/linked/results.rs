@@ -405,11 +405,45 @@ struct Slot {
 /// Results on their way and each parent's wait. In memory only: a restart starts with nothing on its way.
 #[derive(Debug, Default)]
 pub(crate) struct Links {
+    resuming: HashSet<String>,
     carried: HashMap<ResultKey, Carried>,
     slots: HashMap<String, Slot>,
     next: u64,
     /// What each parent's last answer listed as blocked: a wait returns early on a blocked set only when it changed.
     blocked: HashMap<String, Vec<(String, BlockReason)>>,
+}
+
+/// Shared by direct report delivery and sweeps. A slot lasts through the launch, and overflow stays queued.
+const MAX_CONCURRENT_RESULT_RESUMES: usize = 4;
+
+struct ResultResume {
+    workbench: Workbench,
+    id: String,
+}
+
+impl ResultResume {
+    fn try_start(workbench: &Workbench, id: &str) -> Option<Self> {
+        let mut links = workbench.links();
+        if links.resuming.len() >= MAX_CONCURRENT_RESULT_RESUMES || !links.resuming.insert(id.into()) {
+            return None;
+        }
+        Some(Self {
+            workbench: workbench.clone(),
+            id: id.into(),
+        })
+    }
+
+    async fn run(self) {
+        if let Err(error) = self.workbench.resume_results(&self.id).await {
+            eprintln!("nexus-workbench: {}: {error}", self.id);
+        }
+    }
+}
+
+impl Drop for ResultResume {
+    fn drop(&mut self) {
+        self.workbench.links().resuming.remove(&self.id);
+    }
 }
 
 impl Links {
@@ -881,8 +915,8 @@ impl Drop for ResultTurn {
                 }
             }
         }
-        if self.pauses && self.workbench.tree_paused(&self.root) {
-            self.workbench.emit_tree(&self.root);
+        if self.begun && self.pauses {
+            self.workbench.show_result_resume_pause(&self.root);
         } else if !self.taken.is_empty() {
             self.workbench.emit_summary(&self.parent);
         }
@@ -1266,7 +1300,7 @@ impl Workbench {
 
     // The ways.
 
-    /// Offers pending child results to the parent's open wait, idle run, or a run resumed after an idle reap.
+    /// Offers pending child results to the parent's open wait, idle run, or a newly resumed run.
     /// Otherwise they stay pending for the next offer or person message.
     pub(crate) fn offer_results(&self, parent_id: &str) {
         if let Err(error) = self.offer(parent_id) {
@@ -1275,6 +1309,9 @@ impl Workbench {
     }
 
     fn offer(&self, parent_id: &str) -> crate::Result<()> {
+        if self.shutting_down() {
+            return Ok(());
+        }
         let Some(parent) = self.reader().thread(parent_id)? else {
             return Ok(());
         };
@@ -1336,7 +1373,7 @@ impl Workbench {
         self.deliver(&parent, ready)
     }
 
-    /// Sends a result batch as one automatic turn. An idle-reaped parent resumes with the batch.
+    /// Sends a result batch as one automatic turn. An armed parent resumes with the batch.
     fn deliver(&self, parent: &ThreadRecord, results: Vec<SessionResult>) -> crate::Result<()> {
         let id = &parent.summary.id;
         let live = self.live(id);
@@ -1354,23 +1391,21 @@ impl Workbench {
                     begun => begun?,
                 };
             }
-        } else if self.can_resume_results(parent)? {
-            let this = self.clone();
-            let id = id.clone();
-            tokio::spawn(async move {
-                if let Err(error) = this.resume_results(&id).await {
-                    eprintln!("nexus-workbench: {id}: {error}");
-                }
-            });
+        } else if self.can_resume_results(parent)?
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+            && let Some(resume) = ResultResume::try_start(self, id)
+        {
+            runtime.spawn(resume.run());
         }
         Ok(())
     }
 
     pub(crate) fn can_resume_results(&self, parent: &ThreadRecord) -> crate::Result<bool> {
-        Ok(!parent.summary.archived
+        Ok(!self.shutting_down()
+            && !parent.summary.archived
             && parent.halt.is_none()
             && self.in_scope(&parent.scope)
-            && self.reader().was_idle_reaped(&parent.summary.id)?)
+            && self.reader().result_resume_armed(&parent.summary.id)?)
     }
 
     async fn resume_results(&self, id: &str) -> crate::Result<()> {
@@ -1394,11 +1429,7 @@ impl Workbench {
             {
                 *text = format!("{seed}{text}");
             }
-            let started = self.start(parent, say, batch.row, StartTurn::IdleResult, None).await;
-            if !matches!(started, Ok(true)) {
-                self.store().clear_idle_reaped(id)?;
-            }
-            batch.begun = started?;
+            batch.begun = self.start(parent, say, batch.row, StartTurn::IdleResult, None).await?;
         }
         Ok(())
     }
@@ -1440,8 +1471,17 @@ impl Workbench {
 
     /// An automatic turn reserved in the tree of `root` that no turn took.
     pub(super) fn give_back_turn(&self, root: &str) {
-        if let Some(tree) = self.trees().get_mut(root) {
-            tree.auto_turns = tree.auto_turns.saturating_sub(1);
+        let unpaused = {
+            let mut trees = self.trees();
+            let paused = self.paused_in(&trees, root);
+            if let Some(tree) = trees.get_mut(root) {
+                tree.auto_turns = tree.auto_turns.saturating_sub(1);
+            }
+            paused && !self.paused_in(&trees, root)
+        };
+        if unpaused {
+            self.arm_tree_result_resumes(root);
+            self.emit_tree(root);
         }
     }
 
@@ -1528,8 +1568,8 @@ impl Workbench {
 
     /// The cursor of each child whose result `parent_id` read by `way`: raised to that result, and the result no longer
     /// on its way. The cursor is saved first, so a crash between the two loses nothing.
-    fn confirm(&self, parent_id: &str, way: &Way) -> bool {
-        let (read, confirmed_all) = {
+    fn confirm(&self, parent_id: &str, way: &Way) {
+        let read = {
             let mut links = self.links();
             let candidates: Vec<_> = links
                 .carried
@@ -1538,9 +1578,8 @@ impl Workbench {
                 .map(|(key, carried)| (key.clone(), carried.seq))
                 .collect();
             if candidates.is_empty() {
-                return false;
+                return;
             }
-            let expected = candidates.len();
             let mut read = Vec::new();
             {
                 let store = self.store();
@@ -1571,14 +1610,12 @@ impl Workbench {
             {
                 links.slots.remove(parent_id);
             }
-            let confirmed_all = read.len() == expected;
-            (read, confirmed_all)
+            read
         };
         for child in &read {
             self.emit_summary(child);
         }
         self.emit_summary(parent_id);
-        confirmed_all
     }
 
     /// Everything on its way to `parent_id` goes back to pending, and its wait ends: an interrupt, the end of its
@@ -1664,7 +1701,7 @@ impl Workbench {
     pub(crate) fn turn_ended(&self, thread_id: &str, live: &Live, row: Option<i64>, status: TurnStatus) {
         if let Some(row) = row {
             if status == TurnStatus::Completed {
-                self.read_logged(thread_id, live, row);
+                self.read_logged(thread_id, row);
             } else if status == TurnStatus::Error && live.idle_result_seq == Some(row) {
                 self.clear_result_resume(thread_id);
             }
@@ -1702,10 +1739,8 @@ impl Workbench {
     }
 
     /// The agent read the message logged as `seq`: the results it carried are confirmed.
-    pub(crate) fn read_logged(&self, thread_id: &str, live: &Live, seq: i64) {
-        if self.confirm(thread_id, &Way::Message(seq)) && live.idle_result_seq == Some(seq) {
-            self.clear_result_resume(thread_id);
-        }
+    pub(crate) fn read_logged(&self, thread_id: &str, seq: i64) {
+        self.confirm(thread_id, &Way::Message(seq));
     }
 
     /// Whether the session has an answered wait whose receipt a tool result could confirm.
@@ -1731,31 +1766,23 @@ impl Workbench {
 
     /// The session's run ended (its process exited, or its launch failed): what was on its way to it goes back, and as
     /// a child it is done.
-    pub(crate) fn run_ended(&self, thread_id: &str, live: &Arc<Live>, resend: Option<i64>, idle_reaped: bool) {
+    pub(crate) fn run_ended(&self, thread_id: &str, live: &Arc<Live>, resend: Option<i64>, offer_after_idle: bool) {
         self.cut_ways_except(thread_id, resend);
         if self.unregister(thread_id, live) {
             self.child_moved(thread_id);
-            if idle_reaped {
+            if offer_after_idle {
                 self.offer_results(thread_id);
             }
         }
     }
 
-    pub(crate) fn clear_result_resume(&self, id: &str) {
-        if let Err(error) = self.store().clear_idle_reaped(id) {
-            eprintln!("nexus-workbench: {id}: {error}");
-        }
-    }
-
     pub(crate) fn cancel_result_resume(&self, id: &str, seq: i64) {
-        self.clear_result_resume(id);
         if let Err(error) = self.append(id, WbEvent::QueueCancel { seq }) {
             eprintln!("nexus-workbench: {id}: {error}");
         }
         self.release_message(id, seq);
         if let Ok(root) = self.record(id).and_then(|record| self.root_of(&record)) {
             self.give_back_turn(&root);
-            self.emit_tree(&root);
         }
     }
 
@@ -1793,7 +1820,7 @@ impl Workbench {
         })
     }
 
-    /// Lets expired owed turns go and retries child results for live and idle-reaped parents.
+    /// Lets expired owed turns go and retries child results for live and armed parents.
     pub(crate) fn sweep_links(&self) {
         for (id, live) in self.all_live() {
             let expired = {
@@ -1811,7 +1838,7 @@ impl Workbench {
             }
             self.offer_results(&id);
         }
-        match self.reader().idle_reaped_parents_with_results(&self.config().scope) {
+        match self.reader().armed_parents_with_results(&self.config().scope) {
             Ok(parents) => {
                 for id in parents.into_iter().filter(|id| !self.is_live(id)) {
                     self.offer_results(&id);
@@ -2079,6 +2106,9 @@ impl Workbench {
                 .entry(parent_id.into())
                 .or_default() += 1;
             paused = !before && self.paused_in(&trees, &root);
+            if paused {
+                self.clear_tree_result_resumes(&root);
+            }
         }
         // The wait that reached the limit pauses the whole tree: every session in it shows the pause.
         if paused {
@@ -2298,7 +2328,7 @@ impl Workbench {
             check_children_limit()?;
         }
         let root = self.root_of(&parent)?;
-        let (delivery, pauses) = loop {
+        let (delivery, mut pauses) = loop {
             let mut trees = self.trees();
             if self.paused_in(&trees, &root) {
                 return refuse(OrchCode::Paused, super::PAUSED);
@@ -2330,7 +2360,9 @@ impl Workbench {
                     }
                     // Its turn ended or it began to stop meanwhile: the steer gave the turn back. Queue it instead.
                     Err(error) if error.code == OrchCode::Busy => {
-                        self.trees().entry(root.clone()).or_default().auto_turns += 1;
+                        let mut trees = self.trees();
+                        trees.entry(root.clone()).or_default().auto_turns += 1;
+                        pauses = self.paused_in(&trees, &root);
                         MessageStatus::Queued
                     }
                     Err(error) => return Err(error),
@@ -2371,7 +2403,7 @@ impl Workbench {
         };
         // The message that reached the limit pauses the whole tree: every session in it shows the pause.
         if pauses {
-            self.emit_tree(&root);
+            self.show_result_resume_pause(&root);
         }
         Ok(SentMessage { message_id, status })
     }
