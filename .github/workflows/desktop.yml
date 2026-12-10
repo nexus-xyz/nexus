@@ -24,7 +24,7 @@ env:
   DESKTOP_CRATES: >-
     -p nexus-desktop-gpui -p nexus-desktop-ui -p nexus-desktop-services -p nexus-desktop-models -p nexus-desktop-web
     -p nexus-desktop-agents -p nexus-desktop-voice -p nexus-desktop-chat-bar -p nexus-desktop-command-tray
-    -p nexus-desktop-rich-text -p nexus-desktop-keep-awake
+    -p nexus-desktop-rich-text -p nexus-desktop-keep-awake -p nexus-desktop-setup
   # No debuginfo: with it, the test binaries filled the runner's disk and the linker died with SIGBUS (signal 7).
   CARGO_PROFILE_DEV_DEBUG: 0
 
