@@ -1,4 +1,4 @@
-//! An agent's window commands (`shell.rs`, `windows/agent.rs`): which window takes one, and what `window.read` tells.
+//! An agent's window commands (`dispatch.rs`, `windows/agent.rs`): which window takes one, and what `window.read` tells.
 
 use nexus_workbench::app_actions::WindowCommand;
 use serde_json::json;
@@ -77,7 +77,7 @@ fn window_read_tells_the_open_session_the_side_pane_and_the_sidebar(cx: &mut Tes
 
 #[test]
 fn a_settings_view_reads_as_its_address_and_a_page_as_its_path() {
-    let computer = super::shell::view_state(&View::Settings(SettingsSection::Page(PageId::DesktopApp)));
+    let computer = super::dispatch::view_state(&View::Settings(SettingsSection::Page(PageId::DesktopApp)));
     assert_eq!(computer["kind"], "settings");
     assert!(
         computer["section"]
@@ -86,7 +86,7 @@ fn a_settings_view_reads_as_its_address_and_a_page_as_its_path() {
         "{computer}"
     );
     assert_eq!(
-        super::shell::view_state(&View::Page(PageId::Usage)),
+        super::dispatch::view_state(&View::Page(PageId::Usage)),
         json!({"kind": "page", "page": "usage"})
     );
 }
