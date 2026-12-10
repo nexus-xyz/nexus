@@ -151,8 +151,9 @@ mod tests {
 
     #[test]
     fn uses_the_local_plan_profiles_when_opening_acp_sessions() {
-        let agy_home = PathBuf::from("/synthetic/plan-tier-test/agy");
-        let grok_home = PathBuf::from("/synthetic/plan-tier-test/grok");
+        let root = std::env::temp_dir().join("nexus-plan-tier-profile-test");
+        let agy_home = root.join("agy");
+        let grok_home = root.join("grok");
         let env = HashMap::from([
             ("HOME".to_string(), agy_home.to_string_lossy().into_owned()),
             ("GROK_HOME".to_string(), grok_home.to_string_lossy().into_owned()),
