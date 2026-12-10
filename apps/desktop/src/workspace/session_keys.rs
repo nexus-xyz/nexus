@@ -542,6 +542,7 @@ pub(super) mod tests {
             source: None,
             crew: Default::default(),
             start_choices: Vec::new(),
+            action_requests: Vec::new(),
             id: id.into(),
             title: id.into(),
             status: crate::code::Status::Idle,

@@ -127,6 +127,7 @@ pub(super) struct CodeView {
     /// This session's `/compact` state (`compaction.rs`).
     pub compaction: super::compaction::State,
     pub start_card: super::session_start::StartCard,
+    pub action_card: super::action_card::ActionCard,
     pub blocks: Vec<Block>,
     /// The event each block starts at (`code::Transcript::starts`).
     pub starts: Vec<i64>,
@@ -282,6 +283,7 @@ impl CodeView {
             id,
             compaction: Default::default(),
             start_card: super::session_start::StartCard::new(cx),
+            action_card: super::action_card::ActionCard::new(cx),
             blocks: Vec::new(),
             texts: Vec::new(),
             starts: Vec::new(),
@@ -3373,6 +3375,12 @@ impl Workspace {
             && let Some(choice) = session.start_choices.first()
         {
             return self.render_session_start(view, choice, session.start_choices.len(), palette, cx);
+        }
+        // An agent's request that asks the person first (`action_card.rs`), after the session-start card.
+        if let Some(session) = self.code_session()
+            && let Some(request) = session.action_requests.first()
+        {
+            return self.render_action_request(view, request, session.action_requests.len(), palette, cx);
         }
         // A request for a secret comes before the agent's questions, as in the Nexus app.
         if let Some(request) = self.open_secret_request() {
