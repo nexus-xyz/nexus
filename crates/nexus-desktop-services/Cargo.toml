@@ -23,6 +23,8 @@ nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 nexus-desktop-mcp = { path = "../nexus-desktop-mcp" }
 nexus-resources = { path = "../nexus-resources" }
 nexus-desktop-updates = { path = "../nexus-desktop-updates", features = ["net"] }
+# The agent sandbox's restricted token (Windows) and PR_SET_DUMPABLE (Linux), in src/agent_sandbox.rs.
+nexus-process-tree = { path = "../nexus-process-tree" }
 keyring = "=4.2.0"
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 serde = { version = "1", features = ["derive"] }
