@@ -329,6 +329,54 @@ fn ids_are_one_to_the_cap_and_arguments_are_one_object() {
         .expect("archived");
 }
 
+/// Every list an action takes is capped at [`MAX_ITEMS`] in its schema, and its runner refuses more, before it looks
+/// anything up.
+#[test]
+fn every_runner_refuses_more_than_the_cap() {
+    let bench = bench();
+    let mut capped = 0;
+    for action in CATALOG {
+        let schema = (action.args)();
+        let Some(properties) = schema["properties"].as_object() else {
+            continue;
+        };
+        for (name, property) in properties {
+            if property["type"] != "array" {
+                continue;
+            }
+            assert_eq!(property["maxItems"], MAX_ITEMS, "{}: {name} has no cap", action.id);
+            let Runs::Store(_) = action.runs else { continue };
+            let mut args = serde_json::Map::new();
+            for required in schema["required"].as_array().into_iter().flatten() {
+                let required = required.as_str().expect("a name");
+                let value = match properties[required]["type"].as_str() {
+                    Some("boolean") => json!(true),
+                    Some("integer" | "number") => json!(1),
+                    _ => json!("x"),
+                };
+                args.insert(required.into(), value);
+            }
+            // A snooze needs one of minutes or until_ms; neither is required alone.
+            if properties.contains_key("minutes") {
+                args.insert("minutes".into(), json!(1));
+            }
+            let many: Vec<String> = (0..=MAX_ITEMS).map(|n| format!("id{n}")).collect();
+            args.insert(name.clone(), json!(many));
+            let refused = bench.run(action.id, Value::Object(args)).expect_err("refused");
+            assert_eq!(refused.code, OrchCode::BadInput, "{}", action.id);
+            assert!(
+                refused.message.contains(&format!("1 to {MAX_ITEMS}")),
+                "{}: {}",
+                action.id,
+                refused.message
+            );
+            capped += 1;
+        }
+    }
+    // session archive, restore, pin, snooze; project pin, archive, restore.
+    assert_eq!(capped, 7);
+}
+
 #[test]
 fn a_snooze_ends_after_minutes_or_at_a_time_and_zero_wakes() {
     let now = 1_000_000;

@@ -127,6 +127,7 @@ impl Workspace {
             .map(|project| project.name.clone())
             .or_else(|| project.map(|project| project.name.clone()))
             .unwrap_or_default();
+        let local = remote.is_none();
         let computer = remote
             .map(|id| {
                 crate::machines::get()
@@ -151,35 +152,86 @@ impl Workspace {
             .or_else(|| project.and_then(|project| project.branch.clone()));
         let (services, ports) = state.crew.as_ref().map(environment::live_services).unwrap_or_default();
         let payer = environment::payer(summary.via, summary.agent);
-        let mut lines: Vec<AnyElement> = environment::environment_lines(&environment::Environment {
+        // A local path reads from home (`~`); a server's path stays whole, since its home is not this one.
+        let folder = if local {
+            crate::pages::desktop_app::tilde(&folder)
+        } else {
+            folder
+        };
+        let removed = summary.worktree.as_ref().is_some_and(|worktree| worktree.removed);
+        let rows = environment::environment_rows(&environment::Environment {
             computer: &computer,
             folder: &folder,
             branch: branch.as_deref(),
-            removed: summary.worktree.as_ref().is_some_and(|worktree| worktree.removed),
+            removed,
             services: &services,
             ports: &ports,
             payer: &payer,
-        })
-        .into_iter()
-        .map(IntoElement::into_any_element)
-        .collect();
+        });
+        let mut grid = v_flex().w_full().gap_1();
+        for (field, value) in rows {
+            use environment::Field;
+            use gpui_kit::assets::IconName as Lucide;
+            let icon = match field {
+                Field::Computer => Some(Lucide::Laptop),
+                Field::Folder => Some(Lucide::Folder),
+                Field::Branch => Some(Lucide::GitBranch),
+                _ => None,
+            };
+            let quiet = field == Field::Worktree || (field == Field::Folder && removed);
+            let copy = field.copyable().then(|| {
+                let text = value.clone();
+                let tip = match field {
+                    Field::Branch => "Copy branch",
+                    _ => "Copy path",
+                };
+                crate::workspace::sidebar::small_button(
+                    SharedString::from(format!("agents-copy-{}", field.label())),
+                    Lucide::Copy,
+                    p,
+                )
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
+                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
+            });
+            let value = fact_parts::grid_value(icon, value, field.copyable(), quiet, p).children(copy);
+            grid = grid.child(fact_parts::grid_row(field.label(), value, p));
+        }
         if let Some(url) = summary
             .worktree
             .as_ref()
             .and_then(|worktree| worktree.pull_request.clone())
         {
-            lines.push(
-                div()
-                    .id("agents-pull-request")
-                    .text_color(p.strong)
-                    .cursor_pointer()
-                    .child("Pull request ↗")
-                    .on_click(move |_, _, cx| crate::external_link::open(&url, cx))
-                    .into_any_element(),
-            );
+            let label = environment::pull_request_label(&url);
+            let value = h_flex()
+                .id("agents-pull-request")
+                .flex_1()
+                .min_w(px(0.))
+                .gap(px(6.))
+                .cursor_pointer()
+                .child(
+                    crate::pages::ui::icon(gpui_kit::assets::IconName::GitPullRequest, p.icon)
+                        .size(px(14.))
+                        .flex_none(),
+                )
+                .child(div().flex_1().min_w(px(0.)).truncate().child(label))
+                .child(
+                    crate::pages::ui::icon(gpui_kit::assets::IconName::ArrowUpRight, p.icon)
+                        .size(px(14.))
+                        .flex_none(),
+                )
+                .on_click(move |_, _, cx| crate::external_link::open(&url, cx));
+            grid = grid.child(fact_parts::grid_row("Pull request", value, p));
         }
-        let name = div().truncate().child(name).into_any_element();
-        body = body.child(self.agent_fact("Environment", name, None, lines, p, cx));
+        let lines = vec![grid.into_any_element()];
+        let head = div()
+            .truncate()
+            .child(if name.is_empty() {
+                computer.clone()
+            } else {
+                format!("{name} · {computer}")
+            })
+            .into_any_element();
+        body = body.child(self.agent_fact("Environment", head, None, lines, p, cx));
         let lines: Vec<AnyElement> = vec![
             format!("Model · {}", summary.model.as_deref().unwrap_or("Organization default")).into_any_element(),
             format!(
