@@ -6,8 +6,9 @@
 //!
 //! The agent's names are what Claude Code reported when it started (its `commands` event, kept in the session's log):
 //! a session whose agent has not started yet borrows the list from the latest session of the same agent in its project
-//! on this computer, else in any project here (`recent_sources`), so its skills show before the first message. Codex
-//! reports none.
+//! on this computer, else in any project here (`recent_sources`), so its skills show before the first message. It reads
+//! that list again at each new "/" (`slash_recent.rs`), so a skill added while the app runs shows too. Codex reports
+//! none.
 //!
 //! Nexus commands run local controls or typed session commands. Side chats remain separate work. `/name <name>` sets the
 //! open session's unique name through the same update as the store's other session changes, `/name --clear` clears it
@@ -27,6 +28,7 @@ use super::code_dock::Menu;
 use super::new_code::LaunchMenu;
 use super::settings_view::SettingsSection;
 use super::side_pane::Tool;
+use super::slash_recent::{self, RecentKey};
 use super::{View, Workspace};
 use crate::code::CodeProject;
 use crate::palette::Palette;
@@ -202,11 +204,13 @@ pub(super) struct SlashState {
     recent: Recent,
 }
 
-/// The commands borrowed for one project and agent, read once on the first "/" typed.
+/// The commands borrowed for one project and agent, read again at each new "/" typed (`slash_recent.rs`).
 #[derive(Default)]
 struct Recent {
-    key: Option<(Option<String>, SessionAgent)>,
+    key: Option<RecentKey>,
     commands: Option<Vec<String>>,
+    /// The composer had a "/" at its last edit: the next "/" after it loses them reads again.
+    typed: bool,
     /// Keeps the read alive: dropping it cancels the read.
     _read: Option<Task<()>>,
 }
@@ -533,21 +537,22 @@ impl Workspace {
         (!rows.is_empty()).then_some((slash, rows))
     }
 
-    /// A "/" typed in a session that has not started: read the commands it borrows (`recent_sources`), once per
-    /// project and agent, away from the UI thread. The composer draws again when they land.
+    /// A "/" typed in a session that has not started: read the commands it borrows (`recent_sources`) away from the UI
+    /// thread, at each new "/" (`slash_recent::refresh`), so skills added since the last read show. The composer draws
+    /// again when they land.
     pub(super) fn slash_recent_typed(&mut self, cx: &mut Context<Self>) {
         let fresh = match &self.view {
             View::NewCode => true,
             View::Code(view) => view.is_draft(),
             _ => false,
         };
-        if !fresh || !self.composer.text.read(cx).value().contains('/') {
-            return;
-        }
+        let typed = fresh && self.composer.text.read(cx).value().contains('/');
+        let was_typed = std::mem::replace(&mut self.slash.recent.typed, typed);
         let key = (self.code_form.project.clone(), self.code_form.agent);
-        if self.slash.recent.key.as_ref() == Some(&key) {
-            return;
-        }
+        let clear = match slash_recent::refresh(self.slash.recent.key.as_ref(), &key, was_typed, typed) {
+            slash_recent::Refresh::Keep => return,
+            slash_recent::Refresh::Read { clear } => clear,
+        };
         let Some(reader) = self.code.as_ref().map(crate::code::CodeStore::reader) else {
             return;
         };
@@ -567,11 +572,12 @@ impl Workspace {
                 this.composer.edit(cx, |_, cx| cx.notify());
             });
         });
-        self.slash.recent = Recent {
-            key: Some(key),
-            commands: None,
-            _read: Some(read),
-        };
+        let recent = &mut self.slash.recent;
+        if clear {
+            recent.commands = None;
+        }
+        recent.key = Some(key);
+        recent._read = Some(read);
     }
 
     fn slash_active(&self, query: &str, rows: usize) -> usize {

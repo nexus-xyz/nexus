@@ -836,6 +836,7 @@ impl Workspace {
                     || matches!(&self.view, View::Code(view) if view.is_draft() && view.id == *draft)
             }
             CodeEvent::Cloned(_) => self.cloning(cx),
+            CodeEvent::AppAction(notice) => matches!(&self.view, View::Code(view) if view.id == notice.thread_id),
             _ => false,
         }
     }
@@ -931,6 +932,7 @@ impl Workspace {
             match event {
                 CodeEvent::Changed | CodeEvent::Streamed => {}
                 CodeEvent::TurnEnded(id) => self.update_followed_share(&id, cx),
+                CodeEvent::AppAction(notice) => self.show_app_action(notice, cx),
                 // The draft view takes the session's id in place; with it closed, the session only joins the list.
                 CodeEvent::Created { draft, id } => {
                     if self.local_mode.starts.remove(&draft).is_some() {

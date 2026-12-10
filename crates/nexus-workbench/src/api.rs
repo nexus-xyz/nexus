@@ -207,6 +207,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_project_orchestration_set",
     "wb_session_start_preference_set",
     "wb_session_start_answer",
+    "wb_app_action_undo",
     "wb_project_setup_set",
     "wb_project_scripts",
     "wb_project_scripts_set",
@@ -1301,6 +1302,15 @@ impl Api {
                     self.wb
                         .answer_session_start(&a.thread_id, &a.request_id, a.choice, a.remember),
                 )
+            }
+            "wb_app_action_undo" => {
+                #[derive(Deserialize)]
+                struct Args {
+                    token: String,
+                }
+                let a: Args = args_of(name, args)?;
+                let wb = self.wb.clone();
+                blocking(move || wb.undo_app_action(&a.token, None).map_err(|error| error.message)).await
             }
             "wb_approve" => {
                 let a: ApproveArgs = args_of(name, args)?;

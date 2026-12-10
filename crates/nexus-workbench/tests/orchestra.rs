@@ -811,8 +811,10 @@ async fn speaks_mcp_over_json_rpc() {
         .flatten()
         .filter_map(|tool| tool["name"].as_str().map(|name| format!("mcp__nexus_app__{name}")))
         .collect();
+    // A root session also gets the app actions, after the crew's tools.
     let all: Vec<String> = nexus_workbench::orchestra::tools::NAMES
         .iter()
+        .chain(nexus_workbench::orchestra::actions::NAMES.iter())
         .map(|name| format!("mcp__nexus_app__{name}"))
         .collect();
     assert_eq!(names, all);
@@ -1072,7 +1074,11 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                     "--mcp-config={{\"mcpServers\":{{\"nexus_app\":{{\"type\":\"http\",\"url\":\"{url}\",\
                      \"headers\":{{\"Authorization\":\"Bearer ${{NEXUS_APP_MCP_TOKEN}}\"}}}}}}}}"
                 );
-                let allowed = format!("--allowedTools={}", allowed_tools().join(","));
+                // A root session runs the app actions without a prompt too.
+                let allowed = format!(
+                    "--allowedTools={},mcp__nexus_app__find_app_action,mcp__nexus_app__do_app_action",
+                    allowed_tools().join(",")
+                );
                 assert_eq!(launch.args[launch.args.len() - 2..], [config, allowed]);
                 assert_eq!(launch.env("MCP_TOOL_TIMEOUT"), Some("660000"));
             }
