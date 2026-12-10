@@ -18,6 +18,7 @@ const CEF_SANDBOX: &str = "NEXUS_CEF_SANDBOX";
 #[cfg(debug_assertions)]
 const DEBUG_DRIVER: &str = "NEXUS_DEBUG_DRIVER";
 const DESKTOP_APP_ID: &str = "NEXUS_DESKTOP_APP_ID";
+const DESKTOP_BOTTOM_PANEL: &str = "NEXUS_DESKTOP_BOTTOM_PANEL";
 const DESKTOP_GUEST: &str = "NEXUS_DESKTOP_GUEST";
 const DESKTOP_GUEST_TURNSTILE_TOKEN: &str = "NEXUS_DESKTOP_GUEST_TURNSTILE_TOKEN";
 const DESKTOP_IDE_BETA: &str = "NEXUS_DESKTOP_IDE_BETA";
@@ -74,6 +75,7 @@ pub const NAMES: &[&str] = &[
     #[cfg(debug_assertions)]
     DEBUG_DRIVER,
     DESKTOP_APP_ID,
+    DESKTOP_BOTTOM_PANEL,
     DESKTOP_GUEST,
     DESKTOP_GUEST_TURNSTILE_TOKEN,
     DESKTOP_IDE_BETA,
@@ -128,6 +130,11 @@ fn is(name: &str, expected: &str) -> bool {
 /// IDE mode is off until the person opts in at launch.
 pub fn ide_beta_enabled() -> bool {
     is(DESKTOP_IDE_BETA, "on")
+}
+
+/// The bottom panel holds the terminals only when the person opts in at launch.
+pub fn bottom_panel_enabled() -> bool {
+    is(DESKTOP_BOTTOM_PANEL, "on")
 }
 
 /// A path setting: unset or empty means none.
