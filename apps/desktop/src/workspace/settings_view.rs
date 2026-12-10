@@ -2,6 +2,7 @@
 //! Notifications and Shortcuts, Keys and Account. Appearance is this computer's (`paths::AppSettings`); notification
 //! channels and API keys live on Gateway. The shell around them, its nav and its stacked pages are `settings_shell.rs`.
 
+use crate::pages::PageExt as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};

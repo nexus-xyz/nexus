@@ -1,7 +1,7 @@
 use nexus_desktop_core::settings::Settings;
 
+use super::Mode;
 use super::{AgentUi, ServerSetup};
-use crate::pages::subscriptions::login::Mode;
 
 /// OpenCode uses the provider configured in OpenCode.
 pub(super) struct Opencode;

@@ -1,7 +1,7 @@
 use nexus_desktop_core::settings::Settings;
 
+use super::Mode;
 use super::{AgentUi, ServerSetup};
-use crate::pages::subscriptions::login::Mode;
 
 /// Claude Code.
 pub(super) struct Claude;

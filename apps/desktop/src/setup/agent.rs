@@ -6,9 +6,9 @@
 use gpui_kit::assets::IconName as Lucide;
 use nexus_workbench::event::SessionAgent;
 
+use super::{Fix, FixKey, SetupLine, SignIn, TerminalStep};
+use crate::agents::Mode;
 use crate::pages::PageId;
-use crate::pages::subscriptions::login::Mode;
-use crate::setup::{Fix, FixKey, SetupLine, SignIn, TerminalStep};
 
 /// What an agent lacks, read from an error's words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,7 +36,7 @@ pub(crate) fn gap(error: &str) -> Option<Gap> {
 
 /// The anchor of the agent's section in Settings › Coding agents (`pages/agents.rs`).
 pub(crate) fn anchor(agent: SessionAgent) -> &'static str {
-    super::ui(agent).settings_anchor()
+    crate::agents::ui(agent).settings_anchor()
 }
 
 /// The vendor's install command for this computer or a server.
@@ -57,7 +57,7 @@ pub(crate) fn login_command(agent: SessionAgent) -> Option<&'static str> {
 
 /// Whether Nexus signs the agent in itself, from Settings › Coding agents (`connect_on_open`).
 pub(crate) fn signs_in_here(agent: SessionAgent) -> bool {
-    super::ui(agent).login_args(None, Mode::Browser).is_ok()
+    crate::agents::ui(agent).login_args(None, Mode::Browser).is_ok()
 }
 
 /// "Coding agents ›": the agent's section in Settings.
