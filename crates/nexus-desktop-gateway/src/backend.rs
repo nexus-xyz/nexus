@@ -50,7 +50,8 @@ impl ExecutionAuthority {
 #[derive(Clone)]
 pub enum AccountCredential {
     SignedIn(ExecutionAuthority),
-    #[cfg(any(test, feature = "test-support"))]
+    /// A view test's account. Only the test constructors make it (`test-support`). The variant itself always
+    /// exists: the app builds with and without that feature in one run, and its matches must agree.
     Fixture,
 }
 

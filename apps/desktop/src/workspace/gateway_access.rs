@@ -147,7 +147,6 @@ impl AccountGateway {
     pub(crate) fn current(&self) -> bool {
         match &self.credential {
             AccountCredential::SignedIn(epoch) => epoch.current(),
-            #[cfg(test)]
             AccountCredential::Fixture => true,
         }
     }
