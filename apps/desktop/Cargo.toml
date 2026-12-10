@@ -44,6 +44,8 @@ nexus-desktop-services = { path = "../../crates/nexus-desktop-services" }
 nexus-desktop-models = { path = "../../crates/nexus-desktop-models" }
 # Each session agent's own words and controls (`src/agents` before step 4 item 4).
 nexus-desktop-agents = { path = "../../crates/nexus-desktop-agents" }
+# The Mac chat bar (`src/chat_bar` before step 4 item 4).
+nexus-desktop-chat-bar = { path = "../../crates/nexus-desktop-chat-bar" }
 # Web views in CEF, and the web host process this binary also runs (`crates/nexus-desktop-web`).
 nexus-desktop-web = { path = "../../crates/nexus-desktop-web" }
 # The MCP list's checks and the values a save keeps (`mcp::check`, `mcp::merge`).
