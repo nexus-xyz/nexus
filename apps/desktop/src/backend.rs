@@ -16,12 +16,17 @@ pub struct AgentApi(pub std::sync::Arc<dyn Backend>);
 
 impl crate::agent::Asks for AgentApi {
     fn ask(&self, call: crate::agent::Call) -> crate::agent::Stream {
-        let base = nexus_desktop_core::agent::base_url(
-            crate::desktop_settings::load().agents_api_url.as_deref(),
-            &crate::gateway::app_gateway_url(),
-        );
-        self.0.agent(base, call)
+        self.0.agent(agent_base(), call)
     }
+}
+
+/// The agent API's base URL: the settings' `agents_api_url`, else the app's Gateway. Read at each call, so a changed
+/// setting applies to the next ask.
+pub fn agent_base() -> Option<String> {
+    nexus_desktop_core::agent::base_url(
+        crate::desktop_settings::load().agents_api_url.as_deref(),
+        &crate::gateway::app_gateway_url(),
+    )
 }
 
 /// Process-local authority from an accepted Account read; never serialized or placed on the wire.

@@ -43,6 +43,6 @@ mod summary;
 mod voice_io;
 
 pub use ears::Hearing;
-pub use pane::{BackendSenses, VoiceEvent, VoicePane};
+pub use pane::{VoiceEvent, VoicePane};
 pub use spoken::VoiceSummary;
 pub use summary::card as summary_card;
