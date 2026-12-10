@@ -325,13 +325,17 @@ fn the_composers_marks_tick_without_the_composer(cx: &mut TestAppContext) {
     );
 
     let drawn = drawn::count(Region::Composer);
+    let composer_view = workspace.read_with(cx, |workspace, _| workspace.composer.view.entity_id());
+    gpui_kit::dirty_trace::watch(Some(composer_view));
     for _ in 0..3 {
         tick(cx);
     }
+    let dirtied = gpui_kit::dirty_trace::found();
+    gpui_kit::dirty_trace::watch(None);
     let sizing = workspace.read_with(cx, |workspace, _| workspace.composer.sizing.describe());
     assert_eq!(
         drawn::count(Region::Composer),
         drawn,
-        "a tick of the marks draws their view, not the composer ({sizing})"
+        "a tick of the marks draws their view, not the composer ({sizing}; dirtied by {dirtied:#?})"
     );
 }

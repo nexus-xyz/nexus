@@ -2588,6 +2588,11 @@ impl ContentMask<Pixels> {
 
 impl Window {
     fn mark_view_dirty(&mut self, view_id: EntityId) {
+        #[cfg(any(test, feature = "test-support"))]
+        dirty_trace::marked(
+            view_id,
+            &self.rendered_frame.dispatch_tree.view_path_reversed(view_id).collect::<Vec<_>>(),
+        );
         // Mark ancestor views as dirty. If already in the `dirty_views` set, then all its ancestors
         // should already be dirty.
         for view_id in self
@@ -10915,3 +10920,61 @@ mod inspector_tests {
     }
 }
 
+
+/// Nexus: in tests, which view's notify marked a watched view dirty, with the stack that notified it. A test that
+/// expects a view to stay clean can then say what dirtied it.
+#[cfg(any(test, feature = "test-support"))]
+pub mod dirty_trace {
+    use crate::EntityId;
+    use std::sync::Mutex;
+
+    static WATCH: Mutex<Option<EntityId>> = Mutex::new(None);
+    static NOTIFIED: Mutex<Vec<(EntityId, String)>> = Mutex::new(Vec::new());
+    static FOUND: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// Start (Some) or stop (None) watching `view`, and clear what was found.
+    pub fn watch(view: Option<EntityId>) {
+        *WATCH.lock().unwrap() = view;
+        NOTIFIED.lock().unwrap().clear();
+        FOUND.lock().unwrap().clear();
+    }
+
+    /// What dirtied the watched view since `watch`.
+    pub fn found() -> Vec<String> {
+        FOUND.lock().unwrap().clone()
+    }
+
+    pub(crate) fn notified(entity: EntityId) {
+        if WATCH.lock().unwrap().is_none() {
+            return;
+        }
+        let trace = std::backtrace::Backtrace::force_capture().to_string();
+        let frames: Vec<&str> = trace
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.starts_with("at "))
+            .filter(|line| line.contains("nexus_desktop") || line.contains("gpui_kit"))
+            .take(8)
+            .collect();
+        let mut notified = NOTIFIED.lock().unwrap();
+        notified.retain(|(id, _)| *id != entity);
+        notified.push((entity, frames.join(" < ")));
+    }
+
+    pub(crate) fn marked(view: EntityId, path: &[EntityId]) {
+        let Some(watch) = *WATCH.lock().unwrap() else {
+            return;
+        };
+        if !path.contains(&watch) {
+            return;
+        }
+        let stack = NOTIFIED
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(id, _)| *id == view)
+            .map(|(_, stack)| stack.clone())
+            .unwrap_or_else(|| "no notify seen".into());
+        FOUND.lock().unwrap().push(format!("{view:?} ({} up): {stack}", path.len()));
+    }
+}
