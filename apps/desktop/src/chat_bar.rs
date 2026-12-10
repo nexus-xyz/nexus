@@ -152,7 +152,8 @@ pub fn show(cx: &mut App) {
     if !crate::windows::running(cx) || open(cx).is_some() {
         return;
     }
-    let gateway = crate::windows::gateway(cx);
+    let agent: std::sync::Arc<dyn crate::agent::Asks> =
+        std::sync::Arc::new(crate::backend::AgentApi(crate::windows::gateway(cx)));
     let conversation = crate::windows::assistant_conversation(cx);
     let (width, height) = (WIDTH + 2. * MARGIN, height(&Body::Empty, ""));
     let display = cx.primary_display();
@@ -184,7 +185,7 @@ pub fn show(cx: &mut App) {
         ..WindowOptions::default()
     };
     let opened = gpui_kit::open_window(options, cx, |window, cx| {
-        cx.new(|cx| view::ChatBar::new(gateway, conversation, window, cx))
+        cx.new(|cx| view::ChatBar::new(agent, conversation, window, cx))
     });
     match opened {
         Ok((window, _)) => {

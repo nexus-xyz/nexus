@@ -13,13 +13,11 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{ANSWER_MAX, Body, HEADER, MARGIN, WIDTH};
-use crate::agent::{Chunk, Pane, Stream};
-use crate::backend::Backend;
+use crate::agent::{Asks, Chunk, Pane, Stream};
 use crate::palette::{Palette, ThemeChoice};
-use nexus_desktop_core::agent as rules;
 
 pub(super) struct ChatBar {
-    gateway: Arc<dyn Backend>,
+    agent: Arc<dyn Asks>,
     pane: Pane,
     composer: Entity<TextareaState>,
     answer: Entity<TextViewState>,
@@ -38,7 +36,7 @@ pub(super) struct ChatBar {
 
 impl ChatBar {
     pub(super) fn new(
-        gateway: Arc<dyn Backend>,
+        agent: Arc<dyn Asks>,
         conversation: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -89,7 +87,7 @@ impl ChatBar {
             }),
         ];
         ChatBar {
-            gateway,
+            agent,
             pane,
             composer,
             answer,
@@ -121,12 +119,7 @@ impl ChatBar {
         self.seconds = None;
         self.started = Some(Instant::now());
         self.answer.update(cx, |state, cx| state.set_text("", cx));
-        // Read at each call, as the thread does.
-        let base = rules::base_url(
-            crate::desktop_settings::load().agents_api_url.as_deref(),
-            &crate::gateway::app_gateway_url(),
-        );
-        let Stream { mut chunks, _stop } = self.gateway.agent(base, call);
+        let Stream { mut chunks, _stop } = self.agent.ask(call);
         self.asking = Some(cx.spawn_in(window, async move |this, cx| {
             // Held until the bar drops this task: then the call stops.
             let _stop = _stop;
@@ -327,3 +320,7 @@ impl Render for ChatBar {
         )
     }
 }
+
+#[cfg(test)]
+#[path = "view_tests.rs"]
+mod tests;
