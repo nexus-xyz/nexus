@@ -12,12 +12,15 @@
 //!
 //! An item's ids ([`InboxId`]) are the table's own: no person queue control, which takes an event's seq, can reach it.
 
+mod as_session;
 pub mod frame;
 mod lifecycle;
+mod nudge;
+pub mod pull;
 
 use serde::Serialize;
 
-use super::{Halt, OrchCode, OrchError};
+use super::{Halt, OrchCode, OrchError, refuse};
 use crate::event::{InboxRelation, InboxStatus, Sender, StoredEvent, ThreadStatus, WbEvent};
 use crate::store::{InboxRow, NewInbox, ThreadRecord};
 use crate::{SendContext, Workbench, now_ms};
@@ -35,6 +38,10 @@ pub const BATCH: usize = 10;
 pub(crate) const BUSY: &str = "That session is at work: the message waits in its inbox.";
 /// `begin_turn`'s refusal of another session's message that would wait in the person's queue.
 pub(crate) const NOT_QUEUED: &str = "Another session's message waits in its inbox, not in the person's queue.";
+/// The refusal of a side chat as a message's target. A side chat (`side_chat.rs`) is a fork with its own log, and the
+/// inbox addresses sessions.
+pub(crate) const SIDE_CHAT_TARGET: &str =
+    "That is a side chat, not a session: it has no inbox. Message the session it was opened from.";
 /// The delivery found a message of its batch no longer waiting: the pump reads the inbox again.
 const STALE: &str = "An inbox message changed while it was being delivered.";
 
@@ -47,6 +54,21 @@ pub struct InboxId(pub i64);
 pub(crate) struct Accepted {
     pub id: InboxId,
     pub delivered: bool,
+}
+
+/// How the inbox holds a message it takes: whether it counted an automatic turn, and the sender's key, if any.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Taken<'a> {
+    pub counted: bool,
+    pub key: Option<&'a str>,
+}
+
+impl Taken<'_> {
+    /// A notice from Nexus: no turn, no key.
+    pub(crate) const NOTICE: Taken<'static> = Taken {
+        counted: false,
+        key: None,
+    };
 }
 
 /// Who `sender` is to `target`.
@@ -72,14 +94,21 @@ impl Workbench {
         target: &ThreadRecord,
         text: &str,
         roots: &[String],
+        key: Option<&str>,
     ) -> Result<Accepted, OrchError> {
+        if target.summary.side_chat {
+            for root in roots {
+                self.give_back_turn(root);
+            }
+            return refuse(OrchCode::BadInput, SIDE_CHAT_TARGET);
+        }
         let accepted = self.inbox_accept(
             &sender.summary.id,
             &sender.summary.title,
             &target.summary.id,
             relation(sender, target),
             text,
-            true,
+            Taken { counted: true, key },
         );
         let id = match accepted {
             Ok(id) => id,
@@ -97,7 +126,29 @@ impl Workbench {
                 false
             }
         };
+        if !delivered {
+            let from = Sender::Session {
+                thread_id: sender.summary.id.clone(),
+                title: sender.summary.title.clone(),
+            };
+            self.nudge_inbox(&target.summary.id, &from);
+        }
         Ok(Accepted { id, delivered })
+    }
+
+    /// A retry: the message `sender_id` already sent `target_id` with `key`, as it stands now. None without a key, or
+    /// for a key not used yet. The caller asks under the target's message gate, so two sends with one key can't both
+    /// miss it.
+    pub(crate) fn inbox_repeat(
+        &self,
+        sender_id: &str,
+        target_id: &str,
+        key: Option<&str>,
+    ) -> Result<Option<InboxRow>, OrchError> {
+        match key {
+            Some(key) => Ok(self.reader().inbox_keyed(sender_id, target_id, key)?),
+            None => Ok(None),
+        }
     }
 
     /// Saves a pending message and logs it in the recipient's log, in one transaction. A notice (`counted` false) is
@@ -109,7 +160,7 @@ impl Workbench {
         target_id: &str,
         relation: InboxRelation,
         text: &str,
-        counted: bool,
+        Taken { counted, key }: Taken<'_>,
     ) -> Result<InboxId, OrchError> {
         let at = now_ms();
         let from = Sender::Session {
@@ -129,6 +180,7 @@ impl Workbench {
                 sender_title,
                 relation,
                 body: text,
+                idem_key: key,
                 created_at: at,
                 expires_at: at + TTL_MS,
                 counted,

@@ -686,6 +686,17 @@ struct SendArgs {
     queued: bool,
 }
 
+/// `wb_send_as_session`: `nexus sessions send` run by session `from`'s agent, with its run's grant token
+/// ([`Workbench::send_as_session`]).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendAsSessionArgs {
+    pub from: String,
+    pub token: String,
+    pub thread_id: String,
+    pub text: String,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ApproveArgs {
@@ -1243,6 +1254,7 @@ impl Api {
                         .await,
                 )
             }
+            "wb_send_as_session" => json(self.send_as_session(args_of(name, args)?).await),
             "wb_attachment_chunk" => json(self.attachment_chunk(args_of(name, args)?).await),
             "wb_attachment_cancel" => {
                 #[derive(Deserialize)]
@@ -2492,6 +2504,17 @@ impl Api {
         files: Vec<FileInput>,
     ) -> Result<()> {
         self.send_files_as(thread_id, text, images, files, false).await
+    }
+
+    /// `nexus sessions send` from inside session `from`: the message goes to the target's inbox as that session's
+    /// ([`Workbench::send_as_session`]). Its `message_id` and `status`, as `inbox_send` gives them.
+    pub async fn send_as_session(&self, args: SendAsSessionArgs) -> Result<serde_json::Value> {
+        let sent = self
+            .wb
+            .send_as_session(&args.from, &args.token, &args.thread_id, &args.text, None)
+            .await
+            .map_err(|error| error.message)?;
+        Ok(serde_json::json!({"messageId": sent.message_id, "status": sent.inbox_state()}))
     }
 
     /// [`Api::send_files`], `queued`: the message waits for the running turn to end, editable and cancellable, rather

@@ -139,6 +139,18 @@ pub fn socket(ctx: &Context) -> Option<PathBuf> {
     Some(data.join("xyz.nexus.desktop").join("run").join("sessions.sock"))
 }
 
+/// `send_message`'s arguments. Run by a session's agent (its environment has `NEXUS_SESSION_ID` and the run's
+/// `NEXUS_APP_MCP_TOKEN`), the message is that session's: it waits in the target's inbox, framed as the session's
+/// request (`as_session`). Otherwise it is the person's.
+fn send_arguments(ctx: &Context, id: &str, text: &str) -> Value {
+    let mut arguments = json!({"session_id": id, "text": text});
+    let var = |name: &str| ctx.var(name).filter(|value| !value.is_empty());
+    if let (Some(from), Some(token)) = (var("NEXUS_SESSION_ID"), var("NEXUS_APP_MCP_TOKEN")) {
+        arguments["as_session"] = json!({"session_id": from, "token": token});
+    }
+    arguments
+}
+
 /// Where the tokens the app granted are kept: beside the CLI's config.
 fn tokens_path(ctx: &Context) -> PathBuf {
     ctx.config_path
@@ -498,11 +510,17 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
             let text = text_of(ctx, rest.get(2), "message", USAGE)?;
             let desktop = Desktop::new(ctx, CLIENT)?;
             let id = session_of(&desktop, &word)?;
-            let sent = desktop.call("send_message", json!({"session_id": id, "text": text}))?;
+            let sent = desktop.call("send_message", send_arguments(ctx, &id, &text))?;
             if json {
                 return print(&sent);
             }
-            out(&format!("Sent to {id}."));
+            match sent["from"].as_str() {
+                Some(from) => out(&format!(
+                    "Sent to {id}'s inbox as {from} ({}).",
+                    sent["status"].as_str().unwrap_or("pending")
+                )),
+                None => out(&format!("Sent to {id}.")),
+            }
             Ok(0)
         }
         "stop" => {

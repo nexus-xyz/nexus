@@ -115,6 +115,12 @@ impl Grant {
         same_token(agent_id, &self.agent_id) & same_token(token, &self.token)
     }
 
+    /// Whether `token` is this grant's, compared in constant time: a command its agent ran presents it alone
+    /// (`NEXUS_APP_MCP_TOKEN`), as the session id names the run.
+    pub fn token_is(&self, token: &str) -> bool {
+        same_token(token, &self.token)
+    }
+
     /// A call in flight from now until the guard drops.
     pub(crate) fn flight(&self) -> Flight {
         let at = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;

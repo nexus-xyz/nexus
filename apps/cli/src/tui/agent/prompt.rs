@@ -223,7 +223,7 @@ fn server_line((name, tools): &Server) -> String {
         APP_SERVER => {
             let mut sets = Vec::new();
             if has("start_session") {
-                sets.push("subsessions (start_session, message_session, wait_sessions, list_sessions, list_projects, stop_session)");
+                sets.push("subsessions (start_session, inbox_send, inbox_read, wait_sessions, list_sessions, list_projects, stop_session)");
             }
             if has("schedule_session") {
                 sets.push("schedules (schedule_session, list_schedules, cancel_schedule)");

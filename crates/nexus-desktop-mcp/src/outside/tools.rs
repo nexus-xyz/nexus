@@ -76,6 +76,12 @@ async fn run_reading(engine: &Engine, name: &str, args: &Map<String, Value>) -> 
             }
             let id = thread.id;
             let text = text_arg(args, "text")?;
+            if let Some((from, token)) = as_session(args)? {
+                // An agent's command: the target's inbox, as that session's, never the person's path.
+                let sent = engine.send_as_session(&from, &token, &id, &text).await?;
+                return Ok(json!({"sent": true, "sessionId": id, "from": from,
+                                 "messageId": sent["messageId"], "status": sent["status"]}));
+            }
             engine.send_files(&id, &text, vec![], vec![]).await?;
             Ok(json!({"sent": true, "sessionId": id}))
         }
@@ -102,6 +108,23 @@ async fn run_reading(engine: &Engine, name: &str, args: &Map<String, Value>) -> 
             Ok(json!({"stopped": true, "sessionId": id}))
         }
     }
+}
+
+/// `send_message`'s `as_session`: the session whose agent runs the command, and its run's grant token. None when the
+/// person sends.
+pub fn as_session(args: &Map<String, Value>) -> Result<Option<(String, String)>, String> {
+    let Some(value) = args.get("as_session").filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let field = |name: &str| {
+        value
+            .get(name)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| format!("as_session needs {name}."))
+    };
+    Ok(Some((field("session_id")?, field("token")?)))
 }
 
 /// Whether `name` changes something, and so needs a grant that may act.
@@ -207,10 +230,20 @@ pub fn definitions(scope: Scope) -> Vec<Value> {
             json!({
                 "name": SEND,
                 "title": "Message a session",
-                "description": "Sends a message to a session. A busy session gets it after its current turn.",
+                "description": "Sends a message to a session. A busy session gets it after its current turn. With \
+                                as_session, it is that session's message: it waits in the target's inbox, framed as \
+                                that session's request, not the person's.",
                 "inputSchema": {
                     "type": "object",
-                    "properties": {"session_id": session_id, "text": {"type": "string", "description": "The message, 1 to 32000 characters."}},
+                    "properties": {
+                        "session_id": session_id,
+                        "text": {"type": "string", "description": "The message, 1 to 32000 characters."},
+                        "as_session": {"type": "object",
+                            "description": "Set by a command a session's agent runs: NEXUS_SESSION_ID and NEXUS_APP_MCP_TOKEN from its environment.",
+                            "properties": {"session_id": {"type": "string"}, "token": {"type": "string"}},
+                            "required": ["session_id", "token"],
+                            "additionalProperties": false}
+                    },
                     "required": ["session_id", "text"],
                     "additionalProperties": false
                 },
@@ -558,6 +591,19 @@ mod tests {
             .find(|tool| tool["name"] == START)
             .unwrap_or_default();
         assert_eq!(start["inputSchema"]["properties"]["name"]["type"], "string");
+    }
+
+    #[test]
+    fn a_send_as_a_session_needs_its_id_and_token() {
+        let args = |value: Value| value.as_object().cloned().unwrap_or_default();
+        assert_eq!(as_session(&args(json!({"text": "hi"}))), Ok(None));
+        assert_eq!(as_session(&args(json!({"as_session": null}))), Ok(None));
+        assert_eq!(
+            as_session(&args(json!({"as_session": {"session_id": "t_1", "token": "k"}}))),
+            Ok(Some(("t_1".into(), "k".into())))
+        );
+        assert!(as_session(&args(json!({"as_session": {"session_id": "t_1"}}))).is_err());
+        assert!(as_session(&args(json!({"as_session": {"session_id": "", "token": "k"}}))).is_err());
     }
 
     #[test]

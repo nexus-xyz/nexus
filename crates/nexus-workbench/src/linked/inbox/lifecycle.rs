@@ -92,7 +92,7 @@ impl Workbench {
             &row.sender_id,
             InboxRelation::Notice,
             &bounce,
-            false,
+            super::Taken::NOTICE,
         ) {
             Ok(_) => self.poke_inbox(&row.sender_id),
             Err(error) => eprintln!("nexus-workbench: {}: {}", row.sender_id, error.message),

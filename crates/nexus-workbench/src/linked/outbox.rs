@@ -1,5 +1,6 @@
-//! A session's messages to other sessions after `message_session` took them: rewrite or take back one that still
-//! waits in the recipient's inbox (`edit_message`), and see how far one got (`message_status`).
+//! A session's messages to other sessions after `inbox_send` took them: rewrite or take back one that still waits in
+//! the recipient's inbox (`inbox_edit`, and its alias `edit_message`), and see how far one got (`inbox_status`, and
+//! its alias `message_status`).
 //!
 //! A message is the recipient's inbox row (`message_id`, its `InboxId`, `linked::inbox`) sent by the caller. Only the
 //! session that sent it may change it, and only while it waits: the agent has not had it yet. The person's queue
@@ -27,6 +28,15 @@ pub enum MessageProgress {
     Cancelled,
     /// Nobody took it in time, or the recipient was archived. Its sender got a notice.
     Expired,
+}
+
+/// How far a message got, as `inbox_status` says it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InboxReport {
+    pub state: InboxStatus,
+    /// Why it was cancelled or expired, or `pulled` when its recipient read it with `inbox_read`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// A change to a waiting message (`edit_message`).
@@ -87,6 +97,21 @@ impl Workbench {
         target_id: &str,
         message_id: i64,
     ) -> Result<MessageProgress, OrchError> {
+        let (row, read) = self.sent_and_read(caller_id, target_id, message_id)?;
+        Ok(progress(row.state, read))
+    }
+
+    /// `inbox_status`: [`Workbench::message_status`] in the inbox's words, with why the message ended, if it did.
+    pub fn inbox_status(&self, caller_id: &str, target_id: &str, message_id: i64) -> Result<InboxReport, OrchError> {
+        let (row, read) = self.sent_and_read(caller_id, target_id, message_id)?;
+        Ok(InboxReport {
+            state: if read { InboxStatus::Read } else { row.state },
+            reason: row.reason,
+        })
+    }
+
+    /// The message, checked as the caller's, and whether its recipient's agent confirmed the row that carried it.
+    fn sent_and_read(&self, caller_id: &str, target_id: &str, message_id: i64) -> Result<(InboxRow, bool), OrchError> {
         let caller = self.orchestrating_parent(caller_id)?;
         self.message_target(&caller, target_id)?;
         let row = self.sent_by(caller_id, target_id, message_id)?;
@@ -98,7 +123,7 @@ impl Workbench {
                 .any(|stored| matches!(stored.event, WbEvent::Read { seq: read } if read == seq)),
             _ => false,
         };
-        Ok(progress(row.state, read))
+        Ok((row, read))
     }
 
     /// The session `target_id` the caller may reach: its direct child, or a peer it may message.
