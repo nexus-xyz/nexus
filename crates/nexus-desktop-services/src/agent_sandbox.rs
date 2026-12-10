@@ -249,21 +249,20 @@ pub fn serve() -> Option<i32> {
     if !policy::enabled() {
         return None;
     }
-    let mut args = std::env::args().skip(1);
-    let first = args.next();
-    match first.as_deref() {
-        #[cfg(windows)]
-        Some(OUTER) => Some(outer(args.collect())),
-        #[cfg(windows)]
-        Some(INNER) => Some(inner(args.collect())),
-        _ => {
-            nexus_workbench::agent_sandbox::install(wrap);
-            #[cfg(windows)]
-            let _ = SERVES.set(());
-            harden();
-            None
+    #[cfg(windows)]
+    {
+        let mut args = std::env::args().skip(1);
+        match args.next().as_deref() {
+            Some(OUTER) => return Some(outer(args.collect())),
+            Some(INNER) => return Some(inner(args.collect())),
+            _ => {
+                let _ = SERVES.set(());
+            }
         }
     }
+    nexus_workbench::agent_sandbox::install(wrap);
+    harden();
+    None
 }
 
 /// The unrestricted launcher: closes the folders, waits to be in the run's job (so what it starts joins it), and
