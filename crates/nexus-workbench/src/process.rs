@@ -147,13 +147,18 @@ pub fn below_the_app(program: &Path) -> (PathBuf, Vec<OsString>) {
 }
 
 pub fn spawn(spec: &Spawn) -> std::io::Result<Child> {
+    start(spec, prepare(spec)?)
+}
+
+/// The command [`spawn`] runs for `spec`, to change before [`start`]. Refuses what Windows can't start.
+pub(crate) fn prepare(spec: &Spawn) -> std::io::Result<std::process::Command> {
     if cfg!(windows)
         && let Some(why) = batch_line_break(spec)
     {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, why));
     }
     let (program, before) = below_the_app(&spec.program);
-    let mut command = async_command(&program);
+    let mut command = self::command(&program);
     command
         .args(&before)
         .args(&spec.args)
@@ -162,10 +167,16 @@ pub fn spawn(spec: &Spawn) -> std::io::Result<Child> {
         .current_dir(&spec.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .stderr(Stdio::piped());
     #[cfg(unix)]
-    command.process_group(0);
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    Ok(command)
+}
+
+/// Starts `command`, which [`prepare`] built for `spec`.
+pub(crate) fn start(spec: &Spawn, command: std::process::Command) -> std::io::Result<Child> {
+    let mut command = tokio::process::Command::from(command);
+    command.kill_on_drop(true);
     // A missing working folder fails as a missing program does ("No such file or directory"): say which is missing.
     command.spawn().map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound && !spec.cwd.is_dir() {

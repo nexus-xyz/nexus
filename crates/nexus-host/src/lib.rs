@@ -154,6 +154,8 @@ pub async fn serve_as(
     paths.create()?;
     let _lock = Lock::take(&paths.lock())?;
     let _ownership = nexus_workbench::owner::StoreOwner::take(&paths.dir)?;
+    // End what the agent runs of a host that crashed, or was killed, left running. Runs of a host that still runs stay.
+    nexus_workbench::run_mark::end_orphaned_runs_in_background();
     let token = files::token(&paths.token())?;
     let local = match &mode {
         Mode::Local(options) => Some(options.clone()),
