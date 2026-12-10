@@ -444,13 +444,17 @@ fn a_word_starting_with_t_is_an_id_and_needs_no_list() {
     assert_eq!(seen.lock().expect("seen").calls.len(), 3, "an id makes no list call");
 }
 
-/// Run by a session's agent, `sessions send` sends as that session: its id and its run's token go with the message.
-/// With only one of them, or neither, it is the person's message, as before.
+/// Run by a session's agent, `sessions send` sends as that session: its id and its run's send token go with the
+/// message. With no session id it is the person's message. With the session id but no send token it sends nothing:
+/// it never falls back to the person's message, and the app's full grant token proves nothing.
 #[test]
 fn an_agent_sends_as_its_session_and_the_person_as_themself() {
     let dir = temp("as-session");
     let (socket, seen) = fake_app(&dir, false, None);
-    let agent = [("NEXUS_SESSION_ID", "t_lead"), ("NEXUS_APP_MCP_TOKEN", "run-token")];
+    let agent = [
+        ("NEXUS_SESSION_ID", "t_lead"),
+        ("NEXUS_SESSION_SEND_TOKEN", "send-token"),
+    ];
     let sent = run_with(
         &dir,
         &socket,
@@ -460,14 +464,35 @@ fn an_agent_sends_as_its_session_and_the_person_as_themself() {
     );
     assert_eq!(sent.code, 0, "{}", sent.err);
     assert_eq!(sent.out, "Sent to t_1's inbox as t_lead (pending).");
-    let only_id = run_with(&dir, &socket, &["sessions", "send", "t_1", "hi"], "", &agent[..1]);
-    assert_eq!(only_id.out, "Sent to t_1.");
+    let person = run(&dir, &socket, &["sessions", "send", "t_1", "hi"], "");
+    assert_eq!(person.out, "Sent to t_1.");
+    let before = seen.lock().expect("seen").calls.len();
+    for unproven in [
+        &agent[..1],
+        &[("NEXUS_SESSION_ID", "t_lead"), ("NEXUS_APP_MCP_TOKEN", "full-grant")][..],
+        &[("NEXUS_SESSION_ID", "t_lead"), ("NEXUS_SESSION_SEND_TOKEN", "")][..],
+    ] {
+        let refused = run_with(&dir, &socket, &["sessions", "send", "t_1", "hi"], "", unproven);
+        assert_eq!(refused.code, 1, "{unproven:?}");
+        assert!(refused.out.is_empty(), "{}", refused.out);
+        assert!(
+            refused.err.contains("Nothing was sent") && refused.err.contains("NEXUS_SESSION_SEND_TOKEN"),
+            "{}",
+            refused.err
+        );
+        assert!(refused.err.contains("env -u NEXUS_SESSION_ID"), "{}", refused.err);
+    }
+    assert_eq!(
+        seen.lock().expect("seen").calls.len(),
+        before,
+        "an unproven send never reaches the app"
+    );
     let calls = seen.lock().expect("seen").calls.clone();
     let sends: Vec<&Value> = calls.iter().filter(|call| call["name"] == "send_message").collect();
     assert_eq!(
         sends[0]["args"],
         json!({"session_id": "t_1", "text": "Check the build",
-               "as_session": {"session_id": "t_lead", "token": "run-token"}})
+               "as_session": {"session_id": "t_lead", "token": "send-token"}})
     );
     assert_eq!(sends[1]["args"], json!({"session_id": "t_1", "text": "hi"}));
 }

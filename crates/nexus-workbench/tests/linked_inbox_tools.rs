@@ -1,9 +1,9 @@
 //! The agent inbox's own tools (agent inbox spec, §3.5 and §3.7): a key makes a retry safe, `inbox_read` takes the
 //! waiting messages mid-turn, the tools answer through the session's server, and a command its agent runs sends as
-//! the session only with its run's token.
+//! the session only with its run's send token.
 mod support;
 use nexus_workbench::event::{InboxStatus, Sender, StoredEvent, WbEvent};
-use nexus_workbench::orchestra::TOKEN_VAR;
+use nexus_workbench::orchestra::{SEND_TOKEN_VAR, TOKEN_VAR};
 use nexus_workbench::{Config, Limits, MessageProgress, MessageStatus, OrchCode};
 use serde_json::{Value, json};
 use support::watch::{endpoint, launched, mcp_call, post_rpc, record_launches};
@@ -247,8 +247,9 @@ async fn the_inbox_tools_answer_through_the_server() {
     let _ = std::fs::remove_dir_all(s.root);
 }
 
-/// `nexus sessions send` from inside a session: with its run's token it is that session's inbox message, framed as
-/// its request; any other token is refused, and nothing reaches the target as the person's.
+/// `nexus sessions send` from inside a session: with its run's send token it is that session's inbox message, framed
+/// as its request; any other token is refused, the run's full grant token too, and nothing reaches the target as the
+/// person's.
 #[tokio::test]
 async fn a_command_sends_as_its_session_only_with_its_run_token() {
     let s = setup("inbox-cli", bounded());
@@ -256,18 +257,24 @@ async fn a_command_sends_as_its_session_only_with_its_run_token() {
     let b = root(&s, new_root(&s.project, "Worker")).await;
     let a = root(&s, new_root(&s.project, "Lead")).await;
     let launch = launched(&s, |l| l.env.get("NEXUS_SESSION_ID") == Some(&json!(a.id))).await;
-    let token = launch
-        .env
-        .get(TOKEN_VAR)
-        .and_then(Value::as_str)
-        .expect("the run's token")
-        .to_string();
-    let wrong = s
-        .workbench
-        .send_as_session(&a.id, "not-the-token", &b.id, "Hi", None)
-        .await
-        .expect_err("a wrong token");
-    assert_eq!(wrong.code, OrchCode::NotYourSession);
+    let var = |name: &str| {
+        launch
+            .env
+            .get(name)
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("the run's {name}"))
+            .to_string()
+    };
+    let (token, full) = (var(SEND_TOKEN_VAR), var(TOKEN_VAR));
+    assert_ne!(token, full);
+    for wrong in ["not-the-token", full.as_str()] {
+        let refused = s
+            .workbench
+            .send_as_session(&a.id, wrong, &b.id, "Hi", None)
+            .await
+            .expect_err("a wrong token");
+        assert_eq!(refused.code, OrchCode::NotYourSession);
+    }
     // A's token does not let a command speak for b.
     let other = s
         .workbench

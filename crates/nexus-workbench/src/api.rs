@@ -686,7 +686,7 @@ struct SendArgs {
     queued: bool,
 }
 
-/// `wb_send_as_session`: `nexus sessions send` run by session `from`'s agent, with its run's grant token
+/// `wb_send_as_session`: `nexus sessions send` run by session `from`'s agent, with its run's send token
 /// ([`Workbench::send_as_session`]).
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

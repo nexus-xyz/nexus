@@ -164,9 +164,10 @@ impl Workbench {
                 if !valid() {
                     return Err("terminal_not_found".into());
                 }
+                let send_token = self.run_send_token(thread);
                 self.settle_failed_start(
                     thread,
-                    process::start(&entry, human, &self.config().shell, None, marked),
+                    process::start(&entry, human, &self.config().shell, None, marked, send_token.as_deref()),
                 )?;
             }
             return Ok(json!(entry.view(human)));
@@ -266,9 +267,18 @@ impl Workbench {
             if !valid() {
                 return Err("terminal_not_found".into());
             }
+            // The person approved the agent's command as it was: it still speaks as the session.
+            let send_token = self.run_send_token(thread);
             self.settle_failed_start(
                 thread,
-                process::start(&entry, true, &self.config().shell, args["command"].as_str(), marked),
+                process::start(
+                    &entry,
+                    true,
+                    &self.config().shell,
+                    args["command"].as_str(),
+                    marked,
+                    send_token.as_deref(),
+                ),
             )?;
             return Ok(json!(entry.info()));
         }
