@@ -2,7 +2,7 @@
 //! the ears, the voice and the timers.
 
 use super::*;
-use crate::voice::spoken::{answer, spoken_reply, write};
+use crate::spoken::{answer, spoken_reply, write};
 
 const T0: i64 = 1_000;
 
