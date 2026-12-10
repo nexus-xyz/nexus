@@ -87,11 +87,24 @@ fn frame_cost_streaming_parts(cx: &mut TestAppContext) {
     }
     cx.run_until_parked();
     let entries = workspace.read_with(cx, |workspace, _| workspace.open_chat.entries_entity().clone());
+    // A tick of the composer's breathing dot: it drew the whole composer, and now draws only its marks' view
+    // (`composer_marks.rs`).
+    let (composer, marks) = workspace.read_with(cx, |workspace, _| {
+        (workspace.composer.view.clone(), workspace.composer.marks_view.clone())
+    });
     for (what, notify) in [
         (
             "the entries alone",
             Box::new(|cx: &mut gpui_kit::VisualTestContext| entries.update(cx, |_, cx| cx.notify()))
                 as Box<dyn Fn(&mut gpui_kit::VisualTestContext)>,
+        ),
+        (
+            "the composer alone",
+            Box::new(move |cx: &mut gpui_kit::VisualTestContext| composer.update(cx, |_, cx| cx.notify())),
+        ),
+        (
+            "the composer's marks alone",
+            Box::new(move |cx: &mut gpui_kit::VisualTestContext| marks.update(cx, |_, cx| cx.notify())),
         ),
         (
             "the title alone",
