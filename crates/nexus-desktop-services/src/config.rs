@@ -133,7 +133,7 @@ pub fn ide_beta_enabled() -> bool {
 }
 
 /// The bottom panel holds the terminals only when the person opts in at launch.
-pub(crate) fn bottom_panel_enabled() -> bool {
+pub fn bottom_panel_enabled() -> bool {
     is(DESKTOP_BOTTOM_PANEL, "on")
 }
 
