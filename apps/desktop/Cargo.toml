@@ -84,7 +84,7 @@ tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "p
 futures = "=0.3.34"
 # The Code store's files, watched (`crates/nexus-desktop-services/src/wakeups.rs`). Renamed: `src/notify.rs` is the notification rules.
 file_watch = { package = "notify", version = "8", default-features = false, features = ["macos_fsevent"] }
-# The body of an agent API call (`src/agent.rs`), as `nexus-client` takes it.
+# The body of an agent API call (`crate::agent`, sent from `src/gateway.rs`), as `nexus-client` takes it.
 bytes = "=1.12.1"
 # Schedules' times in this computer's time zone (`src/pages/schedules.rs`), as nexus-workbench reads them.
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }

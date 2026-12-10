@@ -6,6 +6,7 @@
 // style lints below are the app's, left for follow-ups so this move stays a move.
 #![allow(clippy::manual_split_once, clippy::unnecessary_sort_by)]
 
+pub mod agent;
 pub mod code_sessions;
 pub mod gateway_projects;
 pub mod local_clone;
@@ -20,3 +21,4 @@ pub mod project_repo_base;
 pub mod project_store;
 pub mod project_writes;
 pub mod projects_mode;
+pub mod voice_summary;

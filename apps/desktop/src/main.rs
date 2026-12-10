@@ -8,8 +8,8 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 mod activity;
-mod agent;
 pub(crate) use nexus_desktop_agents as agents;
+pub(crate) use nexus_desktop_models::agent;
 mod app_socket;
 mod backend;
 mod chat_bar;
