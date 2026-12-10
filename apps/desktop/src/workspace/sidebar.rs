@@ -285,6 +285,13 @@ impl Sidebar {
     pub(super) fn fold_project(&mut self, id: &str, folded: bool, cx: &mut Context<Sidebar>) {
         // The next action on the sidebar clears a refused write's line.
         cx.emit(SidebarEvent::ClearProjectErrors);
+        self.set_project_fold(id, folded, cx);
+    }
+
+    /// The one place `folded_projects` changes: fold or unfold project `id`, keep the folds for the next start and
+    /// move its sessions. A drag that springs a project open (`session_drag_edge.rs`) and a deleted project
+    /// ([`Sidebar::forget_projects`]) change it here too.
+    pub(super) fn set_project_fold(&mut self, id: &str, folded: bool, cx: &mut Context<Sidebar>) {
         let changed = if folded {
             self.folded_projects.insert(id.to_string())
         } else {
@@ -1742,8 +1749,8 @@ impl Workspace {
         self.set_project_delete(None, cx);
         self.overlay.close_project_menu();
         let mut answers = Vec::new();
-        for id in ids {
-            match self.runs(&id) {
+        for id in &ids {
+            match self.runs(id) {
                 Some(runs) => answers.push(runs.call("wb_project_remove", serde_json::json!({ "projectId": id }))),
                 None => {
                     self.refuse_read_only(cx);
@@ -1759,6 +1766,9 @@ impl Workspace {
                 .map(|answer| answer.unwrap_or_else(|_| Err("The command's answer was lost.".to_string())))
                 .collect();
             let shown = this.update(cx, |this, cx| {
+                let removed = super::project_delete::removed(&ids, &answers);
+                this.sidebar
+                    .edit(cx, |sidebar, cx| sidebar.forget_projects(removed, cx));
                 this.show_notice(
                     super::project_delete::answer_text(&name, &answers),
                     None,

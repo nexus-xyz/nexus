@@ -21,6 +21,7 @@ pub mod local_provider;
 pub mod opencode_config;
 pub use nexus_local_agents::antigravity_models;
 pub mod api;
+pub mod app_actions;
 pub mod app_socket;
 pub mod app_store;
 pub mod app_tools;
@@ -5879,6 +5880,8 @@ impl Workbench {
                 return fail(self, UNSAVED.into(), Some(error));
             }
         }
+        live.protocol()
+            .agent_temp_dir(process::child_temp_dir(&launch.spawn.env, &launch.spawn.cwd));
         launch.spawn.env.insert("NEXUS_SESSION_ID".into(), thread_id.clone());
         let billing = plans::session_poll::SessionPoll::open(agent, self.inner.host.as_ref(), &launch.spawn);
         let started = Instant::now();

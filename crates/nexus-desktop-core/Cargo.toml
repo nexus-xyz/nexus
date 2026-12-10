@@ -15,6 +15,8 @@ license = "MIT"
 rusqlite = { version = "=0.41.1", features = ["bundled"] }
 # The managed config (`config`) and the device key's crypto (`e2e`).
 nexus-client = { path = "../nexus-client" }
+# The `nexus` CLI's config variable, for the agents' own config (src/agent_cli_config.rs).
+nexus-credentials.workspace = true
 nexus-local-agents = { path = "../nexus-local-agents" }
 # Settings' orchestration limits and worktree cleanup rules.
 nexus-workbench = { path = "../nexus-workbench" }
@@ -56,7 +58,6 @@ zbus = "=5.19.0"
 winreg = "=0.56.0"
 
 [dev-dependencies]
-nexus-credentials.workspace = true
 # src/path_notices.rs's and src/signals.rs's tests run against a fake Gateway on a local port.
 tokio = { version = "=1.53.3", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 

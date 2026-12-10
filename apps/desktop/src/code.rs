@@ -805,6 +805,7 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
     let mut asked = false;
     // The bypass codes whose notice is already shown.
     let mut bypasses: HashSet<String> = HashSet::new();
+    let mut turn_notices: HashSet<String> = HashSet::new();
     // The error the last turn ended with, while only notices follow it: an error event with its words joins it.
     let mut turn_error: Option<Slot> = None;
     for (seq, at, event) in events {
@@ -880,6 +881,7 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
                 spent = (0., 0, None);
                 turn = seq;
                 turn_from = blocks.placed();
+                turn_notices.clear();
             }
             WbEvent::Usage {
                 model,
@@ -1070,7 +1072,10 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
                     };
                     turns.push(blocks.place((seq, turn), None));
                 }
-                turn_error = error.map(|error| blocks.place((seq, Block::Error(error, None)), None));
+                turn_error = error
+                    .filter(|error| !turn_notices.contains(error.trim()))
+                    .map(|error| blocks.place((seq, Block::Error(error, None)), None));
+                turn_notices.clear();
             }
             // An agent that failed (`Workbench::finish`: it could not start, or it stopped) says why, with what it
             // printed. A launch that failed ends its turn with the same words first (`Workbench::start`'s `fail`): the
@@ -1095,6 +1100,7 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
             WbEvent::Notice { text } if text == crate::machines::OMITTED => {
                 // The missing event could have separated two distinct errors.
                 turn_error = None;
+                turn_notices.clear();
                 blocks.place((seq, Block::Omitted), None);
             }
             WbEvent::Approval {
@@ -1145,7 +1151,11 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
                     .strip_prefix(nexus_workbench::terminal::BYPASS_NOTICE)
                     .and_then(|rest| rest.split_once(')'))
                     .is_some_and(|(code, _)| !bypasses.insert(code.to_string())) => {}
-            WbEvent::Notice { text } | WbEvent::AgentSwitched { text, .. } if !text.trim().is_empty() => {
+            WbEvent::Notice { text } if !text.trim().is_empty() => {
+                turn_notices.insert(text.trim().to_owned());
+                blocks.place((seq, Block::Notice(text)), None);
+            }
+            WbEvent::AgentSwitched { text, .. } if !text.trim().is_empty() => {
                 blocks.place((seq, Block::Notice(text)), None);
             }
             // A voice call held in the session ended: its card, at its place (`workspace/session_voice.rs`).
@@ -1508,6 +1518,9 @@ fn place_page(
         *first_title = title;
     }
 }
+
+#[cfg(test)]
+mod notice_tests;
 
 #[cfg(test)]
 mod tests {
