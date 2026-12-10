@@ -110,12 +110,13 @@ impl LocalClones {
 /// Clones `owner/name` into `<folder>/<name>`, telling git's progress as it goes (stage, percent).
 pub type Cloner = Arc<dyn Fn(&str, &Path, &(dyn Fn(String, Option<u8>) + Sync)) -> Result<(), String> + Send + Sync>;
 
-/// This computer's git, with the agents' `PATH` to find `gh` for a private repository. A folder that already holds the
-/// repository's clone counts as cloned, so making the project again in the same folder does not fail.
-pub fn git_cloner() -> Cloner {
-    Arc::new(|full_name, folder, progress| {
+/// This computer's git, with the agents' `PATH` (`agent_path`, read at each clone) to find `gh` for a private
+/// repository. A folder that already holds the repository's clone counts as cloned, so making the project again in the
+/// same folder does not fail.
+pub fn git_cloner(agent_path: impl Fn() -> String + Send + Sync + 'static) -> Cloner {
+    Arc::new(move |full_name, folder, progress| {
         let source = clone::parse(full_name)?;
-        let path = crate::code_run::agent_env().remove("PATH").unwrap_or_default();
+        let path = agent_path();
         let plan = clone::plan(&source, &path)?;
         if folder.join(&plan.name).join(".git").exists() {
             return Ok(());
