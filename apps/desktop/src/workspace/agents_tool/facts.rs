@@ -17,7 +17,6 @@ impl Workspace {
     pub(super) fn render_agent_facts(&self, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         use super::{context_fold, fact_parts};
         use crate::ui::format::{compact_caps, share_percent, usd_rounded_cents};
-        use crate::workspace::code_title::code_meter::permissions;
         let state = self.side.agents.as_ref()?;
         let summary = state.summary.as_ref()?;
         let mut body = v_flex()
@@ -112,7 +111,7 @@ impl Workspace {
                         })
                         .child(format!("{percent}%")),
                 );
-            body = body.child(self.agent_fact("Context", summary.into_any_element(), None, lines, p, cx));
+            body = body.child(self.agent_fact("Context", summary.into_any_element(), lines, p, cx));
         }
         let project = self.projects.iter().find(|project| project.id == summary.project_id);
         let remote = crate::machines::get().machine_of(&state.id);
@@ -231,35 +230,8 @@ impl Workspace {
                 format!("{name} · {computer}")
             })
             .into_any_element();
-        body = body.child(self.agent_fact("Environment", head, None, lines, p, cx));
-        let lines: Vec<AnyElement> = vec![
-            format!("Model · {}", summary.model.as_deref().unwrap_or("Organization default")).into_any_element(),
-            format!(
-                "Effort · {}",
-                summary.effort.map_or("Default", |effort| effort.as_str())
-            )
-            .into_any_element(),
-            format!("Permissions · {}", permissions(summary.agent, summary.permission_mode)).into_any_element(),
-            div()
-                .text_color(p.faint)
-                .child(if summary.via == nexus_workbench::event::Via::Subscription {
-                    if summary.agent.configured_provider().is_some() {
-                        "Model calls use the agent's configured provider."
-                    } else {
-                        "Your plan pays for model calls; this is the agent's estimate."
-                    }
-                } else {
-                    "Reported by the agent. Gateway billing is in Usage."
-                })
-                .into_any_element(),
-            div()
-                .id("agents-connection")
-                .cursor_pointer()
-                .text_color(p.strong)
-                .child("Connection details ↗")
-                .on_click(cx.listener(|this, _, window, cx| this.show_connection(window, cx)))
-                .into_any_element(),
-        ];
+        body = body.child(self.agent_fact("Environment", head, lines, p, cx));
+        let lines = super::session_fold::session_details(state.crew.as_ref(), summary, p, cx);
         body = body.child(
             self.agent_fact(
                 "Session",
@@ -271,8 +243,6 @@ impl Workspace {
                         usd_rounded_cents(summary.cost_usd)
                     ))
                     .into_any_element(),
-                // The cost's split by who spent it, under the one place the total shows.
-                self.cost_bar(summary.cost_usd, p),
                 lines,
                 p,
                 cx,
@@ -281,14 +251,13 @@ impl Workspace {
         Some(body.into_any_element())
     }
 
-    /// One fact: its heading, what always shows under it (the session's cost split), and its details, which unfold
+    /// One fact: its heading and its details, which unfold
     /// and fold on the fold's curve (`motion::reveal`) rather than appearing in one frame. The details are built while
     /// folded too, so folding fades them out instead of dropping them. They start under the label, not the chevron.
     fn agent_fact(
         &self,
         label: &'static str,
         value: AnyElement,
-        under: Option<AnyElement>,
         lines: Vec<AnyElement>,
         p: Palette,
         cx: &mut Context<Self>,
@@ -302,7 +271,6 @@ impl Workspace {
         v_flex()
             .w_full()
             .child(self.agent_fact_heading(label, value, p, cx))
-            .children(under.map(|under| inset(div()).pt_1().pb_1().child(under)))
             .child(crate::motion::reveal(
                 SharedString::from(format!("agent-fact-details-{label}")),
                 open,

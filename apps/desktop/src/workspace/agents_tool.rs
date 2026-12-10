@@ -7,6 +7,7 @@ mod detail;
 mod environment;
 mod fact_parts;
 mod facts;
+mod session_fold;
 
 mod crew_status;
 mod crew_waiting;

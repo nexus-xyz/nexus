@@ -614,39 +614,6 @@ impl Workspace {
         )
     }
 
-    /// The session's cost split by who spent it: a 4px bar in route hues, named in its tooltip. The Session fact above
-    /// it says the total (`facts.rs`). None until something is priced.
-    pub(super) fn cost_bar(&self, total: f64, p: Palette) -> Option<AnyElement> {
-        let crew = self.crew()?;
-        let shares = model::cost_shares(crew, total);
-        if total <= 0. || shares.is_empty() {
-            return None;
-        }
-        let named = shares
-            .iter()
-            .map(|share| format!("{} {}", share.label, usd_flat(share.usd)))
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let mut bar = h_flex()
-            .id("crew-cost-bar")
-            .debug_selector(|| "crew-cost-bar".into())
-            .w_full()
-            .h(px(4.))
-            .gap(px(1.))
-            .rounded_full()
-            .overflow_hidden()
-            .tooltip(move |window, cx| Tooltip::new(named.clone()).build(window, cx));
-        for share in &shares {
-            bar = bar.child(
-                div()
-                    .h_full()
-                    .w(relative((share.usd / total) as f32))
-                    .bg(share.route.map_or(p.faint, Palette::route)),
-            );
-        }
-        Some(bar.into_any_element())
-    }
-
     /// How many sub-agents are live, when any are: the count the Agents tab shows.
     pub(in crate::workspace) fn agents_live_count(&self) -> Option<usize> {
         Some(model::live_count(self.crew()?)).filter(|count| *count > 0)

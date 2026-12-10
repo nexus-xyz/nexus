@@ -158,6 +158,29 @@ fn the_open_context_splits_what_fills_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_open_session_leads_with_its_cost_and_offers_the_connection(cx: &mut TestAppContext) {
+    let (workspace, cx) = overview(Vec::new(), cx);
+    workspace.update(cx, |workspace, cx| {
+        workspace.side.agents.as_mut().unwrap().summary = Some(summary());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("crew-cost-bar").is_none(),
+        "folded, the cost split hides with the rest"
+    );
+    let head = cx.debug_bounds("agent-fact-Session").expect("the Session head");
+    cx.simulate_click(head.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("crew-cost-bar").is_some(),
+        "open, the lead's share shows"
+    );
+    let button = cx.debug_bounds("agents-connection").expect("Connection details");
+    assert_eq!(button.size.height, px(28.), "a 28 px button, as the Connection pane's");
+}
+
+#[gpui_kit::test]
 fn a_sub_agent_replaces_the_note(cx: &mut TestAppContext) {
     let (_, cx) = overview(vec![agent("child", "Inspect layout")], cx);
     assert!(cx.debug_bounds("agents-alone").is_none());
