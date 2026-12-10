@@ -141,11 +141,26 @@ async fn the_nexus_agent_on_a_cloud_machine_asks_for_a_tools_key_that_names_its_
 }
 
 #[tokio::test]
-async fn the_nexus_agent_on_a_cloud_machine_does_not_start_on_the_machine_key() {
+async fn the_nexus_agent_on_a_cloud_machine_still_starts_where_the_tools_route_is_off() {
     nexus_client::install_tls();
     let dir = tempfile::tempdir().expect("host folder");
     let off = json!({ "error": { "message": "no such endpoint", "code": "not_found" } });
     let (url, bodies, server) = gateway((404, off)).await;
+    let host = cloud_host(&url, dir.path());
+    // The launch may still stop later (no `nexus` runtime here), but never on the tools key.
+    if let Err(message) = host.launch(nexus_request(&url)).await {
+        assert!(!message.contains("tools key"), "{message}");
+    }
+    assert_eq!(bodies.lock().expect("tools bodies").len(), 1);
+    server.abort();
+}
+
+#[tokio::test]
+async fn the_nexus_agent_on_a_cloud_machine_does_not_start_on_the_machine_key() {
+    nexus_client::install_tls();
+    let dir = tempfile::tempdir().expect("host folder");
+    let refused = json!({ "error": { "message": "no", "code": "agent_session_token" } });
+    let (url, bodies, server) = gateway((403, refused)).await;
     let host = cloud_host(&url, dir.path());
     let refused = host.launch(nexus_request(&url)).await.err();
     assert!(

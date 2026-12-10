@@ -199,6 +199,8 @@ mod notify_allow_tests;
 mod sent_files;
 mod session_picker;
 pub(crate) use new_code::{local_plan_agent, mode_for_agent};
+#[cfg(test)]
+mod agent_window_tests;
 mod artifact_chip_menu;
 mod artifact_list;
 mod artifact_media;
@@ -206,6 +208,9 @@ mod artifact_slots;
 #[cfg(test)]
 mod artifact_slots_tests;
 mod artifact_switcher;
+mod dispatch;
+#[cfg(test)]
+mod dispatch_tests;
 mod notice_host;
 mod open_chat;
 mod opencode_rows;
@@ -266,8 +271,6 @@ mod server_folder;
 mod session_export;
 pub(crate) mod session_keys;
 mod session_menu;
-#[cfg(test)]
-mod shell_tests;
 pub(crate) use session_menu::pull_color;
 #[cfg(test)]
 mod browser_origin_tests;
@@ -314,7 +317,6 @@ mod settings_search;
 mod settings_shell;
 mod settings_view;
 mod setup_row;
-mod shell;
 mod shortcuts_page;
 mod show_replies;
 mod side_chat;
@@ -772,8 +774,8 @@ pub struct Workspace {
     _arrivals: Task<()>,
     /// Prompt links waiting for the account (`links.rs`), oldest first.
     pending_links: Vec<String>,
-    /// A tray row asked of a window still signing in: done once it is ready (`shell.rs`).
-    tray_pending: Option<shell::TrayPlace>,
+    /// A tray row asked of a window still signing in: done once it is ready (`dispatch.rs`).
+    tray_pending: Option<dispatch::TrayPlace>,
     /// The launch's last place, a Code session of this computer, waiting for the store's first read in its scope
     /// (`last_place.rs`).
     last_place_waiting: Option<last_place::Waiting>,
@@ -1706,7 +1708,7 @@ impl Workspace {
                             self.open_launch_link(&url, window, cx);
                         }
                     }
-                    // A tray row asked of the window while it signed in (`shell.rs`), in place of its landing.
+                    // A tray row asked of the window while it signed in (`dispatch.rs`), in place of its landing.
                     _ if self.tray_ready(window, cx) => {}
                     // After a sign-in to another Gateway or organization, the window opens on its last place
                     // there (`last_place.rs`), else on New session, which takes the remembered project.

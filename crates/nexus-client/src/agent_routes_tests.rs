@@ -330,14 +330,23 @@ fn a_tools_key_answer_without_its_session_names_no_session() {
 }
 
 #[test]
-fn a_cloud_machine_never_keeps_the_machine_key_for_the_tools() {
+fn a_cloud_machine_keeps_the_machine_key_only_where_the_tools_route_is_off() {
     use crate::error::Transport;
     use serde_json::json;
     let minted = tools_mint_result_on_cloud_machine(None, Ok(json!({ "token": "nxa_abc.def", "tools": true })));
     assert_eq!(minted, (Mint::Minted, Some("nxa_abc.def".into())));
+    // A route that is not offered keeps the launch's own key: the Gateway has not turned tools tokens on.
     for (case, answer) in [
         ("off", refused(404, json!({}))),
         ("wrong method", refused(405, json!({}))),
+    ] {
+        assert_eq!(
+            tools_mint_result_on_cloud_machine(None, answer),
+            (Mint::NotOffered, None),
+            "{case}"
+        );
+    }
+    for (case, answer) in [
         (
             "machine scope",
             refused(

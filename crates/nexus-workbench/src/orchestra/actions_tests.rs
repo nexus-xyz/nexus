@@ -12,13 +12,23 @@ use crate::{Config, Emit, Host, Launch, LaunchRequest, ProcessEnd};
 
 const SCOPE: &str = "gw|org";
 
-/// Keeps the notices the windows would show.
+/// Keeps the notices the windows would show, and the window commands. No window is open until `window_open`; an open
+/// one answers each command with the command and its caller.
 #[derive(Default)]
 struct Quiet {
     notices: std::sync::Mutex<Vec<crate::app_actions::Notice>>,
+    window_open: std::sync::atomic::AtomicBool,
+    windows: std::sync::Mutex<Vec<crate::app_actions::WindowCall>>,
 }
 
 impl Host for Quiet {
+    fn window(&self, call: crate::app_actions::WindowCall) -> Result<Value, crate::linked::OrchError> {
+        if !self.window_open.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(crate::app_actions::window::unavailable());
+        }
+        self.windows.lock().expect("windows").push(call.clone());
+        Ok(json!({ "ran": call.command, "for": call.caller }))
+    }
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, crate::Result<Launch>> {
         Box::pin(async { Err("no launches here".into()) })
     }
@@ -448,6 +458,45 @@ async fn find_lists_matches_and_do_refuses_an_unknown_id() {
             .await
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn a_window_action_with_no_window_open_answers_ui_unavailable() {
+    let bench = bench();
+    let (failed, answer) = bench.call("lead", DO, json!({"id": "window.read"})).await;
+    assert!(failed);
+    assert_eq!(answer["code"], "ui_unavailable");
+    assert!(bench.host.windows.lock().expect("windows").is_empty());
+    assert!(bench.host.notices.lock().expect("notices").is_empty());
+}
+
+#[tokio::test]
+async fn a_window_action_goes_to_the_host_with_its_caller_and_runs_in_plan_mode_when_it_reads() {
+    let bench = bench();
+    bench.host.window_open.store(true, std::sync::atomic::Ordering::SeqCst);
+    for caller in ["lead", "plan"] {
+        let (failed, answer) = bench.call(caller, DO, json!({"id": "window.read"})).await;
+        assert!(!failed, "{answer}");
+        assert_eq!(answer["status"], "done");
+        assert_eq!(answer["result"], json!({"ran": {"command": "read"}, "for": caller}));
+        assert!(answer.get("undo").is_none(), "a read has no undo");
+    }
+    let calls = bench.host.windows.lock().expect("windows").clone();
+    assert_eq!(
+        calls.iter().map(|call| call.caller.as_str()).collect::<Vec<_>>(),
+        ["lead", "plan"]
+    );
+    // The gate still holds: another organization's session reaches no window.
+    let (failed, answer) = bench.call("foreign", DO, json!({"id": "window.read"})).await;
+    assert!(failed);
+    assert_eq!(answer["code"], "org_mismatch");
+    // Bad arguments are refused before the window.
+    let (failed, answer) = bench
+        .call("lead", DO, json!({"id": "window.read", "args": "all"}))
+        .await;
+    assert!(failed);
+    assert_eq!(answer["code"], "bad_input");
+    assert_eq!(bench.host.windows.lock().expect("windows").len(), 2);
 }
 
 /// The toolset's context budget: at most 300 tokens a session (P0 measured about 4 bytes a token for both agents),
