@@ -823,7 +823,7 @@ impl Host for HeadlessHost {
                 auto,
                 prices: &known_prices,
             };
-            let cloud = cloud_tools.is_some();
+            let cloud = cloud_tools.is_some() || runners.as_ref().is_some_and(|runners| runners.is_cloud_machine());
             let (request, gateway, token, data, history_secrets) = (
                 &request,
                 gateway.as_str(),
