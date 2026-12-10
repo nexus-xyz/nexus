@@ -12,7 +12,7 @@ pub struct Motion {
 
 impl Motion {
     fn duration(&self) -> Duration {
-        if self.shown { crate::motion::UI } else { EXIT }
+        if self.shown { nexus_desktop_ui::motion::UI } else { EXIT }
     }
 
     fn opacity(&self, now: Instant) -> f32 {
@@ -21,9 +21,9 @@ impl Motion {
         };
         let time = now.saturating_duration_since(at).as_secs_f32() / self.duration().as_secs_f32();
         let progress = if self.shown {
-            crate::motion::ease_out(time)
+            nexus_desktop_ui::motion::ease_out(time)
         } else {
-            crate::motion::cubic_bezier(0.4, 0., 1., 1., time)
+            nexus_desktop_ui::motion::cubic_bezier(0.4, 0., 1., 1., time)
         };
         from + (f32::from(self.shown) - from) * progress
     }
@@ -74,8 +74,8 @@ mod tests {
         let now = Instant::now();
         let mut motion = Motion::default();
         assert_eq!(motion.update(true, now, false), 0.);
-        assert_eq!(motion.update(true, now + crate::motion::UI, false), 1.);
-        let closing = now + crate::motion::UI;
+        assert_eq!(motion.update(true, now + nexus_desktop_ui::motion::UI, false), 1.);
+        let closing = now + nexus_desktop_ui::motion::UI;
         assert_eq!(motion.update(false, closing, false), 1.);
         assert!(motion.visible());
         assert_eq!(motion.update(false, closing + EXIT, false), 0.);
@@ -87,7 +87,7 @@ mod tests {
         let now = Instant::now();
         let mut motion = Motion::default();
         motion.update(true, now, false);
-        let midway = now + crate::motion::UI / 2;
+        let midway = now + nexus_desktop_ui::motion::UI / 2;
         let opacity = motion.opacity(midway);
         assert_eq!(motion.update(false, midway, false), opacity);
         assert_eq!(motion.update(true, midway, true), 1.);

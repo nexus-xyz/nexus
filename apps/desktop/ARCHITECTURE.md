@@ -177,6 +177,9 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
    - `nexus-desktop-chat-bar` (`crates/nexus-desktop-chat-bar`): done. The Mac chat bar. `main.rs` names it
      `crate::chat_bar`. Ahead of it, `prose`, the code block actions and the avatar moved to the ui crate, and the
      bar takes the app's windows through `Host`, which `main.rs` installs from `windows::chat_bar_host`.
+   - `nexus-desktop-command-tray` (`crates/nexus-desktop-command-tray`): done. The height budget and cards for command
+     activity above the composer. `main.rs` names it `crate::command_tray`. Ahead of it, the page buttons moved to the
+     ui crate (`buttons.rs`).
 5. The binary keeps `main`, the windows, the tray and the thin `Workspace` shell.
 
 How each move ships:

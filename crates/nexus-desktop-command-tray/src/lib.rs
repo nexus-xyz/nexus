@@ -30,7 +30,7 @@ impl Pane {
         measure_height(self.0.clone(), cx)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set(&self, height: f32) {
         self.0.set(height);
     }
@@ -123,7 +123,7 @@ pub fn frame(
     header: AnyElement,
     body: Option<AnyElement>,
     footer: Option<AnyElement>,
-    palette: crate::palette::Palette,
+    palette: nexus_desktop_ui::palette::Palette,
 ) -> AnyElement {
     gpui_kit::component::v_flex()
         .id(id)
@@ -141,7 +141,7 @@ pub fn frame(
         .rounded(px(16.))
         .bg(palette.raised)
         // The composer's lift, not a hairline: the tray sits on the transcript as the composer under it does.
-        .shadow(crate::pages::ui::lift(palette))
+        .shadow(nexus_desktop_ui::buttons::lift(palette))
         .child(div().flex_none().child(header))
         .children(body)
         .children(footer)
@@ -185,7 +185,12 @@ pub fn request_list(limit: f32, scroll: &ScrollHandle, cards: Vec<AnyElement>) -
 }
 
 /// A command's decision header scrolls with its card; its long text has a separate reading region.
-pub fn review_card(limit: f32, header: AnyElement, body: AnyElement, palette: crate::palette::Palette) -> AnyElement {
+pub fn review_card(
+    limit: f32,
+    header: AnyElement,
+    body: AnyElement,
+    palette: nexus_desktop_ui::palette::Palette,
+) -> AnyElement {
     gpui_kit::component::v_flex()
         .id("command-review-card")
         .debug_selector(|| "command-review-card".into())
