@@ -5,8 +5,8 @@
 
 use serde_json::Value;
 
-use crate::code::CodeProject;
-use crate::project_groups::PlainProject;
+use crate::models::code_sessions::CodeProject;
+use crate::models::plain_project::PlainProject;
 
 /// Who owns a project.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
