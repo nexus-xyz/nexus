@@ -21,7 +21,7 @@ path = "src/helper.rs"
 [features]
 # Offer Grok on the person's subscription.
 default = ["grok"]
-grok = ["nexus-workbench/grok", "nexus-desktop-agents/grok", "nexus-desktop-setup/grok"]
+grok = ["nexus-workbench/grok", "nexus-desktop-agents/grok", "nexus-desktop-setup/grok", "nexus-desktop-models/grok"]
 
 [dependencies]
 nexus-credentials.workspace = true
