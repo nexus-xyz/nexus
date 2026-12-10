@@ -723,6 +723,13 @@ impl Dest {
                         S::Appearance,
                     ),
                     field(
+                        "Minimal composer",
+                        "One line to type in, with the project, model and usage under it. Off: the classic box with its toolbar.",
+                        "minimal-composer",
+                        &["composer", "classic", "toolbar", "prompt box", "input", "compact"],
+                        S::Appearance,
+                    ),
+                    field(
                         "Notifications",
                         "Get an alert when a session needs your attention.",
                         "notifications",
@@ -1613,6 +1620,7 @@ mod tests {
         "subsessions",
         "commit-co-author",
         "watch-notice-limit",
+        "minimal-composer",
     ];
 
     #[test]

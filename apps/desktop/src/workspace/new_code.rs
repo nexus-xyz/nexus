@@ -1410,36 +1410,19 @@ impl Workspace {
     /// The plan usage in the composer's toolbar, after the effort and in its faint ink: a donut of the 5-hour limit
     /// used, and its number. Hover names each shared limit and its reset; a click opens the usage popover in place
     /// (`usage_meter.rs`). A plan it cannot read leaves the donut hollow, and the hover says why.
-    pub(super) fn render_usage_donut(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use nexus_workbench::allowance::{self, LOW_ALLOWANCE, Source};
-        let (source, read, _) = self.composer_plan()?;
-        let nexus = source == Source::Nexus;
-        let now = crate::code::now_ms();
-        let model = self.composer_model();
-        let shown = match read {
-            PlanRead::Read(plan) => five_hour(plan, model.as_deref(), now),
-            _ => None,
-        };
-        let tightest = match read {
-            PlanRead::Read(plan) => allowance::limiting_for(plan, model.as_deref(), now),
-            _ => None,
-        };
-        let low = tightest.is_some_and(|tightest| tightest.left <= LOW_ALLOWANCE);
-        let hint = if nexus {
-            "Nexus Gateway usage for the selected organization. Provider plan allowances are separate.".to_string()
-        } else {
-            usage_hint(source, read, now)
-        };
-        let mark = if nexus {
-            Icon::new(Lucide::Gauge).size(px(14.)).into_any_element()
-        } else {
-            usage_donut(shown.map(|shown| shown.used()), low, palette).into_any_element()
-        };
-        // Low, the number says when it comes back: `92% · 41 min`.
-        let text = shown.map(|shown| match shown.limit.resets_at {
-            Some(at) if low => format!("{}% · {}", shown.used(), allowance::resets_in(at, now)),
-            _ => format!("{}%", shown.used()),
-        });
+    /// On Home (`home`), an agent with two or more plan accounts gets the plan chip instead: the same donut and number,
+    /// with the account new sessions start on, and the accounts' menu (`account_chip.rs`).
+    pub(super) fn render_usage_donut(
+        &self,
+        home: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let usage = self.usage_parts(palette);
+        if home && self.has_account_chip() {
+            return self.render_plan_chip(usage, palette, cx);
+        }
+        let UsageParts { mark, text, hint } = usage?;
         let open = self.overlay.usage_meter();
         let gauge = h_flex()
             .id("usage-donut")
@@ -1474,6 +1457,40 @@ impl Workspace {
                 .children(self.render_usage_meter(palette, cx))
                 .into_any_element(),
         )
+    }
+
+    /// The usage gauge's parts: its mark, its number and its hover. None when the composer has no plan to read.
+    pub(super) fn usage_parts(&self, palette: Palette) -> Option<UsageParts> {
+        use nexus_workbench::allowance::{self, LOW_ALLOWANCE, Source};
+        let (source, read, _) = self.composer_plan()?;
+        let nexus = source == Source::Nexus;
+        let now = crate::code::now_ms();
+        let model = self.composer_model();
+        let shown = match read {
+            PlanRead::Read(plan) => five_hour(plan, model.as_deref(), now),
+            _ => None,
+        };
+        let tightest = match read {
+            PlanRead::Read(plan) => allowance::limiting_for(plan, model.as_deref(), now),
+            _ => None,
+        };
+        let low = tightest.is_some_and(|tightest| tightest.left <= LOW_ALLOWANCE);
+        let hint = if nexus {
+            "Nexus Gateway usage for the selected organization. Provider plan allowances are separate.".to_string()
+        } else {
+            usage_hint(source, read, now)
+        };
+        let mark = if nexus {
+            Icon::new(Lucide::Gauge).size(px(14.)).into_any_element()
+        } else {
+            usage_donut(shown.map(|shown| shown.used()), low, palette).into_any_element()
+        };
+        // Low, the number says when it comes back: `92% · 41 min`.
+        let text = shown.map(|shown| match shown.limit.resets_at {
+            Some(at) if low => format!("{}% · {}", shown.used(), allowance::resets_in(at, now)),
+            _ => format!("{}%", shown.used()),
+        });
+        Some(UsageParts { mark, text, hint })
     }
 
     /// The usage warning the composer shows now, if any, and who pays. None when it is not low, the session's
@@ -1870,6 +1887,17 @@ impl Workspace {
             )
     }
 
+    /// The where line under the classic composer's box (Settings › Appearance › Minimal composer off), full width. None
+    /// for the minimal composer, whose strip holds it (`composer_strip.rs`).
+    pub(super) fn classic_where_line(&self, plain: bool, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        (!crate::paths::minimal_composer()).then(|| {
+            div()
+                .w_full()
+                .px(px(4.))
+                .child(self.render_where_line(plain, palette, cx))
+        })
+    }
+
     /// The where line under the composer: the project, where it runs and the workspace. Who pays is in the model
     /// panel. Each chip opens its menu 8px under it. `plain`: no project, so the row reads "No project", "No branch" and
     /// the machine.
@@ -1919,11 +1947,15 @@ impl Workspace {
         } else {
             project.is_some() || missing.is_some()
         };
+        // The box's width decides how much each chip says (`composer_strip::StripTier`).
+        let tier = self.composer.state(cx).layout.strip;
         let section_chip = super::section_pick::shows(plain, has_repository)
-            .then(|| self.render_section_chip(project_label.clone(), side, frosted, palette, cx));
+            .then(|| self.render_section_chip(project_label.clone(), side, frosted, tier.where_icons, palette, cx));
         let project = project.filter(|_| !self.cloud_ui.on && missing.is_none());
+        // Each chip's frame shrinks with its chip, so a long name truncates and never runs under the right half.
         let project_chip = div()
             .relative()
+            .min_w_0()
             .child(
                 context_chip(
                     "launch-project",
@@ -1933,6 +1965,7 @@ impl Workspace {
                     frosted,
                     palette,
                 )
+                .when(tier.short_project, |chip| chip.max_w(px(120.)))
                 .menu_trigger(
                     open == Some(LaunchMenu::Project),
                     cx,
@@ -1971,6 +2004,7 @@ impl Workspace {
             };
             div()
                 .relative()
+                .min_w_0()
                 .child(
                     context_chip(
                         "launch-workspace",
@@ -2017,13 +2051,15 @@ impl Workspace {
         };
         let machine_chip = div()
             .relative()
+            .min_w_0()
             .child(
-                context_chip(
+                where_chip(
                     "launch-machine",
                     machine_icon,
                     machine,
                     Some(open == Some(LaunchMenu::Machine)),
                     frosted,
+                    tier.where_icons,
                     palette,
                 )
                 .menu_trigger(
@@ -2058,11 +2094,11 @@ impl Workspace {
                 palette,
             )
         });
-        // The strip's left half (`composer_strip.rs`): it shrinks before the launch chips on its right do.
+        // The strip's left half (`composer_strip.rs`): it shrinks before the launch chips on its right do, and its
+        // chips truncate rather than wrap.
         h_flex()
             .min_w_0()
             .gap(px(2.))
-            .when(self.composer.state(cx).layout.control_icons, |line| line.flex_wrap())
             // What and where sit together; the workspace follows.
             .child(project_chip)
             .children(section_chip)
@@ -2391,6 +2427,7 @@ impl Workspace {
         project: SharedString,
         side: Side,
         frosted: bool,
+        icon_only: bool,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2400,13 +2437,15 @@ impl Workspace {
         let label = super::section_pick::chip_label(sections, pending);
         div()
             .relative()
+            .min_w_0()
             .child(
-                context_chip(
+                where_chip(
                     "launch-section",
                     Lucide::Rows3,
                     label.into(),
                     Some(open),
                     frosted,
+                    icon_only,
                     palette,
                 )
                 .debug_selector(|| "launch-section".into())
@@ -2568,10 +2607,11 @@ impl Workspace {
     /// An agent that can't run here is a row under the models, in the panel's "not set up" fold.
     pub(super) fn render_launch_right(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let form = &self.code_form;
-        let compact = self.composer.state(cx).layout.chat_icons;
+        let tier = self.composer.state(cx).layout.strip;
         let model: SharedString = self.launch_chip_model().into();
-        // The effort has its own chip after the model, hidden for a model without effort; the mode its shield after it.
-        let efforts = self.form_efforts();
+        // The effort has its own chip after the model, hidden for a model without effort and in a narrow box, where the
+        // model panel holds it; the mode its shield after it.
+        let efforts = if tier.effort { self.form_efforts() } else { Vec::new() };
         let effort: SharedString = form.effort.map_or("Default", effort_name).into();
         let org = self
             .org_scope
@@ -2645,8 +2685,10 @@ impl Workspace {
         // One chip, "[mark] Opus 5.5 High": the mark says who pays, and the chip opens the model panel, which also
         // holds who pays, the reasoning and the permissions.
         let model_open = open == Some(LaunchMenu::Model);
-        let model_chip = toolbar_chip("launch-model", model_open, compact, palette)
+        // The model keeps its name at every width (`composer_strip::StripTier`); a long one truncates.
+        let model_chip = toolbar_chip("launch-model", model_open, false, palette)
             .min_w_0()
+            .max_w(px(200.))
             .flex_shrink(1.)
             .aria_label(tip.clone())
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -2657,25 +2699,23 @@ impl Workspace {
                 |this, window, cx| this.toggle_launch_menu(LaunchMenu::Model, window, cx),
             )
             .child(mark)
-            .when(!compact, |chip| {
-                chip.child(div().min_w_0().truncate().child(model)).child(
-                    Icon::new(Lucide::ChevronDown)
-                        .size(px(14.))
-                        .text_color(palette.faint)
-                        .with_tween(
-                            "launch-model-chevron",
-                            if model_open { 1. } else { 0. },
-                            motion::Tween::new(motion::COLLAPSE, motion::ease_out),
-                            |icon, turn| icon.rotate(radians(std::f32::consts::PI * turn)),
-                        ),
-                )
-            });
+            .child(div().min_w_0().truncate().child(model))
+            .child(
+                Icon::new(Lucide::ChevronDown)
+                    .size(px(14.))
+                    .text_color(palette.faint)
+                    .with_tween(
+                        "launch-model-chevron",
+                        if model_open { 1. } else { 0. },
+                        motion::Tween::new(motion::COLLAPSE, motion::ease_out),
+                        |icon, turn| icon.rotate(radians(std::f32::consts::PI * turn)),
+                    ),
+            );
+        // Which model, how hard and how free; whose plan account is the plan chip after these (`account_chip.rs`).
         h_flex()
             .h(px(28.))
             .min_w_0()
             .gap(px(4.))
-            // Whose plan account, then which model: the account chip shows when the agent has two or more.
-            .children(self.render_account_chip(palette, cx))
             .child(div().relative().min_w_0().child(model_chip).when_some(
                 motion::presence("launch-model-menu", model_open, cx),
                 |frame, phase| {
@@ -2694,7 +2734,7 @@ impl Workspace {
                                 "launch-effort-chip",
                                 effort.clone(),
                                 effort_open,
-                                compact,
+                                false,
                                 Lucide::Brain,
                                 palette,
                             )
@@ -2727,7 +2767,8 @@ impl Workspace {
                             agent,
                             mode,
                             mode_open,
-                            compact,
+                            // A mode other than the default names itself while the box has room.
+                            tier.where_icons,
                             false,
                             palette,
                         )
@@ -4235,8 +4276,9 @@ impl Workspace {
                         .children(self.render_setup_line(palette, cx))
                         .children(link_note)
                         .children(self.render_home_read_only(palette, cx))
-                        // The where line is the composer's strip (`composer_strip.rs`).
-                        .child(self.composer.element()),
+                        // The where line is the composer's strip (`composer_strip.rs`), or under a classic box.
+                        .child(self.composer.element())
+                        .children(self.classic_where_line(false, palette, cx)),
                 )
                 .into_any_element();
         }
@@ -4271,7 +4313,12 @@ impl Workspace {
                                     .into_any_element(),
                             }),
                     )
-                    // The where line is the composer's strip, under its box (`composer_strip.rs`).
+                    // The where line is the composer's strip, under its box (`composer_strip.rs`), or 8px under a
+                    // classic box.
+                    .children(
+                        self.classic_where_line(self.code_form.plain, palette, cx)
+                            .map(|line| line.mt(px(8.))),
+                    )
                     .children(
                         self.render_setup_line(palette, cx)
                             .map(|line| div().mt(px(12.)).child(line)),
@@ -4328,6 +4375,14 @@ pub(super) fn agent_maker(agent: SessionAgent) -> &'static str {
     crate::agents::ui(agent).brand_slug()
 }
 
+/// The usage gauge's parts (`Workspace::usage_parts`): the donut (or the Gateway's gauge), the 5-hour number, and the
+/// hover that names each limit.
+pub(super) struct UsageParts {
+    pub mark: AnyElement,
+    pub text: Option<String>,
+    pub hint: String,
+}
+
 /// A chip of the where line: an icon, a value and, when it opens a menu, a chevron. The label truncates, its tooltip has it whole.
 fn context_chip(
     id: &'static str,
@@ -4335,6 +4390,20 @@ fn context_chip(
     label: SharedString,
     open: Option<bool>,
     frosted: bool,
+    palette: Palette,
+) -> Stateful<Div> {
+    where_chip(id, icon, label, open, frosted, false, palette)
+}
+
+/// A where-line chip that, `icon_only`, keeps just its icon in a 28px square: a narrow strip's section and machine
+/// (`composer_strip::StripTier`). Its tooltip still names it.
+fn where_chip(
+    id: &'static str,
+    icon: Lucide,
+    label: SharedString,
+    open: Option<bool>,
+    frosted: bool,
+    icon_only: bool,
     palette: Palette,
 ) -> Stateful<Div> {
     h_flex()
@@ -4347,11 +4416,14 @@ fn context_chip(
                 Some(palette.solid().border),
             ))
         })
-        .flex_shrink(1.)
-        .min_w_0()
-        .max_w(px(240.))
+        .map(|chip| {
+            if icon_only {
+                chip.flex_none().w(px(28.)).justify_center()
+            } else {
+                chip.flex_shrink(1.).min_w_0().max_w(px(240.)).px(px(8.))
+            }
+        })
         .h(px(28.))
-        .px(px(8.))
         .gap(px(6.))
         .rounded(px(6.))
         .text_size(px(13.))
@@ -4369,9 +4441,12 @@ fn context_chip(
             let label = label.clone();
             move |window, cx| Tooltip::new(label.clone()).build(window, cx)
         })
-        .child(div().min_w_0().truncate().child(label))
-        .when_some(open, |chip, open| {
-            chip.cursor_pointer().hover(|style| style.bg(palette.hover)).child(
+        .when(!icon_only, |chip| chip.child(div().min_w_0().truncate().child(label)))
+        .when(open.is_some(), |chip| {
+            chip.cursor_pointer().hover(|style| style.bg(palette.hover))
+        })
+        .when_some(open.filter(|_| !icon_only), |chip, open| {
+            chip.child(
                 // The chevron turns over while the menu is open, as the chat composer's model chip's.
                 Icon::new(Lucide::ChevronDown)
                     .size(px(14.))
@@ -4608,7 +4683,11 @@ pub(super) fn menu_under_box(menu: AnyElement, right: bool) -> impl IntoElement 
         deferred(
             anchored()
                 .anchor(if right { Anchor::TopRight } else { Anchor::TopLeft })
-                .offset(point(px(0.), px(8.)))
+                // A classic box's toolbar sits 10px over its foot: its menus drop 8px under the box.
+                .offset(point(
+                    px(0.),
+                    px(if crate::paths::minimal_composer() { 8. } else { 18. }),
+                ))
                 .snap_to_window_with_margin(px(8.))
                 .child(menu),
         )

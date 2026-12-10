@@ -1601,15 +1601,16 @@ impl Workspace {
                 )
                 .into_any_element()
         });
-        // A hairline under the rows parts them from the text. A long queue scrolls (about five rows show), as chat's.
+        // In a classic box a hairline under the rows parts them from the text; in the minimal composer's tray nothing
+        // is under them. A long queue scrolls (about five rows show), as chat's.
+        let classic = !crate::paths::minimal_composer();
         Some(
             v_flex()
                 .id("code-on-queue")
                 .mx(px(12.))
                 .pt(px(8.))
                 .pb(px(4.))
-                .border_b_1()
-                .border_color(palette.border)
+                .when(classic, |rows| rows.border_b_1().border_color(palette.border))
                 .child(
                     v_flex()
                         .id("code-on-queue-rows")
