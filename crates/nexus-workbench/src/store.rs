@@ -48,7 +48,10 @@ mod linked_reports;
 
 #[path = "store/inbox.rs"]
 mod inbox;
+mod inbox_notes;
 pub(crate) use inbox::{InboxRow, NewInbox};
+pub(crate) use inbox_notes::Note;
+pub use inbox_notes::{InboxKind, InboxNote};
 
 #[path = "linked/cloud/storage.rs"]
 mod cloud_children;
@@ -814,6 +817,9 @@ impl Store {
             ("projects", "pinned", "integer not null default 0"),
             ("projects", "archived", "integer not null default 0"),
             ("session_sync_threads", "archived_synced", "integer"),
+            // kind: what an inbox row holds (`store::inbox::InboxKind`); detail: what its kind keeps beside the body.
+            ("inbox", "kind", "text not null default 'message'"),
+            ("inbox", "detail", "text"),
         ] {
             let has: bool = db
                 .query_row(

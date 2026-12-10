@@ -22,7 +22,7 @@ use serde::Serialize;
 
 use super::{Halt, OrchCode, OrchError, refuse};
 use crate::event::{InboxRelation, InboxStatus, Sender, StoredEvent, ThreadStatus, WbEvent};
-use crate::store::{InboxRow, NewInbox, ThreadRecord};
+use crate::store::{InboxNote, InboxRow, NewInbox, ThreadRecord};
 use crate::{SendContext, Workbench, now_ms};
 
 /// How long a message waits before it expires: 24 hours.
@@ -225,13 +225,27 @@ impl Workbench {
         });
     }
 
-    /// At startup: messages whose time ran out expire, and every session with a message waiting gets it.
+    /// The session's notes of `kind` (`store::inbox_notes`), oldest first. For tests and diagnostics: no transcript
+    /// shows them.
+    pub fn inbox_notes(&self, thread_id: &str, kind: crate::store::InboxKind) -> crate::Result<Vec<InboxNote>> {
+        Ok(self
+            .reader()
+            .notes(thread_id, kind)?
+            .into_iter()
+            .map(InboxNote::from)
+            .collect())
+    }
+
+    /// At startup: messages whose time ran out expire, and every session with a message or a subscribed result
+    /// waiting gets it. A result batch still on its way when the app closed is no longer on its way.
     pub(crate) fn poke_all_inboxes(&self) {
         self.expire_inbox();
         match self.reader().inbox_recipients() {
             Ok(ids) => ids.iter().for_each(|id| self.poke_inbox(id)),
             Err(error) => eprintln!("nexus-workbench: inbox: {error}"),
         }
+        self.resume_peer_results();
+        self.settle_all_result_notes();
     }
 
     /// The pump, under the session's message gate. The ids it delivered.
