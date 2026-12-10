@@ -381,11 +381,16 @@ impl Palette {
     }
 }
 
-/// The colors the window draws with now. The workspace sets it on every frame; a page reads it with `pages::palette`.
+/// The colors the window draws with now. The workspace sets it on every frame; a view reads it with [`current`].
 /// Here, beside the palette, so views outside `pages` (the web view's notes) read it without reaching into pages.
 pub struct Theme(pub Palette);
 
 impl gpui_kit::Global for Theme {}
+
+/// The palette the window draws with now ([`Theme`]). The app names it `pages::palette` too.
+pub fn current(cx: &gpui_kit::App) -> Palette {
+    cx.global::<Theme>().0
+}
 
 /// The board's quiet ink for the thread's small lines (A1·C, A22): receipts, times, time lines, the typing dots and
 /// the scope. #8A8A8E in dark and #6E6E73 in light, between the palette's muted and faint.

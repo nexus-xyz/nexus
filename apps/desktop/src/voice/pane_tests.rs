@@ -167,7 +167,7 @@ fn open(
     let (senses, speaker) = (fake.clone(), fake.clone());
     cx.update(|cx| {
         gpui_kit::init(cx);
-        cx.set_global(crate::pages::Theme(crate::palette::Palette::for_choice(
+        cx.set_global(crate::palette::Theme(crate::palette::Palette::for_choice(
             crate::palette::ThemeChoice::Dark,
             gpui_kit::WindowAppearance::Dark,
         )));
