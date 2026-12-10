@@ -10,6 +10,7 @@ pub mod agent;
 pub mod code_blocks;
 pub mod code_sessions;
 pub mod gateway_projects;
+pub mod inbox_message;
 pub mod local_clone;
 pub mod page_id;
 pub mod plain_project;

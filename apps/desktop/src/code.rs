@@ -17,6 +17,7 @@ use nexus_workbench::subagent::{self, Nest, Slot};
 use serde_json::Value;
 
 pub mod cloud_children;
+mod inbox_fold;
 #[cfg(test)]
 mod overview_tests;
 mod source_memo;
@@ -786,6 +787,8 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
     });
     // The sub-agents' status, steps and activity, as the Nexus app's agent tree reads them (`crew_fold`).
     let crew = subagents::crew(&events);
+    // Other sessions' messages in the agent inbox, by where each sits (`inbox_fold.rs`).
+    let mut inbox = inbox_fold::InboxFold::of(&events);
     // A sub-agent's blocks go under the call that started it (`subagent.rs`).
     let mut blocks: Nest<(i64, Block)> = Nest::default();
     let mut turns: Vec<Slot> = Vec::new();
@@ -858,6 +861,8 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
                     row.apply(&command, status, &output, exit_code, duration_ms);
                 }
             }
+            // A row that carries inbox messages draws nothing: their own blocks show them, here (`inbox_fold.rs`).
+            WbEvent::User { inbox_ids, .. } if !inbox_ids.is_empty() => asked = true,
             WbEvent::User { text, from, images, .. } if !text.trim().is_empty() || !images.is_empty() => {
                 asked = true;
                 let slot = blocks.place(
@@ -1179,6 +1184,9 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
             }
             _ => {}
         }
+        for block in inbox.take_at(seq) {
+            blocks.place(block, None);
+        }
     }
     let undone = |seq: i64| taken_back.iter().any(|&(after, at)| seq > after && seq < at);
     for (seq, slot) in &users {
@@ -1212,6 +1220,7 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
             .map(|(seq, text)| (seq, Block::Queued { seq, text })),
     );
     blocks.extend_top(plan.visible().map(|plan| (i64::MAX, Block::Plan(plan))));
+    blocks.extend_top(inbox.into_pinned());
     let (blocks, starts) = subagents::flatten_at(blocks);
     let (blocks, starts) = place_pages(blocks, starts);
     let (blocks, starts) = mark_model_switches(blocks, starts);
@@ -1271,11 +1280,14 @@ fn summarize(input: &Value) -> String {
 }
 
 /// Where the agent's work in progress ends: the last block drawn, past the person's messages. A message sent into the
-/// running turn lands after the call the agent is in, and does not end that call.
+/// running turn lands after the call the agent is in, and does not end that call. Nor does another session's message.
 pub fn work_tail(blocks: &[Block]) -> Option<usize> {
-    blocks
-        .iter()
-        .rposition(|block| !matches!(block, Block::Queued { .. } | Block::Plan(_) | Block::User { .. }))
+    blocks.iter().rposition(|block| {
+        !matches!(
+            block,
+            Block::Queued { .. } | Block::Plan(_) | Block::User { .. } | Block::Inbox(_)
+        )
+    })
 }
 
 /// The question the agent waits on, if any: the latest unanswered one.
