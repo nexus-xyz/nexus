@@ -78,7 +78,7 @@ impl Unavailable {
             }
             Error::Api { status: 403, .. } => Some(Unavailable::NotAllowed),
             Error::Api { status: 503, .. } => Some(Unavailable::Degraded),
-            Error::Unauthorized(_) => Some(Unavailable::SignedOut),
+            Error::Unauthorized(_) | Error::Api { status: 401, .. } => Some(Unavailable::SignedOut),
             _ => None,
         }
     }
@@ -206,6 +206,18 @@ pub fn error(error: ClientError) -> Error {
     }
 }
 
+/// A start preserves the code even when other cloud operations use a specialized error.
+pub(super) fn start_error(error: ClientError) -> Error {
+    match error {
+        ClientError::Core(core) => Error::Api {
+            status: core.status,
+            code: core.code.unwrap_or_default(),
+            message: core.message,
+        },
+        other => self::error(other),
+    }
+}
+
 /// The cloud machines API of the Gateway the app is signed in to.
 #[derive(Clone)]
 pub struct GatewayCloud {
@@ -260,7 +272,7 @@ impl GatewayCloud {
             .client
             .call_with(Method::POST, "/v1/cloud/machines", &headers, Some(body))
             .await
-            .map_err(error)?;
+            .map_err(start_error)?;
         GatewayMachine::from_json(&answer).ok_or_else(|| Error::Other("Nexus answered no machine.".into()))
     }
 
@@ -449,6 +461,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cloud_starts_keep_codes_that_other_cloud_calls_use_for_control_flow() {
+        for (status, code) in [
+            (401, "client_revoked"),
+            (402, "budget_exceeded"),
+            (404, "project_not_found"),
+            (409, "snapshot_data_expired"),
+        ] {
+            let refused = start_error(core(status, code));
+            assert_eq!(refused.code(), Some(code));
+        }
+        assert_eq!(
+            Unavailable::of(&start_error(core(401, "client_revoked"))),
+            Some(Unavailable::SignedOut)
+        );
+        assert!(!start_error(core(409, "snapshot_data_expired")).heals());
+        let missing = start_error(ClientError::from(CoreError {
+            status: 404,
+            message: "Not found".into(),
+            code: None,
+            interval: None,
+            details: None,
+        }));
+        assert!(matches!(missing, Error::Api { status: 404, code, .. } if code.is_empty()));
+    }
+
+    #[test]
     fn reads_gateway_machines_with_either_time_shape() {
         let machine = GatewayMachine::from_json(&json!({
             "id": "cm_1", "name": "cloud", "provider": "boat", "size": "large", "state": "sleeping", "error": null,
@@ -494,17 +532,18 @@ mod tests {
         );
     }
 
+    fn core(status: u16, code: &str) -> ClientError {
+        ClientError::from(CoreError {
+            status,
+            message: "raw".into(),
+            code: Some(code.into()),
+            interval: None,
+            details: None,
+        })
+    }
+
     #[test]
     fn refusals_say_why_and_keep_the_provider_codes() {
-        let core = |status: u16, code: &str| {
-            ClientError::from(CoreError {
-                status,
-                message: "raw".into(),
-                code: Some(code.into()),
-                interval: None,
-                details: None,
-            })
-        };
         let unavailable = error(core(503, "cloud_unavailable"));
         assert_eq!(Unavailable::of(&unavailable), Some(Unavailable::Unconfigured));
         assert!(!unavailable.is_retryable(), "no provider account is not a blip");

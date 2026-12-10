@@ -8,9 +8,13 @@
 //!
 //! Who may act on what is not decided here: a runner finds each target through [`Targets`], which refuses what the
 //! caller may not touch.
+//!
+//! A change's undo steps stay for a while under a token ([`undo`]): the agent gets the token, the person an Undo
+//! notice, and `app.undo` replays the steps.
 
 mod owned;
 mod store;
+mod undo;
 
 use serde_json::{Map, Value, json};
 
@@ -19,6 +23,8 @@ use crate::event::Project;
 use crate::linked::{OrchCode, OrchError};
 use crate::store::ThreadRecord;
 pub use owned::Owned;
+pub(crate) use undo::Undos;
+pub use undo::{Notice, UNDO, done_text};
 
 /// The most sessions or projects one call may change.
 pub const MAX_ITEMS: usize = 20;
@@ -52,6 +58,9 @@ pub type StoreRun = fn(&Workbench, &dyn Targets, &Map<String, Value>) -> Result<
 pub enum Runs {
     /// In the process that owns the session store, with no window needed.
     Store(StoreRun),
+    /// Replays the undo steps an earlier change kept ([`Workbench::undo_app_action`]): it needs the calling session,
+    /// so the tool runs it, not [`run_store`].
+    Undo,
 }
 
 /// One entry in the catalog.
@@ -168,7 +177,19 @@ pub const CATALOG: &[Action] = &[
         tier: Tier::Reversible,
         runs: Runs::Store(store::project_restore),
     },
+    Action {
+        id: UNDO,
+        summary: "Undo a change you made, by the undo token do_app_action returned.",
+        args: undo_args,
+        tier: Tier::Reversible,
+        runs: Runs::Undo,
+    },
 ];
+
+fn undo_args() -> Value {
+    json!({"type": "object", "properties": {"token": {"type": "string"}}, "required": ["token"],
+        "additionalProperties": false})
+}
 
 /// The action with this id.
 pub fn action(id: &str) -> Option<&'static Action> {
@@ -226,6 +247,10 @@ pub fn run_store(
     };
     match action.runs {
         Runs::Store(run) => run(workbench, targets, args),
+        Runs::Undo => Err(OrchError::new(
+            OrchCode::BadInput,
+            "app.undo runs only through do_app_action.",
+        )),
     }
 }
 

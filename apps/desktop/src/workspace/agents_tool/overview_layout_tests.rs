@@ -98,6 +98,47 @@ fn a_quiet_session_shows_its_lead_and_a_note_not_nothing_open(cx: &mut TestAppCo
     assert!(cx.debug_bounds("background-commands").is_none());
 }
 
+/// The session's summary, with its context read, as the host reports it.
+fn summary() -> ThreadSummary {
+    serde_json::from_value(json!({
+        "id": ID, "projectId": "p", "title": "Overview", "agent": "claude", "model": null,
+        "permissionMode": "default", "via": "subscription", "status": "idle", "costUsd": 1.5,
+        "nexusSessions": [], "createdAt": 100, "updatedAt": 100, "archived": false,
+        "contextTokens": 120000, "contextWindow": 1000000
+    }))
+    .expect("session summary")
+}
+
+#[gpui_kit::test]
+fn the_facts_sit_in_a_dock_pinned_under_the_agents(cx: &mut TestAppContext) {
+    let events = (0..12)
+        .map(|ix| agent(&format!("a{ix}"), &format!("Task {ix}")))
+        .collect();
+    let (workspace, cx) = overview(events, cx);
+    workspace.update(cx, |workspace, cx| {
+        workspace.side.agents.as_mut().unwrap().summary = Some(summary());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let tool = cx.debug_bounds("agents-overview").expect("the agents scroll");
+    let dock = cx.debug_bounds("agents-facts").expect("the facts dock");
+    assert!(
+        dock.top() >= tool.bottom(),
+        "the dock {dock:?} sits under the scroll {tool:?}"
+    );
+    let pane = cx.update(|window, _| window.viewport_size());
+    assert!(
+        (dock.bottom() - pane.height).abs() < px(2.),
+        "the dock {dock:?} ends at the pane's bottom {pane:?}"
+    );
+    for fact in ["Context usage", "Environment", "Session"] {
+        let head = cx
+            .debug_bounds(selector(format!("agent-fact-{fact}")))
+            .unwrap_or_else(|| panic!("{fact} has a head"));
+        assert_eq!(head.size.height, px(28.), "{fact}'s head is one 28 px row");
+    }
+}
+
 #[gpui_kit::test]
 fn a_sub_agent_replaces_the_note(cx: &mut TestAppContext) {
     let (_, cx) = overview(vec![agent("child", "Inspect layout")], cx);

@@ -45,16 +45,58 @@ impl std::fmt::Display for RunMark {
     }
 }
 
-/// This process's part of every mark it hands out, the same for its whole life.
+/// This process's part of every mark it hands out, the same for its whole life: `i<pid>-<start time>`, which names
+/// this process and no other ([`nexus_process_tree::start_time`]). Where the start time cannot be read (Windows), a
+/// random `u<pid>-<id>` that [`owner`] never reads, so no sweep ever takes it for a dead owner.
 pub fn instance() -> &'static str {
     static INSTANCE: OnceLock<String> = OnceLock::new();
     INSTANCE.get_or_init(|| {
-        format!(
-            "{}-{}",
-            std::process::id(),
-            &uuid::Uuid::new_v4().simple().to_string()[..8]
-        )
+        let pid = std::process::id();
+        match nexus_process_tree::start_time(pid) {
+            Some(start) => format!("i{pid}-{start}"),
+            None => format!("u{pid}-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+        }
     })
+}
+
+/// The process that handed out `mark`, as its pid and start time. None for a mark it cannot read: another format, or
+/// an owner whose start time was unknown.
+pub fn owner(mark: &str) -> Option<(u32, u64)> {
+    let (instance, _run) = mark.split_once('.')?;
+    let (pid, start) = instance.strip_prefix('i')?.split_once('-')?;
+    Some((pid.parse().ok()?, start.parse().ok()?))
+}
+
+/// Whether the process that handed out `mark` has ended: no process runs with its pid and start time. A mark whose
+/// owner cannot be read is never taken for ended.
+pub fn owner_ended(mark: &str) -> bool {
+    owner(mark).is_some_and(|(pid, start)| nexus_process_tree::start_time(pid) != Some(start))
+}
+
+/// Ends, on a thread of its own, every process of a run whose owner has ended: what an app, a service or a host that
+/// crashed, or was killed, left running. Runs of a living owner are never touched, so a dev build, a release build and
+/// a CLI host can run side by side. Call it once as a host starts.
+pub fn end_orphaned_runs_in_background() {
+    #[cfg(unix)]
+    std::thread::spawn(|| {
+        let ended = end_orphaned_runs(LEFTOVER_GRACE);
+        if ended > 0 {
+            eprintln!("nexus-workbench: ended {ended} process(es) that runs of an ended owner left behind");
+        }
+    });
+}
+
+/// [`end_orphaned_runs_in_background`] on this thread, with its grace: how many processes it found.
+#[cfg(unix)]
+pub fn end_orphaned_runs(grace: Duration) -> usize {
+    end_orphaned_runs_of(grace, |_| true)
+}
+
+/// [`end_orphaned_runs`] for the marks `wanted` accepts. A test sweeps only its own: the sweep reaches the whole
+/// machine, and other tests' fixtures with it.
+#[cfg(unix)]
+fn end_orphaned_runs_of(grace: Duration, wanted: impl Fn(&str) -> bool) -> usize {
+    end_where(RUN_VAR, |mark| wanted(mark) && owner_ended(mark), Some(grace))
 }
 
 /// Ends, on a thread of its own, every process that still carries `mark`: SIGTERM, then SIGKILL after
@@ -77,9 +119,15 @@ pub fn end_run(mark: RunMark) {
 /// process meanwhile is never signalled. Blocks for up to the grace.
 #[cfg(unix)]
 pub fn end_marked(var: &str, value: &str, grace: Option<Duration>) -> usize {
+    end_where(var, |found| found == value, grace)
+}
+
+/// [`end_marked`] for every value of `var` that `wanted` accepts.
+#[cfg(unix)]
+fn end_where(var: &str, wanted: impl Fn(&str) -> bool, grace: Option<Duration>) -> usize {
     use nix::sys::signal::Signal;
-    let found = nexus_process_tree::with_env(var, |found| found == value);
-    let marked = |pid: &u32| nexus_process_tree::has_env(*pid, var, value);
+    let found = nexus_process_tree::with_env(var, &wanted);
+    let marked = |pid: &u32| nexus_process_tree::env_value(*pid, var).is_some_and(|value| wanted(&value));
     let signal = |pid: u32, signal: Signal| {
         if let Ok(pid) = i32::try_from(pid) {
             let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), signal);
@@ -105,51 +153,5 @@ pub fn end_marked(var: &str, value: &str, grace: Option<Duration>) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_mark_names_this_instance_and_differs_for_each_run() {
-        let (one, two) = (RunMark::new(), RunMark::new());
-        assert_ne!(one, two);
-        assert!(one.as_str().starts_with(&format!("{}.", instance())));
-        assert!(instance().starts_with(&format!("{}-", std::process::id())));
-        assert_eq!(one.to_string(), one.as_str());
-    }
-
-    /// A process that left its parent's group and session still ends by its mark: one that ignores SIGTERM after the
-    /// grace, another at the SIGTERM. A process with another run's mark stays.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn ends_marked_processes_in_any_group_and_spares_other_runs() {
-        let (mine, other) = (RunMark::new(), RunMark::new());
-        let start = |mark: &RunMark, script: &str| {
-            let mut command = crate::process::command("setsid");
-            command.args(["sh", "-c", script]).env(RUN_VAR, mark.as_str());
-            command.spawn().unwrap_or_else(|e| panic!("setsid: {e}"))
-        };
-        let mut stubborn = start(&mine, "trap '' TERM; sleep 30");
-        let mut polite = start(&mine, "exec sleep 30");
-        let mut spared = start(&other, "exec sleep 30");
-        // Each child has read its environment once its shell runs.
-        std::thread::sleep(Duration::from_millis(200));
-        let found = end_marked(RUN_VAR, mine.as_str(), Some(Duration::from_millis(300)));
-        let reaped = |child: &mut std::process::Child| {
-            (0..100).any(|_| {
-                let done = matches!(child.try_wait(), Ok(Some(_)));
-                if !done {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                done
-            })
-        };
-        let (stubborn_ended, polite_ended) = (reaped(&mut stubborn), reaped(&mut polite));
-        let spared_runs = matches!(spared.try_wait(), Ok(None));
-        let _ = spared.kill();
-        let _ = spared.wait();
-        assert!(found >= 2, "found {found}");
-        assert!(stubborn_ended, "a process that ignores SIGTERM outlived the grace");
-        assert!(polite_ended);
-        assert!(spared_runs, "another run's process was ended");
-    }
-}
+#[path = "run_mark_tests.rs"]
+mod tests;

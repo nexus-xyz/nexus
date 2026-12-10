@@ -1,4 +1,4 @@
-//! What an agent run left behind, found by its mark.
+//! What an agent run left behind, found by its mark, and the ties that end a run with its owner.
 //!
 //! A harness (Claude Code, Codex, OpenCode) starts MCP servers and shells. Some of them leave the harness's process
 //! group (Codex gives each MCP server a group of its own, OpenCode a session of its own), so a signal to the group
@@ -11,11 +11,20 @@
 //!
 //! The environment read is the one a process started with. A process that drops the mark (`env -u`, `env -i`)
 //! escapes; that is the documented way out.
+//!
+//! [`start_time`] tells a living owner from a dead one whose pid was reused. On Linux, [`term_on_parent_death`] makes
+//! a harness get SIGTERM when its owner ends, a crash included.
 
 mod environ;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(any(test, target_os = "macos"))]
 mod macos_parse;
+mod start_time;
 
-pub use environ::{has_env, with_env};
+pub use environ::{env_value, has_env, with_env};
+#[cfg(target_os = "linux")]
+pub use linux::term_on_parent_death;
+pub use start_time::start_time;

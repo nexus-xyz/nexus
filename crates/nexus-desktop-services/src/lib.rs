@@ -25,6 +25,7 @@ pub mod computer_name;
 pub mod config;
 pub mod connectivity;
 pub mod connector_gap;
+pub mod contacts;
 pub mod crash;
 pub mod desktop_settings;
 pub mod dictation;

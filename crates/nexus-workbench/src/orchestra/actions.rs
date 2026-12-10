@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 
 use super::tools::result;
 use crate::Workbench;
-use crate::app_actions::{self, Action, Owned, Tier};
+use crate::app_actions::{self, Action, Notice, Owned, Runs, Tier};
 use crate::linked::{OrchCode, OrchError};
 
 pub const FIND: &str = "find_app_action";
@@ -33,7 +33,8 @@ pub(crate) fn definitions() -> Vec<Value> {
         json!({
             "name": DO,
             "title": "Run a Nexus app action",
-            "description": "Runs an action find_app_action returned. Changes show the person an Undo notice.",
+            "description": "Runs an action find_app_action returned. A change shows the person an Undo notice and \
+                            returns an undo token for app.undo.",
             "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "args": {"type": "object"}},
                 "required": ["id"], "additionalProperties": false},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
@@ -88,18 +89,40 @@ fn run(workbench: &Workbench, caller: &str, args: &Map<String, Value>) -> Result
             format!("No action has the id {id}. Call find_app_action."),
         ));
     };
-    gate(workbench, caller, action)?;
-    let outcome = app_actions::run_store(
-        workbench,
-        &Owned::new(workbench),
-        action,
-        args.get("args").unwrap_or(&Value::Null),
-    )?;
-    Ok(json!({"status": "done", "result": outcome.result}))
+    let title = gate(workbench, caller, action)?;
+    let args = args.get("args").unwrap_or(&Value::Null);
+    if let Runs::Undo = action.runs {
+        let token = match args.get("token") {
+            Some(Value::String(token)) => token,
+            _ => return Err(OrchError::new(OrchCode::BadInput, "token is the undo token.")),
+        };
+        let result = workbench.undo_app_action(token, Some(caller))?;
+        tell(workbench, caller, &title, action, &result, None);
+        return Ok(json!({"status": "done", "result": result}));
+    }
+    let outcome = app_actions::run_store(workbench, &Owned::new(workbench), action, args)?;
+    if action.tier == Tier::Read || outcome.undo.is_empty() {
+        // A read, or a change that changed nothing: nothing to show or undo.
+        return Ok(json!({"status": "done", "result": outcome.result}));
+    }
+    let token = workbench.keep_app_undo(caller, outcome.undo);
+    tell(workbench, caller, &title, action, &outcome.result, Some(token.clone()));
+    Ok(json!({"status": "done", "result": outcome.result, "undo": token}))
 }
 
-/// The policy gate: the caller is in the signed-in organization, and only reads run in Plan mode.
-fn gate(workbench: &Workbench, caller: &str, action: &Action) -> Result<(), OrchError> {
+/// Shows the person what session `caller` (titled `title`) did, with Undo when `undo` is given.
+fn tell(workbench: &Workbench, caller: &str, title: &str, action: &Action, result: &Value, undo: Option<String>) {
+    workbench.emit_app_action(Notice {
+        thread_id: caller.into(),
+        action: action.id.into(),
+        text: format!("“{title}” {}.", app_actions::done_text(action.id, result)),
+        undo,
+    });
+}
+
+/// The policy gate: the caller is in the signed-in organization, and only reads run in Plan mode. Answers the
+/// caller's title, which names it in the person's notices.
+fn gate(workbench: &Workbench, caller: &str, action: &Action) -> Result<String, OrchError> {
     let record = workbench.record(caller)?;
     if !workbench.in_scope(&record.scope) {
         return Err(OrchError::new(
@@ -108,11 +131,12 @@ fn gate(workbench: &Workbench, caller: &str, action: &Action) -> Result<(), Orch
         ));
     }
     match action.tier {
-        Tier::Read => Ok(()),
-        Tier::Reversible | Tier::Confirm => workbench
-            .check_plan_mutation(&record, "change the Nexus app")
-            .map(|_| ()),
+        Tier::Read => {}
+        Tier::Reversible | Tier::Confirm => {
+            workbench.check_plan_mutation(&record, "change the Nexus app")?;
+        }
     }
+    Ok(record.summary.title)
 }
 
 #[cfg(test)]
