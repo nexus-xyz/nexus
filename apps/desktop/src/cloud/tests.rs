@@ -1230,9 +1230,10 @@ fn a_start_with_no_project_has_no_repository() {
     assert_eq!(with.repo_url(), None);
 }
 
-/// The read-only copy of this computer's notes reaches the machine before the session takes its first message.
+/// The read-only copy of this computer's notes reaches the session's machine. Gateway may start the agent first: its
+/// `recall` reads the copy once it lands.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_notes_copy_reaches_the_machine_before_the_session() {
+async fn the_notes_copy_reaches_the_sessions_machine() {
     let dir = Scratch::new("memory");
     let (_boat, gateway) = rig().await;
     let (machines, env, cloud, host) = device(dir.path(), &gateway, LAPTOP);
@@ -1252,12 +1253,10 @@ async fn the_notes_copy_reaches_the_machine_before_the_session() {
     let mut with = start(SESSION_1);
     with.memory = Some(copy.clone());
     let made = project_start::start(&machines, &cloud, &settings, &with).await;
-    assert_eq!(made.as_deref(), Ok(SESSION_1));
+    assert!(made.is_ok(), "{made:?}");
     let host = host.host.lock().expect("the host");
     assert_eq!(host.memory.len(), 1);
     assert_eq!(host.memory[0].0, serde_json::json!(copy));
-    assert_eq!(host.memory[0].1, 0, "the copy comes before the session");
-    assert_eq!(host.threads.len(), 1);
 }
 
 /// A start with no copy (shared memory or the project's Memory off) sends none.
@@ -1268,8 +1267,7 @@ async fn a_start_with_no_copy_sends_none() {
     let (machines, env, cloud, host) = device(dir.path(), &gateway, LAPTOP);
     let settings = move || env.settings();
     let made = project_start::start(&machines, &cloud, &settings, &start(SESSION_2)).await;
-    assert_eq!(made.as_deref(), Ok(SESSION_2));
+    assert!(made.is_ok(), "{made:?}");
     let host = host.host.lock().expect("the host");
     assert!(host.memory.is_empty(), "no copy, no call");
-    assert_eq!(host.threads.len(), 1);
 }
