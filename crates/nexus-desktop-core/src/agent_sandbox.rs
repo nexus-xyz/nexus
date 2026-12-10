@@ -28,7 +28,8 @@
 //!   on each closed folder ([`icacls_args`]). The person's own processes never carry that SID, so the entry changes
 //!   nothing for them.
 //!
-//! Nexus's own agent is left as it is for now, as with the empty CLI config ([`crate::agent_cli_config`]).
+//! Nexus's own agent is left as it is for now, as with the empty CLI config ([`crate::agent_cli_config`]). So is Codex
+//! on macOS ([`left_out`]): its own Seatbelt sandbox cannot start inside this one.
 //!
 //! Claude Code also gets read deny rules for the closed folders ([`with_claude_denies`]). They are advisory: a shell
 //! command does not go through them. The sandbox is what holds.
@@ -81,6 +82,13 @@ pub struct Plan {
     pub open: Vec<PathBuf>,
     /// Single files closed (Linux: the session bus socket).
     pub files: Vec<PathBuf>,
+}
+
+/// Whether `agent` starts outside the sandbox on `os`. macOS does not start a Seatbelt sandbox inside another, and
+/// Codex runs each shell command under a Seatbelt profile of its own: inside this one, none would start. So Codex on
+/// macOS keeps only its own sandbox.
+pub fn left_out(os: Os, agent: nexus_workbench::event::SessionAgent) -> bool {
+    os == Os::Mac && agent == nexus_workbench::event::SessionAgent::Codex
 }
 
 /// The plan for `os`. `env` reads this process's environment, `sealed` is the Windows sealed vault's folder, and

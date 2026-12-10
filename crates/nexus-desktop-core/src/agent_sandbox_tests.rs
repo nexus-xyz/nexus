@@ -19,6 +19,15 @@ fn the_switch_is_off_unless_turned_on() {
 }
 
 #[test]
+fn only_codex_on_macos_is_left_out() {
+    use nexus_workbench::event::SessionAgent;
+    assert!(left_out(Os::Mac, SessionAgent::Codex));
+    assert!(!left_out(Os::Mac, SessionAgent::Claude));
+    assert!(!left_out(Os::Linux, SessionAgent::Codex));
+    assert!(!left_out(Os::Windows, SessionAgent::Codex));
+}
+
+#[test]
 fn every_plan_closes_the_cli_folder_and_keeps_pages_open() {
     let home = Path::new("/home/a");
     for os in [Os::Mac, Os::Linux, Os::Windows] {

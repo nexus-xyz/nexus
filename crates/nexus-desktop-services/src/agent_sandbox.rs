@@ -79,6 +79,13 @@ pub fn wrap(spawn: &Spawn, agent: SessionAgent) -> Option<Spawn> {
     if !policy::enabled() || agent.coding().is_none() {
         return None;
     }
+    if policy::left_out(Os::this(), agent) {
+        static LEFT_OUT: OnceLock<()> = OnceLock::new();
+        log_once(&LEFT_OUT, || {
+            format!("agent sandbox: {agent:?} keeps its own sandbox here, which cannot start inside this one")
+        });
+        return None;
+    }
     ensure_folders();
     let plan = plan()?;
     let mut spawn = spawn.clone();

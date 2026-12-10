@@ -119,9 +119,10 @@ fn a_sandboxed_command_cannot_read_a_closed_folder() {
     assert_eq!(std::fs::read_to_string(&written).expect("written").trim(), "hi");
 }
 
-/// Codex and Claude Code start sandboxes of their own (Seatbelt on macOS, bubblewrap or Landlock on Linux): one must
-/// still start inside this one.
-#[cfg(unix)]
+/// Codex and Claude Code start sandboxes of their own (bubblewrap or Landlock on Linux): one must still start inside
+/// this one. macOS cannot start a Seatbelt sandbox inside another, so Codex is left out there
+/// (`nexus_desktop_core::agent_sandbox::left_out`).
+#[cfg(target_os = "linux")]
 #[test]
 fn a_sandbox_starts_inside_the_sandbox() {
     if !can_sandbox() {
@@ -129,17 +130,7 @@ fn a_sandbox_starts_inside_the_sandbox() {
     }
     let tree = Tree::new("nested");
     let plan = tree.plan();
-    let nested = if cfg!(target_os = "macos") {
-        vec![
-            "/usr/bin/sandbox-exec",
-            "-p",
-            "(version 1)(allow default)",
-            "/bin/echo",
-            "nested",
-        ]
-    } else {
-        vec!["bwrap", "--dev-bind", "/", "/", "--", "/bin/echo", "nested"]
-    };
+    let nested = ["bwrap", "--dev-bind", "/", "/", "--", "/bin/echo", "nested"];
     let spawn = Spawn {
         program: nested[0].into(),
         args: nested[1..].iter().map(|arg| arg.to_string()).collect(),
