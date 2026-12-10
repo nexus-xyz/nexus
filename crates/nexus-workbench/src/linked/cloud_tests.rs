@@ -392,7 +392,7 @@ async fn gateway_sessions_post_the_start_and_read_a_refusal() {
     assert_eq!(error.gateway_code.as_deref(), Some("depth_limit"));
     assert_eq!(
         error.message,
-        "This session can't nest another subsession. Continue here or ask the parent."
+        "This session can't start more nested subsessions. Continue the work here."
     );
     server.abort();
 }

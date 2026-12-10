@@ -48,7 +48,7 @@ pub fn cloud_view(info: &CloudInfo, status: &Status, now: i64) -> StatusView {
             Some(
                 info.error
                     .clone()
-                    .unwrap_or_else(|| "The cloud provider says this machine broke.".into()),
+                    .unwrap_or_else(|| "This cloud machine stopped working. Try again.".into()),
             ),
             Some(Action::Retry),
         ),
