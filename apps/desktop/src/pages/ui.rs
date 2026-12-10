@@ -11,6 +11,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::palette::Palette;
+/// The buttons and their parts live in the ui crate; these paths keep them where they were.
+pub use crate::ui::buttons::{
+    CONTROL_HEIGHT, PRESSED, button, button_base, focusable, ghost_button, lift, primary_button, thumb,
+};
 
 /// The content width for reading and simple settings forms, excluding gutters.
 pub const READ_WIDTH: f32 = 720.;
@@ -26,14 +30,6 @@ pub const PAGE_GUTTER: f32 = 48.;
 pub const MONO: &str = "Geist Mono";
 /// How far a list row's fill reaches past the column on each side.
 pub const ROW_BLEED: f32 = 8.;
-/// The height of every button and text field on a page.
-pub const CONTROL_HEIGHT: f32 = 28.;
-
-/// The fill of a picked chip or segment: a step above `selected`, so it reads in dark where `hover` and `selected`
-/// are a shade apart.
-pub fn thumb(palette: Palette) -> Hsla {
-    palette.thumb
-}
 
 /// A field's or chip's fill inside a card: darker than the card in dark (an inset well), the board's soft fill (black
 /// at 5%) in light.
@@ -42,21 +38,6 @@ pub fn inset(palette: Palette) -> Hsla {
         palette.background
     } else {
         palette.selected
-    }
-}
-
-/// A soft drop under a filled surface in light; nothing in dark, where the fill alone lifts it.
-pub fn lift(palette: Palette) -> Vec<BoxShadow> {
-    if palette.dark {
-        Vec::new()
-    } else {
-        vec![BoxShadow {
-            color: black().opacity(0.06),
-            offset: point(px(0.), px(1.)),
-            blur_radius: px(2.),
-            spread_radius: px(0.),
-            inset: false,
-        }]
     }
 }
 
@@ -308,20 +289,6 @@ pub fn stat(label_text: impl Into<SharedString>, value: impl Into<SharedString>,
         )
 }
 
-/// Keyboard focus for a page control. GPUI synthesizes clicks from Enter and Space for focused elements.
-/// A ring outside the bounds keeps layout stable, including the 33px switch.
-pub fn focusable(control: Stateful<Div>, palette: Palette) -> Stateful<Div> {
-    control.tab_index(0).focus_visible(move |style| {
-        style.shadow(vec![BoxShadow {
-            color: palette.muted,
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(0.),
-            spread_radius: px(2.),
-            inset: false,
-        }])
-    })
-}
-
 /// Keyboard focus for a full-width row of a `card_frame`: `focusable`'s ring, drawn inside the row. Outside, the card
 /// would clip it to a rectangle, so it would cover the card's hairline and show square past its rounded corners. Give
 /// the row its corners with `card_edge`.
@@ -335,60 +302,6 @@ pub fn card_focusable(control: Stateful<Div>, palette: Palette) -> Stateful<Div>
             inset: true,
         }])
     })
-}
-
-/// A pressed button's opacity: the dip that shows the press landed. A disabled button has no pressed state.
-const PRESSED: f32 = 0.8;
-
-/// A button's shape, 28px tall, with no fill or hover yet.
-fn button_base(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
-    h_flex()
-        .id(id)
-        .flex_none()
-        .h(px(CONTROL_HEIGHT))
-        .px(px(12.))
-        .justify_center()
-        .rounded(px(crate::tokens::radius::CONTROL))
-        .text_size(px(13.))
-        .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer()
-        .child(text.into())
-}
-
-/// A secondary button: a soft fill that deepens on hover.
-pub fn button(id: impl Into<ElementId>, text: impl Into<SharedString>, palette: Palette) -> Stateful<Div> {
-    // `selected` in dark, so the fill still reads on a raised card; the soft grey in light.
-    focusable(button_base(id, text), palette)
-        .bg(if palette.dark { palette.selected } else { palette.hover })
-        .text_color(palette.foreground)
-        .hover(|style| style.bg(thumb(palette)))
-        .active(|style| style.opacity(PRESSED))
-}
-
-/// A quiet button inside a row: text only until hovered. Set its text color after for a red one.
-pub fn ghost_button(id: impl Into<ElementId>, text: impl Into<SharedString>, palette: Palette) -> Stateful<Div> {
-    focusable(button_base(id, text), palette)
-        .text_color(palette.muted)
-        .hover(|style| style.bg(palette.hover))
-        .active(|style| style.opacity(PRESSED))
-}
-
-/// The page's main action, filled.
-pub fn primary_button(id: impl Into<ElementId>, text: impl Into<SharedString>, palette: Palette) -> Stateful<Div> {
-    focusable(h_flex().id(id), palette)
-        .flex_none()
-        .h(px(CONTROL_HEIGHT))
-        .px(px(12.))
-        .justify_center()
-        .rounded(px(crate::tokens::radius::CONTROL))
-        .bg(palette.primary)
-        .text_size(px(13.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(palette.primary_foreground)
-        .cursor_pointer()
-        .hover(|style| style.opacity(0.9))
-        .active(|style| style.opacity(PRESSED))
-        .child(text.into())
 }
 
 /// Permission actions share one size and outline; only the affirmative action gets the primary fill.

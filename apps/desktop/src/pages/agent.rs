@@ -666,8 +666,7 @@ impl AgentPage {
 
     /// The voice button: open voice mode in this conversation. The microphone is asked for only now.
     pub fn start_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let senses: std::rc::Rc<dyn crate::voice::pane::Senses> =
-            std::rc::Rc::new(crate::voice::BackendSenses(self.ctx.gateway.clone()));
+        let senses: std::rc::Rc<dyn crate::voice::pane::Senses> = std::rc::Rc::new(self.ctx.gateway.clone());
         self.start_voice_with(senses, self.ctx.gateway.voice(), window, cx);
     }
 
@@ -1037,21 +1036,11 @@ pub(crate) fn open_link(href: &str, cx: &mut App) {
     }
 }
 
-/// Nexus's avatar: the F5 mark in one ink, still at rest and breathing while it thinks (A13·A). `id` keeps its turn,
-/// so a reply's mark eases to rest where the thinking one was.
-pub fn avatar(id: impl Into<ElementId>, size: f32, thinking: bool, palette: Palette) -> impl IntoElement {
-    crate::motion::breathing_mark(id, size, palette.foreground).breathing(thinking)
-}
+/// Nexus's avatar, in the ui crate; this path keeps it where it was.
+pub use crate::motion::avatar;
 
-/// The board's quiet ink for the thread's small lines (A1·C, A22): receipts, times, time lines, the typing dots and
-/// the scope. #8A8A8E in dark and #6E6E73 in light, between the palette's muted and faint.
-pub fn quiet_ink(palette: Palette) -> Hsla {
-    if palette.dark {
-        rgb(0x8A8A8E).into()
-    } else {
-        rgb(0x6E6E73).into()
-    }
-}
+/// The board's quiet ink for the thread's small lines (`nexus-desktop-ui`).
+pub use crate::palette::quiet_ink;
 
 /// Which side of the thread a bubble is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
