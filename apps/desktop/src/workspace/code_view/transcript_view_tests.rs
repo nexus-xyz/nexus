@@ -137,7 +137,7 @@ fn a_tool_output_draws_the_code_view_and_not_the_window(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-fn a_tool_output_leaves_the_code_composer_cached(cx: &mut TestAppContext) {
+fn a_streamed_token_leaves_the_code_composer_cached(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(cx);
     cx.update(|_, cx| cx.set_reduce_motion(true));
     workspace.update(cx, |workspace, cx| {
@@ -152,18 +152,33 @@ fn a_tool_output_leaves_the_code_composer_cached(cx: &mut TestAppContext) {
     assert!(composer > 0, "the Code view drew its composer");
     let transcript = drawn::count(Region::CodeTranscript);
 
-    // The command's output lands, as the store poll reads it: the transcript draws again, the composer does not.
-    workspace.update(cx, |workspace, cx| {
-        workspace.land_code_transcript(Some(Ok((Some(turn(true)), None))), false, cx);
+    // The agent writes on: the transcript draws again, the composer keeps its cached frame.
+    crate::stream::delta(&nexus_workbench::event::Delta {
+        thread_id: SESSION.into(),
+        id: "answer".into(),
+        text: "Running".into(),
+        parent: None,
+        offset: None,
     });
+    workspace.update(cx, |workspace, cx| workspace.sync_stream(cx));
     draw(cx);
     assert!(
         drawn::count(Region::CodeTranscript) > transcript,
-        "the tool's output draws the transcript again"
+        "the streamed text draws the transcript again"
     );
     assert_eq!(
         drawn::count(Region::Composer),
         composer,
         "the composer keeps its cached frame"
+    );
+
+    // A read lands: the composer shows what it brings (the queue, the activity, reply chips), so it draws again.
+    workspace.update(cx, |workspace, cx| {
+        workspace.land_code_transcript(Some(Ok((Some(turn(true)), None))), false, cx);
+    });
+    draw(cx);
+    assert!(
+        drawn::count(Region::Composer) > composer,
+        "a landed read draws the composer again"
     );
 }
