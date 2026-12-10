@@ -141,10 +141,11 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
 1. `nexus-desktop-ui` (`crates/nexus-desktop-ui`): done. No app state.
    It reads and writes its saved choices through the `Saved` trait (`saved.rs`), which `main` installs.
    `main.rs` names it `crate::ui`, so the app's paths did not change.
-2. `nexus-desktop-services`: `src/services` (the config, the OS integrations, the wrappers over `nexus-client`).
-   Before it moves, it must stop importing `code_run`, `gateway`, `machines`, `notify`, `setup` and
-   `touch_id` from the app's top level: each either moves into `services` or gets called through a trait the app
-   implements.
+2. `nexus-desktop-services` (`crates/nexus-desktop-services`): done. No views.
+   `main.rs` names it `crate::services` and re-exports its modules at their old paths (`crate::paths`, ...).
+   It reads the app's version from `apps/desktop/Cargo.toml` in its `build.rs`, since the release bumps that file.
+   Its stand-ins for tests (folders, settings, keychain, vault) are behind its `test-support` feature, which the app
+   turns on in its dev-dependencies: `cfg(test)` is set only for a crate's own tests.
 3. `nexus-desktop-models`: `src/models` and the models that leave `Workspace` (`ChatList`, `ChatHead`,
    `ChatEntries`, `PlanProbe`, ...).
    Before it moves, it must stop importing `backend`, `code`, `code_run`, `gateway` and `project_groups`.

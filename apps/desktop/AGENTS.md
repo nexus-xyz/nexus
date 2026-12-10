@@ -69,7 +69,7 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 - `src/pages/`: native Settings and account pages.
 - `src/side/`: the side pane tools (browser, terminals, files, changes).
 - `src/web/`: the embedded browser (CEF).
-- `src/services/`: code with no views. Config, HTTP, keychain, OS integrations.
+- `crates/nexus-desktop-services` (the crate `crate::services` names): code with no views. Config, HTTP, keychain, OS integrations.
   `services/config.rs` reads every `NEXUS_*` setting.
   `services/wakeups.rs` paces polling. `services/watchdog.rs` logs UI stalls.
 - `crates/nexus-desktop-ui` (`crate::ui` in the app): widgets, tokens, appearance and other view helpers.
@@ -93,7 +93,7 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 - Reuse `MenuTrigger::menu_trigger` (`workspace/code_dock.rs`) for a menu trigger.
 - Search `crates/nexus-desktop-ui/src/format.rs` before you add a formatter (money, token counts, sizes, durations, ages). Each variant there says where it is used; do not add a near copy.
 - Name a Gateway path once, as a fn in `crates/nexus-client`. Do not write a new `"/v1/` literal in the app.
-- Read a `NEXUS_*` setting in one place. Add an accessor in `src/services/config.rs`.
+- Read a `NEXUS_*` setting in one place. Add an accessor in `crates/nexus-desktop-services/src/config.rs`.
   Do not call `std::env::var("NEXUS_...")` anywhere else.
 
 ## My feature needs state
