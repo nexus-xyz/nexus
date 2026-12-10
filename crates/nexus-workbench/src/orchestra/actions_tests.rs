@@ -27,7 +27,16 @@ impl Host for Quiet {
             return Err(crate::app_actions::window::unavailable());
         }
         self.windows.lock().expect("windows").push(call.clone());
-        Ok(json!({ "ran": call.command, "for": call.caller }))
+        // A fold changes every project it names; the side pane always moves.
+        Ok(match &call.command {
+            crate::app_actions::WindowCommand::FoldProjects { project_ids, folded } => {
+                json!({"changed": project_ids, "folded": folded})
+            }
+            crate::app_actions::WindowCommand::SidePane { open } => {
+                json!({"open": open.unwrap_or(true), "changed": true})
+            }
+            _ => json!({ "ran": call.command, "for": call.caller }),
+        })
     }
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, crate::Result<Launch>> {
         Box::pin(async { Err("no launches here".into()) })
@@ -497,6 +506,120 @@ async fn a_window_action_goes_to_the_host_with_its_caller_and_runs_in_plan_mode_
     assert!(failed);
     assert_eq!(answer["code"], "bad_input");
     assert_eq!(bench.host.windows.lock().expect("windows").len(), 2);
+}
+
+/// A fold and the side pane are changes: the person gets an Undo notice, and the undo goes back to the window. Opening
+/// a session or Settings moves only the view: no undo, no notice. Each checks its targets before the window.
+#[tokio::test]
+async fn window_changes_undo_through_the_window_and_views_have_no_undo() {
+    let bench = bench();
+    bench.host.window_open.store(true, std::sync::atomic::Ordering::SeqCst);
+    let project = bench.workbench.record("other").expect("a session").summary.project_id;
+    let (failed, answer) = bench
+        .call(
+            "lead",
+            DO,
+            json!({"id": "project.fold", "args": {"project_ids": [project]}}),
+        )
+        .await;
+    assert!(!failed, "{answer}");
+    assert_eq!(answer["result"], json!({"changed": [project], "folded": true}));
+    let token = answer["undo"].as_str().expect("an undo token").to_string();
+    assert_eq!(
+        bench
+            .host
+            .notices
+            .lock()
+            .expect("notices")
+            .last()
+            .map(|notice| notice.text.clone()),
+        Some("“lead” folded 1 project.".to_string())
+    );
+    // The person's Undo reaches the window that showed the agent's session, with the fold reversed.
+    bench.workbench.undo_app_action(&token, None).expect("undone");
+    let last = bench
+        .host
+        .windows
+        .lock()
+        .expect("windows")
+        .last()
+        .cloned()
+        .expect("a call");
+    assert_eq!(last.caller, "lead");
+    assert_eq!(
+        last.command,
+        crate::app_actions::WindowCommand::FoldProjects {
+            project_ids: vec![project.clone()],
+            folded: false
+        }
+    );
+
+    let (_, answer) = bench
+        .call("lead", DO, json!({"id": "side_pane.toggle", "args": {"open": true}}))
+        .await;
+    assert_eq!(answer["result"], json!({"open": true, "changed": true}));
+    let token = answer["undo"].as_str().expect("an undo token").to_string();
+    bench.workbench.undo_app_action(&token, Some("lead")).expect("undone");
+    let last = bench
+        .host
+        .windows
+        .lock()
+        .expect("windows")
+        .last()
+        .cloned()
+        .expect("a call");
+    assert_eq!(
+        last.command,
+        crate::app_actions::WindowCommand::SidePane { open: Some(false) }
+    );
+
+    let notices = bench.host.notices.lock().expect("notices").len();
+    for (id, args) in [
+        ("session.open", json!({"session_id": "other"})),
+        ("settings.open", json!({"section": "/settings/computer#servers"})),
+    ] {
+        let (failed, answer) = bench.call("lead", DO, json!({"id": id, "args": args})).await;
+        assert!(!failed, "{answer}");
+        assert!(answer.get("undo").is_none(), "{id}: Back returns, no undo");
+    }
+    assert_eq!(bench.host.notices.lock().expect("notices").len(), notices);
+    let opened: Vec<_> = bench
+        .host
+        .windows
+        .lock()
+        .expect("windows")
+        .iter()
+        .rev()
+        .take(2)
+        .cloned()
+        .collect();
+    assert_eq!(
+        opened[0].command,
+        crate::app_actions::WindowCommand::OpenSettings {
+            section: "computer#servers".into()
+        }
+    );
+    assert_eq!(
+        opened[1].command,
+        crate::app_actions::WindowCommand::OpenSession {
+            session_id: "other".into()
+        }
+    );
+
+    // Refused before the window: another organization's session, a side chat, Plan mode, an empty section.
+    let asked = bench.host.windows.lock().expect("windows").len();
+    for (caller, id, args, code) in [
+        ("lead", "session.open", json!({"session_id": "foreign"}), "not_owned"),
+        ("lead", "session.open", json!({"session_id": "side"}), "not_owned"),
+        ("plan", "side_pane.toggle", json!({}), "plan_mode"),
+        ("lead", "settings.open", json!({"section": " / "}), "bad_input"),
+        ("lead", "side_pane.toggle", json!({"open": "yes"}), "bad_input"),
+    ] {
+        let (failed, answer) = bench.call(caller, DO, json!({"id": id, "args": args})).await;
+        assert!(failed, "{id} {args}");
+        assert_eq!(answer["code"], code, "{id} {args}: {answer}");
+    }
+    assert_eq!(bench.host.windows.lock().expect("windows").len(), asked);
 }
 
 /// The toolset's context budget: at most 300 tokens a session (P0 measured about 4 bytes a token for both agents),

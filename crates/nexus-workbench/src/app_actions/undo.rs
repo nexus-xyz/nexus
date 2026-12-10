@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Action, Owned, Step, action, run_store};
+use super::{Action, Owned, Runs, Step, action, args_object, run_store};
 use crate::Workbench;
 use crate::linked::{OrchCode, OrchError};
 
@@ -89,6 +89,12 @@ pub fn done_text(id: &str, result: &Value) -> String {
         "project.pin" => format!("unpinned {}", some(count("changed"), "project")),
         "project.archive" => format!("archived {}", some(count("archived"), "project")),
         "project.restore" => format!("restored {}", some(count("restored"), "project")),
+        "project.fold" if on("folded") => format!("folded {}", some(count("changed"), "project")),
+        "project.fold" => format!("unfolded {}", some(count("changed"), "project")),
+        "side_pane.toggle" if result["open"].as_bool().unwrap_or(false) => "showed the side pane".to_string(),
+        "side_pane.toggle" => "hid the side pane".to_string(),
+        "session.open" => "opened a session".to_string(),
+        "settings.open" => "opened Settings".to_string(),
         "session.delete" => format!("deleted “{}”", result["title"].as_str().unwrap_or_default()),
         UNDO => "undid an earlier change".to_string(),
         id => format!("ran {id}"),
@@ -183,7 +189,13 @@ impl Workbench {
         let mut undone = Vec::with_capacity(kept.steps.len());
         for step in &kept.steps {
             let action = action(step.id).ok_or_else(gone)?;
-            let outcome = run_store(self, &targets, action, &step.args)?;
+            // A window step goes back to the window that shows the session that made the change.
+            let outcome = match action.runs {
+                Runs::Window(run) => {
+                    super::window::run_window(self, &targets, &kept.caller, run, &args_object(&step.args)?)?
+                }
+                _ => run_store(self, &targets, action, &step.args)?,
+            };
             undone.push(json!({"id": step.id, "result": outcome.result}));
         }
         Ok(json!({ "undone": undone }))
