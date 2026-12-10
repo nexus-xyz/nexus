@@ -10953,8 +10953,8 @@ pub mod dirty_trace {
             .lines()
             .map(str::trim)
             .filter(|line| !line.starts_with("at "))
-            .filter(|line| line.contains("nexus_desktop") || line.contains("gpui_kit"))
-            .take(8)
+            .filter(|line| !line.contains("backtrace") && !line.contains("dirty_trace") && !line.contains(" std::") && !line.contains(" core::"))
+            .take(12)
             .collect();
         let mut notified = NOTIFIED.lock().unwrap();
         notified.retain(|(id, _)| *id != entity);
