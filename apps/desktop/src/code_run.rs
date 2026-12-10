@@ -2557,7 +2557,8 @@ impl Host for GpuiHost {
         let owner_sign_in = self.sign_in.clone();
         let owner_scope = self.scope.clone();
         let local_providers_opt_in = self.local_providers_opt_in.clone();
-        Box::pin(async move {
+        let agent_kind = request.agent;
+        let launched = async move {
             if let Some(reason) = request.agent.local_launch_refusal() {
                 return Err(reason);
             }
@@ -2852,6 +2853,15 @@ impl Host for GpuiHost {
                 },
             };
             start.run(placement, |_, _| {}).await
+        };
+        Box::pin(async move {
+            let mut launch = launched.await?;
+            // With the switch on, a coding agent's `nexus` does not use the person's CLI sign-in.
+            if nexus_desktop_core::agent_cli_config::enabled() {
+                let dir = crate::paths::own_data_dir().map(|dir| dir.join("agent-cli"));
+                nexus_desktop_core::agent_cli_config::apply(&mut launch.spawn.env, agent_kind, dir.as_deref());
+            }
+            Ok(launch)
         })
     }
 
