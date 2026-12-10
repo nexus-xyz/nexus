@@ -190,6 +190,10 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
    - `nexus-desktop-setup` (`crates/nexus-desktop-setup`): done. Setup lines: what blocks an action, its fix, and who
      can fix it. `main.rs` names it `crate::setup` and sets where it reads the agents' `PATH` (`set_agent_path`).
      The budget and limit stops (`limit_stop.rs`) and the composer's paying words (`pay_notice.rs`) joined it later.
+   - `nexus-desktop-gateway` (`crates/nexus-desktop-gateway`): done. The Gateway calls, their events and the
+     `Backend` the views hold. `main.rs` names it `crate::gateway` and `crate::backend`. Sign-out first runs a hook the
+     app sets at start (`set_before_sign_out`): it revokes the notification device (`path_notices.rs`). The view-test
+     constructors sit behind its `test-support` feature. The `pages` and `side` crates wait on it.
 5. The binary keeps `main`, the windows, the tray and the thin `Workspace` shell.
 
 How each move ships:

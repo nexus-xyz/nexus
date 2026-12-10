@@ -137,13 +137,13 @@ impl Call {
         if self.auth.load(Ordering::SeqCst) != self.expected {
             return self.failed("The signed-in account changed.");
         }
-        if self.verb == Verb::Get {
-            if let (Some(key), Ok(value)) = (crate::warm_cache::key(&self.client, &self.path), &answer) {
-                self.cache.put_guarded(&key, value, || {
-                    self.auth.load(Ordering::SeqCst) == self.expected
-                        && self.cache_version.load(Ordering::SeqCst) == cache_version
-                });
-            }
+        if self.verb == Verb::Get
+            && let (Some(key), Ok(value)) = (crate::warm_cache::key(&self.client, &self.path), &answer)
+        {
+            self.cache.put_guarded(&key, value, || {
+                self.auth.load(Ordering::SeqCst) == self.expected
+                    && self.cache_version.load(Ordering::SeqCst) == cache_version
+            });
         }
         Reply {
             answer,
@@ -331,6 +331,41 @@ impl Gateway {
     }
 }
 
+impl Gateway {
+    pub(super) fn request_batch(
+        &self,
+        paths: Vec<String>,
+    ) -> impl std::future::Future<Output = Result<Vec<Reply>, String>> + 'static + use<> {
+        let expected = self.inner.cache_epoch.load(Ordering::SeqCst);
+        let mut pending = paths
+            .iter()
+            .map(|path| self.request_result(Verb::Get, path.clone(), None))
+            .collect::<Vec<_>>();
+        let gateway = self.clone();
+        async move {
+            let mut retries = 2;
+            loop {
+                let replies = futures::future::join_all(pending).await;
+                if gateway.inner.cache_epoch.load(Ordering::SeqCst) != expected {
+                    return Err("The signed-in account changed.".into());
+                }
+                let current = gateway.inner.cache_revision.load(Ordering::SeqCst);
+                if replies.iter().all(|reply| reply.cache_version == current) {
+                    return Ok(replies);
+                }
+                if retries == 0 {
+                    return Err("The data changed while refreshing. Try again.".into());
+                }
+                retries -= 1;
+                pending = paths
+                    .iter()
+                    .map(|path| gateway.request_result(Verb::Get, path.clone(), None))
+                    .collect();
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -442,40 +477,5 @@ mod tests {
         assert_eq!(gateway.inner.cache_epoch.load(Ordering::SeqCst), epoch);
         gateway.set_token(None);
         assert_ne!(gateway.inner.cache_epoch.load(Ordering::SeqCst), epoch);
-    }
-}
-
-impl Gateway {
-    pub(super) fn request_batch(
-        &self,
-        paths: Vec<String>,
-    ) -> impl std::future::Future<Output = Result<Vec<Reply>, String>> + 'static + use<> {
-        let expected = self.inner.cache_epoch.load(Ordering::SeqCst);
-        let mut pending = paths
-            .iter()
-            .map(|path| self.request_result(Verb::Get, path.clone(), None))
-            .collect::<Vec<_>>();
-        let gateway = self.clone();
-        async move {
-            let mut retries = 2;
-            loop {
-                let replies = futures::future::join_all(pending).await;
-                if gateway.inner.cache_epoch.load(Ordering::SeqCst) != expected {
-                    return Err("The signed-in account changed.".into());
-                }
-                let current = gateway.inner.cache_revision.load(Ordering::SeqCst);
-                if replies.iter().all(|reply| reply.cache_version == current) {
-                    return Ok(replies);
-                }
-                if retries == 0 {
-                    return Err("The data changed while refreshing. Try again.".into());
-                }
-                retries -= 1;
-                pending = paths
-                    .iter()
-                    .map(|path| gateway.request_result(Verb::Get, path.clone(), None))
-                    .collect();
-            }
-        }
     }
 }

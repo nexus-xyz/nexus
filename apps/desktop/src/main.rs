@@ -12,7 +12,6 @@ pub(crate) use nexus_desktop_agents as agents;
 // Voice mode (`crates/nexus-desktop-voice`), at its old `crate::voice` path.
 pub(crate) use nexus_desktop_voice as voice;
 mod app_socket;
-mod backend;
 // The Mac chat bar (`crates/nexus-desktop-chat-bar`), at its old `crate::chat_bar` path.
 pub(crate) use nexus_desktop_chat_bar as chat_bar;
 mod cloud;
@@ -22,7 +21,8 @@ mod code_run;
 // The command tray (`crates/nexus-desktop-command-tray`), at its old `crate::command_tray` path.
 pub(crate) use nexus_desktop_command_tray as command_tray;
 mod editor_choice;
-mod gateway;
+pub(crate) use gateway::backend;
+pub(crate) use nexus_desktop_gateway as gateway;
 // The keep-awake worker (`crates/nexus-desktop-keep-awake`), at its old `crate::keep_awake` path.
 pub(crate) use nexus_desktop_keep_awake as keep_awake;
 mod machines;
@@ -59,7 +59,7 @@ pub(crate) use nexus_desktop_services as services;
 pub(crate) use nexus_desktop_ui as ui;
 // Old module paths (`crate::wakeups`, `super::tokens`, ...) keep working through these re-exports.
 #[rustfmt::skip]
-pub(crate) use services::{app_id, artifact_refs, attachments, canon_keys, canon_preview, catalog, channel, computer_name, connectivity, connector_gap, crash, desktop_settings, dictation, docs, feedback, frame_prefetch, http, keychain, launch, layout_dump, library, links, live_fields, local_providers_opt_in, local_store, logging, managed, mcp, measure, microphones, model, outbox, owner, paths, redact, revoked, settings, single_instance, sounds, stream, ui_thread, update_recovery, updates, vault_device, wakeups, warm_cache, watchdog};
+pub(crate) use services::{app_id, artifact_refs, attachments, canon_keys, canon_preview, catalog, channel, computer_name, connectivity, connector_gap, crash, desktop_settings, dictation, docs, feedback, http, keychain, launch, layout_dump, library, links, live_fields, local_providers_opt_in, local_store, logging, managed, mcp, measure, microphones, model, outbox, owner, paths, redact, revoked, settings, single_instance, sounds, stream, ui_thread, update_recovery, updates, vault_device, wakeups, watchdog};
 pub(crate) use code_run::secret_request;
 #[allow(unused_imports)]
 pub(crate) use models::{agent, inbox, plan_book, project_create, project_import, project_store, projects_mode};
@@ -381,6 +381,8 @@ fn main() {
         // The global shortcuts and the login item (`prefs.rs`).
         prefs::start(cx);
         keep_awake::start(cx, || machines::get().holds());
+        // Sign-out revokes this computer's notification device first, while the token still works.
+        gateway::set_before_sign_out(|url, client| Box::pin(path_notices::sign_out(url, client)));
         // The OS will-sleep notice: the device link says goodbye to its phones.
         services::will_sleep::start();
         #[cfg(target_os = "macos")]

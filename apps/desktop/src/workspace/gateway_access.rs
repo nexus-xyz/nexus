@@ -512,3 +512,7 @@ mod senses_tests {
         assert_eq!(calls[0].0, call);
     }
 }
+
+#[cfg(test)]
+#[path = "gateway_access_tests.rs"]
+mod gateway_tests;
