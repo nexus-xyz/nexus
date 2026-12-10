@@ -151,6 +151,51 @@ async fn passes_until(s: &support::Setup, what: &str, done: impl Fn() -> bool) {
     panic!("timed out waiting for {what}");
 }
 
+#[cfg(feature = "grok")]
+#[tokio::test]
+async fn grok_bind_failure_reports_the_error_to_gateway_after_progress_text() {
+    let s = support::setup("local-child-grok-bind-failure", support::bounded());
+    support::git(
+        &s.root.join("repo"),
+        &["remote", "add", "origin", "https://github.com/Acme/Site.git"],
+    );
+    s.host
+        .extra
+        .lock()
+        .expect("agent environment")
+        .insert("FAKE_GROK_BIND_FAILURE".into(), "1".into());
+    let computer = s.workbench.computer_id().expect("this computer's id");
+    let gateway = Arc::new(FakeGateway {
+        computer: computer.clone(),
+        ..FakeGateway::default()
+    });
+    *s.host.local_children.lock().expect("host") = Some(gateway.clone());
+
+    let mut queued = start("cs_grok", &computer, "Read the changelog");
+    queued["session"]["agent"] = json!("grok");
+    queued["session"]["payer"] = json!("plan");
+    gateway.queue.lock().expect("queue").push(queued);
+    passes_until(&s, "Grok's reported turn", || {
+        !gateway.turns.lock().expect("turns").is_empty()
+    })
+    .await;
+
+    let (_, turn) = gateway.turns.lock().expect("turns")[0].clone();
+    assert_eq!(turn.status, "error");
+    let thread = format!("t_{}", thread_request_id("cs_grok"));
+    let events = s.workbench.events(&thread, 0).expect("Grok events");
+    let notice = events
+        .iter()
+        .find_map(|event| match &event.event {
+            WbEvent::Notice { text } if text.starts_with("Grok could not set up its session") => Some(text),
+            _ => None,
+        })
+        .expect("the Grok setup failure notice");
+    assert_eq!(&turn.text, notice);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 #[tokio::test]
 async fn the_parent_messages_waits_for_and_stops_a_local_child_through_gateway() {
     let s = support::setup("local-child-io", support::bounded());

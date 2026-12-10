@@ -38,6 +38,7 @@ pub struct TestHost {
     pub local_children: Mutex<Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>>>,
     pub launches: Mutex<Vec<LaunchRequest>>,
     pub refuse_next_launch: AtomicBool,
+    pub launch_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     pub choice_identity: Mutex<Option<String>>,
     pub memory: PathBuf,
     /// More switches for the stand-ins, set before a launch.
@@ -101,9 +102,8 @@ impl Host for TestHost {
             launches.push(request.clone());
             launches.len()
         };
-        if self.refuse_next_launch.swap(false, Ordering::SeqCst) {
-            return Box::pin(async { Err("Fixture refused the launch.".into()) });
-        }
+        let refused = self.refuse_next_launch.swap(false, Ordering::SeqCst);
+        let gate = self.launch_gate.lock().expect("launch gate").clone();
         let memory = self.memory.to_string_lossy().into_owned();
         let mut extra = self.extra.lock().unwrap_or_else(|p| p.into_inner()).clone();
         #[cfg(feature = "opencode")]
@@ -156,6 +156,12 @@ impl Host for TestHost {
         };
         let session_mcp = self.session_mcp.lock().unwrap_or_else(|p| p.into_inner()).clone();
         Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.acquire().await.expect("launch gate").forget();
+            }
+            if refused {
+                return Err("Fixture refused the launch.".into());
+            }
             Ok(Launch {
                 session_mcp,
                 attribution: None,

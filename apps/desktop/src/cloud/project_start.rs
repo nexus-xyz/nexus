@@ -5,6 +5,9 @@
 //!
 //! A refused start (any answer but a session, offline too) is said in the person's words and goes back to New session
 //! on this computer with the message kept: there is no queue for later.
+//!
+//! Once the relay reaches the machine, the start sends it the read-only copy of this computer's notes, as a repository
+//! start does (`send_memory`).
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,7 +18,7 @@ use nexus_cloud::desktop::sessions::ProjectStart;
 use nexus_desktop_core::settings::Settings;
 use nexus_workbench::event::Via;
 
-use super::{Cloud, CloudStart, ENDED, Machines, StartClock, running, send_waiting, words};
+use super::{Cloud, CloudStart, ENDED, Machines, StartClock, running, send_memory, send_waiting, words};
 
 /// How a start waits for the session on its machine: it asks Gateway every `look`, for at most `most` once the relay
 /// reaches the machine.
@@ -117,6 +120,8 @@ pub fn ask(start: &CloudStart, run: &ProjectRun) -> ProjectStart {
         project: run.id.clone(),
         agent: start.new.agent.as_str().to_string(),
         model: start.new.model.clone(),
+        permission_mode: start.new.permission_mode.clone(),
+        effort: start.new.effort,
         prompt: start.new.text.clone(),
         title: words::session_title(&start.new.text),
         key: run.key(&start.request_id),
@@ -156,6 +161,8 @@ pub async fn start(
     run.with(|state| state.machine = Some(machine.clone()));
     machines.sync(&settings());
     clock.step("running", running(machines, &machine, None, &start.waiting).await)?;
+    // Gateway may have started the agent already: its `recall` reads the copy once it lands.
+    send_memory(cloud, &machine, start).await;
     let thread = match started.session.thread_id {
         Some(thread) => {
             clock.lap("session");

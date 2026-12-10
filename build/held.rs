@@ -1,5 +1,5 @@
-// Included by `apps/desktop/build.rs` and `crates/nexus-desktop-ui/build.rs`. It uses `Path` and `PathBuf` from
-// `version.rs`, or from the including script.
+// Included by `apps/desktop/build.rs`, `crates/nexus-desktop-ui/build.rs` and `crates/nexus-desktop-agents/build.rs`.
+// It uses `Path` and `PathBuf` from `version.rs`, or from the including script.
 
 /// The files that `sources` embed with `held!("marks/x.svg")`, copied to `$OUT_DIR/held/`, where the macro reads
 /// them. `sources` and `assets` (the desktop app's `assets/` folder) are relative to the crate's manifest. The app

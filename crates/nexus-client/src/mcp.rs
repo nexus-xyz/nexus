@@ -29,8 +29,8 @@ use serde_json::{Map, Value, json};
 use crate::url::enc;
 use crate::{Error, Result};
 
-// The embedded Gateway OpenAPI contract lets the crate build on its own.
-const CONTRACT: &str = include_str!("../contract/openapi.json");
+// Embed the Gateway operations that the MCP server exposes.
+const CONTRACT: &str = include_str!("../contract/mcp-contract.json");
 /// Newest first; an agent asking for another gets the newest (the protocol's negotiation).
 const PROTOCOL_VERSIONS: [&str; 5] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
 const METHODS: [&str; 5] = ["get", "post", "put", "patch", "delete"];
@@ -90,7 +90,7 @@ fn inline(contract: &Value, schema: &Value, seen: &[&str]) -> Value {
 
 /// The tools, from the contract; a name that is not an operation of it panics, and a test runs this.
 pub fn tools() -> Vec<Tool> {
-    let contract: Value = serde_json::from_str(CONTRACT).expect("openapi.json");
+    let contract: Value = serde_json::from_str(CONTRACT).expect("mcp-contract.json");
     let paths = contract["paths"].as_object().expect("paths");
     crate::mcp_catalog::tool_names()
         .iter()
@@ -104,7 +104,7 @@ pub fn tools() -> Vec<Tool> {
                         .find(|m| item[**m]["operationId"] == name.as_str())
                         .map(|m| (*m, path, &item[*m]))
                 })
-                .unwrap_or_else(|| panic!("mcp-tools.json: {name} is not an operation of openapi.json"));
+                .unwrap_or_else(|| panic!("mcp-tools.json: {name} is not an operation of mcp-contract.json"));
             // A `$ref` parameter (`#/components/parameters/…`) is the one it points at. `Idempotency-Key` is left out
             // because the caller's client sends a fresh one with every write while `ClientOptions::idempotency` is
             // on, the default: `Client::call` (desktop) in `client.rs`, `blocking::Client::call` (CLI) in `blocking.rs`.
@@ -372,8 +372,8 @@ fn listed_description(tool: &Tool, services: Option<&[(String, Option<bool>)]>) 
     }
 }
 
-/// How long a session's agent link lives at most, should its server end without unlinking it.
-pub const SESSION_LINK_HOURS: u64 = nexus_credentials::agent_link::MAX_HOURS;
+/// A session's agent link: `agent_routes`' (always built), which an app's socket makes for its built-in server too.
+pub use crate::agent_routes::{AppLinkMaker, SESSION_LINK_HOURS, session_link_body, session_link_of};
 
 /// Whether a call goes as the session's agent link rather than as the person: a connector change,
 /// `POST /v1/connectors/{name}/{operation}`. Its read twin (`…/read`) has one more segment, and the tool's path
@@ -382,28 +382,6 @@ pub const SESSION_LINK_HOURS: u64 = nexus_credentials::agent_link::MAX_HOURS;
 /// server's `runsAsAgent` is the same.
 pub fn runs_as_agent(method: &Method, path: &str) -> bool {
     crate::fence::is_connector_write(method, path)
-}
-
-/// `POST /v1/agent-links`'s body for a session's agent link labelled `label`: `connectors.use` only, since whether it
-/// may write is its person's setting and the organization's allowlist, never the link's grant. A session link
-/// is deleted when it ends, and lives at most [`SESSION_LINK_HOURS`].
-pub fn session_link_body(label: &str) -> Value {
-    let expires = std::time::SystemTime::now() + std::time::Duration::from_secs(SESSION_LINK_HOURS * 3600);
-    json!({
-        "agent": "nexus-mcp",
-        "label": label,
-        "grant": ["connectors.use"],
-        "expiresAt": crate::local_sessions::iso(expires),
-        "session": true,
-    })
-}
-
-/// The id and token in `POST /v1/agent-links`'s answer.
-pub fn session_link_of(answer: &Value) -> Option<(String, String)> {
-    Some((
-        answer["id"].as_str()?.to_string(),
-        answer["token"].as_str()?.to_string(),
-    ))
 }
 
 /// A call to Gateway: method, path and JSON body, with this key.
@@ -417,13 +395,21 @@ pub type Send<'a> = dyn Fn(Option<String>, Method, &str, Option<Value>) -> crate
 ///
 /// On a cloud machine the link is made, and deleted, with the machine's own Nexus token instead
 /// ([`SessionLink::made_with`]), so Gateway ties its connector writes to the native session's runner lease.
+///
+/// On the agent's tools key, the key makes the link itself, as a machine's token does: Gateway lets a tools key make
+/// only this link and end only the links it made. A Gateway that refuses it that (403 `agent_session_token`) has the
+/// app make it ([`SessionLink::made_by_app`]).
 pub struct SessionLink {
     key: Option<String>,
     /// The key that makes and deletes the link, when not `key`: a cloud machine's own token.
     maker: Option<String>,
+    /// The app that makes the link when Gateway refuses the tools key that.
+    app: Option<Box<AppLinkMaker>>,
+    /// Gateway refused the tools key the link once: the app makes each one from then on.
+    app_only: std::sync::atomic::AtomicBool,
     label: String,
-    /// The link: `(id, token)`.
-    made: Mutex<Option<(String, String)>>,
+    /// The link: `(id, token)`, and whether the app made it.
+    made: Mutex<Option<(String, String, bool)>>,
 }
 
 impl SessionLink {
@@ -431,6 +417,8 @@ impl SessionLink {
         SessionLink {
             key,
             maker: None,
+            app: None,
+            app_only: std::sync::atomic::AtomicBool::new(false),
             label,
             made: Mutex::new(None),
         }
@@ -443,12 +431,20 @@ impl SessionLink {
         self
     }
 
+    /// Asks `app` for the link when there is one (`nexus_workbench::mcp_bridge::app_link_maker`) and Gateway refuses
+    /// this server's tools key the link: the app makes it with its own key and answers only the link. The app deletes
+    /// it when the run ends, so [`SessionLink::end`] only forgets it.
+    pub fn made_by_app(mut self, app: Option<Box<AppLinkMaker>>) -> SessionLink {
+        self.app = app;
+        self
+    }
+
     /// The key the link is made and deleted with.
     fn maker(&self) -> Option<String> {
         self.maker.clone().or_else(|| self.key.clone())
     }
 
-    fn made(&self) -> std::sync::MutexGuard<'_, Option<(String, String)>> {
+    fn made(&self) -> std::sync::MutexGuard<'_, Option<(String, String, bool)>> {
         self.made.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
@@ -463,17 +459,33 @@ impl SessionLink {
             return Ok(self.key.clone());
         }
         let mut made = self.made();
-        if let Some((_, token)) = made.as_ref() {
+        if let Some((_, token, _)) = made.as_ref() {
             return Ok(Some(token.clone()));
         }
-        let body = session_link_body(&self.label);
-        let answer = send(self.maker(), Method::POST, "/v1/agent-links", Some(body))?;
+        let app_only = || self.app_only.load(std::sync::atomic::Ordering::Relaxed);
+        let (answer, by_app) = match &self.app {
+            Some(app) if app_only() => (app(&self.label)?, true),
+            _ => match send(
+                self.maker(),
+                Method::POST,
+                "/v1/agent-links",
+                Some(session_link_body(&self.label)),
+            ) {
+                Ok(answer) => (answer, false),
+                Err(crate::Error::Core(error)) if self.app.is_some() && refuses_tools_key_links(&error) => {
+                    self.app_only.store(true, std::sync::atomic::Ordering::Relaxed);
+                    let app = self.app.as_ref().expect("an app");
+                    (app(&self.label)?, true)
+                }
+                Err(error) => return Err(error),
+            },
+        };
         let (id, token) = session_link_of(&answer).ok_or_else(|| {
             crate::Error::from(crate::Transport::Other(
                 "Gateway made no agent link for this session".into(),
             ))
         })?;
-        *made = Some((id, token.clone()));
+        *made = Some((id, token.clone(), by_app));
         Ok(Some(token))
     }
 
@@ -481,17 +493,18 @@ impl SessionLink {
     /// person's live-link cap), so the next change makes a new one. Whether it was the link's token.
     pub fn forget(&self, token: &str) -> bool {
         let mut made = self.made();
-        let ours = made.as_ref().is_some_and(|(_, held)| held == token);
+        let ours = made.as_ref().is_some_and(|(_, held, _)| held == token);
         if ours {
             *made = None;
         }
         ours
     }
 
-    /// Deletes the link, once, with the key that made it: the lock is held until the request is done.
+    /// Deletes the link, once, with the key that made it: the lock is held until the request is done. A link the app
+    /// made is only forgotten: the app deletes it when the run ends.
     pub fn end(&self, send: &Send<'_>) {
         let mut made = self.made();
-        if let Some((id, _)) = made.take() {
+        if let Some((id, _, false)) = made.take() {
             let _ = send(self.maker(), Method::DELETE, &format!("/v1/agent-links/{id}"), None);
         }
     }
@@ -517,6 +530,12 @@ impl SessionLink {
         }
         answer
     }
+}
+
+/// Whether Gateway refused a tools key the session's link: one that offers the tools key but not yet its link
+/// (403 `agent_session_token`).
+fn refuses_tools_key_links(error: &crate::CoreError) -> bool {
+    error.status == 403 && error.code.as_deref() == Some("agent_session_token")
 }
 
 /// The prefix of an agent link's token (`nxo_…`).
@@ -2119,6 +2138,109 @@ mod session_tests {
             .call(&mine_link, &send, Method::POST, CHANGE, None)
             .expect("write");
         assert_eq!(mine.borrow()[0].0.as_deref(), Some("nx_person"));
+    }
+
+    /// The tools key makes the session's link itself, and deletes it at the end; the app is not asked.
+    #[test]
+    fn on_the_tools_key_the_server_makes_its_own_link() {
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(0));
+        let app: Box<AppLinkMaker> = {
+            let asked = asked.clone();
+            Box::new(move |_: &str| {
+                *asked.lock().expect("asked") += 1;
+                Ok(json!({ "id": "agl_app", "token": "nxo_app" }))
+            })
+        };
+        let linked = Seen::default();
+        let link = gateway(&linked, |_, method, _| match *method {
+            Method::POST => Ok(json!({ "id": "agl_own", "token": "nxo_own" })),
+            _ => Ok(json!({})),
+        });
+        let seen = Seen::default();
+        let send = gateway(&seen, |_, _, _| Ok(json!({})));
+        let session =
+            SessionLink::new(Some("nxa_tools".into()), "Nexus for desktop session".into()).made_by_app(Some(app));
+        session.call(&link, &send, Method::POST, CHANGE, None).expect("write");
+        session.call(&link, &send, Method::POST, CHANGE, None).expect("write");
+        session.end(&link);
+        assert_eq!(*asked.lock().expect("asked"), 0);
+        assert_eq!(
+            *linked.borrow(),
+            [
+                (
+                    Some("nxa_tools".to_string()),
+                    Method::POST,
+                    "/v1/agent-links".to_string()
+                ),
+                (
+                    Some("nxa_tools".to_string()),
+                    Method::DELETE,
+                    "/v1/agent-links/agl_own".to_string()
+                ),
+            ]
+        );
+        let keys: Vec<Option<String>> = seen.borrow().iter().map(|(key, _, _)| key.clone()).collect();
+        assert_eq!(keys, [Some("nxo_own".to_string()), Some("nxo_own".to_string())]);
+    }
+
+    /// A Gateway that refuses the tools key the link (403 `agent_session_token`): the app makes it, then and from then
+    /// on. The link's token writes, a refused one is asked for again, and the end leaves the delete to the app.
+    #[test]
+    fn on_the_tools_key_the_app_makes_the_link_when_gateway_refuses_the_key() {
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let app: Box<AppLinkMaker> = {
+            let asked = asked.clone();
+            Box::new(move |label: &str| {
+                let mut asked = asked.lock().expect("asked");
+                asked.push(label.to_string());
+                Ok(json!({ "id": format!("agl_{}", asked.len()), "token": format!("nxo_{}", asked.len()) }))
+            })
+        };
+        let linked = Seen::default();
+        let link = gateway(&linked, |_, _, _| {
+            Err(crate::CoreError {
+                status: 403,
+                message: "refused".into(),
+                code: Some("agent_session_token".into()),
+                interval: None,
+                details: None,
+            }
+            .into())
+        });
+        let seen = Seen::default();
+        let send = gateway(&seen, |key, _, _| match key {
+            Some("nxo_1") => Err(refusal(401)),
+            _ => Ok(json!({})),
+        });
+        let session =
+            SessionLink::new(Some("nxa_tools".into()), "Nexus for desktop session".into()).made_by_app(Some(app));
+        session
+            .call(&link, &send, Method::GET, "/v1/connectors/linear", None)
+            .expect("read");
+        session.call(&link, &send, Method::POST, CHANGE, None).expect("write");
+        session.end(&link);
+        // Gateway was asked once; the app made both links, and nothing was deleted with the tools key.
+        assert_eq!(
+            *linked.borrow(),
+            [(
+                Some("nxa_tools".to_string()),
+                Method::POST,
+                "/v1/agent-links".to_string()
+            )]
+        );
+        assert_eq!(
+            *asked.lock().expect("asked"),
+            ["Nexus for desktop session", "Nexus for desktop session"]
+        );
+        let keys: Vec<Option<String>> = seen.borrow().iter().map(|(key, _, _)| key.clone()).collect();
+        assert_eq!(
+            keys,
+            [
+                Some("nxa_tools".to_string()),
+                Some("nxo_1".to_string()),
+                Some("nxo_2".to_string())
+            ]
+        );
     }
 
     #[test]

@@ -103,6 +103,53 @@ impl Message {
         self.apply(&mut entry, cx);
         entry
     }
+    /// Applying it to `entry` only appends text to the entry's streaming answer. That answer's text view parses the
+    /// new text in the background and tells the transcript when it lands (`transcript/view.rs`), so the entries need
+    /// not tell it too: that would draw the window once more with the old text.
+    pub fn only_appends_to(&self, entry: &Entry) -> bool {
+        if entry.answer.is_none()
+            || !self.streaming
+            || self.streamed.len() <= entry.streamed.len()
+            || !self.streamed.starts_with(&entry.streamed)
+        {
+            return false;
+        }
+        // Every field but the text, named, so a new field must say how it compares.
+        let Message {
+            revision: _,
+            id,
+            role,
+            text,
+            streamed: _,
+            streaming,
+            stopped,
+            error,
+            page,
+            writing_page,
+            searching_web,
+            web_sources,
+            meta,
+            attachments,
+            stored,
+            voice,
+        } = self;
+        *id == entry.id
+            && *role == entry.role
+            && *text == entry.text
+            && *streaming == entry.streaming
+            && *stopped == entry.stopped
+            && *error == entry.error
+            && *page == entry.page
+            && *writing_page == entry.writing_page
+            && *searching_web == entry.searching_web
+            && *web_sources == entry.web_sources
+            && *meta == entry.meta
+            // An answer has no attachments; any at all count as a change.
+            && attachments.is_empty()
+            && entry.attachments.is_empty()
+            && *stored == entry.stored
+            && *voice == entry.voice
+    }
     pub fn apply(&self, entry: &mut Entry, cx: &mut App) {
         entry.text = self.text.clone();
         if entry.streamed != self.streamed {

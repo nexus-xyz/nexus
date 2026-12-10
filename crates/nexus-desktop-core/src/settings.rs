@@ -226,8 +226,8 @@ pub struct Settings {
     /// (src/pr_watch.rs), by session id, with how many times it was.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pull_request_wakes: BTreeMap<String, AutoWake>,
-    /// The agent API's base URL for the agent pane (src/agent.rs); `NEXUS_AGENTS_API_URL` wins. None: the pane says
-    /// the agent is not available here.
+    /// The agent API's base URL for the agent pane (nexus-desktop-models' agent.rs); `NEXUS_AGENTS_API_URL` wins.
+    /// None: the pane says the agent is not available here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agents_api_url: Option<String>,
     /// How wide the conversation and the composer are (Settings › Appearance; [`crate::chat_width`]). None: the
@@ -675,6 +675,10 @@ pub struct AutoWake {
     /// The pull request the agent named, by URL or number; None: its branch's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// The pull requests the agent took off the session (`detach_pull_requests`), by URL: the watch neither reads them
+    /// nor saves them again when it finds one on the session's branch. Attaching one again takes it off this list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub detached: Vec<String>,
 }
 
 /// `orchestration` with a value that does not read (a wrong type, a negative number) is no block, so no limit, rather
