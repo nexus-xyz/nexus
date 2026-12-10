@@ -12,7 +12,11 @@ use crate::{Config, Emit, Host, Launch, LaunchRequest, ProcessEnd};
 
 const SCOPE: &str = "gw|org";
 
-struct Quiet;
+/// Keeps the notices the windows would show.
+#[derive(Default)]
+struct Quiet {
+    notices: std::sync::Mutex<Vec<crate::app_actions::Notice>>,
+}
 
 impl Host for Quiet {
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, crate::Result<Launch>> {
@@ -24,7 +28,11 @@ impl Host for Quiet {
     fn price(&self, _: &str, _: &Usage) -> Option<f64> {
         None
     }
-    fn emit(&self, _: Emit) {}
+    fn emit(&self, emit: Emit) {
+        if let Emit::AppAction(notice) = emit {
+            self.notices.lock().expect("notices").push(notice);
+        }
+    }
 }
 
 fn record(id: &str, project_id: &str, mode: &str, scope: &str) -> ThreadRecord {
@@ -49,6 +57,7 @@ fn record(id: &str, project_id: &str, mode: &str, scope: &str) -> ThreadRecord {
 
 struct Bench {
     workbench: Workbench,
+    host: Arc<Quiet>,
     dirs: Vec<std::path::PathBuf>,
 }
 
@@ -68,7 +77,8 @@ fn bench() -> Bench {
         shell: crate::process::Shell::sh(),
         ..Config::default()
     };
-    let workbench = Workbench::new(Store::in_memory().expect("a store"), Arc::new(Quiet), config).expect("a workbench");
+    let host = Arc::new(Quiet::default());
+    let workbench = Workbench::new(Store::in_memory().expect("a store"), host.clone(), config).expect("a workbench");
     let mut dirs = Vec::new();
     let mut projects = Vec::new();
     for _ in 0..2 {
@@ -88,7 +98,7 @@ fn bench() -> Bench {
     ] {
         workbench.store().insert_thread(&record).expect("saved");
     }
-    Bench { workbench, dirs }
+    Bench { workbench, host, dirs }
 }
 
 impl Bench {
@@ -117,8 +127,90 @@ async fn an_agent_archives_a_session_in_another_project() {
         )
         .await;
     assert!(!failed, "{answer}");
-    assert_eq!(answer, json!({"status": "done", "result": {"archived": ["other"]}}));
+    assert_eq!(answer["status"], "done");
+    assert_eq!(answer["result"], json!({"archived": ["other"]}));
+    assert!(answer["undo"].as_str().is_some_and(|token| token.starts_with("u_")));
     assert!(bench.archived("other"));
+}
+
+#[tokio::test]
+async fn a_change_returns_an_undo_token_the_agent_may_use_once() {
+    let bench = bench();
+    let (_, answer) = bench
+        .call(
+            "lead",
+            DO,
+            json!({"id": "session.archive", "args": {"session_ids": ["other"]}}),
+        )
+        .await;
+    let token = answer["undo"].as_str().expect("an undo token").to_string();
+    // Another session can't use it.
+    let (failed, refused) = bench
+        .call("other", DO, json!({"id": "app.undo", "args": {"token": token}}))
+        .await;
+    assert!(failed);
+    assert_eq!(refused["code"], "bad_input");
+    assert!(bench.archived("other"));
+    let (failed, undone) = bench
+        .call("lead", DO, json!({"id": "app.undo", "args": {"token": token}}))
+        .await;
+    assert!(!failed, "{undone}");
+    assert_eq!(
+        undone["result"]["undone"][0],
+        json!({"id": "session.restore", "result": {"restored": ["other"]}})
+    );
+    assert!(!bench.archived("other"));
+    // Once only.
+    let (failed, again) = bench
+        .call("lead", DO, json!({"id": "app.undo", "args": {"token": token}}))
+        .await;
+    assert!(failed);
+    assert_eq!(again["code"], "bad_input");
+    assert!(!bench.archived("other"));
+}
+
+#[tokio::test]
+async fn the_person_sees_a_notice_naming_the_session_and_undoes_it() {
+    let bench = bench();
+    let (_, answer) = bench
+        .call(
+            "lead",
+            DO,
+            json!({"id": "session.pin", "args": {"session_ids": ["other", "plan"]}}),
+        )
+        .await;
+    let token = answer["undo"].as_str().expect("an undo token").to_string();
+    let notices = bench.host.notices.lock().expect("notices").clone();
+    assert_eq!(
+        notices,
+        [crate::app_actions::Notice {
+            thread_id: "lead".into(),
+            action: "session.pin".into(),
+            text: "“lead” pinned 2 sessions.".into(),
+            undo: Some(token.clone()),
+        }]
+    );
+    let undone = bench.workbench.undo_app_action(&token, None).expect("undone");
+    assert_eq!(undone["undone"][0]["id"], "session.pin");
+    assert!(!bench.workbench.record("other").expect("a session").summary.pinned);
+    assert!(bench.workbench.undo_app_action(&token, None).is_err());
+}
+
+#[tokio::test]
+async fn a_read_or_a_change_that_changed_nothing_has_no_undo_and_no_notice() {
+    let bench = bench();
+    let (_, listed) = bench.call("lead", DO, json!({"id": "session.list"})).await;
+    assert!(listed.get("undo").is_none());
+    let (_, restored) = bench
+        .call(
+            "lead",
+            DO,
+            json!({"id": "session.restore", "args": {"session_ids": ["other"]}}),
+        )
+        .await;
+    assert_eq!(restored["result"], json!({"restored": []}));
+    assert!(restored.get("undo").is_none());
+    assert!(bench.host.notices.lock().expect("notices").is_empty());
 }
 
 #[tokio::test]

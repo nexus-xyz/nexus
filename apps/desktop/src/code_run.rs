@@ -165,6 +165,8 @@ pub enum CodeEvent {
     Streamed,
     /// Session `thread_id`'s turn ended: a Keep updated share of it is shared again (`session_share.rs`).
     TurnEnded(String),
+    /// An agent changed the app through an app action: a notice names its session, with Undo (`archive.rs`).
+    AppAction(nexus_workbench::app_actions::Notice),
 }
 
 /// A new session, as the form under the Code view fills it.
@@ -2225,7 +2227,7 @@ impl GpuiHost {
                 crate::pr_watch::saw_links(thread);
             }
             Emit::Plan(report) => crate::plan_book::reported(report),
-            Emit::Delta(_) | Emit::Projects(_) => {}
+            Emit::Delta(_) | Emit::Projects(_) | Emit::AppAction(_) => {}
         }
     }
 }
@@ -2937,6 +2939,11 @@ impl Host for GpuiHost {
             }
             // The store did not change; the open views show the plan book's news on their next tick.
             Emit::Plan(_) => return,
+            // The change itself comes as its own summaries; this is only the notice.
+            Emit::AppAction(notice) => {
+                let _ = self.events().unbounded_send(CodeEvent::AppAction(notice.clone()));
+                return;
+            }
             _ => {}
         }
         let _ = self.events().unbounded_send(CodeEvent::Changed);
@@ -3142,6 +3149,7 @@ impl nexus_remote::machine::Sink for ServiceSink {
                 .map(|thread| Emit::Thread(Box::new(thread))),
             "wb:delta" => serde_json::from_value(push.payload.clone()).ok().map(Emit::Delta),
             "wb:plan" => serde_json::from_value(push.payload.clone()).ok().map(Emit::Plan),
+            "wb:app_action" => serde_json::from_value(push.payload.clone()).ok().map(Emit::AppAction),
             _ => None,
         };
         match emit {
