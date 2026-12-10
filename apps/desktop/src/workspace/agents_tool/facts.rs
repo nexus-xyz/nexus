@@ -2,7 +2,6 @@
 //! over three folds. Closed, each fold is one 28 px row; open, the dock grows up to [`DOCK_MAX`] of the tab and scrolls
 //! on its own, so the agents above keep the rest.
 use super::*;
-use crate::motion::TweenExt as _;
 use crate::palette::Palette;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -17,7 +16,6 @@ impl Workspace {
     pub(super) fn render_agent_facts(&self, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         use super::{context_fold, fact_parts};
         use crate::ui::format::{compact_caps, share_percent, usd_rounded_cents};
-        use crate::workspace::code_title::code_meter::permissions;
         let state = self.side.agents.as_ref()?;
         let summary = state.summary.as_ref()?;
         let mut body = v_flex()
@@ -112,7 +110,7 @@ impl Workspace {
                         })
                         .child(format!("{percent}%")),
                 );
-            body = body.child(self.agent_fact("Context", summary.into_any_element(), None, lines, p, cx));
+            body = body.child(self.agent_fact("Context", summary.into_any_element(), lines, p, cx));
         }
         let project = self.projects.iter().find(|project| project.id == summary.project_id);
         let remote = crate::machines::get().machine_of(&state.id);
@@ -231,35 +229,8 @@ impl Workspace {
                 format!("{name} · {computer}")
             })
             .into_any_element();
-        body = body.child(self.agent_fact("Environment", head, None, lines, p, cx));
-        let lines: Vec<AnyElement> = vec![
-            format!("Model · {}", summary.model.as_deref().unwrap_or("Organization default")).into_any_element(),
-            format!(
-                "Effort · {}",
-                summary.effort.map_or("Default", |effort| effort.as_str())
-            )
-            .into_any_element(),
-            format!("Permissions · {}", permissions(summary.agent, summary.permission_mode)).into_any_element(),
-            div()
-                .text_color(p.faint)
-                .child(if summary.via == nexus_workbench::event::Via::Subscription {
-                    if summary.agent.configured_provider().is_some() {
-                        "Model calls use the agent's configured provider."
-                    } else {
-                        "Your plan pays for model calls; this is the agent's estimate."
-                    }
-                } else {
-                    "Reported by the agent. Gateway billing is in Usage."
-                })
-                .into_any_element(),
-            div()
-                .id("agents-connection")
-                .cursor_pointer()
-                .text_color(p.strong)
-                .child("Connection details ↗")
-                .on_click(cx.listener(|this, _, window, cx| this.show_connection(window, cx)))
-                .into_any_element(),
-        ];
+        body = body.child(self.agent_fact("Environment", head, lines, p, cx));
+        let lines = super::session_fold::session_details(state.crew.as_ref(), summary, p, cx);
         body = body.child(
             self.agent_fact(
                 "Session",
@@ -271,8 +242,6 @@ impl Workspace {
                         usd_rounded_cents(summary.cost_usd)
                     ))
                     .into_any_element(),
-                // The cost's split by who spent it, under the one place the total shows.
-                self.cost_bar(summary.cost_usd, p),
                 lines,
                 p,
                 cx,
@@ -281,14 +250,13 @@ impl Workspace {
         Some(body.into_any_element())
     }
 
-    /// One fact: its heading, what always shows under it (the session's cost split), and its details, which unfold
+    /// One fact: its heading and its details, which unfold
     /// and fold on the fold's curve (`motion::reveal`) rather than appearing in one frame. The details are built while
     /// folded too, so folding fades them out instead of dropping them. They start under the label, not the chevron.
     fn agent_fact(
         &self,
         label: &'static str,
         value: AnyElement,
-        under: Option<AnyElement>,
         lines: Vec<AnyElement>,
         p: Palette,
         cx: &mut Context<Self>,
@@ -302,7 +270,6 @@ impl Workspace {
         v_flex()
             .w_full()
             .child(self.agent_fact_heading(label, value, p, cx))
-            .children(under.map(|under| inset(div()).pt_1().pb_1().child(under)))
             .child(crate::motion::reveal(
                 SharedString::from(format!("agent-fact-details-{label}")),
                 open,
@@ -329,54 +296,21 @@ impl Workspace {
             .agents
             .as_ref()
             .is_some_and(|state| state.facts_open.contains(label));
-        // One chevron that turns a quarter as the fact opens, on the fold's own curve (as a server's details do). The
-        // "›" and "⌄" glyphs sat at different heights and widths, so the open one dropped below the label's line.
-        let chevron = crate::pages::ui::icon(gpui_kit::assets::IconName::ChevronRight, p.icon)
-            .size(px(14.))
-            .with_tween(
-                SharedString::from(format!("agent-fact-chevron-{label}")),
-                if open { 0.25 } else { 0. },
-                crate::motion::Tween::new(crate::motion::COLLAPSE, crate::motion::ease_out),
-                |icon, quarter| icon.transform(Transformation::rotate(percentage(quarter))),
-            );
-        // A 28 px row: the chevron, the label, and its summary on the right.
-        h_flex()
-            .id(label)
-            .debug_selector(move || format!("agent-fact-{label}"))
-            .flex_none()
-            .h(px(28.))
-            .px_2()
-            .gap_2()
-            .rounded(px(8.))
-            .cursor_pointer()
-            .hover(|style| style.bg(p.hover))
-            .child(chevron)
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.foreground)
-                    .child(label),
-            )
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .justify_end()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_size(px(12.))
-                    .text_color(p.faint)
-                    .child(value),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(state) = &mut this.side.agents
-                    && !state.facts_open.remove(label)
-                {
-                    state.facts_open.insert(label);
-                }
-                cx.notify();
-            }))
+        super::fact_parts::fold_head(
+            SharedString::from(format!("agent-fact-{label}")),
+            label.into(),
+            open,
+            Some(value),
+            None,
+            p,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if let Some(state) = &mut this.side.agents
+                && !state.facts_open.remove(label)
+            {
+                state.facts_open.insert(label);
+            }
+            cx.notify();
+        }))
     }
 }
