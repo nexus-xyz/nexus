@@ -774,6 +774,40 @@ echo "user=$(gh api user -q .login 2>/dev/null)"
 echo "token=$(gh auth token --hostname github.com 2>/dev/null)"
 "#;
 
+/// [`GH_LOGIN`] with [`crate::link::GIT_CREDENTIAL_FLAG`] on: `gh` keeps the sign-in in a folder of its own in the
+/// machine's memory (`$XDG_RUNTIME_DIR`, else `/dev/shm`), never on its disk, and the folder goes when the sign-in
+/// fails or is stopped. [`GH_TAKE_TOKEN`] reads it once, for the app's keychain, and removes it. The machine's own
+/// `gh` and git are left as they are: the next connect sets the machine up (`crate::link::Provision`).
+const GH_LOGIN_IN_MEMORY: &str = r#"export GH_NO_UPDATE_NOTIFIER=1 BROWSER=true
+d="${XDG_RUNTIME_DIR:-}"; { [ -n "$d" ] && [ -d "$d" ] && [ -w "$d" ]; } || d=/dev/shm
+export GH_CONFIG_DIR="$d/nexus-gh-sign-in"
+rm -rf "$GH_CONFIG_DIR"
+(umask 077 && mkdir -p "$GH_CONFIG_DIR") || { echo "X No folder in memory for the GitHub sign-in."; exit 1; }
+trap 'rm -rf "$GH_CONFIG_DIR"; exit 1' HUP INT TERM
+gh auth login --hostname github.com --git-protocol https --web 2>&1
+s=$?
+[ "$s" -eq 0 ] || rm -rf "$GH_CONFIG_DIR"
+exit "$s"
+"#;
+
+/// After [`GH_LOGIN_IN_MEMORY`]: who it is and the token, for the app's keychain; then the folder goes.
+const GH_TAKE_TOKEN: &str = r#"export GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
+d="${XDG_RUNTIME_DIR:-}"; { [ -n "$d" ] && [ -d "$d" ] && [ -w "$d" ]; } || d=/dev/shm
+export GH_CONFIG_DIR="$d/nexus-gh-sign-in"
+echo "user=$(gh api user -q .login 2>/dev/null)"
+echo "token=$(gh auth token --hostname github.com 2>/dev/null)"
+rm -rf "$GH_CONFIG_DIR"
+"#;
+
+/// The scripts of GitHub's device sign-in on a machine: the sign-in, then what reads its result.
+fn gh_sign_in_scripts(git_credential: bool) -> (&'static str, &'static str) {
+    if git_credential {
+        (GH_LOGIN_IN_MEMORY, GH_TAKE_TOKEN)
+    } else {
+        (GH_LOGIN, GH_SETUP_GIT)
+    }
+}
+
 /// The repositories the machine's `gh` can see, the person's and their organizations', two pages of the most
 /// recently pushed.
 const GH_REPOS: &str = r#"export GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
@@ -1415,7 +1449,8 @@ impl Cloud {
         let owner = self.inner.owner()?;
         let target = self.awake_as(owner, id).await?;
         let live = self.inner.live_get(id).ok_or_else(|| CHANGED.to_string())?;
-        let mut command = target.command(GH_LOGIN, &[])?;
+        let (login, after) = gh_sign_in_scripts(crate::link::git_credential_on());
+        let mut command = target.command(login, &[])?;
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1482,7 +1517,7 @@ impl Cloud {
                 emit(json!({ "machine": machine, "state": "failed", "error": error }));
                 return;
             }
-            let setup = target.run(GH_SETUP_GIT, &[], None, Duration::from_secs(60)).await;
+            let setup = target.run(after, &[], None, Duration::from_secs(60)).await;
             let fields = setup.ok().map(|o| parse(&o.stdout)).unwrap_or_default();
             let user = fields.get("user").cloned().filter(|u| !u.is_empty());
             // The token comes back to this computer's keychain, so every new machine gets it.
@@ -2441,6 +2476,7 @@ impl Inner {
             git_name: git("user.name").await,
             git_email: git("user.email").await,
             github_token: secrets.github,
+            git_credential: crate::link::git_credential_on(),
             claude_md: Some(AGENT_INSTRUCTIONS.into()),
         })
     }

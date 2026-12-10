@@ -13,7 +13,8 @@ pub(crate) use nexus_desktop_agents as agents;
 pub(crate) use nexus_desktop_voice as voice;
 mod app_socket;
 mod backend;
-mod chat_bar;
+// The Mac chat bar (`crates/nexus-desktop-chat-bar`), at its old `crate::chat_bar` path.
+pub(crate) use nexus_desktop_chat_bar as chat_bar;
 mod cloud;
 mod code;
 mod code_media;

@@ -13,8 +13,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{ANSWER_MAX, Body, HEADER, MARGIN, WIDTH};
-use crate::agent::{Asks, Chunk, Pane, Stream};
-use crate::palette::{Palette, ThemeChoice};
+use nexus_desktop_models::agent::{Asks, Chunk, Pane, Stream};
+use nexus_desktop_ui::palette::{Palette, ThemeChoice};
 
 pub(super) struct ChatBar {
     agent: Arc<dyn Asks>,
@@ -220,7 +220,7 @@ impl ChatBar {
             )
     }
 
-    fn lower(&self, palette: Palette, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+    fn lower(&self, palette: Palette, _window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let words = |column: Div| {
             column.child(
                 div()
@@ -230,8 +230,8 @@ impl ChatBar {
                     .text_size(px(14.5))
                     .line_height(px(22.))
                     .text_color(palette.foreground)
-                    .child(crate::ui::prose::prose(
-                        crate::external_link::text_view(&self.answer).selectable(true),
+                    .child(nexus_desktop_ui::prose::prose(
+                        nexus_desktop_ui::external_link::text_view(&self.answer).selectable(true),
                         palette,
                     )),
             )
@@ -240,12 +240,12 @@ impl ChatBar {
         match &self.body {
             Body::Empty => None,
             Body::Thinking(line) => {
-                let rest = crate::palette::quiet_ink(palette);
+                let rest = nexus_desktop_ui::palette::quiet_ink(palette);
                 let line = SharedString::from(line.clone());
                 let shown = if cx.reduce_motion() {
                     div().text_color(rest).child(line).into_any_element()
                 } else {
-                    crate::motion::shimmer("chat-bar-step", line, rest, palette.strong).into_any_element()
+                    nexus_desktop_ui::motion::shimmer("chat-bar-step", line, rest, palette.strong).into_any_element()
                 };
                 Some(column.child(div().text_size(px(13.)).line_height(px(22.)).child(shown)))
             }
@@ -303,7 +303,12 @@ impl Render for ChatBar {
                         .h(px(HEADER))
                         .px(px(18.))
                         .gap(px(12.))
-                        .child(crate::motion::avatar("chat-bar-mark", 22., thinking, palette))
+                        .child(nexus_desktop_ui::motion::avatar(
+                            "chat-bar-mark",
+                            22.,
+                            thinking,
+                            palette,
+                        ))
                         .child(
                             div()
                                 .flex_1()

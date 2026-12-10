@@ -23,7 +23,7 @@ use std::time::Instant;
 
 use gpui_kit::*;
 
-use crate::agent::{Asks, Entry, Message, Pane};
+use nexus_desktop_models::agent::{Asks, Entry, Message, Pane};
 
 /// The bar's width, and its composer row's height, from the design.
 pub const WIDTH: f32 = 640.;
@@ -37,7 +37,7 @@ pub const SURFACE: &str = "desktop";
 
 /// Whether the shortcut opens the bar: on macOS, unless the person turned it off in Settings › App.
 pub fn enabled() -> bool {
-    cfg!(target_os = "macos") && crate::desktop_settings::load().opens_chat_bar()
+    cfg!(target_os = "macos") && nexus_desktop_services::desktop_settings::load().opens_chat_bar()
 }
 
 /// What the bar's body shows under the composer.
@@ -205,7 +205,7 @@ pub fn show(cx: &mut App) {
         window_background: WindowBackgroundAppearance::Transparent,
         window_decorations: Some(WindowDecorations::Client),
         display_id: display.map(|display| display.id()),
-        app_id: Some(crate::app_id::get()),
+        app_id: Some(nexus_desktop_services::app_id::get()),
         ..WindowOptions::default()
     };
     let opened = gpui_kit::open_window(options, cx, |window, cx| {

@@ -1,3 +1,6 @@
+// A single-threaded stand-in agent, as the app's tests had it; crates.yml runs clippy with -D warnings.
+#![allow(clippy::type_complexity, clippy::arc_with_non_send_sync)]
+
 //! The chat bar in a window with no display, asking a fake agent API: the bar needs only something that asks
 //! ([`Asks`]), not the app's whole backend.
 
@@ -9,7 +12,7 @@ use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui_kit::TestAppContext;
 
 use super::ChatBar;
-use crate::agent::{Asks, Call, Chunk, Stream};
+use nexus_desktop_models::agent::{Asks, Call, Chunk, Stream};
 
 #[derive(Clone, Default)]
 struct Fake(Rc<RefCell<Vec<(String, UnboundedSender<Chunk>)>>>);
@@ -31,10 +34,12 @@ fn the_bar_asks_through_the_agent_it_was_given_and_clears_its_composer(cx: &mut 
     let agent: Arc<dyn Asks> = Arc::new(fake.clone());
     cx.update(|cx| {
         gpui_kit::init(cx);
-        cx.set_global(crate::palette::Theme(crate::palette::Palette::for_choice(
-            crate::palette::ThemeChoice::Dark,
-            gpui_kit::WindowAppearance::Dark,
-        )));
+        cx.set_global(nexus_desktop_ui::palette::Theme(
+            nexus_desktop_ui::palette::Palette::for_choice(
+                nexus_desktop_ui::palette::ThemeChoice::Dark,
+                gpui_kit::WindowAppearance::Dark,
+            ),
+        ));
     });
     let (bar, cx) = cx.add_window_view(move |window, cx| ChatBar::new(agent, Some("c1".into()), window, cx));
     cx.update(|window, cx| {
