@@ -6145,6 +6145,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-process-tree"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "nexus-providers"
 version = "0.1.0"
 dependencies = [
@@ -6213,6 +6220,7 @@ dependencies = [
  "nexus-credentials",
  "nexus-link",
  "nexus-local-agents",
+ "nexus-process-tree",
  "nexus-providers",
  "nix 0.31.3",
  "portable-pty",
