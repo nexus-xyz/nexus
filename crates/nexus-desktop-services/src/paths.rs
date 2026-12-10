@@ -772,7 +772,7 @@ pub fn save_minimal_composer(on: bool) -> Result<(), String> {
 }
 
 /// Tests pick the composer's style in memory only. Each test runs in a process of its own (nextest).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn set_minimal_composer_in_memory(on: bool) {
     MINIMAL_COMPOSER.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
 }
