@@ -853,6 +853,8 @@ impl Workspace {
         let library_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search titles and people"));
         let projects_mode = cx.new(|_| crate::models::projects_mode::ProjectsMode::default());
         let org = cx.new(|_| org_scope::OrgScope::default());
+        // The organization's bots, only behind their switch (`models/bots.rs`).
+        let bots = crate::services::config::bots_enabled().then(|| cx.new(|_| crate::models::bots::Bots::default()));
         let composer = composer::ComposerFrame::new(&cx.entity(), composer, model_search.clone(), window, cx);
         let mut subscriptions = vec![
             // What the composer asks for: send, stop, a model (`composer.rs`).
@@ -1181,7 +1183,7 @@ impl Workspace {
             #[cfg(test)]
             account_view_fixture: false,
             view: View::Chat,
-            org_scope: org_scope::OrgWindow::new(org, projects_mode),
+            org_scope: org_scope::OrgWindow::new(org, projects_mode, bots),
             terminal_identity: None,
             title_bar,
             agent: agent_configured(),
