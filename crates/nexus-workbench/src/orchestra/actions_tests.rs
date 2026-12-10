@@ -190,6 +190,12 @@ async fn the_person_sees_a_notice_naming_the_session_and_undoes_it() {
             undo: Some(token.clone()),
         }]
     );
+    // The session that acted keeps a record of it; the sessions it touched don't.
+    assert_eq!(
+        bench.notices("lead"),
+        ["App action session.pin: pinned 2 sessions (other, plan)."]
+    );
+    assert!(bench.notices("other").is_empty());
     let undone = bench.workbench.undo_app_action(&token, None).expect("undone");
     assert_eq!(undone["undone"][0]["id"], "session.pin");
     assert!(!bench.workbench.record("other").expect("a session").summary.pinned);
@@ -357,6 +363,10 @@ async fn a_read_or_a_change_that_changed_nothing_has_no_undo_and_no_notice() {
     assert_eq!(restored["result"], json!({"restored": []}));
     assert!(restored.get("undo").is_none());
     assert!(bench.host.notices.lock().expect("notices").is_empty());
+    assert!(
+        bench.notices("lead").is_empty(),
+        "nothing changed, so nothing to record"
+    );
 }
 
 #[tokio::test]
