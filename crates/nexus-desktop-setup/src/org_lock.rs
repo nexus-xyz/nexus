@@ -5,7 +5,7 @@
 
 use super::Locked;
 use super::fix::Fix;
-use crate::pages::PageId;
+use nexus_desktop_models::page_id::PageId;
 
 /// The one phrase for every lock.
 pub const BLOCKED: &str = "Blocked by your admin";
@@ -60,8 +60,8 @@ pub fn org_lock(item: Item, id: &str, name: &str, org: &str) -> Locked {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::setup::access::{self, OrgAccess};
-    use crate::setup::locked::Way;
+    use crate::access::{self, OrgAccess};
+    use crate::locked::Way;
     use core::prelude::v1::test;
     use serde_json::json;
 

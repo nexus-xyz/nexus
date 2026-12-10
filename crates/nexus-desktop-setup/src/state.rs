@@ -43,7 +43,7 @@ pub fn asked(key: &FixKey, cx: &App) -> Option<Asked> {
     cx.try_global::<Fixes>()?.asked.get(key).cloned()
 }
 
-pub(crate) fn set_asked(key: FixKey, label: String, cx: &mut App) {
+pub fn set_asked(key: FixKey, label: String, cx: &mut App) {
     cx.default_global::<Fixes>().asked.insert(
         key,
         Asked {
@@ -59,7 +59,7 @@ pub fn run_state(key: &FixKey, cx: &App) -> Option<Run> {
     cx.try_global::<Fixes>()?.runs.get(key).cloned()
 }
 
-pub(crate) fn set_run(key: FixKey, run: Run, cx: &mut App) {
+pub fn set_run(key: FixKey, run: Run, cx: &mut App) {
     cx.default_global::<Fixes>().runs.insert(key, run);
     cx.refresh_windows();
 }

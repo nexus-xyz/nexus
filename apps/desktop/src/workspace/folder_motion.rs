@@ -52,6 +52,12 @@ impl Transition {
         self.generation += 1;
     }
 
+    /// The value now: for a box whose size the sidebar adds up as it draws (`session_tree::nest`), so the box and the
+    /// total it sits in read the same clock.
+    pub(super) fn current(self) -> f32 {
+        self.value(Instant::now())
+    }
+
     pub(super) fn visible(self) -> bool {
         self.to > 0. || self.value(Instant::now()) > 0.
     }

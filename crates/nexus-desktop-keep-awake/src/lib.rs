@@ -8,7 +8,7 @@
 //! is on" holds it the whole time Remote control is on; on a laptop, only while on power. Only idle sleep is blocked:
 //! a sleep the person asks for still happens.
 
-use crate::ui::format::duration_hours_minutes;
+use nexus_desktop_ui::format::duration_hours_minutes;
 use std::sync::{
     Mutex, OnceLock,
     atomic::{AtomicUsize, Ordering},
@@ -23,7 +23,7 @@ use nexus_workbench::awake::{self, Activity, Hold};
 use nexus_workbench::event::ThreadSummary;
 
 mod gate;
-pub(crate) use gate::Kept;
+pub use gate::Kept;
 
 const POLL: Duration = Duration::from_secs(2);
 const GRACE: Duration = Duration::from_secs(5);
@@ -42,6 +42,8 @@ static STATUS: Mutex<Status> = Mutex::new(Status {
 /// Counts the changes of what holds the computer, for the views that show it (`version`).
 static VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static REQUESTS: AtomicUsize = AtomicUsize::new(0);
+/// What holds the computer on connected servers, which the app hands to `start`.
+static SERVER_HOLDS: OnceLock<fn() -> Vec<Hold>> = OnceLock::new();
 
 enum Command {
     Check,
@@ -53,7 +55,7 @@ enum Command {
 
 /// What the worker last decided, for Settings › Keep awake and the sidebar.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Status {
+pub struct Status {
     /// The master switch is on.
     pub on: bool,
     /// The holds that keep the computer awake now: empty while it may sleep.
@@ -66,17 +68,17 @@ pub(crate) struct Status {
     pub remote_control: bool,
 }
 
-pub(crate) fn status() -> Status {
+pub fn status() -> Status {
     STATUS.lock().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
 /// Changes when the switch, what holds the computer, or a session's choice changes: a view redraws then.
-pub(crate) fn version() -> u64 {
+pub fn version() -> u64 {
     VERSION.load(Ordering::SeqCst)
 }
 
 /// Let it sleep: what holds the computer now holds it no more. New work holds again.
-pub(crate) fn let_it_sleep() {
+pub fn let_it_sleep() {
     if let Some(worker) = WORKER.get() {
         let _ = worker.send(Command::Sleep);
     }
@@ -137,7 +139,7 @@ struct Remote {
 impl Remote {
     fn read(engine: Option<&Engine>) -> Remote {
         let on = engine.is_some_and(|engine| {
-            crate::code_run::runtime().block_on(async {
+            nexus_desktop_services::runtime::runtime().block_on(async {
                 tokio::time::timeout(Duration::from_secs(3), engine.code_control())
                     .await
                     .ok()
@@ -218,7 +220,7 @@ pub fn configure(settings: &Settings) {
 }
 
 /// One line for a hold that keeps the computer awake now: what it is, its session, and when it stops by itself.
-pub(crate) fn describe(kept: &Kept, now: i64) -> String {
+pub fn describe(kept: &Kept, now: i64) -> String {
     let hold = &kept.hold;
     let what = match (hold.activity, hold.title.trim()) {
         (Activity::Turn, "") => "A turn".to_string(),
@@ -254,12 +256,14 @@ pub fn problem() -> Option<String> {
         .map(|error| format!("Could not keep this computer awake: {error}. Retrying automatically."))
 }
 
-pub fn start(cx: &mut crate::gpui::App) {
+/// Start the worker. `server_holds` reads what holds the computer on connected servers (`machines` in the app).
+pub fn start(cx: &mut gpui_kit::App, server_holds: fn() -> Vec<Hold>) {
     let (tx, rx) = mpsc::channel();
     if WORKER.set(tx).is_err() {
         return;
     }
-    let choices = Choices::of(&crate::desktop_settings::load());
+    let _ = SERVER_HOLDS.set(server_holds);
+    let choices = Choices::of(&nexus_desktop_services::desktop_settings::load());
     // Keep creation and destruction on this thread: Windows execution state belongs to its calling thread.
     std::thread::Builder::new()
         .name("nexus-keep-awake".into())
@@ -276,7 +280,7 @@ pub fn start(cx: &mut crate::gpui::App) {
 
 /// A server session's holds: a turn, an approval, anything its agent left running (background sub-agents and commands,
 /// an owed turn), linked sessions it waits on, and a wake-up it set.
-pub(crate) fn summary_holds(summary: &ThreadSummary) -> Vec<Hold> {
+pub fn summary_holds(summary: &ThreadSummary) -> Vec<Hold> {
     awake::of_summary(summary, nexus_workbench::now_ms(), awake::default_grace())
 }
 
@@ -319,7 +323,13 @@ fn service_holds(value: &serde_json::Value) -> Option<Vec<Hold>> {
 fn holds(engine: Option<&Engine>) -> Option<Vec<gate::Read>> {
     let remote = |hold| gate::Read { hold, remote: true };
     let here = |hold| gate::Read { hold, remote: false };
-    let mut holds: Vec<gate::Read> = crate::machines::get().holds().into_iter().map(remote).collect();
+    let mut holds: Vec<gate::Read> = SERVER_HOLDS
+        .get()
+        .map(|read| read())
+        .unwrap_or_default()
+        .into_iter()
+        .map(remote)
+        .collect();
     if REQUESTS.load(Ordering::SeqCst) > 0 {
         holds.push(here(unattributed("A chat request")));
     }
@@ -328,7 +338,7 @@ fn holds(engine: Option<&Engine>) -> Option<Vec<gate::Read>> {
         holds.extend(engine.workbench().holds().into_iter().map(here));
         return Some(holds);
     };
-    let service = crate::code_run::runtime().block_on(async {
+    let service = nexus_desktop_services::runtime::runtime().block_on(async {
         tokio::time::timeout(
             Duration::from_secs(3),
             remote.call("host_status", serde_json::Value::Null),

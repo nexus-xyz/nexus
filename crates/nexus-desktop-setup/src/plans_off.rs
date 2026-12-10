@@ -5,7 +5,7 @@
 use gpui_kit::assets::IconName as Lucide;
 
 use super::{Fix, FixKey, SetupLine};
-use crate::pages::PageId;
+use nexus_desktop_models::page_id::PageId;
 
 /// The blocked action: a start, or a pick, on the person's own plan.
 pub const KEY: &str = "plans:off";
