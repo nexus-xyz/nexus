@@ -776,7 +776,7 @@ mod tests {
     /// deletes it.
     #[test]
     fn on_the_tools_key_the_service_makes_the_built_in_servers_link() {
-        use nexus_workbench::mcp_servers::{AGENT_LINK_TOOLS, APP_LINKS_VAR, TOKEN_VAR};
+        use nexus_workbench::mcp_servers::{APP_LINKS_VAR, TOKEN_VAR};
 
         let hub = Hub::new();
         let mut pushes = hub.subscribe();
