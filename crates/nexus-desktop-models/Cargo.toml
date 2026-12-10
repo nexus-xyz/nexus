@@ -20,6 +20,7 @@ nexus-client = { path = "../nexus-client", features = ["mcp"] }
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 nexus-desktop-services = { path = "../nexus-desktop-services" }
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 serde = { version = "1", features = ["derive"] }
 futures = "=0.3.34"

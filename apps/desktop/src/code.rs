@@ -8,9 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use nexus_desktop_core::page_links;
 use nexus_workbench::crew_fold::{CrewCounts, fold_crew};
-use nexus_workbench::event::{
-    Decision, PermissionMode, PermissionSuggestion, SessionAgent, StoredEvent, TurnStatus, WbEvent,
-};
+use nexus_workbench::event::{Decision, PermissionMode, SessionAgent, StoredEvent, TurnStatus, WbEvent};
 use nexus_workbench::interrupt::interrupted_since_message;
 use nexus_workbench::queued_delivery::Queue;
 use nexus_workbench::session_scope::SessionScope;
@@ -144,176 +142,8 @@ pub use crate::models::code_sessions::{Aside, CodeProject, CodeSession, SideChat
 /// Where a session works: its worktree, or its project's folder.
 pub use nexus_workbench::reader::SessionFolder;
 
-/// One thing the transcript shows, made from the session's events.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Block {
-    Setup(Box<nexus_workbench::setup_timeline::SetupRow>),
-    /// What the person sent. `seq` is its event; `from`: a linked session wrote it, not the person; `rewound`: a
-    /// later rewind or revert took it back (`revert.ts`'s `isReverted`), so it shows dimmed and cannot be rewound to.
-    /// `at`: when it was sent (ms since 1970). `images`: how many images went with it.
-    User {
-        seq: i64,
-        at: i64,
-        text: String,
-        from: Option<nexus_workbench::event::Sender>,
-        rewound: bool,
-        images: usize,
-        image_data: Vec<nexus_workbench::event::Image>,
-    },
-    /// A turn's end (`timeline.ts`'s `turn` item): its line, and "Restore to here" (`revert-turn.tsx`). `seq` is the
-    /// `turnEnd` event, the point a revert goes back to. `tokens`, `cost_usd` and `model` add up its `usage` events
-    /// (the session's own agent names the model). `reverted`: a later revert undid it. `at`: when the turn ended (ms
-    /// since 1970), the answer's time.
-    Turn {
-        seq: i64,
-        at: i64,
-        status: TurnStatus,
-        duration_ms: u64,
-        cost_usd: Option<f64>,
-        tokens: u64,
-        model: Option<String>,
-        /// The agent at this turn, when the transcript has switch events.
-        agent: Option<SessionAgent>,
-        reverted: bool,
-    },
-    Text(String),
-    /// The agent's thinking, and how long it took when the log says (from the event before it to its own).
-    Thinking(String, Option<u64>),
-    Tool {
-        /// The tool call: a stable key when sub-agent steps move this row.
-        call_id: String,
-        name: String,
-        summary: String,
-        /// What a failed call said (its result's text, trimmed); None while it has not failed.
-        error: Option<String>,
-        /// A file tool's call (its event) and the file it names: what Changes follows (`follow_edits.rs`).
-        edit: Option<(i64, String)>,
-        /// The images its result returned (a screenshot), shown under its row (`tool-images.tsx`).
-        images: Vec<crate::code_media::ToolImage>,
-        /// What the call took and gave back, for its opened row (`ToolBody`) and "Move to background".
-        call: Box<ToolCall>,
-    },
-    /// An error: a turn's (`WbEvent::TurnEnd`'s `error`) or one the session recorded (`WbEvent::Error`), such as an
-    /// agent that could not start. The second field is what the agent printed (its last stderr lines), shown under it.
-    Error(String, Option<String>),
-    /// An event Gateway's history did not keep (over its per-event cap): its place, with a placeholder.
-    Omitted,
-    /// A notice the session recorded (`WbEvent::Notice`): Claude Code compacted the conversation, the agent restarted,
-    /// and the like. It shows as a divider at its place, so the person sees where the conversation changed.
-    Notice(String),
-    /// A voice call held in the session ended (`WbEvent::VoiceCall`): the end-of-call card the Assistant's thread
-    /// shows too (`voice::summary_card`).
-    Voice(Box<crate::voice::VoiceSummary>),
-    /// A sub-agent: a Task or Agent call (`tool-view.tsx`'s `AgentRow`). What it did follows it as [`Block::Inside`]
-    /// blocks, then its [`Block::AgentEnd`]; they show while its row is open.
-    Agent(Box<AgentRow>),
-    /// The end of a sub-agent's open body (`work-run.tsx`'s `AgentBody`): "Starting…" or "No steps recorded." when it
-    /// did nothing yet, what it is writing, and its result once it ended. Always inside its own call.
-    AgentEnd(Box<AgentEnd>),
-    /// A block a sub-agent made, under the call that started it (`timeline.ts`'s `place`). `path`: the sub-agent calls
-    /// above it, outermost first; it shows when each of their rows is open.
-    Inside {
-        path: Vec<String>,
-        block: Box<Block>,
-    },
-    /// A Nexus page the session published (`page_links.rs`), as a card after the call or the answer that named it,
-    /// once per turn: a later write of the same page in the turn updates the first card (`pagesWritten`). `turn` is the
-    /// turn's `turnStart` event (0 when it is not read); `seq` the event that last wrote the page; `written`: a call
-    /// wrote it (a page tool's answer, or the CLI's `View it:` line), so the side pane opens it on its own
-    /// (`workspace/code_pages.rs`). A page an answer only links to shows its card and opens nothing.
-    Page {
-        page_id: String,
-        title: Option<String>,
-        turn: i64,
-        seq: i64,
-        written: bool,
-    },
-    /// The agent asked to use a tool; `answer` is None until the person (or the agent's stop) answered.
-    Approval {
-        request_id: String,
-        tool: String,
-        summary: String,
-        description: Option<String>,
-        /// What the tool is given: a question's questions, a plan's Markdown.
-        input: Value,
-        /// The rules the agent offers to allow calls like it from now on ("Always allow" sends one by its index).
-        suggestions: Vec<PermissionSuggestion>,
-        answer: Option<Decision>,
-        /// Denied because the plan went to a new session ([`MOVED_ON`]), not because the person refused it.
-        moved: bool,
-        /// What the answer said: a question's receipt (`questionReceipt`).
-        message: Option<String>,
-    },
-    /// A message the person sent while the agent worked, waiting behind its turn (`queued.ts`). `seq` is its `User`
-    /// event. The dock shows it as a chip, not the transcript; these come last, in the order they wait.
-    Queued {
-        seq: i64,
-        text: String,
-    },
-    /// The agent's plan (its latest TodoWrite; Codex's plan comes as one too), when it shows above the composer
-    /// (`timeline.ts` `planVisible`). The dock shows it, not the transcript; it comes last.
-    Plan(Vec<Todo>),
-}
-
-impl Block {
-    /// The block itself, out of its sub-agent's [`Block::Inside`].
-    pub fn inner(&self) -> &Block {
-        match self {
-            Block::Inside { block, .. } => block.inner(),
-            block => block,
-        }
-    }
-
-    /// The sub-agent calls above it, outermost first; empty at the top.
-    pub fn path(&self) -> &[String] {
-        match self {
-            Block::Inside { path, .. } => path,
-            _ => &[],
-        }
-    }
-}
-
-/// A tool call as the agent made it: its id, its input, and its result once in.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct ToolCall {
-    pub id: String,
-    pub input: Value,
-    pub output: Option<ToolOutput>,
-}
-
-/// A call's result: its text (the core caps it at 64 KiB), and whether it failed or was cut.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct ToolOutput {
-    pub handoff: Option<HandedOff>,
-    /// The subsession a `start_session` call started, by its session id: the transcript draws its card in place of
-    /// the call's row (`workspace/subsession_card.rs`).
-    pub subsession: Option<String>,
-    pub text: String,
-    pub error: bool,
-    pub truncated: bool,
-}
-
-/// The successor named in a completed Nexus handoff tool result.
-#[derive(Debug, Clone, PartialEq)]
-pub struct HandedOff {
-    pub session_id: String,
-    pub title: String,
-    pub agent: SessionAgent,
-}
-
-impl HandedOff {
-    fn parse(tool: &str, text: &str, failed: bool) -> Option<Self> {
-        if failed || !matches!(tool, "handoff_session" | "mcp__nexus_app__handoff_session") {
-            return None;
-        }
-        let answer: Value = serde_json::from_str(text).ok()?;
-        Some(Self {
-            session_id: answer.get("session_id")?.as_str()?.to_owned(),
-            title: answer.get("title")?.as_str()?.to_owned(),
-            agent: SessionAgent::parse(answer.get("agent")?.as_str()?)?,
-        })
-    }
-}
+/// What the transcript shows lives in the models crate; this path keeps it where it was.
+pub use crate::models::code_blocks::{Block, HandedOff, Todo, TodoStatus, ToolCall, ToolOutput};
 
 /// The subsession a completed `start_session` call started: its answer's `session_id` when the person (or a saved
 /// choice) picked a new session (`"choice": "new"`). None for "Do it here", a refusal or a failed call.
@@ -337,22 +167,6 @@ pub fn started_subsession(tool: &str, text: &str, failed: bool) -> Option<String
     }
     let id = answer.get("session_id")?.as_str()?.trim();
     (!id.is_empty()).then(|| id.to_owned())
-}
-
-/// One step of the agent's plan.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Todo {
-    pub content: String,
-    pub status: TodoStatus,
-    /// What the agent says while it does the step ("Running the tests"); Codex gives none.
-    pub active_form: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TodoStatus {
-    Pending,
-    InProgress,
-    Completed,
 }
 
 /// The todos in a TodoWrite's input (`timeline.ts` `parseTodos`); anything malformed is skipped.
