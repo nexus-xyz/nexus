@@ -774,6 +774,48 @@ async fn the_starts_files_go_once_across_try_again() {
     assert_eq!(host.sent, ["And the docs"]);
 }
 
+/// A replacement session gets the start's files once: Gateway ended the first session, so Try again starts a new one,
+/// and its thread gets the files that the first session got.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replacement_session_gets_the_starts_files_once() {
+    let dir = Scratch::new("files-replacement");
+    let (_boat, gateway) = rig().await;
+    let (machines, env, cloud, host) = device(dir.path(), &gateway, LAPTOP);
+    let settings = move || env.settings();
+    let sent = || host.host.lock().map(|host| host.files_sent.clone()).unwrap_or_default();
+
+    // Session 1 gets the start's files.
+    let mut plan = start(SESSION_6);
+    plan.new.attachments.files.push(file("notes.txt"));
+    let first = project_start::start(&machines, &cloud, &settings, &plan).await;
+    assert!(first.is_ok(), "{first:?}");
+    let thread = plan.thread().expect("session 1's thread");
+    let session = plan.run.session().expect("Gateway's session");
+    let files = sent();
+    assert_eq!(files.len(), 1, "the files went to session 1: {files:?}");
+    assert_eq!(files[0]["threadId"].as_str(), Some(thread.as_str()));
+
+    // Gateway ends session 1.
+    cloud
+        .stop_gateway_session(&session)
+        .await
+        .expect("Gateway stops the session");
+
+    // Try again with the same key asks for the ended session: it says so, and starts nothing.
+    let ended = project_start::start(&machines, &cloud, &settings, &plan).await;
+    assert_eq!(ended, Err("The session ended before it started.".into()));
+    assert_eq!(sent().len(), 1, "no new session got the files yet");
+
+    // Try again: a new key, a new session, and its thread gets the files once.
+    let made = project_start::start(&machines, &cloud, &settings, &plan).await;
+    assert!(made.is_ok(), "{made:?}");
+    let replacement = plan.thread().expect("session 2's thread");
+    assert_ne!(replacement, thread, "a new session on its own machine");
+    let files = sent();
+    assert_eq!(files.len(), 2, "the replacement session got the files: {files:?}");
+    assert_eq!(files[1]["threadId"].as_str(), Some(replacement.as_str()));
+}
+
 /// A lost answer is the case that must not resend: the host may have the message, so it is tried once, not put back,
 /// and the error says to look in the session. A refusal, which proves it did not arrive, is put back.
 #[tokio::test]
