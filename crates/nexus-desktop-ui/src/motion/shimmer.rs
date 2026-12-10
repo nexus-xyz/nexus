@@ -24,7 +24,7 @@ const STEPS: f32 = 8.;
 /// How lit the point `x` (0 at the line's start, 1 at its end) is when the sweep is at `phase` (0 to 1). The gradient's
 /// position runs from 100 % to 0 %, so the band's middle travels from half a line before the start to half a line past
 /// the end, and the line is unlit only for a moment at each end of the sweep.
-pub(crate) fn lit(x: f32, phase: f32) -> f32 {
+pub fn lit(x: f32, phase: f32) -> f32 {
     let middle = -0.5 + 2. * phase;
     (1. - (x - middle).abs() / HALF_WIDTH).clamp(0., 1.)
 }

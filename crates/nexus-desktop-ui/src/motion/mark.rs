@@ -44,7 +44,7 @@ fn in_out(t: f32) -> f32 {
 
 /// How lit layer `layer` (0 is the rim) is `elapsed` after the mark began to breathe, at `size` pixels: the CSS
 /// keyframe `50% { opacity: 0.35 }` under `ease-in-out`, the crossing (the last layer) first and the rim last.
-pub(crate) fn breath(layer: usize, elapsed: Duration, size: f32) -> f32 {
+pub fn breath(layer: usize, elapsed: Duration, size: f32) -> f32 {
     let from_core = (LAYERS - 1).saturating_sub(layer) as u32;
     let delay = if size < RIPPLE_FROM {
         Duration::ZERO
@@ -65,7 +65,7 @@ pub(crate) fn breath(layer: usize, elapsed: Duration, size: f32) -> f32 {
 
 /// Where the mark is, in turns (0 to 1).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Spin {
+pub enum Spin {
     Still(f32),
     Turning { from: f32, since: Instant },
     Resting { from: f32, to: f32, at: Instant },
@@ -73,7 +73,7 @@ pub(crate) enum Spin {
 
 impl Spin {
     /// The angle at `now`, and whether it still moves.
-    pub(crate) fn angle(&self, now: Instant) -> (f32, bool) {
+    pub fn angle(&self, now: Instant) -> (f32, bool) {
         match *self {
             Spin::Still(angle) => (angle, false),
             Spin::Turning { from, since } => {
@@ -93,7 +93,7 @@ impl Spin {
 
     /// The spin at `now` when the mark should be `turning`: it starts from where it is, and stopping eases it forward to
     /// the next sixth.
-    pub(crate) fn update(self, turning: bool, now: Instant) -> Spin {
+    pub fn update(self, turning: bool, now: Instant) -> Spin {
         let (angle, moving) = self.angle(now);
         match (self, turning) {
             (Spin::Turning { .. }, true) => self,
@@ -113,7 +113,7 @@ impl Spin {
 }
 
 /// The next sixth of a turn at or ahead of `angle`.
-pub(crate) fn next_rest(angle: f32) -> f32 {
+pub fn next_rest(angle: f32) -> f32 {
     // A hair under a sixth counts as on it, so float error never sends the mark round another sixth.
     ((angle - 1e-4).max(0.) / SIXTH).ceil() * SIXTH
 }
@@ -142,7 +142,7 @@ fn epoch(now: Instant, cx: &mut App) -> Instant {
 }
 
 /// A new mark's spin: one that comes in breathing has turned since `epoch`, so it is where every breathing mark is.
-pub(crate) fn first_spin(breathing: bool, epoch: Instant) -> Spin {
+pub fn first_spin(breathing: bool, epoch: Instant) -> Spin {
     if breathing {
         Spin::Turning { from: 0., since: epoch }
     } else {

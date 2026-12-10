@@ -10,6 +10,7 @@ pub mod format;
 pub mod frost;
 pub mod i18n;
 pub mod machine_view;
+pub mod motion;
 pub mod os_motion;
 pub mod palette;
 pub mod panel_motion;

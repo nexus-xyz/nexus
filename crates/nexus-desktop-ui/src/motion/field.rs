@@ -62,7 +62,7 @@ fn rings() -> &'static [Vec<[f32; 2]>] {
 /// How strongly ring `k` shows at `radius` pixels from the mark whose side is `side`: lighter near the mark, so the
 /// mark stays crisp, fading out with the ring's number, and with the distance: whole to 1.7 sides, half at 4.5, gone at
 /// 9.6.
-pub(crate) fn ring_light(k: usize, radius: f32, side: f32) -> f32 {
+pub fn ring_light(k: usize, radius: f32, side: f32) -> f32 {
     let own = (1. - k as f32 / 48.).max(0.).powf(1.2) * (k as f32 / 3.).min(1.);
     let r = radius / side.max(1.);
     let fade = if r <= 1.7 {

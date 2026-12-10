@@ -3,4 +3,4 @@
 //! the welcome mark now spins in instead (`spin.rs`).
 
 /// How far each layer sits past the one outside it, in degrees.
-pub(crate) const STEP: f32 = 10.18;
+pub const STEP: f32 = 10.18;

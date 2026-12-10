@@ -21,7 +21,7 @@ const DOT: f32 = 2.2;
 const BAYER: [f32; 16] = [0., 8., 2., 10., 12., 4., 14., 6., 3., 11., 1., 9., 15., 7., 13., 5.];
 
 /// How lit the dot in column `i` of `columns`, row `j`, is when the pass is at `phase` (0 to 1).
-pub(crate) fn lit(i: usize, j: usize, columns: usize, phase: f32) -> f32 {
+pub fn lit(i: usize, j: usize, columns: usize, phase: f32) -> f32 {
     let t = phase * PASS.as_secs_f32();
     let x = i as f32 / columns.max(1) as f32;
     let ripple = (i as f32 * 0.35 - t * 4.).sin() * 0.5 + 0.5;

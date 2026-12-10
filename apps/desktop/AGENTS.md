@@ -79,7 +79,7 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 - `src/gateway.rs` and `src/backend.rs`: Gateway calls and the events they send back.
 - `crates/nexus-client`: the typed Gateway client. Every `/v1/` path is named here.
 - `src/code.rs` and `src/code_run.rs`: Code sessions.
-- `src/motion.rs` and `src/motion/`: animation helpers.
+- `crates/nexus-desktop-ui/src/motion.rs` and `motion/` next to it: animation helpers (`crate::motion` in the app).
 - `crates/`: the other shared crates, such as `nexus-workbench` and `nexus-host`.
   The `nexus` CLI uses them too.
 
@@ -129,7 +129,7 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 6. Run a polling timer only while its result is on screen. Pace it with `wakeups::pace`.
 7. Run slow work on the background executor. Send the result back with `this.update(..)`.
 
-`motion/loops_capped.rs` is a test that fails on an uncapped loop.
+`crates/nexus-desktop-ui/src/motion/loops_capped.rs` is a test that fails on an uncapped loop.
 
 ## GPUI traps
 

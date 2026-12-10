@@ -3,6 +3,8 @@
 //! runs down a list flashes each row in turn. Put [`hover_fill`] first in a `.relative()` row, in place of the row's
 //! `.hover(|style| style.bg(..))`: it paints under the row's content, and only the fill fades; the text still
 //! changes at once.
+// Moved from the app, whose lints did not include this one; kept as written.
+#![allow(clippy::field_reassign_with_default)]
 
 use std::time::Instant;
 

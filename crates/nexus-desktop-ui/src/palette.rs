@@ -387,6 +387,27 @@ pub struct Theme(pub Palette);
 
 impl gpui_kit::Global for Theme {}
 
+/// The board's quiet ink for the thread's small lines (A1·C, A22): receipts, times, time lines, the typing dots and
+/// the scope. #8A8A8E in dark and #6E6E73 in light, between the palette's muted and faint.
+pub fn quiet_ink(palette: Palette) -> Hsla {
+    if palette.dark {
+        rgb(0x8A8A8E).into()
+    } else {
+        rgb(0x6E6E73).into()
+    }
+}
+
+/// The canon's marks: shape says the state, not hue. Only a failed one is red.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    Running,
+    Needs,
+    Idle,
+    Done,
+    Failed,
+    Stopped,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

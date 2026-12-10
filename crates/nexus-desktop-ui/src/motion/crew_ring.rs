@@ -16,7 +16,7 @@ use gpui_kit::{
 
 use super::tween::{Course, Tween};
 use super::{LOOP_FPS, UI, UI_LONG, ease_out};
-use crate::code::Mark;
+use crate::palette::Mark;
 use crate::palette::Palette;
 
 /// The ring's box, its radius and its stroke (px).
@@ -266,7 +266,7 @@ fn lerp(from: Hsla, to: Hsla, t: f32) -> Hsla {
 /// The outline of one round-capped arc as a closed polygon, so a see-through arc is painted once with no overlap:
 /// the outer edge from `start` to `start + length` (degrees), the end cap, the inner edge back, and the start cap.
 /// Points are relative to the ring's centre, in px.
-pub(crate) fn capsule(start: f32, length: f32) -> Vec<(f32, f32)> {
+pub fn capsule(start: f32, length: f32) -> Vec<(f32, f32)> {
     let half = STROKE / 2.;
     let steps = ((length / 6.).ceil() as usize).max(1);
     let at = |degrees: f32, radius: f32| {

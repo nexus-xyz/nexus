@@ -8,6 +8,8 @@
 //! frames.
 //!
 //! A new arrival (a sign-out, a cold start signed out) spins it in again: the workspace bumps the shared [`Arrival`].
+// Moved from the app, whose lints did not include this one; kept as written.
+#![allow(clippy::new_without_default)]
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -95,7 +97,7 @@ fn layers(side: f32, color: Hsla, angle: f32, scale: f32, light: f32) -> gpui_ki
 impl Render for SpinningMark {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let color = cx
-            .try_global::<crate::pages::Theme>()
+            .try_global::<crate::palette::Theme>()
             .map(|theme| theme.0.foreground)
             .unwrap_or_else(gpui_kit::white);
         let side = self.side;
