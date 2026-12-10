@@ -30,7 +30,9 @@ use crate::cloud::{CloudFile, SetupFile};
 use crate::files::{Credentials, Paths};
 
 mod credentials_socket;
+mod gh;
 pub(crate) use credentials_socket::CredentialRecorder;
+pub use gh::install as install_gh;
 
 /// The user name a GitHub token pushes as.
 pub const USERNAME: &str = "x-access-token";
@@ -43,6 +45,8 @@ pub const DEFAULT_EMAIL: &str = "cloud-session@users.noreply.github.com";
 pub const TOKEN_KEY: &str = "GH_TOKEN";
 /// A variable that already names a GitHub token: the person's own, and then the session's is not added.
 pub const OTHER_TOKEN_KEY: &str = "GITHUB_TOKEN";
+/// Enables on-demand GitHub CLI credentials after cloud provisioning.
+pub const GH_MARKER: &str = "gh-credential";
 /// Where GitHub answers the person's own profile for a token.
 const USER_URL: &str = "https://api.github.com/user";
 /// How long that answer may take.
@@ -479,13 +483,28 @@ pub async fn credential(paths: &Paths, action: &str) -> Result<(), String> {
     }
 }
 
+/// The same registered credential used by Git, for GitHub CLI calls without a repository argument.
+pub async fn gh_token(paths: &Paths) -> Result<Option<String>, String> {
+    if !paths.dir.join(GH_MARKER).is_file() {
+        return Ok(None);
+    }
+    let Some(repo) = CloudFile::load(&paths.cloud()).as_ref().and_then(primary) else {
+        return Ok(None);
+    };
+    registered_token(paths, &repo).await
+}
+
 async fn credential_reply(paths: &Paths, repo: &str) -> Result<Option<String>, String> {
+    Ok(registered_token(paths, repo).await?.as_deref().and_then(output))
+}
+
+async fn registered_token(paths: &Paths, repo: &str) -> Result<Option<String>, String> {
     let Some(ask) = Ask::load(paths) else { return Ok(None) };
     let token = ask.token(repo).await.map_err(|error| error.message().to_string())?;
     credentials_socket::record(paths, &token)
         .await
         .map_err(|_| "Could not register the GitHub credential with the running host.".to_string())?;
-    Ok(output(&token))
+    Ok(Some(token))
 }
 
 /// The request on standard input, up to its first blank line or its end.

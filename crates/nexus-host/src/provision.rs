@@ -110,6 +110,11 @@ pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String
         said(file.report, agent_md_in(folder, file.name, block));
     }
 
+    let use_helper = provision.git_credential && has_push_grant(places);
+    let marker = places.root.join(crate::git_push::GH_MARKER);
+    if !use_helper && marker.exists() {
+        let _ = std::fs::remove_file(&marker);
+    }
     if let Some(github) = &provision.github {
         let line = |value: &Option<String>| {
             value
@@ -125,11 +130,8 @@ pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String
             said("gitEmail", git_config(places, "user.email", &email));
         }
         let token = line(&github.token).filter(|token| !token.chars().any(char::is_whitespace));
-        if let Some(token) = token.as_deref()
-            && provision.git_credential
-            && has_push_grant(places)
-        {
-            for (key, outcome) in helper_only(places, token) {
+        if use_helper {
+            for (key, outcome) in helper_only(places, token.as_deref()) {
                 said(key, outcome);
             }
         } else if let Some(token) = token {
@@ -139,6 +141,10 @@ pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String
                 said("setupGit", setup_git);
             }
         }
+    }
+    if use_helper {
+        let outcome = crate::git_push::install_gh(&crate::files::Paths::at(places.root.clone()), &places.home);
+        said("ghCredential", if outcome.is_ok() { "set" } else { "failed" });
     }
     for first_run in first_run_files() {
         said(first_run.report, first_run_marks(&places.home, &first_run));
@@ -422,9 +428,10 @@ fn has_push_grant(places: &Places) -> bool {
 /// The GitHub token kept off the disk ([`HostProvision::git_credential`]): `gh` is not signed in, and is signed out
 /// when it holds this same token (the app signed it in before); git's helper for github.com is this binary, in place
 /// of every other one (`gh auth setup-git` left two). Reports `github=helper`, `githubLogout` and `gitHelper`.
-fn helper_only(places: &Places, token: &str) -> Vec<(&'static str, &'static str)> {
+fn helper_only(places: &Places, token: Option<&str>) -> Vec<(&'static str, &'static str)> {
     let mut report = vec![("github", "helper")];
-    if let Some((true, current)) = run(github_token_command(&places.home), None)
+    if let Some(token) = token
+        && let Some((true, current)) = run(github_token_command(&places.home), None)
         && current.trim() == token
     {
         let logout = gh_command(&places.home, &["auth", "logout", "--hostname", crate::git_push::HOST]);

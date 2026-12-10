@@ -81,8 +81,21 @@ fn agent_env(shell: &Shell) -> HashMap<String, String> {
             .clone(),
         Shell::Plain(_) => process::agent_path(current.as_deref(), home.as_deref(), shell),
     };
-    env.insert("PATH".into(), path);
-    crate::git_push::add_agent_token(&mut env);
+    if let Some(home) = &home
+        && crate::files::Paths::from_env(home)
+            .dir
+            .join(crate::git_push::GH_MARKER)
+            .is_file()
+    {
+        let shim = home.join(".local/bin");
+        let dirs = std::iter::once(shim).chain(std::env::split_paths(&path));
+        let path = std::env::join_paths(dirs).map_or(path, |paths| paths.to_string_lossy().into_owned());
+        env.insert("PATH".into(), path);
+        crate::git_push::no_prompts(&mut env);
+    } else {
+        env.insert("PATH".into(), path);
+        crate::git_push::add_agent_token(&mut env);
+    }
     env
 }
 
