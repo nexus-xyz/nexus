@@ -4571,8 +4571,8 @@ fn usage_hint(source: nexus_workbench::allowance::Source, read: PlanRead<'_>, no
 }
 
 /// The donut: the share used as an arc over a full track, 2px thick. Low, the arc is the billing amber. Hollow (no
-/// arc) when nothing was read or nothing is used.
-fn usage_donut(used: Option<i64>, low: bool, palette: Palette) -> impl IntoElement {
+/// arc) when nothing was read or nothing is used. The Overview's Context fact uses it as its gauge.
+pub(in crate::workspace) fn usage_donut(used: Option<i64>, low: bool, palette: Palette) -> impl IntoElement {
     let arc = if low { palette.warning } else { palette.muted };
     gpui_kit::canvas(
         |_, _, _| (),
