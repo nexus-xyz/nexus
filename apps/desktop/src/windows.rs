@@ -768,7 +768,7 @@ pub fn run(command: Command, cx: &mut App) {
         // While recording, the item (showing the time) is the stop button.
         Command::TogglePanel if crate::record::is_recording(cx) => crate::record::toggle(cx),
         Command::TogglePanel => crate::panel::toggle(cx),
-        // The result shows in the app window's Settings, at Desktop updates (`workspace/shell.rs`).
+        // The result shows in the app window's Settings, at Desktop updates (`workspace/dispatch.rs`).
         Command::CheckForUpdates => {
             crate::updates::check();
             on_tray(Command::CheckForUpdates, cx);

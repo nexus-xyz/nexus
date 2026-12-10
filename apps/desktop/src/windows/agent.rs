@@ -1,6 +1,6 @@
 //! An agent's window commands (`nexus_workbench::app_actions::window`), as the agent's browser calls reach the windows
 //! (`side/browser/agent.rs`): the store's owner checks the call, then hands it here through [`run`], on its own
-//! thread; the GPUI thread runs it on one window's workspace (`workspace/shell.rs`) and answers.
+//! thread; the GPUI thread runs it on one window's workspace (`workspace/dispatch.rs`) and answers.
 //!
 //! - In the app, the runner's host calls [`run`] (`code_run.rs`, `GpuiHost::window`).
 //! - In the background service, the service pushes the command to the app (`WINDOW_EVENT`), and the app's service
