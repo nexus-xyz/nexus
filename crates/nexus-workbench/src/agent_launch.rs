@@ -764,30 +764,15 @@ pub async fn agent_session_key(
     let answer = client
         .post(&agent_routes::agent_session_token(session_id), json!({}))
         .await;
-    // Gateway uses the same not_found code for the disabled route and a missing agent session.
-    let missing_session = matches!(
-        &answer,
-        Err(nexus_client::Error::Core(error))
-            if error.status == 404 && error.message.starts_with("no agent session ")
-    );
-    let (mint, key) = agent_routes::mint_result(answer);
-    use agent_routes::Mint;
-    let refused = match mint {
-        Mint::MachineScope => Some(403),
-        Mint::Refused { status, .. } => Some(status),
-        Mint::NotOffered if missing_session => Some(404),
-        _ => None,
+    let (mint, key) = match policy {
+        SessionKeyPolicy::Local => agent_routes::mint_result(answer),
+        SessionKeyPolicy::CloudMachine => agent_routes::mint_result_on_cloud_machine(answer),
     };
-    if let (SessionKeyPolicy::CloudMachine, Some(status)) = (policy, refused) {
-        return Err(format!(
-            "Nexus Gateway refused the session key for this cloud machine (HTTP {status}). Start a local session or ask your administrator to check Gateway's session token configuration."
-        ));
-    }
     let agent = label(request.agent);
     if let Some(warning) = mint.warning() {
         eprintln!("nexus-workbench: warning: {agent}: {warning}");
     }
-    if let Mint::Failed(message) = mint {
+    if let agent_routes::Mint::Failed(message) = mint {
         eprintln!("nexus-workbench: error: {agent} does not start: {message}");
         return Err(message);
     }
