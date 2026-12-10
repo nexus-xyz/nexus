@@ -130,8 +130,10 @@ pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String
             said("gitEmail", git_config(places, "user.email", &email));
         }
         let token = line(&github.token).filter(|token| !token.chars().any(char::is_whitespace));
-        if use_helper {
-            for (key, outcome) in helper_only(places, token.as_deref()) {
+        if let Some(token) = token.as_deref()
+            && use_helper
+        {
+            for (key, outcome) in helper_only(places, token) {
                 said(key, outcome);
             }
         } else if let Some(token) = token {
@@ -428,10 +430,9 @@ fn has_push_grant(places: &Places) -> bool {
 /// The GitHub token kept off the disk ([`HostProvision::git_credential`]): `gh` is not signed in, and is signed out
 /// when it holds this same token (the app signed it in before); git's helper for github.com is this binary, in place
 /// of every other one (`gh auth setup-git` left two). Reports `github=helper`, `githubLogout` and `gitHelper`.
-fn helper_only(places: &Places, token: Option<&str>) -> Vec<(&'static str, &'static str)> {
+fn helper_only(places: &Places, token: &str) -> Vec<(&'static str, &'static str)> {
     let mut report = vec![("github", "helper")];
-    if let Some(token) = token
-        && let Some((true, current)) = run(github_token_command(&places.home), None)
+    if let Some((true, current)) = run(github_token_command(&places.home), None)
         && current.trim() == token
     {
         let logout = gh_command(&places.home, &["auth", "logout", "--hostname", crate::git_push::HOST]);

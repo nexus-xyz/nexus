@@ -429,10 +429,14 @@ if [ -n "$helper" ]; then
     git config --global --unset-all credential.https://github.com.helper 2>/dev/null
     echo "gitHelper=later"
   fi
-  if [ -n "$hb" ] && NEXUS_HOST_DIR="$root" "$hb" install-gh-wrapper >/dev/null 2>&1; then
-    echo "ghCredential=set"
+  if [ -n "$hb" ] && [ -x "$hb" ]; then
+    if NEXUS_HOST_DIR="$root" "$hb" install-gh-wrapper >/dev/null 2>&1; then
+      echo "ghCredential=set"
+    else
+      echo "ghCredential=failed"
+    fi
   else
-    echo "ghCredential=failed"
+    echo "ghCredential=later"
   fi
   echo "github=helper"
 # The person's GitHub token from the app's keychain: `gh` signs in with it (from standard input, never the command

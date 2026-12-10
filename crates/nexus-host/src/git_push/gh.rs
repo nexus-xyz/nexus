@@ -14,12 +14,10 @@ pub fn install(paths: &Paths, home: &Path) -> Result<(), String> {
     }
     let bin = home.join(".local/bin");
     let shim = bin.join("gh");
-    let installed = shim.symlink_metadata().is_ok_and(|meta| meta.is_file())
-        && fs::read_to_string(&shim).is_ok_and(|text| text == SHIM);
-    if installed && paths.dir.join("gh-binary").is_file() {
-        return enable(paths);
-    }
-    if !installed && shim.symlink_metadata().is_ok() {
+    let existing = shim.symlink_metadata().ok();
+    let managed = existing.as_ref().is_some_and(|meta| meta.is_file())
+        && fs::read_to_string(&shim).is_ok_and(|text| text.starts_with("#!/bin/sh\n# Managed by nexus-host.\n"));
+    if !managed && existing.is_some() {
         return Err("There is already a GitHub CLI in ~/.local/bin".into());
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -45,8 +43,9 @@ pub fn install(paths: &Paths, home: &Path) -> Result<(), String> {
     file.as_file()
         .set_permissions(fs::Permissions::from_mode(0o755))
         .map_err(|error| error.to_string())?;
-    if !installed
-        && let Err(error) = file.persist_noclobber(&shim)
+    if managed {
+        file.persist(&shim).map_err(|error| error.error.to_string())?;
+    } else if let Err(error) = file.persist_noclobber(&shim)
         && !fs::read_to_string(&shim).is_ok_and(|text| text == SHIM)
     {
         return Err(error.error.to_string());
@@ -62,18 +61,18 @@ fn enable(paths: &Paths) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
+    use nexus_workbench::process;
 
     #[test]
     fn granted_machine_uses_per_call_auth_without_a_hosts_file() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("test home");
         let home = dir.path();
         let paths = Paths::at(home.join(".nexus/host"));
         let real = home.join("real-gh");
         let shim = home.join("gh");
         let host = paths.dir.join("version/nexus-host");
-        fs::create_dir_all(host.parent().unwrap()).unwrap();
-        fs::write(&paths.cloud(), r#"{"machineId":"cm_1","push":{"grant":"sealed"}}"#).unwrap();
+        fs::create_dir_all(paths.dir.join("version")).expect("host folder");
+        fs::write(paths.cloud(), r#"{"machineId":"cm_1","push":{"grant":"sealed"}}"#).expect("write cloud.json");
         nexus_workbench::process::write_fake_script(&shim, SHIM);
         nexus_workbench::process::write_fake_script(
             &real,
@@ -89,10 +88,10 @@ printf '%s %s=%s\n' "$1" "$2" "${GH_TOKEN:-}"
             &host,
             "#!/bin/sh\n[ \"$1\" = gh-token ] || exit 1\nprintf '%s\\n' \"$TEST_TOKEN\"\n",
         );
-        fs::write(paths.dir.join("gh-binary"), format!("{}\n", real.display())).unwrap();
+        fs::write(paths.dir.join("gh-binary"), format!("{}\n", real.display())).expect("write CLI path");
 
         let run = |args: &[&str]| {
-            let output = Command::new(&shim)
+            let output = process::command(&shim)
                 .args(args)
                 .env("HOME", home)
                 .env("NEXUS_HOST_DIR", &paths.dir)
@@ -101,12 +100,12 @@ printf '%s %s=%s\n' "$1" "$2" "${GH_TOKEN:-}"
                 .env_remove("GITHUB_TOKEN")
                 .env_remove("GH_CONFIG_DIR")
                 .output()
-                .unwrap();
+                .expect("run GitHub CLI");
             assert!(output.status.success(), "{:?}", output.stderr);
-            String::from_utf8(output.stdout).unwrap()
+            String::from_utf8(output.stdout).expect("CLI output")
         };
         assert_eq!(run(&["pr", "create"]), "pr create=\n");
-        enable(&paths).unwrap();
+        enable(&paths).expect("enable credentials");
         assert_eq!(run(&["pr", "create"]), "pr create=in-memory-fixture\n");
         assert_eq!(
             run(&["api", "user/repos?affiliation=owner,collaborator,organization_member"]),
@@ -117,19 +116,22 @@ printf '%s %s=%s\n' "$1" "$2" "${GH_TOKEN:-}"
         assert!(!user_config.exists());
         assert_no_token(home);
 
-        fs::create_dir_all(user_config.parent().unwrap()).unwrap();
-        fs::write(&user_config, "existing login").unwrap();
+        fs::create_dir_all(home.join(".config/gh")).expect("GitHub config folder");
+        fs::write(&user_config, "existing login").expect("write independent login");
         assert_eq!(run(&["pr", "create"]), "pr create=\n");
-        assert_eq!(fs::read_to_string(user_config).unwrap(), "existing login");
+        assert_eq!(
+            fs::read_to_string(user_config).expect("read independent login"),
+            "existing login"
+        );
     }
 
     fn assert_no_token(dir: &Path) {
-        for entry in fs::read_dir(dir).unwrap() {
-            let entry = entry.unwrap();
-            if entry.file_type().unwrap().is_dir() {
+        for entry in fs::read_dir(dir).expect("scan home") {
+            let entry = entry.expect("read directory entry");
+            if entry.file_type().expect("read file type").is_dir() {
                 assert_no_token(&entry.path());
             } else {
-                let bytes = fs::read(entry.path()).unwrap();
+                let bytes = fs::read(entry.path()).expect("read home file");
                 assert!(
                     !bytes
                         .windows(b"in-memory-fixture".len())

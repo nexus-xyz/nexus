@@ -68,8 +68,8 @@ async fn project_secrets_into(dir: &Path, agent: &str, env: &mut HashMap<String,
 }
 
 /// The environment agents start with: the host's, with a `PATH` that also has where agents are usually installed
-/// (`~/.local/bin`, npm's global folder), and the session's GitHub token for `gh` when the host holds one. The login
-/// shell's `PATH` is asked once; a plain `shell` (tests) asks no shell.
+/// (`~/.local/bin`, npm's global folder). Provisioned machines use the GitHub CLI wrapper for a credential per call.
+/// Other machines use the session's GitHub token when the host holds one. The login shell's `PATH` is asked once.
 fn agent_env(shell: &Shell) -> HashMap<String, String> {
     static PATH: OnceLock<String> = OnceLock::new();
     let mut env: HashMap<String, String> = std::env::vars().collect();
