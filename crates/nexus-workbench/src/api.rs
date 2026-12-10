@@ -2029,7 +2029,8 @@ impl Api {
         let timing = crate::start_timing::Timing::new();
         let created = timing
             .clone()
-            .scope(self.thread_create_steps(args, guard, expected_scope))
+            // Boxed: the steps future is large, and inline it overflowed the stack of the CLI's phone-session tests.
+            .scope(Box::pin(self.thread_create_steps(args, guard, expected_scope)))
             .await;
         if created.is_err() {
             timing.failed();
