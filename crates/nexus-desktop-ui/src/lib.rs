@@ -2,6 +2,7 @@
 
 pub mod appearance;
 pub mod assets;
+pub mod buttons;
 pub mod chat_width;
 pub mod code_block;
 pub mod crew_route;
