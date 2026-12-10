@@ -174,7 +174,9 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
      (`crate::agent`), the end card (`voice_summary.rs`) and the Code transcript's blocks (`code_blocks.rs`,
      `subagent_rows.rs`) moved to the models crate, and the note link to the ui crate (`note_link.rs`), all still at
      their old paths. Its stand-ins for the app's tests (`fakes`) sit behind its `test-support` feature.
-   - Next, `chat_bar`: it still uses `pages::agent::avatar` and `workspace::prose`.
+   - `nexus-desktop-chat-bar` (`crates/nexus-desktop-chat-bar`): done. The Mac chat bar. `main.rs` names it
+     `crate::chat_bar`. Ahead of it, `prose`, the code block actions and the avatar moved to the ui crate, and the
+     bar takes the app's windows through `Host`, which `main.rs` installs from `windows::chat_bar_host`.
 5. The binary keeps `main`, the windows, the tray and the thin `Workspace` shell.
 
 How each move ships:

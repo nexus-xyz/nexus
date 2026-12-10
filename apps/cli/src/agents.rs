@@ -978,10 +978,11 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
             ));
         }
     };
-    // A cloud host writes the machine key to the CLI config it gives its agents.
+    // A cloud host can write the machine key to the CLI config it gives its agents.
     let cloud_machine = ctx
         .config_path
-        .ends_with(nexus_credentials::machine_key::CLI_CONFIG_PATH);
+        .ends_with(nexus_credentials::machine_key::CLI_CONFIG_PATH)
+        && !api_key.starts_with(agent_routes::AGENT_SESSION_TOKEN_PREFIX);
     let agent_key = match agent_routes::key_without_session(agent, route) {
         Some(key) => key,
         None if session_id.is_empty() => agent_routes::AgentKey::SignIn,
@@ -994,9 +995,9 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
                     Error::Cli(error) => nexus_client::Error::Transport(Transport::Other(error.message)),
                 });
             let (mint, key) = if cloud_machine {
-                agent_routes::mint_result_on_cloud_machine(answer)
+                agent_routes::mint_result_on_cloud_machine(agent, answer)
             } else {
-                agent_routes::mint_result(answer)
+                agent_routes::mint_result_for(agent, answer)
             };
             if let Some(warning) = mint.warning() {
                 ctx.io.err(&format!("{} {warning}", style.warn));

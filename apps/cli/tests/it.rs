@@ -18,6 +18,8 @@ mod design_systems;
 mod device_login;
 mod exports;
 mod help;
+#[cfg(unix)]
+mod host_redaction;
 mod jobs;
 mod machines;
 mod members;

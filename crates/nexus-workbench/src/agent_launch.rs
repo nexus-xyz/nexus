@@ -751,11 +751,10 @@ pub async fn agent_session_key(
     } else {
         agents::Route::Gateway
     };
-    let fixed = match request.agent.coding() {
-        Some(agent) => agent_routes::key_without_session(agent, route),
-        None => Some(AgentKey::SignIn),
+    let Some(coding) = request.agent.coding() else {
+        return Ok(AgentKey::SignIn);
     };
-    if let Some(key) = fixed {
+    if let Some(key) = agent_routes::key_without_session(coding, route) {
         return Ok(key);
     }
     if session_id.is_empty() {
@@ -765,11 +764,30 @@ pub async fn agent_session_key(
         .post(&agent_routes::agent_session_token(session_id), json!({}))
         .await;
     let (mint, key) = match policy {
-        SessionKeyPolicy::Local => agent_routes::mint_result(answer),
-        SessionKeyPolicy::CloudMachine => agent_routes::mint_result_on_cloud_machine(answer),
+        SessionKeyPolicy::Local => agent_routes::mint_result_for(coding, answer),
+        SessionKeyPolicy::CloudMachine => agent_routes::mint_result_on_cloud_machine(coding, answer),
     };
     let agent = label(request.agent);
     if let Some(warning) = mint.warning() {
+        eprintln!("nexus-workbench: warning: {agent}: {warning}");
+    }
+    if let agent_routes::Mint::Failed(message) = mint {
+        eprintln!("nexus-workbench: error: {agent} does not start: {message}");
+        return Err(message);
+    }
+    Ok(key)
+}
+
+/// The tools key of one launch ([`agent_routes::AGENT_TOOLS_TOKEN_PATH`]): what Nexus's own agent, the built-in `nexus` MCP
+/// server and a cloud machine's `nexus` CLI run on in place of the launch's own key. `None` keeps the launch's own key:
+/// the Gateway does not offer the route (404 or 405), or refused this key with another 4xx (logged). A 5xx, a transport
+/// failure or a malformed answer stops the launch, as for the session key ([`agent_session_key`]), so a Gateway that
+/// offers the tools key never sees the tools run on the full key by accident.
+pub async fn agent_tools_key(client: &Client, agent: SessionAgent) -> Result<Option<String>, String> {
+    let answer = client.post(agent_routes::AGENT_TOOLS_TOKEN_PATH, json!({})).await;
+    let (mint, key) = agent_routes::tools_mint_result(answer);
+    let agent = label(agent);
+    if let Some(warning) = agent_routes::tools_warning(&mint) {
         eprintln!("nexus-workbench: warning: {agent}: {warning}");
     }
     if let agent_routes::Mint::Failed(message) = mint {
