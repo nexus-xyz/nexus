@@ -97,13 +97,7 @@ impl Sidebar {
     /// Opens `place` as a click on its head does.
     fn unfold(&mut self, place: &Place, cx: &mut Context<Self>) {
         match place {
-            Place::Project(lead) => {
-                self.folded_projects.remove(lead);
-                self.project_fold_motion
-                    .entry(lead.clone())
-                    .or_insert_with(|| super::folder_motion::Transition::settled(0.))
-                    .retarget(1., motion::UI_LONG);
-            }
+            Place::Project(lead) => self.set_project_fold(lead, false, cx),
             Place::Section(id) => {
                 self.folded_sections.remove(id);
                 self.section_fold_motion
