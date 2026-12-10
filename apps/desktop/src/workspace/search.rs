@@ -282,6 +282,20 @@ pub(super) const WORKBENCH: &[Entry] = &[
     ),
 ];
 
+/// [`WORKBENCH`] as this launch has it: Reset layout, the last entry, is the bottom panel's, so it goes when that panel
+/// is off.
+pub(super) fn workbench() -> &'static [Entry] {
+    match WORKBENCH.split_last() {
+        Some((last, rest))
+            if !crate::services::config::bottom_panel_enabled()
+                && matches!(last.go, Go::Workbench(Command::ResetLayout)) =>
+        {
+            rest
+        }
+        _ => WORKBENCH,
+    }
+}
+
 const fn entry(title: &'static str, sub: Option<&'static str>, keywords: &'static str, icon: Lucide, go: Go) -> Entry {
     Entry {
         title,

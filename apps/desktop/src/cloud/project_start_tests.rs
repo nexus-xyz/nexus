@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 
 use nexus_cloud::Error;
 use nexus_cloud::desktop::sessions::{CloudSession, State};
-use nexus_workbench::event::{SessionAgent, Via};
+use nexus_workbench::event::{Effort, SessionAgent, Via};
 
 use super::*;
 use crate::cloud::waiting::Waiting;
@@ -30,6 +30,7 @@ fn start(via: Via) -> CloudStart {
         waiting: Waiting::default(),
         cloning: Default::default(),
         project: Some(ProjectRun::new("prj_abcdefabcdef", "Checkout")),
+        memory: None,
     }
 }
 
@@ -65,17 +66,31 @@ fn the_start_names_the_project_and_the_payer_follows_the_model_chip() {
 }
 
 #[test]
+fn the_project_start_sends_the_composer_mode_and_effort() {
+    let mut start = start(Via::Nexus);
+    start.new.permission_mode = "plan".into();
+    start.new.effort = Some(Effort::High);
+    let run = start.project.clone().unwrap_or_default();
+    let body = ask(&start, &run).body();
+    assert_eq!(body["permissionMode"], "plan");
+    assert_eq!(body["effort"], "high");
+
+    start.new.effort = None;
+    assert!(ask(&start, &run).body()["effort"].is_null());
+}
+
+#[test]
 fn every_refusal_says_why_in_words() {
     for (error, says) in [
         (api(409, "github_connection_required"), "Connect GitHub"),
         (api(409, "project_archived"), "archived"),
         (api(409, "project_has_no_repos"), "no repositories"),
-        (api(409, "repo_setup_unavailable"), "setup"),
+        (api(409, "repo_setup_unavailable"), "GitHub App"),
         (api(400, "payer_unsupported"), "Nexus credits"),
         (api(400, "project_id_unsupported"), "Projects are off"),
         (api(429, "cloud_daily_starts"), "today"),
-        (api(429, "cloud_machine_limit"), "End one first"),
-        (api(429, "cloud_trial_limit"), "one cloud machine at a time"),
+        (api(429, "cloud_machine_limit"), "Archive a cloud session first"),
+        (api(429, "cloud_trial_limit"), "cloud machine limit"),
         (api(429, "cloud_trial_busy"), "free cloud machine"),
         (api(402, "payment_past_due"), "past due"),
         (Error::OverBudget, "budget"),

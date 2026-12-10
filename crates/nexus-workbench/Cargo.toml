@@ -59,6 +59,8 @@ nexus-local-agents = { path = "../nexus-local-agents" }
 nexus-agents = { path = "../nexus-agents" }
 # The provider layer's shared values: kinds, offers, credentials and settings (src/provider/).
 nexus-providers = { path = "../nexus-providers" }
+# What an agent run left behind, found by the mark in its environment (src/run_mark.rs).
+nexus-process-tree = { path = "../nexus-process-tree" }
 # Pinned to the desktop app's versions.
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
@@ -81,6 +83,9 @@ sha2 = "=0.11.1"
 # features the app's lockfile already has.
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 
+[build-dependencies]
+serde_json = "=1.0.157"
+
 [dev-dependencies]
 # RustCrypto AES-GCM exercises encrypted replay in tests. Production crypto stays in the shared client core.
 aes-gcm = "=0.11.1"
@@ -89,7 +94,7 @@ tokio = { version = "=1.53.3", features = ["test-util"] }
 [target.'cfg(unix)'.dependencies]
 # Signals to the agent's whole process group (its MCP servers and shells die with it), and a pseudo-terminal's
 # settings (`pty.rs`).
-nix = { version = "=0.31.3", default-features = false, features = ["signal", "hostname", "term", "user"] }
+nix = { version = "=0.31.3", default-features = false, features = ["signal", "hostname", "term", "user", "fs"] }
 
 [lints.rust]
 unsafe_code = "forbid"

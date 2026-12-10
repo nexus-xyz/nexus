@@ -61,7 +61,7 @@ New-Item -ItemType Directory -Path $stage | Out-Null
 Copy-Item $exe $stage
 
 # CEF's files a running app needs. The rest is for building, or for the Chromium sandbox, which this build turns off.
-# Of the locales, only English: see `locale` in src/web/host.rs.
+# Of the locales, only English: see `locale` in crates/nexus-desktop-web/src/host.rs.
 $skip = @('include', 'libcef_dll', 'cmake', 'CMakeLists.txt', 'archive.json', 'chrome-sandbox', 'locales')
 Get-ChildItem -Path $libcef.DirectoryName | Where-Object {
   ($skip -notcontains $_.Name) -and ($_.Extension -ne '.lib') -and ($_.Name -notlike 'bootstrap*.exe')

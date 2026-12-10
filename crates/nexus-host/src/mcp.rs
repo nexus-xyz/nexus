@@ -3,7 +3,8 @@
 //! sign-in, and the pull request tools and `request_secret` relayed to the app through the host's socket
 //! (`app_relay`). `--browser-mcp` relays the session's browser tools there too, and `--mcp-launch=<name>` starts one
 //! of a run's servers for an agent that takes them in its session. Each is `nexus_workbench`'s, as the desktop app runs
-//! them, so the host stays a static binary with no keychain or GUI code.
+//! them, so the host stays a static binary with no keychain or GUI code. On a cloud machine the built-in server also
+//! has the shared memory tools on the notes' read-only copy (`crate::cloud_tools`).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -29,7 +30,7 @@ pub(crate) fn with_redaction(
         .or_default()
         .insert(REDACTION_DIR_ENV.into(), directory.to_string_lossy().into_owned());
 }
-pub(crate) const REDACT_CALL: &str = "host_redact_mcp_body";
+pub(crate) use nexus_credentials::host_socket::REDACT_CALL;
 
 /// Serves one of the app's tools when `args` start one of them, and answers its exit code; `None` otherwise.
 pub fn serve(args: &[String]) -> Option<i32> {
@@ -75,7 +76,19 @@ fn builtin(redaction: Option<&Paths>) -> i32 {
         Some(folder) => format!("Nexus server session in {folder}"),
         None => "Nexus server session".to_string(),
     };
-    let session = nexus_client::mcp::SessionLink::new(Some(token.clone()), label);
+    // On a cloud machine the link is made with the machine's own key, read from the host's folder, as `nexus mcp` there
+    // makes it, and is held there to the runner lease. Elsewhere, this server's key: the agent's tools key makes the
+    // session's connector link too.
+    let env = |name: &str| std::env::var(name).ok();
+    let host_dir = redaction
+        .map(|paths| paths.dir.clone())
+        .unwrap_or_else(|| nexus_client::machine_key::host_dir(&nexus_client::config::home_dir(&env), &env));
+    let machine = nexus_client::machine_key::cloud_machine_key(&host_dir, &url);
+    // On the agent's tools key with the host's socket, the host makes it with its own key when Gateway refuses the tools
+    // key that link (`app_relay`).
+    let session = nexus_client::mcp::SessionLink::new(Some(token.clone()), label)
+        .made_with(machine)
+        .made_by_app(nexus_workbench::mcp_bridge::app_link_maker());
     let unfenced = |method: nexus_client::Method, path: &str, headers: Vec<(String, String)>, body: Option<Value>| {
         let with_headers = |api_key: Option<String>, method: nexus_client::Method, path: &str, body: Option<Value>| {
             runtime.block_on(call_gateway(
@@ -100,10 +113,18 @@ fn builtin(redaction: Option<&Paths>) -> i32 {
             gemini_schema(&mut tool.input_schema);
         }
     }
+    // Set on a cloud machine only ([`crate::cloud_tools`]): `recall` on the notes' read-only copy.
+    let memory = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| nexus_agent_memory::tools::Session::from_mcp_env(&cwd, &|name| std::env::var(name).ok()));
+    let local = memory
+        .as_ref()
+        .map(nexus_workbench::memory::local_tools)
+        .unwrap_or_default();
     serve_lines(
         std::io::stdin().lock(),
         &mut |line| println!("{line}"),
-        &|message| nexus_client::mcp::handle(&tools, version, message, &send),
+        &|message| nexus_client::mcp::handle_with(&tools, &local, version, message, &send),
         relay,
     );
     session.end(&plain);
