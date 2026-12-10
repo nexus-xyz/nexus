@@ -14,7 +14,7 @@ fn the_bar_asks_from_the_desktop_surface_in_the_threads_conversation() {
     let mut pane = pane();
     pane.conversation = Some("c1".into());
     let call = pane.ask("Summarise this", Instant::now()).expect("asks");
-    let crate::agent::Call::Ask { body } = call else {
+    let nexus_desktop_models::agent::Call::Ask { body } = call else {
         panic!("an ask");
     };
     let body: serde_json::Value = serde_json::from_str(&body).expect("json");
