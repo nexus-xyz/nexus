@@ -980,7 +980,7 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
     };
     // The agent's own key for this session, so it never holds the sign-in's in place of its own. A Gateway that does
     // not offer the route, or refuses this key (a 4xx), mints none: the agent then runs on the sign-in's key, as
-    // before. A 5xx, a transport failure or a malformed answer stops the launch ([`agent_routes::mint_result`]).
+    // before. A 5xx, a transport failure or a malformed answer stops the launch ([`agent_routes::mint_result_for`]).
     let agent_key = match agent_routes::key_without_session(agent, route) {
         Some(key) => key,
         None if session_id.is_empty() => agent_routes::AgentKey::SignIn,
@@ -992,7 +992,7 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
                     Error::Transport(error) => nexus_client::Error::Transport(error),
                     Error::Cli(error) => nexus_client::Error::Transport(Transport::Other(error.message)),
                 });
-            let (mint, key) = agent_routes::mint_result(answer);
+            let (mint, key) = agent_routes::mint_result_for(agent, answer);
             if let Some(warning) = mint.warning() {
                 ctx.io.err(&format!("{} {warning}", style.warn));
             }
