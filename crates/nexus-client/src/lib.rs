@@ -26,6 +26,7 @@
 //! - [`chat`], [`library`], [`skills`], [`diagnostics`], [`guest`]: Gateway's chat, Library (artifacts and pages), skill,
 //!   diagnostics and guest chat routes, each path named once.
 //! - [`staff`]: whether the person signed in is one of Nexus's own people.
+//! - [`meetings`]: Gateway's meeting routes a capturing client uses, each path named once, with typed bodies.
 //! - [`auto_route`]: Gateway's auto pick for a coding agent's session before it starts.
 //! - [`base`]: client-safe copies of Gateway's shared helpers (the CLI's version order, chat image limits).
 //! - [`machine_key`]: a cloud machine's own Nexus sign-in, for `nexus mcp` there.
@@ -104,6 +105,7 @@ pub mod mcp;
 #[cfg(feature = "mcp")]
 pub mod mcp_ask;
 pub mod mcp_catalog;
+pub mod meetings;
 
 pub use error::{CoreError, Error, Result, Transport};
 pub use sse::ChatOutcome;

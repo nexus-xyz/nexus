@@ -5829,6 +5829,7 @@ dependencies = [
  "nexus-desktop-chat-bar",
  "nexus-desktop-core",
  "nexus-desktop-mcp",
+ "nexus-desktop-meetings",
  "nexus-desktop-models",
  "nexus-desktop-record",
  "nexus-desktop-services",
@@ -5885,6 +5886,32 @@ dependencies = [
  "serde_json",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "nexus-desktop-meetings"
+version = "0.1.0"
+dependencies = [
+ "block2 0.6.2",
+ "chrono",
+ "dispatch2",
+ "futures",
+ "gpui-kit",
+ "gpui-pre",
+ "log",
+ "nexus-client",
+ "nexus-desktop-services",
+ "nexus-desktop-ui",
+ "nexus-desktop-voice",
+ "objc2 0.6.5",
+ "objc2-core-audio",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
 ]
 
 [[package]]
@@ -6608,10 +6635,12 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e1eebcea8b0dbff5f7c8504f3107c68fc061a3eb44932051c8cf8a68d969c3b2"
 dependencies = [
+ "block2 0.6.2",
  "dispatch2",
  "objc2 0.6.5",
  "objc2-core-audio-types",
  "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]

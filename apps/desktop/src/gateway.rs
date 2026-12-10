@@ -1281,6 +1281,14 @@ impl Gateway {
         crate::voice::ears::hear(&self.inner.runtime, token)
     }
 
+    /// Meeting capture's routes with this Gateway's signed-in client, on its runtime.
+    pub fn meetings(&self) -> crate::meetings::Access {
+        crate::meetings::Access {
+            api: nexus_desktop_meetings::Gateway::shared(self.client()),
+            runtime: self.inner.runtime.clone(),
+        }
+    }
+
     /// Voice mode's voice: one sentence of an answer said by the Gateway (`POST /v1/chat/voice-speech`), as MP3.
     pub fn say(&self, ask: crate::voice::gateway_voice::SpeechAsk) -> crate::voice::gateway_voice::Fetching {
         crate::voice::gateway_voice::fetch(&self.inner.runtime, self.client(), ask)

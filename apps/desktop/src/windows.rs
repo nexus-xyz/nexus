@@ -769,6 +769,9 @@ pub fn run(command: Command, cx: &mut App) {
         }
         Command::Record => crate::record::toggle(cx),
         Command::RecordCancel => crate::record::cancel(cx),
+        Command::TakeNotes => crate::meetings::take_notes(cx),
+        Command::StopNotes => crate::meetings::stop(cx),
+        Command::MeetingNotice => crate::meetings::show_notice(cx),
         // New Chat, Settings…, a recent chat and Send Feedback… act on the app window, never on the panel: only Ask
         // Nexus and a click on the item open the panel.
         command => on_tray(command, cx),
@@ -1162,6 +1165,7 @@ fn identity_reader(gateway: Arc<dyn Backend>, mut events: UnboundedReceiver<Even
                 }
                 IdentityEvent::SignedOut => {
                     let was_signed_in = std::mem::take(&mut signed_in);
+                    cx.update(crate::meetings::signed_out);
                     if gateway.marker().is_none() {
                         crate::workspace::gateway_access::AccountGateway::clear_workspace_services();
                         let machines = crate::machines::get();
@@ -1194,6 +1198,8 @@ fn identity_reader(gateway: Arc<dyn Backend>, mut events: UnboundedReceiver<Even
                     cx.update(|cx| crate::workspace::browser_detach::identity_changed(identity.as_ref(), cx));
                     cx.update(|cx| crate::workspace::files_detach::identity_changed(identity.as_ref(), cx));
                     cx.update(|cx| crate::workspace::commands_detach::identity_changed(identity.as_ref(), cx));
+                    // Whether meetings are on is the Gateway's word for this account.
+                    cx.update(|cx| crate::meetings::account(Some(account.email.clone()), cx));
                     cx.update(|cx| {
                         prune_parked_browsers(cx);
                         let shell = cx.global_mut::<Shell>();

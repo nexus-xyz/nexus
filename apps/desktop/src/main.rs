@@ -26,6 +26,7 @@ mod inbox;
 mod keep_awake;
 mod limit_stop;
 mod machines;
+mod meetings;
 mod notify;
 mod onboarding;
 mod outside;
@@ -375,6 +376,8 @@ fn main() {
         let commands = tray::start(cx, window_at_launch);
         // Screen recordings for agents (macOS): the recorder, before the shortcut that starts it.
         record::start(cx);
+        // Meeting capture (macOS): hidden until the Gateway says meetings are on for the person.
+        meetings::start(cx);
         // What the Mac chat bar takes from the windows, before the shortcut that opens it.
         chat_bar::install(windows::chat_bar_host(), cx);
         // The global shortcuts and the login item (`prefs.rs`).
@@ -438,6 +441,10 @@ fn show_notifications(mut notifications: futures::channel::mpsc::UnboundedReceiv
     })
     .detach();
     cx.on_system_notification_response(move |response, cx| {
+        // A meeting offer's Record or Not now (`meetings/offer.rs`).
+        if meetings::answer(&response.tag, response.action_id.as_deref(), cx) {
+            return;
+        }
         // "Mute": the session's later moments stay quiet (Settings lists it); no window comes forward.
         if response.action_id.as_deref() == Some(notify::MUTE) {
             if let Err(error) = notify::mute(&response.tag) {

@@ -333,6 +333,10 @@ pub trait Backend: Send + Sync {
     fn hear(&self) -> crate::voice::Hearing {
         crate::voice::Hearing::unavailable()
     }
+    /// Meeting capture's Gateway routes (`meetings/`), for the signed-in person. A backend with none has no meetings.
+    fn meetings(&self) -> Option<crate::meetings::Access> {
+        None
+    }
     /// Voice mode's voice (`voice/gateway_voice.rs`): one sentence of an answer as MP3. A backend with no voice refuses
     /// as a Gateway with no key does, and the system voice speaks.
     fn say(&self, _ask: crate::voice::gateway_voice::SpeechAsk) -> crate::voice::gateway_voice::Fetching {
@@ -575,6 +579,9 @@ impl Backend for Gateway {
     }
     fn hear(&self) -> crate::voice::Hearing {
         Gateway::hear(self)
+    }
+    fn meetings(&self) -> Option<crate::meetings::Access> {
+        Some(Gateway::meetings(self))
     }
     fn say(&self, ask: crate::voice::gateway_voice::SpeechAsk) -> crate::voice::gateway_voice::Fetching {
         Gateway::say(self, ask)

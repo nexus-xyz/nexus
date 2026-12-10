@@ -49,6 +49,8 @@ pub fn oauth(connector: &str) -> String {
 
 /// `POST`: read Linear issues through the connector (`assignee`).
 pub const LINEAR_ISSUES_READ: &str = "/v1/connectors/linear/issues/read";
+/// `POST`: read the person's own Google Calendar events in a time window (`time_min`, `time_max`).
+pub const GOOGLE_CALENDAR_EVENTS_READ: &str = "/v1/connectors/google-calendar/events/read";
 
 /// Read an answer into its shape. An answer that is not an object reads as the empty shape.
 pub fn read<T: DeserializeOwned + Default>(answer: &Value) -> T {

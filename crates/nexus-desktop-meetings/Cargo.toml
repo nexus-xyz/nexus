@@ -1,0 +1,44 @@
+# Nexus Desktop's meeting capture: the microphone and the Mac's system audio as two text streams, the meeting's
+# lifecycle with the Gateway, the calendar offer and the recording pill. Every dependency at the app's versions.
+[package]
+name = "nexus-desktop-meetings"
+description = "Nexus Desktop's meeting capture: two speech streams, the meeting lifecycle client, the calendar offer and the recording pill."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[features]
+# The fake Gateway and the fake streams, for the app's tests. `cfg(test)` is set only for this crate's own tests.
+test-support = []
+
+[dependencies]
+gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+nexus-client = { path = "../nexus-client" }
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+nexus-desktop-services = { path = "../nexus-desktop-services" }
+nexus-desktop-voice = { path = "../nexus-desktop-voice" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "macros"] }
+futures = "=0.3.34"
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+log = { version = "=0.4.35", features = ["std"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The system audio tap (`tap.rs`): Core Audio's process taps and aggregate devices, macOS 14.2 and later.
+objc2 = "0.6.3"
+objc2-core-audio = { version = "=0.3.2", default-features = false, features = ["std", "AudioHardware", "block2", "dispatch2", "objc2", "objc2-core-audio-types", "objc2-foundation"] }
+objc2-core-audio-types = { version = "=0.3.2", default-features = false, features = ["std", "bitflags", "CoreAudioBaseTypes"] }
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFDictionary", "CFString"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSProcessInfo", "NSString", "NSUUID", "NSValue"] }
+block2 = "=0.6.2"
+dispatch2 = { version = "=0.3.1", default-features = false, features = ["std", "objc2"] }
+
+[dev-dependencies]
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }
+tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "macros", "test-util", "net"] }
+# A local speech socket for the rotation test (`live_tests.rs`), at the voice crate's version.
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect"] }
