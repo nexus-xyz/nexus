@@ -91,6 +91,7 @@ mod reactions;
 mod remembered;
 mod runs_on;
 mod sign_in;
+mod text_card;
 mod thread_cards;
 mod thread_layout;
 mod thread_links;
@@ -199,6 +200,8 @@ pub struct AgentPage {
     /// Where each watch proposal in the thread stands (A3·b, `watch_card.rs`), and the Keep calls in flight.
     watch_stands: HashMap<(usize, usize), watch_card::Stand>,
     _watch_keeps: Vec<Task<()>>,
+    /// The texts Nexus prepared, each a card that finds the contact and opens Messages (`text_card.rs`). The Mac only.
+    texts: text_card::TextCards,
     /// The thread's quick replies and link cards, read when the thread changes (`thread_links.rs`).
     links: thread_links::Links,
     /// The arc of each card that runs now, by card key: a view each, so only the arc redraws.
@@ -248,6 +251,8 @@ impl AgentPage {
         cx: &mut Context<Self>,
     ) -> AgentPage {
         let (mut pane, read) = Pane::new(conversation.as_deref());
+        // The Mac's thread draws text cards, so its asks let the agent prepare them (`text_card.rs`).
+        pane.texts = nexus_desktop_core::agent_texts::TEXTS;
         let intro = pane.intro_call();
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -379,6 +384,7 @@ impl AgentPage {
             open_draft: None,
             watch_stands: HashMap::new(),
             _watch_keeps: Vec::new(),
+            texts: text_card::TextCards::default(),
             links: thread_links::Links::default(),
             arcs: HashMap::new(),
             undos: HashMap::new(),
@@ -550,9 +556,11 @@ impl AgentPage {
             self.scroll.scroll_to_bottom();
             return;
         }
-        let (pane, read) = Pane::new(Some(conversation));
+        let (mut pane, read) = Pane::new(Some(conversation));
         let Some(call) = read else { return };
+        pane.texts = self.pane.texts;
         self.pane = pane;
+        self.texts.clear();
         self.answers.clear();
         self.arrivals = Arrivals::default();
         self.draft = None;
@@ -666,8 +674,7 @@ impl AgentPage {
 
     /// The voice button: open voice mode in this conversation. The microphone is asked for only now.
     pub fn start_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let senses: std::rc::Rc<dyn crate::voice::pane::Senses> =
-            std::rc::Rc::new(crate::voice::BackendSenses(self.ctx.gateway.clone()));
+        let senses: std::rc::Rc<dyn crate::voice::pane::Senses> = std::rc::Rc::new(self.ctx.gateway.clone());
         self.start_voice_with(senses, self.ctx.gateway.voice(), window, cx);
     }
 
@@ -729,6 +736,7 @@ impl AgentPage {
         self.items = thread_layout::layout(&times, chrono::Local::now());
         self.links = thread_links::Links::of(&self.pane.entries);
         self.keep_arcs(cx);
+        self.start_text_cards(cx);
     }
 
     /// The tapback on a bubble of this conversation.
@@ -796,6 +804,7 @@ impl AgentPage {
             self._resend = None;
             self.arrivals = Arrivals::default();
             self.picking = None;
+            self.texts.clear();
             // The cards belong to the conversation left; dropping them also ends their poll.
             self.children = child_cards::ChildCards::default();
             self.relayout(cx);
@@ -824,6 +833,7 @@ impl AgentPage {
         let (mut pane, read) = Pane::new(Some(conversation));
         let Some(call) = read else { return false };
         pane.surface = self.pane.surface;
+        pane.texts = self.pane.texts;
         self.pane = pane;
         self.answers.clear();
         self.draft = None;
@@ -835,6 +845,7 @@ impl AgentPage {
         self.arrivals = Arrivals::default();
         self.picking = None;
         self.watch_stands.clear();
+        self.texts.clear();
         // The cards of the conversation left go, with their poll; this one's load beside its read-back.
         self.children = child_cards::ChildCards::default();
         self.read_children(cx);
@@ -1037,21 +1048,11 @@ pub(crate) fn open_link(href: &str, cx: &mut App) {
     }
 }
 
-/// Nexus's avatar: the F5 mark in one ink, still at rest and breathing while it thinks (A13·A). `id` keeps its turn,
-/// so a reply's mark eases to rest where the thinking one was.
-pub fn avatar(id: impl Into<ElementId>, size: f32, thinking: bool, palette: Palette) -> impl IntoElement {
-    crate::motion::breathing_mark(id, size, palette.foreground).breathing(thinking)
-}
+/// Nexus's avatar, in the ui crate; this path keeps it where it was.
+pub use crate::motion::avatar;
 
-/// The board's quiet ink for the thread's small lines (A1·C, A22): receipts, times, time lines, the typing dots and
-/// the scope. #8A8A8E in dark and #6E6E73 in light, between the palette's muted and faint.
-pub fn quiet_ink(palette: Palette) -> Hsla {
-    if palette.dark {
-        rgb(0x8A8A8E).into()
-    } else {
-        rgb(0x6E6E73).into()
-    }
-}
+/// The board's quiet ink for the thread's small lines (`nexus-desktop-ui`).
+pub use crate::palette::quiet_ink;
 
 /// Which side of the thread a bubble is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1736,6 +1737,7 @@ impl AgentPage {
                             }),
                     )
                     .children(self.session_cards(key, palette, cx))
+                    .children(self.text_cards(key, palette, cx))
                     .children(self.remembered_rows(key, palette, cx))
                     .into_any_element()
             }

@@ -92,6 +92,10 @@ impl SessionRunners {
         self
     }
 
+    pub(crate) fn is_cloud_machine(&self) -> bool {
+        self.machine.is_some()
+    }
+
     /// Keeps the threads Gateway named in `path`, and starts with those kept there before. An unreadable file is
     /// started over: Gateway names the session again on its next call.
     pub fn saved_in(mut self, path: PathBuf) -> SessionRunners {

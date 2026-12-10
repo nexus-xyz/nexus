@@ -156,6 +156,15 @@ class Tests(unittest.TestCase):
         # A lower layer (services' paths, ui) is allowed; the app's top level (code) is not.
         self.assertEqual(report["models"]["imports"], {"code": 1})
 
+    def test_split_reads_a_feature_against_the_base_layers_not_other_features(self):
+        root = make({
+            "main.rs": "mod models;\nmod pages;\nmod side;\nmod code;",
+            "side/a.rs": "fn f() { crate::models::m(); crate::side::b(); crate::pages::p(); crate::code::c(); }",
+        })
+        report = ac.split_readiness(root)
+        self.assertEqual(report["side"]["imports"], {"code": 1, "pages": 1})
+        self.assertNotIn("pages", report)
+
     def test_split_prints_and_passes_without_a_baseline(self):
         root = make({
             "main.rs": "mod ui;\nmod services;\nmod code_run;",

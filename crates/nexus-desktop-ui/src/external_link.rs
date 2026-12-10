@@ -20,6 +20,9 @@ pub const POPUP: &[&str] = &["http", "https"];
 /// What a desktop draft's link may open: this app, through its own `nexus:` scheme.
 pub const APP: &[&str] = &["nexus"];
 
+/// What a text card may open: Messages, with a number and a text (`pages/agent/text_card.rs`).
+pub const MESSAGES: &[&str] = &["sms"];
+
 /// Why a link did not open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refused {
@@ -62,6 +65,11 @@ pub fn open_popup(link: &str, cx: &App) {
 /// Open a link to this app: `nexus:` only.
 pub fn open_app(link: &str, cx: &App) {
     open_with(link, APP, cx);
+}
+
+/// Open Messages with a recipient and a text: `sms:` only. Nothing is sent until the person sends it there.
+pub fn open_messages(link: &str, cx: &App) {
+    open_with(link, MESSAGES, cx);
 }
 
 fn open_with(link: &str, schemes: &[&str], cx: &App) {

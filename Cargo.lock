@@ -5736,6 +5736,42 @@ name = "nexus-credentials"
 version = "0.1.0"
 
 [[package]]
+name = "nexus-desktop-agents"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "gpui-kit",
+ "nexus-client",
+ "nexus-desktop-core",
+ "nexus-desktop-services",
+ "nexus-desktop-ui",
+ "nexus-workbench",
+]
+
+[[package]]
+name = "nexus-desktop-chat-bar"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "gpui-kit",
+ "gpui-pre",
+ "nexus-desktop-core",
+ "nexus-desktop-models",
+ "nexus-desktop-services",
+ "nexus-desktop-ui",
+ "serde_json",
+]
+
+[[package]]
+name = "nexus-desktop-command-tray"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "gpui-pre",
+ "nexus-desktop-ui",
+]
+
+[[package]]
 name = "nexus-desktop-core"
 version = "0.1.0"
 dependencies = [
@@ -5770,7 +5806,6 @@ dependencies = [
  "alacritty_terminal",
  "alsa",
  "anyhow",
- "ash",
  "auto-launch",
  "base64 0.22.1",
  "block2 0.6.2",
@@ -5785,29 +5820,34 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-apple",
  "gpui-pre-linux",
- "gpui-pre-wgpu",
- "gpui-pre-windows",
  "gtk",
  "hayro",
  "image",
  "interprocess",
- "keepawake",
  "keyring",
  "libc",
  "log",
  "lsp-types",
- "markdown",
- "memmap2",
  "nexus-agent-memory",
  "nexus-browser",
  "nexus-client",
  "nexus-cloud",
  "nexus-credentials",
+ "nexus-desktop-agents",
+ "nexus-desktop-chat-bar",
+ "nexus-desktop-command-tray",
  "nexus-desktop-core",
+ "nexus-desktop-keep-awake",
  "nexus-desktop-mcp",
+ "nexus-desktop-models",
  "nexus-desktop-record",
+ "nexus-desktop-rich-text",
+ "nexus-desktop-services",
+ "nexus-desktop-setup",
  "nexus-desktop-ui",
  "nexus-desktop-updates",
+ "nexus-desktop-voice",
+ "nexus-desktop-web",
  "nexus-host",
  "nexus-providers",
  "nexus-pull-requests",
@@ -5817,10 +5857,6 @@ dependencies = [
  "notify",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
- "objc2-audio-toolbox",
- "objc2-core-audio-types",
- "objc2-core-foundation",
- "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-local-authentication",
  "objc2-quartz-core 0.3.2",
@@ -5845,8 +5881,23 @@ dependencies = [
  "unicode-normalization",
  "url",
  "uuid",
- "windows 0.62.2",
  "x11rb",
+]
+
+[[package]]
+name = "nexus-desktop-keep-awake"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "keepawake",
+ "log",
+ "nexus-desktop-core",
+ "nexus-desktop-services",
+ "nexus-desktop-ui",
+ "nexus-remote",
+ "nexus-workbench",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -5861,6 +5912,24 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "nexus-desktop-models"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "futures",
+ "gpui-kit",
+ "nexus-client",
+ "nexus-desktop-core",
+ "nexus-desktop-services",
+ "nexus-desktop-ui",
+ "nexus-workbench",
+ "serde",
+ "serde_json",
+ "tempfile",
  "uuid",
 ]
 
@@ -5880,6 +5949,83 @@ dependencies = [
  "objc2-speech",
  "png 0.18.1",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "nexus-desktop-rich-text"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "gpui-kit",
+ "gpui-pre",
+ "nexus-desktop-ui",
+ "nexus-desktop-web",
+ "serde_json",
+]
+
+[[package]]
+name = "nexus-desktop-services"
+version = "0.1.0"
+dependencies = [
+ "alsa",
+ "anyhow",
+ "base64 0.22.1",
+ "block2 0.6.2",
+ "bytes",
+ "chrono",
+ "cpal",
+ "dirs 6.0.0",
+ "futures",
+ "gpui-kit",
+ "gpui-pre",
+ "gpui-pre-apple",
+ "image",
+ "interprocess",
+ "keyring",
+ "libc",
+ "log",
+ "nexus-client",
+ "nexus-desktop-core",
+ "nexus-desktop-mcp",
+ "nexus-desktop-ui",
+ "nexus-desktop-updates",
+ "nexus-resources",
+ "nexus-workbench",
+ "notify",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-contacts",
+ "objc2-foundation 0.3.2",
+ "objc2-local-authentication",
+ "percent-encoding",
+ "regex",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "nexus-desktop-setup"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "gpui-pre",
+ "log",
+ "nexus-desktop-agents",
+ "nexus-desktop-core",
+ "nexus-desktop-models",
+ "nexus-desktop-services",
+ "nexus-desktop-ui",
+ "nexus-pull-requests",
+ "nexus-workbench",
  "serde_json",
 ]
 
@@ -5921,6 +6067,69 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "nexus-desktop-voice"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "futures",
+ "gpui-kit",
+ "gpui-pre",
+ "log",
+ "markdown",
+ "nexus-client",
+ "nexus-desktop-core",
+ "nexus-desktop-models",
+ "nexus-desktop-services",
+ "nexus-desktop-ui",
+ "nexus-workbench",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-audio-toolbox",
+ "objc2-core-audio-types",
+ "objc2-foundation 0.3.2",
+ "regex",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
+]
+
+[[package]]
+name = "nexus-desktop-web"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ash",
+ "base64 0.22.1",
+ "cef",
+ "futures",
+ "gpui-kit",
+ "gpui-pre",
+ "gpui-pre-apple",
+ "gpui-pre-wgpu",
+ "gpui-pre-windows",
+ "image",
+ "libc",
+ "log",
+ "memmap2",
+ "nexus-browser",
+ "nexus-desktop-services",
+ "nexus-desktop-ui",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-video",
+ "objc2-foundation 0.3.2",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "smallvec",
+ "url",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -5994,6 +6203,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-process-tree"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "nexus-providers"
 version = "0.1.0"
 dependencies = [
@@ -6062,6 +6279,7 @@ dependencies = [
  "nexus-credentials",
  "nexus-link",
  "nexus-local-agents",
+ "nexus-process-tree",
  "nexus-providers",
  "nix 0.31.3",
  "portable-pty",
@@ -6447,6 +6665,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "73ad74d880bb43877038da939b7427bba67e9dd42004a18b809ba7d87cee241c"
 dependencies = [
  "bitflags 2.13.2",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
+name = "objc2-contacts"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b034b578389f89a85c055eacc8d8b368be5f04a6c1b07f672bf3aec21d0ef621"
+dependencies = [
+ "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
 ]

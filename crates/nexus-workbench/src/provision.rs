@@ -11,6 +11,9 @@
 //! - `mcp`: the file's text. Null removes the file.
 //! - `instructions`: the block's Markdown. Null removes the block.
 //! - `github.token`: null leaves the machine's `gh` sign-in as it is. `name` and `email` go to git's global config.
+//! - `gitCredential`: true (sent only then) asks the host to keep the token off the machine's disk when Gateway gave
+//!   the machine a push grant: no `gh auth login`, git asks the host's own helper, which gets a short-lived token from
+//!   Gateway for each push. A machine without a push grant signs `gh` in as before. An older host ignores it.
 
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +38,9 @@ pub struct HostProvision {
     pub mcp: Option<String>,
     #[serde(default)]
     pub instructions: Option<String>,
+    /// Keep the GitHub token off the disk of a machine that has a push grant (the module's `gitCredential`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub git_credential: bool,
 }
 
 /// The person's GitHub sign-in and git identity.
@@ -61,6 +67,7 @@ impl std::fmt::Debug for HostProvision {
             .field("agent_env", &presence(&self.agent_env))
             .field("mcp", &presence(&self.mcp))
             .field("instructions", &presence(&self.instructions))
+            .field("git_credential", &self.git_credential)
             .finish()
     }
 }
@@ -92,6 +99,7 @@ mod tests {
             agent_env: Some("CLAUDE_CODE_OAUTH_TOKEN=env_secret\n".into()),
             mcp: Some("{\"key\":\"mcp_secret\"}".into()),
             instructions: None,
+            git_credential: false,
         };
         let shown = format!("{provision:?}");
         for secret in ["tok_secret", "env_secret", "mcp_secret"] {
@@ -117,6 +125,12 @@ mod tests {
         assert_eq!(
             serde_json::to_value(HostProvision::default()).unwrap_or_default(),
             json!({ "github": null, "agentEnv": null, "mcp": null, "instructions": null })
+        );
+        let helper: HostProvision = serde_json::from_value(json!({ "gitCredential": true })).unwrap_or_default();
+        assert!(helper.git_credential);
+        assert_eq!(
+            serde_json::to_value(helper).unwrap_or_default()["gitCredential"],
+            json!(true)
         );
     }
 }

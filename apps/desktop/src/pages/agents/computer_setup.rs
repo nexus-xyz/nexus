@@ -8,8 +8,8 @@ use nexus_client::local_agents::{LocalAgent, Login};
 use nexus_workbench::event::SessionAgent;
 
 use super::{AgentEntry, AgentsPage};
-use crate::agents::setup as agent_setup;
 use crate::palette::Palette;
+use crate::setup::agent as agent_setup;
 use crate::setup::{self, Fix, SetupLine};
 
 /// What the row's line says and offers, before it is drawn.
