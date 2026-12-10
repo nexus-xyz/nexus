@@ -80,6 +80,7 @@ fn producer() -> Arc<Live> {
             confirmed: 0.0,
             estimate: 0.0,
             nexus_session: None,
+            subscription_usage: None,
             local_run: None,
             initialized: false,
             opencode_mcp_reads: None,

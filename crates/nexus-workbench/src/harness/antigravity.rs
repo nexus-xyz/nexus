@@ -421,10 +421,8 @@ impl Harness for Antigravity {
         false
     }
 
-    /// agy runs on the person's Google plan with no Gateway route, so its sessions stay on this computer, as the CLI
-    /// keeps no log of them.
     fn syncs(&self) -> bool {
-        false
+        true
     }
 
     fn mode_settings(&self, mode: PermissionMode, run: &RunFacts) -> ModeSettings {
@@ -479,9 +477,13 @@ impl Harness for Antigravity {
         }
     }
 
-    // ACP does not pass on the tier agy reports in its authenticate response.
-    fn plan_tier(&self, _name: &str) -> Option<&'static str> {
-        None
+    fn plan_tier(&self, name: &str) -> Option<&'static str> {
+        Some(match name {
+            "free" => "free",
+            "pro" => "pro",
+            "ultra" => "ultra",
+            _ => "unknown",
+        })
     }
 
     fn observed_plan(&self, _observation: &Value) -> PlanSeen {

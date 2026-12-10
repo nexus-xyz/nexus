@@ -1752,7 +1752,7 @@ fn launch_line(
         let usage = match agent {
             Agent::Claude | Agent::Codex => format!("{} reports their usage", agent.entry().identity.name),
             Agent::Antigravity => format!("usage reported when {command} exits"),
-            Agent::Opencode | Agent::Grok => "usage unavailable".to_string(),
+            Agent::Opencode | Agent::Grok => "usage is reported from Nexus sessions".to_string(),
         };
         return format!(
             "{} Nexus Gateway {} session {session_id} {} {command} on your {} subscription{}{from} {} model calls go straight to {} (not metered or checked by Gateway; {usage})",
@@ -2367,12 +2367,7 @@ fn plan_only_help(style: &Style, agent: Agent, access: Option<&Value>) -> Vec<St
     lines
 }
 
-/// A UUID in its 36-character hyphenated form, the only form both CLIs send, as Gateway checks it
-/// (`nexus_control::agents::is_uuid`). Nothing looser: an agent's conversation id ends up in a resume command people
-/// paste into a shell. `Uuid::try_parse` also takes the simple, `{…}` and `urn:uuid:…` forms, but none of 36 characters.
-pub fn is_uuid(text: &str) -> bool {
-    text.len() == 36 && uuid::Uuid::try_parse(text).is_ok()
-}
+pub use nexus_workbench::antigravity_usage::is_uuid;
 
 #[cfg(test)]
 mod tests {
