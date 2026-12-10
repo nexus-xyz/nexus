@@ -514,6 +514,7 @@ fn the_browser_tools_answer_a_runs_client_against_a_local_page_until_the_run_end
         .expect("real socket call")
         .valid
         .clone();
+    crate::side::browser::agent::install_prune();
     let request = crate::side::browser::agent::REQUESTS.fixture_pending(guard);
     assert!(crate::side::browser::agent::REQUESTS.fixture_contains_unchecked(&request.id));
     socket.end_run(RUN);

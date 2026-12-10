@@ -47,11 +47,10 @@ pub fn post(call: Call) -> bool {
     CALLS.get().is_some_and(|calls| calls.unbounded_send(call).is_ok())
 }
 
-/// Set how [`prune_invalid`] drops the permission requests of runs that ended. The app sets it once at start.
+/// Set how [`prune_invalid`] drops the permission requests of runs that ended. The app sets it at start, and tests
+/// that end runs set it too. The first one set stays.
 pub fn set_prune(prune: fn()) {
-    if PRUNE.set(prune).is_err() {
-        log::warn!("browser_calls: the prune hook was already set");
-    }
+    let _ = PRUNE.set(prune);
 }
 
 /// Drop the permission requests whose run ended. Nothing happens before the app sets the hook.

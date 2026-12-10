@@ -40,6 +40,12 @@ use super::Browser;
 /// Every session's open requests for the browser, as the pane shows them.
 pub(crate) static REQUESTS: LazyLock<Requests> = LazyLock::new(Requests::default);
 
+/// Let the Code session code drop the requests of ended runs (`browser_calls::prune_invalid`). `main` calls it at
+/// start; tests that end runs call it too, since they never run `main`.
+pub(crate) fn install_prune() {
+    nexus_desktop_services::browser_calls::set_prune(|| REQUESTS.prune_invalid());
+}
+
 /// How long a page has to finish loading, and to answer a script.
 const LOAD_WAIT: Duration = Duration::from_secs(8);
 const SCRIPT_WAIT: Duration = Duration::from_secs(4);
