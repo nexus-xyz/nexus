@@ -787,7 +787,11 @@ impl WebView {
         // opened ahead opaque, so a clear one never takes one.
         let ready = match (&retained, &opened, startup) {
             (None, None, Some(startup))
-                if browser.is_none() && profile.is_none() && !document && !clear && !cfg!(any(test, feature = "test-support")) =>
+                if browser.is_none()
+                    && profile.is_none()
+                    && !document
+                    && !clear
+                    && !cfg!(any(test, feature = "test-support")) =>
             {
                 client::take_ready(startup)
             }
