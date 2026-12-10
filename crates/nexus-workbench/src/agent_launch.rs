@@ -1,5 +1,7 @@
 //! Shared coding-agent lookup and Gateway model selection for desktop hosts.
 
+pub mod gateway;
+
 use crate::driver::label;
 use crate::event::{SessionAgent, SessionKind, Via};
 use crate::provider::{

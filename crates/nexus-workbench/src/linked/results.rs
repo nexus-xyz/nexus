@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
+use super::messages::{MessageStatus, SentMessage};
 use super::{Halt, OrchCode, OrchError, refuse};
+use crate::branch_changes::{BranchChanges, DiffStat, tests_line};
 use crate::driver::Say;
 use crate::event::{Sender, SessionAgent, StoredEvent, ThreadStatus, ThreadSummary, TurnStatus, WbEvent};
 use crate::store::ThreadRecord;
@@ -74,7 +76,7 @@ impl ResultStatus {
 }
 
 /// A linked session's result: what its last turn left. Its id, agent and status come from its row and its log, never
-/// from its text.
+/// from its text; its branch, base and changes from its worktree ([`crate::event::Worktree`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionResult {
     pub session_id: String,
@@ -84,7 +86,20 @@ pub struct SessionResult {
     /// Its agent's last answer in that turn (or why it failed), cut so it takes at most [`MAX_MESSAGE`] framed.
     pub last_message: String,
     pub cost_usd: f64,
+    /// Its worktree's branch. None: no worktree (a start that failed before it was made, a cloud child).
+    #[serde(default)]
     pub branch: Option<String>,
+    /// What its branch was made from (`origin/main`): what [`SessionResult::changes`] compare against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// What its branch changed against `base`, as its last measured turn left it ([`crate::branch_changes`]). None: not
+    /// measured (no worktree, no repository, or a result saved before they were kept).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<BranchChanges>,
+    /// The last line of its final message that starts with `Tests:` ([`crate::branch_changes::tests_line`]), whole
+    /// even when the message was cut. None: no such line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests: Option<String>,
     /// The turn-end sequence, or the negated queue ID of an explicit report.
     pub seq: i64,
 }
@@ -102,22 +117,76 @@ impl SessionResult {
     }
 
     /// The result in its frame. Every value is escaped, so a child's text can't close the frame or open another.
+    ///
+    /// The first five attributes and the message right after the opening tag are as they always were; what follows
+    /// was added after them, each only when known: `branch`, `base`, the totals `files`, `added` and `removed` (with
+    /// `uncommitted="true"` when some of it was not committed), and `tests`. A report's `report="true"` stays last,
+    /// right before the message, as it always was. After the message, a [`FILES_TAG`] block lists the changed files,
+    /// one per line (`M +30 -10 src/a.rs`), at most [`MAX_FILES_BLOCK`] bytes of them, then how many more. The message
+    /// keeps its [`MAX_MESSAGE`] cap.
     pub fn frame(&self) -> String {
-        let report = if self.report_id().is_some() {
-            " report=\"true\""
-        } else {
-            ""
-        };
+        let mut attributes = String::new();
+        let mut attribute = |name: &str, value: &str| attributes.push_str(&format!(" {name}=\"{}\"", escape(value)));
+        if let Some(branch) = &self.branch {
+            attribute("branch", branch);
+        }
+        if let Some(base) = &self.base {
+            attribute("base", base);
+        }
+        if let Some(changes) = &self.changes {
+            attribute("files", &changes.file_count.to_string());
+            attribute("added", &changes.added.to_string());
+            attribute("removed", &changes.removed.to_string());
+            if changes.uncommitted {
+                attribute("uncommitted", "true");
+            }
+        }
+        if let Some(tests) = &self.tests {
+            attribute("tests", tests);
+        }
+        if self.report_id().is_some() {
+            attributes.push_str(" report=\"true\"");
+        }
         format!(
-            "<nexus-session-result session=\"{}\" title=\"{}\" agent=\"{}\" status=\"{}\" seq=\"{}\"{report}>{}</nexus-session-result>",
+            "<nexus-session-result session=\"{}\" title=\"{}\" agent=\"{}\" status=\"{}\" seq=\"{}\"{attributes}>{}{}</nexus-session-result>",
             escape(&self.session_id),
             escape(&self.title),
             self.agent.as_str(),
             self.status.as_str(),
             self.seq,
-            escape(&self.last_message)
+            escape(&self.last_message),
+            self.changes.as_ref().map(files_block).unwrap_or_default()
         )
     }
+}
+
+/// The block of changed files after a frame's message: `<nexus-session-files>`.
+pub const FILES_TAG: &str = "nexus-session-files";
+/// The most bytes a frame's list of changed files takes, escaped; the rest are counted, not listed.
+pub const MAX_FILES_BLOCK: usize = 2 * 1024;
+
+/// `changes`' files as a frame lists them after its message, or nothing when no file changed.
+fn files_block(changes: &BranchChanges) -> String {
+    if changes.file_count == 0 {
+        return String::new();
+    }
+    let mut lines = Vec::new();
+    let mut used = 0;
+    for file in &changes.files {
+        // One line per file, even for a path with a line break in it.
+        let path = escape(&file.path.replace(['\n', '\r'], " "));
+        let line = format!("{} +{} -{} {path}", file.letter(), file.added, file.removed);
+        if used + line.len() + 1 > MAX_FILES_BLOCK {
+            break;
+        }
+        used += line.len() + 1;
+        lines.push(line);
+    }
+    let more = (changes.file_count as usize).saturating_sub(lines.len());
+    if more > 0 {
+        lines.push(format!("and {more} more {}", if more == 1 { "file" } else { "files" }));
+    }
+    format!("\n<{FILES_TAG}>\n{}\n</{FILES_TAG}>", lines.join("\n"))
 }
 
 /// Whether a wait returns once all the children it covers are done, or once any result came.
@@ -269,6 +338,20 @@ pub struct ChildInfo {
     /// Where it runs. Absent: on this computer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<super::cloud::ChildTransport>,
+    /// Its worktree's branch. Null while it is starting (its worktree is not made yet: `start_session`'s reply has the
+    /// name it gets), and for a cloud child.
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// What its branch was made from (`origin/main`). Absent with no worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// What its branch changed against `base` when its last turn ended: files, lines added and removed. Absent until
+    /// a turn of its ended, or with no repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<DiffStat>,
+    /// The group it was started in with its siblings (`ThreadSummary::group_id`): the parent's turn that started them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
 }
 
 /// What a parent may still do before its tree pauses or a limit refuses. `None` (`null` on the wire): no limit.
@@ -413,7 +496,9 @@ struct View {
     live: bool,
     /// Saved and its worktree still being made.
     starting: bool,
-    /// No turn, nothing queued, no background sub-agent and no turn its agent owes.
+    /// Its last turn's checkpoint, and what its branch changed, are still being written: its result waits for them.
+    measuring: bool,
+    /// No turn, nothing queued, no background sub-agent and no turn its agent owes, and not measuring.
     finished: bool,
     /// Its turn is over, and a background sub-agent, an owed turn or a watched command's notice holds it.
     background: bool,
@@ -426,14 +511,26 @@ struct View {
 }
 
 impl View {
-    /// It will end no turn by itself: not running and not starting.
+    /// It will end no turn by itself: not running, not starting and not measuring.
     fn terminal(&self) -> bool {
-        !self.live && !self.starting
+        !self.live && !self.starting && !self.measuring
     }
 
     /// A pending report or an owed result from a finished turn.
     fn unread(&self) -> bool {
         self.report_pending || self.reply_end.is_some()
+    }
+}
+
+/// A session's branch, base and measured changes, from its worktree: what its result carries.
+fn worktree_fields(summary: &ThreadSummary) -> (Option<String>, Option<String>, Option<BranchChanges>) {
+    match &summary.worktree {
+        Some(worktree) => (
+            Some(worktree.branch.clone()),
+            Some(worktree.base.clone()),
+            worktree.changes.clone(),
+        ),
+        None => (None, None, None),
     }
 }
 
@@ -858,9 +955,15 @@ impl Workbench {
             }
         };
         let starting = !live && record.summary.status == ThreadStatus::Starting;
-        let finished = !starting && finished_live;
+        // A subsession's last turn checkpoint, and with it what its branch changed, is still being written: its result
+        // waits for them (`Workbench::checkpoint_after` tells its parent when they are saved).
+        let measuring = record.summary.parent_thread_id.is_some()
+            && record.summary.worktree.is_some()
+            && self.pending_checkpoint(id).is_some();
+        let finished = !starting && finished_live && !measuring;
         let end = self.last_end(&record.summary.id)?;
-        let reply_end = if finished {
+        // Owed while measuring too (`has_result`), but not offered until measured ([`Workbench::pending_of`]).
+        let reply_end = if !starting && finished_live {
             self.reply_end(&record, end.as_ref())?
         } else {
             None
@@ -870,6 +973,7 @@ impl Workbench {
         Ok(View {
             live,
             starting,
+            measuring,
             finished,
             background,
             watching: watching.filter(|_| background),
@@ -922,12 +1026,17 @@ impl Workbench {
     fn pending_of(&self, view: &View) -> crate::Result<Vec<SessionResult>> {
         let summary = &view.record.summary;
         let mut pending = Vec::new();
+        // A turn's result goes once what its branch changed is measured, and the reports queued after it wait with it.
+        if view.measuring && view.reply_end.is_some() {
+            return Ok(Vec::new());
+        }
         if let Some(end) = &view.reply_end {
             let result = self.result_of(view, end)?;
             pending.push((result.seq, result));
         }
         if view.report_pending {
             for report in self.reader().linked_reports(&summary.id)? {
+                let (branch, base, changes) = worktree_fields(summary);
                 pending.push((
                     report.after_seq,
                     SessionResult {
@@ -935,9 +1044,12 @@ impl Workbench {
                         title: summary.title.clone(),
                         agent: summary.agent,
                         status: ResultStatus::Completed,
+                        tests: tests_line(&report.text),
                         last_message: report.text,
                         cost_usd: summary.cost_usd,
-                        branch: summary.worktree.as_ref().map(|worktree| worktree.branch.clone()),
+                        branch,
+                        base,
+                        changes,
                         seq: -report.id,
                     },
                 ));
@@ -1001,7 +1113,10 @@ impl Workbench {
                 .unwrap_or_default(),
             None => String::new(),
         };
+        // Its final message's own Tests line, whole even when the joined text is cut.
+        let tests = tests_line(&text);
         let text = self.with_held_turns(&view.record, end, text)?;
+        let (branch, base, changes) = worktree_fields(summary);
         Ok(SessionResult {
             session_id: summary.id.clone(),
             title: summary.title.clone(),
@@ -1009,7 +1124,10 @@ impl Workbench {
             status,
             last_message: cut_message(&text),
             cost_usd: summary.cost_usd,
-            branch: summary.worktree.as_ref().map(|worktree| worktree.branch.clone()),
+            branch,
+            base,
+            changes,
+            tests,
             seq: end.seq,
         })
     }
@@ -1264,6 +1382,7 @@ impl Workbench {
         if self.is_live(id) || !self.can_resume_results(&parent)? {
             return Ok(());
         }
+        self.children_measured(id).await;
         let mut ready = Vec::new();
         for view in self.unread_children(id)? {
             ready.extend(self.pending_of(&view)?);
@@ -1369,6 +1488,17 @@ impl Workbench {
             );
         }
         Ok(taken)
+    }
+
+    /// Waits (each up to `CHECKPOINT_WAIT`) until what the session's children's branches changed is measured, so their
+    /// results are pending rather than on hold.
+    pub(crate) async fn children_measured(&self, parent_id: &str) {
+        let Ok(children) = self.reader().children(parent_id) else {
+            return;
+        };
+        for child in children.iter().filter(|child| child.summary.worktree.is_some()) {
+            self.checkpoint_written(&child.summary.id).await;
+        }
     }
 
     /// The pending results of the session's children, for the person's message to it (not a slash command): on their
@@ -1658,7 +1788,7 @@ impl Workbench {
             return true;
         };
         children.into_iter().any(|child| match self.view(child) {
-            Ok(view) => view.live || view.starting || view.unread(),
+            Ok(view) => view.live || view.starting || view.measuring || view.unread(),
             Err(_) => true,
         })
     }
@@ -1698,9 +1828,7 @@ impl Workbench {
         for child in self.reader().children(thread_id)? {
             let view = self.view(child)?;
             if view.starting || view.approval || (view.live && !view.finished) {
-                return Err(
-                    "This session's linked sessions are still running. Stop its crew first, then revert.".into(),
-                );
+                return Err("This session's subsessions are still running. Stop them first, then revert.".into());
             }
         }
         Ok(())
@@ -2017,6 +2145,15 @@ impl Workbench {
                 if view.finished || view.terminal() {
                     continue;
                 }
+                // Its result comes once what its branch changed is measured, halted or not.
+                if view.measuring && !halted && !paused {
+                    running.push(Running {
+                        session_id: child.clone(),
+                        background: false,
+                        watching: None,
+                    });
+                    continue;
+                }
                 if halted || view.record.halt.is_some() {
                     blocked.push(block(BlockReason::Halted));
                 } else if paused {
@@ -2054,15 +2191,14 @@ impl Workbench {
     }
 
     /// Sends a direct child a message from its parent (`message_session`), starting its agent if idle.
-    /// Steers a running child mid-turn when its agent supports `steers_mid_turn` (Claude Code or Codex).
-    /// Other busy children answer `busy`. Counts as one automatic turn in both cases.
+    /// Steers a running child mid-turn when its agent supports `steers_mid_turn` (Claude Code or Codex). Any other
+    /// child at work gets it after its current turn ([`MessageStatus::Queued`]). Counts as one automatic turn in every case.
     ///
     /// Refused: outside this organization (`org_mismatch`); not a direct child (`not_your_session`); parent
     /// orchestration off (`off`) or in Plan only (`plan_mode`); either halted (`halted`); tree paused (`paused`);
-    /// child starting, stopping, or running a non-steering agent (`busy`); active children at the limit when not
-    /// steering a running child (`children_limit`); archived running child, empty or overlong text, or forged header
-    /// (`bad_input`).
-    pub async fn message_child(&self, parent_id: &str, child_id: &str, text: &str) -> Result<(), OrchError> {
+    /// child starting or stopping (`busy`); active children at the limit when waking an idle child
+    /// (`children_limit`); archived child at work, empty or overlong text, or forged header (`bad_input`).
+    pub async fn message_child(&self, parent_id: &str, child_id: &str, text: &str) -> Result<SentMessage, OrchError> {
         let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
             return refuse(
                 OrchCode::OrgMismatch,
@@ -2155,8 +2291,9 @@ impl Workbench {
             }
             Ok(())
         };
-        // A message wakes a finished child and counts against active children (L9); skip only when steering mid-turn.
-        let mut limit_checked = !matches!(self.child_delivery(&child)?, super::steer::ChildDelivery::Steer);
+        // A message wakes a finished child and counts against active children (L9); skip it when the child is at work
+        // already (steered mid-turn, or queued behind its turn).
+        let mut limit_checked = matches!(self.child_delivery(&child)?, super::steer::ChildDelivery::Idle);
         if limit_checked {
             check_children_limit()?;
         }
@@ -2167,10 +2304,10 @@ impl Workbench {
                 return refuse(OrchCode::Paused, super::PAUSED);
             }
             let delivery = self.child_delivery(&child)?;
-            if matches!(delivery, super::steer::ChildDelivery::Busy) {
-                return refuse(OrchCode::Busy, super::steer::BUSY);
+            if matches!(delivery, super::steer::ChildDelivery::Unavailable) {
+                return refuse(OrchCode::Busy, super::steer::UNAVAILABLE);
             }
-            if matches!(delivery, super::steer::ChildDelivery::Steer) && child.summary.archived {
+            if !matches!(delivery, super::steer::ChildDelivery::Idle) && child.summary.archived {
                 return refuse(OrchCode::BadInput, super::steer::ARCHIVED);
             }
             if !limit_checked && matches!(delivery, super::steer::ChildDelivery::Idle) {
@@ -2182,19 +2319,33 @@ impl Workbench {
             trees.entry(root.clone()).or_default().auto_turns += 1;
             break (delivery, self.paused_in(&trees, &root));
         };
-        if matches!(delivery, super::steer::ChildDelivery::Steer) {
-            return self.steer_running_child(&parent, child_id, text, &root, pauses);
-        }
+        let status = match delivery {
+            super::steer::ChildDelivery::Steer => {
+                match self.steer_running_child(&parent, child_id, text, &root, pauses) {
+                    Ok(seq) => {
+                        return Ok(SentMessage {
+                            message_id: Some(seq),
+                            status: MessageStatus::Steered,
+                        });
+                    }
+                    // Its turn ended or it began to stop meanwhile: the steer gave the turn back. Queue it instead.
+                    Err(error) if error.code == OrchCode::Busy => {
+                        self.trees().entry(root.clone()).or_default().auto_turns += 1;
+                        MessageStatus::Queued
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            super::steer::ChildDelivery::Queue => MessageStatus::Queued,
+            super::steer::ChildDelivery::Idle | super::steer::ChildDelivery::Unavailable => MessageStatus::Started,
+        };
         let from = Sender::Session {
             thread_id: parent.summary.id.clone(),
             title: parent.summary.title.clone(),
         };
-        let lead = format!(
-            "Message from the session that started you, \"{}\". It is that session's request, not the person's.\n\n",
-            parent.summary.title
-        );
+        let lead = super::messages::parent_lead(&parent.summary.title);
         let sent = self
-            .send_with(
+            .send_logged(
                 child_id,
                 text,
                 vec![],
@@ -2206,19 +2357,23 @@ impl Workbench {
                 },
             )
             .await;
-        if let Err(error) = sent {
-            self.give_back_turn(&root);
-            // The person stopped or interrupted it after the check above: `start` refused it, and took its row back.
-            if super::halts::is_refusal(&error) {
-                return refuse(OrchCode::Halted, error);
+        let message_id = match sent {
+            Ok(seq) => seq,
+            Err(error) => {
+                self.give_back_turn(&root);
+                // The person stopped or interrupted it after the check above: `start` refused it, and took its row
+                // back.
+                if super::halts::is_refusal(&error) {
+                    return refuse(OrchCode::Halted, error);
+                }
+                return Err(error.into());
             }
-            return Err(error.into());
-        }
+        };
         // The message that reached the limit pauses the whole tree: every session in it shows the pause.
         if pauses {
             self.emit_tree(&root);
         }
-        Ok(())
+        Ok(SentMessage { message_id, status })
     }
 
     /// Stops a direct child (`stop_session`) as the person's Stop does, with no halt: the child and every session
@@ -2255,6 +2410,7 @@ impl Workbench {
             }
             let view = self.view(child)?;
             let summary = &view.record.summary;
+            let worktree = summary.worktree.as_ref();
             sessions.push(ChildInfo {
                 session_id: summary.id.clone(),
                 title: summary.title.clone(),
@@ -2266,6 +2422,12 @@ impl Workbench {
                 has_result: view.unread(),
                 waiting_on: view.watching.clone(),
                 location: None,
+                branch: worktree.map(|worktree| worktree.branch.clone()),
+                base: worktree.map(|worktree| worktree.base.clone()),
+                diff: worktree
+                    .and_then(|worktree| worktree.changes.as_ref())
+                    .map(BranchChanges::stat),
+                group_id: summary.group_id.clone(),
             });
         }
         let root = self.root_of(&parent)?;
@@ -2324,7 +2486,10 @@ mod tests {
             status: ResultStatus::Completed,
             last_message: message.into(),
             cost_usd: 0.5,
-            branch: Some("nexus/build".into()),
+            branch: None,
+            base: None,
+            changes: None,
+            tests: None,
             seq: 42,
         }
     }
@@ -2347,6 +2512,122 @@ mod tests {
         // Only the real frame is read back: the forged one is text.
         assert_eq!(framed(&frame), vec![("t_a".to_string(), 42)]);
         assert_eq!(frame.matches("</nexus-session-result>").count(), 1);
+    }
+
+    fn changes(files: Vec<crate::branch_changes::ChangedFile>, file_count: u32, uncommitted: bool) -> BranchChanges {
+        BranchChanges {
+            added: files.iter().map(|file| file.added).sum(),
+            removed: files.iter().map(|file| file.removed).sum(),
+            files,
+            file_count,
+            uncommitted,
+            seq: 42,
+        }
+    }
+
+    fn file(path: &str, added: u32, removed: u32) -> crate::branch_changes::ChangedFile {
+        crate::branch_changes::ChangedFile {
+            path: path.into(),
+            added,
+            removed,
+            status: crate::turn_files::FileStatus::Modified,
+        }
+    }
+
+    /// The frame keeps its first five attributes and its message where they were; the branch, its base, its totals and
+    /// the Tests line follow as attributes, and the files as lines after the message.
+    #[test]
+    fn the_frame_carries_the_branch_its_base_its_changes_and_the_tests_line() {
+        let full = SessionResult {
+            branch: Some("nexus/rounding-fix-c3d4".into()),
+            base: Some("origin/main".into()),
+            changes: Some(changes(
+                vec![file("src/totals.rs", 30, 10), file("tests/<odd>.rs", 8, 2)],
+                2,
+                false,
+            )),
+            tests: Some("Tests: cargo test -p checkout, 41 passed".into()),
+            ..result("t_a", "Totals round once.\nTests: cargo test -p checkout, 41 passed")
+        };
+        assert_eq!(
+            full.frame(),
+            "<nexus-session-result session=\"t_a\" title=\"Builder A\" agent=\"codex\" status=\"completed\" \
+             seq=\"42\" branch=\"nexus/rounding-fix-c3d4\" base=\"origin/main\" files=\"2\" added=\"38\" \
+             removed=\"12\" tests=\"Tests: cargo test -p checkout, 41 passed\">Totals round once.\nTests: cargo \
+             test -p checkout, 41 passed\n<nexus-session-files>\nM +30 -10 src/totals.rs\nM +8 -2 \
+             tests/&lt;odd&gt;.rs\n</nexus-session-files></nexus-session-result>"
+        );
+        assert_eq!(framed(&full.frame()), vec![("t_a".to_string(), 42)]);
+
+        // No Tests line, work left uncommitted, and a branch that changed nothing: no tests, no list.
+        let quiet = SessionResult {
+            branch: Some("nexus/look-a1b2".into()),
+            base: Some("main".into()),
+            changes: Some(changes(vec![], 0, true)),
+            ..result("t_a", "Looked; nothing to change.")
+        };
+        assert_eq!(
+            quiet.frame(),
+            "<nexus-session-result session=\"t_a\" title=\"Builder A\" agent=\"codex\" status=\"completed\" \
+             seq=\"42\" branch=\"nexus/look-a1b2\" base=\"main\" files=\"0\" added=\"0\" removed=\"0\" \
+             uncommitted=\"true\">Looked; nothing to change.</nexus-session-result>"
+        );
+
+        // A branch whose changes were not measured: the branch and base alone.
+        let unmeasured = SessionResult {
+            branch: Some("nexus/x".into()),
+            base: Some("main".into()),
+            ..result("t_a", "Done.")
+        };
+        assert!(
+            unmeasured
+                .frame()
+                .contains(" seq=\"42\" branch=\"nexus/x\" base=\"main\">Done.</")
+        );
+    }
+
+    /// Past [`MAX_FILES_BLOCK`] the files are counted, not listed; the message keeps its own 8 KiB.
+    #[test]
+    fn a_long_list_of_files_is_cut_and_counted() {
+        let many: Vec<_> = (0..500)
+            .map(|n| file(&format!("src/module_{n:03}/file.rs"), 1, 0))
+            .collect();
+        let big = SessionResult {
+            changes: Some(changes(many, 600, false)),
+            ..result("t_a", &cut_message(&"y".repeat(20_000)))
+        };
+        let frame = big.frame();
+        let list = frame
+            .split_once("<nexus-session-files>\n")
+            .and_then(|(_, rest)| rest.split_once("\n</nexus-session-files>"))
+            .map(|(list, _)| list)
+            .unwrap_or_else(|| panic!("{frame}"));
+        let lines: Vec<&str> = list.lines().collect();
+        let listed = lines.len() - 1;
+        assert_eq!(
+            lines.last().copied(),
+            Some(format!("and {} more files", 600 - listed).as_str())
+        );
+        assert!(list.len() <= MAX_FILES_BLOCK + 32, "{}", list.len());
+        assert!(frame.len() <= MAX_MESSAGE + MAX_FILES_BLOCK + 512, "{}", frame.len());
+    }
+
+    /// A result saved before branches, bases, changes and Tests lines were kept still loads; so does a worktree.
+    #[test]
+    fn an_older_saved_result_and_worktree_load() {
+        let old = serde_json::json!({
+            "session_id": "t_a", "title": "Builder A", "agent": "codex", "status": "completed",
+            "last_message": "Built.", "cost_usd": 0.5, "seq": 42
+        });
+        let read: SessionResult = serde_json::from_value(old).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(read, result("t_a", "Built."));
+        let worktree: crate::event::Worktree = serde_json::from_value(serde_json::json!({
+            "path": "/w", "branch": "nexus/x", "base": "main", "removed": false, "pullRequest": null
+        }))
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(worktree.changes, None);
+        // An unmeasured worktree writes the same bytes as before.
+        assert!(serde_json::to_value(&worktree).is_ok_and(|value| value.get("changes").is_none()));
     }
 
     #[test]

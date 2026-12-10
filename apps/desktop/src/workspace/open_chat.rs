@@ -6,6 +6,8 @@
 //! - Its transcript's entries and the id the next entry takes are an entity too, [`ChatEntries`]. An entry can change
 //!   in place (`edit_entries`), but entries come and go only through [`OpenChat`]'s methods, and each new one takes
 //!   its id from [`OpenChat::next_id`], so an entry keeps its animation and hover group when others come and go.
+//!   Each of those methods notifies the entries, so the transcript view (`transcript/view.rs`) draws again when they
+//!   change. Taking an id (`next_id`, `taken_up_to`) changes nothing shown, so it does not.
 
 use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, SharedString, Subscription};
 
@@ -187,7 +189,21 @@ impl OpenChat {
 
     /// Change entries in place. Adding or removing one goes through the other methods.
     pub(super) fn edit_entries<R>(&self, cx: &mut App, change: impl FnOnce(&mut [Entry], &mut App) -> R) -> R {
-        self.entries.update(cx, |entries, cx| change(&mut entries.entries, cx))
+        self.entries.update(cx, |entries, cx| {
+            let result = change(&mut entries.entries, cx);
+            cx.notify();
+            result
+        })
+    }
+
+    /// Change entries in place, and tell the transcript only when `change` says so. A change it does not tell must
+    /// reach the screen another way, as a streamed answer's text view does (`transcript/view.rs`).
+    pub(super) fn edit_entries_telling(&self, cx: &mut App, change: impl FnOnce(&mut [Entry], &mut App) -> bool) {
+        self.entries.update(cx, |entries, cx| {
+            if change(&mut entries.entries, cx) {
+                cx.notify();
+            }
+        })
     }
 
     /// A new entry id, never given before in this window.
@@ -206,32 +222,50 @@ impl OpenChat {
         self.entries.update(cx, |entries, cx| {
             let id = entries.next_id();
             entries.entries.push(make(id, cx));
+            cx.notify();
         });
     }
 
     /// Add entries built elsewhere (with ids from `next_id`) at the end.
     pub(super) fn extend(&self, more: Vec<Entry>, cx: &mut App) {
-        self.entries.update(cx, |entries, _| entries.entries.extend(more));
+        if more.is_empty() {
+            return;
+        }
+        self.entries.update(cx, |entries, cx| {
+            entries.entries.extend(more);
+            cx.notify();
+        });
     }
 
     /// Show these entries in place of the ones shown.
     pub(super) fn set_entries(&self, entries: Vec<Entry>, cx: &mut App) {
-        self.entries.update(cx, |shown, _| shown.entries = entries);
+        self.entries.update(cx, |shown, cx| {
+            shown.entries = entries;
+            cx.notify();
+        });
     }
 
     /// Take the entries out, for a chat that leaves the screen still running or kept built.
     pub(super) fn take_entries(&self, cx: &mut App) -> Vec<Entry> {
-        self.entries
-            .update(cx, |entries, _| std::mem::take(&mut entries.entries))
+        self.entries.update(cx, |entries, cx| {
+            cx.notify();
+            std::mem::take(&mut entries.entries)
+        })
     }
 
     /// Drop the entries from `len` on.
     pub(super) fn truncate(&self, len: usize, cx: &mut App) {
-        self.entries.update(cx, |entries, _| entries.entries.truncate(len));
+        self.entries.update(cx, |entries, cx| {
+            entries.entries.truncate(len);
+            cx.notify();
+        });
     }
 
     pub(super) fn clear_entries(&self, cx: &mut App) {
-        self.entries.update(cx, |entries, _| entries.entries.clear());
+        self.entries.update(cx, |entries, cx| {
+            entries.entries.clear();
+            cx.notify();
+        });
     }
 
     /// Tests: give the next entries ids after `last`, as if `last` entries were made before.
@@ -323,5 +357,58 @@ mod tests {
             let head = host.head.state(cx);
             assert_eq!((head.title().as_ref(), head.archived()), ("Trip", true));
         });
+    }
+
+    struct Watcher {
+        _entries_changed: Subscription,
+    }
+
+    #[gpui_kit::test]
+    fn a_change_to_the_entries_tells_a_view_that_observes_them(cx: &mut gpui_kit::TestAppContext) {
+        let host = cx.new(|cx| Chat(OpenChat::new("New chat".into(), cx, |_: &mut Chat, _| {})));
+        let changes = std::rc::Rc::new(std::cell::Cell::new(0));
+        let entries = host.read_with(cx, |host, _| host.0.entries_entity().clone());
+        let seen = changes.clone();
+        let _watcher = cx.new(|cx| Watcher {
+            _entries_changed: cx.observe(&entries, move |_, _, _| seen.set(seen.get() + 1)),
+        });
+        let count = |cx: &mut gpui_kit::TestAppContext| {
+            cx.run_until_parked();
+            changes.get()
+        };
+        host.update(cx, |host, cx| {
+            host.0.push_new(cx, |id, _| Entry::user(id, "one".into()))
+        });
+        assert_eq!(count(cx), 1, "a new entry");
+        host.update(cx, |host, cx| {
+            host.0.edit_entries(cx, |entries, _| entries[0].text = "edited".into())
+        });
+        assert_eq!(count(cx), 2, "an entry changed in place");
+        host.update(cx, |host, cx| {
+            host.0.next_id(cx);
+            host.0.taken_up_to(5, cx);
+        });
+        assert_eq!(count(cx), 2, "taking an id shows nothing new");
+        host.update(cx, |host, cx| host.0.extend(Vec::new(), cx));
+        assert_eq!(count(cx), 2, "nothing added, nothing shown new");
+        host.update(cx, |host, cx| {
+            let id = host.0.next_id(cx);
+            host.0.extend(vec![Entry::user(id, "two".into())], cx)
+        });
+        assert_eq!(count(cx), 3, "entries added at the end");
+        host.update(cx, |host, cx| host.0.truncate(1, cx));
+        assert_eq!(count(cx), 4, "entries dropped from the end");
+        host.update(cx, |host, cx| {
+            let taken = host.0.take_entries(cx);
+            assert_eq!(taken.len(), 1);
+        });
+        assert_eq!(count(cx), 5, "the entries taken out");
+        host.update(cx, |host, cx| {
+            let id = host.0.next_id(cx);
+            host.0.set_entries(vec![Entry::user(id, "three".into())], cx)
+        });
+        assert_eq!(count(cx), 6, "other entries shown in their place");
+        host.update(cx, |host, cx| host.0.clear_entries(cx));
+        assert_eq!(count(cx), 7, "the entries cleared");
     }
 }

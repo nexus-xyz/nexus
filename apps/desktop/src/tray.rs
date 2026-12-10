@@ -249,9 +249,9 @@ fn menu(state: &MenuState) -> Menu {
 // macOS tints the black template mark to suit the menu bar. Windows and Linux draw the app icon with its graphite tile,
 // which shows on a light or a dark bar (`assets/icons`).
 #[cfg(target_os = "macos")]
-const ICON: &[u8] = crate::assets::held!("icons/tray.png");
+const ICON: &[u8] = nexus_desktop_ui::held!("icons/tray.png");
 #[cfg(not(target_os = "macos"))]
-const ICON: &[u8] = crate::assets::held!("icons/32x32.png");
+const ICON: &[u8] = nexus_desktop_ui::held!("icons/32x32.png");
 
 fn icon() -> Result<Icon, String> {
     let image = image::load_from_memory_with_format(ICON, image::ImageFormat::Png)

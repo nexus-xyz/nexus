@@ -11,6 +11,7 @@ use gpui_kit::component::{IconName, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+mod settled_row;
 mod view;
 pub(super) use view::ChatTranscript;
 
@@ -62,6 +63,11 @@ impl ChatList {
             tail: 0,
             minimap: Default::default(),
         }
+    }
+
+    /// What changes the height of the message at `ix`, as the list last measured it (`settled_row.rs`).
+    pub(super) fn shape_key(&self, ix: usize) -> Option<u64> {
+        self.shape.get(ix).map(|(_, key)| *key)
     }
 
     /// Bring the list up to date with the messages: only the ones from the first that changed are measured again. A
@@ -159,6 +165,8 @@ pub(super) struct Entry {
     /// Gateway's id, rewind mark and attachments: a question takes Rewind and Edit once it has an id, and a rewound
     /// message shows dimmed.
     pub stored: Stored,
+    /// A voice call that ended after this message: its end-of-call card shows under it (`chat_voice.rs`).
+    pub voice: Option<Box<crate::voice::VoiceSummary>>,
 }
 
 impl Entry {
@@ -182,6 +190,7 @@ impl Entry {
             attachments: Default::default(),
             attachment_load: Default::default(),
             stored: Stored::default(),
+            voice: None,
         }
     }
 
@@ -205,6 +214,7 @@ impl Entry {
             attachments: Default::default(),
             attachment_load: Default::default(),
             stored: Stored::default(),
+            voice: None,
         }
     }
 
@@ -261,7 +271,8 @@ impl Entry {
             self.page.as_ref().map(|page| (&page.page_id, page.version)),
             self.meta.line(),
             (self.attachments.images.len(), self.attachments.files.len()),
-            &self.attachment_load,
+            // A voice call's card under it (`chat_voice.rs`).
+            (&self.attachment_load, self.voice.is_some()),
         )
             .hash(&mut hasher);
         hasher.finish()
@@ -330,12 +341,10 @@ impl Workspace {
         }
     }
 
-    pub(super) fn render_chat(&mut self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let empty = self.open_chat.entries(cx).is_empty() && !self.chat_open.loading;
-        if self.find.open && empty {
-            self.find.open = false;
-        }
-        self.refresh_find(cx);
+    /// Bring the chat's list and its message versions up to date with the open chat's entries, the open editor, the
+    /// loading line and the notice. The transcript's own view calls it before it draws (`transcript/view.rs`), so a
+    /// change that draws only the transcript keeps the list in step, and the main area's draw does not do it.
+    pub(super) fn sync_chat_list(&mut self, cx: &App) {
         let open = self.chat_edits.rewind.as_ref().map(|open| {
             let mut hasher = DefaultHasher::new();
             let lines = open
@@ -358,6 +367,14 @@ impl Workspace {
             self.chat_open.loading,
             &self.notice,
         );
+    }
+
+    pub(super) fn render_chat(&mut self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let empty = self.open_chat.entries(cx).is_empty() && !self.chat_open.loading;
+        if self.find.open && empty {
+            self.find.open = false;
+        }
+        self.refresh_find(cx);
         let chat = v_flex().flex_1().min_w(px(0.)).h_full();
         if empty {
             // An empty Gateway chat: the launch head and the composer together in the middle. New session (`new_code.rs`)
@@ -383,9 +400,10 @@ impl Workspace {
                             .w_full()
                             .max_w(px(self.chat_widths().composer))
                             .gap(px(8.))
+                            // The composer's strip carries the where line under the box, as on Code's Home: "No
+                            // project" and where it runs (`composer_strip.rs`). A classic box has it under it.
                             .child(self.composer.element())
-                            // The where line under the box, as on Code's Home: "No project" and where it runs.
-                            .child(self.render_where_line(true, palette, cx)),
+                            .children(self.classic_where_line(true, palette, cx)),
                     )
                     .children(self.render_starters(palette, cx))
                     .when_some(self.notice.clone(), |column, notice| {
@@ -419,8 +437,12 @@ impl Workspace {
                         .child(if self.chat_editing() {
                             super::message_editor::quiet(self.composer.element())
                         } else {
-                            self.composer.element()
-                        });
+                            // Cached on a frame where it did not change: a streamed token draws only the
+                            // transcript and the column around it (`composer_cache.rs`).
+                            self.composer.cached_element()
+                        })
+                        // The composer's breathing dot and turning arc, painted over it (`composer_marks.rs`).
+                        .child(self.composer.marks_element());
                     self.floating_dock(dock, palette, cx)
                 }),
         )
@@ -457,6 +479,7 @@ impl Workspace {
         ix: usize,
         entries: &[Entry],
         palette: Palette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let column = v_flex().w_full().max_w(px(self.column_width())).mx_auto().px(px(24.));
@@ -474,6 +497,12 @@ impl Workspace {
                         column.opacity(super::message_editor::REPLACED_OPACITY)
                     })
                     .child(self.render_entry(entry, entries, ix, last, self.chat_edits.versions.row(ix), palette, cx))
+                    // A voice call's end-of-call card, as the Assistant's thread draws it (`chat_voice.rs`).
+                    .children(entry.voice.as_ref().map(|summary| {
+                        div()
+                            .pt(px(24.))
+                            .child(crate::voice::summary_card(entry.id, summary, palette, window, cx))
+                    }))
             }
             None => {
                 let loading = self.chat_open.loading;
@@ -1107,28 +1136,6 @@ pub(super) fn top_fade(palette: Palette) -> impl IntoElement {
             180.,
             linear_color_stop(ground, 0.),
             linear_color_stop(ground.opacity(0.), 1.),
-        ))
-}
-
-/// A 24px fade at the transcript's foot, where a Code session's dock (its notices, such as "Workbench activity",
-/// then the composer) starts: text scrolls out softly instead of being cut at a hard line. The list's tail keeps more
-/// than 24px of room under its last line, so the newest text is never dimmed at rest.
-///
-/// It fades into `frost::cover`, the fill for what covers the page as it scrolls: the page's color on an opaque
-/// window, the veil at 94% on a see-through one. The dock lies on the same fill (`code_view.rs`), so the fade runs on
-/// into it with no edge, in every Transparency mode. The chat's floating dock does the same (`floating_dock.rs`).
-pub(super) fn bottom_fade(palette: Palette) -> impl IntoElement {
-    let ground = crate::frost::cover(&palette);
-    div()
-        .absolute()
-        .bottom_0()
-        .left_0()
-        .right_0()
-        .h(px(24.))
-        .bg(linear_gradient(
-            180.,
-            linear_color_stop(ground.opacity(0.), 0.),
-            linear_color_stop(ground, 1.),
         ))
 }
 

@@ -570,12 +570,14 @@ impl Workspace {
         let mut attachments = std::mem::take(&mut self.draft);
         let prompt = attachments.take_artifacts(&prompt, self.gateway.url());
         let form = &self.code_form;
+        let model = self.opencode_model(form.agent, form.model.clone());
+        let effort = form.effort.filter(|_| model == form.model);
         let new = NewSession {
             project_id: String::new(),
             agent: form.agent,
-            model: form.model.clone(),
+            model,
             permission_mode: form.mode.as_str().to_string(),
-            effort: form.effort,
+            effort,
             via: form.effective_via(),
             provider: None,
             worktree: false,
@@ -598,6 +600,8 @@ impl Workspace {
         };
         self.begin_launch_motion(cx);
         let launch_motion = self.launch_motion.clone();
+        // A voice call whose spoken turn starts the session goes on in it (`session_voice.rs`).
+        let voice = self.code_state.voice.set_aside();
         self.reset_chat(cx);
         self.launch_motion = launch_motion;
         self.open_chat
@@ -609,6 +613,7 @@ impl Workspace {
         let draft = view.id.clone();
         self.hold_section_start(&draft, None);
         self.set_view(View::Code(view), cx);
+        self.code_state.voice.bring_back(voice, &draft, cx);
         self.scroll.scroll_to_bottom();
         self.run_cloud_start(draft, start, window, cx);
         true

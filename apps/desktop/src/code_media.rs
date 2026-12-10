@@ -14,29 +14,7 @@ use nexus_workbench::output_media;
 use crate::attachments::Attachment;
 use crate::side::server::ServerPlace;
 
-/// An image a tool returned, decoded once as the transcript is read.
-#[derive(Clone)]
-pub struct ToolImage {
-    pub name: String,
-    pub media_type: &'static str,
-    pub image: Arc<Image>,
-}
-
-impl PartialEq for ToolImage {
-    fn eq(&self, other: &Self) -> bool {
-        self.name == other.name && self.media_type == other.media_type && self.image.id() == other.image.id()
-    }
-}
-
-impl std::fmt::Debug for ToolImage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ToolImage")
-            .field("name", &self.name)
-            .field("media_type", &self.media_type)
-            .field("bytes", &self.image.bytes.len())
-            .finish()
-    }
-}
+pub use crate::models::code_blocks::ToolImage;
 
 impl Media {
     /// A loaded image as the full-size viewer takes it (`image_viewer.rs`).
@@ -54,13 +32,6 @@ impl Media {
             )),
             _ => None,
         }
-    }
-}
-
-impl ToolImage {
-    /// The image as the full-size viewer takes it (`image_viewer.rs`).
-    pub fn attachment(&self) -> Attachment {
-        crate::attachments::image_attachment(self.name.clone(), self.media_type, Arc::new(self.image.bytes.clone()))
     }
 }
 

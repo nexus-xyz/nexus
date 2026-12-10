@@ -131,6 +131,24 @@ fn a_window_still_signing_in_does_the_row_once_its_account_arrives(cx: &mut Test
     assert!(workspace.read_with(cx, |workspace, _| workspace.tray_pending.is_none()));
 }
 
+/// The panel is Ask Nexus: its first account keeps it on the new chat, never on New session's Code screen.
+#[gpui_kit::test]
+fn the_panel_stays_on_its_new_chat_when_the_account_arrives(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (panel, cx) = fixture(cx, &probe);
+    let _data = hold_test_runner(&panel, cx);
+    panel.update(cx, |workspace, cx| {
+        workspace.panel = true;
+        workspace.org_scope.put_account(None, cx);
+    });
+    panel.update_in(cx, |workspace, window, cx| {
+        workspace.handle(Event::Account(account("org-a", "person-a")), window, cx)
+    });
+    cx.run_until_parked();
+    assert!(on_chat(&panel, cx), "the panel lands on Ask Nexus");
+}
+
 #[test]
 fn the_window_rows_have_a_place_and_the_app_rows_do_not() {
     assert_eq!(TrayPlace::of(Command::NewChat), Some(TrayPlace::NewChat));
@@ -213,4 +231,57 @@ fn account_menu_feedback_opens_the_feedback_dialog(cx: &mut TestAppContext) {
         assert!(workspace.overlay.feedback().is_some());
         assert!(!workspace.overlay.person_menu());
     });
+}
+
+/// Who pays is read once for every window: the panel takes it too, so its model panel never stays on "Checking who
+/// pays…".
+#[gpui_kit::test]
+fn the_panel_hears_who_pays(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (window, cx) = fixture(cx, &probe);
+    register(&window, cx, &probe);
+    let (panel, cx) = fixture(cx, &probe);
+    panel.update(cx, |workspace, _| workspace.panel = true);
+    let handle = panel.update_in(cx, |_, window, _| window.window_handle());
+    cx.cx.update(|cx| {
+        crate::windows::retention_fixtures::register(
+            std::sync::Arc::new(probe.clone()),
+            handle,
+            panel.clone(),
+            true,
+            cx,
+        )
+    });
+    let access = crate::code_run::CodeEvent::Access {
+        credential: Some("fixture-identity-a".into()),
+        access: crate::code_run::AgentAccess::default(),
+    };
+    cx.cx.update(|cx| crate::windows::dispatch(vec![access], cx));
+    cx.run_until_parked();
+    for (name, workspace) in [("the app window", &window), ("the panel", &panel)] {
+        let heard = workspace.read_with(cx, |workspace, _| workspace.code_form.access.is_some());
+        assert!(heard, "{name} knows who pays");
+    }
+}
+
+/// The panel draws no art behind its screen: its menus are solid, not glass over an art that is not there.
+#[gpui_kit::test]
+fn the_panels_menus_are_solid_with_an_art_picked(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (workspace, cx) = fixture(cx, &probe);
+    workspace.update(cx, |workspace, _| {
+        workspace.backdrop.pick = super::backdrop::Pick::Daily;
+        workspace.view = View::NewCode;
+    });
+    assert!(
+        workspace.read_with(cx, |workspace, cx| workspace.frosted(cx)),
+        "the app window frosts"
+    );
+    workspace.update(cx, |workspace, _| workspace.panel = true);
+    assert!(
+        !workspace.read_with(cx, |workspace, cx| workspace.frosted(cx)),
+        "the panel does not"
+    );
 }

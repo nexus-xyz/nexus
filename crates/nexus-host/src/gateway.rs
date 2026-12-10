@@ -11,15 +11,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures::future::BoxFuture;
 use nexus_client::agent_setup::subscriptions_allowed;
-use nexus_client::agents::{self, LaunchOptions, Route};
+use nexus_client::agents;
 use nexus_client::commit_trailer::{self, Surface};
 use nexus_client::{Client, ClientOptions};
+use nexus_workbench::agent_launch::gateway::{HostSetup, Placement, Start};
 use nexus_workbench::agent_launch::{AutoContext, Catalog, LocalLaunch, admit_local_launch, load_catalog, model_key};
 use nexus_workbench::api::{AgentInfo, Machine};
 use nexus_workbench::driver::label;
 use nexus_workbench::event::{SessionAgent, Usage, Via};
 use nexus_workbench::nexus_runtime;
-use nexus_workbench::process::{self, Shell, Spawn};
+use nexus_workbench::process::{self, Shell};
 use nexus_workbench::provider::LocalProvidersOptIn;
 use nexus_workbench::session_scope::SessionScope;
 use nexus_workbench::{Emit, Host, Launch, LaunchRequest, ProcessEnd, accounts};
@@ -29,21 +30,6 @@ use crate::agent_files::AgentFiles;
 use crate::child_gateway::{CloudChildren, LocalChildren};
 use crate::secrets::{HistorySecrets, UNAVAILABLE, UploadSecrets};
 use crate::server::Hub;
-
-/// OpenCode reads its Gateway model from `OPENCODE_CONFIG_CONTENT` rather than a CLI flag, so a requested model must
-/// still reach `LaunchOptions.model`. Other agents keep `None` when `request.model` is set (so Antigravity
-/// never get a `--model` flag spliced onto their ACP args).
-fn launch_model<'a>(
-    agent: nexus_client::agent_entries::Agent,
-    requested: Option<&str>,
-    resolved: Option<&'a str>,
-) -> Option<&'a str> {
-    if requested.is_some() && agent != nexus_client::agent_entries::Agent::Opencode {
-        None
-    } else {
-        resolved
-    }
-}
 
 /// `x-nexus-client` on the host's Gateway calls (the audit log's surface).
 pub fn client_options(gateway: &str, token: Option<String>) -> ClientOptions {
@@ -64,6 +50,21 @@ fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// On a cloud machine, adds the project's secrets for the run to an agent's environment ([`crate::project_secrets`]):
+/// names it has already win. When Nexus cannot give them, the agent does not start, and the reason holds no value.
+/// Elsewhere (no `cloud.json` in `dir`), nothing is asked.
+async fn project_secrets_into(dir: &Path, agent: &str, env: &mut HashMap<String, String>) -> Result<(), String> {
+    let secrets = crate::project_secrets::FromNexus::in_dir(dir)
+        .fetch(nexus_workbench::project_env::Phase::Run)
+        .await
+        .map_err(|why| format!("{agent} can't start: Nexus did not give this project's secrets ({why}). Try again."))?;
+    let added = crate::project_secrets::add_to(env, &secrets);
+    if added > 0 {
+        eprintln!("nexus-host: {agent} starts with {added} of the project's secrets");
+    }
+    Ok(())
 }
 
 /// The environment agents start with: the host's, with a `PATH` that also has where agents are usually installed
@@ -190,7 +191,7 @@ pub struct HeadlessHost {
     /// The desktop app's service only: the built-in Nexus server its agents get ([`crate::app_relay`]).
     app_tools: OnceLock<Arc<crate::app_relay::AppTools>>,
     /// A cloud machine only: this binary, which serves its agents the built-in Nexus server ([`crate::cloud_tools`]).
-    cloud_tools: OnceLock<PathBuf>,
+    cloud_tools: OnceLock<crate::cloud_tools::Source>,
     /// The shell the agents' `PATH` is asked of: the login shell, or `/bin/sh` in tests ([`Shell`]).
     shell: Shell,
     /// A server only: the native sessions it runs, and its hold on each ([`crate::session_runner`]).
@@ -294,7 +295,13 @@ impl HeadlessHost {
                 SessionScope::from(format!("{gateway}|{org}")),
             ))),
             local_sync: Default::default(),
-            files: Arc::new(AgentFiles::new(data.clone()).with_history_secrets(history_secrets.clone())),
+            files: Arc::new(
+                AgentFiles::new(data.clone())
+                    .with_history_secrets(history_secrets.clone())
+                    .with_cli_redaction(
+                        std::env::var(crate::agent_files::CLI_REDACTION_ENV).is_ok_and(|value| value == "1"),
+                    ),
+            ),
             history_secrets,
             data,
             hub,
@@ -348,8 +355,19 @@ impl HeadlessHost {
     }
 
     /// Gives the agents started from now on the built-in Nexus server, served by `program`. A cloud machine only.
-    pub fn set_cloud_tools(&self, program: PathBuf) {
-        let _ = self.cloud_tools.set(program);
+    pub fn set_cloud_tools(self: &Arc<Self>, program: PathBuf) {
+        let host = Arc::downgrade(self);
+        let current: crate::app_relay::Current =
+            Arc::new(move || host.upgrade().map(|host| host.signed_in()).unwrap_or_default());
+        // This socket only issues launch settings. It has no app clients or tool grants.
+        let launcher = match crate::app_relay::AppRelay::bind(Hub::new(), current) {
+            Ok(launcher) => Some(launcher),
+            Err(error) => {
+                eprintln!("nexus-host: the cloud MCP launcher: {error}");
+                None
+            }
+        };
+        let _ = self.cloud_tools.set(crate::cloud_tools::Source { program, launcher });
     }
 
     pub fn app_tools(&self) -> Option<Arc<crate::app_relay::AppTools>> {
@@ -550,6 +568,20 @@ impl Host for HeadlessHost {
     fn opencode_allow_mcp_reads(&self) -> bool {
         self.app_tools().is_some_and(|tools| tools.opencode_allow_mcp_reads())
     }
+
+    fn opencode_mcp_reads_configurable(&self) -> bool {
+        self.cloud_tools.get().is_none()
+    }
+
+    fn remember_app_tool_credential(&self, agent: SessionAgent, credential: &str) {
+        if agent == SessionAgent::Opencode
+            && self.cloud_tools.get().is_some()
+            && let Some(secrets) = self.history_secrets()
+        {
+            secrets.remember([credential]);
+        }
+    }
+
     fn ensure_prices(&self) -> BoxFuture<'static, ()> {
         let (client, known) = (self.client(), self.prices.clone());
         Box::pin(async move {
@@ -707,6 +739,8 @@ impl Host for HeadlessHost {
                     commit_trailer::add(&mut env, Surface::Desktop);
                 }
                 env.extend(fence_env.iter().cloned());
+                // On a cloud machine, the project's secrets for the run, asked of Nexus now: none elsewhere.
+                project_secrets_into(&data, agent, &mut env).await?;
                 // The agent's tools key where Gateway offers one; the host's own key otherwise.
                 let tools = nexus_workbench::agent_launch::agent_tools_key(&client, request.agent).await?;
                 let tools_token = tools.as_deref().unwrap_or(&token);
@@ -789,174 +823,147 @@ impl Host for HeadlessHost {
                 } else {
                     None
                 };
-            let nexus_workbench::agent_launch::OpenedSession {
-                session_id,
-                model,
-                team,
-                access,
-                agent_token,
-                mut args,
-            } = nexus_workbench::agent_launch::open_session(
-                &client,
-                &request,
-                &program,
+            let start = Start {
+                client: &client,
+                gateway: &gateway,
+                token: &token,
+                data: &data,
+                program: &program,
+                request: &request,
                 launch_env,
-                launch_home.as_deref(),
+                launch_home: launch_home.as_deref(),
                 auto,
-                &nexus_workbench::provider::SessionFacts {
-                    // The host has no usage data setting, so it never sends the plan tier.
-                    usage_data: false,
-                },
-            )
-            .await?;
-            let mut env = agent_env(&shell);
-            // A memory server the person configured themselves inherits the session's mode too.
-            env.insert(
-                nexus_agent_memory::tools::SHARING_ENV.into(),
-                request.memory_sharing.as_str().into(),
-            );
-            if let Some(dir) = &request.account_dir
-                && let Some(variable) = accounts::account_variable(request.agent)
-            {
-                env.insert(variable.into(), dir.to_string_lossy().into_owned());
-            }
-            // Agents that inherit the fence need it before the files so Codex can pass it to its MCP servers.
-            if !nexus_workbench::mcp_servers::launcher_strips_fence(request.agent) {
-                env.extend(fence_env.iter().cloned());
-            }
-            // The person's tokens and tools for this machine, read now: a token replaced since the last session applies.
-            // An extra Claude account signs in with its own folder, so it gets no token ([`AgentFiles::apply`]).
-            files.apply(
-                request.agent,
-                request.via,
-                request.account_dir.is_none(),
-                &mut args,
-                &mut env,
-            );
+                prices: &known_prices,
+            };
+            let cloud = cloud_tools.is_some();
             // On a cloud machine, the agent's `nexus` CLI and the built-in tools run on the agent's tools key where Gateway
             // offers one: the machine's own key otherwise. The built-in server still makes the session's connector link
             // with the machine's key, which it reads from the host's credentials (`nexus_client::machine_key`).
-            let tools = if cloud_tools.is_some() && app_tools.is_none() {
+            let tools = if cloud && app_tools.is_none() {
                 nexus_workbench::agent_launch::agent_tools_key(&client, request.agent).await?
             } else {
                 None
             };
-            let tools_token = tools.as_deref().unwrap_or(&token);
             if let Some(secrets) = &history_secrets {
                 secrets.remember(tools.as_deref());
             }
-            files.nexus_cli(&gateway, tools_token, &mut env);
-            // The desktop app's service: the built-in Nexus server and Settings' servers, as the app's own agents get them.
-            let mut app_names = Vec::new();
-            let mut session_mcp = nexus_workbench::mcp_servers::SessionMcp::default();
-            if let Some(tools) = app_tools.as_ref().filter(|_| offers_tools) {
-                let launched = tools.launch(
-                    request.agent,
-                    &request.thread_id,
-                    request.scope.as_str(),
-                    &session_id,
-                    &gateway,
-                    &token,
-                    request.memory_sharing,
-                    &fence_env,
+            let tools_token = tools.as_deref().unwrap_or(&token);
+            let (request, gateway, token, data, history_secrets) = (
+                &request,
+                gateway.as_str(),
+                token.as_str(),
+                data.as_path(),
+                history_secrets.as_ref(),
+            );
+            let configure = move |session_id: String, mut args: Vec<String>| async move {
+                let mut env = agent_env(&shell);
+                // A memory server the person configured themselves inherits the session's mode too.
+                env.insert(
+                    nexus_agent_memory::tools::SHARING_ENV.into(),
+                    request.memory_sharing.as_str().into(),
                 );
-                args.splice(0..0, launched.args);
-                env.extend(launched.env);
-                app_names = launched.names;
-                session_mcp = launched.session;
-            } else if let Some(host) = cloud_tools.as_ref().filter(|_| offers_tools) {
-                // A cloud machine: the Gateway tools alone, with no app socket, so they work from any device.
-                let launched = crate::cloud_tools::launch(
+                if let Some(dir) = &request.account_dir
+                    && let Some(variable) = accounts::account_variable(request.agent)
+                {
+                    env.insert(variable.into(), dir.to_string_lossy().into_owned());
+                }
+                // Agents that inherit the fence need it before the files so Codex can pass it to its MCP servers.
+                if !nexus_workbench::mcp_servers::launcher_strips_fence(request.agent) {
+                    env.extend(fence_env.iter().cloned());
+                }
+                // The person's tokens and tools for this machine, read now: a token replaced since the last session applies.
+                // An extra Claude account signs in with its own folder, so it gets no token ([`AgentFiles::apply`]).
+                files.apply(
                     request.agent,
-                    host,
-                    &data,
-                    &gateway,
-                    tools_token,
-                    &files.mcp_names(),
-                    &fence_env,
+                    request.via,
+                    request.account_dir.is_none(),
+                    &mut args,
+                    &mut env,
                 );
-                args.splice(0..0, launched.args);
-                env.extend(launched.env);
-                app_names = launched.names;
-                session_mcp = launched.session;
-            }
-            // An agent that takes its servers in its session gets only the launched ones: not `mcp.json`'s, and not
-            // the remote servers it skipped.
-            let configured_mcp = (request.agent != SessionAgent::Nexus && offers_tools)
-                .then(|| {
-                    if in_session_mcp {
-                        return session_mcp.names();
-                    }
-                    let mut names = app_names;
-                    names.extend(files.mcp_names());
-                    names
-                })
-                .filter(|names| !names.is_empty());
-            // OpenCode lists only the models its config names: on Gateway, every model the organization allows.
-            let opencode_catalog =
-                if client_agent == nexus_client::agent_entries::Agent::Opencode && request.via != Via::Subscription {
-                    nexus_workbench::opencode_catalog::gateway_catalog(&client, &data).await
-                } else {
-                    None
-                };
-            let (args, env) = nexus_workbench::agent_launch::launch(
-                client_agent,
-                &program,
-                &data,
-                LaunchOptions {
-                    core_url: &gateway,
-                    // The agent's own session key; the sign-in's only where Gateway mints none.
-                    api_key: agent_token.key(&token),
-                    session_id: &session_id,
-                    team: team.as_deref(),
-                    model: launch_model(client_agent, request.model.as_deref(), model.as_deref()),
-                    route: if request.via == Via::Subscription {
-                        Route::Subscription
-                    } else {
-                        Route::Gateway
-                    },
-                    model_catalog: opencode_catalog.as_deref(),
-                    web_search: false,
+                // On a cloud machine, the project's secrets for the run, after the person's own files: theirs win.
+                project_secrets_into(data, agent, &mut env).await?;
+                files.nexus_cli(gateway, tools_token, &mut env);
+                // The desktop app's service: the built-in Nexus server and Settings' servers, as the app's own agents get them.
+                let mut app_names = Vec::new();
+                let mut session_mcp = nexus_workbench::mcp_servers::SessionMcp::default();
+                if let Some(tools) = app_tools.as_ref().filter(|_| offers_tools) {
+                    let launched = tools.launch(
+                        request.agent,
+                        &request.thread_id,
+                        request.scope.as_str(),
+                        &session_id,
+                        gateway,
+                        token,
+                        request.memory_sharing,
+                        &fence_env,
+                    );
+                    args.splice(0..0, launched.args);
+                    env.extend(launched.env);
+                    app_names = launched.names;
+                    session_mcp = launched.session;
+                } else if let Some(host) = cloud_tools.as_ref().filter(|_| offers_tools) {
+                    // A cloud machine: the Gateway tools alone, with no app socket, so they work from any device.
+                    let launched = crate::cloud_tools::launch(
+                        request.agent,
+                        &host.program,
+                        data,
+                        gateway,
+                        tools_token,
+                        &files.mcp_names(),
+                        &fence_env,
+                        |servers| {
+                            let launcher = host.launcher.as_ref()?;
+                            let identity = nexus_workbench::session_choice::sign_in_identity(token);
+                            let credential = launcher.grant_launch(
+                                &request.thread_id,
+                                request.scope.as_str(),
+                                &session_id,
+                                &identity,
+                                servers,
+                            );
+                            if let Some(secrets) = history_secrets {
+                                secrets.remember([credential.as_str()]);
+                            }
+                            Some((launcher.address().to_string(), credential))
+                        },
+                    );
+                    args.splice(0..0, launched.args);
+                    env.extend(launched.env);
+                    app_names = launched.names;
+                    session_mcp = launched.session;
+                }
+                // An agent that takes its servers in its session gets only the launched ones: not `mcp.json`'s, and not
+                // the remote servers it skipped.
+                let configured_mcp = (request.agent != SessionAgent::Nexus && offers_tools)
+                    .then(|| {
+                        if in_session_mcp {
+                            return session_mcp.names();
+                        }
+                        let mut names = app_names;
+                        names.extend(files.mcp_names());
+                        names
+                    })
+                    .filter(|names| !names.is_empty());
+                Ok(HostSetup {
                     args,
                     env,
-                },
-            )
-            .await;
-            if let Some(secrets) = &history_secrets {
-                secrets.remember(agent_token.session());
-                secrets.remember_agent_env(&env);
-            }
-            let catalog = load_catalog(&client).await;
-            if !catalog.is_empty()
-                && let Ok(mut known) = known_prices.write()
-            {
-                *known = catalog;
-            }
-            Ok(Launch {
-                attribution: Some(nexus_workbench::event::SessionAttribution {
-                    gateway: nexus_workbench::connection::gateway_origin(&gateway),
-                    organization: request
-                        .scope
-                        .as_str()
-                        .split_once('|')
-                        .map(|(_, org)| org.to_string())
-                        .filter(|org| !org.is_empty()),
-                    team,
-                    access,
                     configured_mcp,
-                }),
-                spawn: Spawn {
-                    program,
-                    args,
-                    env,
-                    cwd: request.cwd,
-                },
-                nexus_session: Some(session_id),
-                local_run: None,
-                local_provider: None,
-                model,
-                session_mcp,
-            })
+                    session_mcp,
+                })
+            };
+            let placement = if cloud {
+                Placement::Cloud { configure }
+            } else {
+                Placement::Headless { configure }
+            };
+            start
+                .run(placement, |agent_token, env| {
+                    if let Some(secrets) = history_secrets {
+                        secrets.remember(agent_token.session());
+                        secrets.remember_agent_env(env);
+                    }
+                })
+                .await
         })
     }
 
@@ -969,6 +976,9 @@ impl Host for HeadlessHost {
     fn ended(&self, nexus_session: String, end: ProcessEnd) -> BoxFuture<'static, bool> {
         if let Some(relay) = self.app_tools.get().and_then(|tools| tools.relay.as_ref()) {
             relay.end_run(&nexus_session);
+        }
+        if let Some(launcher) = self.cloud_tools.get().and_then(|source| source.launcher.as_ref()) {
+            launcher.end_run(&nexus_session);
         }
         let client = self.client();
         Box::pin(async move {
@@ -1103,8 +1113,14 @@ mod tests {
             &hooks.join("resume"),
             "#!/bin/sh\ntest -z \"${CLAUDE_CODE_OAUTH_TOKEN+x}\" && : > ran\n",
         );
-        nexus_workbench::clone::run_agents_resume(dir.path(), dir.path(), &env, Duration::from_secs(10))
-            .expect("run resume without the plan key");
+        nexus_workbench::clone::run_agents_resume(
+            dir.path(),
+            dir.path(),
+            &env,
+            &nexus_workbench::project_env::Secrets::default(),
+            Duration::from_secs(10),
+        )
+        .expect("run resume without the plan key");
         assert!(dir.path().join("ran").exists());
     }
 
@@ -1668,22 +1684,9 @@ mod tests {
         assert!(!host.antigravity_sandbox(), "read each time agy starts");
     }
 
-    #[test]
-    fn launch_model_forwards_requested_model_only_for_opencode() {
-        use nexus_client::agent_entries::Agent;
-        assert_eq!(
-            launch_model(Agent::Opencode, Some("zai/glm-5.3"), Some("zai/glm-5.3")),
-            Some("zai/glm-5.3")
-        );
-        for other in [Agent::Claude, Agent::Codex, Agent::Antigravity] {
-            assert_eq!(launch_model(other, Some("m1"), Some("m1")), None);
-            assert_eq!(launch_model(other, None, Some("m1")), Some("m1"));
-        }
-    }
-
     #[cfg(unix)]
     #[test]
-    fn auto_launch_routes_through_agents_route() {
+    fn auto_launch_routes_through_agents_route_and_cloud_keeps_builtin_tools() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         nexus_client::install_tls();
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1741,6 +1744,7 @@ mod tests {
                             .unwrap_or("/");
                         let (status, payload) = match path {
                             "/v1/tenants/me" => (200, json!({ "agentSubscriptions": true })),
+                            "/v1/orgs/settings" => (200, json!({ "webSearch.engine": "borrowed" })),
                             "/v1/agents/route" => {
                                 routed_flag.store(true, std::sync::atomic::Ordering::SeqCst);
                                 (
@@ -1798,7 +1802,6 @@ mod tests {
                 memory_sharing: nexus_agent_memory::Sharing::Off,
             };
             let launched = host.launch(request).await.expect("headless auto launch");
-            server.abort();
             assert_eq!(
                 launched.spawn.env.get(nexus_agent_memory::tools::SHARING_ENV).map(String::as_str),
                 Some("off")
@@ -1814,6 +1817,63 @@ mod tests {
                 "{:?}",
                 launched.spawn.args
             );
+            let codex = dir.join("codex");
+            process::write_fake_script(
+                &codex,
+                r#"#!/bin/sh
+if [ "$1 $2" = "debug models" ]; then
+    printf '%s' '{"models":[]}'
+else
+    printf '%s\n' "$@"
+fi
+"#,
+            );
+            let host = Arc::new(HeadlessHost::new(
+                Some(&credentials),
+                dir.clone(),
+                Hub::new(),
+                Shell::sh(),
+                true,
+                LocalProvidersOptIn::Disabled,
+            ));
+            host.set_cloud_tools(dir.join("fake-nexus-host"));
+            host.program_override.set(codex).expect("Codex fixture");
+            let request = LaunchRequest {
+                thread_id: "cloud".into(),
+                agent: SessionAgent::Codex,
+                cwd: dir.clone(),
+                model: Some("gpt-example".into()),
+                via: Via::Nexus,
+                required_payer: None,
+                provider: None,
+                account_dir: None,
+                args: Vec::new(),
+                scope: format!("{gateway}|acme").into(),
+                prompt_counts: None,
+                memory_sharing: nexus_agent_memory::Sharing::Off,
+            };
+            let launch = host.launch(request).await.expect("cloud Codex launch");
+            assert_eq!(
+                launch.attribution.expect("cloud attribution").configured_mcp,
+                Some(vec!["nexus".to_owned()])
+            );
+            assert!(!launch.spawn.env.contains_key(nexus_workbench::mcp_servers::APP_TOKEN_VAR));
+            assert!(!launch.spawn.env.contains_key(nexus_workbench::mcp_servers::APP_ADDRESS_VAR));
+            let output = process::async_command(&launch.spawn.program)
+                .args(launch.spawn.args)
+                .env_clear()
+                .envs(launch.spawn.env)
+                .current_dir(launch.spawn.cwd)
+                .output()
+                .await
+                .expect("fake Codex output");
+            assert!(output.status.success());
+            let args = String::from_utf8(output.stdout).expect("fake Codex arguments");
+            assert!(args.contains("mcp_servers.nexus="), "{args}");
+            assert!(!args.contains("nexus_browser"), "{args}");
+            assert!(!args.contains(r#"web_search="disabled""#), "{args}");
+
+            server.abort();
             let _ = std::fs::remove_dir_all(&dir);
         });
     }

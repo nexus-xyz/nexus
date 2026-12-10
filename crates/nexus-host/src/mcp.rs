@@ -29,7 +29,7 @@ pub(crate) fn with_redaction(
         .or_default()
         .insert(REDACTION_DIR_ENV.into(), directory.to_string_lossy().into_owned());
 }
-pub(crate) const REDACT_CALL: &str = "host_redact_mcp_body";
+pub(crate) use nexus_credentials::host_socket::REDACT_CALL;
 
 /// Serves one of the app's tools when `args` start one of them, and answers its exit code; `None` otherwise.
 pub fn serve(args: &[String]) -> Option<i32> {

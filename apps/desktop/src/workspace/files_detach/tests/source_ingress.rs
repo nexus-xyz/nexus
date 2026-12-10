@@ -141,21 +141,56 @@ fn ide_selected_code_appends_to_the_existing_draft_and_reopens_chat(cx: &mut Tes
     });
 }
 
+/// The IDE's terminal: its own panel, or the bottom panel when that is on.
+fn ide_shell(
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> Option<Entity<crate::side::terminals::TerminalSet>> {
+    workspace.read_with(cx, |workspace, _| {
+        workspace.bottom_terminal().or(workspace.ide_terminal()).cloned()
+    })
+}
+
+fn set_bottom_panel(workspace: &Entity<Workspace>, on: bool, cx: &mut VisualTestContext) {
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.side.bottom_beta = on;
+        cx.notify();
+    });
+}
+
 #[gpui_kit::test]
 fn ide_terminal_selection_menu_appends_only_the_highlighted_output(cx: &mut TestAppContext) {
+    ide_terminal_selection_menu(cx, false);
+}
+
+#[gpui_kit::test]
+fn bottom_panel_selection_menu_appends_only_the_highlighted_output(cx: &mut TestAppContext) {
+    ide_terminal_selection_menu(cx, true);
+}
+
+fn ide_terminal_selection_menu(cx: &mut TestAppContext, bottom_panel: bool) {
     let _agents = crate::code_run::fixture_agents(vec![]);
     let probe = Probe::new();
     let source = SourceStore::new(&probe);
     let rpc = Rpc::default();
     let (workspace, _, cx) = setup(cx, &probe, &source, &rpc);
     isolate_navigation(&workspace, cx);
+    set_bottom_panel(&workspace, bottom_panel, cx);
     click("toggle-code-ide", cx);
-    click("toggle-ide-terminal", cx);
+    click(
+        if bottom_panel {
+            "toggle-bottom-panel"
+        } else {
+            "toggle-ide-terminal"
+        },
+        cx,
+    );
     seed_composer(&workspace, "Why did this fail?", cx);
 
     let shell = workspace.read_with(cx, |workspace, cx| {
         workspace
-            .ide_terminal()
+            .bottom_terminal()
+            .or(workspace.ide_terminal())
             .expect("integrated terminal")
             .read(cx)
             .fixture_active_shell()
@@ -202,15 +237,25 @@ fn seed_composer(workspace: &Entity<Workspace>, text: &str, cx: &mut VisualTestC
 
 #[gpui_kit::test]
 fn ide_project_opens_files_before_a_prompt_and_carries_them_into_its_session(cx: &mut TestAppContext) {
-    project_ide_handoff(cx, false);
+    project_ide_handoff(cx, false, false);
 }
 
 #[gpui_kit::test]
 fn ide_project_keeps_its_drafts_and_shell_when_the_session_uses_a_different_worktree(cx: &mut TestAppContext) {
-    project_ide_handoff(cx, true);
+    project_ide_handoff(cx, true, false);
 }
 
-fn project_ide_handoff(cx: &mut TestAppContext, different_worktree: bool) {
+#[gpui_kit::test]
+fn ide_project_carries_its_bottom_panel_into_its_session(cx: &mut TestAppContext) {
+    project_ide_handoff(cx, false, true);
+}
+
+#[gpui_kit::test]
+fn ide_project_keeps_its_bottom_panel_when_the_session_uses_a_different_worktree(cx: &mut TestAppContext) {
+    project_ide_handoff(cx, true, true);
+}
+
+fn project_ide_handoff(cx: &mut TestAppContext, different_worktree: bool, bottom_panel: bool) {
     use crate::workspace::{View, code_view::CodeView};
 
     const SESSION: &str = "first-ide-session";
@@ -232,6 +277,7 @@ fn project_ide_handoff(cx: &mut TestAppContext, different_worktree: bool) {
     let rpc = Rpc::default();
     let (workspace, _, cx) = setup(cx, &probe, &source, &rpc);
     isolate_navigation(&workspace, cx);
+    set_bottom_panel(&workspace, bottom_panel, cx);
     cx.simulate_resize(size(px(1240.), px(820.)));
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.projects = workspace.code.as_ref().unwrap().projects().unwrap();
@@ -261,10 +307,15 @@ fn project_ide_handoff(cx: &mut TestAppContext, different_worktree: bool) {
     let files = attached(&workspace, cx).expect("project Files");
     let editor = files.read_with(cx, |files, _| files.fixture_preview().expect("file chosen in project"));
     editor.update_in(cx, |editor, window, cx| editor.fixture_set_text(DRAFT, window, cx));
-    click("toggle-ide-terminal", cx);
-    let terminal = workspace.read_with(cx, |workspace, _| workspace.ide_terminal().unwrap().clone());
+    let (toggle, panel) = if bottom_panel {
+        ("toggle-bottom-panel", "bottom-panel")
+    } else {
+        ("toggle-ide-terminal", "ide-terminal-panel")
+    };
+    click(toggle, cx);
+    let terminal = ide_shell(&workspace, cx).unwrap();
     terminal.read_with(cx, |terminal, _| assert_eq!(terminal.dir(), &source.folder));
-    assert!(cx.debug_bounds("ide-terminal-panel").is_some());
+    assert!(cx.debug_bounds(panel).is_some());
 
     // Exercise the same pending and Created transitions without running a paid agent.
     let draft = workspace.update_in(cx, |workspace, window, cx| {
@@ -278,10 +329,7 @@ fn project_ide_handoff(cx: &mut TestAppContext, different_worktree: bool) {
     });
     draw(cx);
     assert_eq!(attached(&workspace, cx), Some(files));
-    assert_eq!(
-        workspace.read_with(cx, |workspace, _| workspace.ide_terminal().cloned()),
-        Some(terminal.clone())
-    );
+    assert_eq!(ide_shell(&workspace, cx), Some(terminal.clone()));
     workspace.update_in(cx, |workspace, _, cx| {
         assert!(workspace.pending_created(&draft, SESSION, cx));
         cx.notify();
@@ -291,7 +339,12 @@ fn project_ide_handoff(cx: &mut TestAppContext, different_worktree: bool) {
     let session_files = attached(&workspace, cx).expect("stored session Files");
     if different_worktree {
         assert!(session_files.read_with(cx, |files, _| files.fixture_preview().is_none()));
-        assert!(workspace.read_with(cx, |workspace, _| workspace.ide_terminal().is_none()));
+        if bottom_panel {
+            // The project's layout keeps the panel; it shows the session worktree's own shell.
+            assert_ne!(ide_shell(&workspace, cx), Some(terminal.clone()));
+        } else {
+            assert!(ide_shell(&workspace, cx).is_none());
+        }
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.open_new_code_in(source.project.clone(), window, cx)
         });
@@ -302,10 +355,7 @@ fn project_ide_handoff(cx: &mut TestAppContext, different_worktree: bool) {
     editor.read_with(cx, |editor, cx| {
         assert_eq!(editor.fixture_buffer(cx).as_deref(), Some(DRAFT))
     });
-    assert_eq!(
-        workspace.read_with(cx, |workspace, _| workspace.ide_terminal().cloned()),
-        Some(terminal)
-    );
+    assert_eq!(ide_shell(&workspace, cx), Some(terminal));
 }
 
 #[gpui_kit::test]
@@ -520,6 +570,7 @@ fn ide_terminal_opens_a_project_shell_and_resizes_with_the_files_tree(cx: &mut T
     let rpc = Rpc::default();
     let (workspace, _, cx) = setup(cx, &probe, &source, &rpc);
     isolate_navigation(&workspace, cx);
+    set_bottom_panel(&workspace, false, cx);
     let shortcut = "ctrl-`";
     cx.update(|_, cx| {
         cx.bind_keys([KeyBinding::new(
@@ -544,6 +595,7 @@ fn ide_terminal_opens_a_project_shell_and_resizes_with_the_files_tree(cx: &mut T
     click("toggle-ide-terminal", cx);
     draw(cx);
     assert!(cx.debug_bounds("side-pane").is_none());
+    assert!(cx.debug_bounds("bottom-panel").is_none(), "the bottom panel is off");
     let terminal = cx.debug_bounds("ide-terminal-panel").expect("integrated terminal");
     let surface = cx.debug_bounds("terminal-surface").expect("the shell itself");
     let editor = cx.debug_bounds("ide-editor").expect("files stay in view");
@@ -619,6 +671,118 @@ fn ide_terminal_opens_a_project_shell_and_resizes_with_the_files_tree(cx: &mut T
     click("toggle-code-ide", cx);
     draw(cx);
     assert_eq!(cx.debug_bounds("ide-terminal-panel"), Some(taller));
+}
+
+#[gpui_kit::test]
+fn bottom_panel_opens_a_project_shell_in_the_ide_and_resizes_with_the_files_tree(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let source = SourceStore::new(&probe);
+    let rpc = Rpc::default();
+    let (workspace, _, cx) = setup(cx, &probe, &source, &rpc);
+    isolate_navigation(&workspace, cx);
+    set_bottom_panel(&workspace, true, cx);
+    let shortcut = "ctrl-`";
+    cx.update(|_, cx| {
+        cx.bind_keys([KeyBinding::new(
+            shortcut,
+            crate::workspace::ToggleTerminal,
+            Some("Workspace"),
+        )]);
+    });
+    cx.simulate_resize(size(px(1320.), px(840.)));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_in_files("hello.rs".into(), None, window, cx);
+    });
+    click("toggle-code-ide", cx);
+    // The Workbench's Terminal opens the bottom panel; the Workbench stays closed.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.pick_tool(crate::workspace::side_pane::Tool::Terminal, window, cx);
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("side-pane").is_none());
+    let chat = cx.debug_bounds("ide-chat").unwrap();
+    let terminal = cx.debug_bounds("bottom-panel").expect("integrated terminal");
+    let surface = cx.debug_bounds("terminal-surface").expect("the shell itself");
+    let editor = cx.debug_bounds("ide-editor").expect("files stay in view");
+    let explorer = cx.debug_bounds("ide-explorer").expect("file tree beside editor");
+    assert!(editor.bottom() <= terminal.top() && terminal.right() <= chat.left());
+    assert!(surface.size.height > px(150.) && surface.bottom() <= terminal.bottom());
+    assert_eq!(cx.debug_bounds("ide-chat"), Some(chat));
+    let set = workspace.read_with(cx, |workspace, _| workspace.bottom_terminal().unwrap().clone());
+    cx.update(|window, cx| {
+        assert_eq!(set.read(cx).dir(), &source.folder);
+        assert!(set.read(cx).contains_focus(window, cx));
+    });
+
+    drag_divider(cx, "ide-explorer-resize", point(px(100.), px(12.)));
+    let wider = cx.debug_bounds("ide-explorer").unwrap();
+    let editor = cx.debug_bounds("ide-editor").unwrap();
+    assert!(
+        wider.size.width >= explorer.size.width + px(94.),
+        "{explorer:?} -> {wider:?}"
+    );
+    assert!(wider.right() <= editor.left() && editor.size.width > px(0.));
+    assert_eq!(cx.debug_bounds("bottom-panel"), Some(terminal));
+    assert_eq!(cx.debug_bounds("ide-chat"), Some(chat));
+
+    drag_divider(cx, "bottom-panel-resize", point(px(12.), px(-56.)));
+    let taller = cx.debug_bounds("bottom-panel").unwrap();
+    assert!(
+        taller.size.height >= terminal.size.height + px(50.),
+        "{terminal:?} -> {taller:?}"
+    );
+    assert_eq!(cx.debug_bounds("ide-chat"), Some(chat));
+
+    cx.simulate_keystrokes(shortcut);
+    draw(cx);
+    assert!(cx.debug_bounds("bottom-panel").is_none());
+    cx.simulate_keystrokes(shortcut);
+    draw(cx);
+    assert_eq!(cx.debug_bounds("bottom-panel"), Some(taller));
+    assert_eq!(
+        workspace.read_with(cx, |workspace, _| workspace.bottom_terminal().cloned()),
+        Some(set.clone())
+    );
+    click("new-bottom-terminal", cx);
+    draw(cx);
+    assert_eq!(set.read_with(cx, |set, cx| set.listed(cx).len()), 2);
+
+    click("toggle-ide-files", cx);
+    draw(cx);
+    assert!(cx.debug_bounds("ide-explorer").is_none());
+    assert!(cx.debug_bounds("ide-explorer-resize").is_none());
+    assert_eq!(cx.debug_bounds("ide-editor").unwrap().left(), px(0.));
+    assert_eq!(cx.debug_bounds("ide-chat"), Some(chat));
+    click("toggle-ide-chat", cx);
+    draw(cx);
+    assert!(cx.debug_bounds("ide-chat").is_none());
+    assert!(cx.debug_bounds("ide-explorer").is_none());
+    assert!(cx.debug_bounds("bottom-panel").unwrap().size.width > taller.size.width);
+
+    click("toggle-ide-chat", cx);
+    click("toggle-ide-files", cx);
+    draw(cx);
+    assert_eq!(cx.debug_bounds("ide-explorer").unwrap().size.width, wider.size.width);
+    assert_eq!(cx.debug_bounds("ide-chat"), Some(chat));
+    assert_eq!(cx.debug_bounds("bottom-panel"), Some(taller));
+    assert_eq!(
+        workspace.read_with(cx, |workspace, _| workspace.bottom_terminal().cloned()),
+        Some(set.clone())
+    );
+
+    // The bottom panel is every layout's: it stays under the session when the IDE closes, at the same height.
+    click("toggle-code-ide", cx);
+    draw(cx);
+    let session = cx.debug_bounds("bottom-panel").expect("the panel stays");
+    assert_eq!(session.size.height, taller.size.height);
+    assert_eq!(
+        workspace.read_with(cx, |workspace, _| workspace.bottom_terminal().cloned()),
+        Some(set)
+    );
+    click("toggle-code-ide", cx);
+    draw(cx);
+    assert_eq!(cx.debug_bounds("bottom-panel"), Some(taller));
 }
 
 #[gpui_kit::test]

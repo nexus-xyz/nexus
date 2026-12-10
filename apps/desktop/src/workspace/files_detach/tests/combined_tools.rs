@@ -182,6 +182,15 @@ fn files_native_return_after_source_close_keeps_browser_alive_then_both_share_th
 
 #[gpui_kit::test]
 fn both_return_tickets_survive_internal_navigation_and_restore_once_in_real_render(cx: &mut TestAppContext) {
+    both_return_tickets_survive(cx, false);
+}
+
+#[gpui_kit::test]
+fn both_return_tickets_survive_internal_navigation_with_the_bottom_panel_on(cx: &mut TestAppContext) {
+    both_return_tickets_survive(cx, true);
+}
+
+fn both_return_tickets_survive(cx: &mut TestAppContext, bottom_panel: bool) {
     let _agents = crate::code_run::fixture_agents(vec![]);
     let probe = Probe::new();
     let source = SourceStore::new(&probe);
@@ -194,8 +203,10 @@ fn both_return_tickets_survive_internal_navigation_and_restore_once_in_real_rend
         workspace.browser_detach_key(THREAD, cx).expect("original Browser key")
     });
     let source_window = workspace.update_in(cx, |workspace, window, cx| {
-        // Leaving the last attached tool may open the real Shell fallback. This fixture
-        // exercises its normal view construction without an OS PTY waking the test scheduler.
+        // Leaving the last attached tool may open the real Shell fallback; with the bottom panel on it opens none,
+        // since terminals live in that panel. Fixture views keep any shell from waking the test scheduler with an OS
+        // PTY.
+        workspace.side.bottom_beta = bottom_panel;
         workspace.fixture_terminal_views();
         assert_eq!(workspace.fixture_private_terminal_count(), 0);
         workspace.new_chat(window, cx);
@@ -203,10 +214,18 @@ fn both_return_tickets_survive_internal_navigation_and_restore_once_in_real_rend
     });
     draw(source_window, cx);
     workspace.read_with(cx, |workspace, _| {
-        assert!(
-            workspace.fixture_private_terminal_count() > 0,
-            "the actual Chat-route fallback constructed an isolated terminal view"
-        );
+        if bottom_panel {
+            assert_eq!(
+                workspace.fixture_private_terminal_count(),
+                0,
+                "the Chat route starts no shell in the Workbench"
+            );
+        } else {
+            assert!(
+                workspace.fixture_private_terminal_count() > 0,
+                "the actual Chat-route fallback constructed an isolated terminal view"
+            );
+        }
     });
     let pending_seen = Rc::new(Cell::new(false));
     let observed = pending_seen.clone();

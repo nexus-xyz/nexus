@@ -2,6 +2,7 @@
 //! Notifications and Shortcuts, Keys and Account. Appearance is this computer's (`paths::AppSettings`); notification
 //! channels and API keys live on Gateway. The shell around them, its nav and its stacked pages are `settings_shell.rs`.
 
+use crate::pages::PageExt as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
@@ -350,8 +351,45 @@ impl Workspace {
                     .fields
                     .field("agent-logos", self.render_agent_logos(palette, cx), None, cx),
             )
+            .child(self.settings.shell.fields.field(
+                "minimal-composer",
+                self.render_minimal_composer(palette, cx),
+                None,
+                cx,
+            ))
+            .child(
+                self.settings
+                    .shell
+                    .fields
+                    .field("show-replies", self.render_show_replies(palette, cx), None, cx),
+            )
             .child(self.render_chat_width(palette, cx))
             .child(self.render_privacy(account, palette, cx))
+    }
+
+    /// "Show replies" (`show_replies.rs`): a pick is saved here and goes to the session core at once.
+    fn render_show_replies(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity().downgrade();
+        super::show_replies::render(
+            self.row_status_tag(super::show_replies::ANCHOR, palette),
+            self.row_failure(super::show_replies::ANCHOR),
+            palette,
+            move |mode, _, cx| {
+                this.update(cx, |this, cx| {
+                    let status = match super::show_replies::save(mode, cx) {
+                        Ok(settings) => {
+                            this.settings_saved(&settings);
+                            crate::desktop_settings::Changed::publish(&settings, cx);
+                            RowStatus::Saved(std::time::Instant::now())
+                        }
+                        Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
+                    };
+                    this.set_row_status(super::show_replies::ANCHOR, status, cx);
+                })
+                .ok();
+            },
+            cx,
+        )
     }
 
     /// Language (`ui/i18n.rs`): the interface's language, or the computer's. Kept on this computer, in `settings.json`.
@@ -571,6 +609,46 @@ impl Workspace {
             );
         v_flex().child(row).children(
             self.row_failure("agent-logos")
+                .map(|why| error_line(why, palette).mt(px(6.))),
+        )
+    }
+
+    /// Minimal composer: the composer keeps one line, with its chips in a strip under the box (`composer_strip.rs`).
+    /// Off, the classic box: the text over a toolbar with the chips. Kept on this computer. The whole window draws
+    /// again, so every composer changes at once.
+    fn render_minimal_composer(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let on = crate::paths::minimal_composer();
+        let row = h_flex()
+            .pt(px(14.))
+            .gap(px(16.))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(2.))
+                    .child(div().text_size(px(13.)).child(tr("Minimal composer")))
+                    .child(note(
+                        tr("One line to type in, with the project, model and usage under it. Off: the classic box with its toolbar."),
+                        palette,
+                    )),
+            )
+            .children(self.row_status_tag("minimal-composer", palette))
+            .child(
+                ui::switch("settings-minimal-composer", on, false, palette).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        let status = match crate::paths::save_minimal_composer(!on) {
+                            Ok(()) => RowStatus::Saved(std::time::Instant::now()),
+                            Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
+                        };
+                        this.set_row_status("minimal-composer", status, cx);
+                        // The composer draws in a view of its own: it draws again for the new style.
+                        this.composer.edit(cx, |_, cx| cx.notify());
+                        window.refresh();
+                    },
+                )),
+            );
+        v_flex().child(row).children(
+            self.row_failure("minimal-composer")
                 .map(|why| error_line(why, palette).mt(px(6.))),
         )
     }

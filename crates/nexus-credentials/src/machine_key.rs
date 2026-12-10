@@ -12,6 +12,9 @@ pub const CREDENTIALS_FILE: &str = "credentials";
 pub const CREDENTIALS_PATH: &str = "~/.nexus/host/credentials";
 pub const CLI_CONFIG_PATH: &str = "run/nexus-cli.json";
 pub const CLI_CONFIG_ENV: &str = "NEXUS_CONFIG";
+/// The field of the CLI config at [`CLI_CONFIG_PATH`] that names the host's folder when the host redacts the CLI's
+/// writes ([`crate::host_socket::REDACT_CALL`]). Absent: the CLI sends its writes as they are.
+pub const CLI_REDACTION_FIELD: &str = "hostRedaction";
 pub const OPENCODE_KEY_ENV: &str = "NEXUS_OPENCODE_API_KEY";
 pub const CLOUD_TOOLS_ENV: &str = "NEXUS_MCP_TOKEN";
 

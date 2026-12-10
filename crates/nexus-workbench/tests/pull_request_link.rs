@@ -170,6 +170,7 @@ fn an_older_sessions_one_link_joins_the_list_first() {
         pull_request: Some(FIRST.into()),
         pull_requests: Vec::new(),
         review: None,
+        changes: None,
     };
     assert_eq!(worktree.pulls(), vec![FIRST]);
     worktree.add_pull(SECOND);

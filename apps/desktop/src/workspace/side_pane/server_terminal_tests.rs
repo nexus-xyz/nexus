@@ -173,7 +173,32 @@ fn a_project_command_on_a_server_session_runs_in_a_shell_there(cx: &mut TestAppC
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.run_in_side_terminal("npm run dev", Some("Dev server"), window, cx);
         assert!(workspace.side.open && workspace.side.tool == Tool::Terminal);
+        assert!(workspace.bottom_terminal().is_none(), "the bottom panel is off");
         let set = workspace.side.terminal().cloned().expect("the server's terminals");
+        assert!(set.read(cx).on_a_server());
+        // The open Workbench already had a shell there; the command gets a terminal of its own beside it.
+        assert_eq!(
+            set.read(cx).listed(cx).last(),
+            Some(&("Dev server".to_string(), Some("npm run dev".to_string())))
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn a_project_command_on_a_server_session_runs_in_the_bottom_panel_when_it_is_on(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(Some("box"), opens, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.side.bottom_beta = true;
+        workspace.run_in_side_terminal("npm run dev", Some("Dev server"), window, cx);
+        let set = workspace
+            .bottom_terminal()
+            .cloned()
+            .expect("the server's terminals, in the bottom panel");
+        assert!(set.read(cx).on_a_server());
+        assert!(
+            !workspace.side.showing(Tool::Terminal),
+            "the shell moved out of the Workbench"
+        );
         // The open Workbench already had a shell there; the command gets a terminal of its own beside it.
         assert_eq!(
             set.read(cx).listed(cx).last(),

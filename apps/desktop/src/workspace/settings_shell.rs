@@ -11,6 +11,7 @@
 //! Keys: Ctrl+, (⌘, on macOS) opens Settings, with the keys in the search field. In the nav, ↑ and ↓ move, Enter opens and / goes to search. In search,
 //! ↑ and ↓ pick a result, Enter opens it and Esc clears the search. Another Esc returns to the app.
 
+use crate::pages::PageExt as _;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -230,7 +231,7 @@ impl Workspace {
         // The system's reduce transparency may have changed since launch: read it again, and the windows follow after
         // this event (this window is busy until then).
         if entering && crate::frost::read_system() {
-            cx.defer(crate::frost::apply);
+            cx.defer(crate::windows::apply_frost);
         }
         let dest = section.dest();
         let shown: Vec<SettingsSection> = if dest.sections().contains(&section) {
@@ -1703,7 +1704,7 @@ impl Workspace {
             return;
         }
         if id.is_assistant_view() {
-            self.open_assistant_view(id, None, window, cx);
+            self.open_assistant_view(id, window, cx);
             return;
         }
         let built = match self.page_ctx(cx) {

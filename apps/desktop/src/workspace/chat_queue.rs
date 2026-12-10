@@ -169,6 +169,8 @@ impl Workspace {
 
     /// The chat's answer to `turn` ended: the queue sends its next message, or holds.
     pub(super) fn chat_answer_ended(&mut self, turn: u64, outcome: Outcome, cx: &mut Context<Self>) {
+        // A spoken turn waiting on this answer hears it (`chat_voice.rs`).
+        super::chat_voice::answer_ended(self, turn, cx);
         let key = self.queue_key(cx);
         let next = super::live_chat::settle_receipt(
             &mut self.chat_queue.queues,
@@ -304,9 +306,9 @@ impl Workspace {
             } else {
                 format!("{current}\n\n{text}")
             };
-            self.composer
-                .text
-                .update(cx, |input, cx| input.set_value(merged, window, cx));
+            self.composer.text.update(cx, |input, cx| {
+                input.set_value(super::slash::mention::pills::content(&merged), window, cx)
+            });
         }
     }
 

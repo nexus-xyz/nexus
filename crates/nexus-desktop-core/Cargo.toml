@@ -30,7 +30,7 @@ keyring = "=4.2.0"
 zeroize = "=1.9.1"
 # The OS's config folder (src/settings.rs `config_dir`).
 dirs = "=7.0.0"
-# The agent API's base URL and the links a reply carries (src/agent.rs).
+# The agent API's base URL and the links a reply carries (nexus-desktop-models' src/agent.rs).
 url = "=2.5.9"
 # The organization's notifications loop (src/path_notices.rs): its waits, its lock and its wake-up.
 tokio = { version = "=1.53.3", features = ["macros", "sync", "time"] }

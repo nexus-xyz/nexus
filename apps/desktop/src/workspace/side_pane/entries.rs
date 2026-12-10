@@ -148,7 +148,10 @@ impl Workspace {
         match entry {
             Entry::Tab(Tab::Tool(tool)) => crate::key_bindings::keystroke(tool.shortcut_id()),
             Entry::Tab(Tab::SideChat) => crate::key_bindings::keystroke("tool-side-chat"),
-            Entry::NewTerminal => Some(shortcut_label::NEW_TERMINAL.into()),
+            // With the bottom panel on, ⇧⌃` maximizes it, and New terminal has no key.
+            Entry::NewTerminal => {
+                (!crate::services::config::bottom_panel_enabled()).then(|| shortcut_label::NEW_TERMINAL.into())
+            }
         }
     }
 

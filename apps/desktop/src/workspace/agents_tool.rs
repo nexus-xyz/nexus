@@ -15,11 +15,12 @@ mod loading;
 #[path = "crew_map.rs"]
 mod map;
 mod mini_map;
-mod model;
+pub(super) mod model;
 mod needs_card;
 mod render;
 mod rows;
 mod side_chats;
+mod subsession_controls;
 use gpui_kit::component::text::TextViewState;
 use std::sync::{
     Arc,
@@ -80,6 +81,9 @@ pub(super) struct AgentsTool {
     markdown: std::collections::HashMap<i64, (String, Entity<TextViewState>)>,
     /// The row whose last steps show under it (Space).
     peek: Option<String>,
+    /// Each waiting subsession's open approvals, by session id, read from its own log a part at a time: its "Needs you"
+    /// card answers a tool request in place (`needs_card.rs`).
+    linked_asks: std::collections::HashMap<String, crew_fold::LinkedAsks>,
 }
 
 impl AgentsTool {
@@ -131,8 +135,26 @@ impl AgentsTool {
             open_tools: Default::default(),
             markdown: Default::default(),
             peek: None,
+            linked_asks: Default::default(),
         }
     }
+}
+
+/// The subsessions whose open approvals the next read takes: the ones waiting on the person in `crew`, with where
+/// each one's log was read up to.
+fn waiting_subsessions(
+    crew: Option<&Crew>,
+    asks: &std::collections::HashMap<String, crew_fold::LinkedAsks>,
+) -> Vec<(String, i64)> {
+    crew.map(|crew| {
+        crew.nodes
+            .iter()
+            .filter(|node| node.kind == AgentKind::Linked && node.status == AgentStatus::Needs)
+            .filter_map(|node| node.id.strip_prefix("session:"))
+            .map(|id| (id.to_string(), asks.get(id).map_or(0, |asks| asks.after)))
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 fn status(node: &AgentNode) -> &'static str {
@@ -268,6 +290,21 @@ impl Workspace {
                 runs.call("wb_overview", json!({})),
             )
         });
+        // A waiting subsession's own log, from where it was read up to: what its card answers in place.
+        let asks_before = self.side.agents.as_ref().unwrap().linked_asks.clone();
+        let ask_reads: Vec<_> = runs
+            .as_ref()
+            .map(|runs| {
+                let state = self.side.agents.as_ref().unwrap();
+                waiting_subsessions(state.crew.as_ref(), &state.linked_asks)
+                    .into_iter()
+                    .map(|(child, after)| {
+                        let read = runs.call("wb_thread_events", json!({"threadId": child, "afterSeq": after}));
+                        (child, read)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let state = self.side.agents.as_mut().unwrap();
         state.loading = true;
         let old = state.events.clone();
@@ -315,9 +352,19 @@ impl Workspace {
                     folds.push(&new);
                     folds.crew().clone()
                 };
+                // A read that fails leaves that subsession's asks as they were.
+                let mut asks = asks_before;
+                for (child, read) in ask_reads {
+                    if let Ok(Ok(value)) = read.await
+                        && let Ok(events) = serde_json::from_value::<Vec<StoredEvent>>(value)
+                    {
+                        asks.entry(child).or_default().push(&events);
+                    }
+                }
                 let crew = crew
                     .with_linked_sessions(summary.as_ref(), &summaries)
-                    .with_outside_children(&outside);
+                    .with_outside_children(&outside)
+                    .with_linked_needs(&asks);
                 let events = if new.is_empty() {
                     old
                 } else {
@@ -333,7 +380,7 @@ impl Workspace {
                     ),
                     None => None,
                 };
-                Ok::<_, String>((events, crew, summary, side_chats, output))
+                Ok::<_, String>((events, crew, summary, side_chats, output, asks))
             };
             read.await
         });
@@ -347,9 +394,10 @@ impl Workspace {
                 state.read_at = Some(Instant::now());
                 state.next = Instant::now() + every;
                 match result {
-                    Ok((events, crew, summary, side_chats, output)) => {
+                    Ok((events, crew, summary, side_chats, output, asks)) => {
                         let changed = !Arc::ptr_eq(&state.events, &events);
                         state.events = events;
+                        state.linked_asks = asks;
                         let now = Instant::now();
                         state
                             .arriving
@@ -411,6 +459,40 @@ impl Workspace {
         }
     }
 
+    /// Show subsession `child` in its parent's Workbench, in the Overview tab's detail for its node, beside the parent's
+    /// conversation (`subsession_view.rs`). A session with no parent the app lists opens full size instead.
+    pub(in crate::workspace) fn open_subsession_beside(
+        &mut self,
+        child: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self
+            .session_by_id(child)
+            .and_then(super::subsession_view::beside)
+            .filter(|target| self.session_by_id(&target.parent).is_some());
+        let Some(target) = target else {
+            self.open_code(child, window, cx);
+            return;
+        };
+        self.open_code(&target.parent, window, cx);
+        // Navigation can refuse to leave the open screen: then nothing is shown beside it.
+        if !matches!(&self.view, View::Code(view) if view.id == target.parent) {
+            return;
+        }
+        self.inspect_subagent(target.node, window, cx);
+    }
+
+    /// Stop subsession `child` and the ones it started (`wb_stop`, the halt only the person clears), from its head in
+    /// the Overview tab.
+    pub(in crate::workspace) fn stop_subsession(&mut self, child: &str, cx: &mut Context<Self>) {
+        match self.runs(child) {
+            Some(runs) => runs.stop(child.to_string()),
+            None => self.refuse_read_only(cx),
+        }
+        cx.notify();
+    }
+
     /// Open details within Agents, without replacing the conversation or resizing the pane.
     fn open_agent_detail(&mut self, id: String, cx: &mut Context<Self>) {
         if let Some(state) = &mut self.side.agents {
@@ -453,6 +535,15 @@ impl Workspace {
             state.pending_session = Some(session);
         }
         self.focus_composer(window, cx);
+    }
+
+    /// Whether the Overview tab shows node `id`'s detail, the conversation staying beside it.
+    #[cfg(test)]
+    pub(super) fn agent_panel_shows(&self, id: &str) -> bool {
+        self.side
+            .agents
+            .as_ref()
+            .is_some_and(|state| state.detail_in_pane && state.selected.as_deref() == Some(id))
     }
 
     pub(super) fn agent_panel_focused(&self, window: &Window, cx: &App) -> bool {

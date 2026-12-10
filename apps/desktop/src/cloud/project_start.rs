@@ -117,6 +117,8 @@ pub fn ask(start: &CloudStart, run: &ProjectRun) -> ProjectStart {
         project: run.id.clone(),
         agent: start.new.agent.as_str().to_string(),
         model: start.new.model.clone(),
+        permission_mode: start.new.permission_mode.clone(),
+        effort: start.new.effort,
         prompt: start.new.text.clone(),
         title: words::session_title(&start.new.text),
         key: run.key(&start.request_id),
