@@ -5,15 +5,20 @@
 //! The window checks again what the store's owner checked: the key is on the list and the value is one it takes. A
 //! value managed policy holds (`services/managed.rs`) is refused with `policy_locked`, as its Settings row shows "Set
 //! by your organization" and takes no click. A shared setting changes only while this build owns the store, as on its
-//! Settings page.
+//! Settings page; a saved change reaches the open App and Keep awake pages through `desktop_settings::Changed`.
+
+use std::time::Instant;
 
 use gpui_kit::*;
 use nexus_desktop_core::policy::Policy;
+use nexus_desktop_core::settings::Settings;
 use nexus_workbench::app_actions::settings::{self as allowed, Key};
 use nexus_workbench::linked::{OrchCode, OrchError};
 use serde_json::{Value, json};
 
+use super::settings_shell::RowStatus;
 use super::{ThemeChoice, Workspace};
+use crate::frost::{Frost, Transparency};
 
 /// One key's getter and setter in this window.
 struct Setting {
@@ -32,6 +37,57 @@ fn never(_: &Policy) -> bool {
 
 fn flag(value: &Value) -> Result<bool, String> {
     value.as_bool().ok_or_else(|| "It takes true or false.".to_string())
+}
+
+/// The Nexus app's shared `settings.json`, as last saved.
+fn shared() -> Settings {
+    crate::desktop_settings::load()
+}
+
+/// Save a change to the shared `settings.json` as the App page's switches do (`desktop_settings::update`, only while
+/// this build owns the store), then tell the workspace and every open Settings page (`desktop_settings::Changed`).
+fn save_shared(
+    workspace: &mut Workspace,
+    change: impl FnOnce(&mut Settings),
+    cx: &mut Context<Workspace>,
+) -> Result<(), String> {
+    let (settings, ()) = crate::desktop_settings::update(|settings| {
+        change(settings);
+        Ok(())
+    })?;
+    workspace.settings_saved(&settings);
+    crate::desktop_settings::Changed::publish(&settings, cx);
+    Ok(())
+}
+
+/// Transparency as `setting.get` tells it: the preset's name, or the Fine-tune values.
+fn transparency_value(frost: Frost) -> Value {
+    match frost.preset() {
+        Some(level) => json!(level.label().to_lowercase()),
+        None => json!({"see_through": f64::from(frost.see_through), "blur": f64::from(frost.blur)}),
+    }
+}
+
+/// A value [`Key::check`] kept for transparency, as the Settings page's presets and Fine-tune sliders set it.
+fn transparency_of(value: &Value) -> Option<Frost> {
+    match value {
+        Value::String(name) => Transparency::ALL
+            .into_iter()
+            .find(|level| level.label().eq_ignore_ascii_case(name))
+            .map(Frost::from),
+        Value::Object(fields) => {
+            let part = |name: &str| {
+                fields
+                    .get(name)
+                    .and_then(Value::as_f64)
+                    .map(|number| number.round().clamp(0., f64::from(Frost::MAX)) as u8)
+            };
+            part("see_through")
+                .zip(part("blur"))
+                .map(|(see_through, blur)| Frost::new(see_through, blur))
+        }
+        _ => None,
+    }
 }
 
 const SETTINGS: &[Setting] = &[
@@ -57,10 +113,95 @@ const SETTINGS: &[Setting] = &[
         locked: never,
     },
     Setting {
+        id: "transparency",
+        get: |_, _| transparency_value(crate::frost::chosen()),
+        set: |workspace, value, _, cx| {
+            let frost = transparency_of(value).ok_or("It takes opaque, frost, glass, or see_through and blur.")?;
+            workspace.set_frost(frost, cx);
+            Ok(())
+        },
+        locked: never,
+    },
+    Setting {
+        id: "text-size",
+        get: |_, _| json!((f64::from(gpui::ui_zoom()) * 100.).round() / 100.),
+        set: |_, value, _, cx| {
+            let zoom = value.as_f64().ok_or("It takes a number from 0.5 to 2.")?;
+            crate::zoom::set(zoom as f32, cx);
+            Ok(())
+        },
+        locked: never,
+    },
+    Setting {
+        id: "reduce-motion",
+        get: |_, _| json!(crate::paths::reduce_motion()),
+        set: |_, value, _, cx| crate::zoom::set_reduce_motion(flag(value)?, cx),
+        locked: never,
+    },
+    Setting {
+        id: "agent-logos",
+        get: |_, _| json!(crate::paths::agent_logos()),
+        set: |_, value, _, cx| {
+            crate::paths::save_agent_logos(flag(value)?)?;
+            // Every session row reads it while it draws, in every window.
+            cx.refresh_windows();
+            Ok(())
+        },
+        locked: never,
+    },
+    Setting {
+        id: "notifications",
+        get: |_, _| json!(nexus_desktop_core::notify_rules::sessions_on(&shared())),
+        set: |workspace, value, _, cx| {
+            let on = flag(value)?;
+            // Notifications' "Sessions" switch, through the state its page shows.
+            match workspace
+                .settings
+                .this_computer
+                .change(|settings| settings.session_notifications = Some(on))
+            {
+                Some(true) => {
+                    workspace.set_row_status("notify-sessions", RowStatus::Saved(Instant::now()), cx);
+                    Ok(())
+                }
+                Some(false) => Err("The settings file could not be saved.".into()),
+                None => Err(crate::desktop_settings::READ_ONLY.into()),
+            }
+        },
+        locked: never,
+    },
+    Setting {
         id: "open-at-login",
         get: |_, cx| json!(crate::prefs::launch_at_login(cx)),
         set: |_, value, _, cx| crate::prefs::set_launch_at_login(cx, flag(value)?),
         locked: |policy| policy.launch_at_login.is_some(),
+    },
+    Setting {
+        id: "follow-edits",
+        get: |_, _| json!(shared().follows_edits()),
+        set: |workspace, value, _, cx| {
+            let on = flag(value)?;
+            save_shared(workspace, |settings| settings.follow_edits = Some(on), cx)
+        },
+        locked: never,
+    },
+    Setting {
+        id: "archive-merged",
+        get: |_, _| json!(shared().archives_merged()),
+        set: |workspace, value, _, cx| {
+            let on = flag(value)?;
+            save_shared(workspace, |settings| settings.archive_merged = Some(on), cx)
+        },
+        locked: never,
+    },
+    Setting {
+        id: "keep-awake",
+        get: |_, _| json!(shared().keep_awake.unwrap_or(true)),
+        set: |workspace, value, _, cx| {
+            let on = flag(value)?;
+            save_shared(workspace, |settings| settings.keep_awake = Some(on), cx)
+        },
+        locked: never,
     },
 ];
 
@@ -116,6 +257,10 @@ pub(super) fn set(
             .map_err(|why| OrchError::new(OrchCode::Failed, format!("{id} did not change. {why}")))?;
     }
     let now = (setting.get)(workspace, cx);
+    if now != was {
+        // Its row says Saved, as after the person's own change.
+        workspace.set_row_status(key.id, RowStatus::Saved(Instant::now()), cx);
+    }
     Ok(json!({ "key": id, "value": now, "was": was, "changed": now != was }))
 }
 
@@ -135,15 +280,29 @@ mod tests {
     /// Each key is a Settings field's anchor, so `settings.open` reaches the row that shows it.
     #[test]
     fn each_key_is_a_settings_anchor() {
+        use super::super::settings_registry::{Dest, Visibility};
+        let anchors: Vec<&str> = Dest::ALL
+            .into_iter()
+            .flat_map(|dest| dest.fields(&Visibility::all()))
+            .map(|field| field.anchor)
+            .collect();
         for key in allowed::KEYS {
-            assert!(
-                super::super::settings_registry::resolve_field(&format!("/settings/preferences#{}", key.id)).is_some()
-                    || super::super::settings_registry::resolve_field(&format!("/settings/computer#{}", key.id))
-                        .is_some(),
-                "{} is no Settings anchor",
-                key.id
-            );
+            assert!(anchors.contains(&key.id), "{} is no Settings anchor", key.id);
         }
+    }
+
+    /// Transparency reads as its preset's name or its Fine-tune values, and either sets it back.
+    #[test]
+    fn transparency_is_a_preset_or_its_fine_tune_values() {
+        use super::{Frost, Transparency, transparency_of, transparency_value};
+        use serde_json::json;
+        assert_eq!(transparency_value(Transparency::Glass.frost()), json!("glass"));
+        assert_eq!(transparency_value(Frost::new(0, 30)), json!("opaque"));
+        let custom = Frost::new(85, 25);
+        assert_eq!(transparency_value(custom), json!({"see_through": 85.0, "blur": 25.0}));
+        assert_eq!(transparency_of(&transparency_value(custom)), Some(custom));
+        assert_eq!(transparency_of(&json!("frost")), Some(Transparency::Frost.frost()));
+        assert_eq!(transparency_of(&json!({"see_through": 85})), None);
     }
 
     #[test]
