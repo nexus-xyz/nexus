@@ -6,6 +6,7 @@
 //! the host's launch and the spawn, so no host changes for it. The side pane's browser tools become a
 //! second toolset here later.
 
+pub mod actions;
 pub mod grant;
 pub mod http;
 pub(crate) use http::{CREW_INSTRUCTIONS, REPORT_INSTRUCTIONS, TERMINAL_INSTRUCTIONS};
@@ -104,6 +105,7 @@ impl AppToolAccess {
             Self::Full => tools,
             Self::SubsessionsOnly => Toolsets {
                 terminal: false,
+                app: false,
                 ..tools
             },
             Self::ReportOnly => Toolsets {
@@ -112,6 +114,12 @@ impl AppToolAccess {
             },
         }
     }
+}
+
+/// Whether a run gets the app actions: Claude Code, Codex and the Nexus agent do. The ACP agents (Cursor, Grok,
+/// OpenCode, Antigravity) wait until each one's permission rules are checked for the two tools.
+fn grants_app_actions(tools: &AppTools) -> bool {
+    matches!(tools, AppTools::ClaudeOptions { .. } | AppTools::CodexOverride)
 }
 
 /// The tools available under this run's grant, as listed by the server.
@@ -126,6 +134,9 @@ pub(crate) fn definitions(
     }
     if toolsets.terminal {
         listed.extend(crate::terminal::definitions(steers_mid_turn));
+    }
+    if toolsets.app {
+        listed.extend(actions::definitions());
     }
     listed
 }
@@ -165,6 +176,10 @@ fn inject_tools(spawn: &mut Spawn, tools: AppTools, grant: &Grant, port: u16) ->
                         .iter()
                         .map(|name| format!("mcp__{SERVER}__{name}")),
                 );
+            }
+            // Pre-allowed: the policy gate in `do_app_action` decides what runs, as Codex's "approve" leaves it to.
+            if grant.toolsets.app {
+                allowed.extend(actions::NAMES.iter().map(|name| format!("mcp__{SERVER}__{name}")));
             }
             spawn.args.push(format!("--allowedTools={}", allowed.join(",")));
             if grant.toolsets.terminal && disallow_native_shell {
@@ -369,9 +384,12 @@ impl Workbench {
             crew: summary.orchestration && summary.depth < self.config().orchestration.depth(),
             report: summary.parent_thread_id.is_some(),
             terminal: self.config().terminal,
+            // The session the person talks to acts on the app, while its orchestration is on; a subsession reports
+            // to it instead.
+            app: summary.orchestration && summary.parent_thread_id.is_none() && grants_app_actions(&tools),
             ..Toolsets::default()
         });
-        if !toolsets.crew && !toolsets.report && !toolsets.terminal {
+        if !toolsets.crew && !toolsets.report && !toolsets.terminal && !toolsets.app {
             return;
         }
         let notice = |text: String| {
@@ -646,6 +664,42 @@ mod tests {
                 .iter()
                 .all(|arg| !arg.starts_with("--disallowedTools=") && !arg.contains(&grant.token))
         );
+    }
+
+    /// Claude Code pre-allows the two app tools and Codex approves them itself: the policy gate decides what runs.
+    #[test]
+    fn both_agents_run_the_app_tools_without_a_prompt_when_granted() {
+        for app in [false, true] {
+            let mut grant = grant();
+            grant.toolsets.app = app;
+            let mut claude = spawn(&["-p"], &[]);
+            inject(&mut claude, SessionAgent::Claude, &grant, 1);
+            let allowed = claude
+                .args
+                .iter()
+                .find_map(|arg| arg.strip_prefix("--allowedTools="))
+                .expect("Claude Code's allowance");
+            for name in actions::NAMES {
+                assert_eq!(
+                    allowed.split(',').any(|each| each == format!("mcp__{SERVER}__{name}")),
+                    app
+                );
+            }
+            let mut codex = spawn(&["app-server"], &[]);
+            inject(&mut codex, SessionAgent::Codex, &grant, 1);
+            assert!(codex.args[1].contains("default_tools_approval_mode=\"approve\""));
+            for name in actions::NAMES {
+                assert!(!codex.args[1].contains(name), "{name} asks in Codex");
+            }
+        }
+    }
+
+    #[test]
+    fn claude_codex_and_nexus_get_the_app_actions_and_acp_agents_wait() {
+        assert!(grants_app_actions(&harness(SessionAgent::Claude).app_tools()));
+        assert!(grants_app_actions(&harness(SessionAgent::Codex).app_tools()));
+        assert!(grants_app_actions(&harness(SessionAgent::Nexus).app_tools()));
+        assert!(!grants_app_actions(&AppTools::NotOffered));
     }
 
     #[test]

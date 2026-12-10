@@ -48,7 +48,7 @@ pub fn cloud_view(info: &CloudInfo, status: &Status, now: i64) -> StatusView {
             Some(
                 info.error
                     .clone()
-                    .unwrap_or_else(|| "The cloud provider says this machine broke.".into()),
+                    .unwrap_or_else(|| "This cloud machine stopped working. Try again.".into()),
             ),
             Some(Action::Retry),
         ),
@@ -299,46 +299,17 @@ const NOT_ENABLED: &str = "Cloud machines aren't turned on for this organization
 /// Why the person's role can't use cloud machines: any other 403.
 const ROLE: &str = "Your role in this organization can't use cloud machines. Ask an admin if you need one.";
 
-/// What a refused cloud call says: [`refusal`]'s words for Gateway's code, else the error's own words.
-pub fn refused(error: &nexus_cloud::Error) -> String {
-    let status = match error {
-        nexus_cloud::Error::Api { status, .. } => *status,
-        _ => 0,
-    };
-    error
-        .code()
-        .and_then(|code| refusal(status, code))
-        .map_or_else(|| error.to_string(), String::from)
-}
+pub use nexus_workbench::linked::cloud::words::refusal;
+use nexus_workbench::linked::cloud::words::start_refusal;
 
-/// What Gateway's refusal `code` (with HTTP `status`) says, for a start from a project or a repository and for a wake.
-/// None: a code with no words here, so the caller keeps Gateway's own text. No words about billing or plans: a member
-/// cannot change them.
-pub fn refusal(status: u16, code: &str) -> Option<&'static str> {
-    Some(match (status, code) {
-        (_, "github_connection_required") => "Connect GitHub in Nexus first, so the cloud can clone the project.",
-        (_, "project_archived") => "This project is archived, so it can't start cloud sessions.",
-        (_, "project_has_no_repos") => "This project has no repositories yet. Add one on its page first.",
-        (_, "repo_setup_unavailable") => "This project's setup can't run in the cloud yet.",
-        (_, "payer_unsupported") => {
-            "This Nexus runs cloud sessions on Nexus credits only. Pick them in the model menu."
-        }
-        (_, "project_id_unsupported") => "Projects are off on this Nexus, so the session can't start from one.",
-        (_, "invalid_agent" | "model_required" | "invalid_model") => {
-            "This agent or model can't run in the cloud. Pick another in the model menu."
-        }
-        (_, "cloud_daily_starts") => "You reached today's limit of cloud starts.",
-        (_, "cloud_machine_limit") => "You have as many cloud machines as your plan allows. End one first.",
-        (_, "cloud_trial_limit") => "Your organization runs one cloud machine at a time. Put the other one to sleep.",
-        (_, "cloud_trial_busy") => "Every free cloud machine is in use. Try again in a few minutes.",
-        (_, "payment_past_due") => "Your organization's payment is past due, so cloud sessions are paused.",
-        (_, "budget_exceeded") => "Your organization is over its budget, so a cloud machine can't start or wake.",
-        (_, "cloud_unavailable") => "Cloud machines aren't available on this Nexus yet.",
-        (_, "cloud_not_enabled") => NOT_ENABLED,
-        (403, _) => "Your role in this organization can't use cloud machines.",
-        (503, _) => "Cloud machines are having trouble right now.",
-        _ => return None,
-    })
+/// A start refusal keeps the remedy for the Gateway code. An unknown code uses the HTTP status.
+pub fn refused(error: &nexus_cloud::Error) -> String {
+    match error {
+        nexus_cloud::Error::Api { status, .. } => start_refusal(*status, error.code()).into(),
+        nexus_cloud::Error::OverBudget => start_refusal(402, error.code()).into(),
+        nexus_cloud::Error::NotFound => start_refusal(404, None).into(),
+        other => other.to_string(),
+    }
 }
 
 /// The one line Settings › Cloud shows instead of the checklist when cloud machines are unavailable.

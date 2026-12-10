@@ -87,6 +87,18 @@ impl Sidebar {
         }
         self.saved_folds = folds;
     }
+
+    /// Projects `ids` left the list (`project_delete.rs`): drop their fold, so the kept folds name no project that is
+    /// gone, and their expanded list and motion. A project added again later starts unfolded.
+    pub(super) fn forget_projects(&mut self, ids: &[String], cx: &mut gpui_kit::Context<Sidebar>) {
+        for id in ids {
+            self.set_project_fold(id, false, cx);
+            self.project_show_all.remove(id);
+            self.project_fold_motion.remove(id);
+            self.project_hover_motion.remove(id);
+        }
+        self.save_folds();
+    }
 }
 
 #[cfg(test)]

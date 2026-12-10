@@ -14,6 +14,7 @@ Update the list when a credential changes hands.
 File paths use the default host folder unless a path starts with `run/`.
 The `run/` path is relative to the host folder.
 The SSH key path is relative to Desktop's data folder.
+`vault.json` is relative to Desktop's config folder.
 The file mode applies on Unix.
 
 The shared model slot uses the session token when Gateway returns one.
@@ -30,6 +31,13 @@ OpenCode uses its own machine-key variable.
 Desktop provisions the person's GitHub token through GitHub CLI.
 Agents share the host's OS user, so they can read that login and use it through git.
 A person can set `GH_TOKEN` or `GITHUB_TOKEN` in `agent.env` by hand. Desktop writes only the Claude sign-in there.
+
+Desktop keeps the person's Gateway sign-in under the keychain service `xyz.nexus.desktop`, one entry per Gateway URL.
+On Linux it stays in the owner-only `vault.json`, unless `NEXUS_DESKTOP_LINUX_KEYRING` is on.
+Then it moves to the Secret Service, and the file is used only when no Secret Service answers.
+A local agent gets the sign-in only when Gateway gives it no session token or agent tools token.
+With `NEXUS_DESKTOP_AGENT_EMPTY_CLI_CONFIG` on, a local coding agent's `NEXUS_CONFIG` points at an empty config.
+Then `nexus` run by the agent does not use the key that `nexus auth login` saved.
 
 <!-- hand-outs:start -->
 - `machine-key`
@@ -105,6 +113,16 @@ A person can set `GH_TOKEN` or `GITHUB_TOKEN` in `agent.env` by hand. Desktop wr
   - Agent: env `NEXUS_MCP_APP_TOKEN`
   - Agent: env `NEXUS_MCP_LAUNCH_TOKEN`
   - Agent: env `NEXUS_BROWSER_TOKEN`
+- `desktop-sign-in`
+  - Custody: device keychain `<gateway-url>`
+  - Lifetime: until revoked
+  - Terms: none
+  - Device: keychain `<gateway-url>`
+  - Device: file `vault.json` (0600)
+  - Agent: env `ANTHROPIC_AUTH_TOKEN`
+  - Agent: env `NEXUS_API_KEY`
+  - Agent: env `NEXUS_OPENCODE_API_KEY`
+  - Agent: env `NEXUS_MCP_TOKEN`
 <!-- hand-outs:end -->
 
 ## Exclusions

@@ -11,9 +11,9 @@ use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::motion::{self, Tween};
-use crate::palette::Palette;
-use crate::workspace::code_block;
+use nexus_desktop_ui::code_block;
+use nexus_desktop_ui::motion::{self, Tween};
+use nexus_desktop_ui::palette::Palette;
 
 /// The corner's buttons and their gaps, as a code block's.
 const BUTTON: f32 = 24.;

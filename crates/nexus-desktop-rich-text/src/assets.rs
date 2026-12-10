@@ -5,13 +5,19 @@ use std::{
     sync::Mutex,
     time::Duration,
 };
-const HTML: &[u8] = include_bytes!("../../rich-text/assets/renderer.html");
-const CSP: &str = include_str!("../../rich-text/assets/renderer.csp");
+const HTML: &[u8] = include_bytes!("../../../apps/desktop/rich-text/assets/renderer.html");
+const CSP: &str = include_str!("../../../apps/desktop/rich-text/assets/renderer.csp");
 fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     match path {
         "/" => Some(("text/html; charset=utf-8", HTML)),
-        "/renderer.js" => Some(("text/javascript", include_bytes!("../../rich-text/assets/renderer.js"))),
-        "/renderer.css" => Some(("text/css", include_bytes!("../../rich-text/assets/renderer.css"))),
+        "/renderer.js" => Some((
+            "text/javascript",
+            include_bytes!("../../../apps/desktop/rich-text/assets/renderer.js"),
+        )),
+        "/renderer.css" => Some((
+            "text/css",
+            include_bytes!("../../../apps/desktop/rich-text/assets/renderer.css"),
+        )),
         _ => None,
     }
 }
