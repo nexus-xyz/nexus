@@ -4,7 +4,7 @@
 
 use serde_json::Value;
 
-use crate::model::text;
+use nexus_desktop_services::model::text;
 
 /// Gateway's notification groups, as the Inbox names them (`GROUP_LABELS`).
 pub fn group_label(group: &str) -> &'static str {
@@ -153,7 +153,7 @@ impl Target {
             Target::Artifact(_) | Target::Code(_) => None,
             Target::Viewer(id) => Some(format!("{site}/a/{id}")),
             Target::Org(path) => Some(match org {
-                Some(org) => crate::pages::org_url(site, org, path),
+                Some(org) => nexus_desktop_core::web_url::org_url(site, org, path),
                 None => format!("{site}/app"),
             }),
             Target::Approval(id) => Some(format!("{site}/app/approvals/{id}")),
@@ -517,7 +517,7 @@ fn sort_key(entry: &Entry) -> i64 {
     entry
         .at_ms
         .map(|ms| ms / 1000)
-        .or_else(|| crate::library::chrono_lite::parse(&entry.at))
+        .or_else(|| nexus_desktop_services::library::chrono_lite::parse(&entry.at))
         .unwrap_or(0)
 }
 
