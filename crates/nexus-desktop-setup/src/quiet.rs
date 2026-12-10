@@ -6,10 +6,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{FixKey, Fixer, SetupLine, Tone};
-use crate::palette::Palette;
+use nexus_desktop_ui::palette::Palette;
 
 /// The link lives in the ui crate; this path keeps it where it was.
-pub use crate::ui::note_link::link;
+pub use nexus_desktop_ui::note_link::link;
 
 /// A line nobody in the app can fix: its icon (info, or a lock for a managed setting) and quiet text, no button.
 pub fn info_line(

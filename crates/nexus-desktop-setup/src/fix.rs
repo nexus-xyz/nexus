@@ -6,7 +6,7 @@ use std::rc::Rc;
 use gpui_kit::{App, SharedString, Window};
 use nexus_workbench::event::SessionAgent;
 
-use crate::pages::PageId;
+use nexus_desktop_models::page_id::PageId;
 
 /// The sign-in a fix starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
