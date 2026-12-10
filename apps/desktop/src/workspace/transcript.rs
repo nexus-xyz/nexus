@@ -11,6 +11,7 @@ use gpui_kit::component::{IconName, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+mod settled_row;
 mod view;
 pub(super) use view::ChatTranscript;
 
@@ -62,6 +63,11 @@ impl ChatList {
             tail: 0,
             minimap: Default::default(),
         }
+    }
+
+    /// What changes the height of the message at `ix`, as the list last measured it (`settled_row.rs`).
+    pub(super) fn shape_key(&self, ix: usize) -> Option<u64> {
+        self.shape.get(ix).map(|(_, key)| *key)
     }
 
     /// Bring the list up to date with the messages: only the ones from the first that changed are measured again. A
