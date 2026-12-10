@@ -188,11 +188,11 @@ pub fn from_probe(answer: &nexus_client::Result<Value>) -> Option<Mode> {
     }
 }
 
-/// The saved mode's key: the Gateway, the person (else the API key's user) and the organization. None while the
-/// account names nobody.
-pub fn scope(gateway: &str, account: &crate::gateway::Account) -> Option<String> {
-    let person = account.person_id.as_deref().or(account.user_id.as_deref())?;
-    Some(format!("{}|{person}|{}", gateway.trim_end_matches('/'), account.org))
+/// The saved mode's key: the Gateway, the person (else the API key's user) and the organization, from the account's
+/// `person_id`, `user_id` and `org`. None while the account names nobody.
+pub fn scope(gateway: &str, person_id: Option<&str>, user_id: Option<&str>, org: &str) -> Option<String> {
+    let person = person_id.or(user_id)?;
+    Some(format!("{}|{person}|{org}", gateway.trim_end_matches('/')))
 }
 
 /// The one quiet line in Local mode. `org` is the organization's display name.
@@ -315,25 +315,15 @@ mod tests {
 
     #[test]
     fn the_scope_names_the_gateway_the_person_and_the_organization() {
-        let account = |person: Option<&str>, user: Option<&str>, org: &str| {
-            let mut account = crate::gateway::Account::from_json(&json!({
-                "tenant": {"id": org, "slug": org, "kind": "organization"},
-                "user": {"id": "u", "email": "a@example.test"}
-            }))
-            .unwrap();
-            account.person_id = person.map(String::from);
-            account.user_id = user.map(String::from);
-            account
-        };
         assert_eq!(
-            scope("https://g.test/", &account(Some("p1"), Some("u1"), "acme")).as_deref(),
+            scope("https://g.test/", Some("p1"), Some("u1"), "acme").as_deref(),
             Some("https://g.test|p1|acme")
         );
         assert_eq!(
-            scope("https://g.test", &account(None, Some("u1"), "acme")).as_deref(),
+            scope("https://g.test", None, Some("u1"), "acme").as_deref(),
             Some("https://g.test|u1|acme")
         );
-        assert_eq!(scope("https://g.test", &account(None, None, "acme")), None);
+        assert_eq!(scope("https://g.test", None, None, "acme"), None);
     }
 
     #[test]
