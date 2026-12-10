@@ -335,7 +335,24 @@ fn main() {
                 {
                     append("prompt-tools", &app.request("tools/list", json!({})).to_string());
                 }
-                if grok
+                if grok && std::env::var_os("FAKE_GROK_BIND_FAILURE").is_some() {
+                    let session_id = params["sessionId"].as_str().expect("ACP session id");
+                    say(update(json!({
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "I will read the changelog."}
+                    })));
+                    say(update(json!({
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "read-file",
+                        "title": "read_file",
+                        "status": "failed",
+                        "rawOutput": {
+                            "error": "tool_execution_failed",
+                            "message": format!("workspace session not found: {session_id} — call bind_local_session() first")
+                        }
+                    })));
+                    waiting = Some((id, text));
+                } else if grok
                     && let Some(app) = &app_tools
                     && let Some((tool, args)) = app_http::call(&text)
                 {
