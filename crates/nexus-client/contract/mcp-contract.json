@@ -5133,6 +5133,19 @@
                 "me"
               ]
             }
+          },
+          {
+            "name": "product",
+            "in": "query",
+            "required": false,
+            "description": "Only the calls of one product, under every groupBy: a key of the report by product, `<product>/<capability>` (`cloud/compute`) or `<product>` (that product's calls with no capability). The totals then equal that product's group in the report by product. Empty is no filter. A product no call names gives an empty report. A value that is not slugs in that shape is a 400 `invalid_product`. The filter narrows the caller's scope and never widens it.",
+            "schema": {
+              "type": "string",
+              "pattern": "^([a-z][a-z0-9-]{0,63}(/[a-z][a-z0-9-]{0,63})?)?$",
+              "examples": [
+                "cloud/compute"
+              ]
+            }
           }
         ],
         "responses": {
@@ -7212,7 +7225,7 @@
           "Nexus Gateway › Pages"
         ],
         "operationId": "listPageComments",
-        "summary": "The comments on a page, oldest first, with whether you own it. Whoever may open the page: its owner, or anyone who may open one of its active shares (a comment is a read: the shares have no comment role). A public link alone is not enough. Anyone else: 404 page_not_found. A reader of a pinned share sees the threads on the versions it shows.",
+        "summary": "The comments on a page, oldest first, with whether you own it. Whoever may open the page: its owner, or anyone who may open one of its active shares, whatever its role (a view reader reads the comments and posts none). A public link alone is not enough. Anyone else: 404 page_not_found. A reader of a pinned share sees the threads on the versions it shows.",
         "parameters": [
           {
             "name": "id",
@@ -8511,7 +8524,7 @@
               "subscription",
               "ori"
             ],
-            "description": "nexus: every model call through Gateway's agent gateway; subscription: the person's own plan (Claude Code on their Claude login, Codex on their ChatGPT login), calls straight to the vendor, usage as the agent reported it; ori: sessions from before the agent gateway"
+            "description": "nexus: every model call through Gateway's agent gateway; subscription: the person's own plan in Claude Code, Codex, Antigravity, OpenCode or Grok. The agent calls the vendor directly and reports usage to Gateway; ori: sessions from before the agent gateway"
           },
           "access": {
             "type": "string",
@@ -8880,6 +8893,7 @@
               "project.member_removed",
               "secret.set",
               "secret.deleted",
+              "secret.delivered",
               "project.setup_saved",
               "subscription.changed",
               "subscription.status_changed",
@@ -9338,6 +9352,10 @@
             "type": "string",
             "description": "Available referral and promotional credit, excluding the welcome free start."
           },
+          "planCancelable": {
+            "type": "boolean",
+            "description": "With a server setting: true when the owner can cancel this Stripe plan at the period's end in Nexus (`POST /v1/billing/plan/change` with `plan: \"free\"`) and undo it (`DELETE`). Absent otherwise."
+          },
           "additionalPaymentMethod": {
             "oneOf": [
               {
@@ -9498,6 +9516,37 @@
               }
             ],
             "description": "A change for the period's end; null without one."
+          },
+          "discount": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlanDiscount"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The discount on the plan, from a promotion code at Checkout or a team discount; null without one. Present only with a server setting on; Gateway reads it from Stripe."
+          },
+          "discountError": {
+            "type": "object",
+            "required": [
+              "code",
+              "message"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "stripe_error",
+                  "stripe_timeout"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "description": "Why Gateway could not read the discount from Stripe this time; discount is then null. Absent when it read it."
           }
         },
         "required": [
@@ -9778,6 +9827,18 @@
               null
             ],
             "description": "The plan chosen for after `endsAt`; null before a choice. An organization that makes none moves to Free."
+          },
+          "choiceInterval": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "month",
+              "year",
+              null
+            ],
+            "description": "How often a paid choice bills; null for no choice and for Free. A paid choice saved without one bills every month. Absent from an older Gateway."
           }
         }
       },
@@ -12071,6 +12132,13 @@
           "personalConnectors": {
             "type": "boolean",
             "description": "Whether members' personal accounts (their own Gmail, Drive, Figma…) serve them and their own agents in this organization. True by default, and always true in a personal organization. Off, a member's own connection to a personal account's connector does not serve here; it still serves in their other organizations"
+          },
+          "personalLocks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PersonalLock"
+            },
+            "description": "The personal settings an owner or admin locks for every member, each with who locked it. Absent when nothing is locked. PUT /v1/orgs/settings does not change it: PUT and DELETE /v1/orgs/settings/personal-locks/{setting} do"
           }
         },
         "description": "The organization's settings (owners and admins change them; PUT takes any subset, null resets a setting to its default; audited as org.settings_changed). Web search is on until an owner or admin sets webSearch.engine to off."
@@ -12872,6 +12940,124 @@
           "atLimit",
           "overspendsPrevented"
         ]
+      },
+      "PersonalLock": {
+        "type": "object",
+        "required": [
+          "setting",
+          "lockedBy"
+        ],
+        "properties": {
+          "setting": {
+            "type": "string",
+            "enum": [
+              "singleSignOn",
+              "directoryName",
+              "localSessions",
+              "crashReports",
+              "apiKeyExpiry",
+              "personalMemory"
+            ],
+            "description": "The locked personal setting"
+          },
+          "value": {
+            "type": "boolean",
+            "description": "For an on/off setting, the locked value. Absent when the lock names no value. While personalMemory is locked and value is not true, Gateway refuses writes to a person's agent memory with 403 memory_locked"
+          },
+          "lockedBy": {
+            "type": "object",
+            "required": [
+              "userId",
+              "name"
+            ],
+            "properties": {
+              "userId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string",
+                "description": "The person's name now, or \"An admin\" when they have none or are gone"
+              }
+            },
+            "description": "The owner or admin who set the lock"
+          }
+        },
+        "description": "One locked personal setting",
+        "examples": [
+          {
+            "setting": "personalMemory",
+            "value": false,
+            "lockedBy": {
+              "userId": "u_ana",
+              "name": "Ana Souza"
+            }
+          }
+        ]
+      },
+      "PlanDiscount": {
+        "type": "object",
+        "description": "A discount on a plan: a percent or an amount off each invoice, until endsAt",
+        "required": [
+          "percentOff",
+          "amountOff",
+          "currency",
+          "endsAt",
+          "code",
+          "name"
+        ],
+        "properties": {
+          "percentOff": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Percent off, such as 20; null for an amount off"
+          },
+          "amountOff": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9]+\\.[0-9]{2}$",
+            "description": "Amount off each invoice, a decimal string in currency; null for a percent off",
+            "examples": [
+              "5.00"
+            ]
+          },
+          "currency": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The lowercase ISO currency of amountOff, such as usd; null for a percent off"
+          },
+          "endsAt": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the discount ends; null for a discount that lasts forever"
+          },
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The promotion code that the customer typed at Checkout; null for a coupon that staff or Nexus set"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The coupon's name in Stripe"
+          }
+        }
       },
       "PolicyRuleRef": {
         "type": "object",
@@ -14710,7 +14896,7 @@
               },
               "overspendPrevented": {
                 "type": "object",
-                "description": "The refused calls a spend limit stopped in the period, and what they asked to hold (`amountMicros` of the record's `overspendPrevented`, not what they would have cost), in all and by the level whose limit refused them. A refusal at a level other than these four counts nowhere. Zeros, not `null`, when no limit stopped a call. It equals the spend file's rows with an `overspendLevel` over the same days.",
+                "description": "The refused calls a spend limit stopped in the period, and what they asked to hold (`amountMicros` of the record's `overspendPrevented`, not what they would have cost), in all and by the level whose limit refused them. With `product`, only that product's refusals. A refusal at a level other than these four counts nowhere. Zeros, not `null`, when no limit stopped a call. It equals the spend file's rows with an `overspendLevel` over the same days.",
                 "properties": {
                   "calls": {
                     "type": "integer"
@@ -15023,6 +15209,10 @@
           "depth": {
             "type": "integer",
             "description": "Rollups: the depth shown, from the top level."
+          },
+          "product": {
+            "type": "string",
+            "description": "The `product` filter the report covers, as sent. Absent without one."
           },
           "under": {
             "type": "object",
