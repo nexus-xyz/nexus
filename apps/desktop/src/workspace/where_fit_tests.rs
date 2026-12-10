@@ -1,5 +1,10 @@
 // Not `super::*`: GPUI's prelude brings its own `test` attribute.
-use super::{CHIP_MAX, ICON_CHIP, SLACK, name_width, named};
+use super::{CHIP_MAX, Extras, ICON_CHIP, SLACK, Step, name_width, next};
+
+const EXTRAS: Extras = Extras {
+    machine: 90.,
+    section: 60.,
+};
 
 #[test]
 fn naming_a_menu_chip_adds_its_name_and_chevron() {
@@ -14,23 +19,40 @@ fn a_long_name_adds_no_more_than_the_widest_chip() {
 }
 
 #[test]
-fn a_full_left_half_drops_the_name_first() {
-    assert!(!named(true, 0., 80.));
-    assert!(named(true, 1., 80.));
+fn a_full_line_sheds_the_machine_then_the_section() {
+    assert_eq!(next(Step::FULL, 0., EXTRAS), Step::MACHINE);
+    assert_eq!(next(Step::MACHINE, 0., EXTRAS), Step::SECTION);
+    assert_eq!(
+        next(Step::SECTION, 0., EXTRAS),
+        Step::SECTION,
+        "then the project truncates"
+    );
+    assert!(Step::MACHINE.machine_icon() && !Step::MACHINE.section_icon());
+    assert!(Step::SECTION.machine_icon() && Step::SECTION.section_icon());
 }
 
 #[test]
-fn the_name_comes_back_only_with_room_and_slack() {
-    assert!(!named(false, 80., 80.), "exactly its width: it stays an icon");
-    assert!(!named(false, 80. + SLACK - 1., 80.));
-    assert!(named(false, 80. + SLACK, 80.));
+fn a_line_with_room_keeps_every_name() {
+    assert_eq!(next(Step::FULL, 1., EXTRAS), Step::FULL);
+    assert_eq!(next(Step::FULL, 500., EXTRAS), Step::FULL);
+}
+
+#[test]
+fn names_come_back_in_reverse_with_room_and_slack() {
+    assert_eq!(
+        next(Step::SECTION, EXTRAS.section, EXTRAS),
+        Step::SECTION,
+        "exactly its width: it stays an icon"
+    );
+    assert_eq!(next(Step::SECTION, EXTRAS.section + SLACK, EXTRAS), Step::MACHINE);
+    assert_eq!(next(Step::MACHINE, EXTRAS.machine + SLACK - 1., EXTRAS), Step::MACHINE);
+    assert_eq!(next(Step::MACHINE, EXTRAS.machine + SLACK, EXTRAS), Step::FULL);
 }
 
 #[test]
 fn coming_back_does_not_flicker() {
     // Named again with the least room it needs, the spacer still has SLACK past its minimum, so the name stays.
-    let extra = 120.;
-    let spare = extra + SLACK;
-    assert!(named(false, spare, extra));
-    assert!(named(true, spare - extra, extra));
+    let spare = EXTRAS.section + SLACK;
+    assert_eq!(next(Step::SECTION, spare, EXTRAS), Step::MACHINE);
+    assert_eq!(next(Step::MACHINE, spare - EXTRAS.section, EXTRAS), Step::MACHINE);
 }

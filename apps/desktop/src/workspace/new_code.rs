@@ -1954,10 +1954,24 @@ impl Workspace {
         } else {
             project.is_some() || missing.is_some()
         };
-        // The box's width decides how much each chip says (`composer_strip::StripTier`).
+        // In the strip, the room decides which names go: the machine's, then the section's, then the project truncates
+        // (`where_fit.rs`). Elsewhere, and once the strip stacks its halves, the box's width does
+        // (`composer_strip::StripTier`).
         let tier = self.composer.state(cx).layout.strip;
-        let section_chip = super::section_pick::shows(plain, has_repository)
-            .then(|| self.render_section_chip(project_label.clone(), side, frosted, tier.where_icons, palette, cx));
+        let fit = self.composer.state(cx).where_fit.clone();
+        let fitted = in_strip && !tier.two_rows;
+        let (section_icon, machine_icon_only) = if fitted {
+            (fit.step().section_icon(), fit.step().machine_icon())
+        } else {
+            (tier.where_icons, tier.where_icons)
+        };
+        let shows_section = super::section_pick::shows(plain, has_repository);
+        let section_name: Option<SharedString> = (fitted && shows_section).then(|| {
+            super::section_pick::chip_label(self.groups.groups.sections(), self.groups.section_pending.as_deref())
+                .into()
+        });
+        let section_chip = shows_section
+            .then(|| self.render_section_chip(project_label.clone(), side, frosted, section_icon, palette, cx));
         let project = project.filter(|_| !self.cloud_ui.on && missing.is_none());
         // Each chip's frame shrinks with its chip, so a long name truncates and never runs under the right half.
         let project_chip = div()
@@ -2056,12 +2070,9 @@ impl Workspace {
             Some(server) => (Lucide::Server, server.name.clone().into()),
             None => (Lucide::Laptop, crate::code::THIS_COMPUTER.into()),
         };
-        // The icon tells the machine apart, so a crowded strip drops its name before the project and section truncate.
-        let fit = self.composer.state(cx).where_fit.clone();
-        let machine_icon_only = tier.where_icons || (in_strip && !fit.machine_named());
         let shows_machine = self.account_gateway().is_some();
         let control_reason = self.account_control_reason();
-        let machine_names: Vec<(SharedString, bool)> = if in_strip && !tier.where_icons {
+        let machine_names: Vec<(SharedString, bool)> = if fitted {
             shows_machine
                 .then(|| (machine.clone(), true))
                 .into_iter()
@@ -2121,7 +2132,7 @@ impl Workspace {
             .relative()
             .min_w_0()
             .gap(px(2.))
-            .when(in_strip, |row| row.child(fit.measure_names(machine_names)))
+            .when(fitted, |row| row.child(fit.measure_names(machine_names, section_name)))
             // What and where sit together; the workspace follows.
             .child(project_chip)
             .children(section_chip)

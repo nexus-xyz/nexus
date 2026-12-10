@@ -153,6 +153,42 @@ fn a_crowded_strip_drops_the_machine_name_first(cx: &mut TestAppContext) {
     assert!(machine(cx) > px(28.5), "it stays named from frame to frame");
 }
 
+/// Under 600px with a short project the room decides, not the width: the section keeps its name while it fits.
+#[gpui_kit::test]
+fn a_strip_with_room_keeps_the_section_named(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    crate::paths::set_minimal_composer_in_memory(true);
+    let (host, cx) = home(cx);
+    let workspace = host.read_with(cx, |host, _| host.workspace.clone());
+    workspace.update(cx, |workspace, _| {
+        // A folder with no git, as the report's: no workspace chip.
+        workspace.projects[0].name = "Nexus".into();
+        workspace.projects[0].branch = None;
+        // One short account, as the report's strip had.
+        let mut own = login(None, "me@example.com", 6.);
+        own.active = true;
+        workspace.plan_probe.set_reading(Some(Ok(vec![own])));
+    });
+    let widths = |cx: &mut VisualTestContext| {
+        (
+            bounds(cx, "launch-section").size.width,
+            bounds(cx, "launch-local-machine").size.width,
+        )
+    };
+    // Room for one more name: the section keeps its own, the machine is its icon.
+    draw_at(&host, 590., cx);
+    let (section, machine) = widths(cx);
+    assert!(section > px(28.5), "the section is named ({section:?})");
+    assert!(machine <= px(28.5), "the machine's name went first ({machine:?})");
+    // Room for both: both are named.
+    draw_at(&host, 760., cx);
+    let (section, machine) = widths(cx);
+    assert!(
+        section > px(28.5) && machine > px(28.5),
+        "both named ({section:?}, {machine:?})"
+    );
+}
+
 #[gpui_kit::test]
 fn the_halves_never_overlap(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());

@@ -2089,6 +2089,8 @@ impl Workspace {
         // The tier (`composer_strip::StripTier`) has the right half step down by width, and the left half truncate
         // in what is left, so the halves never overlap. Under 360px each takes a row.
         let two_rows = self.composer.state(cx).layout.strip.two_rows;
+        // Stacked, the spacer no longer sits beside the where line, so its room says nothing about it.
+        let fits = fits && !two_rows;
         Some(
             h_flex()
                 .debug_selector(|| "composer-strip".into())
