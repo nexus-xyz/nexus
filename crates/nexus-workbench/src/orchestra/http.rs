@@ -407,6 +407,8 @@ async fn answer(checked: Checked) -> Response<Body> {
                 grant.toolsets.report.then_some(REPORT_INSTRUCTIONS),
                 read_hint.then_some(crate::harness::opencode::CHILD_READS_NOTICE),
                 grant.toolsets.terminal.then_some(TERMINAL_INSTRUCTIONS),
+                // Last: Codex shows only the first ~250 characters, and the tools' own descriptions say enough.
+                grant.toolsets.app.then_some(super::actions::INSTRUCTIONS),
             ]
             .into_iter()
             .flatten()
@@ -459,6 +461,17 @@ async fn answer(checked: Checked) -> Response<Body> {
                 {
                     return refuse(StatusCode::UNAUTHORIZED, "Unauthorized.");
                 }
+                return json_response(&rpc_result(&id, result));
+            }
+            if grant.toolsets.app
+                && let Some(result) = super::actions::call(
+                    &workbench,
+                    &caller,
+                    name,
+                    arguments.and_then(Value::as_object).unwrap_or(&Map::new()),
+                )
+                .await
+            {
                 return json_response(&rpc_result(&id, result));
             }
             if tools::NAMES.contains(&name)

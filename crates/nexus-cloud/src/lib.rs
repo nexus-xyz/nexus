@@ -140,9 +140,14 @@ impl Error {
     }
 }
 
-/// Gateway's refusals that last hours or until a person acts (`429`s of the plan and the day): a connect stops on them
+/// Gateway's refusals that last hours or until a person acts: a connect stops on them
 /// instead of asking again every 30 seconds, and each ask would count as a start.
-const LASTING: [&str; 3] = ["cloud_trial_limit", "cloud_daily_starts", "cloud_machine_limit"];
+const LASTING: [&str; 4] = [
+    "cloud_trial_limit",
+    "cloud_daily_starts",
+    "cloud_machine_limit",
+    "snapshot_data_expired",
+];
 
 impl Error {
     /// Gateway's code for this refusal, so the app can word it.

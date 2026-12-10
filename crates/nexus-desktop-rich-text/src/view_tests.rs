@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 
 use super::RichBlock;
-use crate::palette::{Palette, ThemeChoice};
+use nexus_desktop_ui::palette::{Palette, ThemeChoice};
 
 const SOURCE: &str = "Grows like $2^n$, past $n^3$.";
 
@@ -25,7 +25,7 @@ impl Render for Answer {
 fn answer(cx: &mut TestAppContext) -> (&mut VisualTestContext, Entity<RichBlock>) {
     cx.update(|cx| {
         gpui_kit::init(cx);
-        cx.set_global(crate::pages::Theme(Palette::for_choice(
+        cx.set_global(nexus_desktop_ui::palette::Theme(Palette::for_choice(
             ThemeChoice::Dark,
             WindowAppearance::Dark,
         )));
@@ -103,7 +103,7 @@ fn show_latex_opens_the_code_with_its_corner_and_copy_takes_it(cx: &mut TestAppC
     // Copy keeps the same hitbox and pending click when the fade ends between the mouse events.
     let copy = cx.debug_bounds("code-copy").expect("Copy is drawn");
     cx.simulate_mouse_down(copy.center(), MouseButton::Left, Modifiers::none());
-    cx.executor().advance_clock(crate::motion::UI);
+    cx.executor().advance_clock(nexus_desktop_ui::motion::UI);
     draw(cx);
     assert_eq!(cx.debug_bounds("code-copy"), Some(copy));
     cx.simulate_mouse_up(copy.center(), MouseButton::Left, Modifiers::none());

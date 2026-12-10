@@ -32,7 +32,10 @@ struct Tray {
 }
 impl Render for Tray {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::palette::Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark);
+        let palette = nexus_desktop_ui::palette::Palette::for_choice(
+            nexus_desktop_ui::palette::ThemeChoice::Dark,
+            WindowAppearance::Dark,
+        );
         let header = div()
             .debug_selector(|| "tray-header".into())
             .h(px(28.))
@@ -71,7 +74,10 @@ struct ReviewFixture {
 }
 impl Render for ReviewFixture {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::palette::Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark);
+        let palette = nexus_desktop_ui::palette::Palette::for_choice(
+            nexus_desktop_ui::palette::ThemeChoice::Dark,
+            WindowAppearance::Dark,
+        );
         let header = gpui_kit::component::h_flex()
             .w_full()
             .flex_wrap()
@@ -80,9 +86,13 @@ impl Render for ReviewFixture {
             .child(
                 gpui_kit::component::h_flex()
                     .gap(px(8.))
-                    .child(crate::pages::ui::ghost_button("test-decline", "Decline", palette))
-                    .child(crate::pages::ui::ghost_button("test-edit", "Edit", palette))
-                    .child(crate::pages::ui::primary_button("test-run", "Run", palette)),
+                    .child(nexus_desktop_ui::buttons::ghost_button(
+                        "test-decline",
+                        "Decline",
+                        palette,
+                    ))
+                    .child(nexus_desktop_ui::buttons::ghost_button("test-edit", "Edit", palette))
+                    .child(nexus_desktop_ui::buttons::primary_button("test-run", "Run", palette)),
             );
         let body = div()
             .debug_selector(|| "long-review-content".into())
@@ -136,7 +146,10 @@ struct RequestListFixture {
 }
 impl Render for RequestListFixture {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::palette::Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark);
+        let palette = nexus_desktop_ui::palette::Palette::for_choice(
+            nexus_desktop_ui::palette::ThemeChoice::Dark,
+            WindowAppearance::Dark,
+        );
         let expanded = review_card(
             160.,
             div()
@@ -158,7 +171,7 @@ impl Render for RequestListFixture {
             cards.push(
                 div()
                     .id(("collapsed-request", ix))
-                    .debug_selector(move || format!("collapsed-request-{ix}").into())
+                    .debug_selector(move || format!("collapsed-request-{ix}"))
                     .h(px(40.))
                     .flex_none()
                     .child("Collapsed request")
@@ -198,16 +211,23 @@ struct BulkHeaderFixture {
 }
 impl Render for BulkHeaderFixture {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::palette::Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark);
+        let palette = nexus_desktop_ui::palette::Palette::for_choice(
+            nexus_desktop_ui::palette::ThemeChoice::Dark,
+            WindowAppearance::Dark,
+        );
         let actions = gpui_kit::component::h_flex()
             .min_h(px(32.))
             .gap(px(8.))
-            .child(crate::pages::ui::ghost_button(
+            .child(nexus_desktop_ui::buttons::ghost_button(
                 "test-decline-all",
                 "Decline all",
                 palette,
             ))
-            .child(crate::pages::ui::primary_button("test-run-all", "Run all", palette));
+            .child(nexus_desktop_ui::buttons::primary_button(
+                "test-run-all",
+                "Run all",
+                palette,
+            ));
         let header = decision_header(
             div()
                 .min_w(px(0.))
@@ -216,7 +236,7 @@ impl Render for BulkHeaderFixture {
                 .child("100 commands need permission")
                 .into_any_element(),
             actions.into_any_element(),
-            crate::pages::ui::ghost_button("test-commands", "Commands", palette).into_any_element(),
+            nexus_desktop_ui::buttons::ghost_button("test-commands", "Commands", palette).into_any_element(),
         );
         let rows = (0..100)
             .map(|_| {
@@ -282,7 +302,10 @@ struct ScrollFixture {
 }
 impl Render for ScrollFixture {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::palette::Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark);
+        let palette = nexus_desktop_ui::palette::Palette::for_choice(
+            nexus_desktop_ui::palette::ThemeChoice::Dark,
+            WindowAppearance::Dark,
+        );
         let body = gpui_kit::component::v_flex()
             .id("scroll-body")
             .debug_selector(|| "scroll-body".into())

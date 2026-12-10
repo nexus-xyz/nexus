@@ -10,7 +10,7 @@ use nexus_credentials::person_github::TOKEN_HEADER as GITHUB_TOKEN_HEADER;
 use nexus_workbench::event::Effort;
 use serde_json::{Value, json};
 
-use super::gateway::{GatewayCloud, GatewayMachine, error};
+use super::gateway::{GatewayCloud, GatewayMachine, error, start_error};
 use super::{CHANGED, Cloud, MachineView};
 use crate::{Error, Result};
 
@@ -64,7 +64,7 @@ impl GatewayCloud {
         }
         sessions::start(self.client(), start.body(), &start.key, &headers)
             .await
-            .map_err(error)
+            .map_err(start_error)
     }
 
     /// Session `id` as Gateway has it now.
