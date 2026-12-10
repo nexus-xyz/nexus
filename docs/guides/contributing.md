@@ -35,7 +35,7 @@ The architecture check fails when `Workspace` grows.
 - Test the path in a sibling `*_tests.rs`, as `crates/nexus-client/src/notifications_tests.rs` does.
 - In the desktop app, call it through `apps/desktop/src/gateway.rs` and the `Backend` trait, or from a page's context.
   Never write a `"/v1/` literal in the app.
-- The HTTP contract is in [docs/openapi/](../openapi/). Check the route there first.
+- Check the route in the [Gateway's HTTP contract](https://api.nexus.inc/v1/openapi.json) first.
 
 ### A kit change
 

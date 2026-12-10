@@ -688,9 +688,9 @@ pub fn with_app_tools(server: &mut McpServer, values: &mut Values, address: &str
     own.insert(APP_TOKEN_VAR.into(), token.into());
 }
 
-/// The built-in server runs on the agent's tools key, which makes no agent link: it asks the app's socket
-/// ([`with_app_tools`]) for the session's connector link, which the app makes with its own key
-/// ([`crate::app_socket::AppLinks`]). Only with the app's socket, or connector writes would fail.
+/// The built-in server runs on the agent's tools key, which makes the session's connector link itself. When Gateway
+/// refuses the tools key that link, it asks the app's socket ([`with_app_tools`]) for it, which the app makes with its
+/// own key ([`crate::app_socket::AppLinks`]). Only with the app's socket.
 pub fn with_app_links(server: &mut McpServer, values: &mut Values) {
     server.secrets.push(APP_LINKS_VAR.into());
     values

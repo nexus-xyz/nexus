@@ -15,7 +15,7 @@ For where code goes and how to test it, read [docs/guides/contributing.md](docs/
 - `@nexus/kit`, the TypeScript Gateway client that the phone app uses (`packages/kit`).
 
 Every client talks to Nexus Gateway. Gateway is not in this repository.
-Its HTTP contract is in [docs/openapi/](docs/openapi/).
+The Gateway serves its [HTTP contract](https://api.nexus.inc/v1/openapi.json).
 
 ## How the pieces talk
 
