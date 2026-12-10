@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 fn generate(manifest: &Path) {
-    let path = manifest.join("../nexus-client/contract/openapi.json");
+    let path = manifest.join("contract/cloud-start-refusals.json");
     println!("cargo::rerun-if-changed={}", path.display());
     let input = std::fs::read_to_string(path).expect("read the Gateway contract");
     let contract: Value = serde_json::from_str(&input).expect("parse the Gateway contract");
@@ -19,7 +19,8 @@ fn generate(manifest: &Path) {
         let statuses = post["x-nexus-refusal-codes"].as_object().expect("start refusal codes");
         let listed: Vec<_> = statuses
             .values()
-            .flat_map(|codes| codes.as_object().expect("refusal codes by status").keys())
+            .flat_map(|codes| codes.as_array().expect("refusal codes by status"))
+            .map(|code| code.as_str().expect("refusal code"))
             .collect();
         assert!(!listed.is_empty(), "{operation} must list its refusal codes");
         codes.extend(listed);

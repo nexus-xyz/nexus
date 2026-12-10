@@ -1,0 +1,120 @@
+//! The app toolset: `find_app_action` and `do_app_action`, the two tools through which an agent reaches the action
+//! catalog ([`crate::app_actions`]). Two tools whatever the catalog holds, so the context they cost stays flat.
+//!
+//! Every `do_app_action` passes the policy gate first: the action exists, the caller is in the signed-in organization,
+//! a change is refused in Plan mode, and each target is one the person owns ([`Owned`]).
+
+use serde_json::{Map, Value, json};
+
+use super::tools::result;
+use crate::Workbench;
+use crate::app_actions::{self, Action, Owned, Tier};
+use crate::linked::{OrchCode, OrchError};
+
+pub const FIND: &str = "find_app_action";
+pub const DO: &str = "do_app_action";
+/// The toolset's tools, in the order `tools/list` gives them.
+pub const NAMES: [&str; 2] = [FIND, DO];
+
+/// The toolset's line in the server's `instructions`.
+pub const INSTRUCTIONS: &str = "To change the Nexus app for the person (archive, pin, rename or snooze sessions; pin \
+    or archive projects), find the action with find_app_action, then run it with do_app_action.";
+
+pub(crate) fn definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name": FIND,
+            "title": "Find a Nexus app action",
+            "description": "Finds Nexus app actions on the person's sessions and projects. Returns each id, summary, \
+                            and args schema.",
+            "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}, "additionalProperties": false},
+            "annotations": {"readOnlyHint": true, "openWorldHint": false},
+        }),
+        json!({
+            "name": DO,
+            "title": "Run a Nexus app action",
+            "description": "Runs an action find_app_action returned. Changes show the person an Undo notice.",
+            "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "args": {"type": "object"}},
+                "required": ["id"], "additionalProperties": false},
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
+        }),
+    ]
+}
+
+/// Answers `name` for session `caller`. None: not one of this toolset's tools.
+pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, args: &Map<String, Value>) -> Option<Value> {
+    let answer = match name {
+        FIND => find(args),
+        DO => {
+            let workbench = workbench.clone();
+            let caller = caller.to_string();
+            let args = args.clone();
+            // Store work is blocking (SQLite): off the async workers.
+            tokio::task::spawn_blocking(move || run(&workbench, &caller, &args))
+                .await
+                .unwrap_or_else(|error| Err(OrchError::from(error.to_string())))
+        }
+        _ => return None,
+    };
+    Some(result(answer))
+}
+
+fn find(args: &Map<String, Value>) -> Result<Value, OrchError> {
+    let query = match args.get("query") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(query)) => Some(query.as_str()),
+        Some(_) => return Err(OrchError::new(OrchCode::BadInput, "query is text.")),
+    };
+    let actions: Vec<Value> = app_actions::find(query)
+        .iter()
+        .map(|action| action.describe())
+        .collect();
+    Ok(json!({ "actions": actions }))
+}
+
+fn run(workbench: &Workbench, caller: &str, args: &Map<String, Value>) -> Result<Value, OrchError> {
+    let id = match args.get("id") {
+        Some(Value::String(id)) => id.as_str(),
+        _ => {
+            return Err(OrchError::new(
+                OrchCode::BadInput,
+                "id is an action id from find_app_action.",
+            ));
+        }
+    };
+    let Some(action) = app_actions::action(id) else {
+        return Err(OrchError::new(
+            OrchCode::UnknownAction,
+            format!("No action has the id {id}. Call find_app_action."),
+        ));
+    };
+    gate(workbench, caller, action)?;
+    let outcome = app_actions::run_store(
+        workbench,
+        &Owned::new(workbench),
+        action,
+        args.get("args").unwrap_or(&Value::Null),
+    )?;
+    Ok(json!({"status": "done", "result": outcome.result}))
+}
+
+/// The policy gate: the caller is in the signed-in organization, and only reads run in Plan mode.
+fn gate(workbench: &Workbench, caller: &str, action: &Action) -> Result<(), OrchError> {
+    let record = workbench.record(caller)?;
+    if !workbench.in_scope(&record.scope) {
+        return Err(OrchError::new(
+            OrchCode::OrgMismatch,
+            "This session is not in the organization Nexus is signed in to.",
+        ));
+    }
+    match action.tier {
+        Tier::Read => Ok(()),
+        Tier::Reversible | Tier::Confirm => workbench
+            .check_plan_mutation(&record, "change the Nexus app")
+            .map(|_| ()),
+    }
+}
+
+#[cfg(test)]
+#[path = "actions_tests.rs"]
+mod tests;

@@ -18,6 +18,7 @@ pub mod merged;
 pub mod messages;
 pub mod outbox;
 mod reports;
+mod result_resume;
 pub mod results;
 pub mod spend;
 pub(crate) mod steer;
@@ -276,6 +277,10 @@ pub enum OrchCode {
     Busy,
     /// The app could not do it (its store failed, say): not the caller's doing.
     Failed,
+    /// An app action named a session or project that is not the person's in the signed-in organization.
+    NotOwned,
+    /// `do_app_action` named no action in the catalog.
+    UnknownAction,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -522,13 +527,20 @@ impl Workbench {
                 .keys()
                 .filter_map(|root| {
                     let was = before.contains(root);
-                    let unpaused = was && !self.paused_in(&trees, root);
-                    let shown = unpaused || released.contains(root) || (!was && self.paused_in(&trees, root));
+                    let paused = self.paused_in(&trees, root);
+                    let unpaused = was && !paused;
+                    if !was && paused {
+                        self.clear_tree_result_resumes(root);
+                    }
+                    let shown = unpaused || released.contains(root) || (!was && paused);
                     shown.then(|| (root.clone(), unpaused))
                 })
                 .collect()
         };
         for (root, unpaused) in changed {
+            if unpaused {
+                self.arm_tree_result_resumes(&root);
+            }
             self.emit_tree(&root);
             if unpaused && let Ok(runtime) = tokio::runtime::Handle::try_current() {
                 let this = self.clone();
@@ -1081,6 +1093,11 @@ impl Workbench {
         }
         if matches!(admission, ChildAdmission::Start { .. }) {
             self.store().insert_thread(&record)?;
+            if let Some(live) = self.live(&parent.summary.id)
+                && let Err(error) = self.arm_result_resume_in(trees, &root, &parent.summary.id, &live)
+            {
+                eprintln!("nexus-workbench: {}: {error}", parent.summary.id);
+            }
             self.register_session_sync(&record.summary.id, self.inherited_sync_identity(parent).as_ref());
             trees.entry(root).or_default().starts += 1;
         }
@@ -1378,7 +1395,10 @@ impl Workbench {
     /// counters stay.
     pub(crate) fn person_wrote(&self, record: &ThreadRecord) {
         // Its halt goes, and the cascade's below it ([`halts`]).
-        let cleared = self.person_clears_below(record);
+        let cleared = self.store().clear_halts(&record.summary.id).unwrap_or_else(|error| {
+            eprintln!("nexus-workbench: {}: {error}", record.summary.id);
+            Vec::new()
+        });
         let unpaused = match self.ancestors(record) {
             Ok(ancestors) if ancestors.is_empty() => {
                 let mut trees = self.trees();
@@ -1392,6 +1412,11 @@ impl Workbench {
                 false
             }
         };
+        if unpaused {
+            self.arm_tree_result_resumes(&record.summary.id);
+        } else {
+            self.arm_live_result_resumes(cleared.iter().map(String::as_str));
+        }
         // What changed below it shows (its own shows with its turn): every session when the tree's pause ended, else
         // only the ones whose halt went. A message that changed nothing below sends nothing.
         if unpaused {
@@ -1401,29 +1426,10 @@ impl Workbench {
                 }
             }
         } else {
-            for id in cleared {
-                self.emit_summary(&id);
+            for id in cleared.iter().filter(|id| **id != record.summary.id) {
+                self.emit_summary(id);
             }
         }
-    }
-
-    /// [`Workbench::person_clears`], and the sessions below `record`'s whose cascade halt it cleared: the ones that
-    /// had one before and have none after. A row that can't be read counts as not cleared.
-    fn person_clears_below(&self, record: &ThreadRecord) -> Vec<String> {
-        let halted: Vec<String> = self
-            .descendants(&record.summary.id)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|below| Halt::of(below) == Some(Halt::Parent))
-            .map(|below| below.summary.id)
-            .collect();
-        if let Err(error) = self.person_clears(record) {
-            eprintln!("nexus-workbench: {}: {error}", record.summary.id);
-        }
-        halted
-            .into_iter()
-            .filter(|id| matches!(self.halt(id), Ok(None)))
-            .collect()
     }
 
     /// The record with its mode and effort brought down to every ancestor's, saved when they change: a linked session
@@ -1716,6 +1722,8 @@ mod tests {
             (OrchCode::Halted, "halted"),
             (OrchCode::Busy, "busy"),
             (OrchCode::Failed, "failed"),
+            (OrchCode::NotOwned, "not_owned"),
+            (OrchCode::UnknownAction, "unknown_action"),
         ] {
             assert_eq!(serde_json::to_value(code).ok(), Some(serde_json::json!(wire)));
         }

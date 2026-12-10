@@ -165,7 +165,7 @@ mod refusal_tests {
 
     #[test]
     fn every_contract_cloud_start_refusal_has_its_own_words() {
-        let source = include_str!("../../../../nexus-client/contract/openapi.json");
+        let source = include_str!("../../../contract/cloud-start-refusals.json");
         let contract: serde_json::Value = serde_json::from_str(source).expect("Gateway contract");
         let mut messages = std::collections::BTreeMap::new();
         for path in ["/v1/sessions", "/v1/cloud/machines"] {
@@ -174,9 +174,10 @@ mod refusal_tests {
                 .expect(path);
             for codes in statuses
                 .values()
-                .map(|codes| codes.as_object().expect("refusal codes by status"))
+                .map(|codes| codes.as_array().expect("refusal codes by status"))
             {
-                for code in codes.keys() {
+                for code in codes {
+                    let code = code.as_str().expect("refusal code");
                     let parsed = CloudStartRefusal::from_code(code).unwrap_or_else(|| panic!("missing code {code}"));
                     let message = refusal_words(parsed);
                     assert!((1..=85).contains(&message.chars().count()), "{code}: {message}");

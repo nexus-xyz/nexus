@@ -5749,6 +5749,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-desktop-chat-bar"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "gpui-kit",
+ "gpui-pre",
+ "nexus-desktop-core",
+ "nexus-desktop-models",
+ "nexus-desktop-services",
+ "nexus-desktop-ui",
+ "serde_json",
+]
+
+[[package]]
 name = "nexus-desktop-core"
 version = "0.1.0"
 dependencies = [
@@ -5812,6 +5826,7 @@ dependencies = [
  "nexus-cloud",
  "nexus-credentials",
  "nexus-desktop-agents",
+ "nexus-desktop-chat-bar",
  "nexus-desktop-core",
  "nexus-desktop-mcp",
  "nexus-desktop-models",
@@ -6130,6 +6145,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-process-tree"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "nexus-providers"
 version = "0.1.0"
 dependencies = [
@@ -6198,6 +6220,7 @@ dependencies = [
  "nexus-credentials",
  "nexus-link",
  "nexus-local-agents",
+ "nexus-process-tree",
  "nexus-providers",
  "nix 0.31.3",
  "portable-pty",
