@@ -29,8 +29,8 @@ use serde_json::{Map, Value, json};
 use crate::url::enc;
 use crate::{Error, Result};
 
-// The embedded Gateway OpenAPI contract lets the crate build on its own.
-const CONTRACT: &str = include_str!("../contract/openapi.json");
+// Embed the Gateway operations that the MCP server exposes.
+const CONTRACT: &str = include_str!("../contract/mcp-contract.json");
 /// Newest first; an agent asking for another gets the newest (the protocol's negotiation).
 const PROTOCOL_VERSIONS: [&str; 5] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
 const METHODS: [&str; 5] = ["get", "post", "put", "patch", "delete"];
@@ -90,7 +90,7 @@ fn inline(contract: &Value, schema: &Value, seen: &[&str]) -> Value {
 
 /// The tools, from the contract; a name that is not an operation of it panics, and a test runs this.
 pub fn tools() -> Vec<Tool> {
-    let contract: Value = serde_json::from_str(CONTRACT).expect("openapi.json");
+    let contract: Value = serde_json::from_str(CONTRACT).expect("mcp-contract.json");
     let paths = contract["paths"].as_object().expect("paths");
     crate::mcp_catalog::tool_names()
         .iter()
@@ -104,7 +104,7 @@ pub fn tools() -> Vec<Tool> {
                         .find(|m| item[**m]["operationId"] == name.as_str())
                         .map(|m| (*m, path, &item[*m]))
                 })
-                .unwrap_or_else(|| panic!("mcp-tools.json: {name} is not an operation of openapi.json"));
+                .unwrap_or_else(|| panic!("mcp-tools.json: {name} is not an operation of mcp-contract.json"));
             // A `$ref` parameter (`#/components/parameters/…`) is the one it points at. `Idempotency-Key` is left out
             // because the caller's client sends a fresh one with every write while `ClientOptions::idempotency` is
             // on, the default: `Client::call` (desktop) in `client.rs`, `blocking::Client::call` (CLI) in `blocking.rs`.
