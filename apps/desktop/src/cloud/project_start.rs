@@ -69,7 +69,8 @@ struct RunState {
     thread: Option<String>,
     /// Why Gateway refused the start, in the person's words.
     refused: Option<String>,
-    /// The start's files as its first message, made once: Try again does not send them again.
+    /// The start's files as its first message, made once per session: Try again does not send them again, and a
+    /// session Gateway started after the last one ended gets them.
     files: Option<Waiting>,
 }
 
@@ -129,7 +130,14 @@ impl ProjectRun {
         self.with(|state| state.refused.take())
     }
 
-    /// The start's files as its first message, queued once: Try again sends them only if they did not go.
+    /// Gateway ended the session: Try again starts a new one, and that one gets the start's files again.
+    fn next_session(&self) {
+        self.attempt.fetch_add(1, Ordering::SeqCst);
+        self.with(|state| state.files = None);
+    }
+
+    /// The start's files as its first message, queued once for this session: Try again sends them only if they did
+    /// not go.
     fn files(&self, attachments: &Draft) -> Waiting {
         self.with(|state| {
             state
@@ -213,7 +221,7 @@ pub async fn start(
     run.with(|state| state.session = Some(session.clone()));
     if started.session.ended() {
         clock.failed("ended", None);
-        run.attempt.fetch_add(1, Ordering::SeqCst);
+        run.next_session();
         return Err(ended_line(started.session.error));
     }
     let machine = match started.machine {
@@ -312,7 +320,7 @@ where
                 return Ok(thread);
             }
             if session.ended() {
-                run.attempt.fetch_add(1, Ordering::SeqCst);
+                run.next_session();
                 return Err(ended_line(session.error));
             }
         }
