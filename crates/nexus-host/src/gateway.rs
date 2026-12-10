@@ -1115,6 +1115,42 @@ impl Machine for HeadlessMachine {
             }
         })
     }
+
+    fn subscriptions_check(&self) -> BoxFuture<'static, Result<bool, String>> {
+        let client = self.host.client();
+        Box::pin(async move {
+            match client {
+                Some(client) => subscription_answer(client.get(nexus_client::team::ORG_SETTINGS).await),
+                None => Ok(false),
+            }
+        })
+    }
+}
+
+/// Gateway's answer to the organization's settings as the subscription policy. Only a read answer is the policy: a
+/// rate limit (429) says to try again, with its wait when Gateway gave one, and any other failure says the check
+/// failed. Neither reads as plans turned off.
+fn subscription_answer(answer: Result<serde_json::Value, nexus_client::Error>) -> Result<bool, String> {
+    match answer {
+        Ok(settings) => settings
+            .get("agentSubscriptions")
+            .and_then(serde_json::Value::as_bool)
+            .ok_or_else(|| {
+                "Could not check whether your organization allows subscription plans: Nexus Gateway's answer has \
+                 no agentSubscriptions setting. Try again."
+                    .into()
+            }),
+        Err(nexus_client::Error::Core(core)) if core.status == 429 => Err(match core.interval {
+            Some(seconds) if seconds > 0.0 => format!(
+                "Nexus Gateway's rate limit refused the subscription check. Try again in {} seconds.",
+                seconds.ceil() as u64
+            ),
+            _ => "Nexus Gateway's rate limit refused the subscription check. Try again shortly.".into(),
+        }),
+        Err(error) => Err(format!(
+            "Could not check whether your organization allows subscription plans: {error}. Try again."
+        )),
+    }
 }
 
 /// This host's binary as a person types it on the machine. The app installs it in a versioned folder that is not on
@@ -1139,6 +1175,52 @@ mod tools_key_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn refused(status: u16, interval: Option<f64>) -> Result<serde_json::Value, nexus_client::Error> {
+        Err(nexus_client::CoreError {
+            status,
+            message: "more than 600 requests a minute".into(),
+            code: None,
+            interval,
+            details: None,
+        }
+        .into())
+    }
+
+    #[test]
+    fn a_rate_limited_subscription_check_says_to_try_again_and_not_that_plans_are_off() {
+        let shortly = subscription_answer(refused(429, None)).expect_err("a 429 is not the policy");
+        assert_eq!(
+            shortly,
+            "Nexus Gateway's rate limit refused the subscription check. Try again shortly."
+        );
+        let waited = subscription_answer(refused(429, Some(12.0))).expect_err("a 429 is not the policy");
+        assert!(waited.ends_with("Try again in 12 seconds."), "{waited}");
+    }
+
+    #[test]
+    fn a_failed_subscription_check_says_the_check_failed_and_not_that_plans_are_off() {
+        for answer in [
+            refused(502, None),
+            refused(503, None),
+            Err(nexus_client::Error::Transport(nexus_client::Transport::Timeout)),
+            Ok(serde_json::json!({})),
+        ] {
+            let error = subscription_answer(answer).expect_err("a failed read is not the policy");
+            assert!(
+                error.starts_with("Could not check whether your organization allows subscription plans"),
+                "{error}"
+            );
+            assert!(!error.contains("turned off"), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_organizations_subscription_answer_reads_as_before() {
+        let answer = |allowed: bool| subscription_answer(Ok(serde_json::json!({ "agentSubscriptions": allowed })));
+        assert_eq!(answer(false), Ok(false));
+        assert_eq!(answer(true), Ok(true));
+    }
 
     #[test]
     fn resume_hook_runs_with_a_plan_only_file_without_its_sign_in() {
