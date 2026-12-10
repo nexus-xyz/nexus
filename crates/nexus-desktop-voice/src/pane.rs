@@ -97,6 +97,13 @@ pub enum VoiceEvent {
     },
     /// Switch to text: the call ends and the caret goes to the composer.
     SwitchToText,
+    /// A relayed call answered the card `request_id` waits on, in `turn`'s place ("Answer cards by voice"). The place
+    /// sends it as a click on the card would, only while that card still waits.
+    Card {
+        turn: u64,
+        request_id: String,
+        answer: super::cards::CardAnswer,
+    },
 }
 
 /// What the pane shows, to tell whether it must redraw.
@@ -381,6 +388,15 @@ impl VoicePane {
                 self.speaker.stop();
                 self._speaking = None;
             }
+            Command::Card {
+                turn,
+                request_id,
+                answer,
+            } => cx.emit(VoiceEvent::Card {
+                turn,
+                request_id,
+                answer,
+            }),
             Command::Later { timer, ms } => {
                 let task = cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(Duration::from_millis(ms)).await;
@@ -492,7 +508,10 @@ impl VoicePane {
             for sentence in &said.sentences {
                 call.streamed(turn, sentence);
             }
-            if let Some(line) = &said.waiting {
+            // With "Answer cards by voice" on, the card is read back and answered; off, its line is said once.
+            if call.answers_cards() {
+                call.card(turn, said.card.as_ref());
+            } else if let Some(line) = &said.waiting {
                 call.waits(turn, line);
             }
             if said.paused {
@@ -512,6 +531,11 @@ impl VoicePane {
             *kept = Some(conversation.clone());
             cx.emit(VoiceEvent::Kept(conversation));
         }
+    }
+
+    /// "Answer cards by voice": the call reads cards back and takes their answers.
+    pub fn set_answers_cards(&mut self, on: bool) {
+        self.call.set_answers_cards(on);
     }
 
     pub fn toggle_mute(&mut self, cx: &mut Context<Self>) {

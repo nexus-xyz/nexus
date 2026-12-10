@@ -21,8 +21,10 @@ pub struct Answer {
     pub prose: String,
     /// The prose is still being written. False while the agent works on something else, or once it ended.
     pub writing: bool,
-    /// A card waits for the person: what Nexus says of it, once. Voice never answers it.
+    /// A card waits for the person: what Nexus says of it, once.
     pub waiting: Option<String>,
+    /// The card that waits, in every read while it does: voice may answer it ("Answer cards by voice").
+    pub card: Option<super::cards::Card>,
     /// The turn ended, and how.
     pub end: Option<Ending>,
 }
@@ -63,6 +65,8 @@ pub struct Said {
     pub paused: bool,
     /// The card's line, to say once.
     pub waiting: Option<String>,
+    /// The card that waits now, if any.
+    pub card: Option<super::cards::Card>,
     /// The turn ended: what the voice says last, after the sentences.
     pub end: Option<VoiceReply>,
 }
@@ -148,6 +152,7 @@ impl AnswerStream {
             sentences,
             paused: !answer.writing && current && end.is_none(),
             waiting: answer.waiting,
+            card: answer.card,
             end,
         }
     }

@@ -15,6 +15,11 @@
 //! next turn, as the composer sends a typed follow-up, and Nexus says [`STEERED`] so the person knows it heard them.
 //! The call then follows the steer's answer. The acknowledgement is for the ear only: the record leaves it out.
 //!
+//! With "Answer cards by voice" on ([`Call::set_answers_cards`]), a card is read back instead ([`Call::card`],
+//! `cards.rs`) and the next turn heard answers it ([`Command::Card`]), bound to its request id. Words bind to a card only
+//! once its read-back was said in full, so a late "yes" never answers a newer card. Off, a card is said once and the
+//! call never answers it.
+//!
 //! The web's engine calls its ears, voice and timers itself. This one says what to do as [`Command`]s, and the pane
 //! (`pane.rs`) does it and reports back: the ears opened or failed, a turn was heard, the agent answered, the voice
 //! finished, a timer fired. Each answer, word and timer carries the turn or the timer it belongs to, so a late one
@@ -24,6 +29,7 @@ use nexus_desktop_core::agent::Message;
 
 use nexus_desktop_services::dictation::Problem;
 
+use super::cards::{self, Card, CardAnswer, Tier, Verb};
 use super::reveal::{current_word, said_through, word_count};
 use super::spoken::{continuation, is_echo, repeats, spoken_extras};
 
@@ -139,6 +145,12 @@ pub enum Command {
     Hush,
     /// Fire `timer` after `ms`.
     Later { timer: Timer, ms: u64 },
+    /// Send `answer` to the card `request_id` waits on, in `turn`'s place ("Answer cards by voice").
+    Card {
+        turn: u64,
+        request_id: String,
+        answer: CardAnswer,
+    },
 }
 
 /// A timer the call set. A newer one of the same kind, or the end of the call, makes an older one fire for nothing.
@@ -180,6 +192,27 @@ impl Echo {
     }
 }
 
+/// The card voice answers now, bound to its request id ([`Call::card`]).
+#[derive(Debug)]
+struct Bound {
+    request_id: String,
+    tier: Tier,
+    talk: Talk,
+}
+
+/// Where the talk about a bound card is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Talk {
+    /// Nexus says the card's read-back, or asks again: words heard now do not answer it.
+    ReadingBack { asked_again: bool },
+    /// Said in full: the next turn heard answers it.
+    Listening { asked_again: bool },
+    /// Voice does not answer it: its tier, or two unclear answers. Words go on as turns.
+    Screen,
+    /// The answer went out.
+    Answered,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Trouble {
     Lost,
@@ -217,6 +250,10 @@ pub struct Call {
     after: Vec<String>,
     /// The words of `said` before the voice's utterance now: its progress counts from there.
     base: usize,
+    /// "Answer cards by voice" is on.
+    answers_cards: bool,
+    /// The card the relayed turn's place waits on, while the call reads it back or takes its answer.
+    card: Option<Bound>,
     /// The words at the start of `said` that are the acknowledgement of a steer ([`STEERED`]), which the record leaves
     /// out.
     ack_words: usize,
@@ -263,6 +300,8 @@ impl Call {
             after: Vec::new(),
             base: 0,
             ack_words: 0,
+            answers_cards: false,
+            card: None,
             last_sound: now,
             timers: 0,
             yield_timer: None,
@@ -449,6 +488,7 @@ impl Call {
         self.after.clear();
         self.base = 0;
         self.ack_words = 0;
+        self.card = None;
         self.problem = None;
         self.set(VoiceState::Thinking);
         self.asking.push(self.turn);
@@ -590,6 +630,11 @@ impl Call {
         if !self.relay || self.ended || turn != self.turn || line.is_empty() {
             return;
         }
+        self.say_waiting(turn, line);
+    }
+
+    /// Say `line` for what waits on the person: after what the voice says, and the call rests on Needs you.
+    fn say_waiting(&mut self, turn: u64, line: &str) {
         self.needs_you = true;
         match self.state {
             VoiceState::Speaking if self.streaming => {
@@ -620,6 +665,7 @@ impl Call {
             return;
         }
         self.paused = false;
+        self.card = None;
         let tail = match reply {
             VoiceReply::Problem { text, offline } => {
                 if offline {
@@ -797,12 +843,123 @@ impl Call {
                 }
                 return;
             }
+            // The card's read-back, or its second ask, was said in full: the next turn answers it.
+            if let Some(bound) = self.card.as_mut()
+                && let Talk::ReadingBack { asked_again } = bound.talk
+            {
+                bound.talk = Talk::Listening { asked_again };
+            }
             if open && !self.needs_you {
                 // The agent still works on the turn.
                 return self.set(VoiceState::Thinking);
             }
         }
         self.set(self.rest());
+    }
+
+    /// "Answer cards by voice": the call reads cards back and takes their answers ([`Call::card`]).
+    pub fn set_answers_cards(&mut self, on: bool) {
+        self.answers_cards = on;
+        if !on {
+            self.card = None;
+        }
+    }
+
+    pub fn answers_cards(&self) -> bool {
+        self.answers_cards
+    }
+
+    /// The card `turn`'s place waits on now, or None once it was answered. A new card is read back once; words bind
+    /// to it once that is said ([`Call::spoken`]).
+    pub fn card(&mut self, turn: u64, card: Option<&Card>) {
+        if !self.answers_cards || !self.relay || self.ended || turn != self.turn {
+            return;
+        }
+        let Some(card) = card else {
+            self.card = None;
+            return;
+        };
+        if self
+            .card
+            .as_ref()
+            .is_some_and(|bound| bound.request_id == card.request_id)
+        {
+            return;
+        }
+        let tier = cards::tier(card);
+        let talk = match tier {
+            Tier::Screen => Talk::Screen,
+            Tier::Voice | Tier::Confirm | Tier::Question(_) => Talk::ReadingBack { asked_again: false },
+        };
+        self.card = Some(Bound {
+            request_id: card.request_id.clone(),
+            tier,
+            talk,
+        });
+        self.say_waiting(turn, &cards::read_back(card));
+    }
+
+    /// Whether the next turn heard answers the bound card.
+    fn card_listens(&self) -> bool {
+        self.card
+            .as_ref()
+            .is_some_and(|bound| matches!(bound.talk, Talk::Listening { .. }))
+    }
+
+    /// The turn heard answers the bound card: a verb for an approval, any words for a question. An unclear one is
+    /// asked again once, then the card is left for the screen. What Nexus says back closes the utterance.
+    fn answer_card(&mut self, words: &str, now: i64) {
+        let turn = self.turn;
+        let Some(bound) = self.card.as_mut() else { return };
+        let Talk::Listening { asked_again } = bound.talk else {
+            return;
+        };
+        let answer = match &bound.tier {
+            Tier::Question(_) => Ok(CardAnswer::Text(words.to_string())),
+            Tier::Voice | Tier::Confirm => match cards::verb(words) {
+                Verb::Approve => Ok(CardAnswer::Allow {
+                    confirm: bound.tier == Tier::Confirm,
+                }),
+                Verb::Deny => Ok(CardAnswer::Deny),
+                Verb::Unclear => Err(asked_again),
+            },
+            Tier::Screen => return,
+        };
+        let line = match answer {
+            Ok(answer) => {
+                let line = match &answer {
+                    CardAnswer::Allow { confirm: true } => cards::CONFIRM,
+                    CardAnswer::Allow { confirm: false } => cards::APPROVED,
+                    CardAnswer::Deny => cards::DENIED,
+                    CardAnswer::Text(_) => cards::ANSWERED,
+                };
+                bound.talk = Talk::Answered;
+                self.commands.push(Command::Card {
+                    turn,
+                    request_id: bound.request_id.clone(),
+                    answer,
+                });
+                self.needs_you = false;
+                line
+            }
+            Err(false) => {
+                bound.talk = Talk::ReadingBack { asked_again: true };
+                cards::ASK_AGAIN
+            }
+            Err(true) => {
+                bound.talk = Talk::Screen;
+                cards::LEFT
+            }
+        };
+        self.turns.push(VoiceTurn {
+            who: Who::You,
+            text: words.to_string(),
+            at: now,
+        });
+        self.heard = words.to_string();
+        self.problem = None;
+        self.utter(turn, line);
+        self.close_utterance(turn);
     }
 
     /// What Nexus is saying, while it speaks.
@@ -836,6 +993,8 @@ impl Call {
         }
         self.keep_said();
         self.turn += 1;
+        // A card talked over is left for the screen: words said over its read-back never answer it.
+        self.card = None;
         self.commands.push(Command::Hush);
         // The queued sentences are dropped; the caption keeps the words said.
         self.streaming = false;
@@ -897,6 +1056,9 @@ impl Call {
             if echo {
                 return;
             }
+        }
+        if self.card_listens() && !matches!(self.state, VoiceState::Speaking | VoiceState::Interrupted) {
+            return self.answer_card(words, now);
         }
         match self.state {
             VoiceState::Speaking => {
@@ -1017,6 +1179,7 @@ impl Call {
         }
         self.keep_said();
         self.ended = true;
+        self.card = None;
         self.turn += 1;
         self.yield_timer = None;
         self.retry_timer = None;
@@ -1050,3 +1213,7 @@ mod tests;
 #[cfg(test)]
 #[path = "call_relay_tests.rs"]
 mod relay_tests;
+
+#[cfg(test)]
+#[path = "call_cards_tests.rs"]
+mod cards_tests;

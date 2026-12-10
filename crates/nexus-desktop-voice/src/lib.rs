@@ -8,6 +8,7 @@
 //! its approval card. Voice never approves a write.
 //!
 //! - `call.rs`: the call's ten states and its turns, without GPUI.
+//! - `cards.rs`: how voice answers a card, behind "Answer cards by voice": its risk, its read-back, the words.
 //! - `spoken.rs`: what Nexus says for an answer, the echo filter, and the end-of-call card.
 //! - `motion.rs`: the mark's motion maths. `mark.rs` draws it.
 //! - `ears.rs`: the microphone and the speech service, dictation's path. `ask.rs`: a turn's ask.
@@ -22,6 +23,7 @@
 
 mod ask;
 pub mod call;
+pub mod cards;
 pub mod chat_relay;
 pub mod ears;
 /// Stand-ins for the app's tests too: `cfg(test)` is set only for this crate's own tests.

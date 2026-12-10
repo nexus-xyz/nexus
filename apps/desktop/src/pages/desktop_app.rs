@@ -158,6 +158,8 @@ enum Choice {
     ChatBar,
     /// "Made with Nexus footer" (a menu, saved by `pr_footer_row`): only marks a save in progress.
     PrFooter,
+    /// "Answer cards by voice" (`workspace/session_voice_cards.rs`, macOS). Off by default.
+    VoiceCards,
 }
 
 impl Choice {
@@ -171,6 +173,7 @@ impl Choice {
             Choice::ArchiveMerged => settings.archives_merged(),
             Choice::ChatBar => settings.opens_chat_bar(),
             Choice::PrFooter => false,
+            Choice::VoiceCards => settings.answers_cards_by_voice(),
         }
     }
 
@@ -194,6 +197,7 @@ impl Choice {
             Choice::ArchiveMerged => settings.archive_merged = Some(on),
             Choice::ChatBar => settings.chat_bar = Some(on),
             Choice::PrFooter => {}
+            Choice::VoiceCards => settings.answer_cards_by_voice = Some(on),
         }
     }
 }
@@ -1134,6 +1138,16 @@ impl Render for DesktopAppPage {
                         )
                         .into_any_element(),
                 ),
+                crate::voice::speaker::BUILT.then(|| {
+                    ui::setting_row(
+                        "Answer cards by voice",
+                        "In a voice call, Nexus reads a session's approvals and questions aloud and takes your answer. \
+                         Risky approvals still need Touch ID.",
+                        self.choice_switch("app-voice-cards", Choice::VoiceCards, palette, cx),
+                        palette,
+                    )
+                    .into_any_element()
+                }),
                 Some(
                     fields
                         .field("commit-co-author", self.co_author.clone(), None, cx)
@@ -1327,6 +1341,22 @@ mod tests {
         assert!(choice.of(&saved));
         let shared = nexus_desktop_core::settings::load(file.path());
         assert_eq!(shared.archive_merged, Some(true), "the Nexus app's `archiveMerged`");
+    }
+
+    #[test]
+    fn answer_cards_by_voice_is_off_until_turned_on() {
+        let file = crate::desktop_settings::TempFile::new("voice-cards");
+        let choice = Choice::VoiceCards;
+        assert!(!choice.of(&Settings::default()), "off by default");
+        let (saved, ()) = file
+            .update(|settings| {
+                choice.set(settings, !choice.of(settings));
+                Ok(())
+            })
+            .expect("saved");
+        assert!(choice.of(&saved));
+        let shared = nexus_desktop_core::settings::load(file.path());
+        assert_eq!(shared.answer_cards_by_voice, Some(true));
     }
 
     #[test]
