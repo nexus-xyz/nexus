@@ -3307,18 +3307,22 @@ impl Workspace {
                 activity.set_inline_limit(if priority { crate::command_tray::HEADER } else { limit }, cx)
             });
         }
-        // The scroll box clips to its bounds: `halo_room` keeps the composer's halos inside them. The limit and the
-        // measure are the content's, without that room.
-        let room = 2. * super::composer::HALO_WIDTH;
-        let dock = super::composer::halo_room(
-            div()
-                .id("code-primary-dock")
-                .debug_selector(|| "code-primary-dock".into())
-                .min_h(px(0.))
-                .max_h(px(view.dock.tray_layout.primary_limit(&self.code_pane, groups) + room))
-                .overflow_y_scroll(),
-        )
-        .child(
+        // A composer taller than its limit scrolls. A scroll box clips to its bounds, and that cut the composer's soft
+        // shadow into a dark square around it, so the dock is a plain box until it must scroll. Then `halo_room` keeps
+        // the ring and the shadow's nearest part inside the clip. The limit and the measure are the content's, without
+        // that room.
+        let dock = div()
+            .id("code-primary-dock")
+            .debug_selector(|| "code-primary-dock".into())
+            .min_h(px(0.));
+        let dock = if view.dock.tray_layout.primary_scrolls(&self.code_pane, groups) {
+            let room = 2. * super::composer::HALO_WIDTH;
+            let limit = view.dock.tray_layout.primary_limit(&self.code_pane, groups);
+            super::composer::halo_room(dock.max_h(px(limit + room)).overflow_y_scroll())
+        } else {
+            dock
+        };
+        let dock = dock.child(
             div()
                 .relative()
                 .child(view.dock.tray_layout.measure_composer(cx))
