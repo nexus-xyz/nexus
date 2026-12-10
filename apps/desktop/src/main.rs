@@ -9,7 +9,7 @@
 
 mod activity;
 mod agent;
-mod agents;
+pub(crate) use nexus_desktop_agents as agents;
 mod app_socket;
 mod backend;
 mod chat_bar;

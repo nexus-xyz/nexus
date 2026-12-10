@@ -158,6 +158,8 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
    A feature tells the shell what the person asked through a typed event, as `CodeViewEvent` does
    (`code_view/transcript_view.rs`).
    Today `pages` has 35 files that use `crate::workspace` and `side` has 12.
+   Done: `agents` (`crates/nexus-desktop-agents`). `PageId` went to the models crate first (what only the pages know
+   of a page stays there as `PageExt`), and the agent setup line went to `setup/agent.rs`.
 5. The binary keeps `main`, the windows, the tray and the thin `Workspace` shell.
 
 How each move ships:
@@ -178,8 +180,9 @@ What the `ui` crate's move carried, beyond its imports. The next crates meet the
 
 - Translations. `rust_i18n::i18n!` builds one table per crate. The table is in `nexus-desktop-ui` (`i18n.rs`, on
   `apps/desktop/locales/`), and the app reads it through `i18n::tr`. Its test scans the app's `tr(` calls too.
-- Stand-in marks. `build/held.rs` stages the `held!` logos. Both build scripts include it: the `ui` crate's for its
-  `assets.rs`, the app's for `tray.rs` and the `ui` crate's `assets.rs`, so both crates see `cfg(nexus_marks_held)`.
+- Stand-in marks. `build/held.rs` stages the `held!` logos. Three build scripts include it: the `ui` crate's for its
+  `assets.rs`, the app's for `tray.rs` and the `ui` crate's `assets.rs`, and the `agents` crate's for the `ui` crate's
+  `assets.rs`, so each crate sees `cfg(nexus_marks_held)`. A feature crate whose tests check a mark adds the same.
 - Asset paths. The `ui` crate embeds `apps/desktop/assets/` with relative paths. `scripts/file_icons.py` writes the
   table's paths.
 

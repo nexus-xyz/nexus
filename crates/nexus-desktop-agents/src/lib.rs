@@ -43,7 +43,7 @@ pub fn tier_name(tier: &str) -> String {
 }
 
 /// What a person runs on a server to set an agent up there. Nexus never sees these sign-ins.
-pub(crate) struct ServerSetup {
+pub struct ServerSetup {
     /// How to install it there.
     pub install: String,
     /// How to sign it in there.
@@ -53,14 +53,14 @@ pub(crate) struct ServerSetup {
 }
 
 /// An agent-specific usage note and whether its limits remain visible.
-pub(crate) struct PlanUsageDetails {
-    pub(crate) has_limit: bool,
-    pub(crate) note: String,
+pub struct PlanUsageDetails {
+    pub has_limit: bool,
+    pub note: String,
 }
 
 /// The trait every session agent implements, in `src/agents/<agent>.rs`. No method has a default body: a capability an
 /// agent lacks is a stated value.
-pub(crate) trait AgentUi: Sync {
+pub trait AgentUi: Sync {
     /// Its name on the Code cards and in "Signed … out of Claude" (`Claude`, where its label is `Claude Code`).
     fn short_name(&self) -> &'static str;
     /// The Stop button's tooltip while a turn runs (`interrupt.ts`'s `interruptTitle`).
@@ -117,7 +117,7 @@ pub(crate) trait AgentUi: Sync {
 }
 
 /// The agent's [`AgentUi`]. A new session agent does not build here until it names its file.
-pub(crate) fn ui(agent: SessionAgent) -> &'static dyn AgentUi {
+pub fn ui(agent: SessionAgent) -> &'static dyn AgentUi {
     match agent {
         SessionAgent::Claude => &claude::Claude,
         SessionAgent::Codex => &codex::Codex,
@@ -129,13 +129,13 @@ pub(crate) fn ui(agent: SessionAgent) -> &'static dyn AgentUi {
     }
 }
 
-#[cfg(all(test, feature = "grok"))]
-pub(crate) fn grok_for_test() -> SessionAgent {
+#[cfg(all(any(test, feature = "test-support"), feature = "grok"))]
+pub fn grok_for_test() -> SessionAgent {
     SessionAgent::Grok
 }
 
 /// The agents Settings › Subscriptions reads, in the app's order.
-pub(crate) fn plan_agents() -> Vec<SessionAgent> {
+pub fn plan_agents() -> Vec<SessionAgent> {
     SessionAgent::ALL
         .into_iter()
         .filter(|agent| nexus_workbench::harness::harness(*agent).reads_plan_usage())
@@ -152,9 +152,9 @@ mod tests {
     /// No method of [`AgentUi`] has a default body: each agent's file writes every one.
     #[test]
     fn agent_ui_has_no_default_bodies() {
-        let source = include_str!("mod.rs");
+        let source = include_str!("lib.rs");
         let start = source
-            .find("pub(crate) trait AgentUi: Sync {")
+            .find("pub trait AgentUi: Sync {")
             .unwrap_or_else(|| panic!("no AgentUi trait"));
         let body = &source[start..];
         let end = body.find("\n}\n").unwrap_or_else(|| panic!("the trait does not close"));
@@ -186,7 +186,7 @@ mod tests {
         for agent in SessionAgent::ALL {
             let harness = harness(agent);
             if harness.plan_payer().is_some() && !harness.reads_plan_usage() {
-                assert!(crate::agents::ui(agent).plan_usage_help().is_some(), "{agent:?}");
+                assert!(crate::ui(agent).plan_usage_help().is_some(), "{agent:?}");
             }
         }
     }

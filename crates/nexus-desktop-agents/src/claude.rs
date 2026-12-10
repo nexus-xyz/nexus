@@ -120,7 +120,7 @@ impl AgentUi for Claude {
     }
 
     fn server_setup(&self, ssh: &str) -> Option<ServerSetup> {
-        let commands = crate::machine_view::server_commands(ssh);
+        let commands = nexus_desktop_ui::machine_view::server_commands(ssh);
         Some(ServerSetup {
             install: commands.claude_install,
             login: commands.claude_login,

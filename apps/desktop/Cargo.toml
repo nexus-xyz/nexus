@@ -21,7 +21,7 @@ path = "src/helper.rs"
 [features]
 # Offer Grok on the person's subscription.
 default = ["grok"]
-grok = ["nexus-workbench/grok"]
+grok = ["nexus-workbench/grok", "nexus-desktop-agents/grok"]
 
 [dependencies]
 nexus-credentials.workspace = true
@@ -42,6 +42,8 @@ nexus-desktop-ui = { path = "../../crates/nexus-desktop-ui" }
 nexus-desktop-services = { path = "../../crates/nexus-desktop-services" }
 # State without a view (`src/models` before step 4 item 3).
 nexus-desktop-models = { path = "../../crates/nexus-desktop-models" }
+# Each session agent's own words and controls (`src/agents` before step 4 item 4).
+nexus-desktop-agents = { path = "../../crates/nexus-desktop-agents" }
 # The MCP list's checks and the values a save keeps (`mcp::check`, `mcp::merge`).
 nexus-desktop-mcp = { path = "../../crates/nexus-desktop-mcp" }
 # The session browser's rules (`src/side/browser/`, `src/web/handlers.rs`): the addresses it opens, the popup rule and
@@ -157,6 +159,8 @@ nexus-desktop-ui = { path = "../../crates/nexus-desktop-ui", features = ["test-s
 nexus-desktop-services = { path = "../../crates/nexus-desktop-services", features = ["test-support"] }
 # The models' test-only reads, for the app's tests.
 nexus-desktop-models = { path = "../../crates/nexus-desktop-models", features = ["test-support"] }
+# `agents::grok_for_test`, for the app's tests.
+nexus-desktop-agents = { path = "../../crates/nexus-desktop-agents", features = ["test-support"] }
 # GPUI's test platform (`TestAppContext`): a window with no display, for the tests that click.
 gpui-pre = { version = "=0.3.11", features = ["test-support"] }
 nexus-cloud = { path = "../../crates/nexus-cloud", features = ["fake"] }
