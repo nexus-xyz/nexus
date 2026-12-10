@@ -5314,7 +5314,18 @@ impl Workbench {
         let place = matches!(agent_harness.instructions(), harness::Instructions::All { .. })
             .then(|| project_place::note(&project.name, &cwd))
             .flatten();
-        let after: Vec<&str> = [place.as_deref(), trust.instructions.as_deref()]
+        // The Made with Nexus footer, decided for this folder (attribution.rs); its check runs the GitHub CLI.
+        let footer = match agent_harness.instructions() {
+            harness::Instructions::All { .. } => {
+                let (dir, path) = (cwd.clone(), self.inner.host.tool_path());
+                tokio::task::spawn_blocking(move || attribution::agent_instruction_for(&dir, &path))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            _ => None,
+        };
+        let after: Vec<&str> = [place.as_deref(), trust.instructions.as_deref(), footer.as_deref()]
             .into_iter()
             .flatten()
             .collect();

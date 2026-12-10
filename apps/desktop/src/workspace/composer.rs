@@ -536,22 +536,32 @@ pub(super) struct ComposerFrame {
     pub(super) view: Entity<ComposerView>,
     /// The text box. The composer's state hears it; the window reads and sets the text through it.
     pub(super) text: Entity<gpui_kit::component::input::TextareaState>,
+    /// The composer's height as it last drew, so the chat can draw it cached (`composer_cache.rs`).
+    sizing: Rc<super::composer_cache::Sizing>,
 }
 
 impl ComposerFrame {
     pub(super) fn new(
-        workspace: WeakEntity<Workspace>,
+        workspace: &Entity<Workspace>,
         text: Entity<gpui_kit::component::input::TextareaState>,
         search: Entity<gpui_kit::component::input::InputState>,
         window: &mut Window,
         cx: &mut App,
     ) -> Self {
         let model = cx.new(|cx| ComposerState::new(&text, search, window, cx));
+        let sizing = Rc::new(super::composer_cache::Sizing::default());
         let view = cx.new(|cx| ComposerView {
-            workspace,
+            workspace: workspace.downgrade(),
+            sizing: sizing.clone(),
             _state: cx.observe(&model, |_, _, cx| cx.notify()),
+            _workspace_changed: cx.observe(workspace, |_, _, cx| cx.notify()),
         });
-        ComposerFrame { model, view, text }
+        ComposerFrame {
+            model,
+            view,
+            text,
+            sizing,
+        }
     }
 
     /// The composer's state, to read.
@@ -588,6 +598,12 @@ impl ComposerFrame {
     pub(super) fn element(&self) -> AnyElement {
         self.view.clone().into_any_element()
     }
+
+    /// The composer where a view puts it, cached on a frame where it did not change (`composer_cache.rs`): a streamed
+    /// token then draws the transcript and not the composer.
+    pub(super) fn cached_element(&self) -> AnyElement {
+        super::composer_cache::CachedComposer::new(self.view.clone().into(), self.sizing.clone()).into_any_element()
+    }
 }
 
 /// The composer's view: it draws the box, its rows, its toolbar and its menus from the Workspace's data and the
@@ -595,7 +611,12 @@ impl ComposerFrame {
 /// this view and not the Workspace.
 pub(super) struct ComposerView {
     workspace: WeakEntity<Workspace>,
+    /// Its height as it last drew (`composer_cache.rs`).
+    sizing: Rc<super::composer_cache::Sizing>,
     _state: Subscription,
+    /// It draws from the Workspace's data, and a cached composer draws again only when told: any change to the
+    /// Workspace tells it.
+    _workspace_changed: Subscription,
 }
 
 impl Render for ComposerView {
@@ -606,10 +627,35 @@ impl Render for ComposerView {
         let Some(workspace) = self.workspace.upgrade() else {
             return div().into_any_element();
         };
-        workspace.update(cx, |workspace, cx| {
+        let composer = workspace.update(cx, |workspace, cx| {
             let palette = Palette::for_choice(workspace.theme, window.appearance());
             workspace.render_composer(palette, cx).into_any_element()
-        })
+        });
+        // Its height as drawn, for the next cached frame. Drawn cached at another height (its text wrapped to a new
+        // width), it draws once more to fit.
+        let sizing = self.sizing.clone();
+        let view = cx.weak_entity();
+        v_flex()
+            .w_full()
+            .child(composer)
+            .child(
+                canvas(
+                    move |bounds, _, cx| {
+                        if sizing.measured(bounds.size.height) {
+                            let view = view.clone();
+                            cx.defer(move |cx| {
+                                if let Err(error) = view.update(cx, |_, cx| cx.notify()) {
+                                    eprintln!("nexus-desktop-gpui: the composer had no view to fit: {error}");
+                                }
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .into_any_element()
     }
 }
 
