@@ -180,14 +180,23 @@ mod tests {
             source: nexus_workbench::plans::PlanSource::Cached { checked_at: 3 },
             ..old
         };
-        assert_eq!(super::shown(std::slice::from_ref(&fallback)), std::slice::from_ref(&fallback));
+        assert_eq!(
+            super::shown(std::slice::from_ref(&fallback)),
+            std::slice::from_ref(&fallback)
+        );
         assert_eq!(super::current(agent, &None), None);
         let signed_out = PlanUsage {
             fetched_at: Some(4),
             ..PlanUsage::signed_out(agent, None)
         };
-        assert_eq!(super::read(std::slice::from_ref(&signed_out)), std::slice::from_ref(&signed_out));
-        assert_eq!(super::shown(std::slice::from_ref(&signed_out)), std::slice::from_ref(&signed_out));
+        assert_eq!(
+            super::read(std::slice::from_ref(&signed_out)),
+            std::slice::from_ref(&signed_out)
+        );
+        assert_eq!(
+            super::shown(std::slice::from_ref(&signed_out)),
+            std::slice::from_ref(&signed_out)
+        );
     }
 
     #[test]
