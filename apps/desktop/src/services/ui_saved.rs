@@ -40,6 +40,15 @@ impl Saved for Files {
         })
         .map(|_| ())
     }
+    fn transparency(&self) -> Option<String> {
+        crate::paths::transparency()
+    }
+    fn transparency_values(&self) -> (Option<u64>, Option<u64>) {
+        crate::paths::transparency_values()
+    }
+    fn save_transparency(&self, level: &str, see_through: u8, blur: u8) -> Result<(), String> {
+        crate::paths::save_transparency(level, see_through, blur)
+    }
     fn language(&self) -> Option<String> {
         crate::desktop_settings::load().language
     }
@@ -71,5 +80,8 @@ mod tests {
         assert!(crate::paths::reduce_motion());
         crate::paths::save_last_appearance_dark(true);
         assert_eq!(saved.last_appearance_dark(), Some(true), "the ui reads the file");
+        saved.save_transparency("custom", 40, 12).expect("saved");
+        assert_eq!(crate::paths::transparency().as_deref(), Some("custom"));
+        assert_eq!(crate::paths::transparency_values(), (Some(40), Some(12)));
     }
 }

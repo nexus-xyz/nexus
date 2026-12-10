@@ -385,12 +385,13 @@ impl SideChat {
                     return shell;
                 }
                 shell
-                    .child(classic_input(
+                    .child(classic_input(crate::workspace::Workspace::pill_textarea(
                         Textarea::new(&self.input)
                             .appearance(false)
                             .bordered(false)
                             .on_paste(paste.clone()),
-                    ))
+                        self.workspace.clone().unwrap_or_else(WeakEntity::new_invalid),
+                    )))
                     .child(
                         classic_toolbar()
                             .w_full()
@@ -415,12 +416,13 @@ impl SideChat {
                                 .pb(px(LINE_TOOL_LIFT))
                                 .child(self.render_attach(p, cx)),
                         )
-                        .child(composer_line_input(
+                        .child(composer_line_input(crate::workspace::Workspace::pill_textarea(
                             Textarea::new(&self.input)
                                 .appearance(false)
                                 .bordered(false)
                                 .on_paste(paste),
-                        ))
+                            self.workspace.clone().unwrap_or_else(WeakEntity::new_invalid),
+                        )))
                         .child(
                             composer_line_tools()
                                 // The session composer's mic, before Stop (`dictation.rs`).

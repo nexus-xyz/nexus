@@ -4,8 +4,8 @@
 //! ([`super::controlled_from`]), then its cost and context meter ([`code_meter`]), where it runs (its Move menu,
 //! [`move_menu`]), its branch (the git panel's button, [`git_panel`]), its pull requests ([`pull_chip`], or the
 //! form that opens one, [`pr_form`]), a cloud session's Cloud button ([`cloud_panel`]), "…" and the project commands' ▶
-//! ([`commands_menu`]). "…" is the row's menu with the open session's own actions added: Remove worktree,
-//! and End the agent process.
+//! ([`commands_menu`]). "…" is the row's menu with the open session's own actions added: Open terminal, Allow
+//! subsessions, Stop agent and Remove worktree, each in its group.
 
 #[path = "cloud_panel.rs"]
 mod cloud_panel;
@@ -28,6 +28,7 @@ mod pull_chip;
 pub(super) mod title_fit;
 
 use crate::workspace::MenuTrigger;
+use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
@@ -40,6 +41,14 @@ use crate::code::{self, Aside, CodeSession, Status};
 use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
+
+/// The top bar menu's own rows, for the session menu to place in its groups (`session_menu.rs`).
+pub(super) struct TitleItems {
+    pub terminal: AnyElement,
+    pub subsessions: Option<AnyElement>,
+    pub stop: AnyElement,
+    pub remove_worktree: Option<AnyElement>,
+}
 
 /// The top bar's one open panel: the meter's card, the git panel, the pull request chip's card, the Cloud panel or the
 /// project commands' menu, each for one session. The pull request form is not one: it is `Workspace::pr_form`, which
@@ -402,15 +411,17 @@ impl Workspace {
             .children(self.render_commands_control(session, palette, cx))
     }
 
-    /// The top bar menu's own items, between the row's items and Delete.
+    /// The top bar menu's own items. The session menu puts each in its group: Open terminal with the open items,
+    /// Allow subsessions and Stop agent with the agent's, Remove worktree with the remove items.
     pub(super) fn title_menu_items(
         &self,
         session: &CodeSession,
         palette: Palette,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> TitleItems {
         let at_rest = matches!(session.status, Status::Idle | Status::Failed);
-        let item = |key: &'static str, icon: Lucide, label: SharedString, enabled: bool| {
+        // No icons, as the session menu's own rows have none.
+        let item = |key: &'static str, label: SharedString, enabled: bool| {
             h_flex()
                 .id(key)
                 .h(px(30.))
@@ -418,66 +429,58 @@ impl Workspace {
                 .gap(px(8.))
                 .rounded(px(8.))
                 .when(enabled, |row| {
-                    row.cursor_pointer().hover(|style| style.bg(palette.hover))
+                    row.cursor_pointer().hover(|style| menu_item_hover(style, palette))
                 })
                 .when(!enabled, |row| row.opacity(0.45))
-                .child(glyph(icon, palette.icon).size(px(16.)))
                 .child(div().flex_1().truncate().child(label))
         };
-        let mut items = Vec::new();
+        let mut remove_worktree = None;
         if session.branch.is_some() {
             let id = session.id.clone();
-            items.push(
-                item(
-                    "title-remove-worktree",
-                    Lucide::FolderMinus,
-                    tr("Remove worktree"),
-                    at_rest,
-                )
-                .tooltip(|window, cx| {
-                    Tooltip::new(tr(
-                        "Only when nothing would be lost: no uncommitted changes, no unpushed commits",
-                    ))
-                    .build(window, cx)
-                })
-                .when(at_rest, |row| {
-                    row.on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.overlay.close_session_menu();
-                        match this.runs(&id) {
-                            Some(runs) => runs.remove_worktree(id.clone()),
-                            None => this.refuse_read_only(cx),
-                        }
-                        cx.notify();
-                    }))
-                })
-                .into_any_element(),
+            remove_worktree = Some(
+                item("title-remove-worktree", tr("Remove worktree"), at_rest)
+                    .tooltip(|window, cx| {
+                        Tooltip::new(tr(
+                            "Only when nothing would be lost: no uncommitted changes, no unpushed commits",
+                        ))
+                        .build(window, cx)
+                    })
+                    .when(at_rest, |row| {
+                        row.on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.overlay.close_session_menu();
+                            match this.runs(&id) {
+                                Some(runs) => runs.remove_worktree(id.clone()),
+                                None => this.refuse_read_only(cx),
+                            }
+                            cx.notify();
+                        }))
+                    })
+                    .into_any_element(),
             );
         }
-        items.push(
-            item("title-terminal", Lucide::SquareTerminal, tr("Terminal"), true)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.overlay.close_session_menu();
-                    this.pick_tool(super::side_pane::Tool::Terminal, window, cx);
-                }))
-                .into_any_element(),
-        );
+        let terminal = item("title-terminal", tr("Open terminal"), true)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.overlay.close_session_menu();
+                this.pick_tool(super::side_pane::Tool::Terminal, window, cx);
+            }))
+            .into_any_element();
         let offered = match &session.machine {
             Some(machine) => crate::machines::get().has_feature(machine, nexus_workbench::orchestra::FEATURE),
             None => self.runner.is_some(),
         };
+        let mut subsessions = None;
         if nexus_workbench::orchestra::switch_shown(offered, session.at_depth_limit) {
             let id = session.id.clone();
             let next = !session.orchestration;
             let restart = next && session.agent_started;
-            items.push(
-                item("title-orchestration", Lucide::Users, tr("Subsessions"), true)
-                    .child(
-                        div()
-                            .text_color(palette.muted)
-                            .child(if session.orchestration { "On" } else { "Off" }),
-                    )
+            subsessions = Some(
+                item("title-orchestration", tr("Allow subsessions"), true)
+                    // A check while on, as a menu shows a setting that is on.
+                    .when(session.orchestration, |row| {
+                        row.child(glyph(Lucide::Check, palette.foreground).size(px(14.)))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.toggle_session_orchestration(id.clone(), next, restart, cx);
@@ -486,22 +489,29 @@ impl Workspace {
             );
         }
         let id = session.id.clone();
-        items.push(
-            item("title-stop", Lucide::CircleStop, tr("End the agent process"), !at_rest)
-                .when(!at_rest, |row| {
-                    row.on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.overlay.close_session_menu();
-                        match this.runs(&id) {
-                            Some(runs) => runs.stop(id.clone()),
-                            None => this.refuse_read_only(cx),
-                        }
-                        cx.notify();
-                    }))
-                })
-                .into_any_element(),
-        );
-        items
+        let stop = item("title-stop", tr("Stop agent"), !at_rest)
+            // A row that cannot act says why.
+            .when(at_rest, |row| {
+                row.child(super::sidebar::hint(tr("Not running"), palette))
+            })
+            .when(!at_rest, |row| {
+                row.on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.overlay.close_session_menu();
+                    match this.runs(&id) {
+                        Some(runs) => runs.stop(id.clone()),
+                        None => this.refuse_read_only(cx),
+                    }
+                    cx.notify();
+                }))
+            })
+            .into_any_element();
+        TitleItems {
+            terminal,
+            subsessions,
+            stop,
+            remove_worktree,
+        }
     }
 
     /// Where session `session` runs (`move_menu::runs_on`).

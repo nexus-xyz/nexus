@@ -104,6 +104,7 @@ pub(crate) use backdrop::prewarm as prewarm_backdrop;
 pub(crate) use code_dock::MODES as PERMISSION_MODES;
 pub(crate) use code_dock::MenuTrigger;
 pub(crate) use code_dock::menu_item_hover;
+pub(crate) use show_replies::start as start_show_replies;
 mod auto_preview;
 mod auto_route_preview;
 pub(crate) mod browser_detach;
@@ -113,6 +114,7 @@ mod code_start_tests;
 mod code_title;
 mod code_view;
 pub(crate) mod commands_detach;
+mod compare_card;
 mod composer;
 mod composer_indent;
 mod composer_strip;
@@ -215,14 +217,19 @@ mod page_canvas;
 mod page_card;
 mod page_card_menu;
 mod page_comment_anchors;
+mod page_comment_answers;
 mod page_comment_card;
 mod page_comment_composer;
+mod page_comment_nexus;
 mod page_comment_rules;
 mod page_comments;
 mod page_header;
 mod page_loading;
 mod page_opening;
 mod page_panel;
+mod page_share;
+mod page_share_access;
+mod page_share_view;
 mod palette_view;
 mod pane;
 mod pane_motion;
@@ -306,6 +313,7 @@ mod settings_view;
 mod setup_row;
 mod shell;
 mod shortcuts_page;
+mod show_replies;
 mod side_chat;
 mod side_chat_status;
 mod side_pane;
@@ -336,6 +344,8 @@ mod start_readiness;
 mod started_from;
 mod startup;
 mod stash;
+mod subsession_card;
+mod subsession_merge;
 mod subsession_view;
 mod team_following;
 mod team_presence;
@@ -1573,7 +1583,8 @@ impl Workspace {
                 {
                     self.reset_chat(cx);
                 }
-                let idle = matches!(self.view, View::Chat) && self.open_chat.head(cx).id().is_none();
+                // The panel is Ask Nexus: it stays on its chat and never lands on New session.
+                let idle = !self.panel && matches!(self.view, View::Chat) && self.open_chat.head(cx).id().is_none();
                 // The first account of the launch, which the dev hook below is for.
                 static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                 let launch = !OPENED.swap(true, std::sync::atomic::Ordering::Relaxed);
@@ -1581,7 +1592,7 @@ impl Workspace {
                     before.as_deref(),
                     &account.org,
                     idle,
-                    !self.panel && (launch || self.org_scope.had_account(cx)),
+                    launch || self.org_scope.had_account(cx),
                 );
                 self.load_groups(&account.org);
                 if before.as_deref() != Some(account.org.as_str()) {
@@ -1881,6 +1892,8 @@ impl Workspace {
             Event::Rewound { ask, outcome } => self.chat_rewound(ask, outcome, window, cx),
             Event::Delta { turn, .. } if self.chat_turns.asking == Some(turn) => {
                 self.measure_delta(turn);
+                // A spoken turn hears the answer as it streams (`session_voice.rs`).
+                session_voice::follow_chat(self, cx);
                 // Follow the answer only while the reader is at the bottom; scrolling up to read stays put.
                 let follow = transcript::near_bottom(&self.scroll);
                 if follow {

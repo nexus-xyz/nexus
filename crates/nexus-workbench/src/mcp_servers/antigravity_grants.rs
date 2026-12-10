@@ -94,6 +94,7 @@ mod tests {
             "mcp(nexus_app/list_projects)",
             "mcp(nexus_app/list_schedules)",
             "mcp(nexus_app/list_sessions)",
+            "mcp(nexus_app/message_status)",
             "mcp(nexus_browser/browser_console)",
             "mcp(nexus_browser/browser_read)",
             "mcp(nexus_browser/browser_screenshot)",

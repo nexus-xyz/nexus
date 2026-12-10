@@ -18,13 +18,16 @@ pub(crate) mod dictation;
 pub(crate) mod docs;
 pub(crate) mod feedback;
 pub(crate) mod frame_prefetch;
-pub(crate) mod github_cli;
+pub(crate) mod gateway_identity;
 #[cfg(test)]
 pub(crate) mod guest;
 pub(crate) mod http;
 pub(crate) mod keychain;
 pub(crate) mod launch;
 pub(crate) mod layout_dump;
+// Debug builds only: a release build has no driver socket at all.
+#[cfg(debug_assertions)]
+pub(crate) mod debug_driver;
 pub(crate) mod library;
 pub(crate) mod links;
 pub(crate) mod live_fields;
@@ -33,6 +36,7 @@ pub(crate) mod local_store;
 pub(crate) mod logging;
 pub(crate) mod managed;
 pub(crate) mod mcp;
+pub(crate) mod measure;
 pub(crate) mod microphones;
 pub(crate) mod model;
 pub(crate) mod outbox;
@@ -41,7 +45,6 @@ pub(crate) mod paths;
 pub(crate) mod redact;
 pub(crate) mod resources;
 pub(crate) mod revoked;
-pub(crate) mod secret_request;
 pub(crate) mod server_notice;
 pub(crate) mod settings;
 pub(crate) mod single_instance;

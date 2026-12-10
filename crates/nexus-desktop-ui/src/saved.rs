@@ -1,5 +1,5 @@
 //! What the interface keeps between launches: the zoom, reduce motion, the theme, the last light or dark, the chat
-//! width and the language. The ui reads and writes them through [`Saved`], which the app installs at start
+//! width, the transparency and the language. The ui reads and writes them through [`Saved`], which the app installs at start
 //! (`services/ui_saved.rs`). So the ui never reads a settings file itself, and it can leave for a crate of its own
 //! (ARCHITECTURE.md, "Plan for step 4").
 
@@ -22,6 +22,10 @@ pub trait Saved: Send + Sync {
     fn theme(&self) -> Option<String>;
     fn chat_width(&self) -> Option<ChatWidth>;
     fn save_chat_width(&self, width: ChatWidth) -> Result<(), String>;
+    /// Settings › Appearance's transparency level (`frost.rs`), and its Fine-tune values (see-through, blur).
+    fn transparency(&self) -> Option<String>;
+    fn transparency_values(&self) -> (Option<u64>, Option<u64>);
+    fn save_transparency(&self, level: &str, see_through: u8, blur: u8) -> Result<(), String>;
     /// The interface's language; None follows the computer.
     fn language(&self) -> Option<String>;
     fn save_language(&self, code: Option<String>) -> Result<(), String>;
@@ -47,6 +51,7 @@ struct Values {
     zoom: f32,
     reduce_motion: bool,
     chat_width: Option<ChatWidth>,
+    transparency: Option<(String, u8, u8)>,
     language: Option<String>,
 }
 
@@ -55,6 +60,7 @@ static MEMORY: Memory = Memory(Mutex::new(Values {
     zoom: 1.,
     reduce_motion: false,
     chat_width: None,
+    transparency: None,
     language: None,
 }));
 
@@ -94,6 +100,19 @@ impl Saved for Memory {
         self.with(|values| values.chat_width = Some(width));
         Ok(())
     }
+    fn transparency(&self) -> Option<String> {
+        self.with(|values| values.transparency.as_ref().map(|(level, _, _)| level.clone()))
+    }
+    fn transparency_values(&self) -> (Option<u64>, Option<u64>) {
+        self.with(|values| match &values.transparency {
+            Some((_, see_through, blur)) => (Some(u64::from(*see_through)), Some(u64::from(*blur))),
+            None => (None, None),
+        })
+    }
+    fn save_transparency(&self, level: &str, see_through: u8, blur: u8) -> Result<(), String> {
+        self.with(|values| values.transparency = Some((level.to_string(), see_through, blur)));
+        Ok(())
+    }
     fn language(&self) -> Option<String> {
         self.with(|values| values.language.clone())
     }
@@ -115,6 +134,7 @@ mod tests {
             zoom: 1.,
             reduce_motion: false,
             chat_width: None,
+            transparency: None,
             language: None,
         }));
         assert_eq!(
@@ -126,10 +146,13 @@ mod tests {
         memory.save_reduce_motion(true).expect("kept");
         memory.save_chat_width(ChatWidth::default()).expect("kept");
         memory.save_language(Some("pt-BR".into())).expect("kept");
+        memory.save_transparency("custom", 40, 12).expect("kept");
         assert_eq!(memory.last_appearance_dark(), Some(true));
         assert_eq!(memory.zoom(), 1.2);
         assert!(memory.reduce_motion());
         assert_eq!(memory.chat_width(), Some(ChatWidth::default()));
         assert_eq!(memory.language().as_deref(), Some("pt-BR"));
+        assert_eq!(memory.transparency().as_deref(), Some("custom"));
+        assert_eq!(memory.transparency_values(), (Some(40), Some(12)));
     }
 }

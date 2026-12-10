@@ -124,6 +124,8 @@ mod queue_hold;
 pub mod queued_delivery;
 pub mod reader;
 mod receipt;
+mod reply_show;
+pub mod reply_stream;
 pub mod restack;
 pub mod resume_recovery;
 mod rewind;
@@ -187,6 +189,8 @@ use crate::event::{
 };
 pub use crate::linked::cloud::{ChildStart, ChildTransport, CloudChild};
 pub use crate::linked::handoff::HandOff;
+pub use crate::linked::messages::{MessageStatus, SentMessage};
+pub use crate::linked::outbox::{MessageEdit, MessageProgress};
 pub use crate::linked::results::{
     BlockReason, Blocked, ChildInfo, Children, LimitsLeft, ResultStatus, Running, SessionResult, Wait, WaitAnswer,
     WaitMode,
@@ -884,6 +888,10 @@ struct LiveState {
     usage_written: Option<Instant>,
     /// The text of each streamed message the screen has, by message id and parent (`delta_suffix`).
     streamed: HashMap<StreamKey, Sent>,
+    /// What of each streamed message the screen may see yet ("Show replies", [`reply_stream`]).
+    replies: reply_stream::ReplyFilter,
+    /// A task waits to show held text when it is due ([`Workbench::arm_reply_flush`]).
+    reply_timer: bool,
     stderr: String,
     /// The driver ended the run after an error it showed (`Out::Close`): its exit is no crash to report again.
     explained: bool,
@@ -1179,6 +1187,8 @@ struct Inner {
     live: Mutex<HashMap<String, Arc<Live>>>,
     /// Set under `live` before an update installs; agent launch checks it under the same lock.
     update_restart: std::sync::atomic::AtomicBool,
+    /// "Show replies" ([`reply_stream::ReplyStreaming`], as its `to_u8`): read for each piece of streamed text.
+    reply_streaming: std::sync::atomic::AtomicU8,
     update_activities: std::sync::atomic::AtomicUsize,
     /// Nexus sessions whose agent was running when the app last stopped without ending them, and when each started.
     lost: Mutex<Vec<(String, i64)>>,
@@ -2025,6 +2035,7 @@ impl Workbench {
                 config: Mutex::new(config),
                 live: Mutex::new(HashMap::new()),
                 update_restart: std::sync::atomic::AtomicBool::new(false),
+                reply_streaming: std::sync::atomic::AtomicU8::new(0),
                 update_activities: std::sync::atomic::AtomicUsize::new(0),
                 lost: Mutex::new(Vec::new()),
                 accounts: SessionAgent::ALL
@@ -2118,6 +2129,17 @@ impl Workbench {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         config.worktrees = worktrees;
         config.reviews = reviews;
+    }
+
+    /// "Show replies": how streamed text reaches the screen from its next piece on, in every running session.
+    pub fn set_reply_streaming(&self, mode: reply_stream::ReplyStreaming) {
+        self.inner
+            .reply_streaming
+            .store(mode.to_u8(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn reply_streaming(&self) -> reply_stream::ReplyStreaming {
+        reply_stream::ReplyStreaming::from_u8(self.inner.reply_streaming.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     /// What new worktrees' branches start with when none is named; sessions already made keep theirs.
@@ -2946,6 +2968,7 @@ impl Workbench {
         // a delta): the next delta of each stream is whole again.
         if let Some(live) = self.live(thread_id) {
             live.state().streamed.clear();
+            self.replies_reloaded(thread_id, &live);
         }
         self.reader().events_after(thread_id, after_seq)
     }
@@ -2957,6 +2980,7 @@ impl Workbench {
             && let Some(live) = self.live(thread_id)
         {
             live.state().streamed.clear();
+            self.replies_reloaded(thread_id, &live);
         }
         self.reader().events_page(thread_id, before, limit)
     }
@@ -4479,6 +4503,22 @@ impl Workbench {
         person: bool,
         context: SendContext<'_>,
     ) -> Result<()> {
+        self.send_logged(thread_id, text, images, from, person, context)
+            .await
+            .map(|_| ())
+    }
+
+    /// [`Workbench::send_with`], with the logged `User` row's seq: None when nothing was logged (an empty message, or a
+    /// command the live agent runs itself).
+    pub(crate) async fn send_logged(
+        &self,
+        thread_id: &str,
+        text: &str,
+        images: Vec<Image>,
+        from: Option<Sender>,
+        person: bool,
+        context: SendContext<'_>,
+    ) -> Result<Option<i64>> {
         let SendContext {
             lead,
             mentions: context,
@@ -4490,7 +4530,7 @@ impl Workbench {
         let _update_activity = UpdateActivity::begin(self)?;
         let text = text.trim_end();
         if text.trim().is_empty() && images.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         check_images(&images)?;
         self.check_saved_provider_launch(thread_id)?;
@@ -4508,7 +4548,7 @@ impl Workbench {
             })
         {
             Gated::gate(self).check_saved_provider_start(thread_id, creating)?;
-            return self.send_native_command(thread_id, name, text, images);
+            return self.send_native_command(thread_id, name, text, images).map(|()| None);
         }
         // Until `start` has handed the message over, a revert waits its turn (it is refused), and the other way round.
         // R2 is covered jointly: `Sending` drops when this returns, which can be before a deferred `send_after`
@@ -4639,7 +4679,7 @@ impl Workbench {
         {
             batch.keep();
         }
-        started.map(|_| ())
+        started.map(|_| Some(user.seq))
     }
 
     /// Waits until the session's agent, if it is stopping or ending, has left: a message must reach a fresh agent,
@@ -5007,6 +5047,12 @@ impl Workbench {
 
     /// Rewrites the queued message numbered `seq` before the agent gets it. Its images stay.
     pub fn queue_edit(&self, thread_id: &str, seq: i64, text: &str) -> Result<()> {
+        self.queue_edit_as(thread_id, seq, text, "")
+    }
+
+    /// [`Workbench::queue_edit`] for another session's message: the agent gets `lead` (who wrote it and how to
+    /// answer) in front of the new text, and the log keeps the text alone, as the first send did.
+    pub(crate) fn queue_edit_as(&self, thread_id: &str, seq: i64, text: &str, lead: &str) -> Result<()> {
         let text = text.trim_end();
         if commands::native_name(text).is_some() {
             return Err("Run slash commands from the composer after the current turn finishes.".into());
@@ -5019,7 +5065,7 @@ impl Workbench {
                 if text.trim().is_empty() && images.is_empty() {
                     return Err("The message is empty. Remove it from the queue instead.".into());
                 }
-                *said = text.to_string();
+                *said = format!("{lead}{text}");
             }
             // The rewrite is saved: it holds the queue no longer (`queue_hold.rs`).
             state.turns[at].editing = false;
@@ -5387,6 +5433,8 @@ impl Workbench {
                 unwritten: None,
                 usage_written: None,
                 streamed: HashMap::new(),
+                replies: reply_stream::ReplyFilter::default(),
+                reply_timer: false,
                 stderr: String::new(),
                 explained: false,
                 requests: 0,
@@ -6110,22 +6158,34 @@ impl Workbench {
                     self.begin_own_turn(thread_id, live)?;
                 }
                 self.partial_delta(thread_id, live, &id, parent.as_deref(), &text);
-                // At most one update every 50 ms per stream reaches the screen; the final text replaces it anyway. The main
-                // answer and each sub-agent have their own slot, so one streaming beside another never starves it.
-                let show = delta_due(&mut live.state().last_delta, &parent, Instant::now());
-                if show && self.shown(thread_id) {
-                    // Only what the screen does not have yet: the whole text every 50 ms made a long answer cost O(n²).
-                    let (text, offset) = delta_suffix(&mut live.state().streamed, &id, &parent, text);
-                    self.inner.host.emit(Emit::Delta(Delta {
-                        thread_id: thread_id.into(),
-                        id,
-                        text,
-                        parent,
-                        offset,
-                    }));
+                // "Show replies" decides how much of the text the screen gets now ([`reply_stream`]).
+                let mode = self.reply_streaming();
+                let now = Instant::now();
+                let key = (id, parent);
+                let (shown, arm) = {
+                    let state = &mut *live.state();
+                    let shown = state.replies.delta(mode, &key, &text, now);
+                    // Word by word: at most one update every 50 ms per stream reaches the screen; the final text
+                    // replaces it anyway. The main answer and each sub-agent have their own slot, so one streaming
+                    // beside another never starves it. Paragraph mode keeps its own, slower pace.
+                    let shown = shown.filter(|_| {
+                        mode != reply_stream::ReplyStreaming::Word || delta_due(&mut state.last_delta, &key.1, now)
+                    });
+                    let arm = state.replies.next_due().is_some() && !state.reply_timer;
+                    if arm {
+                        state.reply_timer = true;
+                    }
+                    (shown, arm)
+                };
+                if let Some(text) = shown {
+                    self.show_reply(thread_id, live, key, text);
+                }
+                if arm {
+                    self.arm_reply_flush(thread_id);
                 }
             }
             Out::Event(event) => {
+                self.replies_before(thread_id, live, &event);
                 self.inner
                     .terminals
                     .observe_command_parent(&live.scope, &live.identity, thread_id, &event);
@@ -6601,6 +6661,8 @@ impl Workbench {
                         },
                     )?;
                     self.checkpoint_after(thread_id, ended.seq, written);
+                    // Its agent may have merged a subsession's branch: that subsession archives itself.
+                    self.after_turn_merges(thread_id);
                     self.keep_transcript(thread_id, live);
                     if let Some(turn_id) = next {
                         self.append_from(thread_id, live, WbEvent::TurnStart { turn_id })?;
@@ -6825,6 +6887,8 @@ impl Workbench {
         (exit_code, signal): (i32, Option<String>),
         started: Instant,
     ) {
+        // Text held back shows before the run's last events.
+        self.finish_replies(thread_id, live, |_| true);
         let (
             turns,
             lined,
@@ -7377,6 +7441,7 @@ impl Workbench {
                 return Ok(());
             }
         }
+        self.finish_replies(thread_id, &live, |_| true);
         live.partial.lock().unwrap_or_else(|p| p.into_inner()).stop();
         // Its wait ends, and what that carried goes back (linked `interrupt`). A result message's turn settles at
         // its end: a queued message may still carry results in front of it.
@@ -7659,6 +7724,7 @@ impl Workbench {
                 Some((state.spawned, !state.turns.is_empty(), state.local_run.take()))
             }
         };
+        self.stop_replies(live);
         live.partial.lock().unwrap_or_else(|p| p.into_inner()).stop();
         let (spawned, busy, run) = stopping?;
         drop(run);

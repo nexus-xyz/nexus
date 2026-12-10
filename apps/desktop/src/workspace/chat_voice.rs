@@ -1,7 +1,7 @@
 //! Voice mode in the panel's chat (`crate::voice`): the Assistant's voice button, mark, captions and Mute · Type · End,
 //! relaying to the panel's Gateway chat as a Code session's call relays to its agent (`session_voice.rs`). Each turn
-//! the person speaks goes into the chat as their message, exactly as typed; when its answer ends, Nexus says the start
-//! of it (`voice::relay::chat_reply`). The chat keeps the turns as text.
+//! the person speaks goes into the chat as their message, exactly as typed, and Nexus says its answer as it streams
+//! (`voice::chat_relay`). The chat keeps the turns as text.
 //!
 //! The pane shows in place of the chat, between the panel's head and its foot (`panel_view.rs`). Esc or End leaves
 //! voice; Esc again closes the panel. New chat, Move here, Settings and closing the panel end the call. When the call
@@ -16,7 +16,8 @@ use gpui_kit::*;
 use super::{Auth, View, Workspace};
 use crate::palette::Palette;
 use crate::voice::call::VoiceReply;
-use crate::voice::relay::{chat_reply, session_message};
+use crate::voice::chat_relay::{ChatRelay, Line};
+use crate::voice::relay::{CHAT, session_message};
 use crate::voice::{VoiceEvent, VoicePane, VoiceSummary};
 
 /// What the call says when its message did not go into the chat.
@@ -33,8 +34,8 @@ pub(super) struct ChatVoice {
 
 struct ChatCall {
     pane: Entity<VoicePane>,
-    /// The spoken turn waiting for its answer: the call's turn and the chat's.
-    relay: Option<(u64, u64)>,
+    /// The spoken turn waiting for its answer, and the chat's turn that answers it.
+    relay: Option<(ChatRelay, u64)>,
     _subscription: Subscription,
 }
 
@@ -53,12 +54,31 @@ impl ChatVoice {
         let open = self.pane(cx).is_some();
         if let Some(mut call) = self.call.take() {
             call.pane.update(cx, |pane, cx| pane.end(cx));
-            if let Some((turn, _)) = call.relay.take() {
-                answer(&call.pane, turn, VoiceReply::unanswered(), cx);
+            if let Some((relay, _)) = call.relay.take() {
+                answer(&call.pane, relay.turn, VoiceReply::unanswered(), cx);
             }
             self.ending.push(call);
         }
         open
+    }
+
+    /// Whether a spoken turn waits for its answer.
+    pub(super) fn follows(&self) -> bool {
+        self.call.as_ref().is_some_and(|call| call.relay.is_some())
+    }
+
+    /// The chat's messages moved: the spoken turn hears its answer so far. Its end comes with [`answer_ended`].
+    pub(super) fn follow(&mut self, lines: &[Line], cx: &mut App) {
+        let Some(call) = self.call.as_ref() else { return };
+        let Some((relay, _)) = call.relay.as_ref() else {
+            return;
+        };
+        let turn = relay.turn;
+        let Some(mut answer) = relay.follow(lines, false) else {
+            return;
+        };
+        answer.end = None;
+        call.pane.update(cx, |pane, cx| pane.relayed(turn, answer, cx));
     }
 
     /// The call of `pane` landed its card: it goes. True when it was the open call.
@@ -135,7 +155,7 @@ pub(super) fn start_with(
     // A call that still waits for its card is not dropped: its card lands where it belongs.
     ws.chat_turns.voice.end(cx);
     ws.cancel_dictation();
-    let pane = cx.new(|cx| VoicePane::for_session(senses, speaker, window, cx));
+    let pane = cx.new(|cx| VoicePane::for_place(senses, speaker, CHAT, window, cx));
     let subscription = cx.subscribe_in(&pane, window, on_event);
     ws.chat_turns.voice.call = Some(ChatCall {
         pane,
@@ -185,6 +205,7 @@ fn relay(ws: &mut Workspace, turn: u64, words: &str, cx: &mut Context<Workspace>
         return;
     };
     let words = session_message(words);
+    let since = ws.open_chat.entries(cx).len();
     let reply = if !matches!(ws.view, View::Chat) || !matches!(ws.auth, Auth::SignedIn) {
         Some(UNSENT)
     } else if ws.chat_busy() {
@@ -202,30 +223,54 @@ fn relay(ws: &mut Workspace, turn: u64, words: &str, cx: &mut Context<Workspace>
         None => {
             let asked = ws.chat_turns.turn;
             if let Some(call) = ws.chat_turns.voice.call.as_mut() {
-                call.relay = Some((turn, asked));
+                call.relay = Some((ChatRelay::panel(turn, since), asked));
             }
         }
     }
 }
 
-/// The chat's answer to `asked` ended (answered, failed or stopped): a spoken turn waiting on it hears the start of it.
+/// The chat's answer to `asked` ended (answered, failed or stopped): a spoken turn waiting on it hears the rest of it,
+/// and how it ended.
 pub(super) fn answer_ended(ws: &mut Workspace, asked: u64, cx: &mut App) {
     let Some(call) = ws.chat_turns.voice.call.as_mut() else {
         return;
     };
-    let Some((turn, _)) = call.relay.take_if(|(_, waiting)| *waiting == asked) else {
+    let Some((relay, _)) = call.relay.take_if(|(_, waiting)| *waiting == asked) else {
         return;
     };
     let pane = call.pane.clone();
-    let reply = match ws.open_chat.entries(cx).last() {
-        Some(entry) if entry.role == crate::model::Role::Assistant => chat_reply(
-            &entry.streamed,
-            entry.error.as_ref().map(|error| error.as_ref()),
-            entry.stopped,
-        ),
-        _ => VoiceReply::unanswered(),
-    };
-    answer(&pane, turn, reply, cx);
+    let owned: Vec<(bool, String, bool, Option<String>)> = ws
+        .open_chat
+        .entries(cx)
+        .iter()
+        .map(|entry| {
+            (
+                entry.role == crate::model::Role::User,
+                entry.streamed.to_string(),
+                entry.stopped,
+                entry.error.as_deref().map(String::from),
+            )
+        })
+        .collect();
+    let lines: Vec<Line> = owned
+        .iter()
+        .map(|(user, text, stopped, error)| Line {
+            user: *user,
+            text,
+            streaming: false,
+            stopped: *stopped,
+            error: error.as_deref(),
+        })
+        .collect();
+    // Messages reloaded since the send are read from the chat's last question.
+    let last_asked = lines.iter().rposition(|line| line.user).unwrap_or_default();
+    let ended = relay
+        .follow(&lines, true)
+        .or_else(|| ChatRelay::panel(relay.turn, last_asked).follow(&lines, true));
+    match ended {
+        Some(answer) => pane.update(cx, |pane, cx| pane.relayed(relay.turn, answer, cx)),
+        None => answer(&pane, relay.turn, VoiceReply::unanswered(), cx),
+    }
 }
 
 /// The call's card goes under the chat's last message, and the panel keeps it for its next window.

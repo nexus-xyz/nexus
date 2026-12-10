@@ -19,13 +19,11 @@ mod code_media;
 mod code_run;
 mod command_tray;
 mod editor_choice;
-mod frost;
 mod gateway;
 mod inbox;
 mod keep_awake;
 mod limit_stop;
 mod machines;
-mod measure;
 mod motion;
 mod notify;
 mod onboarding;
@@ -55,10 +53,12 @@ mod workspace;
 
 mod models;
 mod services;
-mod ui;
+// Widgets, tokens and appearance (`crates/nexus-desktop-ui`), at their old `crate::ui` paths.
+pub(crate) use nexus_desktop_ui as ui;
 // Old module paths (`crate::wakeups`, `super::tokens`, ...) keep working through these re-exports.
 #[rustfmt::skip]
-pub(crate) use services::{app_id, artifact_refs, attachments, canon_keys, canon_preview, catalog, channel, computer_name, connectivity, connector_gap, crash, desktop_settings, dictation, docs, feedback, frame_prefetch, github_cli, http, keychain, launch, layout_dump, library, links, live_fields, local_providers_opt_in, local_store, logging, managed, mcp, microphones, model, outbox, owner, paths, redact, revoked, secret_request, settings, single_instance, sounds, stream, ui_thread, update_recovery, updates, vault_device, wakeups, warm_cache, watchdog};
+pub(crate) use services::{app_id, artifact_refs, attachments, canon_keys, canon_preview, catalog, channel, computer_name, connectivity, connector_gap, crash, desktop_settings, dictation, docs, feedback, frame_prefetch, http, keychain, launch, layout_dump, library, links, live_fields, local_providers_opt_in, local_store, logging, managed, mcp, measure, microphones, model, outbox, owner, paths, redact, revoked, settings, single_instance, sounds, stream, ui_thread, update_recovery, updates, vault_device, wakeups, warm_cache, watchdog};
+pub(crate) use code_run::secret_request;
 #[allow(unused_imports)]
 pub(crate) use models::{project_create, project_import, project_store, projects_mode};
 #[cfg(test)]
@@ -68,9 +68,10 @@ pub(crate) use services::guest;
 pub(crate) use services::stdio;
 #[allow(unused_imports)]
 pub(crate) use services::touch_id;
+pub(crate) use setup::github_cli;
 pub(crate) use workspace::{key_bindings, project_commands, project_groups};
 #[rustfmt::skip]
-pub(crate) use ui::{appearance, assets, chat_width, file_icons, crew_route, external_link, i18n, machine_view, os_motion, palette, panel_motion, shortcut_label, snooze, title_bar, tokens, zoom};
+pub(crate) use ui::{appearance, assets, chat_width, file_icons, frost, crew_route, external_link, i18n, machine_view, palette, panel_motion, shortcut_label, snooze, title_bar, tokens, zoom};
 
 use gpui_kit::*;
 
@@ -190,6 +191,8 @@ fn main() {
     logging::install();
     // The interface keeps its choices (zoom, theme, language, ...) in this app's settings files (`ui/saved.rs`).
     services::ui_saved::install();
+    // `NEXUS_FROST_PREVIEW=1`: the windows stay opaque over a painted desktop (`ui/frost.rs`).
+    frost::start_preview(services::config::frost_preview_is_on());
     // Chromium's helper processes, the web host process, Code sessions' built-in MCP server and the launcher of an
     // Antigravity session's servers, the background service that keeps agents running (`service.rs`) and the work on
     // a screen recording (`--process-recording`, `--frames`, `record.rs`) are this binary too: they stop here.
@@ -333,6 +336,8 @@ fn main() {
         // The system's reduce transparency (macOS, Windows), before the first window picks its background.
         frost::read_system();
         chat_width::start(cx);
+        // "Show replies" (Settings › Appearance), read once.
+        workspace::start_show_replies(cx);
         // The UI-thread stall log, in debug builds or with NEXUS_UI_WATCHDOG=1 (`services/watchdog.rs`).
         watchdog::start(cx);
         // Started by the login item, or menu-bar only: just the tray item, the window when asked for. With no tray,
@@ -341,6 +346,9 @@ fn main() {
         let window_at_launch = !(menu_bar_only || prefs::autostarted());
         // What each window drew, as JSON, with NEXUS_LAYOUT_DUMP=<file> (`services/layout_dump.rs`, `polish/`).
         layout_dump::start(cx);
+        // A QA runner's socket, with NEXUS_DEBUG_DRIVER=<port>, in debug builds (`services/debug_driver.rs`).
+        #[cfg(debug_assertions)]
+        services::debug_driver::start(cx);
         // The tray item: with it, closing the window keeps the app running there. Without one (no
         // StatusNotifierItem host or libappindicator), closing the window quits. With a window at launch, it goes up
         // once that window has drawn (`launch.rs`).

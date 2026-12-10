@@ -386,12 +386,7 @@ fn composer_surface_and_actions_stay_inside_the_shell(cx: &mut TestAppContext) {
         let send = cx.debug_bounds("side-send").expect("send button");
         assert_eq!(send.size.width, px(28.));
         assert_eq!(send.size.height, px(28.));
-        assert!(
-            send.right() <= shell.right(),
-            "at {width}px Send ends at {:?}, past the box's {:?}",
-            send.right(),
-            shell.right()
-        );
+        assert!(send.right() <= shell.right(), "Send ends past the box");
         let line = cx.debug_bounds("composer-line").expect("shared line");
         assert!(line.left() >= shell.left() && line.right() <= shell.right());
         assert!(line.bottom() <= shell.bottom());

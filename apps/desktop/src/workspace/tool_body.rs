@@ -83,6 +83,10 @@ impl Workspace {
         if let Some(handed) = call.output.as_ref().and_then(|output| output.handoff.as_ref()) {
             return self.render_handoff(ix, handed, palette, cx);
         }
+        // A subsession it started: its card, not the call's row.
+        if let Some(child) = call.output.as_ref().and_then(|output| output.subsession.as_ref()) {
+            return super::subsession_card::render(self, ix, child, palette, cx);
+        }
         let open = view.open_tools.contains(&call.id);
         let hovered = view.hovered_tool.as_ref() == Some(&call.id);
         let running = self.code_running();

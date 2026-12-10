@@ -1002,6 +1002,18 @@ pub fn runner(
     Ok(runner)
 }
 
+/// Give every main window the chosen transparency's background now (`frost::apply`). The panel and the detached
+/// windows stay opaque.
+pub(crate) fn apply_frost(cx: &mut App) {
+    let panel = panel(cx).map(|(window, _)| window);
+    let main: Vec<AnyWindowHandle> = windows(cx)
+        .into_iter()
+        .map(|(window, _)| window)
+        .filter(|window| Some(*window) != panel)
+        .collect();
+    crate::frost::apply(main, cx);
+}
+
 /// Every open window with its workspace, the panel's included.
 pub(crate) fn windows(cx: &App) -> Vec<(AnyWindowHandle, Entity<Workspace>)> {
     let shell = cx.global::<Shell>();
@@ -1014,7 +1026,9 @@ pub(crate) fn windows(cx: &App) -> Vec<(AnyWindowHandle, Entity<Workspace>)> {
 }
 
 /// Hand the runner's `batch` to the windows: each event to those [`reach`] names, [`CodeEvent::Changed`] to the rest.
-fn dispatch(batch: Vec<CodeEvent>, cx: &mut App) {
+/// The panel is not in the routing order: it takes what goes to every window (the agents, who pays), and
+/// [`CodeEvent::Changed`] for the rest.
+pub(crate) fn dispatch(batch: Vec<CodeEvent>, cx: &mut App) {
     crate::workspace::files_detach::revoke_stale(cx);
     crate::workspace::commands_detach::revoke_stale(cx);
     let shell = cx.global::<Shell>();
@@ -1024,7 +1038,9 @@ fn dispatch(batch: Vec<CodeEvent>, cx: &mut App) {
         .iter()
         .map(|open| (open.window.window_id(), open.window, open.workspace.clone()))
         .collect();
+    let panel = shell.panel.as_ref().map(|open| (open.window, open.workspace.clone()));
     let mut each: Vec<Vec<CodeEvent>> = vec![Vec::new(); open.len()];
+    let mut to_panel = Vec::new();
     for event in batch {
         let to = order.recipients(reach(&event), |id| {
             open.iter()
@@ -1043,11 +1059,21 @@ fn dispatch(batch: Vec<CodeEvent>, cx: &mut App) {
                 CodeEvent::Changed
             });
         }
+        to_panel.push(panel_event(event));
     }
-    for ((_, window, workspace), events) in open.into_iter().zip(each) {
+    let targets = open.into_iter().map(|(_, window, workspace)| (window, workspace));
+    for ((window, workspace), events) in targets.zip(each).chain(panel.map(|panel| (panel, to_panel))) {
         let _ = window.update(cx, |_, window, cx| {
             workspace.update(cx, |workspace, cx| workspace.on_code_events(events, window, cx))
         });
+    }
+}
+
+/// What the panel takes of `event`: an event for every window as it is, [`CodeEvent::Changed`] for the others.
+fn panel_event(event: CodeEvent) -> CodeEvent {
+    match reach(&event) {
+        Reach::Every => event,
+        Reach::Origin | Reach::Waiting => CodeEvent::Changed,
     }
 }
 
