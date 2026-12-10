@@ -116,6 +116,7 @@ mod code_view;
 pub(crate) mod commands_detach;
 mod compare_card;
 mod composer;
+mod composer_cache;
 mod composer_indent;
 mod composer_strip;
 #[cfg(test)]
@@ -844,7 +845,7 @@ impl Workspace {
         let library_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search titles and people"));
         let projects_mode = cx.new(|_| crate::models::projects_mode::ProjectsMode::default());
         let org = cx.new(|_| org_scope::OrgScope::default());
-        let composer = composer::ComposerFrame::new(cx.weak_entity(), composer, model_search.clone(), window, cx);
+        let composer = composer::ComposerFrame::new(&cx.entity(), composer, model_search.clone(), window, cx);
         let mut subscriptions = vec![
             // What the composer asks for: send, stop, a model (`composer.rs`).
             cx.subscribe_in(&composer.model, window, |this, _, event, window, cx| {
