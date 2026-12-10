@@ -69,7 +69,7 @@ impl Sender {
         write: &Write,
         project: Option<&str>,
         create: Option<Value>,
-    ) -> Option<crate::backend::DetailedRequest> {
+    ) -> Option<crate::services::gateway_call::DetailedRequest> {
         let (verb, path, body) = step_call(&write.step, project, create)?;
         Some(self.gateway.write_keyed(verb, path, body, write.key.clone()))
     }
@@ -568,25 +568,25 @@ mod tests {
     struct NoGateway;
 
     impl ProjectsGateway for NoGateway {
-        fn list(&self) -> crate::backend::DetailedRequest {
+        fn list(&self) -> crate::services::gateway_call::DetailedRequest {
             unreachable!()
         }
-        fn rename(&self, _: &str, _: &str) -> crate::backend::DetailedRequest {
+        fn rename(&self, _: &str, _: &str) -> crate::services::gateway_call::DetailedRequest {
             unreachable!()
         }
         fn saved_list(&self) -> Option<(Value, i64)> {
             None
         }
-        fn read(&self, _: &str) -> crate::backend::DetailedRequest {
+        fn read(&self, _: &str) -> crate::services::gateway_call::DetailedRequest {
             unreachable!()
         }
         fn write_keyed(
             &self,
-            _: crate::gateway::Verb,
+            _: crate::services::gateway_call::Verb,
             _: String,
             _: Option<Value>,
             _: String,
-        ) -> crate::backend::DetailedRequest {
+        ) -> crate::services::gateway_call::DetailedRequest {
             unreachable!()
         }
     }

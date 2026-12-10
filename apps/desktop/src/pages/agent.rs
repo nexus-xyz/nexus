@@ -1043,15 +1043,8 @@ pub fn avatar(id: impl Into<ElementId>, size: f32, thinking: bool, palette: Pale
     crate::motion::breathing_mark(id, size, palette.foreground).breathing(thinking)
 }
 
-/// The board's quiet ink for the thread's small lines (A1·C, A22): receipts, times, time lines, the typing dots and
-/// the scope. #8A8A8E in dark and #6E6E73 in light, between the palette's muted and faint.
-pub fn quiet_ink(palette: Palette) -> Hsla {
-    if palette.dark {
-        rgb(0x8A8A8E).into()
-    } else {
-        rgb(0x6E6E73).into()
-    }
-}
+/// The board's quiet ink for the thread's small lines (`nexus-desktop-ui`).
+pub use crate::palette::quiet_ink;
 
 /// Which side of the thread a bubble is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

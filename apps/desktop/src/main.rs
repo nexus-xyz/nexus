@@ -24,7 +24,6 @@ mod inbox;
 mod keep_awake;
 mod limit_stop;
 mod machines;
-mod motion;
 mod notify;
 mod onboarding;
 mod outside;
@@ -47,12 +46,14 @@ mod tray;
 #[cfg(test)]
 mod vendor_names_tests;
 mod voice;
-mod web;
+// Web views in CEF and the web host process (`crates/nexus-desktop-web`), at their old `crate::web` paths.
+pub(crate) use nexus_desktop_web as web;
 mod windows;
 mod workspace;
 
 mod models;
-mod services;
+// The config, the OS integrations and the Gateway wrappers (`crates/nexus-desktop-services`), at their old paths.
+pub(crate) use nexus_desktop_services as services;
 // Widgets, tokens and appearance (`crates/nexus-desktop-ui`), at their old `crate::ui` paths.
 pub(crate) use nexus_desktop_ui as ui;
 // Old module paths (`crate::wakeups`, `super::tokens`, ...) keep working through these re-exports.
@@ -71,7 +72,7 @@ pub(crate) use services::touch_id;
 pub(crate) use setup::github_cli;
 pub(crate) use workspace::{key_bindings, project_commands, project_groups};
 #[rustfmt::skip]
-pub(crate) use ui::{appearance, assets, chat_width, file_icons, frost, crew_route, external_link, i18n, machine_view, palette, panel_motion, shortcut_label, snooze, title_bar, tokens, zoom};
+pub(crate) use ui::{appearance, assets, chat_width, file_icons, frost, crew_route, external_link, i18n, machine_view, motion, palette, panel_motion, shortcut_label, snooze, title_bar, tokens, zoom};
 
 use gpui_kit::*;
 
@@ -489,6 +490,14 @@ mod tests {
     use core::prelude::v1::test;
 
     use super::*;
+
+    /// The services crate reads the app's version from this crate's Cargo.toml (its `build.rs`), which the release bumps.
+    #[test]
+    fn the_services_crate_reports_the_apps_version() {
+        if option_env!("NEXUS_DESKTOP_BUILD_VERSION").is_none() {
+            assert_eq!(crate::channel::VERSION, env!("CARGO_PKG_VERSION"));
+        }
+    }
 
     /// The Workbench's keys, and New Window, reach the workspace with the composer's text field focused, which has keys
     /// of its own (its context is `Input`, under `Workspace`).

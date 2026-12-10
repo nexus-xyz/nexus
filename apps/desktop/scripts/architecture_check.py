@@ -9,7 +9,7 @@ Counts, taken from the `.rs` files under `apps/desktop/src` (comments are stripp
   workspace_fields         fields of `pub struct Workspace` in src/workspace/mod.rs
   impl_workspace_files     files with an `impl Workspace` block
   v1_path_literals         `"/v1/` string literals (HTTP paths spelled out in place)
-  nexus_env_names          distinct `NEXUS_*` names outside src/services/config.rs and test-only files
+  nexus_env_names          distinct `NEXUS_*` names in the app outside test-only files (the services crate reads them in its config.rs)
                            (so moving a read into config lowers it)
   sync_calls               `self.sync_*(` calls
   direct_view_assignments  `self.view = ` assignments
@@ -44,7 +44,7 @@ ADVICE = {
     "workspace_fields": "Add state to its own model or view, not to Workspace. See apps/desktop/ARCHITECTURE.md.",
     "impl_workspace_files": "Put the behavior on the model or view that owns it, not in another `impl Workspace` file. See apps/desktop/ARCHITECTURE.md.",
     "v1_path_literals": "Keep HTTP paths in the backend client, not spelled out at the call site. See apps/desktop/ARCHITECTURE.md.",
-    "nexus_env_names": "Read `NEXUS_*` settings in one place, src/services/config.rs, and call its accessors. See apps/desktop/ARCHITECTURE.md.",
+    "nexus_env_names": "Read `NEXUS_*` settings in one place, crates/nexus-desktop-services/src/config.rs, and call its accessors. See apps/desktop/ARCHITECTURE.md.",
     "sync_calls": "Let the model that owns the data update its views itself, rather than Workspace calling sync_*. See apps/desktop/ARCHITECTURE.md.",
     "direct_view_assignments": "Change the view through the model or view that owns it, not by assigning `self.view`. See apps/desktop/ARCHITECTURE.md.",
     "top_level_modules": "Put new code in the folder of the feature it belongs to, not next to main.rs. See apps/desktop/ARCHITECTURE.md.",
@@ -56,10 +56,10 @@ FIX = {
     "e.g. ChatTurns in workspace/live_chat.rs, and hold that struct as one field.",
     "impl_workspace_files": "new `impl Workspace` file: put the behavior on the feature's own state struct or view.",
     "v1_path_literals": 'new "{name}" literal: add a typed fn in crates/nexus-client and call it.',
-    "nexus_env_names": "new {name} read: add an accessor in src/services/config.rs and call that.",
+    "nexus_env_names": "new {name} read: add an accessor in crates/nexus-desktop-services/src/config.rs and call that.",
     "sync_calls": "new `self.{name}(` call: let the owner of the data update its views itself.",
     "direct_view_assignments": "new `self.view =`: go through `set_view`.",
-    "top_level_modules": "new file src/{name}: put it in the folder of its feature (src/services, src/ui or a feature folder).",
+    "top_level_modules": "new file src/{name}: put it in the folder of its feature (src/models or a feature folder), or in the services or ui crate.",
 }
 
 # folder under src/ -> `crate::` paths its files must not reach into.

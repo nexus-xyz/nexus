@@ -1,7 +1,7 @@
 //! Points the binary at CEF's files for development runs: `cef-dll-sys` downloads CEF's binary distribution under
 //! `CEF_PATH` (`.cargo/config.toml`), and the binary needs `libcef` and its resources from there at run time. This
-//! finds the folder that holds `libcef`, adds it to the binary's library path (rpath) and tells `src/web` where it is
-//! (`NEXUS_CEF_DIR`). A shipped build copies CEF next to the binary instead, and finds it there through `$ORIGIN` on
+//! finds the folder that holds `libcef` (`build/cef.rs`) and adds it to the binary's library path (rpath); the
+//! `nexus-desktop-web` crate's build script tells the web code where its resources are. A shipped build copies CEF next to the binary instead, and finds it there through `$ORIGIN` on
 //! Linux and the DLL search order on Windows (`packaging/`). On macOS CEF is a framework the app loads at run time from
 //! its bundle (`src/web/mac.rs`), so there is nothing to link or point at here.
 //!
@@ -19,6 +19,8 @@
 include!("../../build/version.rs");
 // `held_assets`: the logos embedded with `held!`, shared with the `nexus-desktop-ui` crate's build script.
 include!("../../build/held.rs");
+// `cef_dirs`: where `libcef` and its resources are, shared with the `nexus-desktop-web` crate's build script.
+include!("../../build/cef.rs");
 
 fn main() {
     host_version();
@@ -35,51 +37,12 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         return;
     }
-    let Some(root) = std::env::var_os("CEF_PATH").map(PathBuf::from) else {
+    let Some((dir, _)) = cef_dirs() else {
         return;
     };
-    let library = if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        "libcef.dll"
-    } else {
-        "libcef.so"
-    };
-    let Some(dir) = find(&root, library, 4) else {
-        println!(
-            "cargo::warning=no {library} under {}; web views will not start",
-            root.display()
-        );
-        return;
-    };
-    // `libcef.so` sits in `Release/`, its resources (`*.pak`, `icudtl.dat`, `locales/`) beside it or in
-    // `Resources/`, depending on the distribution.
-    let resources = [dir.join("../Resources"), dir.clone()]
-        .into_iter()
-        .find(|path| path.join("resources.pak").exists() || path.join("icudtl.dat").exists())
-        .unwrap_or_else(|| dir.clone());
-    let resources = resources.canonicalize().unwrap_or(resources);
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
         println!("cargo::rustc-link-arg-bins=-Wl,-rpath,{}", dir.display());
     }
-    println!("cargo::rustc-env=NEXUS_CEF_DIR={}", dir.display());
-    println!("cargo::rustc-env=NEXUS_CEF_RESOURCES={}", resources.display());
-    println!("cargo::rerun-if-changed={}", dir.display());
-}
-
-/// The first folder under `root`, `depth` levels down at most, that holds `file`.
-fn find(root: &Path, file: &str, depth: usize) -> Option<PathBuf> {
-    if root.join(file).exists() {
-        return root.canonicalize().ok();
-    }
-    if depth == 0 {
-        return None;
-    }
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(root)
-        .ok()?
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| path.is_dir())
-        .collect();
-    entries.sort();
-    entries.into_iter().find_map(|path| find(&path, file, depth - 1))
 }
 
 /// `NEXUS_HOST_VERSION`: this build's version plus the git short sha, as nexus-host's build.rs makes it. A server's host

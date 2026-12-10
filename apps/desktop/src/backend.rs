@@ -35,10 +35,7 @@ pub enum AccountCredential {
     Fixture,
 }
 
-/// A Gateway call's answer, awaited on the UI's executor.
-pub type Request = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>> + 'static>>;
-/// A fresh call whose HTTP status remains available to capability-sensitive features.
-pub type DetailedRequest = std::pin::Pin<Box<dyn std::future::Future<Output = nexus_client::Result<Value>> + 'static>>;
+pub use crate::services::gateway_call::{DetailedRequest, Request};
 /// The app's current authenticated client, read in memory when a session starts.
 pub type SessionClient = std::sync::Arc<dyn Fn() -> Option<nexus_client::Client> + Send + Sync>;
 
