@@ -1894,14 +1894,21 @@ impl Workspace {
             div()
                 .w_full()
                 .px(px(4.))
-                .child(self.render_where_line(plain, palette, cx))
+                .child(self.render_where_line(plain, false, palette, cx))
         })
     }
 
     /// The where line under the composer: the project, where it runs and the workspace. Who pays is in the model
     /// panel. Each chip opens its menu 8px under it. `plain`: no project, so the row reads "No project", "No branch" and
-    /// the machine.
-    pub(super) fn render_where_line(&self, plain: bool, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    /// the machine. `in_strip`: the line shares the strip with the launch chips, so a crowded strip drops the machine's
+    /// name before the project and section truncate (`where_fit.rs`).
+    pub(super) fn render_where_line(
+        &self,
+        plain: bool,
+        in_strip: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let form = &self.code_form;
         let project = (!plain)
             .then(|| {
@@ -2049,6 +2056,20 @@ impl Workspace {
             Some(server) => (Lucide::Server, server.name.clone().into()),
             None => (Lucide::Laptop, crate::code::THIS_COMPUTER.into()),
         };
+        // The icon tells the machine apart, so a crowded strip drops its name before the project and section truncate.
+        let fit = self.composer.state(cx).where_fit.clone();
+        let machine_icon_only = tier.where_icons || (in_strip && !fit.machine_named());
+        let shows_machine = self.account_gateway().is_some();
+        let control_reason = self.account_control_reason();
+        let machine_names: Vec<(SharedString, bool)> = if in_strip && !tier.where_icons {
+            shows_machine
+                .then(|| (machine.clone(), true))
+                .into_iter()
+                .chain(control_reason.map(|_| (crate::code::THIS_COMPUTER.into(), false)))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let machine_chip = div()
             .relative()
             .min_w_0()
@@ -2059,7 +2080,7 @@ impl Workspace {
                     machine,
                     Some(open == Some(LaunchMenu::Machine)),
                     frosted,
-                    tier.where_icons,
+                    machine_icon_only,
                     palette,
                 )
                 .menu_trigger(
@@ -2097,26 +2118,36 @@ impl Workspace {
         // The strip's left half (`composer_strip.rs`): it shrinks before the launch chips on its right do, and its
         // chips truncate rather than wrap.
         h_flex()
+            .relative()
             .min_w_0()
             .gap(px(2.))
+            .when(in_strip, |row| row.child(fit.measure_names(machine_names)))
             // What and where sit together; the workspace follows.
             .child(project_chip)
             .children(section_chip)
             .children(branch_chip)
-            .when(self.account_gateway().is_some(), |row| row.child(machine_chip))
-            .when_some(self.account_control_reason(), |row, reason| {
+            .when(shows_machine, |row| row.child(machine_chip))
+            .when_some(control_reason, |row, reason| {
                 row.child(
                     h_flex()
                         .id("launch-local-machine")
+                        .debug_selector(|| "launch-local-machine".into())
+                        .flex_none()
                         .h(px(28.))
-                        .px(px(8.))
+                        .map(|label| {
+                            if machine_icon_only {
+                                label.w(px(28.)).justify_center()
+                            } else {
+                                label.px(px(8.))
+                            }
+                        })
                         .gap(px(6.))
                         .text_size(px(13.))
                         .text_color(palette.faint)
                         .aria_label(reason)
                         .tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
-                        .child(glyph(Lucide::Laptop, palette.faint))
-                        .child(crate::code::THIS_COMPUTER),
+                        .child(glyph(Lucide::Laptop, palette.faint).size(px(14.)))
+                        .when(!machine_icon_only, |label| label.child(crate::code::THIS_COMPUTER)),
                 )
             })
             .children(workspace_chip)

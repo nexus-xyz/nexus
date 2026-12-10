@@ -493,6 +493,8 @@ pub(super) struct ComposerState {
     pub(super) attaching: usize,
     /// The model panel the composer's model chip opens (`model_menu.rs`).
     pub(super) picker: super::model_menu::ModelPicker,
+    /// Whether the strip's where line names its machine (`where_fit.rs`).
+    pub(super) where_fit: super::where_fit::WhereFit,
     /// Hears the text box: Enter sends, and a change says so.
     _text: Subscription,
 }
@@ -535,6 +537,7 @@ impl ComposerState {
             placeholder: PLACEHOLDER.into(),
             attaching: 0,
             picker: super::model_menu::ModelPicker::new(search),
+            where_fit: Default::default(),
             _text: text_events,
         }
     }
@@ -2008,13 +2011,14 @@ impl Workspace {
         let kind = strip_kind(self.strip_facts(cx));
         let frame = self.launch_frame().filter(|_| !matches!(kind, StripKind::Home { .. }));
         let Some(frame) = frame else {
-            return self.strip(kind, pill, palette, cx);
+            return self.strip(kind, pill, true, palette, cx);
         };
-        let arriving = self.strip(kind, pill, palette, cx);
+        let arriving = self.strip(kind, pill, true, palette, cx);
         if !frame.trading {
             return arriving.map(|strip| div().w_full().opacity(frame.arriving).child(strip).into_any_element());
         }
-        let leaving = self.strip(leaving_kind(kind, self.code_form.plain), None, palette, cx);
+        // Only the arriving strip fits its where line: two would name and unname the machine in turn.
+        let leaving = self.strip(leaving_kind(kind, self.code_form.plain), None, false, palette, cx);
         Some(
             div()
                 .w_full()
@@ -2044,18 +2048,21 @@ impl Workspace {
         )
     }
 
+    /// `fits`: this strip measures its where line's room (`where_fit.rs`).
     fn strip(
         &self,
         kind: super::composer_strip::StripKind,
         pill: Option<AnyElement>,
+        fits: bool,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         use super::composer_strip::StripKind;
+        let fits = fits && matches!(kind, StripKind::Home { .. } | StripKind::NewChat);
         let (left, right): (Option<AnyElement>, Vec<AnyElement>) = match kind {
             StripKind::None => return None,
             StripKind::Home { plain } => {
-                let left = self.render_where_line(plain, palette, cx).into_any_element();
+                let left = self.render_where_line(plain, true, palette, cx).into_any_element();
                 let mut right = vec![self.render_launch_right(palette, cx)];
                 right.extend(self.render_usage_donut(true, palette, cx));
                 right.extend(self.render_stash(palette, cx));
@@ -2063,7 +2070,7 @@ impl Workspace {
             }
             StripKind::NewChat | StripKind::Chat => {
                 let left = matches!(kind, StripKind::NewChat)
-                    .then(|| self.render_where_line(true, palette, cx).into_any_element());
+                    .then(|| self.render_where_line(true, true, palette, cx).into_any_element());
                 let mut right = vec![self.render_chat_model_chip(palette, cx)];
                 right.extend(self.render_chat_team_chip(palette, cx));
                 right.extend(self.render_stash(palette, cx));
@@ -2101,7 +2108,15 @@ impl Workspace {
                         .when(two_rows, |half| half.w_full())
                         .children(left),
                 )
-                .child(div().flex_1().min_w(px(8.)))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w(px(super::where_fit::SPACER_MIN))
+                        .when(fits, |spacer| {
+                            spacer.child(self.composer.state(cx).where_fit.clone().measure_spare(cx))
+                        }),
+                )
                 .child(
                     h_flex()
                         .debug_selector(|| "composer-strip-who".into())

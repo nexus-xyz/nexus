@@ -123,6 +123,36 @@ fn set_up_home(workspace: &mut Workspace) {
     workspace.plan_probe.set_reading(Some(Ok(vec![own, other])));
 }
 
+/// Draw the Home composer `width` wide, enough frames to measure the box, set the tier and fit the where line.
+fn draw_at(host: &Entity<Host>, width: f32, cx: &mut VisualTestContext) {
+    host.update(cx, |host, cx| {
+        host.width = px(width);
+        cx.notify();
+    });
+    for _ in 0..4 {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    }
+}
+
+/// A crowded strip drops the machine's name before the project truncates; a wide one keeps it, and neither flickers.
+#[gpui_kit::test]
+fn a_crowded_strip_drops_the_machine_name_first(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    crate::paths::set_minimal_composer_in_memory(true);
+    let (host, cx) = home(cx);
+    let machine = |cx: &mut VisualTestContext| bounds(cx, "launch-local-machine").size.width;
+    // Above the 600px tier, which makes the machine an icon anyway, yet too narrow for the long project and email.
+    draw_at(&host, 640., cx);
+    assert!(machine(cx) <= px(28.5), "crowded: the machine is its icon alone");
+    draw_at(&host, 640., cx);
+    assert!(machine(cx) <= px(28.5), "it stays an icon from frame to frame");
+    draw_at(&host, 1600., cx);
+    assert!(machine(cx) > px(28.5), "wide: the machine is named again");
+    draw_at(&host, 1600., cx);
+    assert!(machine(cx) > px(28.5), "it stays named from frame to frame");
+}
+
 #[gpui_kit::test]
 fn the_halves_never_overlap(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
