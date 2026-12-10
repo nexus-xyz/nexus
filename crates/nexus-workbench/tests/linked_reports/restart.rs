@@ -5,6 +5,9 @@ use tokio::sync::Semaphore;
 
 use super::*;
 
+#[path = "restart/review.rs"]
+mod review;
+
 async fn working_crew(name: &str) -> (Setup, String, String) {
     let s = reaper_setup(name);
     let lead = root(&s, new_root(&s.project, "Coordinate")).await.id;
@@ -71,7 +74,8 @@ async fn assert_no_sweep_resume(s: &Setup, reopened: &Workbench, lead: &str, chi
     assert!(!armed(s, lead));
     let launches = launches_of(s, lead).len();
     reopened.reap_idle();
-    tokio::task::yield_now().await;
+    let resumed = until("unexpected automatic launch", || launches_of(s, lead).len() > launches);
+    assert!(tokio::time::timeout(Duration::from_millis(250), resumed).await.is_err());
     assert_eq!(launches_of(s, lead).len(), launches);
     assert!(!reopened.is_live(lead));
     assert!(has_result(reopened, lead, child));

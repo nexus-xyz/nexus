@@ -4653,6 +4653,9 @@ impl Workbench {
         if record.summary.archived {
             self.change(thread_id, |record| record.summary.archived = false)?;
         }
+        if person && let Some(live) = self.live(thread_id) {
+            self.arm_live_result_resume(thread_id, &live);
+        }
         // The worktree's setup script runs first (`setup`); the session may have changed while it ran.
         // Messages that waited leave in the order they came: each keeps its place until `start` has handed it over.
         let (record, _in_line) = match self.wait_for_setup(thread_id).await {
@@ -4856,9 +4859,11 @@ impl Workbench {
             }
             match (first, person, seq, say) {
                 (false, person, Some(seq), Some(Say::Steer { text, images, .. })) if steerable => {
-                    cleared_halt = self.person_turn_begins(thread_id);
-                    if let Some(turn) = state.turns.front_mut() {
-                        turn.person = true;
+                    if person {
+                        cleared_halt = self.person_turn_begins(thread_id);
+                        if let Some(turn) = state.turns.front_mut() {
+                            turn.person = true;
+                        }
                     }
                     state.steering.insert(seq);
                     let first_in_line = state.line_up(Some(seq), Say::Steer { text, images, person });
@@ -5563,11 +5568,16 @@ impl Workbench {
         // The launch failed: the run ends here. Like `finish`, it leaves `live` only after its last write, so a message
         // sent meanwhile waits for it rather than start a run this would then mark failed.
         let fail = |this: &Workbench, text: String, detail: Option<String>| -> Result<bool> {
-            let (turns, changes, steered) = {
+            let (turns, changes, steered, stopped) = {
                 let mut state = live.state();
                 state.done = true;
                 let turns: Vec<(String, bool)> = state.turns.drain(..).map(|turn| (turn.id, turn.person)).collect();
-                (turns, unanswered_changes(&mut state.changes), state.steering.len())
+                (
+                    turns,
+                    unanswered_changes(&mut state.changes),
+                    state.steering.len(),
+                    state.stop.is_some(),
+                )
             };
             // The person's messages queued behind the first: the agent never got them.
             let unread = steered + turns.iter().skip(1).filter(|(_, person)| *person).count();
@@ -5606,7 +5616,9 @@ impl Workbench {
                 record.summary.status = ThreadStatus::Error;
                 this.inner.host.emit(Emit::Thread(Box::new(record.summary)));
             }
-            this.clear_result_resume(&thread_id);
+            if !stopped {
+                this.clear_result_resume(&thread_id);
+            }
             this.run_ended(&thread_id, &live, None, false);
             let _ = exited_tx.send(true);
             written.map(|()| false)
@@ -7125,9 +7137,8 @@ impl Workbench {
             if retry_result.is_none()
                 && let Some(seq) = failed_result
             {
-                if initialized {
-                    self.clear_result_resume(thread_id);
-                } else {
+                self.clear_result_resume(thread_id);
+                if !initialized {
                     self.cancel_result_resume(thread_id, seq);
                 }
             }

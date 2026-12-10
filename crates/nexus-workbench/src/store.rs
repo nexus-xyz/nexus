@@ -841,6 +841,12 @@ impl Store {
         )
         .map_err(sql)?;
         db.execute_batch(NAME_INDEX).map_err(sql)?;
+        // Older workbenches could archive an idle-reaped session without clearing its mark.
+        db.execute(
+            "update threads set idle_reaped = 0 where idle_reaped = 1 and (archived = 1 or halt is not null)",
+            [],
+        )
+        .map_err(sql)?;
         // Files from before search: the index is made and filled from their logs once, in one go, so a crash midway
         // leaves no half-filled index behind.
         let indexed: bool = db
@@ -1379,9 +1385,6 @@ impl Store {
     pub(crate) fn save_thread_with_event(&self, record: &ThreadRecord, event: &WbEvent) -> Result<StoredEvent> {
         let tx = self.db.unchecked_transaction().map_err(sql)?;
         self.save_thread(record)?;
-        if matches!(event, WbEvent::Rewind { .. }) {
-            self.disarm_result_resume(&record.summary.id)?;
-        }
         let stored = self.append(&record.summary.id, record.summary.updated_at, event)?;
         tx.commit().map_err(sql)?;
         Ok(stored)

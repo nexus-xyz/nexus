@@ -413,8 +413,8 @@ pub(crate) struct Links {
     blocked: HashMap<String, Vec<(String, BlockReason)>>,
 }
 
-// Limit concurrent launches; results that cannot get a slot stay queued for the next sweep.
-const MAX_RESULT_RESUMES: usize = 4;
+/// Shared by direct report delivery and sweeps. A slot lasts through the launch, and overflow stays queued.
+const MAX_CONCURRENT_RESULT_RESUMES: usize = 4;
 
 struct ResultResume {
     workbench: Workbench,
@@ -424,7 +424,7 @@ struct ResultResume {
 impl ResultResume {
     fn try_start(workbench: &Workbench, id: &str) -> Option<Self> {
         let mut links = workbench.links();
-        if links.resuming.len() >= MAX_RESULT_RESUMES || !links.resuming.insert(id.into()) {
+        if links.resuming.len() >= MAX_CONCURRENT_RESULT_RESUMES || !links.resuming.insert(id.into()) {
             return None;
         }
         Some(Self {
@@ -1429,11 +1429,7 @@ impl Workbench {
             {
                 *text = format!("{seed}{text}");
             }
-            let started = self.start(parent, say, batch.row, StartTurn::IdleResult, None).await;
-            if !matches!(started, Ok(true)) {
-                self.store().disarm_result_resume(id)?;
-            }
-            batch.begun = started?;
+            batch.begun = self.start(parent, say, batch.row, StartTurn::IdleResult, None).await?;
         }
         Ok(())
     }
@@ -1475,8 +1471,17 @@ impl Workbench {
 
     /// An automatic turn reserved in the tree of `root` that no turn took.
     pub(super) fn give_back_turn(&self, root: &str) {
-        if let Some(tree) = self.trees().get_mut(root) {
-            tree.auto_turns = tree.auto_turns.saturating_sub(1);
+        let unpaused = {
+            let mut trees = self.trees();
+            let paused = self.paused_in(&trees, root);
+            if let Some(tree) = trees.get_mut(root) {
+                tree.auto_turns = tree.auto_turns.saturating_sub(1);
+            }
+            paused && !self.paused_in(&trees, root)
+        };
+        if unpaused {
+            self.arm_tree_result_resumes(root);
+            self.emit_tree(root);
         }
     }
 
@@ -1772,14 +1777,12 @@ impl Workbench {
     }
 
     pub(crate) fn cancel_result_resume(&self, id: &str, seq: i64) {
-        self.clear_result_resume(id);
         if let Err(error) = self.append(id, WbEvent::QueueCancel { seq }) {
             eprintln!("nexus-workbench: {id}: {error}");
         }
         self.release_message(id, seq);
         if let Ok(root) = self.record(id).and_then(|record| self.root_of(&record)) {
             self.give_back_turn(&root);
-            self.emit_tree(&root);
         }
     }
 
