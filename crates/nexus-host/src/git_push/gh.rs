@@ -9,6 +9,14 @@ const SHIM: &str = include_str!("gh-wrapper.sh");
 
 /// Installs the wrapper only on a machine with a push grant.
 pub fn install(paths: &Paths, home: &Path) -> Result<(), String> {
+    if let Err(error) = install_shim(paths, home) {
+        let _ = fs::remove_file(paths.dir.join(GH_MARKER));
+        return Err(error);
+    }
+    enable(paths)
+}
+
+fn install_shim(paths: &Paths, home: &Path) -> Result<(), String> {
     if !crate::cloud::CloudFile::load(&paths.cloud()).is_some_and(|file| file.push.is_some()) {
         return Err("This machine has no GitHub push grant".into());
     }
@@ -21,11 +29,13 @@ pub fn install(paths: &Paths, home: &Path) -> Result<(), String> {
         return Err("There is already a GitHub CLI in ~/.local/bin".into());
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
+    let shim_target = fs::canonicalize(&shim).ok();
     let real = std::env::split_paths(&path)
         .map(|dir| dir.join("gh"))
+        .filter(|file| file.is_absolute() && file != &shim)
+        .filter_map(|file| fs::canonicalize(file).ok())
         .find(|file| {
-            file.is_absolute()
-                && file != &shim
+            Some(file) != shim_target.as_ref()
                 && file
                     .metadata()
                     .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
@@ -50,7 +60,7 @@ pub fn install(paths: &Paths, home: &Path) -> Result<(), String> {
     {
         return Err(error.error.to_string());
     }
-    enable(paths)
+    Ok(())
 }
 
 fn enable(paths: &Paths) -> Result<(), String> {
