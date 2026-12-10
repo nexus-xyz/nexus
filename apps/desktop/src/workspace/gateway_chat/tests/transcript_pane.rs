@@ -328,9 +328,10 @@ fn the_composers_marks_tick_without_the_composer(cx: &mut TestAppContext) {
     for _ in 0..3 {
         tick(cx);
     }
+    let sizing = workspace.read_with(cx, |workspace, _| workspace.composer.sizing.describe());
     assert_eq!(
         drawn::count(Region::Composer),
         drawn,
-        "a tick of the marks draws their view, not the composer"
+        "a tick of the marks draws their view, not the composer ({sizing})"
     );
 }

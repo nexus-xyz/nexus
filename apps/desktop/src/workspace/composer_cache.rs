@@ -18,6 +18,9 @@ use std::rc::Rc;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+/// How far apart the composer's height may round between its own layout and its place, and still count as the same.
+const ROUNDING: Pixels = px(1.);
+
 /// The composer's height as it last drew, and the height it was laid out at when it drew cached.
 #[derive(Default)]
 pub(super) struct Sizing {
@@ -29,9 +32,31 @@ impl Sizing {
     /// The composer drew at `height`. True when it drew cached at another height, so it must draw again to fit. A
     /// cached layout answers once: the composer also draws as a plain child (the new chat's screen), and a draw there
     /// must not ask again.
+    ///
+    /// Laid out on its own, its height may round a pixel apart from its height in place. Within that, the height it
+    /// drew in place stays: taking the other would resize the cached layout, and the two would trade every frame.
     pub(super) fn measured(&self, height: Pixels) -> bool {
-        self.measured.set(Some(height));
-        self.cached_at.take().is_some_and(|at| at != height)
+        match self.cached_at.take() {
+            Some(at) if (at - height).abs() <= ROUNDING => false,
+            Some(_) => {
+                self.measured.set(Some(height));
+                true
+            }
+            None => {
+                self.measured.set(Some(height));
+                false
+            }
+        }
+    }
+
+    /// The heights it drew at and was cached at, for a test's message.
+    #[cfg(test)]
+    pub(super) fn describe(&self) -> String {
+        format!(
+            "measured {:?}, cached at {:?}",
+            self.measured.get(),
+            self.cached_at.get()
+        )
     }
 
     /// The height to draw it cached at, if it has drawn.
@@ -223,5 +248,11 @@ mod tests {
             !sizing.measured(px(140.)),
             "that frame draws it as a plain child: it does not ask again"
         );
+        sizing.cached_at.set(Some(px(140.)));
+        assert!(
+            !sizing.measured(px(140.5)),
+            "half a pixel of rounding is the same height"
+        );
+        assert_eq!(sizing.height(), Some(px(140.)), "and keeps the height it drew in place");
     }
 }
