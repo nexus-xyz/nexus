@@ -234,19 +234,24 @@ impl Workspace {
             let head = self.render_launch_head(palette).into_any_element();
             // The where line is the composer's strip now (`composer_strip.rs`): it travels with the box, so the
             // measured origin already holds it and only what came after it is redrawn here.
+            // A classic box has the where line 8px under it, outside the box: it is redrawn here.
+            let classic = !crate::paths::minimal_composer();
             let (below, below_gap) = if flight.chat {
                 // A new chat's column (`transcript.rs`): the starters 20px under the composer.
                 let below = v_flex()
                     .w_full()
                     .items_center()
+                    .gap(px(20.))
+                    .children(self.classic_where_line(true, palette, cx))
                     .children(self.render_starters(palette, cx));
-                (below, 20.)
+                (below, if classic { 8. } else { 20. })
             } else {
                 // A new Code session's column (`new_code.rs`): the setup line, then the recents and the starters.
                 // Home notes (a link, the owner) are not redrawn.
                 let gap = px(if flight.setup_line { 32. } else { 40. });
                 let below = v_flex()
                     .w_full()
+                    .children(self.classic_where_line(self.code_form.plain, palette, cx))
                     .children(
                         self.render_setup_line(palette, cx)
                             .map(|line| div().mt(px(12.)).child(line)),
@@ -259,7 +264,7 @@ impl Workspace {
                         self.render_starters(palette, cx)
                             .map(|starters| div().mt(gap).child(starters)),
                     );
-                (below, 0.)
+                (below, if classic { 8. } else { 0. })
             };
             self.launch_motion.ghost.set(false);
             let leaving = |child: AnyElement| div().w(width).opacity(frame.home).child(child).into_any_element();
