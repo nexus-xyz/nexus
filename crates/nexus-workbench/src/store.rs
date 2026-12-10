@@ -155,6 +155,7 @@ create table if not exists threads (
   handoff_from text,
   handoff_at integer,
   cross_project integer not null default 0,
+  -- Durable permission to resume a non-live parent for child results.
   idle_reaped integer not null default 0,
   merged_head text
 );
@@ -231,7 +232,7 @@ create unique index if not exists threads_name_lower on threads (lower(name)) wh
 const PROJECT_BY_ID: &str =
     "select id, name, path, added_at, orchestration, pinned, archived from projects where id = ?1";
 const PROJECT_BY_PATH: &str = "select id from projects where path = ?1";
-const ARCHIVE_PROJECT_THREADS: &str = "update threads set archived = 1 where project_id = ?1";
+const ARCHIVE_PROJECT_THREADS: &str = "update threads set archived = 1, idle_reaped = 0 where project_id = ?1";
 /// After `select <columns> from threads`.
 const THREADS_IN_SCOPE: &str = "where scope = ?1 order by updated_at desc";
 /// After `select <columns> from threads`: a session's linked sessions, oldest first.
@@ -1318,7 +1319,7 @@ impl Store {
         let changed = self
             .db
             .execute(
-                "update threads set archived=1, worktree=null, name=null, limit_stop=null, updated_at=?3
+                "update threads set archived=1, idle_reaped=0, worktree=null, name=null, limit_stop=null, updated_at=?3
              where id=?1 and native_id=?2 and archived=0 and orchestration=1 and halt is null",
                 params![old.summary.id, old.native_id, handoff_at],
             )
@@ -1378,6 +1379,9 @@ impl Store {
     pub(crate) fn save_thread_with_event(&self, record: &ThreadRecord, event: &WbEvent) -> Result<StoredEvent> {
         let tx = self.db.unchecked_transaction().map_err(sql)?;
         self.save_thread(record)?;
+        if matches!(event, WbEvent::Rewind { .. }) {
+            self.disarm_result_resume(&record.summary.id)?;
+        }
         let stored = self.append(&record.summary.id, record.summary.updated_at, event)?;
         tx.commit().map_err(sql)?;
         Ok(stored)
@@ -1398,7 +1402,7 @@ impl Store {
                    settled_at = ?32, settled_by = ?33, keep_listed = ?34, side_chat = ?35, name = ?36, agent = ?37,
                    pull_requests = ?38, fast = ?39,
                    acted_at = nullif(max(coalesce(?40, 0), coalesce(acted_at, 0)), 0), provider = ?41, handoff_from = ?42,
-                   merged_head = ?43
+                   merged_head = ?43, idle_reaped = case when ?13 or ?26 is not null then 0 else idle_reaped end
                  where id = ?1",
             )
             .map_err(sql)?
@@ -1709,18 +1713,20 @@ impl Store {
         Ok(())
     }
 
-    /// A person's message clears its own halt and inherited halts below it in one write.
-    pub fn clear_halts(&self, id: &str) -> Result<()> {
-        self.db
-            .execute(
+    /// Clears the session's halt and inherited halts below it. Returns the sessions whose halts changed.
+    pub(crate) fn clear_halts(&self, id: &str) -> Result<Vec<String>> {
+        let mut statement = self
+            .db
+            .prepare_cached(
                 "with recursive crew(id) as (select id from threads where id = ?1
              union select t.id from threads t join crew c on t.parent_thread_id = c.id)
-             update threads set halt = null where id = ?1
-             or (id in (select id from crew) and halt = 'parent')",
-                [id],
+             update threads set halt = null where (id = ?1 and halt is not null)
+             or (id in (select id from crew) and halt = 'parent')
+             returning id",
             )
             .map_err(sql)?;
-        Ok(())
+        let rows = statement.query_map([id], |row| row.get(0)).map_err(sql)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(sql)
     }
 
     /// Delete promotes every descendant to a root, with its halt cleared and its worktree kept. A root is no
@@ -2097,7 +2103,8 @@ mod tests {
         let db = Connection::open_in_memory().unwrap_or_else(|e| panic!("{e}"));
         let old_schema = SCHEMA
             .replace(
-                "  archived integer not null default 0,\n  effort text,\n  worktree text,\n  account text,\n  fork_from text,\n  seed text,\n  automatic_title integer not null default 0,\n  parent_thread_id text,\n  spawned_by text,\n  group_id text,\n  depth integer not null default 0,\n  delivered_seq integer not null default 0,\n  orchestration integer not null default 0,\n  halt text,\n  listed_at integer,\n  pinned integer not null default 0,\n  source_thread_id text,\n  limit_stop text,\n  snoozed_until integer,\n  settled_at integer,\n  settled_by integer,\n  keep_listed integer not null default 0,\n  side_chat integer not null default 0,\n  name text,\n  pull_requests text,\n  fast integer not null default 0,\n  acted_at integer,\n  provider text,\n  handoff_from text,\n  handoff_at integer,\n  cross_project integer not null default 0,\n  idle_reaped integer not null default 0,\n  merged_head text\n",
+                "  archived integer not null default 0,\n  effort text,\n  worktree text,\n  account text,\n  fork_from text,\n  seed text,\n  automatic_title integer not null default 0,\n  parent_thread_id text,\n  spawned_by text,\n  group_id text,\n  depth integer not null default 0,\n  delivered_seq integer not null default 0,\n  orchestration integer not null default 0,\n  halt text,\n  listed_at integer,\n  pinned integer not null default 0,\n  source_thread_id text,\n  limit_stop text,\n  snoozed_until integer,\n  settled_at integer,\n  settled_by integer,\n  keep_listed integer not null default 0,\n  side_chat integer not null default 0,\n  name text,\n  pull_requests text,\n  fast integer not null default 0,\n  acted_at integer,\n  provider text,\n  handoff_from text,\n  handoff_at integer,\n  cross_project integer not null default 0,\n  -- Durable permission to resume a non-live parent for child results.
+  idle_reaped integer not null default 0,\n  merged_head text\n",
                 "  archived integer not null default 0\n",
             )
             .replace(
@@ -2808,7 +2815,7 @@ mod tests {
             );
         }
         for query in [
-            linked_reports::IDLE_REAPED_PARENTS_WITH_RESULTS,
+            linked_reports::ARMED_PARENTS_WITH_RESULTS,
             linked_reports::HAS_PARENT_MESSAGE,
         ] {
             let plan = plan(query)?;
@@ -2828,7 +2835,7 @@ mod tests {
         child.summary.parent_thread_id = Some("parent".into());
         child.delivered_seq = 1;
         store.insert_thread(&child)?;
-        assert!(store.mark_idle_reaped("parent")?);
+        assert!(store.arm_result_resume("parent")?);
 
         // The lasting-event index validates JSON. Leave the session-message index in place.
         store
@@ -2872,7 +2879,7 @@ mod tests {
         )?;
         let reader = store.reader();
         assert!(reader.has_parent_message("child", "parent", 1, 5)?);
-        assert_eq!(reader.idle_reaped_parents_with_results("scope")?, ["parent"]);
+        assert_eq!(reader.armed_parents_with_results("scope")?, ["parent"]);
         Ok(())
     }
 
