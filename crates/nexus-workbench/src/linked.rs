@@ -284,6 +284,9 @@ pub enum OrchCode {
     Declined,
     /// A window action found no Nexus window open to run in.
     UiUnavailable,
+    /// An app action would change a setting that managed policy holds on this computer: the person cannot change it
+    /// either.
+    PolicyLocked,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1724,6 +1727,7 @@ mod tests {
             (OrchCode::UnknownAction, "unknown_action"),
             (OrchCode::Declined, "declined"),
             (OrchCode::UiUnavailable, "ui_unavailable"),
+            (OrchCode::PolicyLocked, "policy_locked"),
         ] {
             assert_eq!(serde_json::to_value(code).ok(), Some(serde_json::json!(wire)));
         }

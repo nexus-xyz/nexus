@@ -151,7 +151,7 @@ fn every_action_has_a_unique_id_an_object_schema_and_a_tier_that_fits_it() {
         let schema = (action.args)();
         assert_eq!(schema["type"], "object", "{}", action.id);
         assert_eq!(schema["additionalProperties"], false, "{}", action.id);
-        let reads = action.id.ends_with(".list") || action.id.ends_with(".read");
+        let reads = [".list", ".read", ".get"].iter().any(|read| action.id.ends_with(read));
         assert_eq!(action.tier == Tier::Read, reads, "{}", action.id);
         assert!(action.summary.len() <= 100, "{}: one short line", action.id);
     }

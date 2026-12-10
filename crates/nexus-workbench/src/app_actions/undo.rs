@@ -96,6 +96,13 @@ pub fn done_text(id: &str, result: &Value) -> String {
         "session.open" => "opened a session".to_string(),
         "settings.open" => "opened Settings".to_string(),
         "session.delete" => format!("deleted “{}”", result["title"].as_str().unwrap_or_default()),
+        "setting.set" => {
+            let value = match &result["value"] {
+                Value::String(value) => value.clone(),
+                value => value.to_string(),
+            };
+            format!("set {} to {value}", result["key"].as_str().unwrap_or("a setting"))
+        }
         UNDO => "undid an earlier change".to_string(),
         id => format!("ran {id}"),
     }
