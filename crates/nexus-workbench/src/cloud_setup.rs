@@ -40,6 +40,8 @@ use crate::clone::{self, GithubAuth, Progress};
 use crate::event::Project;
 use crate::project_env::{self, Secrets};
 
+mod siblings;
+
 /// Where the repository goes on the machine: the home folder, as the apps' cloud clone (`CLONE_PARENT`).
 pub const PARENT: &str = "~";
 
@@ -763,7 +765,7 @@ pub async fn sibling_auths(siblings: &[Sibling]) -> Vec<SiblingAuth> {
 
 /// Clones `repo` into the home folder with `auth`, or takes its saved copy (the clone alone), and runs its `.agents/setup`
 /// either way. The project's other repositories (`siblings`, each with its token or why it has none) are cloned beside
-/// it first; one that fails is left out ([`Setup::left_out`]), and the run goes on. From `start`: a run cut off during `.agents/setup`, or a Try again after it failed, runs only that again,
+/// it first, at most four at the same time; one that fails is left out ([`Setup::left_out`]), and the run goes on. From `start`: a run cut off during `.agents/setup`, or a Try again after it failed, runs only that again,
 /// and needs no `auth`. When the clone step fails because an app's own clone took the folder (`known` says it is a
 /// project), that clone is the repository's, and nothing more runs. Answers the repository's folder, or why it failed:
 /// a failed `.agents/setup` fails the run, whatever `known` says, and its clone stays.
@@ -813,7 +815,8 @@ fn setup_secrets(dest: &Path, secrets: &dyn Fn() -> Result<Secrets, String>) -> 
 type Warm<'a> = &'a dyn Fn(&clone::Source, &dyn Fn(&Path), &dyn Fn(Progress)) -> Option<PathBuf>;
 
 /// Clones a plan into a folder with a token ([`clone::clone_with`]).
-type Fetch<'a> = &'a dyn Fn(&clone::Plan, &Path, &str, &GithubAuth, &dyn Fn(Progress)) -> Result<(), String>;
+/// Shared by the siblings' clones, which run at the same time.
+type Fetch<'a> = &'a (dyn Fn(&clone::Plan, &Path, &str, &GithubAuth, &dyn Fn(Progress)) -> Result<(), String> + Sync);
 
 /// Runs `.agents/setup` from the primary's folder, with the other repositories' folders.
 type Agents<'a> = &'a dyn Fn(&Path, &[PathBuf]) -> Result<(), String>;
@@ -863,11 +866,7 @@ fn run_with(
             match cloned {
                 Ok(dest) => {
                     setup.clear_siblings();
-                    for sibling in siblings {
-                        if let Err(reason) = clone_sibling(setup, sibling, home, path, fetch) {
-                            setup.leave_out(&sibling.repo, reason);
-                        }
-                    }
+                    siblings::clone_siblings(setup, siblings, home, path, fetch);
                     dest
                 }
                 Err(error) => {
@@ -924,25 +923,6 @@ fn remove_script(dest: &Path) -> Result<(), String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!("Could not clear an earlier project setup script: {error}")),
     }
-}
-
-/// Clones the project's other repository beside the primary, in its folder at its base branch, with its token or why
-/// it has none.
-fn clone_sibling(
-    setup: &Setup,
-    sibling: &SiblingAuth,
-    home: &Path,
-    path: &str,
-    fetch: Fetch,
-) -> Result<PathBuf, String> {
-    let repo = sibling.repo.as_str();
-    let plan = plan_at(repo, &sibling.checkout)?;
-    let auth = sibling.auth.as_ref().map_err(String::clone)?;
-    setup.progress(Progress::stage(&format!("Cloning {repo}")));
-    let dest = clone::destination(PARENT, &plan.name, home)?;
-    setup.sibling_at(&dest);
-    fetch(&plan, &dest, path, auth, &|progress| setup.progress(progress))?;
-    Ok(dest)
 }
 
 #[cfg(test)]
