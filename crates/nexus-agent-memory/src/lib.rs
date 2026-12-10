@@ -1,12 +1,14 @@
 //! Local coding-agent memory shared by Nexus Desktop and the CLI.
 
 mod catalog;
+mod cloud;
 mod exchange;
 mod repository;
 mod sharing;
 pub mod tools;
 
 pub use catalog::{Counts, ScopeLabel, checkout_gone, saved_by, scope_label};
+pub use cloud::{COPY_BYTES, COPY_NOTES, CloudNotes, CopyMark};
 pub use exchange::{NativeEntry, markdown};
 pub use repository::Repository;
 pub use sharing::{Destination, Sharing};
@@ -300,6 +302,7 @@ impl Store {
         if scope == Scope::Personal && matches!(source, Source::Session { .. }) {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, tools::PERSONAL_REFUSAL));
         }
+        self.refuse_copy()?;
         self.require_enabled()?;
         let _lock = self.lock()?;
         self.require_enabled()?;
@@ -335,6 +338,7 @@ impl Store {
             return Ok(false);
         }
         let text = valid_text(text)?;
+        self.refuse_copy()?;
         self.require_enabled()?;
         let _lock = self.lock()?;
         self.require_enabled()?;
@@ -356,6 +360,7 @@ impl Store {
         if sharing == Sharing::Off {
             return Ok(false);
         }
+        self.refuse_copy()?;
         self.require_enabled()?;
         let _lock = self.lock()?;
         self.require_enabled()?;

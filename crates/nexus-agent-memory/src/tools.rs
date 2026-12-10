@@ -13,6 +13,12 @@ pub const ROOT_ENV: &str = "NEXUS_MEMORY_ROOT";
 pub const SHARING_ENV: &str = "NEXUS_MEMORY_SHARING";
 pub const PROJECT_OFF: &str = "Shared memory is off for this project. Turn it on from the project menu.";
 pub const PERSONAL_REFUSAL: &str = "Only the person can save personal memory. They can add it in Desktop Shared memory settings or run nexus memory add.";
+/// Set to `1` on a cloud machine: [`ROOT_ENV`] is a read-only copy of the person's notes ([`Store::install_copy`]).
+pub const COPY_ENV: &str = "NEXUS_MEMORY_COPY";
+/// What `remember`, `edit` and `forget` answer in a cloud session.
+pub const CLOUD_REFUSAL: &str = "Cloud sessions can't save, edit or forget notes yet. The notes here are a read-only copy from the person's computer. Ask them to make the change in a session on their computer, or in Desktop Shared memory settings.";
+/// What `recall` answers in a cloud session that has no copy.
+pub const NO_COPY: &str = "No shared notes reached this cloud session. Shared memory may be off on the person's computer, or their Nexus app has not reached this machine since the session started.";
 
 pub const NAMES: [&str; 4] = ["remember", "recall", "edit", "forget"];
 
@@ -35,6 +41,28 @@ pub fn launch_guidance(server: &str, claude: bool) -> String {
     if claude {
         guidance.push_str(&format!(
             "\nIf a memory tool is deferred, use `ToolSearch` to load it before making the call. Use `select:mcp__{server}__remember` to save, `select:mcp__{server}__recall` to read, `select:mcp__{server}__edit` to correct, or `select:mcp__{server}__forget` to remove a note."
+        ));
+    }
+    guidance
+}
+
+/// Instructions for a cloud session whose notes are a read-only copy ([`Store::install_copy`]). `left_out`: the notes
+/// that did not fit the copy.
+pub fn copy_guidance(server: &str, claude: bool, left_out: usize) -> String {
+    let mut guidance = format!(
+        "# Nexus Shared memory\n\
+         This cloud session has a read-only copy of the person's shared notes for this project, from their computer. Use the `{server}` MCP server's `recall` to read them: pass an ID to read one note, or a text query to find matching notes, including notes outside the startup index.\n\
+         If a listed note matches the task, call `recall` before writing code, documentation, or a pull request.\n\
+         Cloud sessions can't save notes yet: `remember`, `edit` and `forget` refuse here. When the person asks to remember something, tell them so, and that they can save it from a session on their computer."
+    );
+    if left_out > 0 {
+        guidance.push_str(&format!(
+            "\nThe copy left out {left_out} older notes to stay small. They are still on the person's computer."
+        ));
+    }
+    if claude {
+        guidance.push_str(&format!(
+            "\nIf the memory tool is deferred, use `ToolSearch` with `select:mcp__{server}__recall` to load it before calling it."
         ));
     }
     guidance
@@ -107,6 +135,8 @@ pub struct Session {
     pub source: Source,
     /// Where `remember` saves and which shared notes the session reads.
     pub sharing: Sharing,
+    /// A cloud session's read-only copy ([`COPY_ENV`]): `recall` reads it as it is at each call, and nothing changes it.
+    pub copy: bool,
 }
 
 impl Session {
@@ -119,7 +149,23 @@ impl Session {
             Some(_) => return None,
             None => Store::from_env(env).ok()?,
         };
+        if env(COPY_ENV).as_deref() == Some("1") {
+            return Some(Self::on_copy(store, cwd, agent, session));
+        }
         Self::with_store(store, cwd, Some(agent), Some(session), env(SHARING_ENV).as_deref())
+    }
+
+    /// A cloud session's tools on the read-only copy at `store`. The copy may arrive after the agent starts (the app
+    /// reaches the machine after Gateway starts the session), so the tools are there before it.
+    pub fn on_copy(store: Store, cwd: &Path, agent: String, session: String) -> Self {
+        Self {
+            store,
+            repository: Repository::discover(cwd),
+            source: Source::Session { agent, session },
+            // The app chose what the copy holds, so the session reads all of it.
+            sharing: Sharing::Shared,
+            copy: true,
+        }
     }
 
     /// `sharing` is [`SHARING_ENV`]'s value; None follows the repository's CLI choice.
@@ -147,10 +193,14 @@ impl Session {
             repository,
             source,
             sharing,
+            copy: false,
         })
     }
 
     pub fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
+        if self.copy {
+            return self.call_on_copy(name, args);
+        }
         if self.sharing == Sharing::Off {
             return Err(PROJECT_OFF.into());
         }
@@ -188,6 +238,29 @@ impl Session {
             _ => return Err("Unknown shared memory tool.".into()),
         };
         result.map_err(|error| error.to_string())
+    }
+
+    /// A cloud session reads its copy and changes nothing. A list or a query says how many notes the copy left out.
+    fn call_on_copy(&self, name: &str, args: &Value) -> Result<Value, String> {
+        match name {
+            "remember" | "edit" | "forget" => Err(CLOUD_REFUSAL.into()),
+            "recall" => {
+                let Some(mark) = self.store.copy_mark().filter(|_| self.store.enabled().unwrap_or(false)) else {
+                    return Err(NO_COPY.into());
+                };
+                let answer = self.recall(args)?;
+                Ok(match answer {
+                    _ if mark.left_out == 0 || args.get("id").is_some_and(|id| !id.is_null()) => answer,
+                    Value::Array(notes) => json!({"notes": notes, "leftOut": mark.left_out}),
+                    Value::Object(mut found) => {
+                        found.insert("leftOut".into(), mark.left_out.into());
+                        Value::Object(found)
+                    }
+                    other => other,
+                })
+            }
+            _ => Err("Unknown shared memory tool.".into()),
+        }
     }
 
     fn remember(&self, args: &Value) -> Result<Value, String> {
