@@ -45,6 +45,7 @@ pub(crate) mod paths;
 pub(crate) mod redact;
 pub(crate) mod resources;
 pub(crate) mod revoked;
+pub(crate) mod runtime;
 pub(crate) mod server_notice;
 pub(crate) mod settings;
 pub(crate) mod single_instance;
