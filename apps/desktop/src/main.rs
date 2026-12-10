@@ -8,7 +8,6 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 mod activity;
-mod agent;
 pub(crate) use nexus_desktop_agents as agents;
 mod app_socket;
 mod backend;
@@ -62,7 +61,7 @@ pub(crate) use nexus_desktop_ui as ui;
 pub(crate) use services::{app_id, artifact_refs, attachments, canon_keys, canon_preview, catalog, channel, computer_name, connectivity, connector_gap, crash, desktop_settings, dictation, docs, feedback, frame_prefetch, http, keychain, launch, layout_dump, library, links, live_fields, local_providers_opt_in, local_store, logging, managed, mcp, measure, microphones, model, outbox, owner, paths, redact, revoked, settings, single_instance, sounds, stream, ui_thread, update_recovery, updates, vault_device, wakeups, warm_cache, watchdog};
 pub(crate) use code_run::secret_request;
 #[allow(unused_imports)]
-pub(crate) use models::{project_create, project_import, project_store, projects_mode};
+pub(crate) use models::{agent, project_create, project_import, project_store, projects_mode};
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use services::guest;

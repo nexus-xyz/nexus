@@ -1,8 +1,8 @@
 //! The Assistant's pane without GPUI: what it holds and how each answer of the agent API
-//! changes it. The view is `pages/agent.rs`. The rules, wire types and words are `nexus_desktop_core::agent`'s.
+//! changes it. The view is the app's `pages/agent.rs`. The rules, wire types and words are `nexus_desktop_core::agent`'s.
 //!
 //! The agent API is its own service, not Gateway. The Gateway backend calls it with the person's token
-//! ([`crate::gateway::Gateway::agent`]) and hands back its answer as [`Chunk`]s. Without an agent API, or signed out,
+//! (the app's `gateway::Gateway::agent`) and hands back its answer as [`Chunk`]s. Without an agent API, or signed out,
 //! that stream is a machine-readable 503 or 401, and an API that does not answer is a 502, so the pane always says why.
 //!
 //! The pane never writes. A write the agent asks for is a `pending_action`, drawn as the approval card. Approve and
@@ -364,7 +364,7 @@ pub enum Entry {
     User(String),
     Agent(Vec<Message>),
     /// A voice call that ended: its card, in the thread after the turns it asked.
-    Voice(Box<crate::voice::VoiceSummary>),
+    Voice(Box<crate::voice_summary::VoiceSummary>),
     /// The agent API folded the turns before this point into a summary: the thread shows a marker, not the summary.
     Compaction,
 }
@@ -608,7 +608,7 @@ impl Pane {
 
     /// A voice call ended: its card, if anything was said, then the writes it asked for, each its approval card.
     /// The call asked in this conversation; the thread does not show its turns as bubbles, as on the web.
-    pub fn land_voice(&mut self, summary: Option<crate::voice::VoiceSummary>, writes: Vec<Message>) -> bool {
+    pub fn land_voice(&mut self, summary: Option<crate::voice_summary::VoiceSummary>, writes: Vec<Message>) -> bool {
         let before = self.entries.len();
         if let Some(summary) = summary {
             self.intro = None;
@@ -953,9 +953,9 @@ mod tests {
         assert_eq!(agents_url(None, None), None);
         assert_eq!(agents_url(None, Some("http://agents.example")), None);
         assert!(agents_url(None, Some("https://agents.example")).is_some());
-        let id = crate::pages::PageId::from_web_path("agent");
-        assert_eq!(id, Some(crate::pages::PageId::Agent));
-        assert!(crate::pages::PageId::Agent.is_place());
+        let id = crate::page_id::PageId::from_web_path("agent");
+        assert_eq!(id, Some(crate::page_id::PageId::Agent));
+        assert!(crate::page_id::PageId::Agent.is_place());
     }
 
     #[test]

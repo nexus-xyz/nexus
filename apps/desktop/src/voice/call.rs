@@ -141,21 +141,7 @@ pub enum Timer {
     Retry(u64),
 }
 
-/// Who said a turn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Who {
-    You,
-    Nexus,
-}
-
-/// One side of the call, as the transcript keeps it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct VoiceTurn {
-    pub who: Who,
-    pub text: String,
-    /// Epoch ms.
-    pub at: i64,
-}
+pub use nexus_desktop_models::voice_summary::{VoiceTurn, Who};
 
 /// The call once it ends: what was said, and every message of the agent's replies, for the thread.
 #[derive(Clone, Debug, PartialEq)]
