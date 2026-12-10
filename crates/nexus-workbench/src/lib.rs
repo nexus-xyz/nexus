@@ -20,6 +20,7 @@ pub mod allowance;
 pub mod local_provider;
 pub mod opencode_config;
 pub use nexus_local_agents::antigravity_models;
+pub mod antigravity_usage;
 pub mod api;
 pub mod app_socket;
 pub mod app_store;
@@ -46,7 +47,6 @@ pub mod cloud_agent;
 pub mod cloud_setup;
 pub mod codex;
 pub use nexus_local_agents::codex_models;
-pub mod antigravity_usage;
 mod commands;
 pub mod composer_drafts;
 pub mod computer;
@@ -5858,24 +5858,18 @@ impl Workbench {
                 .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx)
                 .await;
         }
-        let usage_run = if let Some(reporter) = launch.subscription_usage.take() {
-            if reporter.is_antigravity() {
-                let conversations = subscription_usage::agy_conversations(&launch.spawn);
-                let resumed_id = resumed.then(|| record.native_id.clone());
-                tokio::task::spawn_blocking(move || {
-                    antigravity_usage::Before::take(conversations, resumed_id.as_deref(), false)
-                })
-                .await
-                .ok()
-                .map(|before| reporter.start(0, Some(before)))
-            } else {
-                self.store()
-                    .subscription_usage_turns(&thread_id)
-                    .ok()
-                    .map(|next| reporter.start(next, None))
+        let usage_run = match launch.subscription_usage.take() {
+            Some(reporter) => {
+                reporter
+                    .prepare(
+                        self,
+                        &thread_id,
+                        &launch.spawn,
+                        resumed.then_some(record.native_id.as_str()),
+                    )
+                    .await
             }
-        } else {
-            None
+            None => None,
         };
         // Claude Code's transcript, put back where it will look when it is elsewhere ([`claude_transcripts`]).
         if agent == SessionAgent::Claude {

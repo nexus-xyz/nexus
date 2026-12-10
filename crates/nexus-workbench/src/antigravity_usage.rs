@@ -86,7 +86,7 @@ impl Before {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
             Err(_) => None,
         };
-        let resumable: Vec<String> = match (named, continued, &listed) {
+        let resumable: Vec<String> = match (named.filter(|id| is_uuid(id)), continued, &listed) {
             (Some(id), _, _) => vec![id.to_string()],
             (None, true, Some(listed)) => {
                 let mut newest = listed.clone();
@@ -129,9 +129,8 @@ fn file_of(conversations: &Path, id: &str) -> PathBuf {
 
 impl Before {
     pub(crate) fn path(&self, id: &str) -> Option<PathBuf> {
-        is_uuid(id)
-            .then(|| self.conversations.as_ref().map(|dir| file_of(dir, id)))
-            .flatten()
+        let dir = self.conversations.as_deref()?;
+        is_uuid(id).then(|| file_of(dir, id))
     }
 
     pub fn read(&self, conversation: Option<&str>) -> Usage {

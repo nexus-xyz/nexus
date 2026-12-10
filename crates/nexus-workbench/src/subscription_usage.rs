@@ -119,6 +119,26 @@ impl Reporter {
         )
     }
 
+    pub(crate) async fn prepare(
+        self,
+        workbench: &crate::Workbench,
+        thread: &str,
+        spawn: &crate::process::Spawn,
+        resumed: Option<&str>,
+    ) -> Option<Run> {
+        if self.agent == SessionAgent::Antigravity {
+            let conversations = agy_conversations(spawn);
+            let resumed = resumed.map(str::to_owned);
+            let before = tokio::task::spawn_blocking(move || Before::take(conversations, resumed.as_deref(), false))
+                .await
+                .ok()?;
+            Some(self.start(0, Some(before)))
+        } else {
+            let next = workbench.store().subscription_usage_turns(thread).ok()?;
+            Some(self.start(next, None))
+        }
+    }
+
     pub(crate) fn start(self, next: u64, agy_before: Option<Before>) -> Run {
         let (sender, receiver) = mpsc::unbounded_channel();
         let agent = self.agent;
@@ -131,10 +151,6 @@ impl Reporter {
             sender,
             worker,
         }
-    }
-
-    pub(crate) fn is_antigravity(&self) -> bool {
-        self.agent == SessionAgent::Antigravity
     }
 
     async fn send_turns(self, mut receiver: mpsc::UnboundedReceiver<Turn>, before: Option<Arc<Before>>) {
@@ -241,7 +257,7 @@ impl Run {
     }
 }
 
-pub(crate) fn agy_conversations(spawn: &crate::process::Spawn) -> Option<PathBuf> {
+fn agy_conversations(spawn: &crate::process::Spawn) -> Option<PathBuf> {
     let home = crate::plan_tier::agy_home(&spawn.env)?;
     let profile = nexus_agents::Agent::Antigravity.entry().profile.dir;
     Some(home.join(profile).join("conversations"))

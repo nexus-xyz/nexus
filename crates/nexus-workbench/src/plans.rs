@@ -917,6 +917,7 @@ mod tests {
         assert!(plan.signed_in && plan.google_cloud && plan.error.is_none(), "{plan:?}");
         assert_eq!(plan.plan.as_deref(), Some("Google Cloud · ai-tools-example"));
         assert!(plan.limits.is_empty());
+        assert_eq!(crate::plan_tier::known(SessionAgent::Antigravity, Some(&home)), None);
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -931,6 +932,11 @@ mod tests {
         assert!(plan.signed_in && !plan.google_cloud, "{plan:?}");
         assert_eq!(plan.plan.as_deref(), Some("Google AI"));
         assert_eq!(plan.limits.len(), 2);
+        assert_eq!(
+            crate::plan_tier::known(SessionAgent::Antigravity, Some(&home)),
+            Some("unknown")
+        );
+        crate::plan_tier::forget(SessionAgent::Antigravity, Some(&home));
         let _ = std::fs::remove_dir_all(&home);
     }
 
