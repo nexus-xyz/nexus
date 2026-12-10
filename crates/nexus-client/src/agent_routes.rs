@@ -157,6 +157,35 @@ pub fn mint_result(answer: Result<serde_json::Value, crate::Error>) -> (Mint, Ag
     }
 }
 
+/// How long a session's agent link lives at most, should its server end without unlinking it.
+pub const SESSION_LINK_HOURS: u64 = nexus_credentials::agent_link::MAX_HOURS;
+
+/// `POST /v1/agent-links`'s body for a session's agent link labelled `label`: `connectors.use` only, since whether it
+/// may write is its person's setting and the organization's allowlist, never the link's grant. A session link
+/// is deleted when it ends, and lives at most [`SESSION_LINK_HOURS`].
+pub fn session_link_body(label: &str) -> serde_json::Value {
+    let expires = std::time::SystemTime::now() + std::time::Duration::from_secs(SESSION_LINK_HOURS * 3600);
+    serde_json::json!({
+        "agent": "nexus-mcp",
+        "label": label,
+        "grant": ["connectors.use"],
+        "expiresAt": crate::local_sessions::iso(expires),
+        "session": true,
+    })
+}
+
+/// The id and token in `POST /v1/agent-links`'s answer.
+pub fn session_link_of(answer: &serde_json::Value) -> Option<(String, String)> {
+    Some((
+        answer["id"].as_str()?.to_string(),
+        answer["token"].as_str()?.to_string(),
+    ))
+}
+
+/// Asks the app for the session's link labelled with this text, and answers `POST /v1/agent-links`'s `{ id, token }`:
+/// the app makes it with its own key, which this server never holds (`mcp::SessionLink::made_by_app`).
+pub type AppLinkMaker = dyn Fn(&str) -> crate::Result<serde_json::Value> + Send + Sync;
+
 /// `POST`: the agent's tools key: what Nexus's own agent, the built-in `nexus` MCP server and a cloud machine's `nexus`
 /// CLI run on, in place of the launch's own key. Gateway answers `{ "token", "expiresAt", "tools": true, "routes" }`.
 /// The key names no session and reaches only the tool routes Gateway lists: pages, design systems, connector reads,

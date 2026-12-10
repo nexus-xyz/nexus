@@ -82,7 +82,10 @@ fn builtin(redaction: Option<&Paths>) -> i32 {
         .map(|paths| paths.dir.clone())
         .unwrap_or_else(|| nexus_client::machine_key::host_dir(&nexus_client::config::home_dir(&env), &env));
     let machine = nexus_client::machine_key::cloud_machine_key(&host_dir, &url);
-    let session = nexus_client::mcp::SessionLink::new(Some(token.clone()), label).made_with(machine);
+    // On the agent's tools key with the host's socket, the host makes it with its own key (`app_relay`).
+    let session = nexus_client::mcp::SessionLink::new(Some(token.clone()), label)
+        .made_with(machine)
+        .made_by_app(nexus_workbench::mcp_bridge::app_link_maker());
     let unfenced = |method: nexus_client::Method, path: &str, headers: Vec<(String, String)>, body: Option<Value>| {
         let with_headers = |api_key: Option<String>, method: nexus_client::Method, path: &str, body: Option<Value>| {
             runtime.block_on(call_gateway(

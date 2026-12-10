@@ -838,8 +838,11 @@ impl Host for HeadlessHost {
             let cloud = cloud_tools.is_some();
             // On a cloud machine, the agent's `nexus` CLI and the built-in tools run on the agent's tools key where Gateway
             // offers one: the machine's own key otherwise. The built-in server still makes the session's connector link
-            // with the machine's key, which it reads from the host's credentials (`nexus_client::machine_key`).
-            let tools = if cloud && app_tools.is_none() {
+            // with the machine's key, which it reads from the host's credentials (`nexus_client::machine_key`). With the
+            // app's tools (the app's service, a person's own server), the built-in server runs on it too, and this
+            // host's socket makes its connector link with this host's key (`app_relay::AppRelay::make_links_with`).
+            let app_builtin = offers_tools && app_tools.as_ref().is_some_and(|tools| tools.relay.is_some());
+            let tools = if (cloud && app_tools.is_none()) || app_builtin {
                 nexus_workbench::agent_launch::agent_tools_key(&client, request.agent).await?
             } else {
                 None
@@ -847,7 +850,7 @@ impl Host for HeadlessHost {
             if let Some(secrets) = &history_secrets {
                 secrets.remember(tools.as_deref());
             }
-            let tools_token = tools.as_deref().unwrap_or(&token);
+            let (tools_key, tools_token) = (tools.as_deref(), tools.as_deref().unwrap_or(&token));
             let (request, gateway, token, data, history_secrets) = (
                 &request,
                 gateway.as_str(),
@@ -894,6 +897,7 @@ impl Host for HeadlessHost {
                         &session_id,
                         gateway,
                         token,
+                        tools_key,
                         request.memory_sharing,
                         &fence_env,
                     );
@@ -1468,6 +1472,7 @@ mod tests {
             "run",
             "https://example.invalid",
             "fake-mcp-token",
+            None,
             Default::default(),
             &[],
         );

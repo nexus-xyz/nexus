@@ -164,6 +164,7 @@ fn gateway_mcp_tools_by_placement_and_agent() {
             "run",
             "https://api.nexus.test",
             "nx_fixture",
+            None,
             nexus_agent_memory::Sharing::Off,
             &[],
         );
