@@ -306,7 +306,7 @@ async fn installs_reaches_and_updates_a_host_over_a_local_sshd() {
         .and_then(Result::ok)
         .expect("the server lists the files");
     assert_eq!(
-        crate::side::server::files_of(&files).map(|(files, _)| files),
+        crate::code_media::server::files_of(&files).map(|(files, _)| files),
         Ok(vec!["README.md".to_string()])
     );
     let created = machines
@@ -332,8 +332,11 @@ async fn installs_reaches_and_updates_a_host_over_a_local_sshd() {
             .ok()
             .and_then(Result::ok)
             .expect("the server's diff");
-        let (patch, _) = crate::side::server::diff_of(&diff);
-        assert_eq!(crate::side::server::status_of_diff(&patch).get("README.md"), Some(&'M'));
+        let (patch, _) = crate::code_media::server::diff_of(&diff);
+        assert_eq!(
+            crate::code_media::server::status_of_diff(&patch).get("README.md"),
+            Some(&'M')
+        );
         let file = machines
             .call("m1", "wb_file_read", json!({ "threadId": thread, "path": "README.md" }))
             .await

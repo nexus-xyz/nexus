@@ -16,13 +16,12 @@
 //! - The actions run on the page through its DevTools Protocol: the page script's read, click, type and console
 //!   (`nexus_browser::PAGE_SCRIPT`), and `Page.captureScreenshot`. No debugging port is open to the computer.
 
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures::FutureExt;
-use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_browser::access;
@@ -31,9 +30,9 @@ pub(crate) mod hand_over;
 pub(crate) mod purchase;
 pub(crate) use checkout::PurchaseAsk;
 mod permissions;
-pub(crate) use permissions::{Owner as PermissionOwner, Requests};
-pub(crate) type Guard = Arc<dyn Fn() -> bool + Send + Sync>;
 use nexus_desktop_mcp::browser::{moves, route};
+pub(crate) use nexus_desktop_services::browser_calls::{Call, Guard, LocalOrigin, post};
+pub(crate) use permissions::{Owner as PermissionOwner, Requests};
 use serde_json::{Value, json};
 
 use super::Browser;
@@ -50,36 +49,11 @@ const INVALID: &str = "This browser tool credential is invalid or expired.";
 const TOOK_OVER: &str = "The person took over the browser.";
 const PAUSED: &str = "Browser access is paused. Wait for the person to resume it.";
 
-/// The authenticated source of a browser call: this build's store and its organization, and the server whose
-/// session made it, if any (`machines/server_tools.rs`). This is internal provenance, never request JSON.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct LocalOrigin {
-    pub data: std::path::PathBuf,
-    pub scope: String,
-    /// The SSH server whose session made the call; `None` for a session on this computer.
-    pub machine: Option<String>,
-}
-
-/// One call of the agent's browser server, from the app's socket.
-pub struct Call {
-    pub origin: LocalOrigin,
-    /// The session whose run made it, and the run.
-    pub thread: String,
-    pub run: String,
-    pub message: Value,
-    /// Whether the run's credential still holds (the run goes on, the same person, the same organization).
-    pub valid: Arc<dyn Fn() -> bool + Send + Sync>,
-    pub reply: std::sync::mpsc::Sender<Value>,
-}
-
-static CALLS: OnceLock<UnboundedSender<Call>> = OnceLock::new();
-
 /// Answer calls through their authenticated local source, reusing its existing session browser.
 pub fn install(cx: &mut App) {
-    let (send, mut calls) = unbounded::<Call>();
-    if CALLS.set(send).is_err() {
+    let Some(mut calls) = nexus_desktop_services::browser_calls::open() else {
         return;
-    }
+    };
     cx.spawn(async move |cx| {
         use futures::StreamExt;
         while let Some(call) = calls.next().await {
@@ -104,11 +78,6 @@ pub fn install(cx: &mut App) {
         }
     })
     .detach();
-}
-
-/// Hand a call to the windows. False before they answer calls (`install`).
-pub fn post(call: Call) -> bool {
-    CALLS.get().is_some_and(|calls| calls.unbounded_send(call).is_ok())
 }
 
 async fn perform(

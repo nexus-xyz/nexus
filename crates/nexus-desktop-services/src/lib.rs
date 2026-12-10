@@ -15,6 +15,8 @@
 pub mod app_id;
 pub mod artifact_refs;
 pub mod attachments;
+pub mod auto_preview;
+pub mod browser_calls;
 pub mod canon_keys;
 pub mod canon_preview;
 pub mod catalog;

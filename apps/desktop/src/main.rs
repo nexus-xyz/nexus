@@ -208,6 +208,8 @@ fn main() {
     logging::install();
     // The interface keeps its choices (zoom, theme, language, ...) in this app's settings files (`ui/saved.rs`).
     services::ui_saved::install();
+    // Code sessions drop the browser permission requests of ended runs through this hook (`side/browser/agent.rs`).
+    services::browser_calls::set_prune(|| side::browser::agent::REQUESTS.prune_invalid());
     // Setup finds a package manager for the GitHub CLI on the agents' `PATH`.
     setup::github_cli::set_agent_path(|| code_run::agent_env().remove("PATH").unwrap_or_default());
     // `NEXUS_FROST_PREVIEW=1`: the windows stay opaque over a painted desktop (`ui/frost.rs`).

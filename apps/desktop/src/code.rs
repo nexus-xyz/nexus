@@ -26,7 +26,7 @@ pub use subagents::{
     AgentEnd, AgentRow, Mark, NARROW_BELOW, group_split, group_summary, more_line, policy_of, span_label,
 };
 
-use crate::side::browser::auto_preview::{self, Signal};
+use crate::services::auto_preview::{self, Signal};
 
 /// How many events the transcript reads at a time: the latest ones as a session opens, then a page more each time the
 /// reader scrolls near its top (the Nexus app's `wb_thread_page` pages, `store.ts`'s `loadOlder`).
