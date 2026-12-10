@@ -432,7 +432,7 @@ Before you add code, read [AGENTS.md](AGENTS.md) for the rules and [ARCHITECTURE
   - `transcript.rs`: the messages, the empty state and the jump to the latest.
   - `composer.rs`: the prompt box, the model menu and send or stop.
 - `../../crates/nexus-desktop-services/src/measure.rs` and `src/workspace/measure_send.rs`: the timing marks and the measured send ("Measure it").
-- `src/motion.rs`: Nexus UI's durations and ease-out curve, and the arrive and fade-in animations.
+- `crates/nexus-desktop-ui/src/motion.rs` (`crate::motion`): Nexus UI's durations and ease-out curve, and the arrive and fade-in animations.
 - `src/backend.rs`: what the UI asks of Nexus, as one trait. The workspace holds a `Backend`, not the Gateway client,
   so a fake or a local engine can stand behind it.
 - `src/gateway.rs`: every Gateway call, on a tokio runtime of its own. Answers come back to the UI as events on a
