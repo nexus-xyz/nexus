@@ -9,6 +9,8 @@
 
 mod activity;
 pub(crate) use nexus_desktop_agents as agents;
+// Voice mode (`crates/nexus-desktop-voice`), at its old `crate::voice` path.
+pub(crate) use nexus_desktop_voice as voice;
 mod app_socket;
 mod backend;
 // The Mac chat bar (`crates/nexus-desktop-chat-bar`), at its old `crate::chat_bar` path.
@@ -45,7 +47,6 @@ mod side;
 mod tray;
 #[cfg(test)]
 mod vendor_names_tests;
-mod voice;
 // Web views in CEF and the web host process (`crates/nexus-desktop-web`), at their old `crate::web` paths.
 pub(crate) use nexus_desktop_web as web;
 mod windows;

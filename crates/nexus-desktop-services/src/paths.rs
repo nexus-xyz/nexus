@@ -747,6 +747,10 @@ const LOGOS_ON: u8 = 2;
 /// the box with the text over its toolbar. Every composer reads it while it draws, so the value is kept in memory, as
 /// `agent_logos`'s.
 pub fn minimal_composer() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(on) = MINIMAL_COMPOSER_HERE.with(std::cell::Cell::get) {
+        return on;
+    }
     match MINIMAL_COMPOSER.load(Ordering::Relaxed) {
         LOGOS_ON => true,
         LOGOS_OFF => false,
@@ -771,10 +775,17 @@ pub fn save_minimal_composer(on: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Tests pick the composer's style in memory only. Each test runs in a process of its own (nextest).
+/// Tests pick the composer's style in memory only, for their own thread. `cargo test` runs tests as threads of one
+/// process, so a process-wide value set by one test showed in the others (nextest runs each in a process of its own).
 #[cfg(any(test, feature = "test-support"))]
 pub fn set_minimal_composer_in_memory(on: bool) {
-    MINIMAL_COMPOSER.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+    MINIMAL_COMPOSER_HERE.with(|here| here.set(Some(on)));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// The composer's style a test picked on this thread (`set_minimal_composer_in_memory`).
+    static MINIMAL_COMPOSER_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// `minimal_composer`'s value in memory, in `AGENT_LOGOS`'s states.
@@ -990,6 +1001,22 @@ fn update_settings_at(
 
 #[cfg(test)]
 mod tests {
+    /// A test's composer style stays on its thread: `cargo test` runs the others as threads of the same process.
+    #[test]
+    fn a_tests_composer_style_stays_on_its_thread() {
+        super::set_minimal_composer_in_memory(true);
+        std::thread::spawn(|| {
+            super::set_minimal_composer_in_memory(false);
+            assert!(!super::minimal_composer());
+        })
+        .join()
+        .expect("the other test's thread");
+        assert!(
+            super::minimal_composer(),
+            "another thread's classic composer does not show here"
+        );
+    }
+
     use serde_json::{Map, Value, json};
 
     use super::{LastPlace, last_place_value, read_last_place, remember_parent, saved_parent, update_settings_at};

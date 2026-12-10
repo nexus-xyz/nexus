@@ -1375,6 +1375,8 @@ pub struct Window {
     long_press_timer: Option<Task<()>>,
     long_press_capture: Option<EntityId>,
     pub(crate) refreshing: bool,
+    /// Nexus: this whole frame draws every view again (`refresh` before it began), unlike a redrawn view's subtree.
+    pub(crate) refreshing_frame: bool,
     pub(crate) activation_observers: SingleSubscriberSet<AnyObserver>,
     pub(crate) focus: Option<FocusId>,
     focus_enabled: bool,
@@ -2523,6 +2525,7 @@ impl Window {
             long_press_timer: None,
             long_press_capture: None,
             refreshing: false,
+            refreshing_frame: false,
             activation_observers: SingleSubscriberSet::new(),
             focus: None,
             focus_enabled: true,
@@ -3797,6 +3800,8 @@ impl Window {
         if self.platform_window.prepare_frame() {
             self.refresh();
         }
+        // Nexus: `reuse_in_parent_draw` tells this from a redrawn view's subtree.
+        self.refreshing_frame = self.refreshing;
         self.invalidate_entities();
         cx.entities.clear_accessed();
         debug_assert!(self.rendered_entity_stack.is_empty());

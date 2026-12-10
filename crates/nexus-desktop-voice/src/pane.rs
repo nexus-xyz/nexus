@@ -70,7 +70,7 @@ pub trait Senses {
     /// Open the microphone and the speech service.
     fn hear(&self) -> Hearing;
     /// One call to the agent API.
-    fn ask(&self, call: crate::agent::Call) -> crate::agent::Stream;
+    fn ask(&self, call: nexus_desktop_models::agent::Call) -> nexus_desktop_models::agent::Stream;
 }
 
 /// Who answers the call's turns: the Assistant's conversation, asked here, or a place's own agent (a Code session's,
@@ -217,7 +217,7 @@ impl VoicePane {
             .as_millis() as i64
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn state(&self) -> VoiceState {
         self.call.state()
     }
@@ -312,13 +312,17 @@ impl VoicePane {
                     }
                 };
                 let body = rules::voice_ask_body(&words, conversation);
-                let crate::agent::Stream { mut chunks, _stop } = self.senses.ask(crate::agent::Call::Ask { body });
+                let nexus_desktop_models::agent::Stream { mut chunks, _stop } =
+                    self.senses.ask(nexus_desktop_models::agent::Call::Ask { body });
                 self.latency = Some((turn, Latency::asked(Instant::now())));
                 let task = cx.spawn(async move |this, cx| {
                     let _stop = _stop;
                     let mut reading = AskReading::default();
                     while let Some(chunk) = chunks.next().await {
-                        let last = matches!(chunk, crate::agent::Chunk::End | crate::agent::Chunk::Broken);
+                        let last = matches!(
+                            chunk,
+                            nexus_desktop_models::agent::Chunk::End | nexus_desktop_models::agent::Chunk::Broken
+                        );
                         let read = reading.chunk(chunk);
                         if this.update(cx, |pane, cx| pane.read(turn, read, cx)).is_err() {
                             return;
@@ -562,7 +566,7 @@ impl VoicePane {
     }
 
     /// Type, as the tests type it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn type_words(&mut self, words: &str, cx: &mut Context<Self>) {
         self.act(cx, |call, now| call.type_words(words, now));
     }
@@ -597,7 +601,7 @@ impl VoicePane {
 
 /// The composer's voice button (A18), before the send circle: quiet until hovered, as Nexus UI's `composer-voice`;
 /// dimmed while a call is open. The Assistant's composer and a Code session's place it; each adds its own click.
-pub fn button(id: &'static str, in_call: bool, palette: crate::palette::Palette) -> Stateful<Div> {
+pub fn button(id: &'static str, in_call: bool, palette: nexus_desktop_ui::palette::Palette) -> Stateful<Div> {
     div()
         .id(id)
         .debug_selector(move || id.to_string())
@@ -624,7 +628,7 @@ fn foot_button(
     name: &'static str,
     filled: bool,
     on: bool,
-    palette: crate::palette::Palette,
+    palette: nexus_desktop_ui::palette::Palette,
 ) -> Stateful<Div> {
     let disc = div()
         .debug_selector(move || format!("{id}-disc"))
@@ -662,7 +666,7 @@ fn foot_button(
 }
 
 /// Send, in the Type box: a small pill with a hairline (`.voice-type .voice-pane-button`).
-fn send_pill(palette: crate::palette::Palette) -> Stateful<Div> {
+fn send_pill(palette: nexus_desktop_ui::palette::Palette) -> Stateful<Div> {
     h_flex()
         .id("voice-type-send")
         .debug_selector(|| "voice-type-send".into())
@@ -705,7 +709,7 @@ pub(crate) fn cut_above(text: Bounds<Pixels>, room_top: Pixels) -> bool {
 
 impl Render for VoicePane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::palette::current(cx);
+        let palette = nexus_desktop_ui::palette::current(cx);
         let state = self.call.state();
         let label = |text: &'static str| div().text_size(px(11.)).text_color(palette.faint).child(text);
         let link = |id: &'static str, text: &'static str| {
@@ -732,10 +736,10 @@ impl Render for VoicePane {
                 .child(problem)
                 .when(denied, |line| {
                     line.child(
-                        crate::ui::note_link::link("voice-open-privacy", "Open System Settings", palette)
+                        nexus_desktop_ui::note_link::link("voice-open-privacy", "Open System Settings", palette)
                             .debug_selector(|| "voice-open-privacy".into())
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if !crate::microphones::open_privacy_settings() {
+                                if !nexus_desktop_services::microphones::open_privacy_settings() {
                                     this.call.problem = Some("Nexus couldn't open the system settings.".into());
                                 }
                                 cx.notify();
@@ -776,7 +780,7 @@ impl Render for VoicePane {
                 },
             )
         }));
-        let ground = crate::frost::cover(&palette);
+        let ground = nexus_desktop_ui::frost::cover(&palette);
         let cut = self.said_cut.get();
         // The caption's layout says whether its top is cut; the next frame draws the fade (or drops it).
         let watch_cut = {
@@ -852,7 +856,7 @@ impl Render for VoicePane {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette.strong)
                             // Each state's word fades in, as the mark cross-fades to it.
-                            .child(crate::motion::fade_in(
+                            .child(nexus_desktop_ui::motion::fade_in(
                                 div().child(state.word()),
                                 ElementId::NamedInteger("voice-word-fade".into(), state as u64),
                             )),
@@ -908,7 +912,7 @@ impl Render for VoicePane {
                                         .max_h(px(SAID_LINES * SAID_LINE))
                                         .overflow_hidden()
                                         .justify_end()
-                                        .child(crate::motion::settle_up(
+                                        .child(nexus_desktop_ui::motion::settle_up(
                                             "voice-caption-said-settle",
                                             div()
                                                 .id("voice-caption-said")

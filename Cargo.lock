@@ -5820,7 +5820,6 @@ dependencies = [
  "libc",
  "log",
  "lsp-types",
- "markdown",
  "nexus-agent-memory",
  "nexus-browser",
  "nexus-client",
@@ -5835,6 +5834,7 @@ dependencies = [
  "nexus-desktop-services",
  "nexus-desktop-ui",
  "nexus-desktop-updates",
+ "nexus-desktop-voice",
  "nexus-desktop-web",
  "nexus-host",
  "nexus-providers",
@@ -5845,8 +5845,6 @@ dependencies = [
  "notify",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
- "objc2-audio-toolbox",
- "objc2-core-audio-types",
  "objc2-foundation 0.3.2",
  "objc2-local-authentication",
  "objc2-quartz-core 0.3.2",
@@ -6011,6 +6009,35 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "nexus-desktop-voice"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "futures",
+ "gpui-kit",
+ "gpui-pre",
+ "log",
+ "markdown",
+ "nexus-client",
+ "nexus-desktop-core",
+ "nexus-desktop-models",
+ "nexus-desktop-services",
+ "nexus-desktop-ui",
+ "nexus-workbench",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-audio-toolbox",
+ "objc2-core-audio-types",
+ "objc2-foundation 0.3.2",
+ "regex",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
 ]
 
 [[package]]

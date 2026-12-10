@@ -35,7 +35,7 @@ const REST_MS: f32 = 600.;
 fn layers() -> &'static [Vec<u8>] {
     static LAYERS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
     LAYERS.get_or_init(|| {
-        crate::assets::mark_layers()
+        nexus_desktop_ui::assets::mark_layers()
             .iter()
             .map(|layer| capped(std::str::from_utf8(layer).unwrap_or_default(), SIZE).into_bytes())
             .collect()
@@ -244,7 +244,7 @@ impl VoiceMark {
 
 impl Render for VoiceMark {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::palette::current(cx);
+        let palette = nexus_desktop_ui::palette::current(cx);
         let room = SIZE * RING_ROOM;
         let inset = (room - SIZE) / 2.;
         let frame = self.frame;
@@ -327,10 +327,12 @@ mod tests {
     fn mark(cx: &mut TestAppContext) -> (Entity<VoiceMark>, Rc<Cell<usize>>, &mut VisualTestContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
-            cx.set_global(crate::palette::Theme(crate::palette::Palette::for_choice(
-                crate::palette::ThemeChoice::Dark,
-                gpui_kit::WindowAppearance::Dark,
-            )));
+            cx.set_global(nexus_desktop_ui::palette::Theme(
+                nexus_desktop_ui::palette::Palette::for_choice(
+                    nexus_desktop_ui::palette::ThemeChoice::Dark,
+                    gpui_kit::WindowAppearance::Dark,
+                ),
+            ));
         });
         let (mark, cx) = cx.add_window_view(|_, cx| VoiceMark::new(Rc::new(Cell::new(0.)), cx));
         let asks = Rc::new(Cell::new(0));
