@@ -4,6 +4,10 @@
 //! [`super::WebView`] reads on its next look. When the host dies, every page says so and offers to reload, which starts
 //! a new host.
 
+// Moved from the app as it was: it starts the web host process with `std::process::Command`, which the shared crates' clippy
+// bans for its Windows console window. Switching to `nexus_workbench::process` is a follow-up, so this move stays a move.
+#![allow(clippy::disallowed_methods)]
+
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command as Process, Stdio};
@@ -141,7 +145,7 @@ impl Host {
     }
 
     fn start() -> Result<Host, String> {
-        crate::measure::page_mark("host-spawn");
+        nexus_desktop_services::measure::page_mark("host-spawn");
         let exe = std::env::current_exe().map_err(|error| error.to_string())?;
         let mut process = Process::new(&exe);
         process
@@ -502,13 +506,13 @@ impl HostPage {
 }
 
 /// A local host registry exercising normal move/drop ownership without a process or global host override.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn fixture_page(id: u32, shared: SharedRef) -> (HostPage, Pages) {
     let (host, pages) = fixture_host(id, shared);
     (HostPage { id, host, paced: false }, pages)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn fixture_host(id: u32, shared: SharedRef) -> (Arc<Host>, Pages) {
     let pages = Arc::new(Mutex::new(HashMap::from([(id, shared)])));
     let host = Arc::new(Host {
@@ -556,7 +560,7 @@ fn read_events(output: impl std::io::Read, pages: &Pages, input: &Input) {
         };
         match event {
             Event::Ready { ok } => {
-                crate::measure::page_mark("host-ready");
+                nexus_desktop_services::measure::page_mark("host-ready");
                 if !ok {
                     stopped = "Pages can't show here: the web engine did not start.";
                     break;

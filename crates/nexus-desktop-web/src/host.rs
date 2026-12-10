@@ -1025,7 +1025,7 @@ fn start_engine() -> bool {
         return false;
     };
     let resources = super::cef_resources(&exe);
-    let cache = crate::paths::cache_dir().join("cef");
+    let cache = nexus_desktop_services::paths::cache_dir().join("cef");
     let _ = ROOT.set(cache.clone());
     // On macOS, CEF finds the helper apps, its resources and its locales in the bundle by itself.
     let (subprocess, resources_dir, locales_dir) = if cfg!(target_os = "macos") {
@@ -1051,9 +1051,12 @@ fn start_engine() -> bool {
         root_cache_path: cache.to_string_lossy().as_ref().into(),
         // The pages' profile (cookies, storage) on disk; in memory when the organization keeps nothing on this computer
         // (`AllowLocalCache` off).
-        cache_path: profile_path(&cache, crate::managed::local_cache(crate::managed::policy()))
-            .as_str()
-            .into(),
+        cache_path: profile_path(
+            &cache,
+            nexus_desktop_services::managed::local_cache(nexus_desktop_services::managed::policy()),
+        )
+        .as_str()
+        .into(),
         log_severity: cef::LogSeverity::WARNING,
         no_sandbox: (!sandbox_on()).into(),
         ..Default::default()
@@ -1090,7 +1093,7 @@ fn start_engine() -> bool {
 /// pages run without it, and the log says so. macOS and Windows keep it off: there each helper process must link CEF's
 /// sandbox library first.
 fn sandbox_on() -> bool {
-    if !crate::services::config::cef_sandbox_on() {
+    if !nexus_desktop_services::config::cef_sandbox_on() {
         return false;
     }
     #[cfg(target_os = "linux")]

@@ -40,6 +40,8 @@ nexus-desktop-core = { path = "../../crates/nexus-desktop-core" }
 # Widgets, tokens, appearance and view helpers, with no app state (`crate::ui`).
 nexus-desktop-ui = { path = "../../crates/nexus-desktop-ui" }
 nexus-desktop-services = { path = "../../crates/nexus-desktop-services" }
+# Web views in CEF, and the web host process this binary also runs (`crates/nexus-desktop-web`).
+nexus-desktop-web = { path = "../../crates/nexus-desktop-web" }
 # The MCP list's checks and the values a save keeps (`mcp::check`, `mcp::merge`).
 nexus-desktop-mcp = { path = "../../crates/nexus-desktop-mcp" }
 # The session browser's rules (`src/side/browser/`, `src/web/handlers.rs`): the addresses it opens, the popup rule and
@@ -92,7 +94,8 @@ cpal = "0.16"
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
 # Artifacts and Nexus Pages (and later the canvas) render in CEF, Chromium's embedding framework, off screen: Chromium
 # paints each frame into a buffer that GPUI draws as an image, so a page scrolls, clips and sits under our own menus
-# like any other element, on every platform, Wayland included (`src/web/`). Prototype: no Chromium sandbox yet.
+# like any other element, on every platform, Wayland included (`crates/nexus-desktop-web`). The app keeps the crate for
+# CEF's helper processes (`src/helper.rs`). Prototype: no Chromium sandbox yet.
 cef = { version = "=156.3.0", default-features = false }
 # The viewer's Download saves in the Downloads folder (`attachments::downloads_dir`). The version the lockfile already has.
 dirs = "=6.0.0"
@@ -108,8 +111,6 @@ base64 = "=0.22.1"
 sha2 = "=0.11.1"
 uuid = { version = "=1.28.0", features = ["v4"] }
 smallvec = "1"
-# CPU frames: the web host and the app map each page's frame file (`src/web/cpu.rs`). The version the lockfile already has.
-memmap2 = "=0.9.12"
 # GPUI's HTTP client (`src/services/http.rs`), for remote images: the same pin as nexus-client's, whose TLS setup it uses.
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider"] }
 anyhow = "=1.0.104"
@@ -153,6 +154,8 @@ tempfile = "=3.27.0"
 nexus-desktop-ui = { path = "../../crates/nexus-desktop-ui", features = ["test-support"] }
 # Stand-in folders, settings and OS calls in the app's tests, as in the crate's own (`paths.rs`).
 nexus-desktop-services = { path = "../../crates/nexus-desktop-services", features = ["test-support"] }
+# The web views' stand-in pages, for the app's tests.
+nexus-desktop-web = { path = "../../crates/nexus-desktop-web", features = ["test-support"] }
 # GPUI's test platform (`TestAppContext`): a window with no display, for the tests that click.
 gpui-pre = { version = "=0.3.11", features = ["test-support"] }
 nexus-cloud = { path = "../../crates/nexus-cloud", features = ["fake"] }
@@ -166,7 +169,7 @@ libc = "0.2"
 # `src/service.rs`). macOS and Linux only.
 nexus-host = { path = "../../crates/nexus-host" }
 
-# CEF's framework and the web host's `NSApplication` on macOS (`src/web/mac.rs`): the versions the cef crate uses.
+# CEF's framework (`src/helper.rs`) and the app's `NSApplication` on macOS: the versions the cef crate uses.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.3"
 # `NSSpeechSynthesizer`: voice mode's voice, the system's (`src/voice/speaker.rs`).
@@ -182,25 +185,16 @@ objc2-core-audio-types = { version = "0.3.2", default-features = false, features
 # The panel window's fade and drop (`crates/nexus-desktop-ui/src/panel_motion.rs`): the timing curve, and the window
 # handle that leads to its NSWindow. Both are already in the lockfile (objc2-app-kit's and GPUI's).
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CAMediaTimingFunction"] }
-# `NEXUS_WEB_SELFTEST=surface` (`src/web/selftest.rs`): an IOSurface-backed BGRA pixel buffer GPUI draws as a surface.
-# The versions GPUI's Metal renderer uses, already in the lockfile.
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFDictionary", "CFNumber", "CFString"] }
-objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
 raw-window-handle = "0.6"
 
 # Exercise the macOS font prefetch without creating an application or window.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 gpui-apple = { package = "gpui-pre-apple", version = "=0.3.11", features = ["font-kit"] }
 
-# Pages' frames on the GPU (`src/web/frames/`, `src/web/dmabuf.rs`): a dma-buf imported with Vulkan (ash, the version
-# wgpu 30 uses) and copied into a wgpu texture on the device of GPUI's renderer, which draws it (`SharedTexture`, from
-# the patched copy in `vendor/`).
 [target.'cfg(target_os = "linux")'.dependencies]
 # The tray's menu is a GTK 3 menu on Linux, and GTK runs on a thread of its own (`src/tray.rs`): the version tray-icon's
 # menus use.
 gtk = "=0.18.2"
-ash = "0.38"
-gpui-wgpu = { package = "gpui-pre-wgpu", version = "=0.3.11", default-features = false }
 # The last light or dark the app saw, for windows that open before the desktop portal answers (`crates/nexus-desktop-ui/src/appearance.rs`,
 # the patched copy in `vendor/`).
 gpui-linux = { package = "gpui-pre-linux", version = "=0.3.11", default-features = false }
@@ -211,11 +205,4 @@ raw-window-handle = "0.6"
 # Dictation from a chosen microphone (`src/services/dictation.rs`): PipeWire's ALSA device opened with the source's name. The
 # ALSA crate cpal already uses on Linux.
 alsa = "0.9"
-
-# GPUI's D3D11 renderer on Windows (the patched copy in `vendor/`), for a texture drawn as a surface
-# (`SharedTexture`), and the `windows` crate with the version and features GPUI's Windows crate already uses. Only the
-# surface self-test uses them for now (`src/web/d3d11_selftest.rs`).
-[target.'cfg(windows)'.dependencies]
-gpui-windows = { package = "gpui-pre-windows", version = "=0.3.11", default-features = false }
-windows = { version = "0.62", features = ["Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common"] }
 

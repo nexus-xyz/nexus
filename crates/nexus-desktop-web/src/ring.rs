@@ -649,7 +649,7 @@ impl Gpu {
             // family. `NEXUS_WEB_RING_QUEUE=compute` asks for a compute-only one (AMD's async compute), to measure on
             // another GPU. A transfer-only family (a DMA engine) is not used: some drivers' can't read compressed
             // images.
-            let compute = crate::services::config::web_ring_queue_is_compute();
+            let compute = nexus_desktop_services::config::web_ring_queue_is_compute();
             let family = families
                 .iter()
                 .position(|family| {

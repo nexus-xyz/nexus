@@ -47,7 +47,8 @@ mod tray;
 #[cfg(test)]
 mod vendor_names_tests;
 mod voice;
-mod web;
+// Web views in CEF and the web host process (`crates/nexus-desktop-web`), at their old `crate::web` paths.
+pub(crate) use nexus_desktop_web as web;
 mod windows;
 mod workspace;
 

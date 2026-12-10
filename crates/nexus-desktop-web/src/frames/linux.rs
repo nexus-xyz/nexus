@@ -28,10 +28,10 @@ use super::super::{dmabuf, ring};
 use super::{ON, turn_off};
 
 // The environment variable that gives the host its end of the socket, by descriptor number.
-pub(in crate::web) use crate::services::config::WEB_GPU_FD as FD_ENV;
+pub use nexus_desktop_services::config::WEB_GPU_FD as FD_ENV;
 // The environment variable that names the app's GPU (its Vulkan UUID, in hex), for the host's ring device. Unset:
 // no ring. `NEXUS_WEB_RING=0` in the app's environment leaves it unset.
-pub(in crate::web) use crate::services::config::WEB_GPU_UUID as UUID_ENV;
+pub use nexus_desktop_services::config::WEB_GPU_UUID as UUID_ENV;
 /// How long the host waits for the app to copy a frame. A frame not copied by then is dropped, and the next is sent.
 const ACK_WAIT: Duration = Duration::from_millis(100);
 /// A header's slot when the frame is Chromium's own buffer, not a ring's.
@@ -168,7 +168,7 @@ impl Answer {
 }
 
 /// A connected pair of message sockets (each send is one message), closed on exec.
-pub(in crate::web) fn pair() -> io::Result<(OwnedFd, OwnedFd)> {
+pub fn pair() -> io::Result<(OwnedFd, OwnedFd)> {
     let mut fds = [0 as RawFd; 2];
     // SAFETY: `fds` has room for the two descriptors; each is then owned exactly once.
     unsafe {
@@ -316,8 +316,8 @@ struct Returns {
 }
 
 /// Take the socket the app passed down, if it did, and start the ring's device. Called once, at the host's start.
-pub(in crate::web) fn host_start() {
-    let Some(fd) = crate::services::config::web_gpu_fd().and_then(|fd| fd.parse::<RawFd>().ok()) else {
+pub fn host_start() {
+    let Some(fd) = nexus_desktop_services::config::web_gpu_fd().and_then(|fd| fd.parse::<RawFd>().ok()) else {
         return;
     };
     // SAFETY: the app passed this descriptor to this process for this use alone. Chromium's helper processes must not
@@ -337,7 +337,7 @@ pub(in crate::web) fn host_start() {
     {
         return;
     }
-    let uuid = crate::services::config::web_gpu_uuid().and_then(|hex| parse_uuid(&hex));
+    let uuid = nexus_desktop_services::config::web_gpu_uuid().and_then(|hex| parse_uuid(&hex));
     *HOST_END.lock().expect("gpu frames") = Some(HostEnd {
         socket,
         seq: 0,
@@ -366,8 +366,8 @@ pub(in crate::web) fn host_start() {
 
 /// The app's GPU, for [`UUID_ENV`]: `None` when the ring is turned off (`NEXUS_WEB_RING=0`) or the device is not
 /// Vulkan.
-pub(in crate::web) fn ring_gpu() -> Option<String> {
-    if crate::services::config::web_ring_is_off() {
+pub fn ring_gpu() -> Option<String> {
+    if nexus_desktop_services::config::web_ring_is_off() {
         return None;
     }
     let (device, _) = gpui_wgpu::shared_device()?;
@@ -425,12 +425,12 @@ fn read_answers(socket: &OwnedFd, acks: &mpsc::Sender<u64>) {
 }
 
 /// Whether pages can paint GPU frames: the app passed the socket, and it is still open.
-pub(in crate::web) fn host_ready() -> bool {
+pub fn host_ready() -> bool {
     HOST_END.lock().expect("gpu frames").is_some()
 }
 
 /// Page `id` closed: free its ring.
-pub(in crate::web) fn forget(id: u32) {
+pub fn forget(id: u32) {
     if let Some(HostEnd {
         ring: Ring::On(rings), ..
     }) = HOST_END.lock().expect("gpu frames").as_mut()
@@ -440,7 +440,7 @@ pub(in crate::web) fn forget(id: u32) {
 }
 
 /// Chromium painted page `id`'s frame into a GPU buffer, valid for this call: pass it to the app.
-pub(in crate::web) fn paint(id: u32, info: &cef::AcceleratedPaintInfo) {
+pub fn paint(id: u32, info: &cef::AcceleratedPaintInfo) {
     let mut end = HOST_END.lock().expect("gpu frames");
     let Some(host_end) = end.as_mut() else {
         return;
@@ -571,7 +571,7 @@ impl HostEnd {
 
 /// Read frames from the host until it exits: take each (a ring's buffer, or a copy of Chromium's own), answer, and
 /// give it to its page.
-pub(in crate::web) fn read_frames(socket: OwnedFd, pages: Pages) {
+pub fn read_frames(socket: OwnedFd, pages: Pages) {
     let socket = Arc::new(socket);
     let (release, returned) = mpsc::channel();
     let releaser = socket.clone();

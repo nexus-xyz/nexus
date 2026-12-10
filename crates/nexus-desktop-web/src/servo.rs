@@ -4,6 +4,10 @@
 //! side starts it, sends it the page's input as JSON lines, and reads its events into the page's [`Shared`] state,
 //! the same state CEF's handlers fill.
 
+// Moved from the app as it was: it starts `nexus-servo-host` with `std::process::Command`, which the shared crates' clippy
+// bans for its Windows console window. Switching to `nexus_workbench::process` is a follow-up, so this move stays a move.
+#![allow(clippy::disallowed_methods)]
+
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -16,7 +20,7 @@ use super::{Cursor, Frame};
 
 /// Whether pages use Servo instead of CEF.
 pub(super) fn chosen() -> bool {
-    crate::services::config::web_engine_is_servo()
+    nexus_desktop_services::config::web_engine_is_servo()
 }
 
 /// One page in a `nexus-servo-host` process.
@@ -127,16 +131,17 @@ fn read_events(output: std::process::ChildStdout, shared: SharedRef) {
     }
 }
 
-/// `nexus-servo-host`: `NEXUS_SERVO_HOST`, else beside this binary, else the development build in `servo-host/`.
+/// `nexus-servo-host`: `NEXUS_SERVO_HOST`, else beside this binary, else the development build in `apps/desktop/servo-host/`.
 fn host_binary() -> Option<PathBuf> {
-    if let Some(path) = crate::services::config::servo_host() {
+    if let Some(path) = nexus_desktop_services::config::servo_host() {
         return Some(PathBuf::from(path));
     }
     let beside = std::env::current_exe().ok()?.parent()?.join("nexus-servo-host");
     if beside.exists() {
         return Some(beside);
     }
-    let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("servo-host/target/release/nexus-servo-host");
+    let dev =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/desktop/servo-host/target/release/nexus-servo-host");
     dev.exists().then_some(dev)
 }
 

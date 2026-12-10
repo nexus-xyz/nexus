@@ -21,6 +21,22 @@
 //! memory file on macOS and Windows (GPU frames are Linux only), a `<select>`'s open list is drawn on CPU frames only,
 //! no context menu, no input method (composed text), and the page's `window.nexus` bridge is not wired yet.
 
+
+// Moved from the app as they were, under the shared crates' stricter clippy (`-D warnings` in the crates job). The
+// style lints below are the app's, left for follow-ups so this move stays a move.
+#![allow(
+    clippy::bool_assert_comparison,
+    clippy::large_enum_variant,
+    clippy::manual_is_multiple_of,
+    clippy::manual_slice_size_calculation,
+    clippy::too_many_arguments,
+    clippy::type_complexity,
+    clippy::unnecessary_cast,
+    clippy::unnecessary_map_or,
+    clippy::unnecessary_sort_by,
+    clippy::while_let_loop
+)]
+
 mod client;
 mod cpu;
 #[cfg(windows)]
@@ -60,9 +76,9 @@ mod servo;
 mod snapshot;
 #[cfg(test)]
 mod veil_tests;
-pub(crate) use retention::RetainedPage;
-#[cfg(test)]
-pub(crate) use retention::fixture_page;
+pub use retention::RetainedPage;
+#[cfg(any(test, feature = "test-support"))]
+pub use retention::fixture_page;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -75,7 +91,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use smallvec::SmallVec;
 
-pub(crate) use self::protocol::Cursor;
+pub use self::protocol::Cursor;
 use self::protocol::{Button, Command, FRAME_RATES, MouseAction};
 
 /// A page whose new frame the app has not drawn for this long is not on screen (a hidden or minimised window, where
@@ -183,9 +199,9 @@ impl Pace {
 }
 
 /// Whether to log what makes a page's frames late: `NEXUS_WEB_TRACE=1`. For finding a stutter.
-pub(super) fn trace() -> bool {
+pub fn trace() -> bool {
     static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *TRACE.get_or_init(crate::services::config::web_trace_is_one)
+    *TRACE.get_or_init(nexus_desktop_services::config::web_trace_is_one)
 }
 
 /// `NEXUS_WEB_TRACE`'s summary of a page's frames: every few seconds while it animates, how evenly they came. A gap
@@ -254,12 +270,12 @@ impl FrameStats {
 /// `NEXUS_WEB_PACED=1` turns it on anywhere, `=0` turns it off: Chromium then paints on its own timer, at
 /// [`frame_rate`]. `client::HostPage::open` turns it off again for a page that gets no GPU frames, unless forced.
 fn paced() -> bool {
-    crate::services::config::web_paced().unwrap_or_else(default_paced)
+    nexus_desktop_services::config::web_paced().unwrap_or_else(default_paced)
 }
 
 /// `NEXUS_WEB_PACED=1`: pages are paced even with CPU frames.
 fn paced_forced() -> bool {
-    crate::services::config::web_paced_is_one()
+    nexus_desktop_services::config::web_paced_is_one()
 }
 
 #[cfg(target_os = "linux")]
@@ -275,14 +291,14 @@ fn default_paced() -> bool {
 /// Whether touchpad scrolling goes to paced pages once a frame, resampled (`resample.rs`). `NEXUS_WEB_RESAMPLE=0`
 /// sends each event as it comes, as before.
 fn resampled() -> bool {
-    !crate::services::config::web_resample_is_off()
+    !nexus_desktop_services::config::web_resample_is_off()
 }
 
 /// Frames a second a page paints at most, paced or not: the display's rate (`refresh` is its interval), so a 120 Hz
 /// screen gets 120. `NEXUS_WEB_FPS` overrides it. Paced, it is Chromium's begin frame interval; on its own timer, the
 /// timer's rate. Either way, Chromium hands over no frames closer together than it.
 fn frame_rate(refresh: Option<Duration>) -> i32 {
-    pick_frame_rate(crate::services::config::web_fps().as_deref(), refresh)
+    pick_frame_rate(nexus_desktop_services::config::web_fps().as_deref(), refresh)
 }
 
 /// [`frame_rate`] from `NEXUS_WEB_FPS`'s value and the display's interval: 60 when neither says, and always within
@@ -300,7 +316,7 @@ fn pick_frame_rate(fps: Option<&str>, refresh: Option<Duration>) -> i32 {
 /// Where [`frame_rate`] came from, for `NEXUS_WEB_TRACE`.
 fn frame_rate_source(refresh: Option<Duration>) -> String {
     match refresh {
-        _ if crate::services::config::web_fps().is_some_and(|fps| fps.trim().parse::<i32>().is_ok()) => {
+        _ if nexus_desktop_services::config::web_fps().is_some_and(|fps| fps.trim().parse::<i32>().is_ok()) => {
             "NEXUS_WEB_FPS".into()
         }
         Some(interval) if !interval.is_zero() => format!("display {:.2} Hz", 1. / interval.as_secs_f64()),
@@ -361,7 +377,7 @@ pub fn run_host() -> Option<i32> {
 /// for and paints at 1x, which GPUI then stretches into a blur at 1.25. Headless has no system clipboard, so copy and
 /// paste go through the app (not wired yet). `NEXUS_CEF_OZONE` overrides (`x11`, `wayland`, `headless`).
 fn ozone() -> Option<String> {
-    if let Some(ozone) = crate::services::config::cef_ozone() {
+    if let Some(ozone) = nexus_desktop_services::config::cef_ozone() {
         return Some(ozone).filter(|ozone| !ozone.is_empty());
     }
     cfg!(target_os = "linux").then(|| "headless".into())
@@ -379,7 +395,7 @@ fn cef_resources(exe: &std::path::Path) -> PathBuf {
 
 /// A frame the engine painted: BGRA pixels, `width` by `height` device pixels, and its number (`cpu.rs`; 0 for none).
 #[derive(Default)]
-pub(crate) struct Frame {
+pub struct Frame {
     pixels: Vec<u8>,
     width: u32,
     height: u32,
@@ -391,7 +407,7 @@ pub(crate) struct Frame {
 
 /// What the engine reported for a page, read by its view on the next look.
 #[derive(Default)]
-pub(crate) struct Shared {
+pub struct Shared {
     /// The view's size in logical pixels, and the screen's scale.
     size: (i32, i32),
     scale: f32,
@@ -432,7 +448,7 @@ pub(crate) struct Shared {
     parked: bool,
 }
 
-pub(crate) type SharedRef = Arc<Mutex<Shared>>;
+pub type SharedRef = Arc<Mutex<Shared>>;
 
 /// A page's loading state, and whether its history has a page behind or ahead.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -446,7 +462,7 @@ pub struct Loading {
 #[derive(Clone)]
 pub struct Opened {
     /// Only native user input may foreground a popup. Tool completion timing is not a focus signal.
-    pub(crate) user_gesture: bool,
+    pub user_gesture: bool,
     id: u32,
     shared: SharedRef,
 }
@@ -484,7 +500,7 @@ fn changes_onto(image_seq: u64, image_size: (i32, i32), frame: &Frame) -> Option
 
 impl Shared {
     /// Mark a change and wake the view.
-    pub(crate) fn changed(&mut self) {
+    pub fn changed(&mut self) {
         self.dirty = true;
         if let Some(wake) = &self.wake {
             let _ = wake.unbounded_send(());
@@ -561,7 +577,7 @@ pub struct WebView {
     /// The mouse buttons held, for the move events' flags.
     buttons: u32,
     /// What `mouse` sent, with its flags: tests open no engine.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     sent: Vec<(MouseAction, u32)>,
     /// Why there is no page, when there is none.
     problem: Option<SharedString>,
@@ -672,7 +688,7 @@ impl WebView {
     }
 
     /// Whether the page has no background of its own ([`WebView::clear_with_startup`]).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn is_clear(&self) -> bool {
         self.clear
     }
@@ -683,7 +699,7 @@ impl WebView {
         Self::build(url, None, None, None, None, true, None, window, cx)
     }
 
-    /// A page that hands its result over by going to `handoff` (guest chat's challenge page, `crate::guest`): the
+    /// A page that hands its result over by going to `handoff` (guest chat's challenge page, the app's `guest`): the
     /// engine cancels that navigation and the view emits [`WebEvent::Handoff`] with the address and its fragment.
     pub fn challenge(url: &str, handoff: &str, window: &mut Window, cx: &mut Context<Self>) -> WebView {
         Self::build(
@@ -847,7 +863,7 @@ impl WebView {
             focused: false,
             bounds: Bounds::default(),
             buttons: 0,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             sent: Vec::new(),
             problem: None,
             title: None,
@@ -899,7 +915,7 @@ impl WebView {
             view.hidden = true;
         }
         if let Some(startup) = startup.filter(|_| held) {
-            crate::measure::page_mark("engine-open");
+            nexus_desktop_services::measure::page_mark("engine-open");
             view.navigate_startup(SCRIPT_ID + startup_messages(startup).len() as u64);
             // Hidden until its document loaded (`take_changes`), and at most `HOLD_AT_MOST`.
             cx.spawn(async move |this, cx| {
@@ -1023,7 +1039,7 @@ impl WebView {
                 "Pages can't show here: the web engine did not start.".to_string()
             })
         };
-        crate::measure::page_mark("engine-open");
+        nexus_desktop_services::measure::page_mark("engine-open");
         match started {
             Ok(engine) => {
                 // `HostPage::open` keeps pacing only for a page that gets GPU frames.
@@ -1061,7 +1077,7 @@ impl WebView {
     fn navigate_startup(&self, id: u64) {
         let message = serde_json::json!({ "id": id, "method": "Page.navigate", "params": { "url": self.url } });
         self.send_cdp(message.to_string());
-        crate::measure::page_mark("navigate-sent");
+        nexus_desktop_services::measure::page_mark("navigate-sent");
     }
 
     /// Write `frame`'s changed rects into the image on screen, in place, so the GPU gets only those pixels and the image
@@ -1186,10 +1202,10 @@ impl WebView {
         self.snapshot = Some(file.clone());
         // Read here, not in the background: the view draws its first frame right after this, and a picture that
         // arrives a frame late leaves that frame blank. It is one small JPEG, a few milliseconds.
-        crate::measure::page_mark("snapshot-read-start");
+        nexus_desktop_services::measure::page_mark("snapshot-read-start");
         if let Some(image) = snapshot::load(&file) {
             self.placeholder = Some((image, Instant::now()));
-            crate::measure::page_mark("snapshot-read");
+            nexus_desktop_services::measure::page_mark("snapshot-read");
         }
         // The picture's time is up: the next render drops it.
         cx.spawn(async move |this, cx| {
@@ -1291,7 +1307,7 @@ impl WebView {
                     }
                 })
                 .await;
-            crate::measure::page_mark("snapshot-saved");
+            nexus_desktop_services::measure::page_mark("snapshot-saved");
         })
         .detach();
     }
@@ -1355,7 +1371,7 @@ impl WebView {
         #[cfg(not(target_os = "linux"))]
         let texture: Option<()> = None;
         let fresh = frame.is_some() || texture.is_some();
-        crate::measure::page_event(
+        nexus_desktop_services::measure::page_event(
             window,
             loading.as_ref().is_some_and(|state| !state.loading)
                 && address.as_deref().is_some_and(|address| address != "about:blank"),
@@ -1405,17 +1421,17 @@ impl WebView {
         // The page's own document, past the blank one its startup script goes in on: once it loaded and drew, it
         // covers its picture, and its own picture is taken.
         if address.as_deref().is_some_and(|address| address != "about:blank") {
-            crate::measure::page_mark("address");
+            nexus_desktop_services::measure::page_mark("address");
             self.drew |= fresh;
             self.loaded |= loading.is_some_and(|loading| !loading.loading);
             if fresh {
-                crate::measure::page_mark("first-frame");
+                nexus_desktop_services::measure::page_mark("first-frame");
             }
             if self.loaded {
-                crate::measure::page_mark("loaded");
+                nexus_desktop_services::measure::page_mark("loaded");
             }
             if self.drew && self.loaded {
-                crate::measure::page_mark("usable");
+                nexus_desktop_services::measure::page_mark("usable");
                 self.drop_placeholder(window);
                 self.take_snapshot(cx);
                 self.reveal(cx);
@@ -1457,7 +1473,7 @@ impl WebView {
             cx.emit(WebEvent::Cdp(message));
         }
         for url in popups {
-            crate::external_link::open_popup(&url, cx);
+            nexus_desktop_ui::external_link::open_popup(&url, cx);
         }
         if let Some(address) = address
             && self.address_told.as_ref() != Some(&address)
@@ -1658,7 +1674,7 @@ impl WebView {
 
     /// Send the page touchpad pinches ([`WebView::pinch`]). Only a page that zooms with them asks: on a page that does
     /// not, Chromium would scroll it by the pinch's wheel events.
-    pub(crate) fn set_pinch_zoom(&mut self, on: bool) {
+    pub fn set_pinch_zoom(&mut self, on: bool) {
         self.pinch_zoom = on;
     }
 
@@ -1744,7 +1760,7 @@ impl WebView {
 
     fn mouse(&mut self, position: Point<Pixels>, modifiers: &Modifiers, action: MouseAction) {
         let (x, y, flags) = self.mouse_at(position, modifiers);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.sent.push((action, flags));
         match &self.engine {
             Some(Engine::Cef(page)) => page.send(Command::Mouse {
@@ -1858,10 +1874,13 @@ impl WebView {
     /// In the app's palette, as every other note: a white box in the dark theme reads as a flash.
     fn render_problem(&self, problem: SharedString, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx
-            .try_global::<crate::palette::Theme>()
+            .try_global::<nexus_desktop_ui::palette::Theme>()
             .map(|theme| theme.0)
             .unwrap_or_else(|| {
-                crate::palette::Palette::for_choice(crate::palette::ThemeChoice::Light, WindowAppearance::Light)
+                nexus_desktop_ui::palette::Palette::for_choice(
+                    nexus_desktop_ui::palette::ThemeChoice::Light,
+                    WindowAppearance::Light,
+                )
             });
         div()
             .absolute()
@@ -1878,7 +1897,7 @@ impl WebView {
                     .id("web-reload")
                     .px(px(10.))
                     .py(px(4.))
-                    .rounded(px(crate::tokens::radius::CONTROL))
+                    .rounded(px(nexus_desktop_ui::tokens::radius::CONTROL))
                     .border_1()
                     .border_color(palette.border)
                     .text_size(px(13.))
@@ -2103,7 +2122,7 @@ fn pinch_wheel_delta(magnification: f32) -> f32 {
 /// opens: 3s down, 3s up, over and over. Each event comes up to the jitter early or late, as a real touchpad's do.
 /// With `<lift>` at 1, each stroke lasts 1s and the finger lifts: the page flings, and the next stroke waits 2s.
 fn fake_touchpad(window: &mut Window, cx: &mut Context<WebView>) {
-    let Some((rate, step, jitter, lift)) = crate::services::config::web_fake_scroll().and_then(|value| {
+    let Some((rate, step, jitter, lift)) = nexus_desktop_services::config::web_fake_scroll().and_then(|value| {
         let mut parts = value.split(',').map(|part| part.parse::<f32>().ok());
         Some((
             parts.next()??,

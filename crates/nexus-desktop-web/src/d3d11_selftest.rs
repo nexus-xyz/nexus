@@ -45,7 +45,7 @@ static DROPS: AtomicU64 = AtomicU64::new(0);
 /// Whether the self-test is on: `NEXUS_WEB_SELFTEST=surface`.
 pub(super) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| crate::services::config::web_selftest_is_surface())
+    *ON.get_or_init(|| nexus_desktop_services::config::web_selftest_is_surface())
 }
 
 /// Paint the stripes over `bounds`, in place of the page, and ask for the next frame. `place` gives where a frame of
@@ -238,7 +238,7 @@ fn make_texture(device: &ID3D11Device, (width, height): (u32, u32)) -> anyhow::R
 
 fn tracing() -> bool {
     static TRACE: OnceLock<bool> = OnceLock::new();
-    *TRACE.get_or_init(|| crate::services::config::web_trace_is_one())
+    *TRACE.get_or_init(|| nexus_desktop_services::config::web_trace_is_one())
 }
 
 /// A problem, once per distinct message, traced or not.
@@ -257,7 +257,7 @@ fn report(problem: &str) {
 fn write_line(line: &str) {
     static FILE: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
     let file = FILE.get_or_init(|| {
-        let path = crate::services::config::web_trace_file()?;
+        let path = nexus_desktop_services::config::web_trace_file()?;
         std::fs::OpenOptions::new()
             .create(true)
             .append(true)
