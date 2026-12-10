@@ -7,7 +7,7 @@
 //!
 //! - Linux reads `/proc/<pid>/environ`.
 //! - macOS reads `sysctl(KERN_PROCARGS2)`, which holds the arguments and then the environment.
-//! - Windows has no such reader: a Job Object holds the run's tree there instead.
+//! - Windows has no such reader: a [`Job`] Object holds the run's tree there instead.
 //!
 //! The environment read is the one a process started with. A process that drops the mark (`env -u`, `env -i`)
 //! escapes; that is the documented way out.
@@ -23,8 +23,12 @@ mod macos;
 #[cfg(any(test, target_os = "macos"))]
 mod macos_parse;
 mod start_time;
+#[cfg(windows)]
+mod windows;
 
 pub use environ::{env_value, has_env, with_env};
 #[cfg(target_os = "linux")]
 pub use linux::term_on_parent_death;
 pub use start_time::start_time;
+#[cfg(windows)]
+pub use windows::Job;
