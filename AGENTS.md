@@ -102,6 +102,18 @@ The rules in `.review-bot/rules/` outside `shared/` belong to this repository.
   Let that dependency determine which operations are available.
   Do not add availability lists.
 
+### Agent tools
+
+Agents use and test Nexus through MCP tools, such as the `nexus_app` server in `crates/nexus-workbench/src/orchestra/`.
+Keep these tools in step with the product.
+
+- When you build something new, decide whether an agent must be able to use it through an MCP tool or app action.
+  If it must, build the tool in the same PR or in a PR stacked on it.
+  Write the decision and its reason in the PR body.
+- When you cannot test a change end to end with the MCP tools that exist, decide whether a new MCP tool would make the test possible.
+  If it would, build the tool, then use it to run the test.
+  Write in the PR body which test the tool made possible.
+
 ### Ids and agents
 
 - Parse coding agent ids at request, response, storage and config boundaries with `Agent::parse`.
