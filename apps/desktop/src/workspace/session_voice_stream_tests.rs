@@ -255,3 +255,28 @@ fn the_main_chats_long_answer_names_the_rest_and_an_empty_one_says_done(cx: &mut
         assert_eq!(voice.words().last().map(String::as_str), Some(last));
     }
 }
+
+#[gpui_kit::test]
+fn status_while_the_session_works_says_its_step_from_the_transcript(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace(View::NewCode, cx);
+    let (pane, voice) = call_in(&workspace, Place::Session(ID.into()), cx);
+    let blocks = vec![user(11, "Fix the test."), Block::Text("Running them.".into()), {
+        let mut running = tool("Bash");
+        if let Block::Tool { call, .. } = &mut running {
+            call.output = None;
+        }
+        running
+    }];
+    follow(&workspace, &blocks, None, cx);
+    voice_ends(cx);
+    assert_eq!(state(&pane, cx), VoiceState::Thinking);
+    let before = voice.lines().len();
+    pane.update(cx, |pane, cx| pane.type_words("What are you doing?", cx));
+    assert_eq!(&voice.lines()[before..], ["speak: Running the tests.", "close"]);
+    workspace.read_with(cx, |workspace, _| {
+        assert!(
+            workspace.code_state.voice.call.as_ref().unwrap().relay.is_some(),
+            "the agent's turn is still followed"
+        );
+    });
+}

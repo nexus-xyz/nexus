@@ -1001,6 +1001,9 @@ impl Call {
     }
 }
 
+#[path = "call_notes.rs"]
+mod notes;
+
 #[cfg(test)]
 #[path = "call_tests.rs"]
 mod tests;
