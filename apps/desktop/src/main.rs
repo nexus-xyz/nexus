@@ -373,6 +373,8 @@ fn main() {
         let commands = tray::start(cx, window_at_launch);
         // Screen recordings for agents (macOS): the recorder, before the shortcut that starts it.
         record::start(cx);
+        // What the Mac chat bar takes from the windows, before the shortcut that opens it.
+        chat_bar::install(windows::chat_bar_host(), cx);
         // The global shortcuts and the login item (`prefs.rs`).
         prefs::start(cx);
         keep_awake::start(cx);
