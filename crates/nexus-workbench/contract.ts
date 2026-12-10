@@ -759,6 +759,8 @@ export interface ThreadSummary {
   pendingResults?: number;
   /** A choice before a linked session or its worktree exists. Absent from older hosts. */
   startChoices?: SessionStartChoice[];
+  /** Its agent's app actions that wait for the person's answer on a card (`wb_app_action_answer`). Never stored. Absent: none. */
+  actionRequests?: AppActionRequest[];
   /** Why it runs no automatic turn: the person stopped it, or a session above it; "fault": a value this core can't read. Only a person message clears it. Absent: none. */
   halt?: "person" | "parent" | "fault" | null;
   /** Its tree reached a limit (automatic turns, empty waits or spend) since the person last wrote to its root. Never stored. */
@@ -771,6 +773,13 @@ export interface ThreadSummary {
   inBackground?: boolean;
   /** It is at the deepest level linked sessions go: its agent gets no tools, and its orchestration can't be turned on. Never stored. */
   atDepthLimit?: boolean;
+}
+/** A Confirm-tier app action an agent asked to run, such as `session.delete`: its card asks `question`. */
+export interface AppActionRequest {
+  id: string;
+  action: string;
+  question: string;
+  detail: string;
 }
 export type SessionStartPreference = "ask" | "new" | "here";
 export interface SessionStartChoice {
@@ -1626,6 +1635,14 @@ export interface Commands {
    * the undo is gone (used, expired after 30 minutes, or Nexus restarted).
    */
   wb_app_action_undo: { args: { token: string }; result: { undone: { id: string; result: unknown }[] } };
+  /**
+   * The person's answer to an agent's request (`actionRequests`): approve runs the action, decline refuses it with
+   * the code `declined`. The agent hears either as a message. Refused when the request no longer waits.
+   */
+  wb_app_action_answer: {
+    args: { threadId: string; requestId: string; approve: boolean };
+    result: { status: "done"; result: unknown } | { status: "declined" };
+  };
   wb_approve: {
     /** Claude uses question text and joined labels. Codex uses question IDs and answer arrays. */
     args: { threadId: string; requestId: string; decision: Decision; message: string | null; suggestion: number | null; answers: Record<string, string | string[]> | null };
