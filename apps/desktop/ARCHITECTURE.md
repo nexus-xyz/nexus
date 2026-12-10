@@ -180,6 +180,8 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
    - `nexus-desktop-command-tray` (`crates/nexus-desktop-command-tray`): done. The height budget and cards for command
      activity above the composer. `main.rs` names it `crate::command_tray`. Ahead of it, the page buttons moved to the
      ui crate (`buttons.rs`).
+   - `nexus-desktop-rich-text` (`crates/nexus-desktop-rich-text`): done. Math and diagrams in Markdown, drawn by a
+     small page in a web view. `main.rs` names it `crate::rich_text`. Its page files stay in `apps/desktop/rich-text/`.
 5. The binary keeps `main`, the windows, the tray and the thin `Workspace` shell.
 
 How each move ships:
@@ -192,6 +194,7 @@ How each move ships:
   A lower layer does not count. A folder at zero on all three is ready to move.
   With `ui`, `services` and `models` out, it reports the feature folders (`pages`, `side`, `chat_bar`, `agents`,
   `voice`, `web`). A feature may use the three base crates, not another feature.
+  The web crate also counts as a base here. It draws any page and knows no feature, so `rich_text` builds on it.
 - Tests that join a feature to `ui` live on the feature's side, as `agents/marks_tests.rs` does for the marks.
 - The import lists above were taken on 2026-12-09 with `grep -rhoE 'crate::[a-z_]+'`, leaving out names that
   `main.rs` re-exports from the same layer.

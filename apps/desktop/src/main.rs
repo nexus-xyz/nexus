@@ -39,7 +39,8 @@ mod pr_watch;
 mod prefs;
 mod pull_page;
 mod record;
-mod rich_text;
+// Rich Markdown in a web view (`crates/nexus-desktop-rich-text`), at its old `crate::rich_text` path.
+pub(crate) use nexus_desktop_rich_text as rich_text;
 mod selection;
 mod service;
 mod settings_fields;
