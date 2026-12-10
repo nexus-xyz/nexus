@@ -103,6 +103,10 @@ pub struct Settings {
     /// false ([`Settings::archives_merged`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_merged: Option<bool>,
+    /// Whether a voice call in a Code session reads its cards back and takes spoken answers (Settings › Desktop app,
+    /// "Answer cards by voice"). Default false ([`Settings::answers_cards_by_voice`]): not approved for everyone yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_cards_by_voice: Option<bool>,
     /// Whether scripts, the `nexus` CLI and other agents may ask for access to Code sessions (src/outside/). Default
     /// false: no socket listens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -398,6 +402,11 @@ impl Settings {
     /// "Archive merged sessions" (Settings › Code): off unless the person turned it on.
     pub fn archives_merged(&self) -> bool {
         self.archive_merged.unwrap_or(false)
+    }
+
+    /// "Answer cards by voice": off unless the person turned it on.
+    pub fn answers_cards_by_voice(&self) -> bool {
+        self.answer_cards_by_voice.unwrap_or(false)
     }
 
     /// Antigravity's Sandbox switch: off unless the person turned it on.

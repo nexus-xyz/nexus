@@ -708,6 +708,8 @@ impl AgentPage {
             VoiceEvent::SwitchToText => self.composer.update(cx, |state, cx| state.focus(window, cx)),
             // The Assistant's call asks the agent API itself: it relays nothing.
             VoiceEvent::Relay { .. } => {}
+            // Only a Code session's call answers cards ("Answer cards by voice", `session_voice_cards.rs`).
+            VoiceEvent::Card { .. } => {}
         }
         cx.notify();
     }

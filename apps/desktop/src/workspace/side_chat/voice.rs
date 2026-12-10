@@ -155,6 +155,9 @@ impl SideChat {
             }
             VoiceEvent::SwitchToText => self.input.focus_handle(cx).focus(window, cx),
             VoiceEvent::Kept(_) => {}
+            // Only a Code session's call answers cards ("Answer cards by voice", `session_voice_cards.rs`): the side
+            // chat's call never turns it on, so it never sends this.
+            VoiceEvent::Card { .. } => {}
         }
         cx.notify();
     }

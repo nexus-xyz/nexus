@@ -3,7 +3,8 @@
 //! Enter: into the session, which a send resumes or wakes, or, in New session, as the new session's first prompt with
 //! the agent, model, project and machine the composer has chosen. Nexus says the agent's prose as it streams, sentence
 //! by sentence within the brief's budget (`voice/relay.rs`, `voice/stream.rs`), and thinks while the agent works.
-//! Approvals and questions stay cards in the session for the person to click: voice never answers them.
+//! Approvals and questions stay cards in the session for the person to click. With Settings' "Answer cards by voice"
+//! on (off by default), the call reads a card back and may answer it by voice (`session_voice_cards.rs`).
 //!
 //! Words said while the agent works are a steer, never dropped (`voice/call.rs`): they go out the same way, as a typed
 //! follow-up that Enter queues behind the turn under way, and the call follows their answer.
@@ -36,6 +37,8 @@ use crate::voice::{VoiceEvent, VoicePane};
 
 #[path = "session_voice_away.rs"]
 pub(super) mod away;
+#[path = "session_voice_cards.rs"]
+mod cards;
 
 /// What the call says when its message did not reach the session.
 const UNSENT: &str = "The message didn't reach the session. Say it again.";
@@ -63,6 +66,8 @@ pub(super) fn place_of(view: &View) -> Option<Place> {
 pub(super) struct SessionVoice {
     call: Option<SessionCall>,
     ending: Vec<SessionCall>,
+    /// Who confirms a risky approval said by voice: None asks Touch ID (`session_voice_cards.rs`).
+    confirm: Option<std::sync::Arc<dyn nexus_desktop_core::vault_local::Authenticator>>,
 }
 
 struct SessionCall {
@@ -76,6 +81,8 @@ struct SessionCall {
     launching: Option<u64>,
     /// The call's session is not on screen (`session_voice_away.rs`).
     away: Option<away::Away>,
+    /// The card the followed turn waits on now: a spoken answer goes only to it (`session_voice_cards.rs`).
+    card: Option<crate::voice::cards::Card>,
     _subscription: Subscription,
 }
 
@@ -216,6 +223,7 @@ impl SessionVoice {
         if answer.end.is_some() {
             call.relay = None;
         }
+        call.card = answer.card.clone();
         call.pane.update(cx, |pane, cx| pane.relayed(turn, answer, cx));
     }
 
@@ -347,6 +355,11 @@ pub(super) fn start(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Wo
     let speaker = gateway.voice();
     let senses: Rc<dyn crate::voice::pane::Senses> = Rc::new(gateway);
     start_with(ws, senses, speaker, window, cx);
+    // "Answer cards by voice" (Settings › Desktop app), read as the call starts.
+    let on = crate::desktop_settings::load().answers_cards_by_voice();
+    if let Some(call) = ws.code_state.voice.call.as_ref() {
+        call.pane.update(cx, |pane, _| pane.set_answers_cards(on));
+    }
 }
 
 /// [`start`] with its senses and voice given, for the tests.
@@ -377,6 +390,7 @@ pub(super) fn start_with(
         chat: None,
         launching: None,
         away: None,
+        card: None,
         _subscription: subscription,
     });
     cx.notify();
@@ -415,6 +429,11 @@ fn on_event(
             }
         }
         VoiceEvent::SwitchToText => ws.focus_composer(window, cx),
+        VoiceEvent::Card {
+            turn,
+            request_id,
+            answer,
+        } => cards::answer(ws, pane, *turn, request_id, answer, window, cx),
         VoiceEvent::Kept(_) => {}
     }
     cx.notify();
