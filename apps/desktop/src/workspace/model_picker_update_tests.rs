@@ -67,7 +67,7 @@ fn open(
         "contextWindow": null, "createdAt": 0, "updatedAt": 1, "archived": false, "parentThreadId": parent,
     }))
     .unwrap();
-    workspace.archived_code = vec![crate::code::CodeSession::of(thread)];
+    workspace.code_list.archived = vec![crate::code::CodeSession::of(thread)];
     let mut view = CodeView::new(ID.into(), window, cx);
     view.dock.menu = Some(Menu::Model);
     workspace.view = View::Code(view);
@@ -88,8 +88,11 @@ fn model_row_saves_a_reset_only_after_workbench_accepts_the_update(cx: &mut Test
     let updates = Updates::default();
     workspace.update_in(cx, |workspace, window, cx| {
         open(workspace, window, cx, &updates, Some("xhigh"), None);
-        workspace.org_scope.account = crate::gateway::Account::from_json(&json!({"tenant":{"id":ORG},"role":"admin"}));
-        workspace.composer.picker.browse = true;
+        workspace.org_scope.put_account(
+            crate::gateway::Account::from_json(&json!({"tenant":{"id":ORG},"role":"admin"})),
+            cx,
+        );
+        workspace.composer.edit(cx, |composer, _| composer.picker.browse = true);
         workspace.pick_model_row(row("narrow"), window, cx);
     });
     let (patch, answer) = updates.take();
@@ -112,7 +115,10 @@ fn shortcut_lowers_linked_effort_and_a_refused_model_pick_does_not_replace_it(cx
     let updates = Updates::default();
     workspace.update_in(cx, |workspace, window, cx| {
         open(workspace, window, cx, &updates, Some("xhigh"), Some("parent"));
-        workspace.org_scope.account = crate::gateway::Account::from_json(&json!({"tenant":{"id":ORG},"role":"admin"}));
+        workspace.org_scope.put_account(
+            crate::gateway::Account::from_json(&json!({"tenant":{"id":ORG},"role":"admin"})),
+            cx,
+        );
         workspace.on_cycle_model(&crate::workspace::session_keys::CycleModel, window, cx);
     });
     let (patch, answer) = updates.take();
@@ -145,7 +151,10 @@ fn saving_a_model_before_discovery_keeps_the_usual_level(cx: &mut TestAppContext
     let updates = Updates::default();
     workspace.update_in(cx, |workspace, window, cx| {
         open(workspace, window, cx, &updates, Some("xhigh"), None);
-        workspace.org_scope.account = crate::gateway::Account::from_json(&json!({"tenant":{"id":ORG},"role":"admin"}));
+        workspace.org_scope.put_account(
+            crate::gateway::Account::from_json(&json!({"tenant":{"id":ORG},"role":"admin"})),
+            cx,
+        );
         workspace.code_agents.clear();
         workspace.update_session(Some(Some("narrow".into())), None, None, cx);
     });
@@ -168,22 +177,22 @@ fn the_model_switch_repeats_pending_and_explicit_levels(cx: &mut TestAppContext)
     let updates = Updates::default();
     workspace.update_in(cx, |workspace, window, cx| {
         open(workspace, window, cx, &updates, Some("xhigh"), None);
-        workspace.archived_code[0].pending = Some(Pending {
+        workspace.code_list.archived[0].pending = Some(Pending {
             effort: Some(Some(Effort::High)),
             ..Pending::default()
         });
         workspace.update_session(Some(Some("narrow".into())), None, None, cx);
         assert_eq!(updates.take().0.effort.as_deref(), Some("high"));
 
-        workspace.archived_code[0].pending = Some(Pending {
+        workspace.code_list.archived[0].pending = Some(Pending {
             effort: Some(None),
             ..Pending::default()
         });
         workspace.update_session(Some(Some("narrow".into())), None, None, cx);
         assert_eq!(updates.take().0.effort.as_deref(), Some(""));
 
-        workspace.archived_code[0].effort = None;
-        workspace.archived_code[0].pending = None;
+        workspace.code_list.archived[0].effort = None;
+        workspace.code_list.archived[0].pending = None;
         workspace.update_session(Some(Some("narrow".into())), Some(None), None, cx);
         assert_eq!(updates.take().0.effort.as_deref(), Some(""));
     });

@@ -8,10 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use nexus_desktop_core::page_links;
 use nexus_workbench::crew_fold::{CrewCounts, fold_crew};
-use nexus_workbench::event::{
-    Decision, Effort, PermissionMode, PermissionSuggestion, SessionAgent, StoredEvent, ThreadStatus, TurnStatus,
-    WbEvent,
-};
+use nexus_workbench::event::{Decision, PermissionMode, SessionAgent, StoredEvent, TurnStatus, WbEvent};
 use nexus_workbench::interrupt::interrupted_since_message;
 use nexus_workbench::queued_delivery::Queue;
 use nexus_workbench::session_scope::SessionScope;
@@ -19,10 +16,15 @@ use nexus_workbench::store::Store;
 use nexus_workbench::subagent::{self, Nest, Slot};
 use serde_json::Value;
 
+pub mod cloud_children;
 #[cfg(test)]
 mod overview_tests;
+mod source_memo;
 mod subagents;
-pub use subagents::{AgentEnd, AgentRow, Mark, NARROW_BELOW, group_split, group_summary, more_line, policy_of};
+pub mod versions;
+pub use subagents::{
+    AgentEnd, AgentRow, Mark, NARROW_BELOW, group_split, group_summary, more_line, policy_of, span_label,
+};
 
 use crate::side::browser::auto_preview::{self, Signal};
 
@@ -64,6 +66,9 @@ pub struct Transcript {
     pub interrupted: bool,
     /// What its sub-agents and background commands do, as the events read show (`nexus_workbench::crew_fold`).
     pub crew: CrewCounts,
+    /// The person's messages that are versions of one message (an edit's), by their `User` events, oldest first
+    /// ([`versions::message_versions`]).
+    pub versions: Vec<Vec<i64>>,
 }
 
 impl Transcript {
@@ -77,6 +82,7 @@ impl Transcript {
         let start = events.first().map(|event| event.0);
         let last = events.last().map(|event| event.0).unwrap_or(0);
         let signals = auto_preview::signals(events.iter().map(|(seq, _, event)| (*seq, event)));
+        let versions = versions::message_versions(events.iter().map(|(seq, _, event)| (*seq, event)));
         let stored: Vec<StoredEvent> = events
             .into_iter()
             .map(|(seq, at, event)| StoredEvent {
@@ -106,6 +112,7 @@ impl Transcript {
             more: start.is_some_and(|start| start > 1),
             interrupted,
             crew,
+            versions,
         }
     }
 }
@@ -126,499 +133,44 @@ pub struct CodeStore {
     store: Store,
     scope: SessionScope,
     include_local: bool,
+    /// What [`CodeStore::is_local_session`] and [`CodeStore::local_source`] read, until another connection writes the store.
+    sources: source_memo::SourceMemo,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct CodeProject {
-    pub id: String,
-    pub name: String,
-    pub branch: Option<String>,
-    pub pinned: bool,
-    /// The repository's remote URLs, `origin` first: a prompt link names its project by one of them.
-    pub remotes: Vec<String>,
-    pub sessions: Vec<CodeSession>,
-    /// The server it is on (its machine id, `machines.rs`); None on this computer.
-    pub machine: Option<String>,
-    /// When it was added (ms since 1970): its place in the sidebar, the newest first.
-    pub added_at: i64,
-    /// The empty workspace (`~/nexus`) a session with no project runs in ([`is_empty_workspace`]). It is not a project
-    /// to the person: its sessions are listed with the others in no project (Recent), and no picker offers it.
-    pub empty_workspace: bool,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct CodeSession {
-    pub id: String,
-    /// A linked session's whole summary; None for a session the person started.
-    pub linked: Option<std::sync::Arc<nexus_workbench::event::ThreadSummary>>,
-    pub title: String,
-    /// Its unique name (`nexus_workbench::session_name`), which Claude Code gets as `--name`; None: no name.
-    pub name: Option<String>,
-    pub status: Status,
-    /// Milliseconds since 1970.
-    pub updated_at: i64,
-    pub created_at: i64,
-    /// When the person last made it or sent it a message (`ThreadSummary::acted`): its place in its project.
-    pub acted_at: i64,
-    pub agent: SessionAgent,
-    pub saved_provider: bool,
-    /// None: the agent's default model.
-    pub model: Option<String>,
-    pub mode: PermissionMode,
-    /// None: the model's default effort.
-    pub effort: Option<Effort>,
-    /// Fast mode, as saved.
-    pub fast: bool,
-    /// Pinned from its menu: first in its project.
-    pub pinned: bool,
-    /// Its worktree's branch, when it has one.
-    pub branch: Option<String>,
-    /// Snoozed until this time (ms); in the sidebar's "Snoozed" group until then.
-    pub snoozed_until: Option<i64>,
-    /// A merge of its pull request settled it: in the sidebar's "Settled" group.
-    pub settled: bool,
-    /// Archived: only in the sidebar's "Archived" group.
-    pub archived: bool,
-    pub project_id: String,
-    /// The latest pull request it opened (in its worktree or its project's folder), or the one it checked out to
-    /// review.
-    pub pull_request: Option<String>,
-    /// A review of someone else's pull request: the app opens no pull request from it.
-    pub review: bool,
-    /// What it cost so far, as the agent reports it, and how full its context is: the top bar's meter.
-    pub cost_usd: f64,
-    pub context: Option<(u64, u64)>,
-    pub pending: Option<nexus_workbench::event::Pending>,
-    pub via: nexus_workbench::event::Via,
-    pub account: Option<String>,
-    pub connection: Option<Box<nexus_workbench::event::SessionConnection>>,
-    /// The server it runs on (its machine id, `machines.rs`); None on this computer.
-    pub machine: Option<String>,
-    /// What its sidebar mark reads: its status and its last completion (`workspace/seen.rs`).
-    pub activity: nexus_workbench::attention::Activity,
-    /// The person's plan stopped its last turn at a usage limit, and nothing runs: the row over the composer
-    /// (`nexus_workbench::limit_stop`).
-    pub limited: Option<nexus_workbench::event::LimitStop>,
-    /// Its last turn was interrupted (the Continue row over the composer, `nexus_workbench::interrupt`).
-    pub interrupted: bool,
-    /// Its agent process runs: the summary carries its capabilities, so "Stop all" has a process to end.
-    pub live: bool,
-    /// The session that started it, as a linked session: the sidebar nests it under that one
-    /// (`nexus_workbench::session_tree`).
-    pub parent: Option<String>,
-    /// The session that handed its work to this one (`handoff_session`): the sidebar says "from a Codex session".
-    pub handoff_from: Option<nexus_workbench::event::HandoffFrom>,
-    /// Its agent can move a running command to the background (`capabilities.background` holds "shell").
-    pub background: bool,
-    /// Its agent left work running past its turn (`nexus_workbench::attention::busy_in_background`).
-    pub background_busy: bool,
-    /// What that work is, oldest first; empty from an older host (`ThreadSummary::background`).
-    pub background_work: Vec<nexus_workbench::event::BackgroundWork>,
-    /// How many things that work is in all, past the list's cap too (`ThreadSummary::background_total`).
-    pub background_total: usize,
-    /// The linked sessions its agent waits on.
-    pub waits_on: Vec<String>,
-    /// A wake-up its running agent set for itself (`ThreadSummary::wake`): it goes on by itself then.
-    pub wake: Option<nexus_workbench::event::Wake>,
-    pub source: Option<String>,
-    pub has_worktree: bool,
-    pub side_chat: bool,
-    /// Its side chats, which the sidebar never lists: what the Workbench's Side chat entry tells
-    /// (`workspace/side_chat_status.rs`).
-    pub side_chats: Vec<SideChatActivity>,
-    pub compact: bool,
-    pub orchestration: bool,
-    pub at_depth_limit: bool,
-    pub agent_started: bool,
-    /// What the crew line under the composer reads (`nexus_workbench::crew_chips`).
-    pub crew: nexus_workbench::crew_chips::Facts,
-    pub start_choices: Vec<nexus_workbench::session_choice::StartChoice>,
-}
-
-/// What a side chat's state reads, kept on its parent session.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SideChatActivity {
-    pub id: String,
-    pub activity: nexus_workbench::attention::Activity,
-    /// The plan stopped its last turn at a usage limit, and nothing runs (`nexus_workbench::limit_stop`).
-    pub limited: Option<nexus_workbench::event::LimitStop>,
-}
-
-impl SideChatActivity {
-    fn of(thread: &nexus_workbench::event::ThreadSummary) -> SideChatActivity {
-        SideChatActivity {
-            id: thread.id.clone(),
-            activity: nexus_workbench::attention::Activity::of(thread),
-            limited: nexus_workbench::limit_stop::shown(thread.limited, thread.status),
-        }
-    }
-}
-
-impl CodeSession {
-    /// Its side chat `id`, as the last overview read it.
-    pub fn side_chat_activity(&self, id: &str) -> Option<&SideChatActivity> {
-        self.side_chats.iter().find(|side| side.id == id)
-    }
-
-    /// How many things its agent left running that the sidebar can name: its background work and the linked
-    /// sessions it waits on. 0 when only an older host's flag says it works in the background.
-    pub fn background_count(&self) -> usize {
-        self.background_total.max(self.background_work.len()) + self.waits_on.len()
-    }
-
-    /// Ordinary streaming activity does not move a row; older hosts fall back to their activity time.
-    pub fn list_activity(&self) -> i64 {
-        self.activity.listed_at.unwrap_or(self.updated_at)
-    }
-
-    pub(crate) fn of(thread: nexus_workbench::event::ThreadSummary) -> CodeSession {
-        CodeSession {
-            saved_provider: thread.provider.is_some(),
-            acted_at: thread.acted(),
-            source: thread.source_thread_id.clone(),
-            has_worktree: thread.worktree.is_some(),
-            side_chat: thread.side_chat,
-            side_chats: Vec::new(),
-            start_choices: thread.start_choices.clone(),
-            compact: thread.capabilities.as_ref().is_some_and(|caps| caps.compact),
-            orchestration: thread.orchestration,
-            at_depth_limit: thread.at_depth_limit,
-            agent_started: thread.capabilities.is_some(),
-            linked: thread
-                .parent_thread_id
-                .is_some()
-                .then(|| std::sync::Arc::new(thread.clone())),
-            machine: None,
-            activity: nexus_workbench::attention::Activity::of(&thread),
-            limited: nexus_workbench::limit_stop::shown(thread.limited, thread.status),
-            interrupted: thread.status == ThreadStatus::Interrupted,
-            live: thread.capabilities.is_some(),
-            parent: thread.parent_thread_id.clone(),
-            handoff_from: thread.handoff_from.clone(),
-            background: thread
-                .capabilities
-                .as_ref()
-                .is_some_and(|capabilities| capabilities.background.iter().any(|kind| kind == "shell")),
-            crew: nexus_workbench::crew_chips::Facts::of(&thread),
-            background_busy: nexus_workbench::attention::busy_in_background(&thread),
-            background_work: thread.background.clone(),
-            background_total: thread.background_total as usize,
-            waits_on: thread.waits_on.clone(),
-            wake: thread.wake.clone(),
-            title: if thread.title.trim().is_empty() {
-                "New session".into()
-            } else {
-                thread.title.clone()
-            },
-            name: thread.name.clone(),
-            id: thread.id,
-            status: Status::of(thread.status),
-            updated_at: thread.updated_at,
-            created_at: thread.created_at,
-            agent: thread.agent,
-            model: thread.model.clone(),
-            mode: thread.permission_mode,
-            effort: thread.effort,
-            fast: thread.fast,
-            pinned: thread.pinned,
-            branch: thread
-                .worktree
-                .as_ref()
-                .filter(|worktree| !worktree.removed)
-                .map(|worktree| worktree.branch.clone()),
-            snoozed_until: thread.aside.snoozed_until,
-            settled: thread.aside.settled_at.is_some(),
-            archived: thread.archived,
-            // A review's, else the latest it opened, in its worktree or its project's folder.
-            pull_request: match &thread.worktree {
-                Some(worktree) => worktree
-                    .review
-                    .as_ref()
-                    .map(|review| review.url.clone())
-                    .or_else(|| worktree.pull_request.clone()),
-                None => thread.pull_requests.last().cloned(),
-            },
-            review: thread
-                .worktree
-                .as_ref()
-                .is_some_and(|worktree| worktree.review.is_some()),
-            project_id: thread.project_id,
-            cost_usd: thread.cost_usd,
-            context: thread.context_tokens.zip(thread.context_window),
-            pending: thread.pending,
-            account: thread.account,
-            connection: thread.capabilities.and_then(|caps| caps.connection),
-            via: thread.via,
-        }
-    }
-
-    pub fn picker_values(&self) -> nexus_workbench::picker_values::Values {
-        nexus_workbench::picker_values::Values::with_pending(
-            self.model.as_deref(),
-            self.effort,
-            self.mode,
-            self.pending.as_ref(),
-        )
-    }
-
-    /// Fast mode as the composer shows it: a change the agent has not answered yet, over the saved one.
-    pub fn fast_shown(&self) -> bool {
-        self.pending
-            .as_ref()
-            .and_then(|pending| pending.fast)
-            .unwrap_or(self.fast)
-    }
-
-    /// Which sidebar group it sits in at `now` (ms), out of its project; None in its project.
-    pub fn aside(&self, now: i64) -> Option<Aside> {
-        if self.snoozed_until.is_some_and(|until| until > now) {
-            Some(Aside::Snoozed)
-        } else if self.settled {
-            Some(Aside::Settled)
-        } else {
-            None
-        }
-    }
-
-    /// The group put aside the sidebar shows this session in, if any, when it is `open` on screen. An open snoozed
-    /// session stays in its project while it is on screen; a settled one stays under "Settled", so
-    /// opening it does not undo the settle.
-    pub fn shown_aside(&self, now: i64, open: bool) -> Option<Aside> {
-        match self.aside(now) {
-            Some(Aside::Snoozed) if open => None,
-            aside => aside,
-        }
-    }
-}
-
-/// The sidebar's groups under the projects, for sessions put aside (`workbench/snooze.ts`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Aside {
-    Snoozed,
-    Settled,
-}
-
-impl Aside {
-    pub fn label(self) -> &'static str {
-        match self {
-            Aside::Snoozed => "Snoozed",
-            Aside::Settled => "Settled",
-        }
-    }
-}
+pub use crate::models::code_sessions::{Aside, CodeProject, CodeSession, SideChatActivity, Status};
 
 /// Where a session works: its worktree, or its project's folder.
 pub use nexus_workbench::reader::SessionFolder;
 
-/// The sidebar's mark for a session (`workbench/sidebar-mark.tsx`): its shape says the state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Status {
-    Running,
-    NeedsYou,
-    Failed,
-    Idle,
-    /// The turn ended, and work its agent started still runs (`nexus_workbench::attention::Mark::Background`).
-    Background,
-    /// [`Status::Background`], and a reply the person has not read.
-    BackgroundUnread,
-    /// The turn ended, nothing runs, and its agent set a wake-up (`nexus_workbench::attention::Mark::Scheduled`).
-    Scheduled,
-    /// [`Status::Scheduled`], and a reply the person has not read.
-    ScheduledUnread,
-}
+/// What the transcript shows lives in the models crate; this path keeps it where it was.
+pub use crate::models::code_blocks::{Block, HandedOff, Todo, TodoStatus, ToolCall, ToolOutput};
 
-impl Status {
-    pub fn of(status: ThreadStatus) -> Status {
-        match status {
-            ThreadStatus::Running | ThreadStatus::Starting => Status::Running,
-            ThreadStatus::Approval => Status::NeedsYou,
-            ThreadStatus::Error => Status::Failed,
-            ThreadStatus::Idle | ThreadStatus::Interrupted => Status::Idle,
-        }
+/// The subsession a completed `start_session` call started: its answer's `session_id` when the person (or a saved
+/// choice) picked a new session (`"choice": "new"`). None for "Do it here", a refusal or a failed call.
+pub fn started_subsession(tool: &str, text: &str, failed: bool) -> Option<String> {
+    if failed || !matches!(tool, "start_session" | "mcp__nexus_app__start_session") {
+        return None;
     }
-}
-
-/// One thing the transcript shows, made from the session's events.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Block {
-    Setup(Box<nexus_workbench::setup_timeline::SetupRow>),
-    /// What the person sent. `seq` is its event; `from`: a linked session wrote it, not the person; `rewound`: a
-    /// later rewind or revert took it back (`revert.ts`'s `isReverted`), so it shows dimmed and cannot be rewound to.
-    /// `at`: when it was sent (ms since 1970). `images`: how many images went with it.
-    User {
-        seq: i64,
-        at: i64,
-        text: String,
-        from: Option<nexus_workbench::event::Sender>,
-        rewound: bool,
-        images: usize,
-        image_data: Vec<nexus_workbench::event::Image>,
-    },
-    /// A turn's end (`timeline.ts`'s `turn` item): its line, and "Restore to here" (`revert-turn.tsx`). `seq` is the
-    /// `turnEnd` event, the point a revert goes back to. `tokens`, `cost_usd` and `model` add up its `usage` events
-    /// (the session's own agent names the model). `reverted`: a later revert undid it. `at`: when the turn ended (ms
-    /// since 1970), the answer's time.
-    Turn {
-        seq: i64,
-        at: i64,
-        status: TurnStatus,
-        duration_ms: u64,
-        cost_usd: Option<f64>,
-        tokens: u64,
-        model: Option<String>,
-        reverted: bool,
-    },
-    Text(String),
-    /// The agent's thinking, and how long it took when the log says (from the event before it to its own).
-    Thinking(String, Option<u64>),
-    Tool {
-        /// The tool call: a stable key when sub-agent steps move this row.
-        call_id: String,
-        name: String,
-        summary: String,
-        /// What a failed call said (its result's text, trimmed); None while it has not failed.
-        error: Option<String>,
-        /// A file tool's call (its event) and the file it names: what Changes follows (`follow_edits.rs`).
-        edit: Option<(i64, String)>,
-        /// The images its result returned (a screenshot), shown under its row (`tool-images.tsx`).
-        images: Vec<crate::code_media::ToolImage>,
-        /// What the call took and gave back, for its opened row (`ToolBody`) and "Move to background".
-        call: Box<ToolCall>,
-    },
-    /// An error: a turn's (`WbEvent::TurnEnd`'s `error`) or one the session recorded (`WbEvent::Error`), such as an
-    /// agent that could not start. The second field is what the agent printed (its last stderr lines), shown under it.
-    Error(String, Option<String>),
-    /// An event Gateway's history did not keep (over its per-event cap): its place, with a placeholder.
-    Omitted,
-    /// A notice the session recorded (`WbEvent::Notice`): Claude Code compacted the conversation, the agent restarted,
-    /// and the like. It shows as a divider at its place, so the person sees where the conversation changed.
-    Notice(String),
-    /// A sub-agent: a Task or Agent call (`tool-view.tsx`'s `AgentRow`). What it did follows it as [`Block::Inside`]
-    /// blocks, then its [`Block::AgentEnd`]; they show while its row is open.
-    Agent(Box<AgentRow>),
-    /// The end of a sub-agent's open body (`work-run.tsx`'s `AgentBody`): "Starting…" or "No steps recorded." when it
-    /// did nothing yet, what it is writing, and its result once it ended. Always inside its own call.
-    AgentEnd(Box<AgentEnd>),
-    /// A block a sub-agent made, under the call that started it (`timeline.ts`'s `place`). `path`: the sub-agent calls
-    /// above it, outermost first; it shows when each of their rows is open.
-    Inside {
-        path: Vec<String>,
-        block: Box<Block>,
-    },
-    /// A Nexus page the session published (`page_links.rs`), as a card after the call or the answer that named it,
-    /// once per turn: a later write of the same page in the turn updates the first card (`pagesWritten`). `turn` is the
-    /// turn's `turnStart` event (0 when it is not read); `seq` the event that last wrote the page; `written`: a call
-    /// wrote it (a page tool's answer, or the CLI's `View it:` line), so the side pane opens it on its own
-    /// (`workspace/code_pages.rs`). A page an answer only links to shows its card and opens nothing.
-    Page {
-        page_id: String,
-        title: Option<String>,
-        turn: i64,
-        seq: i64,
-        written: bool,
-    },
-    /// The agent asked to use a tool; `answer` is None until the person (or the agent's stop) answered.
-    Approval {
-        request_id: String,
-        tool: String,
-        summary: String,
-        description: Option<String>,
-        /// What the tool is given: a question's questions, a plan's Markdown.
-        input: Value,
-        /// The rules the agent offers to allow calls like it from now on ("Always allow" sends one by its index).
-        suggestions: Vec<PermissionSuggestion>,
-        answer: Option<Decision>,
-        /// Denied because the plan went to a new session ([`MOVED_ON`]), not because the person refused it.
-        moved: bool,
-        /// What the answer said: a question's receipt (`questionReceipt`).
-        message: Option<String>,
-    },
-    /// A message the person sent while the agent worked, waiting behind its turn (`queued.ts`). `seq` is its `User`
-    /// event. The dock shows it as a chip, not the transcript; these come last, in the order they wait.
-    Queued {
-        seq: i64,
-        text: String,
-    },
-    /// The agent's plan (its latest TodoWrite; Codex's plan comes as one too), when it shows above the composer
-    /// (`timeline.ts` `planVisible`). The dock shows it, not the transcript; it comes last.
-    Plan(Vec<Todo>),
-}
-
-impl Block {
-    /// The block itself, out of its sub-agent's [`Block::Inside`].
-    pub fn inner(&self) -> &Block {
-        match self {
-            Block::Inside { block, .. } => block.inner(),
-            block => block,
-        }
+    let text = text.trim();
+    // The answer as the agent got it; some agents hand it back inside a wrapper's text.
+    let json = match (text.find('{'), text.rfind('}')) {
+        (Some(start), Some(end)) if start < end => &text[start..=end],
+        _ => return None,
+    };
+    let answer: Value = serde_json::from_str(json).ok()?;
+    if answer
+        .get("choice")
+        .and_then(Value::as_str)
+        .is_some_and(|choice| choice != "new")
+    {
+        return None;
     }
-
-    /// The sub-agent calls above it, outermost first; empty at the top.
-    pub fn path(&self) -> &[String] {
-        match self {
-            Block::Inside { path, .. } => path,
-            _ => &[],
-        }
-    }
-}
-
-/// A tool call as the agent made it: its id, its input, and its result once in.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct ToolCall {
-    pub id: String,
-    pub input: Value,
-    pub output: Option<ToolOutput>,
-}
-
-/// A call's result: its text (the core caps it at 64 KiB), and whether it failed or was cut.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct ToolOutput {
-    pub handoff: Option<HandedOff>,
-    pub text: String,
-    pub error: bool,
-    pub truncated: bool,
-}
-
-/// The successor named in a completed Nexus handoff tool result.
-#[derive(Debug, Clone, PartialEq)]
-pub struct HandedOff {
-    pub session_id: String,
-    pub title: String,
-    pub agent: SessionAgent,
-}
-
-impl HandedOff {
-    fn parse(tool: &str, text: &str, failed: bool) -> Option<Self> {
-        if failed || !matches!(tool, "handoff_session" | "mcp__nexus_app__handoff_session") {
-            return None;
-        }
-        let answer: Value = serde_json::from_str(text).ok()?;
-        Some(Self {
-            session_id: answer.get("session_id")?.as_str()?.to_owned(),
-            title: answer.get("title")?.as_str()?.to_owned(),
-            agent: SessionAgent::parse(answer.get("agent")?.as_str()?)?,
-        })
-    }
-}
-
-/// One step of the agent's plan.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Todo {
-    pub content: String,
-    pub status: TodoStatus,
-    /// What the agent says while it does the step ("Running the tests"); Codex gives none.
-    pub active_form: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TodoStatus {
-    Pending,
-    InProgress,
-    Completed,
+    let id = answer.get("session_id")?.as_str()?.trim();
+    (!id.is_empty()).then(|| id.to_owned())
 }
 
 /// The todos in a TodoWrite's input (`timeline.ts` `parseTodos`); anything malformed is skipped.
-fn parse_todos(input: &Value) -> Vec<Todo> {
+pub(crate) fn parse_todos(input: &Value) -> Vec<Todo> {
     let Some(list) = input.get("todos").and_then(Value::as_array) else {
         return Vec::new();
     };
@@ -701,6 +253,7 @@ impl CodeStore {
     pub fn open_in(dir: &std::path::Path, scope: impl Into<SessionScope>) -> Result<Option<CodeStore>, String> {
         Ok(crate::local_store::open_in(dir)?.map(|store| CodeStore {
             data: dir.to_path_buf(),
+            sources: source_memo::SourceMemo::new(&store),
             store,
             scope: scope.into(),
             include_local: false,
@@ -710,14 +263,30 @@ impl CodeStore {
     /// The desktop may show its own account-free ledger alongside the current organization.
     pub fn include_local(&mut self) {
         self.include_local = !self.scope.is_local();
+        self.sources.clear();
     }
 
+    /// Where session `thread_id` works, when it is a stored session of this scope that is not account-free: the
+    /// store's part of a detached Files or Commands key. Read again only after another connection writes the store.
+    pub(crate) fn local_source(&self, thread_id: &str) -> Option<SessionFolder> {
+        self.sources.source(&self.store, thread_id, || {
+            if self.is_local_session(thread_id) {
+                return None;
+            }
+            self.summary(thread_id).ok()??;
+            self.folder(thread_id).ok()
+        })
+    }
+
+    /// Read again only after another connection writes the store.
     pub fn is_local_session(&self, thread: &str) -> bool {
-        self.store
-            .scope_of(thread)
-            .ok()
-            .flatten()
-            .is_some_and(|scope| SessionScope::decode(&scope).is_local())
+        self.sources.local(&self.store, thread, || {
+            self.store
+                .scope_of(thread)
+                .ok()
+                .flatten()
+                .is_some_and(|scope| SessionScope::decode(&scope).is_local())
+        })
     }
 
     /// Session `thread_id` as it is stored, when it is in this scope, with the live fields the workbench last pushed
@@ -909,6 +478,11 @@ impl CodeReader {
             .map(|projects| group(projects, active, None))
             .map_err(|error| error.to_string());
         (projects, Ok(archived))
+    }
+
+    /// The cloud children this computer's sessions started ([`cloud_children::adopt`] files them).
+    pub fn cloud_children(&self) -> Vec<nexus_workbench::linked::cloud::CloudChild> {
+        self.store().cloud_children().unwrap_or_default()
     }
 
     #[cfg(test)]
@@ -1205,6 +779,11 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
     let mut running = false;
     let mut before: Option<i64> = None;
     let events: Vec<(i64, i64, WbEvent)> = events.into_iter().collect();
+    // Before the first switch in this page, its source agent ran the turns.
+    let mut agent = events.iter().find_map(|(_, _, event)| match event {
+        WbEvent::AgentSwitched { from, .. } => Some(*from),
+        _ => None,
+    });
     // The sub-agents' status, steps and activity, as the Nexus app's agent tree reads them (`crew_fold`).
     let crew = subagents::crew(&events);
     // A sub-agent's blocks go under the call that started it (`subagent.rs`).
@@ -1226,6 +805,7 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
     let mut asked = false;
     // The bypass codes whose notice is already shown.
     let mut bypasses: HashSet<String> = HashSet::new();
+    let mut turn_notices: HashSet<String> = HashSet::new();
     // The error the last turn ended with, while only notices follow it: an error event with its words joins it.
     let mut turn_error: Option<Slot> = None;
     for (seq, at, event) in events {
@@ -1236,6 +816,7 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
         match &event {
             WbEvent::TurnStart { .. } => running = true,
             WbEvent::TurnEnd { .. } => running = false,
+            WbEvent::AgentSwitched { to, .. } => agent = Some(*to),
             _ => {}
         }
         if !matches!(
@@ -1300,6 +881,7 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
                 spent = (0., 0, None);
                 turn = seq;
                 turn_from = blocks.placed();
+                turn_notices.clear();
             }
             WbEvent::Usage {
                 model,
@@ -1401,6 +983,7 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
                     *shown = crate::code_media::tool_images(images);
                     call.output = Some(ToolOutput {
                         handoff: HandedOff::parse(name, &output, is_error),
+                        subsession: started_subsession(name, &output, is_error),
                         text: output.clone(),
                         error: is_error,
                         truncated,
@@ -1484,11 +1067,15 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
                         cost_usd,
                         tokens: spent.1,
                         model: spent.2.take(),
+                        agent,
                         reverted: false,
                     };
                     turns.push(blocks.place((seq, turn), None));
                 }
-                turn_error = error.map(|error| blocks.place((seq, Block::Error(error, None)), None));
+                turn_error = error
+                    .filter(|error| !turn_notices.contains(error.trim()))
+                    .map(|error| blocks.place((seq, Block::Error(error, None)), None));
+                turn_notices.clear();
             }
             // An agent that failed (`Workbench::finish`: it could not start, or it stopped) says why, with what it
             // printed. A launch that failed ends its turn with the same words first (`Workbench::start`'s `fail`): the
@@ -1513,6 +1100,7 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
             WbEvent::Notice { text } if text == crate::machines::OMITTED => {
                 // The missing event could have separated two distinct errors.
                 turn_error = None;
+                turn_notices.clear();
                 blocks.place((seq, Block::Omitted), None);
             }
             WbEvent::Approval {
@@ -1563,8 +1151,23 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
                     .strip_prefix(nexus_workbench::terminal::BYPASS_NOTICE)
                     .and_then(|rest| rest.split_once(')'))
                     .is_some_and(|(code, _)| !bypasses.insert(code.to_string())) => {}
-            WbEvent::Notice { text } | WbEvent::AgentSwitched { text, .. } if !text.trim().is_empty() => {
+            WbEvent::Notice { text } if !text.trim().is_empty() => {
+                turn_notices.insert(text.trim().to_owned());
                 blocks.place((seq, Block::Notice(text)), None);
+            }
+            WbEvent::AgentSwitched { text, .. } if !text.trim().is_empty() => {
+                blocks.place((seq, Block::Notice(text)), None);
+            }
+            // A voice call held in the session ended: its card, at its place (`workspace/session_voice.rs`).
+            WbEvent::VoiceCall(call) => {
+                blocks.place((seq, Block::Voice(Box::new(call.into()))), None);
+            }
+            // An approved purchase's receipt, at its place (`side/browser/agent/purchase.rs`).
+            WbEvent::Receipt(receipt) => {
+                blocks.place((seq, Block::Notice(receipt.line())), None);
+            }
+            WbEvent::ModeChanged { agent, mode, .. } => {
+                blocks.place((seq, Block::Notice(mode_marker(agent, mode))), None);
             }
             WbEvent::QueueEdit { seq, text } => {
                 if let Some(Block::User { text: previous, .. }) = users
@@ -1611,7 +1214,13 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
     blocks.extend_top(plan.visible().map(|plan| (i64::MAX, Block::Plan(plan))));
     let (blocks, starts) = subagents::flatten_at(blocks);
     let (blocks, starts) = place_pages(blocks, starts);
+    let (blocks, starts) = mark_model_switches(blocks, starts);
     (blocks, starts, running.then_some(spent.0))
+}
+
+/// The transcript's one line where a session's mode changed, in the words its picker used: "Mode: Manual".
+pub(crate) fn mode_marker(agent: SessionAgent, mode: PermissionMode) -> String {
+    format!("Mode: {}", crate::workspace::mode_words(agent, mode).0)
 }
 
 /// Moves the person's message `seq` to the end of the transcript's top level, where the next block will follow it.
@@ -1731,12 +1340,7 @@ pub fn age(updated_at_ms: i64, now_ms: i64) -> String {
     }
 }
 
-pub fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis() as i64)
-        .unwrap_or(0)
-}
+pub use crate::services::clock::now_ms;
 
 /// Claude Code's own "Default (recommended)" entry: the picker's "Default" row already stands for it.
 pub fn is_default_entry(model: &nexus_workbench::agent_models::Model) -> bool {
@@ -1770,6 +1374,43 @@ pub fn default_model_name(models: &[nexus_workbench::agent_models::Model]) -> Op
 /// shared with the model keys' step (`nexus_workbench::cycle`).
 pub fn model_label(id: &str) -> String {
     nexus_workbench::cycle::model_label(id)
+}
+
+/// `blocks` with a one-line notice ("Switched to Opus 5.5") after the person's message that opens a turn on another
+/// model than the turn before it. The notice takes the message's event, so it keeps its place as the list updates. A
+/// turn still running names no model yet, so its notice comes when it ends. Only the top level counts: a sub-agent's
+/// own model is not a switch.
+fn mark_model_switches(blocks: Vec<Block>, starts: Vec<i64>) -> (Vec<Block>, Vec<i64>) {
+    // Each top-level turn's model, as a name, by the index of the message that opens it.
+    let mut opened_on: HashMap<usize, String> = HashMap::new();
+    let mut opener: Option<usize> = None;
+    for (ix, block) in blocks.iter().enumerate() {
+        match block {
+            Block::User { from: None, .. } => opener = Some(ix),
+            Block::Turn { model, .. } => {
+                if let (Some(at), Some(model)) = (opener.take(), model.as_deref()) {
+                    opened_on.insert(at, model_label(model));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut marked = Vec::with_capacity(blocks.len());
+    let mut marked_starts = Vec::with_capacity(starts.len());
+    let mut last: Option<&String> = None;
+    for (ix, (block, start)) in blocks.into_iter().zip(starts).enumerate() {
+        marked.push(block);
+        marked_starts.push(start);
+        let Some(model) = opened_on.get(&ix) else {
+            continue;
+        };
+        if last.is_some_and(|last| last != model) {
+            marked.push(Block::Notice(format!("Switched to {model}")));
+            marked_starts.push(start);
+        }
+        last = Some(model);
+    }
+    (marked, marked_starts)
 }
 
 /// `blocks` with a card after each answer for the pages it links to, and one card per page in a turn: a later one
@@ -1877,6 +1518,9 @@ fn place_page(
         *first_title = title;
     }
 }
+
+#[cfg(test)]
+mod notice_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2104,6 +1748,67 @@ mod tests {
                 },
             ]
         );
+    }
+
+    fn message(seq: i64) -> Block {
+        Block::User {
+            seq,
+            at: 0,
+            text: "hi".into(),
+            from: None,
+            rewound: false,
+            images: 0,
+            image_data: Vec::new(),
+        }
+    }
+
+    fn turn_on(seq: i64, model: Option<&str>) -> Block {
+        Block::Turn {
+            seq,
+            at: 0,
+            status: TurnStatus::Completed,
+            duration_ms: 0,
+            cost_usd: None,
+            tokens: 0,
+            model: model.map(str::to_string),
+            agent: None,
+            reverted: false,
+        }
+    }
+
+    #[test]
+    fn a_turn_on_another_model_opens_with_a_switch_notice() {
+        let blocks = vec![
+            message(1),
+            Block::Text("a".into()),
+            turn_on(2, Some("claude-sonnet-5-5")),
+            message(3),
+            Block::Text("b".into()),
+            turn_on(4, Some("claude-opus-5-5")),
+        ];
+        let (blocks, starts) = mark_model_switches(blocks, vec![1, 1, 2, 3, 3, 4]);
+        assert_eq!(blocks[4], Block::Notice("Switched to Opus 5.5".into()));
+        assert_eq!(starts, vec![1, 1, 2, 3, 3, 3, 4]);
+        assert_eq!(
+            blocks.iter().filter(|block| matches!(block, Block::Notice(_))).count(),
+            1
+        );
+    }
+
+    #[test]
+    fn the_same_model_the_first_turn_and_a_running_turn_mark_nothing() {
+        let blocks = vec![
+            message(1),
+            turn_on(2, Some("claude-opus-5-5")),
+            message(3),
+            turn_on(4, Some("claude-opus-5-5-20261101")),
+            message(5),
+            turn_on(6, None),
+            message(7),
+            Block::Text("still writing".into()),
+        ];
+        let (marked, _) = mark_model_switches(blocks.clone(), (1..=8).collect());
+        assert_eq!(marked, blocks);
     }
 
     #[test]
@@ -2786,6 +2491,30 @@ mod tests {
         );
     }
 
+    /// A mode change shows as one divider in the words the composer's picker used, not the shared `text`.
+    #[test]
+    fn a_mode_change_reads_as_the_picker_named_it() {
+        use nexus_workbench::event::PermissionMode;
+        let changed = |agent, mode| WbEvent::ModeChanged {
+            agent,
+            mode,
+            text: nexus_workbench::connection_view::mode_notice(mode),
+        };
+        let blocks = blocks(vec![
+            (1, changed(SessionAgent::Claude, PermissionMode::Default)),
+            (2, changed(SessionAgent::Claude, PermissionMode::BypassPermissions)),
+            (3, changed(SessionAgent::Codex, PermissionMode::Auto)),
+        ]);
+        assert_eq!(
+            blocks,
+            vec![
+                Block::Notice("Mode: Manual".into()),
+                Block::Notice("Mode: Bypass permissions".into()),
+                Block::Notice("Mode: Approve for me".into()),
+            ]
+        );
+    }
+
     /// An agent that exits ends its turn as failed, with no words, then says why (`Workbench::finish`): the reason and
     /// what the agent printed show after the failed turn.
     #[test]
@@ -2993,6 +2722,7 @@ mod tests {
                     cost_usd: None,
                     tokens: 0,
                     model: None,
+                    agent: None,
                     reverted: false,
                 },
                 said(3, "second"),
@@ -3132,6 +2862,7 @@ mod tests {
                     tokens,
                     model,
                     reverted,
+                    ..
                 } => Some((
                     *seq,
                     *status,
@@ -3268,6 +2999,7 @@ mod tests {
             store: Store::in_memory().unwrap(),
             scope: "gateway|org".into(),
             include_local: false,
+            sources: source_memo::SourceMemo::off(),
         };
         // A message and its turn's end: a page starts at a message after a finished turn (`page.rs`'s quiet start).
         let turn = |text: String| {
@@ -3344,6 +3076,7 @@ mod tests {
             store: Store::in_memory().unwrap(),
             scope: "gateway|org".into(),
             include_local: false,
+            sources: source_memo::SourceMemo::off(),
         };
         let append = |text: &str| {
             store
@@ -3418,6 +3151,7 @@ mod tests {
             store: Store::in_memory().unwrap(),
             scope: "gateway|org".into(),
             include_local: false,
+            sources: source_memo::SourceMemo::off(),
         };
         let insert = |id: &str, scope: &str, parent: Option<&str>, side_chat: bool| {
             let mut summary = ordered_thread(id, "p", 1, None);
@@ -3457,6 +3191,7 @@ mod tests {
             store: Store::in_memory().unwrap(),
             scope: "gateway|org".into(),
             include_local: false,
+            sources: source_memo::SourceMemo::off(),
         };
         let insert = |id: &str, scope: &str| {
             let summary = serde_json::from_value(serde_json::json!({
@@ -3497,6 +3232,7 @@ mod tests {
             store: Store::in_memory().unwrap(),
             scope: "gateway|org".into(),
             include_local: false,
+            sources: source_memo::SourceMemo::off(),
         };
         let reader = store.reader();
         let event = || WbEvent::TurnStart { turn_id: "t".into() };
@@ -3572,5 +3308,25 @@ mod handoff_tests {
             "a refusal is a plain row"
         );
         assert_eq!(HandedOff::parse("handoff_session", "not json", false), None);
+    }
+
+    #[test]
+    fn a_start_names_its_subsession_only_when_a_new_session_was_made() {
+        use super::started_subsession;
+        let new = r#"{"choice":"new","session_id":"t_child","branch":"nexus/tax-a1b2","status":"starting"}"#;
+        let tool = "mcp__nexus_app__start_session";
+        assert_eq!(started_subsession(tool, new, false).as_deref(), Some("t_child"));
+        assert_eq!(
+            started_subsession("start_session", new, false).as_deref(),
+            Some("t_child")
+        );
+        // A wrapper's text around the answer still reads.
+        let wrapped = format!("Result:\n{new}\n");
+        assert_eq!(started_subsession(tool, &wrapped, false).as_deref(), Some("t_child"));
+        let here = r#"{"choice":"here","status":"continue_here","message":"No child session was created."}"#;
+        assert_eq!(started_subsession(tool, here, false), None, "Do it here starts nothing");
+        assert_eq!(started_subsession(tool, new, true), None, "a refusal keeps its row");
+        assert_eq!(started_subsession("mcp__nexus_app__handoff_session", new, false), None);
+        assert_eq!(started_subsession(tool, "not json", false), None);
     }
 }

@@ -44,7 +44,6 @@ import {
   type AgentProjectView,
 } from "./agent-projects";
 import { INTRO_PATH, INTRO_SEEN_PATH, introOf, type AgentIntroRead } from "./agent-intro";
-import { PROACTIVITY_PATH, proactivityRead, type AgentProactivityRead, type ProactivityChange } from "./agent-proactivity";
 import { CONTEXT_PATH, contextViewOf, MODEL_PATH, modelBody, modelViewOf, type AgentContextRef, type AgentContextView, type AgentModelView } from "./agent-composer";
 import { connectorName, connectorPurpose } from "./connector-names";
 import { PAUSE_PATH, pauseViewOf, PRIVACY_PATH, privacyViewOf, REVOKE_PATH, revokeResultOf, type AgentPauseView, type AgentPrivacyView, type AgentRevokeResult } from "./agent-privacy";
@@ -167,10 +166,11 @@ export type AgentMessage =
       remembered?: AgentRemembered[];
     }
   /**
-   * `consent`: a write Gateway refused with 403 `write_consent_required`, as the agent API keeps it on the
-   * conversation. Read it with `writeConsentOf`; the write is not sent again.
+   * `detail`: a short plain line to show. `gateway`: Gateway's raw refusal, when there was one, for logs and support;
+   * an app never shows or speaks it. `consent`: a write Gateway refused with 403 `write_consent_required`, as the agent
+   * API keeps it on the conversation. Read it with `writeConsentOf`; the write is not sent again.
    */
-  | { kind: "refused"; rule: string; detail: string; code?: string; billingUrl?: string; notice?: string; consent?: WriteConsent }
+  | { kind: "refused"; rule: string; detail: string; code?: string; gateway?: string; billingUrl?: string; notice?: string; consent?: WriteConsent }
   /**
    * A write that waits for the person. `asks`: the A9 card (`agent-writes.ts`). `inChat`: what the person may do in the
    * chat (`POST /agent/writes/{card}/approve` or `…/decline`); without it, they decide only on `approveUrl`. `edit`: the
@@ -1001,6 +1001,8 @@ export function createAgentClient(options: AgentClientOptions) {
         /** What `@` picked (A1, `agent-composer.ts`), and the `/` skill. */
         context?: AgentContextRef[];
         skill?: string;
+        /** A turn said in voice mode, marked as spoken (`"voice": true`), as the desktop's voice ask marks it. */
+        voice?: boolean;
         signal?: AbortSignal;
         onEvent?: (event: AgentEvent) => void;
       } = {},
@@ -1015,6 +1017,7 @@ export function createAgentClient(options: AgentClientOptions) {
           ...(ask.surface ? { surface: ask.surface } : {}),
           ...(ask.context?.length ? { context: ask.context } : {}),
           ...(ask.skill ? { skill: ask.skill } : {}),
+          ...(ask.voice ? { voice: true } : {}),
         }),
         signal: ask.signal,
       });
@@ -1261,23 +1264,6 @@ export function createAgentClient(options: AgentClientOptions) {
       if (!response.ok) return { kind: "failed", failure: failureFrom(response.status, body) };
       const view = approvalsViewOf(body);
       return view ? { kind: "view", view } : { kind: "failed", failure: { status: 502 } };
-    },
-
-    /** `GET /agent/proactivity` (A10, `agent-proactivity.ts`): the dial, quiet hours and the kinds turned off; `off` on a 404. */
-    async proactivity(signal?: AbortSignal): Promise<AgentProactivityRead> {
-      const response = await doFetch(`${base}${PROACTIVITY_PATH}`, { method: "GET", headers: headers({ accept: "application/json" }), signal });
-      return proactivityRead(response.status, await response.json().catch(() => undefined));
-    },
-
-    /** `PUT /agent/proactivity`: sets each field the change holds (`null` resets it). The answer is the setting as it is now. */
-    async setProactivity(change: ProactivityChange, signal?: AbortSignal): Promise<AgentProactivityRead> {
-      const response = await doFetch(`${base}${PROACTIVITY_PATH}`, {
-        method: "PUT",
-        headers: headers({ "content-type": "application/json", accept: "application/json" }),
-        body: JSON.stringify(change),
-        signal,
-      });
-      return proactivityRead(response.status, await response.json().catch(() => undefined));
     },
 
     /**

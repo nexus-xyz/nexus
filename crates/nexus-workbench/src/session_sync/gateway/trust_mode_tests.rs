@@ -1,5 +1,5 @@
-//! The runner follows the device list's `trust`: Gateway's own trust skips approvals and the approver's code. A
-//! computer that relied on approvals follows it once the person opts in; one that relied on nothing follows it at once.
+//! The runner follows the device list's `trust`: Gateway's own trust skips approvals and the approver's code. Every
+//! computer, a new one too, follows it only once the person opts in.
 use super::*;
 use crate::session_sync::keystore::KeyStore;
 use bytes::Bytes;
@@ -89,8 +89,11 @@ impl Fixture {
         }
     }
 
+    /// Gateway lists `devices` from now on, and the runner's shared read of the list goes stale, as
+    /// `DIRECTORY_FRESH` passing does.
     fn list(&self, devices: Value) {
         *self.listing.devices.lock().expect("devices") = devices;
+        self.backend.directory_changed();
     }
 }
 
@@ -132,7 +135,7 @@ fn lists(laptop: &DeviceKey, phone: &DeviceKey, desktop: &DeviceKey) -> (Value, 
 }
 
 #[tokio::test]
-async fn a_runner_that_only_waited_under_approvals_follows_gateway_s_list_with_no_opt_in() {
+async fn a_runner_that_only_waited_under_approvals_follows_gateway_s_list_only_after_the_opt_in() {
     // Under approvals the laptop never confirmed the phone's code, so it locked nothing and relied on no approval.
     let (laptop, phone, desktop) = (DeviceKey::generate(), DeviceKey::generate(), DeviceKey::generate());
     let (approvals, vouched) = lists(&laptop, &phone, &desktop);
@@ -141,7 +144,16 @@ async fn a_runner_that_only_waited_under_approvals_follows_gateway_s_list_with_n
         fixture.backend.directory().await.expect_err("waits for the code"),
         trust::APPROVER_UNCONFIRMED
     );
+    // Gateway's answer alone does not move it: the list names no approvals, so the laptop trusts only itself.
     fixture.list(vouched);
+    let alone = fixture.backend.directory().await.expect("approvals");
+    assert_eq!(ids(&alone), ["dev_laptop"]);
+    assert_eq!(fixture.backend.device_trust(), DeviceTrust::Approvals);
+    fixture
+        .backend
+        .keys
+        .trust_gateway(&fixture.backend.owner)
+        .expect("opted in");
     let trusted = fixture.backend.directory().await.expect("vouched for");
     assert_eq!(ids(&trusted), ["dev_laptop", "dev_phone", "dev_desktop"]);
     assert_eq!(fixture.backend.device_trust(), DeviceTrust::Gateway);
@@ -196,9 +208,16 @@ async fn the_runner_trusts_gateway_s_list_only_after_the_person_opts_in_and_whil
 }
 
 #[tokio::test]
-async fn the_trust_is_known_once_the_backend_connects() {
+async fn a_new_computer_knows_the_trust_once_the_backend_connects_and_stays_on_approvals() {
     let laptop = DeviceKey::generate();
     let devices = json!({ "trust": "gateway", "devices": [row("dev_laptop", &laptop, None)] });
     let fixture = Fixture::new(laptop, devices).await;
+    assert_eq!(fixture.backend.device_trust(), DeviceTrust::Approvals);
+    fixture
+        .backend
+        .keys
+        .trust_gateway(&fixture.backend.owner)
+        .expect("opted in");
+    fixture.backend.directory().await.expect("vouched for");
     assert_eq!(fixture.backend.device_trust(), DeviceTrust::Gateway);
 }

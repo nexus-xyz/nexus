@@ -1,5 +1,5 @@
 //! The thread's quick replies, live step line and link cards (brand v5 A1), as Nexus UI's `agent-chat.tsx`,
-//! `agent-session-card.tsx` and `agent-errand-card.tsx` draw them. The readers and the words are
+//! and `agent-session-card.tsx` draw them. The readers and the words are
 //! `nexus_desktop_core::agent_thread`'s.
 //!
 //! - The step line (A1·C b): while Nexus thinks, "Thinking", then the tool that runs ("Searching Linear"), in the quiet
@@ -9,10 +9,6 @@
 //! - The session card (A1·5): 400 px, a hairline, radius 14; the 30 px tile with the terminal mark, the title, the line
 //!   with the state's shape, and a chevron. Open goes to the web page, or fills a New session draft from a desktop
 //!   `nexus://new?` link. It never sends.
-//! - The errand card (A1·5, A1·C f to h): the session card's parts at 380 px. The tile holds the state: a turning arc
-//!   while it runs, a dot when it needs you, ✓ done, ✕ failed in red, the thread's only red. A failed card says why.
-//!   A click opens the errand's own thread. The card shows the errand as the latest errands list has it.
-//!
 //! - Remembered rows (`remembered.rs`): under an answer, one quiet row per note Nexus kept, with Undo.
 //! - Text cards (`text_card.rs`): under an answer, a text Nexus prepared, found in this Mac's contacts, for approval.
 //!
@@ -31,7 +27,6 @@ use super::AgentPage;
 use crate::agent::Entry;
 use crate::palette::Palette;
 use nexus_desktop_core::agent_cards as cards;
-use nexus_desktop_core::agent_errands::{Errand, Status};
 use nexus_desktop_core::agent_remembered::{Remembered, remembered_notes};
 use nexus_desktop_core::agent_texts::{AgentText, answer_texts};
 use nexus_desktop_core::agent_thread::{self as words, Session, SessionState, SessionWhere};
@@ -40,13 +35,11 @@ use nexus_desktop_core::agent_thread::{self as words, Session, SessionState, Ses
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MessageLinks {
     pub sessions: Vec<Session>,
-    /// The errand an "I opened an errand" notice carries, as the notice had it.
-    pub errand: Option<Errand>,
     /// The notes Nexus kept, each a quiet row with Undo (`remembered.rs`). A remembered notice shows only its row.
     pub remembered: Vec<Remembered>,
     /// The texts Nexus prepared, each an approval card that opens Messages (`text_card.rs`).
     pub texts: Vec<AgentText>,
-    /// The message ends in a card (Connect, a session or an errand) or a remembered row: its bubble has no tail.
+    /// The message ends in a card (Connect, a session or a text) or a remembered row: its bubble has no tail.
     pub carded: bool,
 }
 
@@ -70,17 +63,13 @@ impl Links {
             for (n, message) in messages.iter().enumerate() {
                 let found = MessageLinks {
                     sessions: words::answer_sessions(message),
-                    errand: words::notice_errand(message),
                     remembered: remembered_notes(message),
                     texts: answer_texts(message),
                     carded: false,
                 };
                 let connects = !cards::answer_connects(message).is_empty();
-                let carded = connects
-                    || !found.sessions.is_empty()
-                    || found.errand.is_some()
-                    || !found.remembered.is_empty()
-                    || !found.texts.is_empty();
+                let carded =
+                    connects || !found.sessions.is_empty() || !found.remembered.is_empty() || !found.texts.is_empty();
                 if carded {
                     links.messages.insert((ix, n), MessageLinks { carded, ..found });
                 }
@@ -89,16 +78,10 @@ impl Links {
         links
     }
 
-    /// The cards that turn now: each running session, and each errand that runs as `now` has it.
-    pub fn turning(&self, now: &HashMap<String, Errand>) -> Vec<String> {
+    /// The cards that turn now: each running session.
+    pub fn turning(&self) -> Vec<String> {
         let mut keys = Vec::new();
         for links in self.messages.values() {
-            if let Some(errand) = &links.errand {
-                let shown = now.get(&errand.id).unwrap_or(errand);
-                if shown.status == Status::Running {
-                    keys.push(errand_key(&errand.id));
-                }
-            }
             keys.extend(
                 links
                     .sessions
@@ -109,10 +92,6 @@ impl Links {
         }
         keys
     }
-}
-
-pub fn errand_key(id: &str) -> String {
-    format!("errand:{id}")
 }
 
 pub fn session_key(url: &str) -> String {
@@ -331,62 +310,9 @@ pub fn session_card(
     ))
 }
 
-/// The errand link card (A1·5): its state now, its name and its line. A click opens its thread.
-pub fn errand_card(
-    id: usize,
-    errand: &Errand,
-    arc: Option<&Entity<TurningArc>>,
-    palette: Palette,
-    cx: &mut Context<AgentPage>,
-) -> Stateful<Div> {
-    let mark = match (errand.status, arc) {
-        (Status::Running, Some(arc)) => arc.clone().into_any_element(),
-        (Status::Running, None) => div()
-            .size(px(8.))
-            .rounded_full()
-            .border(px(1.5))
-            .border_color(palette.foreground)
-            .into_any_element(),
-        (Status::NeedsYou, _) => div()
-            .size(px(7.))
-            .rounded_full()
-            .bg(palette.foreground)
-            .into_any_element(),
-        (Status::Done, _) => Icon::new(Lucide::Check)
-            .size(px(12.))
-            .text_color(palette.faint)
-            .into_any_element(),
-        (Status::Failed, _) => Icon::new(Lucide::X)
-            .size(px(12.))
-            .text_color(palette.destructive)
-            .into_any_element(),
-    };
-    let text = v_flex()
-        .gap(px(2.))
-        .child(title(
-            nexus_desktop_core::agent_errands::errand_name(errand).to_string(),
-            palette,
-        ))
-        .child(
-            div()
-                .truncate()
-                .text_size(px(12.))
-                .text_color(palette.muted)
-                .child(words::errand_card_line(errand)),
-        );
-    let errand_id = errand.id.clone();
-    frame(("agent-errand-card", id).into(), 380., mark, text, palette).on_click(cx.listener(
-        move |page, _, window, cx| {
-            if let Some(open) = page.open_errand.clone() {
-                open(errand_id.clone(), window, cx);
-            }
-        },
-    ))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Entry, HashMap, Links, errand_key, session_key};
+    use super::{Entry, Links, session_key};
     use crate::agent::Message;
     use serde_json::json;
 
@@ -394,17 +320,17 @@ mod tests {
         serde_json::from_value(value).expect("a message")
     }
 
-    /// The thread reads its cards once: quick replies of each reply's last answer, a session card and an opened
-    /// errand, and which messages end in a card. Only running ones turn, as the errands list has them now.
+    /// The thread reads its cards once: quick replies of each reply's last answer, a session card, and which
+    /// messages end in a card. Only running ones turn. An older notice of an opened errand is a plain notice.
     #[test]
     fn the_links_are_read_once_and_only_running_cards_turn() {
-        let errand =
+        let opened =
             json!({ "id": "i3", "goal": "Book the dentist", "status": "running", "at": "2026-11-18T09:00:00Z" });
         let entries = vec![
             Entry::User("hi".into()),
             Entry::Agent(vec![
                 message(
-                    json!({ "kind": "notice", "text": "x", "topic": "errands", "state": "opened", "errand": errand }),
+                    json!({ "kind": "notice", "text": "x", "topic": "errands", "state": "opened", "errand": opened }),
                 ),
                 message(
                     json!({ "kind": "answer", "text": "Shall I?", "suggestions": ["Yes", "No"],
@@ -414,19 +340,9 @@ mod tests {
         ];
         let links = Links::of(&entries);
         assert_eq!(links.replies.get(&1), Some(&vec!["Yes".to_string(), "No".to_string()]));
-        assert!(links.messages[&(1, 0)].errand.is_some() && links.messages[&(1, 0)].carded);
+        assert!(!links.messages.contains_key(&(1, 0)));
         assert_eq!(links.messages[&(1, 1)].sessions.len(), 1);
-        let mut turning = links.turning(&HashMap::new());
-        turning.sort();
-        assert_eq!(turning, vec![errand_key("i3"), session_key("https://nexus.test/s/1")]);
-
-        // The list says it failed since: its card stops turning.
-        let failed = nexus_desktop_core::agent_errands::errand_of(
-            &json!({ "id": "i3", "goal": "Book the dentist", "status": "failed", "at": "t" }),
-        )
-        .expect("an errand");
-        let now = HashMap::from([("i3".to_string(), failed)]);
-        assert_eq!(links.turning(&now), vec![session_key("https://nexus.test/s/1")]);
+        assert_eq!(links.turning(), vec![session_key("https://nexus.test/s/1")]);
 
         // A plain answer carries nothing.
         let plain = Links::of(&[Entry::Agent(vec![message(

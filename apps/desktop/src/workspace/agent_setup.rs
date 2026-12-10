@@ -10,9 +10,9 @@ use gpui_kit::*;
 use nexus_workbench::event::SessionAgent;
 
 use super::{View, Workspace};
-use crate::agents::setup::{self as agent_setup, Gap};
 use crate::code::Block;
 use crate::palette::Palette;
+use crate::setup::agent::{self as agent_setup, Gap};
 use crate::setup::{self, Fixer, SetupLine};
 
 /// What goes on when a fix is done.
@@ -98,7 +98,7 @@ impl Workspace {
         let View::Code(view) = &self.view else {
             return;
         };
-        if view.id != session || !self.composer.empty {
+        if view.id != session || !self.composer.state(cx).empty {
             return;
         }
         let Some(text) = last_message(&view.blocks) else {
@@ -107,7 +107,8 @@ impl Workspace {
         self.composer
             .text
             .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
-        self.composer.empty = text.trim().is_empty();
+        self.composer
+            .edit(cx, |composer, _| composer.empty = text.trim().is_empty());
         self.focus_composer(window, cx);
         cx.notify();
     }

@@ -12,7 +12,7 @@
 //!   `AllowLocalCache` off nothing is written), and says how old it is once it is past `STALE_MS`. A state past
 //!   `MAX_AGE_MS` shows nothing, since it may be wrong by now.
 //! - The unread count of another account is the one its chat kept (`assistant.rs`): the agent API has no count to ask.
-//!   Needs you is "an errand waits on the person"; Not turned on is "errands are off at the agent API" (404).
+//!   Needs you is the sidebar row's own, kept while the account was on screen: a read of another account has none.
 //!
 //! After a switch with the Assistant open, the window lands on the same view of the new account (A24·g), and ⌘[
 //! switches back to the account it left, until the person goes anywhere else.
@@ -26,7 +26,6 @@ use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::org_menu::Org;
 use super::sidebar::{Trailing, assistant_state, assistant_trailing};
@@ -36,7 +35,6 @@ use crate::pages::PageId;
 use crate::pages::agent::RowState;
 use crate::pages::assistant_views::{Gather, Reply};
 use crate::palette::Palette;
-use nexus_desktop_core::agent_errands::{self as words, Status};
 use nexus_desktop_core::agent_privacy::{Request as Privacy, pause_view_of};
 
 /// How often another account's Assistant is read while a window is active.
@@ -54,18 +52,13 @@ pub(super) struct Peek {
     pub needs_you: bool,
     pub unread: u32,
     pub paused: bool,
-    /// The agent API says errands are off for this account: "Not turned on".
-    pub off: bool,
     /// When it was read (epoch ms).
     pub at: i64,
 }
 
 impl Peek {
     fn same_state(&self, other: &Peek) -> bool {
-        self.needs_you == other.needs_you
-            && self.unread == other.unread
-            && self.paused == other.paused
-            && self.off == other.off
+        self.needs_you == other.needs_you && self.unread == other.unread && self.paused == other.paused
     }
 }
 
@@ -76,8 +69,6 @@ pub(super) struct AccountStates {
     loaded: bool,
     /// The organizations of `GET /v1/orgs`, as the switcher last read them.
     pub(super) orgs: Vec<Org>,
-    /// Errands are off for the account on screen (its own read said 404).
-    pub(super) off: bool,
     /// The Assistant view the person had open when they switched, to open on the new account.
     land: Option<PageId>,
     /// The account the switch leaves, by its key, and its entry in the list.
@@ -117,22 +108,11 @@ pub(super) fn age_text(ms: i64) -> String {
     }
 }
 
-/// The state a read of another account gives: `errands` is its `GET /agent/errands` and `pause` its `GET /agent/pause`.
-/// None when neither answered, so the last state stays. `unread` is the count its chat kept.
-pub(super) fn peek_of(errands: Option<&Reply>, pause: Option<&Reply>, unread: u32, now: i64) -> Option<Peek> {
-    if errands.is_none() && pause.is_none() {
-        return None;
-    }
-    let off = errands.is_some_and(|reply| words::errands_off(reply.status, reply.body.as_ref()));
-    let needs_you = errands
-        .filter(|reply| reply.ok())
-        .and_then(|reply| reply.body.as_ref())
-        .and_then(words::errand_list_of)
-        .is_some_and(|list| {
-            list.iter()
-                .any(|errand| errand.status == Status::NeedsYou && !errand.archived)
-        });
-    let paused = pause
+/// The state a read of another account gives: `pause` is its `GET /agent/pause`. None when it did not answer, so the
+/// last state stays. `unread` is the count its chat kept, and `needs_you` what its row said when it was last on screen.
+pub(super) fn peek_of(pause: Option<&Reply>, needs_you: bool, unread: u32, now: i64) -> Option<Peek> {
+    let pause = pause?;
+    let paused = Some(pause)
         .filter(|reply| reply.ok())
         .and_then(|reply| reply.body.as_ref())
         .and_then(pause_view_of)
@@ -141,24 +121,13 @@ pub(super) fn peek_of(errands: Option<&Reply>, pause: Option<&Reply>, unread: u3
         needs_you,
         unread,
         paused,
-        off,
         at: now,
     })
 }
 
-/// What a switcher row's end holds for `peek`: Not turned on, else the sidebar row's own state (Paused, Needs you, a
-/// count). Nothing at rest, since the switcher has no ⌘J hint to show.
+/// What a switcher row's end holds for `peek`: the sidebar row's own state (Paused, Needs you, a count). Nothing at
+/// rest, since the switcher has no ⌘J hint to show.
 fn state_of(peek: &Peek, palette: Palette) -> Option<AnyElement> {
-    if peek.off {
-        return Some(
-            div()
-                .flex_none()
-                .text_size(px(11.5))
-                .text_color(palette.muted)
-                .child("Not turned on")
-                .into_any_element(),
-        );
-    }
     let row = RowState {
         unread: peek.unread,
         thinking: false,
@@ -219,32 +188,26 @@ async fn collect(stream: crate::agent::Stream) -> Option<Reply> {
 
 impl Workspace {
     /// The account on screen, by its key.
-    fn account_key(&self) -> Option<String> {
-        self.org_scope.account.as_ref().map(|account| account.org.clone())
+    fn account_key(&self, cx: &App) -> Option<String> {
+        self.org_scope.account(cx).map(|account| account.org.clone())
     }
 
-    /// What the account on screen says now, from the row, the errands and the pause.
+    /// What the account on screen says now, from the row and the pause.
     fn live_peek(&self) -> Peek {
-        let errands_wait = self
-            .assistant
-            .errands
-            .iter()
-            .any(|errand| errand.status == Status::NeedsYou && !errand.archived);
         Peek {
-            needs_you: self.assistant.row.needs_you || errands_wait,
+            needs_you: self.assistant.row.needs_you,
             unread: self.assistant.row.unread,
             paused: self.assistant.paused,
-            off: self.accounts.off,
             at: crate::code::now_ms(),
         }
     }
 
     /// Keep the account on screen's state, so the switcher shows it (aged) once the person is in another account.
-    pub(super) fn note_account_state(&mut self) {
+    pub(super) fn note_account_state(&mut self, cx: &App) {
         if !self.agent {
             return;
         }
-        let Some(key) = self.account_key() else { return };
+        let Some(key) = self.account_key(cx) else { return };
         self.load_account_states();
         let live = self.live_peek();
         let fresh = self
@@ -266,11 +229,11 @@ impl Workspace {
     }
 
     /// The state to show at `org`'s row, and whether it is live (the account on screen).
-    pub(super) fn account_peek(&self, org: &Org) -> Option<(Peek, bool)> {
+    pub(super) fn account_peek(&self, org: &Org, cx: &App) -> Option<(Peek, bool)> {
         if !self.agent {
             return None;
         }
-        if self.account_key().as_deref() == Some(key_of(org)) {
+        if self.account_key(cx).as_deref() == Some(key_of(org)) {
             return Some((self.live_peek(), true));
         }
         let peek = *self.accounts.peeks.get(key_of(org))?;
@@ -278,8 +241,8 @@ impl Workspace {
     }
 
     /// The end of `org`'s switcher row: its Assistant's state, with how old it is when it is not live.
-    pub(super) fn account_badge(&self, org: &Org, palette: Palette) -> Option<AnyElement> {
-        let (peek, live) = self.account_peek(org)?;
+    pub(super) fn account_badge(&self, org: &Org, palette: Palette, cx: &App) -> Option<AnyElement> {
+        let (peek, live) = self.account_peek(org, cx)?;
         let state = state_of(&peek, palette)?;
         let age = crate::code::now_ms() - peek.at;
         let stale = (!live && age > STALE_MS).then(|| age_text(age));
@@ -336,7 +299,7 @@ impl Workspace {
         }
     }
 
-    /// Read each held account's errands and pause with its own token, one account after the other.
+    /// Read each held account's pause with its own token, one account after the other.
     pub(super) fn poll_accounts(&mut self, cx: &mut Context<Self>) {
         let Some(account_gateway) = self.account_gateway() else {
             return;
@@ -356,17 +319,12 @@ impl Workspace {
         let gateway = account_gateway.clone();
         self.accounts._read = Some(cx.spawn(async move |this, cx| {
             for (org, token) in tokens {
-                let errands = collect(gateway.agent_as(base.clone(), token.clone(), Call::Errands)).await;
                 let pause = collect(gateway.agent_as(base.clone(), token, Call::Privacy(Privacy::Pause))).await;
-                let refused = [&errands, &pause]
-                    .into_iter()
-                    .flatten()
-                    .any(|reply| matches!(reply.status, 401 | 403));
-                if refused {
+                if pause.as_ref().is_some_and(|reply| matches!(reply.status, 401 | 403)) {
                     gateway.drop_peer(&org);
                     continue;
                 }
-                let done = this.update(cx, |workspace, cx| workspace.peer_read(&org, errands, pause, cx));
+                let done = this.update(cx, |workspace, cx| workspace.peer_read(&org, pause, cx));
                 if done.is_err() {
                     return;
                 }
@@ -375,13 +333,14 @@ impl Workspace {
     }
 
     /// Another account's read came back.
-    fn peer_read(&mut self, org: &str, errands: Option<Reply>, pause: Option<Reply>, cx: &mut Context<Self>) {
+    fn peer_read(&mut self, org: &str, pause: Option<Reply>, cx: &mut Context<Self>) {
         // The account was entered since: its state is live now.
-        if self.account_key().as_deref() == Some(org) {
+        if self.account_key(cx).as_deref() == Some(org) {
             return;
         }
-        let unread = self.unread_of(org);
-        let Some(peek) = peek_of(errands.as_ref(), pause.as_ref(), unread, crate::code::now_ms()) else {
+        let unread = self.unread_of(org, cx);
+        let needs_you = self.accounts.peeks.get(org).is_some_and(|peek| peek.needs_you);
+        let Some(peek) = peek_of(pause.as_ref(), needs_you, unread, crate::code::now_ms()) else {
             return;
         };
         if self.accounts.peeks.get(org) != Some(&peek) {
@@ -393,8 +352,8 @@ impl Workspace {
 
     /// The switcher is about to leave this account for `to`: remember where the person is, so the new account opens
     /// on the same view, and who they leave, so ⌘[ goes back.
-    pub(super) fn before_switch(&mut self) {
-        let here = self.account_key();
+    pub(super) fn before_switch(&mut self, cx: &App) {
+        let here = self.account_key(cx);
         self.accounts.land = match self.view {
             View::Page(id) if id == PageId::Agent || id.is_assistant_view() => Some(id),
             _ => None,
@@ -407,7 +366,7 @@ impl Workspace {
         });
         self.accounts.leaving = here;
         self.accounts.back = None;
-        self.note_account_state();
+        self.note_account_state(cx);
     }
 
     /// The switch failed: nothing waits to land.
@@ -420,7 +379,7 @@ impl Workspace {
     /// The new account is on screen: open the view the person had (A24·g). True when it did.
     pub(super) fn land_after_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // An old account's read arriving late is not the new one.
-        if self.account_key() == self.accounts.leaving {
+        if self.account_key(cx) == self.accounts.leaving {
             return false;
         }
         let came_from = self.accounts.came_from.take();
@@ -431,7 +390,7 @@ impl Workspace {
         if !self.assistant_available() {
             return false;
         }
-        self.open_assistant(id, None, window, cx);
+        self.open_assistant(id, window, cx);
         if matches!(self.view, View::Page(shown) if shown == id) {
             self.accounts.back = came_from.map(|org| (org, id));
         }

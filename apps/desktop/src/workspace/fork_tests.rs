@@ -197,8 +197,8 @@ fn a_signed_in_grok_plan_alone_leaves_the_fork_subscription_link(cx: &mut TestAp
             signed_in: true,
             ..PlanUsage::signed_out(crate::agents::grok_for_test(), None)
         };
-        workspace.plan_usage = Some((std::time::Instant::now(), Ok(vec![grok])));
-        workspace.plan_waiting.clear();
+        workspace.plan_probe.set_reading(Some(Ok(vec![grok])));
+        workspace.plan_probe.clear_waiting();
     });
     open_fork(&workspace, cx);
     assert!(shown(cx, "session-fork-turn-9-fork-source"));

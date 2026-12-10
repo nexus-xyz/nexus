@@ -77,7 +77,6 @@ async fn claude_environment(route: Route) -> HashMap<String, String> {
         nexus_agents::Agent::Claude,
         &spawn.program,
         &std::env::temp_dir(),
-        true,
         LaunchOptions {
             route,
             core_url: "https://gw.example.test",
@@ -119,7 +118,8 @@ async fn no_launch_variable_carries_a_credential_past_the_launcher() {
                 "{route:?}: {name} carries a credential past the launcher"
             );
         }
-        // The servers' own values stay in the app; the remote server's header is Claude Code's to send.
+        // The local servers' values stay in the app. The remote server's header is Claude Code's to send, so its value
+        // is in Claude Code's environment; Settings › MCP servers says so in the remote server's editor.
         assert!(!env.values().any(|value| value == "db-own-value"), "{route:?}");
         assert!(env.values().any(|value| value == "docs-own-value"), "{route:?}");
     }
@@ -158,5 +158,31 @@ fn the_persons_own_variables_are_not_listed() {
         "NEXUS_BROWSER_TOKEN",
     ] {
         assert!(stripped(name), "{name}");
+    }
+}
+
+#[test]
+fn strip_set_matches_the_existing_policy() {
+    use std::collections::BTreeSet;
+
+    let expected = BTreeSet::from([
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_CUSTOM_HEADERS",
+        "CLAUDE_CODE_MESSAGING_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_FOUNDRY",
+        "CLAUDE_CODE_USE_VERTEX",
+        "NEXUS_API_KEY",
+        "NEXUS_APP_MCP_TOKEN",
+        "NEXUS_OPENCODE_API_KEY",
+        "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
+    ]);
+    assert_eq!(super::exact_names().collect::<BTreeSet<_>>(), expected);
+    assert_eq!(super::NEXUS_PREFIXES, ["NEXUS_MCP_", "NEXUS_BROWSER_"]);
+    for name in ["NEXUS_CONFIG", "GH_TOKEN", "GITHUB_TOKEN"] {
+        assert!(!stripped(name), "{name}");
     }
 }

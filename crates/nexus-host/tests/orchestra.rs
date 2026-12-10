@@ -63,6 +63,7 @@ async fn a_lead_on_the_host_starts_a_child_through_its_server_and_reads_its_resu
             "inline-media",
             "project-pin-archive",
             "side-chats",
+            "side-chats-read-only",
             "move-to-worktree",
             "server-shells"
         ]
@@ -80,6 +81,14 @@ async fn a_lead_on_the_host_starts_a_child_through_its_server_and_reads_its_resu
     .await
     .0
     .expect("project setting");
+    // The person trusts the project, so its sessions may start others.
+    app.call(
+        "wb_project_claude_trust_set",
+        json!({"projectId":project["id"],"trusted":true}),
+    )
+    .await
+    .0
+    .expect("project trusted");
     // A project on the host is pinned and archived through it, as on this computer.
     let organized = app
         .call(

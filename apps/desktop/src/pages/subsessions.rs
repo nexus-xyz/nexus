@@ -7,13 +7,16 @@ use gpui_kit::*;
 
 use nexus_desktop_core::settings::{OrchestrationLimits, Settings};
 use nexus_workbench::WatchNoticeLimit;
+use nexus_workbench::event::SessionAgent;
+use nexus_workbench::harness::harness;
 use nexus_workbench::session_choice::Preference;
 
 use super::desktop_app::{read_only_note, save_settings};
-use super::{DeviceCtx, palette, ui};
+use super::{Ctx, DeviceCtx, palette, ui};
 use crate::desktop_settings::Changed;
 use crate::palette::Palette;
 
+mod default_computer;
 mod limits;
 mod watch_notice;
 use limits::Limit;
@@ -23,9 +26,11 @@ use watch_notice::WatchNoticeInput;
 #[path = "subsessions_tests.rs"]
 mod tests;
 
-pub(super) fn build(device: DeviceCtx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
+pub(super) fn build(device: DeviceCtx, account: Option<Ctx>, window: &mut Window, cx: &mut App) -> Option<AnyView> {
     let view = cx.new(|cx| {
         let mut page = SubsessionsPage::new(window, cx);
+        // Signed in: the computer that runs local subsessions, which Gateway keeps.
+        page.default_computer = account.map(|account| cx.new(|cx| default_computer::DefaultComputer::new(account, cx)));
         page._subscriptions
             .push(cx.observe_global_in::<Changed>(window, |this, window, cx| {
                 if this.device.is_some() && !this.saving {
@@ -76,6 +81,7 @@ struct SubsessionsPage {
     overrides: Option<Result<u32, String>>,
     checking_overrides: bool,
     service_restart_needed: bool,
+    default_computer: Option<Entity<default_computer::DefaultComputer>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -136,6 +142,7 @@ impl SubsessionsPage {
             overrides: None,
             checking_overrides: false,
             service_restart_needed: false,
+            default_computer: None,
             _subscriptions: subscriptions,
         }
     }
@@ -314,7 +321,7 @@ impl SubsessionsPage {
         let detail = if self.service_restart_needed {
             "Restart the Nexus background service to apply this choice."
         } else {
-            "A project can keep its own choice."
+            "A project's saved choice applies to all starts into that project, including requests from agents in other projects."
         };
         let count = self
             .overrides
@@ -417,6 +424,43 @@ impl SubsessionsPage {
         });
         ui::setting_row(label, detail, toggle, palette)
     }
+
+    /// One switch per agent: whether agents may start, schedule or hand off to sessions of it.
+    fn agent_switches(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let agents = self.settings.subsessions().agents;
+        let locked = self.locked();
+        let rows = SessionAgent::ALL.map(|agent| {
+            let on = agents.allows(agent);
+            let label = harness(agent).label();
+            let toggle = ui::switch(
+                SharedString::from(format!("subsessions-agent-{}", agent.as_str())),
+                on,
+                locked,
+                palette,
+            )
+            .when(!locked, |toggle| {
+                toggle.on_click(cx.listener(move |this, _, window, cx| {
+                    this.save(
+                        move |settings| settings.set_subsession_agent(agent, !on),
+                        window.window_handle(),
+                        cx,
+                    )
+                }))
+            });
+            let mut detail = format!("Let agents start {label} sessions.");
+            if agent == SessionAgent::Antigravity {
+                detail += " Off by default.";
+            }
+            Some(ui::setting_row(label, detail, toggle, palette).into_any_element())
+        });
+        v_flex()
+            .child(ui::group_head(
+                "Agents for subsessions, schedules and handoffs",
+                palette,
+            ))
+            .child(ui::group(rows, palette))
+            .into_any_element()
+    }
 }
 
 impl Render for SubsessionsPage {
@@ -433,8 +477,13 @@ impl Render for SubsessionsPage {
             |settings, on| settings.subsessions = Some(on),
             cx,
         );
+        // The card's first row, and its only one while the rows under it are folded.
         let main_switch = match &self.device {
-            Some(device) => device.settings_fields.field("subsessions", main_switch, None, cx),
+            Some(device) => {
+                device
+                    .settings_fields
+                    .card_field("subsessions", main_switch, None, ui::CardEdge::ONLY.above(open), cx)
+            }
             None => main_switch,
         };
         let other_agents = self.on_off(
@@ -482,9 +531,19 @@ impl Render for SubsessionsPage {
                 Some(dependent),
             )))
             .child(crate::motion::reveal(
+                "subsessions-agents",
+                open,
+                Some(self.agent_switches(palette, cx)),
+            ))
+            .child(crate::motion::reveal(
                 "subsessions-hand-off",
                 open,
                 Some(self.hand_off(palette, cx)),
+            ))
+            .child(crate::motion::reveal(
+                "subsessions-default-computer",
+                open && self.default_computer.is_some(),
+                self.default_computer.clone().map(|view| view.into_any_element()),
             ))
             .child(crate::motion::reveal(
                 "subsessions-limit-groups",

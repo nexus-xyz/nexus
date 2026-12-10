@@ -1,11 +1,11 @@
 //! Rewind's confirmation and the editor in a message's place, drawn as the session's (`code_view.rs`'s
 //! `render_rewind_confirm` and `render_editor`).
-use super::edit::{Editing, Rewinding};
+use super::edit::{Editing, Rewinding, edit_attachments};
 use super::*;
 use crate::palette::Palette;
 use crate::workspace::code_dock::answer_button;
 use crate::workspace::glass::FloatingGround;
-use gpui_kit::component::input::Textarea;
+use crate::workspace::message_editor;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 
@@ -61,57 +61,52 @@ impl SideChat {
             .into_any_element()
     }
 
-    /// The editor in a message's place: the text, what sending does, then Cancel and Save & send.
+    /// The editor in a message's place, as the session's (`message_editor.rs`): the composer's field with the
+    /// message's attachments, then the + that attaches, the mic, Esc, Cancel and Send, or, while the agent runs, why it
+    /// waits, the mic and Stop and send; under it, the line that says what Send replaces.
     pub(super) fn render_editor(&self, editing: &Editing, p: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let busy = editing.busy;
+        let phase = editing.phase;
         let running = self.summary.status.busy();
-        let empty = editing.empty(cx);
+        let parts = editing.attachments.parts(edit_attachments, p, cx);
+        let cancel = answer_button("side-edit-cancel", "Cancel", false, phase.cancellable(), p)
+            .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)));
+        let send = message_editor::send_button(
+            "side-edit-send",
+            phase,
+            running,
+            editing.error.is_some(),
+            editing.empty(cx),
+            p,
+        )
+        .on_click(cx.listener(|this, _, window, cx| this.send_edit(window, cx)));
+        let dictation = self.render_edit_dictation(&editing.input, p, cx);
+        let editor = message_editor::render(
+            &editing.input,
+            Some(parts),
+            None,
+            editing.error.clone().map(Into::into),
+            dictation,
+            running,
+            cancel,
+            send,
+            p,
+        )
+        // Esc stops the editor's dictation, then leaves the editor, as the session's.
+        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            if event.keystroke.key == "escape" {
+                cx.stop_propagation();
+                this.editor_escape(window, cx);
+            }
+        }));
         v_flex()
-            .w(relative(0.8))
+            .w_full()
+            .items_end()
             .gap(px(8.))
-            .p(px(12.))
-            .rounded(px(12.))
-            .bg(p.bubble)
-            // Esc leaves the editor, as the session's.
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    cx.stop_propagation();
-                    this.cancel_edit(window, cx);
-                }
-            }))
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .line_height(px(22.))
-                    .mx(px(-10.))
-                    .child(Textarea::new(&editing.input).appearance(false)),
-            )
-            .child(div().text_size(px(12.5)).line_height(px(18.)).text_color(p.muted).child(
-                "Sending replaces this message and later replies. Files, past commands, connector changes, and pushes \
-                 stay unchanged.",
+            .child(editor)
+            .child(message_editor::replaced_line(
+                message_editor::replies_after(&self.blocks, editing.seq),
+                p,
             ))
-            .when_some(editing.error.clone(), |card, error| {
-                card.child(div().text_size(px(12.5)).text_color(p.destructive).child(error))
-            })
-            .child(
-                h_flex()
-                    .justify_end()
-                    .gap(px(8.))
-                    .child(
-                        answer_button("side-edit-cancel", "Cancel", false, !busy, p)
-                            .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx))),
-                    )
-                    .child(
-                        answer_button(
-                            "side-edit-send",
-                            if busy { "Sending…" } else { "Save & send" },
-                            true,
-                            !busy && !empty && !running,
-                            p,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| this.send_edit(window, cx))),
-                    ),
-            )
             .into_any_element()
     }
 }

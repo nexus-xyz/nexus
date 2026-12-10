@@ -21,8 +21,15 @@ create table if not exists code_control_device_grants (
   scope text not null, owner text not null, device_id text not null,
   primary key(scope,owner,device_id)
 );
+create table if not exists code_control_revoked_devices (
+  scope text not null, owner text not null, device_id text not null,
+  primary key(scope,owner,device_id)
+);
 create table if not exists code_control_poll (
   thread_id text primary key, last_poll integer not null, last_lease integer not null default 0
+);
+create table if not exists code_control_gone (
+  sync_id text primary key, at integer not null
 );
 create table if not exists code_control_receipts (
   command_id text primary key, scope text not null, owner text not null, sync_id text not null,
@@ -83,47 +90,6 @@ pub(super) fn migrate(db: &rusqlite::Connection) -> Result<()> {
     })
 }
 
-/// Records approval and enables control in the same transaction as the invitation.
-pub(crate) fn control_grant_in(
-    tx: &rusqlite::Transaction<'_>,
-    scope: &str,
-    owner: &str,
-    device_id: &str,
-) -> Result<()> {
-    tx.execute(
-        "insert into code_control_pairing_mode(scope,owner,scoped) values(?1,?2,
-            not exists (select 1 from code_control_settings where scope=?1 and owner=?2 and enabled=1))
-         on conflict(scope,owner) do nothing",
-        params![scope, owner],
-    )
-    .map_err(sql)?;
-    tx.execute(
-        "insert into code_control_device_grants(scope,owner,device_id) values(?1,?2,?3)
-         on conflict(scope,owner,device_id) do nothing",
-        params![scope, owner, device_id],
-    )
-    .map_err(sql)?;
-    set_enabled_in(tx, scope, owner, true)
-}
-
-/// A phone approved through a connection code with no signed decision: Remote control turns on, in the same
-/// transaction as the invitation, and the phone is recorded as granted. It scopes nothing: every trusted device the
-/// switch allowed before still may. A later off by the person stays off.
-pub(crate) fn control_approved_in(
-    tx: &rusqlite::Transaction<'_>,
-    scope: &str,
-    owner: &str,
-    device_id: &str,
-) -> Result<()> {
-    tx.execute(
-        "insert into code_control_device_grants(scope,owner,device_id) values(?1,?2,?3)
-         on conflict(scope,owner,device_id) do nothing",
-        params![scope, owner, device_id],
-    )
-    .map_err(sql)?;
-    set_enabled_in(tx, scope, owner, true)
-}
-
 fn set_enabled_in(tx: &rusqlite::Transaction<'_>, scope: &str, owner: &str, enabled: bool) -> Result<()> {
     let previous: bool = tx
         .query_row(
@@ -163,22 +129,50 @@ fn set_enabled_in(tx: &rusqlite::Transaction<'_>, scope: &str, owner: &str, enab
 }
 
 impl Store {
-    pub(crate) fn control_grant(&self, identity: &Identity, device_id: &str) -> Result<()> {
+    /// A computer joined through a connection link (`Api::computer_join_allow`): see [`Store::control_grant_in`].
+    pub(crate) fn control_grant(&self, identity: &Identity, trust: DeviceTrust, device_id: &str) -> Result<()> {
         let tx = self.db.unchecked_transaction().map_err(sql)?;
-        control_grant_in(&tx, &identity.scope, &identity.user, device_id)?;
+        self.control_grant_in(&tx, identity, trust, device_id)?;
         tx.commit().map_err(sql)
     }
 
-    pub(crate) fn control_allows(&self, identity: &Identity, device_id: &str) -> Result<bool> {
-        self.db
-            .query_row(
-                "select exists (select 1 from code_control_settings where scope=?1 and owner=?2 and enabled=1)
-                and (not exists (select 1 from code_control_pairing_mode where scope=?1 and owner=?2 and scoped=1)
-                  or exists (select 1 from code_control_device_grants where scope=?1 and owner=?2 and device_id=?3))",
-                params![identity.scope, identity.user, device_id],
-                |r| r.get(0),
+    /// Grants `device_id` control and turns Remote control on, in `tx`: a computer joined through a connection link,
+    /// or a phone approved through a connection code. With Remote control off under `trust`, it scopes control to the
+    /// granted devices, so only `device_id` gains it. With it on, it scopes nothing: every device the switch allowed
+    /// still may, and a scope the person set (`set_granted_control`) stays. A grant lifts an earlier revoke here.
+    pub(crate) fn control_grant_in(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        identity: &Identity,
+        trust: DeviceTrust,
+        device_id: &str,
+    ) -> Result<()> {
+        let (scope, owner) = (&identity.scope, &identity.user);
+        if !self.control_enabled_in(identity, trust)? {
+            tx.execute(
+                "insert into code_control_pairing_mode(scope,owner,scoped) values(?1,?2,1)
+                 on conflict(scope,owner) do update set scoped=1",
+                params![scope, owner],
             )
-            .map_err(sql)
+            .map_err(sql)?;
+        }
+        tx.execute(
+            "insert into code_control_device_grants(scope,owner,device_id) values(?1,?2,?3)
+             on conflict(scope,owner,device_id) do nothing",
+            params![scope, owner, device_id],
+        )
+        .map_err(sql)?;
+        tx.execute(
+            "delete from code_control_revoked_devices where scope=?1 and owner=?2 and device_id=?3",
+            params![scope, owner, device_id],
+        )
+        .map_err(sql)?;
+        set_enabled_in(tx, scope, owner, true)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn control_allows(&self, identity: &Identity, device_id: &str) -> Result<bool> {
+        self.control_allows_in(identity, DeviceTrust::Approvals, device_id)
     }
 
     pub(crate) fn control_enabled(&self, identity: &Identity) -> Result<bool> {
@@ -194,21 +188,30 @@ impl Store {
     }
 
     /// Whether Remote control is on here under `trust`. Under approvals, the stored switch: off until the person turns
-    /// it on. Under Gateway's trust, on unless the person turned it off on this computer.
+    /// it on. Under Gateway's trust, the person's own choice on this computer: off until the person turns it on.
     pub(crate) fn control_enabled_in(&self, identity: &Identity, trust: DeviceTrust) -> Result<bool> {
         match trust {
             DeviceTrust::Approvals => self.control_enabled(identity),
-            DeviceTrust::Gateway => Ok(self.control_choice(identity)?.unwrap_or(true)),
+            DeviceTrust::Gateway => Ok(self.control_choice(identity)?.unwrap_or(false)),
         }
     }
 
-    /// Whether `device_id` may control this computer under `trust`. Under Gateway's trust, any of the person's trusted
-    /// devices may while Remote control is on: the backend opens a command only from one of them.
+    /// Whether `device_id` may control this computer under `trust`: Remote control is on, the device was not revoked
+    /// here, and it was granted if control is scoped. The backend opens a command only from one of the person's trusted
+    /// devices, so unscoped, any of them may.
     pub(crate) fn control_allows_in(&self, identity: &Identity, trust: DeviceTrust, device_id: &str) -> Result<bool> {
-        match trust {
-            DeviceTrust::Approvals => self.control_allows(identity, device_id),
-            DeviceTrust::Gateway => self.control_enabled_in(identity, trust),
+        if !self.control_enabled_in(identity, trust)? {
+            return Ok(false);
         }
+        self.db
+            .query_row(
+                "select (not exists (select 1 from code_control_pairing_mode where scope=?1 and owner=?2 and scoped=1)
+                  or exists (select 1 from code_control_device_grants where scope=?1 and owner=?2 and device_id=?3))
+                and not exists (select 1 from code_control_revoked_devices where scope=?1 and owner=?2 and device_id=?3)",
+                params![identity.scope, identity.user, device_id],
+                |r| r.get(0),
+            )
+            .map_err(sql)
     }
 
     /// The person's own choice on this computer, if they made one.
@@ -223,14 +226,15 @@ impl Store {
             .map_err(sql)
     }
 
-    /// Remote control scoped to the granted devices, as a phone's approval through the pairing preview scopes it: under
-    /// approvals, only a device in `code_control_device_grants` may control this computer. Turning it on keeps it scoped.
-    pub(crate) fn set_granted_control(&self, identity: &Identity, enabled: bool) -> Result<()> {
+    /// Remote control for `nexus devices serve`: under approvals, scoped to the granted devices, so only a device in
+    /// `code_control_device_grants` may control this computer. Under Gateway's trust, unscoped: any of the person's
+    /// trusted devices may, except one revoked here.
+    pub(crate) fn set_granted_control(&self, identity: &Identity, trust: DeviceTrust, enabled: bool) -> Result<()> {
         let tx = self.db.unchecked_transaction().map_err(sql)?;
         tx.execute(
-            "insert into code_control_pairing_mode(scope,owner,scoped) values(?1,?2,1)
-             on conflict(scope,owner) do update set scoped=1",
-            params![identity.scope, identity.user],
+            "insert into code_control_pairing_mode(scope,owner,scoped) values(?1,?2,?3)
+             on conflict(scope,owner) do update set scoped=excluded.scoped",
+            params![identity.scope, identity.user, trust == DeviceTrust::Approvals],
         )
         .map_err(sql)?;
         if self.control_enabled(identity)? != enabled || self.control_choice(identity)? != Some(enabled) {
@@ -251,15 +255,55 @@ impl Store {
         rows.collect::<rusqlite::Result<_>>().map_err(sql)
     }
 
-    /// Takes `device_id`'s grant back. Answers whether it had one.
+    /// Takes `device_id`'s grant back and revokes it here, in either trust: it may no longer control this computer until
+    /// it is granted again. Answers whether it had a grant.
     pub(crate) fn control_revoke(&self, identity: &Identity, device_id: &str) -> Result<bool> {
-        self.db
+        let tx = self.db.unchecked_transaction().map_err(sql)?;
+        let removed = tx
             .execute(
                 "delete from code_control_device_grants where scope=?1 and owner=?2 and device_id=?3",
                 params![identity.scope, identity.user, device_id],
             )
-            .map(|removed| removed > 0)
-            .map_err(sql)
+            .map_err(sql)?
+            > 0;
+        tx.execute(
+            "insert into code_control_revoked_devices(scope,owner,device_id) values(?1,?2,?3)
+             on conflict(scope,owner,device_id) do nothing",
+            params![identity.scope, identity.user, device_id],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)?;
+        Ok(removed)
+    }
+
+    /// Grants `device_id` control here again and lifts a revoke here, without touching the switch: `nexus devices phone
+    /// grant` under Gateway's trust. Remote control stays as the person left it.
+    pub(crate) fn control_regrant(&self, identity: &Identity, device_id: &str) -> Result<()> {
+        let tx = self.db.unchecked_transaction().map_err(sql)?;
+        tx.execute(
+            "insert into code_control_device_grants(scope,owner,device_id) values(?1,?2,?3)
+             on conflict(scope,owner,device_id) do nothing",
+            params![identity.scope, identity.user, device_id],
+        )
+        .map_err(sql)?;
+        tx.execute(
+            "delete from code_control_revoked_devices where scope=?1 and owner=?2 and device_id=?3",
+            params![identity.scope, identity.user, device_id],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)
+    }
+
+    /// The devices revoked on this computer, oldest first.
+    pub(crate) fn control_revoked(&self, identity: &Identity) -> Result<Vec<String>> {
+        let mut query = self
+            .db
+            .prepare("select device_id from code_control_revoked_devices where scope=?1 and owner=?2 order by rowid")
+            .map_err(sql)?;
+        let rows = query
+            .query_map(params![identity.scope, identity.user], |row| row.get(0))
+            .map_err(sql)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(sql)
     }
 
     pub(crate) fn set_control_enabled(&self, identity: &Identity, enabled: bool) -> Result<()> {
@@ -275,7 +319,8 @@ impl Store {
         tx.commit().map_err(sql)
     }
 
-    /// Poll idle and completed threads too. Bound each pass and rotate the oldest poll first.
+    /// Poll idle and completed threads too. Bound each pass and rotate the oldest poll first. A thread Gateway no
+    /// longer has ([`Store::control_gone`]) is never a target again.
     pub(crate) fn control_targets(&self, identity: &Identity) -> Result<Vec<Target>> {
         let mut statement = self
             .db
@@ -283,6 +328,7 @@ impl Store {
                 "select s.thread_id from session_sync_threads s join threads t on t.id=s.thread_id
              left join code_control_poll p on p.thread_id=s.thread_id
              where s.scope=?1 and s.owner=?2 and t.scope=s.scope and s.confirmed>0
+               and s.sync_id not in (select sync_id from code_control_gone)
              order by (coalesce(p.last_lease,0)>0),coalesce(p.last_poll,0),s.sync_id limit 4",
             )
             .map_err(sql)?;
@@ -303,6 +349,18 @@ impl Store {
         ).map(|_|()).map_err(sql)
     }
 
+    /// Gateway answered that it no longer has `target`'s thread (410, `session_sync::THREAD_GONE`): its lease is never
+    /// sent again. A deletion is final, so nothing clears the mark. It names Gateway's thread, not the local one.
+    pub(crate) fn control_gone(&self, target: &Target) -> Result<()> {
+        self.db
+            .execute(
+                "insert into code_control_gone(sync_id,at) values (?1,?2) on conflict(sync_id) do nothing",
+                params![target.sync_id, crate::now_ms()],
+            )
+            .map(|_| ())
+            .map_err(sql)
+    }
+
     pub(crate) fn control_unbound(&self, target: &Target) -> Result<bool> {
         self.db
             .query_row(
@@ -312,6 +370,7 @@ impl Store {
             )
             .optional()
             .map_err(sql)
+            // nosemgrep: rust-permissive-default -- a thread that never polled holds no lease; this grants nothing
             .map(|value| value.unwrap_or(true))
     }
 
@@ -479,21 +538,6 @@ impl Store {
     }
 }
 
-/// When each device last had something run on this computer, by any account, from the store file at `path`: read only,
-/// for a listing that names only the person's own devices (`nexus devices list`). Empty when the file has no record.
-pub fn devices_last_used(path: &std::path::Path) -> HashMap<String, i64> {
-    let read = || -> rusqlite::Result<HashMap<String, i64>> {
-        let db = rusqlite::Connection::open_with_flags(
-            path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        let mut query = db.prepare("select device_id,max(last_used) from code_control_devices group by device_id")?;
-        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        rows.collect()
-    };
-    read().unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -561,7 +605,7 @@ mod tests {
     }
 
     #[test]
-    fn under_gateway_trust_a_lease_is_no_choice_and_only_the_person_turns_it_off() {
+    fn under_gateway_trust_remote_control_is_off_until_the_person_turns_it_on() {
         let store = Store::in_memory().expect("store");
         let who = identity("gw|org");
         let target = Target {
@@ -574,10 +618,13 @@ mod tests {
         };
         let enabled = |trust| store.control_enabled_in(&who, trust).expect("enabled");
         assert!(!enabled(DeviceTrust::Approvals));
-        assert!(enabled(DeviceTrust::Gateway));
-        // A lease writes the switch off: that is no choice of the person's.
+        assert!(!enabled(DeviceTrust::Gateway), "Gateway's trust alone turns nothing on");
+        // A lease writes the switch off: that is no choice of the person's, and it stays off.
         store.control_leased(&target).expect("leased");
         assert!(!enabled(DeviceTrust::Approvals));
+        assert!(!enabled(DeviceTrust::Gateway));
+        store.set_control_enabled(&who, true).expect("on");
+        assert!(enabled(DeviceTrust::Approvals));
         assert!(enabled(DeviceTrust::Gateway));
         store.set_control_enabled(&who, false).expect("off");
         assert!(!enabled(DeviceTrust::Approvals));
@@ -587,81 +634,191 @@ mod tests {
         assert!(enabled(DeviceTrust::Gateway));
     }
 
-    #[test]
-    fn approving_a_phone_turns_remote_control_on_for_every_trusted_device_until_the_person_turns_it_off() {
-        let store = Store::in_memory().expect("store");
-        let who = identity("gw|org");
-        let approve = |device: &str| {
-            let tx = store.db.unchecked_transaction().expect("tx");
-            control_approved_in(&tx, &who.scope, &who.user, device).expect("approved");
-            tx.commit().expect("commit");
+    /// Accepts `phone` through a connection code, with signed decisions (the pairing preview) or without.
+    fn approve_phone(store: &Store, who: &Identity, trust: DeviceTrust, signed_decisions: bool, phone: &str) {
+        let waiting = crate::computer::InvitationRecord {
+            signed_decisions,
+            scope: crate::computer::Scope {
+                gateway: "gw".into(),
+                tenant_id: "org".into(),
+                person_id: "person".into(),
+            },
+            invite_id: format!("invite-{phone}"),
+            computer_id: "computer".into(),
+            inviter: "dev_desktop".into(),
+            expires_at: i64::MAX,
+            secret_hash: "hash".into(),
+            state: "approving".into(),
+            accepted: Some(phone.into()),
+            accepted_encryption: None,
+            accepted_signing: None,
+            accepted_request: Some("request".into()),
+            accepted_name: Some("Phone".into()),
         };
-        assert!(!store.control_enabled_in(&who, DeviceTrust::Approvals).expect("off"));
-        approve("dev_phone");
-        assert!(store.control_enabled_in(&who, DeviceTrust::Approvals).expect("on"));
-        assert_eq!(store.control_grants(&who).expect("grants"), ["dev_phone"]);
-        for device in ["dev_phone", "dev_other_trusted_phone"] {
-            assert!(
-                store
-                    .control_allows_in(&who, DeviceTrust::Approvals, device)
-                    .expect("allows"),
-                "{device}: the approval scoped nothing"
-            );
-        }
-        // The person's off sticks; a pass reading the switch never turns it back on.
-        store.set_control_enabled(&who, false).expect("off");
-        assert!(!store.control_enabled_in(&who, DeviceTrust::Approvals).expect("off"));
-        assert!(!store.control_enabled_in(&who, DeviceTrust::Gateway).expect("off"));
-        // A computer scoped to granted phones (`nexus devices serve`) lets the approved phone in, and no other.
-        store.set_granted_control(&who, true).expect("scoped on");
-        approve("dev_new_phone");
-        assert!(store.control_allows(&who, "dev_new_phone").expect("allows"));
-        assert!(!store.control_allows(&who, "dev_other_trusted_phone").expect("scoped"));
+        store
+            .phone_invitation_save(&who.scope, &who.user, &waiting)
+            .expect("saved");
+        let mut connected = waiting.clone();
+        connected.state = "connected".into();
+        assert!(
+            store
+                .phone_invitation_accept(&who.scope, &who.user, trust, &waiting, &connected)
+                .expect("accepted")
+        );
     }
 
     #[test]
-    fn a_connected_invitation_turns_remote_control_on_in_both_flows() {
-        for signed_decisions in [false, true] {
+    fn turning_remote_control_on_from_off_lets_in_only_the_devices_the_action_names() {
+        type Setup = fn(&Store, &Identity);
+        type Action = fn(&Store, &Identity, DeviceTrust);
+        let setups: [(&str, DeviceTrust, Setup); 3] = [
+            ("never on, under approvals", DeviceTrust::Approvals, |_, _| {}),
+            (
+                "turned off, under Gateway's trust",
+                DeviceTrust::Gateway,
+                |store, who| store.set_control_enabled(who, false).expect("off"),
+            ),
+            ("off with an unscoped mode row", DeviceTrust::Approvals, |store, who| {
+                store
+                    .set_granted_control(who, DeviceTrust::Gateway, false)
+                    .expect("unscoped off")
+            }),
+        ];
+        let actions: [(&str, Action, &[&str]); 5] = [
+            (
+                "joined through a link",
+                |store, who, trust| store.control_grant(who, trust, "dev_named").expect("granted"),
+                &["dev_named"],
+            ),
+            (
+                "phone approved",
+                |store, who, trust| approve_phone(store, who, trust, false, "dev_named"),
+                &["dev_named"],
+            ),
+            (
+                "phone approved in the preview",
+                |store, who, trust| approve_phone(store, who, trust, true, "dev_named"),
+                &["dev_named"],
+            ),
+            (
+                "`nexus devices serve` on",
+                |store, who, _| {
+                    store
+                        .set_granted_control(who, DeviceTrust::Approvals, true)
+                        .expect("on")
+                },
+                &[],
+            ),
+            (
+                "the person's switch on",
+                |store, who, _| store.set_control_enabled(who, true).expect("on"),
+                &["dev_named", "dev_other"],
+            ),
+        ];
+        for (setup, trust, prepare) in setups {
+            for (action, act, named) in actions {
+                let store = Store::in_memory().expect("store");
+                let who = identity("gw|org");
+                prepare(&store, &who);
+                assert!(!store.control_enabled_in(&who, trust).expect("off"), "{setup}");
+                act(&store, &who, trust);
+                assert!(store.control_enabled_in(&who, trust).expect("on"), "{setup}, {action}");
+                for device in ["dev_named", "dev_other"] {
+                    assert_eq!(
+                        store.control_allows_in(&who, trust, device).expect("allows"),
+                        named.contains(&device),
+                        "{setup}, {action}: {device}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_revoked_device_loses_control_here_in_either_trust_until_granted_again() {
+        for trust in [DeviceTrust::Approvals, DeviceTrust::Gateway] {
             let store = Store::in_memory().expect("store");
             let who = identity("gw|org");
-            let waiting = crate::computer::InvitationRecord {
-                signed_decisions,
-                scope: crate::computer::Scope {
-                    gateway: "gw".into(),
-                    tenant_id: "org".into(),
-                    person_id: "person".into(),
-                },
-                invite_id: "invite".into(),
-                computer_id: "computer".into(),
-                inviter: "dev_desktop".into(),
-                expires_at: i64::MAX,
-                secret_hash: "hash".into(),
-                state: "approving".into(),
-                accepted: Some("dev_phone".into()),
-                accepted_encryption: None,
-                accepted_signing: None,
-                accepted_request: Some("request".into()),
-                accepted_name: Some("Phone".into()),
-            };
-            store
-                .phone_invitation_save(&who.scope, &who.user, &waiting)
-                .expect("saved");
-            assert!(!store.control_enabled(&who).expect("off"), "{signed_decisions}");
-            let mut connected = waiting.clone();
-            connected.state = "connected".into();
+            let allows = |device| store.control_allows_in(&who, trust, device).expect("allows");
+            // On for every trusted device, and the phone approved on top.
+            store.set_control_enabled(&who, true).expect("on");
+            approve_phone(&store, &who, trust, true, "dev_phone");
+            assert!(allows("dev_phone") && allows("dev_other"), "{trust:?}");
             assert!(
-                store
-                    .phone_invitation_accept(&who.scope, &who.user, &waiting, &connected)
-                    .expect("accepted")
+                store.control_revoke(&who, "dev_phone").expect("revoked"),
+                "{trust:?}: had a grant"
             );
-            assert!(store.control_enabled(&who).expect("on"), "{signed_decisions}");
-            assert!(store.control_allows(&who, "dev_phone").expect("phone"));
-            // The stable flow scopes nothing; the preview scopes control to the phones it approved.
-            assert_eq!(
-                store.control_allows(&who, "dev_other_phone").expect("other"),
-                !signed_decisions
+            assert!(!allows("dev_phone"), "{trust:?}");
+            assert!(allows("dev_other"), "{trust:?}: only the revoked device loses control");
+            // A device with no grant is revoked here too.
+            assert!(
+                !store.control_revoke(&who, "dev_other").expect("revoked"),
+                "{trust:?}: no grant"
             );
+            assert!(!allows("dev_other"), "{trust:?}");
+            // Neither the switch nor `nexus devices serve` lets a revoked device back in.
+            store.set_control_enabled(&who, false).expect("off");
+            store.set_control_enabled(&who, true).expect("on");
+            store.set_granted_control(&who, trust, true).expect("serve");
+            assert!(!allows("dev_phone") && !allows("dev_other"), "{trust:?}");
+            // A new grant does: the device joined again.
+            store.control_grant(&who, trust, "dev_phone").expect("granted");
+            assert!(allows("dev_phone"), "{trust:?}");
+            assert!(!allows("dev_other"), "{trust:?}");
         }
+    }
+
+    #[test]
+    fn a_regrant_lifts_a_revoke_here_and_leaves_the_switch_as_it_was() {
+        for trust in [DeviceTrust::Approvals, DeviceTrust::Gateway] {
+            let store = Store::in_memory().expect("store");
+            let who = identity("gw|org");
+            let allows = |device| store.control_allows_in(&who, trust, device).expect("allows");
+            store.set_granted_control(&who, trust, true).expect("serve");
+            store.control_revoke(&who, "dev_phone").expect("revoked");
+            store.control_revoke(&who, "dev_other").expect("revoked");
+            assert_eq!(
+                store.control_revoked(&who).expect("revoked"),
+                ["dev_phone", "dev_other"]
+            );
+            store.control_regrant(&who, "dev_phone").expect("regranted");
+            assert!(allows("dev_phone"), "{trust:?}: granted again, under a scope too");
+            assert!(!allows("dev_other"), "{trust:?}: only the named device");
+            assert_eq!(store.control_revoked(&who).expect("revoked"), ["dev_other"]);
+            assert_eq!(store.control_grants(&who).expect("grants"), ["dev_phone"]);
+            // Off stays off: a regrant turns nothing on.
+            store.set_control_enabled(&who, false).expect("off");
+            store.control_regrant(&who, "dev_other").expect("regranted");
+            assert!(!store.control_enabled_in(&who, trust).expect("off"), "{trust:?}");
+            assert!(!allows("dev_other"), "{trust:?}");
+            assert!(store.control_revoked(&who).expect("revoked").is_empty());
+        }
+    }
+
+    #[test]
+    fn an_approval_with_remote_control_on_scopes_nothing_and_keeps_a_chosen_scope() {
+        for trust in [DeviceTrust::Approvals, DeviceTrust::Gateway] {
+            let store = Store::in_memory().expect("store");
+            let who = identity("gw|org");
+            let allows = |device| store.control_allows_in(&who, trust, device).expect("allows");
+            // Remote control on, for every trusted device, before a new phone pairs.
+            store.set_control_enabled(&who, true).expect("on");
+            approve_phone(&store, &who, trust, true, "dev_new_phone");
+            assert!(allows("dev_new_phone") && allows("dev_trusted_phone"), "{trust:?}");
+            assert_eq!(store.control_grants(&who).expect("grants"), ["dev_new_phone"]);
+            // The person's off sticks; a pass reading the switch never turns it back on.
+            store.set_control_enabled(&who, false).expect("off");
+            assert!(!store.control_enabled_in(&who, trust).expect("off"), "{trust:?}");
+        }
+        // Scoped on purpose (`nexus devices serve` under approvals): an approval lets the new phone in, and no other.
+        let store = Store::in_memory().expect("store");
+        let who = identity("gw|org");
+        store
+            .set_granted_control(&who, DeviceTrust::Approvals, true)
+            .expect("scoped");
+        approve_phone(&store, &who, DeviceTrust::Approvals, false, "dev_phone");
+        assert!(store.control_allows(&who, "dev_phone").expect("granted"));
+        assert!(!store.control_allows(&who, "dev_trusted_phone").expect("still scoped"));
     }
 
     #[test]
@@ -718,24 +875,6 @@ mod tests {
     }
 
     #[test]
-    fn a_listing_reads_each_devices_last_use_from_the_file_alone() {
-        let root = std::env::temp_dir().join(format!("nexus-control-used-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).expect("folder");
-        let path = root.join("workbench.sqlite3");
-        assert!(devices_last_used(&path).is_empty(), "no file");
-        let store = Store::open(&path).expect("store");
-        store
-            .control_used(&identity("gw|a"), "dev_phone", None, 5)
-            .expect("used");
-        store
-            .control_used(&identity("gw|b"), "dev_phone", None, 9)
-            .expect("used");
-        drop(store);
-        assert_eq!(devices_last_used(&path), HashMap::from([("dev_phone".to_string(), 9)]));
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
     fn a_file_from_before_the_choices_keeps_every_off_and_only_an_untouched_computer_reads_on() {
         let root = std::env::temp_dir().join(format!("nexus-control-choices-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).expect("folder");
@@ -762,8 +901,8 @@ mod tests {
             );
             assert!(!enabled(off, DeviceTrust::Approvals), "{off}");
         }
-        // A computer with no row at all was never touched: Gateway's default.
-        assert!(enabled("never", DeviceTrust::Gateway) && !enabled("never", DeviceTrust::Approvals));
+        // A computer with no row at all was never touched: off until the person turns it on.
+        assert!(!enabled("never", DeviceTrust::Gateway) && !enabled("never", DeviceTrust::Approvals));
         drop(store);
         // Opening it again changes no choice, and a new one sticks.
         let store = Store::open(&path).expect("reopened");
@@ -775,7 +914,7 @@ mod tests {
                 .control_enabled_in(&identity(scope), DeviceTrust::Gateway)
                 .expect("enabled")
         };
-        assert!(enabled("leased") && !enabled("off") && enabled("never"));
+        assert!(enabled("leased") && !enabled("off") && !enabled("never"));
         let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -2,6 +2,11 @@
 //! Each activity that holds the computer awake ([`awake::Hold`]) is read here: turns, background tasks, owed parent
 //! turns, linked sessions and wake-ups. Settings › Keep awake chooses which count and for how long ([`gate`]). An
 //! unknown service state never declares work finished.
+//!
+//! Remote control has its own rule (LINK.md, Reliability): while it is on, any agent turn here holds the computer, even
+//! with the switch above off, so a phone's turn is not cut by idle sleep. "Keep this computer awake while Remote control
+//! is on" holds it the whole time Remote control is on; on a laptop, only while on power. Only idle sleep is blocked:
+//! a sleep the person asks for still happens.
 
 use crate::ui::format::duration_hours_minutes;
 use std::sync::{
@@ -23,6 +28,8 @@ pub(crate) use gate::Kept;
 const POLL: Duration = Duration::from_secs(2);
 const GRACE: Duration = Duration::from_secs(5);
 const RETRY: Duration = Duration::from_secs(30);
+/// How often the worker reads whether Remote control is on and whether the computer runs on power.
+const REMOTE_READ: Duration = Duration::from_secs(15);
 
 static WORKER: OnceLock<mpsc::Sender<Command>> = OnceLock::new();
 static STATUS: Mutex<Status> = Mutex::new(Status {
@@ -30,6 +37,7 @@ static STATUS: Mutex<Status> = Mutex::new(Status {
     kept: Vec::new(),
     error: None,
     sessions: std::collections::BTreeMap::new(),
+    remote_control: false,
 });
 /// Counts the changes of what holds the computer, for the views that show it (`version`).
 static VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -54,6 +62,8 @@ pub(crate) struct Status {
     pub error: Option<String>,
     /// The sessions with their own choice, as the worker applies them.
     pub sessions: gate::Sessions,
+    /// Remote control's rule holds the computer awake now.
+    pub remote_control: bool,
 }
 
 pub(crate) fn status() -> Status {
@@ -102,6 +112,8 @@ struct Choices {
     enabled: bool,
     options: KeepAwake,
     sessions: gate::Sessions,
+    /// "Keep this computer awake while Remote control is on".
+    remote_control: bool,
 }
 
 impl Choices {
@@ -110,8 +122,93 @@ impl Choices {
             enabled: settings.keeps_awake(),
             options: settings.keep_awake_options(),
             sessions: settings.keep_awake_sessions.clone(),
+            remote_control: settings.keeps_awake_for_remote_control(),
         }
     }
+}
+
+/// Whether Remote control is on, and whether the computer runs on power, as last read.
+#[derive(Debug, Clone, Copy, Default)]
+struct Remote {
+    on: bool,
+    on_power: bool,
+}
+
+impl Remote {
+    fn read(engine: Option<&Engine>) -> Remote {
+        let on = engine.is_some_and(|engine| {
+            crate::code_run::runtime().block_on(async {
+                tokio::time::timeout(Duration::from_secs(3), engine.code_control())
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .is_some_and(|settings| settings.available && settings.enabled)
+            })
+        });
+        Remote {
+            on,
+            on_power: on && on_power(),
+        }
+    }
+}
+
+/// Remote control's rule: Some(true) when it holds the computer now. While Remote control is on, any agent turn here
+/// holds it; with the setting on, Remote control itself does, on a laptop only while on power. None: no turn could be
+/// read, and nothing else says.
+fn remote_holds(remote: Remote, setting: bool, reads: Option<&[gate::Read]>) -> Option<bool> {
+    if !remote.on {
+        return Some(false);
+    }
+    if setting && remote.on_power {
+        return Some(true);
+    }
+    reads.map(|reads| {
+        reads
+            .iter()
+            .any(|read| !read.remote && read.hold.activity == Activity::Turn)
+    })
+}
+
+/// Whether the computer runs on power: a desktop always does; a laptop while plugged in. Unknown counts as on power.
+fn on_power() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        // `pmset -g batt`: "Now drawing from 'AC Power'" or "'Battery Power'".
+        std::process::Command::new("/usr/bin/pmset")
+            .args(["-g", "batt"])
+            .output()
+            .ok()
+            .map(|output| !String::from_utf8_lossy(&output.stdout).contains("'Battery Power'"))
+            .unwrap_or(true)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux_on_power(std::path::Path::new("/sys/class/power_supply"))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        true
+    }
+}
+
+/// Linux: on power unless a battery discharges and no mains supply is online.
+#[cfg(any(target_os = "linux", test))]
+fn linux_on_power(dir: &std::path::Path) -> bool {
+    let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap_or_default().trim().to_string();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return true;
+    };
+    let mut mains_online = false;
+    let mut discharging = false;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        match read(path.join("type")).as_str() {
+            "Mains" if read(path.join("online")) == "1" => mains_online = true,
+            "Battery" if read(path.join("status")) == "Discharging" => discharging = true,
+            _ => {}
+        }
+    }
+    mains_online || !discharging
 }
 
 pub fn configure(settings: &Settings) {
@@ -131,7 +228,7 @@ pub(crate) fn describe(kept: &Kept, now: i64) -> String {
         (Activity::Wakeup, _) => "A wake-up".into(),
         (Activity::Subagent, "") => "A background sub-agent".into(),
         (Activity::Subagent, title) => format!("Sub-agent {title}"),
-        (Activity::Linked, _) => "Waiting on linked sessions".into(),
+        (Activity::Linked, _) => "Waiting on subsessions".into(),
     };
     let session = match hold.session.trim() {
         "" => String::new(),
@@ -256,6 +353,8 @@ fn run(rx: mpsc::Receiver<Command>, mut choices: Choices) {
     let mut controller = Controller::default();
     let mut gate = gate::Gate::default();
     let mut kept: Vec<Kept> = Vec::new();
+    let mut remote = Remote::default();
+    let mut remote_read: Option<Instant> = None;
     loop {
         let command = rx.recv_timeout(POLL);
         match command {
@@ -272,9 +371,19 @@ fn run(rx: mpsc::Receiver<Command>, mut choices: Choices) {
             Ok(Command::Sleep) => gate.sleep(&kept),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
+        if remote_read.is_none_or(|at| at.elapsed() >= REMOTE_READ) {
+            remote = Remote::read(engine.as_ref());
+            remote_read = Some(Instant::now());
+        }
         let enabled = choices.enabled;
+        let reads = if enabled || remote.on {
+            holds(engine.as_ref())
+        } else {
+            Some(Vec::new())
+        };
+        let remote_busy = remote_holds(remote, choices.remote_control, reads.as_deref());
         let busy = if enabled {
-            holds(engine.as_ref()).map(|reads| {
+            reads.map(|reads| {
                 kept = gate.apply(reads, &choices.options, &choices.sessions, nexus_workbench::now_ms());
                 !kept.is_empty()
             })
@@ -282,8 +391,15 @@ fn run(rx: mpsc::Receiver<Command>, mut choices: Choices) {
             kept.clear();
             Some(false)
         };
+        let busy = match (busy, remote_busy) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (Some(false), Some(false)) => Some(false),
+            _ => None,
+        };
         let display = choices.options.display;
-        let result = controller.update(Instant::now(), enabled, busy, || NativeGuard::acquire(display));
+        let result = controller.update(Instant::now(), enabled || remote.on, busy, || {
+            NativeGuard::acquire(display)
+        });
         let mut status = STATUS.lock().unwrap_or_else(|p| p.into_inner());
         let shown = if controller.guard.is_some() {
             kept.clone()
@@ -291,16 +407,22 @@ fn run(rx: mpsc::Receiver<Command>, mut choices: Choices) {
             Vec::new()
         };
         let keys = |kept: &[Kept]| kept.iter().map(|kept| kept.hold.key()).collect::<Vec<_>>();
-        if status.on != enabled || keys(&status.kept) != keys(&shown) || status.sessions != choices.sessions {
+        let for_remote = controller.guard.is_some() && remote_busy == Some(true);
+        if status.on != enabled
+            || keys(&status.kept) != keys(&shown)
+            || status.sessions != choices.sessions
+            || status.remote_control != for_remote
+        {
             VERSION.fetch_add(1, Ordering::SeqCst);
         }
         status.on = enabled;
         status.kept = shown;
         status.sessions = choices.sessions.clone();
+        status.remote_control = for_remote;
         if let Err(error) = result {
             log::warn!("keep awake: {error}");
             status.error = Some(error);
-        } else if controller.guard.is_some() || !enabled || busy == Some(false) {
+        } else if controller.guard.is_some() || !(enabled || remote.on) || busy == Some(false) {
             status.error = None;
         }
     }
@@ -527,6 +649,61 @@ mod tests {
         assert!(active(&summary));
         summary.status = ThreadStatus::Idle;
         assert!(!active(&summary));
+    }
+
+    #[test]
+    fn remote_control_holds_for_a_turn_and_by_its_setting_on_power() {
+        let read = |activity, remote| gate::Read {
+            hold: Hold {
+                thread: "t".into(),
+                session: String::new(),
+                activity,
+                title: String::new(),
+                since: None,
+                until: None,
+            },
+            remote,
+        };
+        let on = Remote {
+            on: true,
+            on_power: true,
+        };
+        let battery = Remote {
+            on: true,
+            on_power: false,
+        };
+        let turn = [read(Activity::Turn, false)];
+        let command = [read(Activity::Command, false)];
+        let elsewhere = [read(Activity::Turn, true)];
+        assert_eq!(
+            remote_holds(Remote::default(), true, Some(&turn)),
+            Some(false),
+            "Remote control off"
+        );
+        assert_eq!(remote_holds(battery, false, Some(&turn)), Some(true), "a turn holds");
+        assert_eq!(remote_holds(battery, false, Some(&command)), Some(false), "only turns");
+        assert_eq!(remote_holds(battery, false, Some(&elsewhere)), Some(false), "only here");
+        assert_eq!(remote_holds(battery, false, None), None, "unknown");
+        assert_eq!(remote_holds(on, true, Some(&[])), Some(true), "the setting, on power");
+        assert_eq!(remote_holds(battery, true, Some(&[])), Some(false), "not on battery");
+    }
+
+    #[test]
+    fn linux_power_reads_its_supplies() {
+        let dir = std::env::temp_dir().join(format!("nexus-power-{}", std::process::id()));
+        let supply = |name: &str, files: &[(&str, &str)]| {
+            let path = dir.join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            for (file, text) in files {
+                std::fs::write(path.join(file), text).unwrap();
+            }
+        };
+        assert!(linux_on_power(&dir), "no supplies: a desktop");
+        supply("BAT0", &[("type", "Battery\n"), ("status", "Discharging\n")]);
+        assert!(!linux_on_power(&dir));
+        supply("AC", &[("type", "Mains\n"), ("online", "1\n")]);
+        assert!(linux_on_power(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

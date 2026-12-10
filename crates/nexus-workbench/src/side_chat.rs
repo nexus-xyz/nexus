@@ -3,7 +3,9 @@
 //! worktree of its own, shown beside the session and never in the sidebar. The session keeps running meanwhile.
 //!
 //! Because both work in one folder, a side chat:
-//! - starts in the session's permission mode, and its agent is told it is a side chat;
+//! - runs in Plan only ([`MODE`]), whatever its session's mode: it reads and answers, and never changes files or runs
+//!   commands. Its mode can't change, and every ask its agent makes is refused at once ([`ASK_REFUSED`]), so it never
+//!   waits for an approval. Its agent is told it is a side chat;
 //! - is titled from its first message until its agent names it ([`Workbench::title_side_chat`]);
 //! - keeps no checkpoints, so it shows no per-turn changes and reverts no files: restoring the shared folder would
 //!   undo the session's own work. T3 Code's side chats do the same;
@@ -13,7 +15,7 @@
 //! queued behind the session's running turn, never interrupting it. Closing one the person never wrote in deletes it
 //! ([`Workbench::close_side_chat`]); deleting the session deletes its side chats (`delete_thread`).
 
-use crate::event::{StoredEvent, ThreadStatus, ThreadSummary, WbEvent};
+use crate::event::{PermissionMode, StoredEvent, ThreadStatus, ThreadSummary, WbEvent};
 use crate::store::ThreadRecord;
 use crate::{
     Emit, Result, Workbench, conversation, copied_until, forks_at_end, mentions, now_ms, said_of, short_id, title_of,
@@ -23,14 +25,28 @@ use crate::{
 /// `/btw`, `/side` and the side pane's "Side chat" for a machine without it.
 pub const FEATURE: &str = "side-chats";
 
+/// What a core whose side chats are read-only says in its features. A client that promises a read-only side chat
+/// (Gateway, for the web app) opens one only on a machine that says it.
+pub const READ_ONLY_FEATURE: &str = "side-chats-read-only";
+
+/// The one permission mode a side chat runs in: Plan only, each agent's read-only setting.
+pub const MODE: PermissionMode = PermissionMode::Plan;
+
+/// Why a side chat's mode can't change.
+pub const MODE_REFUSED: &str = "A side chat only reads: it stays in Plan only.";
+
+/// What a side chat's agent is told when it asks to run something.
+pub const ASK_REFUSED: &str = "This is a side chat: it only reads. Answer from what you can read, and describe any \
+change in words instead of making it.";
+
 /// The title a side chat starts with, until its first message titles it.
 pub const TITLE: &str = "Side chat";
 
 /// What a side chat's agent is told ahead of its first message: what it is, and that the session may be changing the
 /// same files.
 const NOTE: &str = "(Note from the Nexus app: this is a side chat. The person is asking about the session it was \
-opened from, which may still be working in this same folder. Answer what they ask. Do not change files or run commands \
-that change them unless the person asks you to.)\n\n";
+opened from, which may still be working in this same folder. Answer what they ask. You can read, but you cannot change \
+files or run commands here: describe a change in words instead.)\n\n";
 
 /// What a side chat's agent is told first: [`NOTE`], and when it can't go on from the session's own conversation (a
 /// turn is running there), what was said up to the session's last finished turn.
@@ -100,8 +116,7 @@ impl Workbench {
                 title: TITLE.into(),
                 agent: s.agent,
                 model: s.model.clone(),
-                // The session's own permissions: a side chat asks only what its session would ask.
-                permission_mode: s.permission_mode,
+                permission_mode: MODE,
                 effort: s.effort,
                 fast: false,
                 via: s.via,
@@ -123,6 +138,7 @@ impl Workbench {
                 pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
+                started_mode: None,
                 parent_thread_id: None,
                 source_thread_id: Some(s.id.clone()),
                 side_chat: true,
@@ -143,6 +159,7 @@ impl Workbench {
                 background_total: 0,
                 wake: None,
                 at_depth_limit: false,
+                opencode_mcp_reads: None,
                 handoff_from: None,
                 limited: None,
                 aside: Default::default(),
@@ -162,8 +179,7 @@ impl Workbench {
             .count();
         let notice = WbEvent::Notice {
             text: format!(
-                "Side chat on \"{}\" after {turn_count} {}. It works in the session's folder, with the session's \
-                 permissions.",
+                "Side chat on \"{}\" after {turn_count} {}. It reads the session's folder and changes nothing.",
                 s.title,
                 if turn_count == 1 { "turn" } else { "turns" }
             ),
@@ -177,6 +193,16 @@ impl Workbench {
             self.inner.host.emit(Emit::Thread(Box::new(record.summary.clone())));
         }
         Ok(record.summary)
+    }
+
+    /// `record` in [`MODE`] when it is a side chat: one made before side chats were read-only kept its session's mode.
+    /// Saved, so the mode shown is the one it runs in.
+    pub(crate) fn side_chat_read_only(&self, record: ThreadRecord) -> Result<ThreadRecord> {
+        if !record.summary.side_chat || record.summary.permission_mode == MODE {
+            return Ok(record);
+        }
+        self.change(&record.summary.id, |record| record.summary.permission_mode = MODE)?;
+        self.record(&record.summary.id)
     }
 
     /// Closes side chat `side_id`: deleted when the person never wrote in it and its agent is not running, kept

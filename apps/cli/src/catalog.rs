@@ -1037,6 +1037,10 @@ pub fn help_groups() -> Vec<HelpGroup> {
                 "Your cloud machines: which run, why one sleeps; put one to sleep",
             ),
             (
+                "notices [list|dismiss|send|history|withdraw|switch]",
+                "Notices from Nexus: an update to install, a service that is degraded; read and dismiss them",
+            ),
+            (
                 "notifications [list|read|done|kinds]",
                 "Your inbox: what needs your attention in this organization; mark an item read or done",
             ),
@@ -1167,10 +1171,6 @@ const ENVIRONMENT: &[(&str, &str)] = &[
         "NEXUS_ANTIGRAVITY_AUTH",
         "subscription, its only route: the route nexus agy takes in this shell (Antigravity runs on your Google AI plan)",
     ),
-    (
-        "NEXUS_CURSOR_AUTH",
-        "subscription: run nexus cursor-agent on your Cursor plan",
-    ),
     #[cfg(feature = "grok")]
     ("NEXUS_GROK_AUTH", "subscription: run nexus grok on your Grok plan"),
     (
@@ -1199,6 +1199,47 @@ const ENVIRONMENT: &[(&str, &str)] = &[
 
 /// What a flag means, by command (`"team create --level"`), then by name.
 const FLAG_TEXT: &[(&str, &str)] = &[
+    ("notices --title", "The notice's first line, at most 80 characters"),
+    ("notices --message", "What to do or know, at most 280 characters"),
+    (
+        "notices --url",
+        "A link the notice opens: https, on nexus.inc or this project's GitHub repository",
+    ),
+    (
+        "notices --ends",
+        "When the notice stops: a time from now such as 7d or 12h, or an ISO time",
+    ),
+    (
+        "notices --starts",
+        "When the notice starts, as an ISO time (default: now)",
+    ),
+    (
+        "notices --reason",
+        "Why: kept with the notice, the withdrawal or the switch, for staff to read later",
+    ),
+    ("notices --severity", "info, warning or critical (default: warning)"),
+    (
+        "notices --surface",
+        "Who sees it: cli, desktop or both, comma-separated (default: cli)",
+    ),
+    (
+        "notices --channel",
+        "Only these release channels, comma-separated (default: every channel)",
+    ),
+    ("notices --from", "Only from this version up"),
+    (
+        "notices --below",
+        "Only below this version; a block lets this version through",
+    ),
+    (
+        "notices --orgs",
+        "Only these organizations, by id, comma-separated (default: everyone)",
+    ),
+    (
+        "notices --block",
+        "Refuse the versions below --below until they update; critical and one surface only",
+    ),
+    ("notices --dry-run", "Check the notice and show it, and send nothing"),
     ("memory --repo", "Choose the repository whose notes to use"),
     (
         "memory list --all",
@@ -1842,6 +1883,23 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     ),
     ("sessions name --clear", "Remove the session's name"),
     (
+        "sessions start --cloud",
+        "Start a headless cloud session through Gateway, signed in, not in Nexus for desktop",
+    ),
+    (
+        "sessions start --repo",
+        "With --cloud: the GitHub repository its machine clones, owner/name; default: none",
+    ),
+    ("sessions start --title", "With --cloud: the session's title"),
+    (
+        "sessions start --idempotency-key",
+        "With --cloud: names the session, so the same start again answers the same session; default: a new key",
+    ),
+    (
+        "sessions start --wait",
+        "With --cloud: wait until the session runs, stops or fails (exit 1 when it fails)",
+    ),
+    (
         "codex --team",
         "The team this session's spend goes to (also NEXUS_TEAM)",
     ),
@@ -1900,13 +1958,6 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     ),
     #[cfg(feature = "grok")]
     ("grok --model", "Grok's own model ID"),
-    ("cursor-agent --json", "A JSON summary on stdout when Cursor exits"),
-    ("cursor-agent --subscription", "Run on your Cursor plan"),
-    (
-        "cursor-agent --team",
-        "The team this session is attributed to (also NEXUS_TEAM)",
-    ),
-    ("cursor-agent --model", "Cursor's own model flag"),
     (
         "slack channel bind --team",
         "The team the channel's calls go to, by slug or id (a lead: a team they lead or one under it)",
@@ -2791,6 +2842,24 @@ pub fn command_catalog(version: &str) -> Value {
             flags: Some(vec![]),
             after: vec![(
                 "subcommands",
+                subcommands(merge_rows("notices", crate::notices::NOTICE_COMMANDS)),
+            )],
+            ..lit(
+                "notices",
+                "nexus notices [list|dismiss|send|history|withdraw|switch] [<id>]",
+                "Notices from Nexus to people who use the CLI and the desktop app: an update to install, a service that is degraded, an action needed. They show once after a command. Read and dismiss them; Nexus staff send, withdraw and switch them",
+                &[
+                    "nexus notices",
+                    "nexus notices dismiss ntc_…",
+                    "nexus notices send --title \"Update now\" --message \"This version fixes sign-in.\" --ends 7d --reason \"Fix for sign-in\" --dry-run",
+                    "nexus notices switch off --reason \"Wrong notice live\"",
+                ],
+            )
+        }),
+        command(Literal {
+            flags: Some(vec![]),
+            after: vec![(
+                "subcommands",
                 subcommands(merge_rows("notifications", crate::notifications::NOTIFICATION_COMMANDS)),
             )],
             ..lit(
@@ -2965,13 +3034,14 @@ pub fn command_catalog(version: &str) -> Value {
         )],
         ..lit(
             "agent",
-            "nexus agent <ask|chat> [options]",
-            "Nexus, the same one as @nexus in Slack, with its memory and saved model. It never runs a write: it prints the Nexus UI page where you approve one. Needs NEXUS_AGENTS_API_URL, the agent API's address. Any other nexus agent command is nexus agents",
+            "nexus agent <ask|chat|pause|resume|trust> [options]",
+            "Nexus, the same one as @nexus in Slack, with its memory and saved model. An ask never runs a write: it prints the Nexus UI page where you approve one. Needs NEXUS_AGENTS_API_URL, the agent API's address. Any other nexus agent command is nexus agents",
             &[
                 "nexus agent ask \"What did I decide about the launch?\"",
                 "nexus agent ask --conversation <id> \"And the date?\"",
                 "nexus agent chat",
                 "nexus agent ask \"Summarize my week\" --json",
+                "nexus agent trust set ana@example.com replies",
             ],
         )
     }));
@@ -3028,10 +3098,11 @@ pub fn command_catalog(version: &str) -> Value {
         ..lit(
             "sessions",
             "nexus sessions [list|show|wait|start|send|stop|name|connect|disconnect|mcp] [--json]",
-            "List, start, read, name, message, wait for or stop local Code sessions from a script or another agent. Turn on Outside access in the app first. Each client asks once.",
+            "List, start, read, name, message, wait for or stop local Code sessions from a script or another agent. Turn on Outside access in the app first. Each client asks once. start --cloud starts a headless cloud session through Gateway instead, signed in.",
             &[
                 "nexus sessions list",
                 "nexus sessions start --project . \"Find why the tests are slow\"",
+                "nexus sessions start --cloud --repo acme/web --agent claude \"Find why the tests are slow\" --wait",
                 "nexus sessions send <id> \"Now fix it\"",
                 "nexus sessions show <id>",
                 "nexus sessions wait <id>",
@@ -3169,7 +3240,6 @@ mod tests {
                 "Codex through Nexus Gateway, or on your ChatGPT plan (--subscription)",
             ),
             ("agy [args]", "Antigravity on your Google AI plan"),
-            ("cursor-agent [args]", "Cursor on your Cursor plan"),
         ] {
             assert!(rows.iter().any(|row| row.0 == usage && row.1 == text), "{usage}");
         }
@@ -3178,20 +3248,6 @@ mod tests {
             rows.iter()
                 .any(|row| row.0 == "grok [args]" && row.1 == "Grok on your Grok plan")
         );
-    }
-
-    #[test]
-    fn cursor_launcher_is_subscription_only() {
-        assert!(crate::agents::launch_available(Agent::Cursor));
-        let catalog = command_catalog("0.0.0");
-        let commands = catalog["commands"].as_array().expect("commands");
-        let cursor = commands
-            .iter()
-            .find(|entry| entry["name"] == "cursor-agent")
-            .expect("Cursor launcher");
-        let flags = cursor["flags"].as_array().expect("flags");
-        assert!(flags.iter().any(|entry| entry["name"] == "--subscription"));
-        assert!(flags.iter().all(|entry| entry["name"] != "--api"));
     }
 
     #[test]

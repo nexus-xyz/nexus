@@ -77,6 +77,7 @@ impl Workbench {
                 pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
+                started_mode: None,
                 parent_thread_id: None,
                 source_thread_id: None,
                 side_chat: false,
@@ -97,6 +98,7 @@ impl Workbench {
                 background_total: 0,
                 wake: None,
                 at_depth_limit: false,
+                opencode_mcp_reads: None,
                 handoff_from: None,
                 limited: None,
                 aside: Default::default(),
@@ -135,6 +137,12 @@ impl Workbench {
     /// and leaves the transcript's mark where it is.
     pub fn cli_events(&self, thread: &str, events: &[(i64, WbEvent)]) -> Result<()> {
         self.store().cli_events(thread, events)?;
+        // The person may be waiting for these: they go up at once, whatever the upload gap.
+        if !events.is_empty() {
+            self.inner
+                .session_sync_urgent
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
         self.cli_logged(events);
         Ok(())
     }

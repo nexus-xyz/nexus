@@ -1,25 +1,26 @@
 import type { ChatSessionSummary } from "@nexus/kit";
+import * as Clipboard from "expo-clipboard";
 import { Stack, router, useFocusEffect, useIsFocused, type Href } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
 import { ActivityIndicator, Platform, Pressable, ScrollView, SectionList, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { spokenAgo } from "@/ago";
-import { useCore, useStored } from "@/auth";
+import { useAuth, useCore, useStored } from "@/auth";
 import { ChatMenu } from "@/chat-menu";
 import type { DrawerOrganization } from "@/drawer-organization";
-import { CLOUD_ON } from "@/cloud-on";
 import { CONFIRM_HREF, confirmLabel, UNCONFIRMED_TEXT } from "@/code-sessions";
-import { cloudHref } from "@/cloud-sessions";
-import { allEntries, drawerAgents, entrySections, filterDrawerSessions, stateWord, type DrawerEntry, type RowState } from "@/drawer-groups";
-import { useCloudRows } from "@/use-cloud-rows";
+import { useCloudRowActions } from "@/cloud-row-menu";
+import { cloudHref, STALE, type CloudListRow } from "@/cloud-sessions";
+import { allEntries, drawerAgents, entrySections, filterCloudSessions, filterDrawerSessions, stateWord, type DrawerEntry } from "@/drawer-groups";
+import { useCloud } from "@/cloud-store";
 import { Glass } from "@/glass";
 import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
-import { NavIcon, NavRow, SessionMark } from "@/nav-row";
+import { NavIcon, NavRow, SessionMark, SUBSESSION_INDENT } from "@/nav-row";
 import { PressScale } from "@/press-scale";
 import { ProviderMark } from "@/provider-mark";
 import { sessionDetail, sessionHref, sessionKey, sessionTitle, useSessionHistory, type UnifiedSession } from "@/session-history";
-import { RowMenu } from "@/row-menu";
+import { RowMenu, type RowAction } from "@/row-menu";
 import { SearchPanel } from "@/search-panel";
 import { Sheet, SheetRow, SheetTitle } from "@/sheet";
 import { SwipeActions, type SwipeAction } from "@/swipe-actions";
@@ -34,11 +35,13 @@ const AGENT_MARKS = new Map<string, string>([
   ["codex", "openai/codex"], ["nexus", "nexus/auto"], ["gemini-cli", "google/gemini"],
 ]);
 
+/** A row's action that opens a sheet waits for the long-press menu to close: iOS's context menu, Android's sheet. */
+const AFTER_ROW_MENU_MS = Platform.OS === "ios" ? 400 : 250;
+
 /** A row's second line: what it does now, and when it last moved ("Working · 3 minutes ago", "Yesterday"). */
-const when = (state: RowState, at: string) => {
+const when = (word: string | null, at: string) => {
   const age = spokenAgo(at);
   const ago = /^\d/.test(age) ? `${age} ago` : age;
-  const word = stateWord(state);
   return word ? `${word} · ${ago}` : ago.charAt(0).toUpperCase() + ago.slice(1);
 };
 
@@ -50,6 +53,7 @@ const when = (state: RowState, at: string) => {
  */
 export default function Sessions() {
   const core = useCore();
+  const { uiLink } = useAuth();
   const theme = useTheme();
   const focused = useIsFocused();
   const toast = useToast();
@@ -61,15 +65,17 @@ export default function Sessions() {
   const [agent, setAgent] = useState<string | null>(null);
   const [options, setOptions] = useState(false);
   const history = useSessionHistory(core, 50, scope === "all");
-  const [menu, setMenu] = useState<ChatSessionSummary | null>(null);
+  const [menu, setMenu] = useState<{ chat: ChatSessionSummary; start: "rename" | "delete" } | null>(null);
   const [searching, setSearching] = useState(false);
-  const cloud = useCloudRows(core, focused);
+  const cloud = useCloud(core, focused);
+  const cloudActions = useCloudRowActions(pins);
   useFocusEffect(useCallback(() => { history.refresh(); }, [history.refresh]));
-  const agents = drawerAgents(history.sessions);
-  // Cloud sessions are always the person's own, so Mine shows them too; they name no agent, so a filter leaves them out.
+  const agents = drawerAgents(history.sessions, cloud.rows);
   const sections = useMemo(() => {
-    const sessions = agent ? filterDrawerSessions(history.sessions, `agent: ${agent}`) : history.sessions;
-    return entrySections(allEntries(sessions, history.titles, agent ? [] : cloud.rows));
+    const sessions = filterDrawerSessions(history.sessions, agent ?? "");
+    // Cloud sessions belong to the signed-in person, so they appear in both Mine and All.
+    const cloudSessions = filterCloudSessions(cloud.rows, agent ?? "");
+    return entrySections(allEntries(sessions, history.titles, cloudSessions));
   }, [history.sessions, history.titles, cloud.rows, agent]);
   const open = (href: Href) => {
     haptic("tap");
@@ -90,34 +96,73 @@ export default function Sessions() {
       action: { label: "Undo", onPress: () => { void update(false).catch(failed); } },
     }), failed);
   };
+  const copyLink = (link: string) => Clipboard.setStringAsync(link).then(
+    () => toast({ text: "Link copied", icon: "link" }),
+    () => toast({ text: "Couldn’t copy the link.", haptic: "error" }),
+  );
+  // Rename and Delete go on in the chat's sheet, once the long-press menu has closed.
+  const openStep = (chat: ChatSessionSummary, start: "rename" | "delete") => setTimeout(() => setMenu({ chat, start }), AFTER_ROW_MENU_MS);
+  const chatActions = (chat: ChatSessionSummary): RowAction[] => {
+    const link = uiLink?.(`/sessions/${chat.id}`);
+    return [
+      { key: "rename", label: "Rename", icon: { ios: "pencil", android: "edit" }, onPress: () => openStep(chat, "rename") },
+      ...(link ? [{ key: "copy", label: "Copy link", icon: { ios: "link", android: "link" }, onPress: () => void copyLink(link) } satisfies RowAction] : []),
+      { key: "archive", label: "Archive", icon: { ios: "archivebox", android: "archive" }, onPress: () => archive(chat) },
+      { key: "delete", label: "Delete", icon: { ios: "trash", android: "delete" }, destructive: true, onPress: () => openStep(chat, "delete") },
+    ];
+  };
   const filtered = scope === "mine" || agent !== null;
   const choose = (next: () => void) => { haptic("selection"); next(); setOptions(false); };
 
-  if (searching) return <SearchPanel recentSessions={history.sessions} recentTitles={history.titles} recentError={history.error} onClose={() => setSearching(false)} onNavigate={open} />;
+  if (searching) return <SearchPanel recentSessions={history.sessions} recentTitles={history.titles} recentError={history.error} cloudRows={cloud.rows} onClose={() => setSearching(false)} onNavigate={open} />;
 
   const row = (entry: DrawerEntry) => {
     if (entry.kind === "cloud") {
-      const cloudRow = entry.cloud;
-      const second = [when(entry.state, cloudRow.updatedAt), cloudRow.project].filter(Boolean).join(" · ");
-      return (
-        <NavRow
-          leading={<NavIcon name="agents" />}
-          label={cloudRow.title}
-          detail={second}
-          trailing={entry.state === "idle" ? undefined : <SessionMark state={entry.state} />}
-          onPress={() => { haptic("tap"); router.push(cloudHref(cloudRow)); }}
-          accessibilityLabel={[cloudRow.title, "Cloud", second].filter(Boolean).join(", ")}
-        />
-      );
+      const children = entry.children;
+      // A subsession sits under its root, one icon column in, and says what it is in place of "Cloud" (P-154). Its
+      // long press and swipe are a chat row's, for a cloud session (`cloud-row-menu.tsx`).
+      const cloudRow = (row: CloudListRow, child: boolean) => {
+        const word = row.starting ? "Starting" : stateWord(row.state);
+        const second = [when(word, row.updatedAt), child ? null : row.project].filter(Boolean).join(" · ");
+        const actions = cloudActions.actions(row, child ? [] : children);
+        const swipe = cloudActions.swipe(row, { pin: { color: theme.swipeMore }, archive: { color: theme.swipeArchive } });
+        return (
+          <View key={row.key} style={[child ? styles.child : undefined, { backgroundColor: theme.grouped }]}>
+            <SwipeActions actions={swipe}>
+              <View style={{ backgroundColor: theme.grouped }}>
+                <RowMenu title={row.title} actions={actions}>{(onLongPress) => (
+                  <NavRow
+                    leading={<NavIcon name="agents" />}
+                    label={row.title}
+                    detail={second}
+                    trailing={row.state === "idle" ? undefined : <SessionMark state={row.state} />}
+                    onPress={() => { haptic("tap"); router.push(cloudHref(row)); }}
+                    onLongPress={onLongPress}
+                    accessibilityLabel={[row.title, child ? "Subsession" : "Cloud", second].filter(Boolean).join(", ")}
+                    accessibilityActions={actions.map(({ key, label }) => ({ name: key, label }))}
+                    onAccessibilityAction={({ nativeEvent }) => actions.find(({ key }) => key === nativeEvent.actionName)?.onPress()}
+                  />
+                )}</RowMenu>
+              </View>
+            </SwipeActions>
+          </View>
+        );
+      };
+      return <>{cloudRow(entry.cloud, false)}{entry.children.map((child) => cloudRow(child, true))}</>;
     }
     const item = entry.session;
     const title = sessionTitle(item, history.titles);
-    const second = when(entry.state, item.updatedAt);
+    const second = when(stateWord(entry.state), item.updatedAt);
     const pin = pinAction(item);
     const chat = item.source === "chat" ? item.chat : null;
     const swipe: SwipeAction[] = [
       ...(pin ? [{ key: "pin", icon: "pin" as const, color: theme.swipeMore, ...pin }] : []),
       ...(chat ? [{ key: "archive", label: "Archive", icon: "archive" as const, color: theme.swipeArchive, onPress: () => archive(chat) }] : []),
+    ];
+    // The drawer's menu, on a long press only: Pin, then a chat's Rename, Copy link, Archive and Delete.
+    const actions: RowAction[] = [
+      ...(pin ? [{ key: "pin", icon: { ios: "pin", android: "push_pin" }, ...pin } satisfies RowAction] : []),
+      ...(chat ? chatActions(chat) : []),
     ];
     const draw = (onLongPress?: () => void) => (
       <NavRow
@@ -128,17 +173,15 @@ export default function Sessions() {
         onPress={() => open(sessionHref(item))}
         onLongPress={onLongPress}
         accessibilityLabel={[title, sessionDetail(item, history.titles), second].filter(Boolean).join(", ")}
-        accessibilityActions={pin ? [{ name: "pin", label: pin.label }] : undefined}
-        onAccessibilityAction={({ nativeEvent }) => { if (nativeEvent.actionName === "pin") pin?.onPress(); }}
+        accessibilityActions={actions.map(({ key, label }) => ({ name: key, label }))}
+        onAccessibilityAction={({ nativeEvent }) => actions.find(({ key }) => key === nativeEvent.actionName)?.onPress()}
       />
     );
     return (
       <View style={{ backgroundColor: theme.grouped }}>
         <SwipeActions actions={swipe}>
           <View style={{ backgroundColor: theme.grouped }}>
-            {chat ? draw(() => { haptic("longPress"); setMenu(chat); }) : (
-              <RowMenu title={title} actions={pin ? [{ key: "pin", icon: { ios: "pin", android: "push_pin" }, ...pin }] : []}>{draw}</RowMenu>
-            )}
+            <RowMenu title={title} actions={actions}>{draw}</RowMenu>
           </View>
         </SwipeActions>
       </View>
@@ -167,7 +210,11 @@ export default function Sessions() {
       contentInsetAdjustmentBehavior="automatic"
       refreshing={history.loading && history.sessions.length > 0}
       onRefresh={() => { history.refresh(); cloud.refresh(); }}
-      onEndReached={() => { if (!history.error) history.loadMore(); }}
+      onEndReached={() => {
+        if (!history.error) history.loadMore();
+        // Cloud rows mix into the list by date: its end reads the next older page of both.
+        if (cloud.hasMore && !cloud.error) cloud.loadMore();
+      }}
       onEndReachedThreshold={0.5}
       stickySectionHeadersEnabled={false}
       style={{ backgroundColor: theme.grouped }}
@@ -183,6 +230,7 @@ export default function Sessions() {
             </Pressable>
           ) : null}
           {history.error ? <Text style={[styles.note, { color: theme.danger }]}>{history.error}</Text> : null}
+          {cloud.error ? <Text style={[styles.note, { color: theme.muted }]} accessibilityLiveRegion="polite">{`${STALE} Pull down to try again.`}</Text> : null}
           {/* Trusted on Gateway, approver not confirmed here: every computer session stays locked until it is. */}
           {history.approver ? (
             <Pressable style={styles.notice} onPress={() => { haptic("tap"); router.push(CONFIRM_HREF); }} accessibilityRole="button"
@@ -193,14 +241,18 @@ export default function Sessions() {
           ) : null}
         </View>
       }
-      ListFooterComponent={history.more ? (
-        <Pressable disabled={history.loading} onPress={() => { haptic("tap"); history.loadMore(); }} style={styles.more} accessibilityRole="button" accessibilityLabel="Load earlier sessions">
-          {history.loading ? <ActivityIndicator color={theme.muted} /> : <Text style={[styles.moreText, { color: theme.muted }]}>Load earlier</Text>}
+      ListFooterComponent={history.more || cloud.hasMore ? (
+        <Pressable disabled={history.loading || cloud.loadingMore} onPress={() => {
+          haptic("tap");
+          if (history.more) history.loadMore();
+          if (cloud.hasMore) cloud.loadMore();
+        }} style={styles.more} accessibilityRole="button" accessibilityLabel="Load earlier sessions">
+          {history.loading || cloud.loadingMore ? <ActivityIndicator color={theme.muted} /> : <Text style={[styles.moreText, { color: theme.muted }]}>Load earlier</Text>}
         </Pressable>
       ) : undefined}
       ListEmptyComponent={history.loading ? <ActivityIndicator color={theme.muted} /> : (
         <Text style={[styles.note, { color: theme.muted }]}>
-          {agent ? `No sessions by ${agent}.` : CLOUD_ON ? "Your Chat, computer and cloud sessions appear here." : "Your Chat and computer sessions appear here."}
+          {agent ? `No sessions by ${agent}.` : "Your Chat, computer and cloud sessions appear here."}
         </Text>
       )}
       renderSectionHeader={({ section }) => <Text accessibilityRole="header" style={[styles.shelf, { color: theme.tertiary }]} maxFontSizeMultiplier={ACCESSIBILITY_FONT_SCALE}>{section.title}</Text>}
@@ -241,12 +293,15 @@ export default function Sessions() {
         <SheetRow label="Archived sessions" onPress={() => { haptic("tap"); setOptions(false); router.push("/archived"); }} />
       </ScrollView>
     </Sheet>
-    <ChatMenu chat={menu} pin={menu ? pinAction({ source: "chat", id: menu.id }) : undefined} onClose={() => setMenu(null)} onChanged={history.refresh} onRemoved={history.refresh} onError={history.refresh} />
+    <ChatMenu chat={menu?.chat ?? null} start={menu?.start} onClose={() => setMenu(null)} onChanged={history.refresh} onRemoved={history.refresh}
+      onError={() => { history.refresh(); toast({ text: "Couldn’t do that.", haptic: "error" }); }} />
+    {cloudActions.sheets}
   </>;
 }
 
 const styles = StyleSheet.create({
   list: { paddingHorizontal: 8 },
+  child: { paddingLeft: SUBSESSION_INDENT },
   shelf: { ...text.caption, fontFamily: font.regular, paddingHorizontal: 20, marginTop: 18, marginBottom: 4 },
   round: { width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center" },
   dot: { position: "absolute", top: 9, right: 9, width: 9, height: 9, borderRadius: 5, borderWidth: 2 },

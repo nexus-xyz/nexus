@@ -5,7 +5,7 @@ import { ActivityIndicator, Alert, StyleSheet, View } from "react-native";
 import { useAuth, useCore } from "@/auth";
 import { CONFIRM_HREF, confirmLabel, UNCONFIRMED_TEXT } from "@/code-sessions";
 import { ConnectButton, ConnectHeader } from "@/connect-controls";
-import { computerState, issueText, LIST_REMOVAL_UNSUPPORTED, onlineText, removals, REMOVE_AND_REVOKE, REMOVE_FROM_LIST, removeFromListText, removeText, STATE_DETAIL, STATE_WORDS } from "@/computer-status";
+import { computerState, issueText, linkStateText, linkStateWords, LIST_REMOVAL_UNSUPPORTED, onlineText, removals, REMOVE_AND_REVOKE, REMOVE_FROM_LIST, removeFromListText, removeText, STATE_DETAIL, STATE_WORDS } from "@/computer-status";
 import { listRemovalAvailable, removeComputer, removeFromList, useComputers } from "@/computers";
 import { haptic } from "@/haptics";
 import { Footnote, Page, Row, Section } from "@/list";
@@ -113,6 +113,12 @@ export default function Computers() {
       <Row label={confirmLabel(computers.approver.name)} icon="keys" detail="Type the fingerprint it shows in Settings → Devices." href={CONFIRM_HREF} />
     </Section>
   ) : null;
+  // Gateway offers to trust every device the person signs in on. This phone keeps approvals until the person opts in.
+  const trustGateway = computers.gatewayWaits ? (
+    <Section title="Device trust" footer="Nexus Gateway now trusts every device you sign in on, with no approval. This phone keeps asking for approvals until you choose otherwise here.">
+      <Row label="Trust Gateway's list" icon="keys" value="Trust" valueTone="primary" onPress={() => { haptic("selection"); computers.trustGateway(); }} />
+    </Section>
+  ) : null;
   // Gateway vouches for the person's devices: computers show up with no scan. Only a removed phone acts.
   const connect = !computers.gateway
     ? <ConnectButton label="Connect a computer" icon="scan" primary onPress={() => router.push("/computers/connect")} />
@@ -134,6 +140,7 @@ export default function Computers() {
 
   return (
     <Page onRefresh={() => void computers.refresh()}>
+      {trustGateway}
       {confirm}
       {waiting}
       {empty ? <View style={styles.empty}>
@@ -149,11 +156,14 @@ export default function Computers() {
           {computers.computers.map((computer) => {
             const state = computerState(computer, computers.awake(computer));
             const actions = menu(computer, computer);
+            // Its device link, once this phone opened one: online on the same network or through Nexus, asleep, or why not.
+            const link = state === "off" ? undefined : computers.link(computer.computerId);
+            const linkDetail = link && link.kind !== "direct" && link.kind !== "relay" && link.kind !== "connecting" ? linkStateText(link, computer.name) : undefined;
             return <RowMenu key={computer.computerId} title={computer.name} actions={actions}>{(onLongPress) => <Row
               label={computer.name}
               icon="computer"
-              value={STATE_WORDS[state]}
-              detail={STATE_DETAIL[state]}
+              value={link ? linkStateWords(link) : STATE_WORDS[state]}
+              detail={linkDetail ?? STATE_DETAIL[link?.kind === "direct" || link?.kind === "relay" ? "online" : state]}
               accessory={removing === computer.computerId ? <ActivityIndicator color={theme.muted} /> : undefined}
               href={{ pathname: "/session/[id]", params: { id: "new", computer: computer.computerId } }}
               onLongPress={onLongPress}

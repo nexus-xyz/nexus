@@ -22,6 +22,7 @@ mod replies;
 mod replies_view;
 mod retention;
 mod uploads;
+mod voice;
 mod workspace;
 use super::runs::Runs;
 use super::{View, Workspace};
@@ -43,8 +44,16 @@ pub(super) enum SideEvent {
     Slash(super::slash::Action),
     /// Open the draft's images full size at `index`, in the window's image viewer.
     OpenImages(Vec<crate::attachments::Attachment>, usize),
-    /// The composer's message left: its dictation ends, as the session composer's does on send (`workspace.rs`).
+    /// The composer's message left: the side chat's dictation ends, as the session composer's does on send
+    /// (`workspace.rs`).
     EndDictation,
+    /// The message editor sent or closed: its dictation ends, keeping what is already in it. The quiet composer's last
+    /// words still land.
+    EndEditDictation,
+    /// Esc in the message editor while it dictates: its dictation stops, keeping its words, and the editor stays open.
+    StopEditDictation,
+    /// A message's editor opened over the quiet composer: the composer's dictation stops, keeping its words.
+    QuietDictation,
 }
 impl EventEmitter<SideEvent> for SideChat {}
 
@@ -128,6 +137,8 @@ pub(super) struct SideChat {
     partial_poll: Option<Task<()>>,
     partial_epoch: u64,
     partial_revision: Option<(String, u64)>,
+    /// Its voice call (`voice.rs`).
+    voice: voice::SideVoice,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -236,6 +247,7 @@ impl SideChat {
             partial_poll: None,
             partial_epoch: 0,
             partial_revision: None,
+            voice: Default::default(),
             _subscriptions: subscriptions,
         };
         chat.watch_commands(window, cx);
@@ -246,6 +258,8 @@ impl SideChat {
         if self.retired || !self.pending.valid() || !active {
             self.poll = None;
             self.suspend_partials();
+            // A voice call ends when its side chat stops showing (`voice.rs`).
+            self.end_voice(cx);
             return;
         }
         if self.poll.is_some() {
@@ -370,6 +384,9 @@ impl SideChat {
             let after = self.events.last().map_or(0, |event| event.seq);
             self.events.extend(events.into_iter().filter(|event| event.seq > after));
             self.blocks = own_blocks(&self.events, self.summary.created_at);
+            self.history
+                .versions
+                .set_groups(own_versions(&self.events, self.summary.created_at));
             let placeholder = if self.is_empty() {
                 "Ask about this session…"
             } else {
@@ -388,6 +405,8 @@ impl SideChat {
                 }
             }
             self.follow_request(window, cx);
+            // A spoken turn hears the end of the side agent's turn (`voice.rs`).
+            self.follow_voice(cx);
         }
         if self.loaded && self.shown_title() != shown {
             self.retitled = Some(std::time::Instant::now());
@@ -440,8 +459,15 @@ impl SideChat {
         }
     }
 
+    /// Files dropped or picked: they attach to the message being edited, which is then the one place to type, or else
+    /// to the composer.
     pub fn attach_paths(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
-        self.attach_files(paths.iter().map(|p| crate::attachments::from_path(p)).collect(), cx);
+        let files = paths.iter().map(|p| crate::attachments::from_path(p)).collect();
+        if self.editing.is_some() {
+            super::message_editor::attach(self, files, edit::edit_attachments, cx);
+        } else {
+            self.attach_files(files, cx);
+        }
     }
 
     fn attach_files(&mut self, files: Vec<crate::attachments::Incoming>, cx: &mut Context<Self>) {
@@ -473,8 +499,16 @@ impl SideChat {
         }
     }
 
-    /// Keep the Markdown parser and measured blocks while a partial answer grows.
+    /// Keep the Markdown parser and measured blocks while a partial answer grows. A spoken turn hears it as it grows.
     fn set_stream(&mut self, text: Option<String>, cx: &mut Context<Self>) -> bool {
+        let changed = self.take_stream(text, cx);
+        if changed {
+            self.follow_voice(cx);
+        }
+        changed
+    }
+
+    fn take_stream(&mut self, text: Option<String>, cx: &mut Context<Self>) -> bool {
         match (text, &mut self.streamed) {
             (Some(text), Some((old, view))) if *old != text => {
                 view.update(cx, |state, cx| state.set_text(&text, cx));
@@ -543,6 +577,12 @@ fn own_blocks(events: &[StoredEvent], since: i64) -> Vec<Block> {
             .filter(|s| s.at >= since)
             .map(|s| (s.seq, s.at, s.event.clone())),
     )
+}
+
+/// Which of the side thread's own messages are versions of one edited message (`code::versions`), as `own_blocks`
+/// reads them.
+fn own_versions(events: &[StoredEvent], since: i64) -> Vec<Vec<i64>> {
+    code::versions::message_versions(events.iter().filter(|s| s.at >= since).map(|s| (s.seq, &s.event)))
 }
 
 /// Recognize only complete command names; /sideways is an agent message.

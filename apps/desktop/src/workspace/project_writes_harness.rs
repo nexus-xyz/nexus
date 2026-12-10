@@ -72,6 +72,7 @@ pub(super) fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, Arc<Backen
     let (workspace, cx) = cx.add_window_view(move |window, cx| {
         let mut workspace =
             Workspace::with_machine_source(gate, events, arrivals, false, MachineSource::isolated(), window, cx);
+        workspace.fixture_terminal_views();
         workspace._code_poll = Task::ready(());
         workspace._subscriptions.clear();
         // The window follows its projects model, as it does outside tests.
@@ -88,7 +89,7 @@ pub(super) fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, Arc<Backen
 pub(super) fn read(workspace: &Entity<Workspace>, account: Account, cx: &mut VisualTestContext) {
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.projects_account_read(&account, cx);
-        workspace.org_scope.account = Some(account);
+        workspace.org_scope.put_account(Some(account), cx);
         cx.notify();
     });
     cx.run_until_parked();

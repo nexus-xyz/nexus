@@ -106,6 +106,19 @@ fn refuse(reason: Refusal, verified: bool) -> Unopened {
     Unopened::Refused { reason, verified }
 }
 
+/// A lease's refusal: [`THREAD_GONE`] when Gateway no longer has the thread, so the run stops publishing its lease.
+/// Any 410 says so: Gone is final, whatever its code.
+fn lease_refusal(error: &ClientError) -> String {
+    match error {
+        ClientError::Core(core)
+            if core.status == 410 || (core.status, core.code.as_deref()) == (404, Some("thread_not_found")) =>
+        {
+            THREAD_GONE.to_string()
+        }
+        _ => refusal(error),
+    }
+}
+
 fn receipt_target_gone(error: &ClientError) -> bool {
     matches!(error, ClientError::Core(core) if matches!((core.status, core.code.as_deref()),
         (410, Some("thread_deleted"))
@@ -296,7 +309,7 @@ impl GatewayBackend {
         }
         self.put_lease(thread, enabled, |clock, _| clock.now() + LEASE_MS)
             .await?
-            .map_err(|error| refusal(&error))
+            .map_err(|error| lease_refusal(&error))
     }
 
     /// An ended run's last lease: disabled, and it lapses a second after it reaches Gateway, so the phone reads the
@@ -307,8 +320,8 @@ impl GatewayBackend {
             Err(ClientError::Core(core)) if core.status == 400 => self
                 .put_lease(thread, false, |clock, now| clock.end(now) + END_LEASE_UNSURE_MS)
                 .await?
-                .map_err(|error| refusal(&error)),
-            done => done.map_err(|error| refusal(&error)),
+                .map_err(|error| lease_refusal(&error)),
+            done => done.map_err(|error| lease_refusal(&error)),
         }
     }
 
@@ -462,10 +475,11 @@ impl GatewayBackend {
         }
     }
 
-    /// Follows `GET /v1/computers/stream` and notifies `wake` when a command is queued for this computer, and
-    /// once when the stream opens: a command queued while it was closed is not announced again. The event says only
-    /// that the inbox changed: the loop reads and verifies the inbox as before.
-    pub(super) async fn watch_control(&self, wake: &tokio::sync::Notify) -> Result<()> {
+    /// Follows `GET /v1/computers/stream`. Notifies `wakes.commands` when a command is queued for this computer, and
+    /// `wakes.sessions` when a local session has an input for it ([`Live`]). Both once when the stream opens: what was
+    /// queued while it was closed is not announced again. The event says only that a queue changed: the loops read and
+    /// verify it as before.
+    pub(super) async fn watch_control(&self, wakes: &Wakes) -> Result<()> {
         let trusted = self.directory().await?;
         let accept = [("accept".to_string(), "text/event-stream".to_string())];
         let (status, headers, body) = self
@@ -481,15 +495,18 @@ impl GatewayBackend {
                 "phone control: Gateway refused the live command stream ({status})"
             ));
         }
-        wake.notify_one();
+        wakes.commands.notify_one();
+        wakes.sessions.notify_one();
         let mut body = std::pin::pin!(body);
         let mut buffer = Vec::new();
         while let Some(chunk) = futures::StreamExt::next(&mut body).await {
             buffer.extend_from_slice(&chunk.map_err(|error| refusal(&error))?);
             while let Some(at) = buffer.windows(2).position(|pair| pair == b"\n\n") {
                 let block: Vec<u8> = buffer.drain(..at + 2).collect();
-                if queued_for(&String::from_utf8_lossy(&block), &trusted.me.id) {
-                    wake.notify_one();
+                match event_for(&String::from_utf8_lossy(&block), &trusted.me.id) {
+                    Some(Live::Command) => wakes.commands.notify_one(),
+                    Some(Live::Session) => wakes.sessions.notify_one(),
+                    None => {}
                 }
             }
             // Gateway's events are a few hundred bytes: a longer one is not Gateway's.
@@ -512,8 +529,18 @@ fn held_by(answer: &Value, runner: &str) -> bool {
 /// The longest server-sent event the live command stream may hold.
 const MAX_EVENT_BYTES: usize = 16 * 1024;
 
-/// Whether one server-sent event of `GET /v1/computers/stream` says a command was queued for `runner`.
-fn queued_for(block: &str, runner: &str) -> bool {
+/// What one server-sent event of `GET /v1/computers/stream` says for this computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Live {
+    /// A command was queued for it.
+    Command,
+    /// A local session of the person has an input that waits (`session`, `{computerId, sessionId}`). Its computer id
+    /// is not the device id, so the local-children pass reads its own queue on each one.
+    Session,
+}
+
+/// What one server-sent event says for computer `runner`; None for an event that is not for it.
+fn event_for(block: &str, runner: &str) -> Option<Live> {
     let mut kind = None;
     let mut data = String::new();
     for line in block.lines() {
@@ -523,9 +550,12 @@ fn queued_for(block: &str, runner: &str) -> bool {
             data.push_str(value.trim_start());
         }
     }
-    kind == Some("command")
-        && serde_json::from_str::<Value>(&data)
-            .is_ok_and(|event| event["runnerDeviceId"] == runner && event["state"] == "queued")
+    let event = serde_json::from_str::<Value>(&data).ok()?;
+    match kind? {
+        "command" if event["runnerDeviceId"] == runner && event["state"] == "queued" => Some(Live::Command),
+        "session" if event["computerId"].is_string() => Some(Live::Session),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -572,12 +602,25 @@ mod tests {
                 json!({"threadId":"t","id":"c","runnerDeviceId":runner,"state":state})
             )
         };
-        assert!(queued_for(&event("command", "dev_me", "queued"), "dev_me"));
-        assert!(!queued_for(&event("command", "dev_other", "queued"), "dev_me"));
-        assert!(!queued_for(&event("command", "dev_me", "claimed"), "dev_me"));
-        assert!(!queued_for(&event("request", "dev_me", "queued"), "dev_me"));
-        assert!(!queued_for(": keep-alive\n\n", "dev_me"));
-        assert!(!queued_for("event: command\ndata: not json\n\n", "dev_me"));
+        assert_eq!(
+            event_for(&event("command", "dev_me", "queued"), "dev_me"),
+            Some(Live::Command)
+        );
+        assert_eq!(event_for(&event("command", "dev_other", "queued"), "dev_me"), None);
+        assert_eq!(event_for(&event("command", "dev_me", "claimed"), "dev_me"), None);
+        assert_eq!(event_for(&event("request", "dev_me", "queued"), "dev_me"), None);
+        assert_eq!(event_for(": keep-alive\n\n", "dev_me"), None);
+        assert_eq!(event_for("event: command\ndata: not json\n\n", "dev_me"), None);
+    }
+
+    #[test]
+    fn a_local_session_event_wakes_the_local_children_pass() {
+        let session = format!(
+            "event: session\ndata: {}\n\n",
+            json!({"computerId": "6f2c0e1a-0000-4000-8000-000000000001", "sessionId": "cs_1"})
+        );
+        assert_eq!(event_for(&session, "dev_me"), Some(Live::Session));
+        assert_eq!(event_for("event: session\ndata: {}\n\n", "dev_me"), None);
     }
 
     #[test]
@@ -627,6 +670,17 @@ mod tests {
         assert!(!receipt_target_gone(&ClientError::Transport(
             nexus_client::Transport::Unreachable("offline".into())
         )));
+        // A lease for a thread Gateway no longer has ends the run's control; anything else is retried later.
+        for (status, code) in [(410, "thread_deleted"), (410, "gone"), (404, "thread_not_found")] {
+            assert_eq!(lease_refusal(&error(status, code)), THREAD_GONE, "{status} {code}");
+        }
+        for (status, code) in [(404, "not_found"), (429, "rate_limited"), (409, "code_runner_changed")] {
+            assert_ne!(
+                lease_refusal(&error(status, code)),
+                THREAD_GONE,
+                "{status} {code} must retry"
+            );
+        }
     }
 
     /// A v2 command waits up to a day and says when it was sent. A runner that reads only v1 (the v1 message)

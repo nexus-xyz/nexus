@@ -1,5 +1,9 @@
 //! What a window holds for one organization's sign-in, and the one step that lets go of it.
 //!
+//! The organization shown is its own model, [`OrgScope`]. It sends [`OrgScopeEvent`] when the organization changes. The
+//! window's own fields still reset in `leave_org`, in a fixed order; a part that is its own model follows the event
+//! (`follow_org`).
+//!
 //! A window leaves its organization four ways: the switcher (`switch_org`), a new sign-in over its account
 //! (`Event::SignedIn` after another window's switch), an account read that names another organization, and sign-out or a
 //! Gateway switch (`clear_session`). Each runs `leave_org`, so a field added here is forgotten on every way out. The next
@@ -21,20 +25,104 @@ use crate::models::gateway_projects::ProjectsGateway;
 use crate::models::projects_mode::{self, ProjectsEvent, ProjectsMode};
 use gpui_kit::*;
 
-/// What a window holds for the organization it shows: who is signed in there, who pays and what was spent, the team,
-/// and its Gateway projects. `leave_org` forgets all of it except `had_account` and `projects_mode`, which keys its own
-/// state by account and organization and reads again on the next account.
+/// The organization a window shows, and what it read for that organization alone: who is signed in there, and who pays
+/// and what was spent. It is its own model: `enter` and `leave` are the only ways the organization changes, and each
+/// sends an [`OrgScopeEvent`]. The window holds it in [`OrgWindow`] and answers its events.
+#[derive(Default)]
 pub(super) struct OrgScope {
     /// Who is signed in and in which organization (`GET /v1/tenants/me`).
-    pub(super) account: Option<Account>,
+    account: Option<Account>,
     /// This window has had an account before: a later sign-in (another Gateway or organization) may open the last
     /// place again, as a launch's first window does ([`last_place::landing`]).
-    pub(super) had_account: bool,
-    pub(super) team_presence: team_presence::TeamPresence,
+    had_account: bool,
     /// `GET /v1/spend` as last read, for the composer's pay notice (`pay_notice.rs`).
-    pub(super) spend: Option<serde_json::Value>,
+    spend: Option<serde_json::Value>,
     /// `GET /v1/people/me/budget` as last read: an owner's or admin's own month, for the sidebar's budget card.
-    pub(super) own_budget: Option<serde_json::Value>,
+    own_budget: Option<serde_json::Value>,
+}
+
+/// How the organization changed (`OrgScope::enter`, `OrgScope::leave`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum OrgScopeEvent {
+    /// The window shows organization `to` now. `from` is the organization shown just before, or None for the window's
+    /// first account and for the first account after a `Left`.
+    Changed { from: Option<String>, to: String },
+    /// The window let go of organization `from` (None when no account was read yet): the account, the payer and the
+    /// spend are gone. Every way out sends it, so a part that keeps a read for the organization drops it here.
+    Left { from: Option<String> },
+}
+
+impl EventEmitter<OrgScopeEvent> for OrgScope {}
+
+impl OrgScope {
+    pub(super) fn account(&self) -> Option<&Account> {
+        self.account.as_ref()
+    }
+
+    pub(super) fn had_account(&self) -> bool {
+        self.had_account
+    }
+
+    pub(super) fn spend(&self) -> Option<&serde_json::Value> {
+        self.spend.as_ref()
+    }
+
+    pub(super) fn own_budget(&self) -> Option<&serde_json::Value> {
+        self.own_budget.as_ref()
+    }
+
+    /// The account was read. Another organization than the one shown sends `Changed`; the same one only takes the
+    /// new read (a name or a role may have changed).
+    pub(super) fn enter(&mut self, account: Account, cx: &mut Context<Self>) {
+        let from = self.account.as_ref().map(|before| before.org.clone());
+        let to = account.org.clone();
+        self.account = Some(account);
+        if from.as_deref() != Some(to.as_str()) {
+            cx.emit(OrgScopeEvent::Changed { from, to });
+        }
+        cx.notify();
+    }
+
+    /// This window has had an account: later sign-ins land as a returning window does.
+    pub(super) fn mark_had_account(&mut self) {
+        self.had_account = true;
+    }
+
+    /// Forget the account and what was read for its organization, and send `Left`.
+    pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
+        self.forget_pays(cx);
+        let from = self.account.take().map(|account| account.org);
+        cx.emit(OrgScopeEvent::Left { from });
+        cx.notify();
+    }
+
+    /// Who pays and what was spent belong to one organization: another one reads its own.
+    pub(super) fn forget_pays(&mut self, cx: &mut Context<Self>) {
+        self.spend = None;
+        self.own_budget = None;
+        cx.notify();
+    }
+
+    /// A spend read arrived. A failed read keeps the last one.
+    pub(super) fn set_spend(&mut self, spend: serde_json::Value, cx: &mut Context<Self>) {
+        self.spend = Some(spend);
+        cx.notify();
+    }
+
+    /// An own budget read arrived. A failed read keeps the last one.
+    pub(super) fn set_own_budget(&mut self, own: serde_json::Value, cx: &mut Context<Self>) {
+        self.own_budget = Some(own);
+        cx.notify();
+    }
+}
+
+/// What a window holds for the organization it shows: the organization itself ([`OrgScope`]), the team, and its
+/// Gateway projects. `leave_org` forgets all of it except `had_account` and `projects_mode`, which keys its own state by
+/// account and organization and reads again on the next account.
+pub(super) struct OrgWindow {
+    /// The organization shown, and its account and spend reads. The window follows its events (`follow_org`).
+    pub(super) entity: Entity<OrgScope>,
+    pub(super) team_presence: team_presence::TeamPresence,
     /// Whether the organization's Gateway has projects on, and its projects: its own model (`models/projects_mode.rs`).
     pub(super) projects_mode: Entity<ProjectsMode>,
     /// The window's own state for the organization's projects: a name being edited in its row, and the project page
@@ -42,18 +130,42 @@ pub(super) struct OrgScope {
     pub(super) project_ui: super::project_ui::ProjectUi,
 }
 
-impl OrgScope {
-    /// No organization yet. The projects mode is the window's own model, made before the window subscribes to it.
-    pub(super) fn new(projects_mode: Entity<ProjectsMode>) -> Self {
+impl OrgWindow {
+    /// No organization yet. Both models are the window's own, made before the window subscribes to them.
+    pub(super) fn new(entity: Entity<OrgScope>, projects_mode: Entity<ProjectsMode>) -> Self {
         Self {
-            account: None,
-            had_account: false,
+            entity,
             team_presence: Default::default(),
-            spend: None,
-            own_budget: None,
             projects_mode,
             project_ui: Default::default(),
         }
+    }
+
+    /// Who is signed in and in which organization, while there is an account.
+    pub(super) fn account<'a>(&self, cx: &'a App) -> Option<&'a Account> {
+        self.entity.read(cx).account()
+    }
+
+    pub(super) fn had_account(&self, cx: &App) -> bool {
+        self.entity.read(cx).had_account()
+    }
+
+    /// A test's fixture account, written as is: no event, as a field write before the model was its own.
+    #[cfg(test)]
+    pub(super) fn put_account(&self, account: Option<Account>, cx: &mut App) {
+        self.entity.update(cx, |scope, cx| {
+            scope.account = account;
+            cx.notify();
+        });
+    }
+
+    /// A test's fixture spend read, written as is.
+    #[cfg(test)]
+    pub(super) fn put_spend(&self, spend: Option<serde_json::Value>, cx: &mut App) {
+        self.entity.update(cx, |scope, cx| {
+            scope.spend = spend;
+            cx.notify();
+        });
     }
 }
 
@@ -63,28 +175,26 @@ impl Workspace {
     /// foot of the window is its own view: this takes it away first.
     pub(super) fn leave_org(&mut self, cx: &mut Context<Self>) {
         self.dismiss_delete_notice(cx);
-        self.cancel_live_chats();
+        self.cancel_live_chats(cx);
         self.chat_share = None;
-        self.forget_org_pays();
+        self.forget_org_pays(cx);
         // Auto's preview and its pending answer were the old sign-in's.
         self.auto_route = Default::default();
         self.free_start_max = None;
-        self.org_scope.account = None;
+        // The organization's own model forgets its account and sends `Left`: the open palette's search follows it
+        // (`follow_org`).
+        self.org_scope.entity.update(cx, |scope, cx| scope.leave(cx));
         // No organization's picks until the next one is entered: a pick made meanwhile is not saved under this one.
         crate::pages::subscriptions::leave_org();
         self.settings.clear_account();
         self.onboarding.forget_plans();
-        self.sessions.clear();
+        self.chat_sessions.edit(cx, |sessions| *sessions = Default::default());
         self.chat_open.kept.clear();
         // The runner reads the next organization's when its scope changes (`CodeRunner::set_scope`).
         crate::live_fields::forget();
-        self.sessions_loaded = false;
-        self.sessions_error = None;
         self.projects.clear();
-        self.archived_code.clear();
-        self.archived_projects.clear();
-        self.archived_chats = None;
-        self.inbox = 0;
+        self.code_list.archived.clear();
+        self.code_list.archived_projects.clear();
         self.inbox_state = inbox_view::InboxState::new();
         self.org_scope.team_presence = Default::default();
         // A rename or a project page still open names the old organization's project.
@@ -92,14 +202,37 @@ impl Workspace {
         self.chat_skills = Default::default();
         self.library.lists = None;
         // An artifact or a chat still opening answers for the old organization, and is dropped: nothing waits on it.
-        self.library_opening = None;
-        self.page_opening = None;
-        self.page_opening_auto = false;
+        self.library.opening = None;
+        // The reader and the sessions that opened pages belong to the old organization too.
+        self.library.reader = None;
+        self.library.origins.clear();
+        self.page_open.stop();
+        // Each scope's parked artifact, and what is still asked for, are the old organization's.
+        self.side.artifacts.clear();
         self.models_page.providers = None;
-        // A search still on its way answers for the old organization.
-        if let Some(open) = self.overlay.palette() {
-            open.entity.update(cx, |palette, cx| palette.org_changed(cx));
-        }
+    }
+
+    /// The window follows its organization's model: it redraws with it, and routes `Left` to the parts that are their
+    /// own models. Resets of the window's own fields stay in `leave_org`, in order, before the next account arrives.
+    pub(super) fn follow_org(scope: &Entity<OrgScope>, cx: &mut Context<Self>) -> [Subscription; 2] {
+        [
+            // Another account or organization changes the team presence's scope (`team_presence.rs`), and the chat's
+            // skills are its own (`chat_skills.rs`).
+            cx.observe(scope, |this, _, cx| {
+                this.team_presence_changed(cx);
+                this.read_chat_skills(cx);
+                cx.notify();
+            }),
+            cx.subscribe(scope, |this, _, event, cx| match event {
+                // A search still on its way answers for the old organization.
+                OrgScopeEvent::Left { .. } => {
+                    if let Some(open) = this.overlay.palette() {
+                        open.entity.update(cx, |palette, cx| palette.org_changed(cx));
+                    }
+                }
+                OrgScopeEvent::Changed { .. } => {}
+            }),
+        ]
     }
 
     /// The window's account is `org`'s now (its first account, or a switch): new sessions start on the agent accounts
@@ -117,7 +250,7 @@ impl Workspace {
                 match saved {
                     Ok(settings) => {
                         this.settings_saved(&settings);
-                        this.plan_usage = None;
+                        this.plan_probe.forget();
                         this.probe_plans(cx);
                         this.recheck_readiness(cx);
                     }
@@ -175,10 +308,9 @@ impl Workspace {
     }
 
     /// The organization's name as the person reads it.
-    pub(super) fn org_shown(&self) -> String {
+    pub(super) fn org_shown(&self, cx: &App) -> String {
         self.org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .map(|account| {
                 if account.org_name.is_empty() {
                     account.org.clone()
@@ -190,16 +322,16 @@ impl Workspace {
     }
 
     /// Whether the account is a personal organization (its projects are only the person's).
-    pub(super) fn personal_org(&self) -> bool {
-        self.org_scope.account.as_ref().is_some_and(|account| account.personal)
+    pub(super) fn personal_org(&self, cx: &App) -> bool {
+        self.org_scope.account(cx).is_some_and(|account| account.personal)
     }
 
     /// Who opens New project, for its dialog (`new_project::Who`).
-    pub(super) fn project_who(&self) -> super::new_project::Who {
-        let account = self.org_scope.account.as_ref();
+    pub(super) fn project_who(&self, cx: &App) -> super::new_project::Who {
+        let account = self.org_scope.account(cx);
         super::new_project::Who {
-            org: self.org_shown(),
-            personal_org: self.personal_org(),
+            org: self.org_shown(cx),
+            personal_org: self.personal_org(cx),
             admin: account.is_some_and(|account| matches!(account.role.as_str(), "owner" | "admin")),
             name: account
                 .map(|account| {
@@ -241,7 +373,7 @@ impl Workspace {
 
     /// Retry a made project's missing steps from its group's line (`ProjectsMode::retry_gap`).
     pub(super) fn retry_gap(&mut self, id: &str, cx: &mut Context<Self>) {
-        let (org, gateway) = (self.org_shown(), self.projects_gateway());
+        let (org, gateway) = (self.org_shown(cx), self.projects_gateway());
         self.org_scope
             .projects_mode
             .update(cx, |mode, cx| mode.retry_gap(id, org, gateway, cx));
@@ -256,7 +388,12 @@ impl Workspace {
     /// The account was read: projects on or off for its organization (`models/projects_mode.rs`). Another account or
     /// organization draws its saved mode and list at once, then probes once.
     pub(super) fn projects_account_read(&mut self, account: &Account, cx: &mut Context<Self>) {
-        let scope = projects_mode::scope(self.gateway.url(), account);
+        let scope = projects_mode::scope(
+            self.gateway.url(),
+            account.person_id.as_deref(),
+            account.user_id.as_deref(),
+            &account.org,
+        );
         // This sign-in's account, for an offline start whose account read fails (`projects_signed_in`).
         if let (Some(scope), Some(marker)) = (scope.as_deref(), self.gateway.marker())
             && let Err(error) = projects_mode::remember(self.gateway.url(), &marker, scope)
@@ -308,7 +445,7 @@ impl Workspace {
 
     /// Rename Gateway project `id` to `to` (`ProjectsMode::rename`).
     pub(super) fn rename_gateway_project(&mut self, id: &str, to: String, cx: &mut Context<Self>) {
-        let org = self.org_shown();
+        let org = self.org_shown(cx);
         let gateway = self.projects_gateway();
         self.org_scope
             .projects_mode
@@ -352,10 +489,7 @@ impl Workspace {
 
     /// How the project cloud parts are drawn (`projects_mode.rs`); `None` with no account in Local mode.
     pub(super) fn project_cloud(&self, cx: &App) -> Option<Cloud> {
-        Cloud::of(
-            self.org_scope.account.as_ref(),
-            self.org_scope.projects_mode.read(cx).mode(),
-        )
+        Cloud::of(self.org_scope.account(cx), self.org_scope.projects_mode.read(cx).mode())
     }
 
     /// Row `row`'s cloud parts: a Gateway project's group (Gateway mode), or a project on this computer (Local mode).
@@ -409,11 +543,11 @@ impl Workspace {
                 }
             }
         };
-        let org = self.org_shown();
+        let org = self.org_shown(cx);
         // From the projects model, not the window's account field, which moves between shapes of `Workspace`.
         let person = self.org_scope.projects_mode.read(cx).person();
         let mode = self.org_scope.projects_mode.clone();
-        let under = self.view_key();
+        let under = self.view_key(cx);
         let row = row.to_string();
         let page = cx.new(|cx| ProjectPage::new(row, target, tab, org, person, mode, under, window, cx));
         let subscription = cx.subscribe_in(&page, window, |this, _, event: &PageEvent, window, cx| match event {
@@ -439,17 +573,17 @@ impl Workspace {
 
     /// The open project page as the main area, unless it went stale (`ProjectUi::shown`).
     pub(super) fn render_project_page(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (under, cloud) = (self.view_key(), self.project_cloud(cx));
+        let (under, cloud) = (self.view_key(cx), self.project_cloud(cx));
         self.org_scope.project_ui.shown(under, cloud, cx)
     }
 
     /// What the main area shows, as a number: the view and, for a session, which one.
-    fn view_key(&self) -> u64 {
+    fn view_key(&self, cx: &App) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         std::mem::discriminant(&self.view).hash(&mut hasher);
         match &self.view {
             View::Code(view) => view.id.hash(&mut hasher),
-            View::Chat => self.current.hash(&mut hasher),
+            View::Chat => self.open_chat.head(cx).id().hash(&mut hasher),
             View::Settings(section) => format!("{section:?}").hash(&mut hasher),
             View::Page(page) => format!("{page:?}").hash(&mut hasher),
             _ => {}

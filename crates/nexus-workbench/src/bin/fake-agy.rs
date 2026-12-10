@@ -9,10 +9,14 @@
 //! it loads a line of `FAKE_AGY_DIR/loads`, and each start's `OPENCODE_DISABLE_PROJECT_CONFIG` a line of
 //! `FAKE_AGY_DIR/project_config_off`, and its `OPENCODE_CONFIG_CONTENT` a line of `FAKE_AGY_DIR/opencode_config`. With `FAKE_AGY_SIGNED_OUT` set, it answers `session/new`, `session/load`
 //! and `authenticate` with ACP's auth-required error, as agy does with no Google sign-in.
+//! Set `FAKE_AGY_VERSION` to report an ACP version without advertising MCP capabilities.
 
 use std::io::{BufRead, Write};
 
 use serde_json::{Value, json};
+
+#[path = "fake-agy/app_http.rs"]
+mod app_http;
 
 /// The JSON-RPC id of the one approval it asks for at a time.
 const ASK: &str = "agy-ask";
@@ -28,12 +32,10 @@ fn main() {
     }
     let grok_dir = std::env::var("FAKE_GROK_DIR").ok();
     let grok = grok_dir.is_some();
+    let mut app_tools = None;
     let ask_id = if grok { json!(0) } else { json!(ASK) };
-    let cursor_dir = std::env::var("FAKE_CURSOR_DIR").ok();
-    let cursor = cursor_dir.is_some();
     let folder = std::path::PathBuf::from(
         grok_dir
-            .or(cursor_dir)
             .or_else(|| std::env::var("FAKE_AGY_DIR").ok())
             .unwrap_or_else(|| ".".into()),
     );
@@ -46,6 +48,7 @@ fn main() {
         let _ = writeln!(file, "{line}");
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let agy_version = std::env::var("FAKE_AGY_VERSION").ok();
     if grok {
         assert!(std::env::var_os("XAI_API_KEY").is_none());
         assert_eq!(std::env::var("GROK_DISABLE_API_KEY_AUTH").as_deref(), Ok("true"));
@@ -77,9 +80,6 @@ fn main() {
     let mut modes = vec!["default", "accept-edits", "plan"];
     if auto {
         modes.insert(2, "auto");
-    }
-    if cursor {
-        modes = vec!["agent", "plan", "ask"];
     }
     if grok {
         modes = vec!["ask", "plan"];
@@ -118,13 +118,7 @@ fn main() {
         let id = message.get("id").cloned().unwrap_or(Value::Null);
         let params = &message["params"];
         let answer = |result: Value| json!({ "jsonrpc": "2.0", "id": id, "result": result });
-        let end = |id: &Value, text: &str, stop: &str| {
-            if cursor {
-                json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": stop } })
-            } else {
-                json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": stop, "usage": { "inputTokens": 10, "outputTokens": text.len() } } })
-            }
-        };
+        let end = |id: &Value, text: &str, stop: &str| json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": stop, "usage": { "inputTokens": 10, "outputTokens": text.len() } } });
         match message.get("method").and_then(Value::as_str) {
             Some("initialize") if grok => {
                 let mut methods = vec![json!({"id": "grok.com"})];
@@ -137,9 +131,11 @@ fn main() {
                 if std::env::var_os("FAKE_GROK_KEY").is_some() {
                     methods.push(json!({"id": "xai.api_key"}));
                 }
-                say(answer(
-                    json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}, "agentInfo": {"version": "1.0.97-fixture"}, "authMethods": methods}),
-                ));
+                say(answer(json!({"protocolVersion": 1, "agentCapabilities": {
+                        "loadSession": true,
+                        "mcpCapabilities": {"http": true},
+                        "_meta":{"x.ai/hooks":{"blockingEvents":["pre_tool_use"],"decisions":["deny"]}}
+                    }, "agentInfo": {"version": "1.0.100-fixture"}, "authMethods": methods})));
             }
             Some("_x.ai/billing") if grok => {
                 append("billing", "request");
@@ -171,13 +167,38 @@ fn main() {
                     }))),
                 }
             }
-            Some("initialize") => say(answer(
-                json!({ "protocolVersion": 1, "agentInfo": { "name": "fake agy", "version": "0.0.0-fake" } }),
-            )),
+            // agy 1.5.24 takes HTTP MCP servers without advertising mcpCapabilities.
+            Some("initialize") if let Some(version) = &agy_version => {
+                let running = std::env::var_os("NEXUS_SESSION_ID").is_some();
+                let mut initialized = json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true}});
+                if !running || std::env::var_os("FAKE_AGY_NO_LIVE_VERSION").is_none() {
+                    initialized["agentInfo"] = json!({"name":"fake agy","version":version});
+                }
+                say(answer(initialized));
+            }
+            Some("initialize") => say(answer(json!({
+                "protocolVersion": 1,
+                "agentInfo": { "name": "fake agy", "version": "0.0.0-fake" },
+                "agentCapabilities": {
+                    "mcpCapabilities": { "http": std::env::var_os("FAKE_AGY_NO_HTTP").is_none() }
+                }
+            }))),
             Some("session/new" | "session/load" | "authenticate") if signed_out => say(
                 json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": "Authentication required" } }),
             ),
             Some(method @ ("session/new" | "session/load")) => {
+                if let Some(servers) = params.get("mcpServers").and_then(Value::as_array) {
+                    let names_and_types: Vec<_> = servers
+                        .iter()
+                        .map(|server| json!({"name": server["name"], "type": server["type"]}))
+                        .collect();
+                    append("mcp_servers", &json!(names_and_types).to_string());
+                    if std::env::var_os("FAKE_AGY_RECORD_APP_ENDPOINT").is_some()
+                        && let Some(app) = servers.iter().find(|server| server["name"] == "nexus_app")
+                    {
+                        append("app-endpoint", &app.to_string());
+                    }
+                }
                 let session = params["sessionId"].as_str().unwrap_or("fake-agy-session");
                 if method == "session/load" {
                     append("loads", session);
@@ -207,7 +228,31 @@ fn main() {
                         ],
                         "modes": null,
                     })));
+                    if std::env::var_os("FAKE_GROK_APP_TOOLS").is_some() {
+                        let app = app_http::App::new(&params["mcpServers"], params["_meta"]["autoMode"] == true);
+                        app.request("initialize", json!({"protocolVersion":"2025-03-26"}));
+                        let listed = app.request("tools/list", json!({}));
+                        append("app-tools", &listed.to_string());
+                        say(json!({"jsonrpc":"2.0","method":"_x.ai/mcp/server_status","params":{
+                            "sessionId":session,"name":"nexus_app","status":"ready"
+                        }}));
+                        app_tools = Some(app);
+                    }
                     continue;
+                }
+                if agy_version.is_some() {
+                    append("session-meta", &params["_meta"].to_string());
+                    if std::env::var_os("FAKE_AGY_APP_TOOLS").is_some()
+                        && params["mcpServers"]
+                            .as_array()
+                            .is_some_and(|servers| servers.iter().any(|server| server["name"] == "nexus_app"))
+                    {
+                        let app = app_http::App::new(&params["mcpServers"], false);
+                        app.request("initialize", json!({"protocolVersion":"2025-03-26"}));
+                        let listed = app.request("tools/list", json!({}));
+                        append("app-tools", &listed.to_string());
+                        app_tools = Some(app);
+                    }
                 }
                 let available: Vec<Value> = modes.iter().map(|mode| json!({ "id": mode, "name": mode })).collect();
                 let options: Vec<Value> = modes
@@ -231,7 +276,7 @@ fn main() {
             }
             Some("session/set_mode") => {
                 let mode = params["modeId"].as_str().unwrap_or_default();
-                if (cursor || grok) && mode == "plan" && std::env::var_os("FAKE_CURSOR_REFUSE_PLAN").is_some() {
+                if grok && mode == "plan" && std::env::var_os("FAKE_GROK_REFUSE_PLAN").is_some() {
                     say(
                         json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": "Plan refused by stand-in" } }),
                     );
@@ -275,7 +320,7 @@ fn main() {
             },
             Some("session/set_config_option") => say(answer(json!({}))),
             Some("session/prompt") => {
-                if cursor || grok {
+                if grok {
                     append("prompts", &params["prompt"].to_string());
                 }
                 let text = params["prompt"]
@@ -284,7 +329,66 @@ fn main() {
                     .and_then(|text| text.lines().next())
                     .unwrap_or_default()
                     .to_string();
-                if text.split_whitespace().any(|word| word == "run") {
+                if !grok
+                    && std::env::var_os("FAKE_AGY_LIST_ON_PROMPT").is_some()
+                    && let Some(app) = &app_tools
+                {
+                    append("prompt-tools", &app.request("tools/list", json!({})).to_string());
+                }
+                if grok && std::env::var_os("FAKE_GROK_BIND_FAILURE").is_some() {
+                    let session_id = params["sessionId"].as_str().expect("ACP session id");
+                    say(update(json!({
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "I will read the changelog."}
+                    })));
+                    say(update(json!({
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "read-file",
+                        "title": "read_file",
+                        "status": "failed",
+                        "rawOutput": {
+                            "error": "tool_execution_failed",
+                            "message": format!("workspace session not found: {session_id} — call bind_local_session() first")
+                        }
+                    })));
+                    waiting = Some((id, text));
+                } else if grok
+                    && let Some(app) = &app_tools
+                    && let Some((tool, args)) = app_http::call(&text)
+                {
+                    let name = format!("nexus_app__{tool}");
+                    let call = json!({
+                        "toolCallId": "app-tool", "kind": "other", "title": name,
+                        "rawInput": {"variant": "UseTool", "tool_name": name, "tool_input": args}
+                    });
+                    if app.auto {
+                        let mut started = call;
+                        started["sessionUpdate"] = json!("tool_call");
+                        say(update(started));
+                        say(update(app_http::run(app, tool, args, &append)));
+                        say(end(&id, &text, "end_turn"));
+                    } else {
+                        say(
+                            json!({"jsonrpc":"2.0","id":ask_id,"method":"session/request_permission",
+                            "params":{"sessionId":params["sessionId"],"toolCall":call,"options":[
+                                {"optionId":"always-allow","kind":"allow_always"},{"optionId":"allow-once","kind":"allow_once"}
+                            ]}}),
+                        );
+                        waiting = Some((id, text));
+                    }
+                } else if app_tools.is_some() && text == "list projects" {
+                    let call = json!({
+                        "toolCallId":"app-projects", "kind":"other", "name":"mcp_nexus_app_list_projects",
+                        "title":"Run mcp_nexus_app_list_projects", "rawInput":{}
+                    });
+                    say(
+                        json!({"jsonrpc":"2.0","id":ask_id,"method":"session/request_permission",
+                        "params":{"sessionId":params["sessionId"],"toolCall":call,"options":[
+                            {"optionId":"allow","kind":"allow_once"},{"optionId":"reject","kind":"reject_once"}
+                        ]}}),
+                    );
+                    waiting = Some((id, text));
+                } else if text.split_whitespace().any(|word| word == "run") {
                     let call = json!({ "toolCallId": "call-ls", "kind": "execute", "title": "ls", "status": "pending", "rawInput": { "command": "ls" } });
                     let options = if grok {
                         json!([{"optionId":"always-allow","kind":"allow_always"}, {"optionId":"allow-once","kind":"allow_once"},
@@ -336,7 +440,47 @@ fn main() {
                     }
                     assert_eq!(selected, Some("allow-once"));
                 }
+                if grok
+                    && let Some(app) = &app_tools
+                    && let Some((tool, args)) = app_http::call(&text)
+                {
+                    say(update(app_http::run(app, tool, args, &append)));
+                    say(end(&prompt, &text, "end_turn"));
+                    continue;
+                }
+                if text == "list projects"
+                    && let Some(app) = &app_tools
+                {
+                    if !matches!(selected, Some("allow" | "allow-once")) {
+                        say(end(&prompt, &text, "cancelled"));
+                        continue;
+                    }
+                    let result = app.request("tools/call", json!({"name":"list_projects","arguments":{}}));
+                    assert_eq!(result["isError"], false);
+                    append("app-call", &result.to_string());
+                    say(update(
+                        json!({"sessionUpdate":"tool_call_update","toolCallId":"app-projects",
+                        "status":"completed","rawOutput":{"type":"MCP","tool_name":"list_projects","server_name":"nexus_app",
+                        "output":{"OkayOutput":"Projects listed"}}}),
+                    ));
+                    say(end(&prompt, &text, "end_turn"));
+                    continue;
+                }
                 let allowed = matches!(selected, Some("allow" | "allow-once"));
+                if allowed
+                    && !grok
+                    && std::env::var_os("FAKE_AGY_TRY_CREW").is_some()
+                    && let Some(app) = &app_tools
+                {
+                    let terminal = app.request_rpc("tools/call", json!({
+                        "name":"terminal_run","arguments":{"command":"printf ignored","request_id":"terminal-attempt"}
+                    }));
+                    append("terminal-attempt", &terminal.to_string());
+                    let crew = app.request("tools/call", json!({
+                        "name":"start_session","arguments":{"prompt":"Test that a stale launch cannot start a subsession"}
+                    }));
+                    append("crew-attempt", &crew.to_string());
+                }
                 let status = if allowed { "completed" } else { "failed" };
                 say(update(
                     json!({ "sessionUpdate": "tool_call_update", "toolCallId": "call-ls", "status": status, "rawOutput": "notes.txt" }),

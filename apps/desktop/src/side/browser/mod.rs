@@ -1,4 +1,4 @@
-//! The Code session's Browser tab: up to eight tabs, each its own page with its own history, over an address bar with
+//! The Code session's Browser tab: up to twenty tabs, each its own page with its own history, over an address bar with
 //! back, forward and reload. Each page is a [`WebView`] the engine opens as a session browser's tab: it goes only to
 //! web addresses (`nexus_browser`'s rule), and a sign-in popup opens in a window of its own ([`popup::Popup`]).
 //! Hidden tabs keep their pages, so switching back finds them where they were. The page draws at the pane's width, or at
@@ -15,6 +15,7 @@ pub mod address;
 pub mod agent;
 pub mod auto_preview;
 pub mod cookies;
+mod full;
 pub mod popup;
 pub mod preview;
 mod retention;
@@ -83,6 +84,8 @@ pub enum BrowserEvent {
     Activity(String),
     /// A permission request changed; the conversation can show it without selecting Browser.
     Permission,
+    /// An approved purchase reached its confirmation page: its receipt, for the session's log (`agent::checkout`).
+    Receipt(nexus_workbench::event::Receipt),
 }
 
 impl EventEmitter<BrowserEvent> for Browser {}
@@ -132,6 +135,13 @@ pub struct Browser {
     /// the browser").
     agent_control: bool,
     agent_paused: bool,
+    /// A field no agent types, handed to the person to fill (`agent::hand_over`), until they give the browser back.
+    hand_over: Option<agent::hand_over::HandOver>,
+    /// A purchase waiting for the person's answer (`agent::checkout`), how many were asked, and the watch for the
+    /// last approved one's confirmation page.
+    purchase: Option<agent::PurchaseAsk>,
+    purchases: u64,
+    receipt_watch: Option<Task<()>>,
     /// The tab the agent last acted on while it was on screen, and when, for the aura's linger (`aura_lit`), and the
     /// draw that ends it. Cleared when the person takes control back (`end_aura`).
     agent_seen: Option<(String, Instant)>,
@@ -154,6 +164,8 @@ pub struct Browser {
     /// Popup windows, with the tab that opened them.
     popups: Vec<(String, AnyWindowHandle)>,
     problem: Option<SharedString>,
+    /// A new tab asked for while every tab was taken, waiting on the offer to close one (`full.rs`).
+    waiting: Option<full::Waiting>,
     /// "Import sign-ins": its form while open, and the cookies being written.
     cookie_form: Option<(Entity<CookieForm>, Subscription)>,
     import: Option<Import>,
@@ -203,7 +215,13 @@ impl Browser {
                     break;
                 };
                 let Some(tab) = tab.filter(|_| shown) else { continue };
-                if let Ok(info) = agent::evaluate(&this, cx, &tab, "window.__nxPreview?.info() ?? {}").await {
+                let take_info = "(function () {
+                    const preview = window.__nxPreview;
+                    const info = preview?.info() ?? {};
+                    if (info.picked) preview.cancelPick();
+                    return info;
+                })()";
+                if let Ok(info) = agent::evaluate(&this, cx, &tab, take_info).await {
                     let _ = this.update(cx, |browser, cx| browser.took_info(&tab, &info, cx));
                 }
             }
@@ -241,6 +259,10 @@ impl Browser {
             _checks: checks,
             agent_control: false,
             agent_paused: false,
+            hand_over: None,
+            purchase: None,
+            purchases: 0,
+            receipt_watch: None,
             agent_seen: None,
             _aura_wake: None,
             pending_activity_runs: std::collections::BTreeMap::new(),
@@ -257,6 +279,7 @@ impl Browser {
             pages: HashMap::new(),
             popups: Vec::new(),
             problem: None,
+            waiting: None,
             cookie_form: None,
             import: None,
             next_import: IMPORT_IDS,
@@ -271,7 +294,9 @@ impl Browser {
     }
 
     /// A Code session's browser on this computer or on a server: its agent may drive it, and it starts trusting the
-    /// agent with every tab until the person takes over, as in the Nexus app. Another browser (home, a project, a cloud
+    /// agent with every tab until the person takes over. The session's permission mode already gates each browser
+    /// tool call (Manual, Accept edits and Plan ask for it, Auto's safety check reviews it, Bypass permissions is the
+    /// person's choice), so a second prompt here would only repeat it. Another browser (home, a project, a cloud
     /// session) has no agent.
     pub fn allow_agent(&mut self) {
         self.agent_control = true;
@@ -428,7 +453,7 @@ impl Browser {
                         .flex_1()
                         .min_w(px(0.))
                         .text_color(palette.foreground)
-                        .child(format!("{} wants to use the browser{host}", self.agent_name)),
+                        .child(format!("{} wants the browser back{host}", self.agent_name)),
                 )
                 .child(
                     action("browser-request-allow", "Allow")
@@ -446,6 +471,10 @@ impl Browser {
                         .on_click(cx.listener(|this, _, _, cx| this.answer_request(agent::Answer::Decline, cx))),
                 )
         });
+        let request = self
+            .render_purchase(palette, cx)
+            .or(request)
+            .or_else(|| self.render_hand_over(palette, cx));
         let errors = self.logs.iter().filter(|(level, _)| level == "error").count();
         let warnings = self.logs.iter().filter(|(level, _)| level == "warn").count();
         let open = self.console_open;
@@ -521,8 +550,80 @@ impl Browser {
         (request, console)
     }
 
+    /// A purchase waiting for the person: who pays what, where, with Approve and Decline. It never offers "always":
+    /// the next purchase asks again.
+    fn render_purchase(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        let ask = self.purchase_request()?;
+        Some(
+            h_flex()
+                .flex_none()
+                .px(px(10.))
+                .py(px(6.))
+                .gap(px(6.))
+                .border_b_1()
+                .border_color(palette.border)
+                .text_size(px(12.))
+                .child(Icon::new(Lucide::CreditCard).size(px(14.)).text_color(palette.icon))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_color(palette.foreground)
+                        .child(ask.purchase.prompt(&self.agent_name)),
+                )
+                .child(
+                    action_button("browser-purchase-approve", "Approve", palette)
+                        .tooltip(|window, cx| {
+                            Tooltip::new("Allow this purchase only. The next one asks again.").build(window, cx)
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.answer_purchase(true, cx))),
+                )
+                .child(
+                    action_button("browser-purchase-decline", "Decline", palette)
+                        .on_click(cx.listener(|this, _, _, cx| this.answer_purchase(false, cx))),
+                ),
+        )
+    }
+
+    /// A field no agent types, handed to the person: what to fill and how, with Give back and Dismiss. The agent's
+    /// own request to have the browser back shows instead while it waits.
+    fn render_hand_over(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        let hand_over = self.hand_over.as_ref()?;
+        Some(
+            h_flex()
+                .flex_none()
+                .px(px(10.))
+                .py(px(6.))
+                .gap(px(6.))
+                .border_b_1()
+                .border_color(palette.border)
+                .text_size(px(12.))
+                .child(Icon::new(Lucide::KeyRound).size(px(14.)).text_color(palette.icon))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_color(palette.foreground)
+                        .child(hand_over.notice(&self.agent_name)),
+                )
+                .child(
+                    action_button("browser-give-back", "Give back", palette)
+                        .tooltip(|window, cx| Tooltip::new("Let the agent use this browser again").build(window, cx))
+                        .on_click(cx.listener(|this, _, _, cx| this.give_back(cx))),
+                )
+                .child(
+                    action_button("browser-hand-over-dismiss", "Dismiss", palette).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.hand_over = None;
+                            cx.notify();
+                        },
+                    )),
+                ),
+        )
+    }
+
     /// The agent's button in the toolbar, for a local Code session's browser: lit while the agent may use the browser.
-    /// Clicking it takes the browser back (every tab), or hands every tab to the agent again, as the session starts.
+    /// Clicking it takes the browser back (every tab), or hands every tab to the agent ("Trust all tabs").
     fn render_agent_toggle(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         if !self.agent_control {
             return None;
@@ -552,10 +653,8 @@ impl Browser {
                     if allowed {
                         this.take_over_agent(cx);
                     } else {
-                        this.agent_paused = false;
-                        this.tabs.control_all(true);
                         this.end_aura();
-                        cx.notify();
+                        this.give_back(cx);
                     }
                 }))
                 .child(Icon::new(Lucide::Bot).size(px(14.)).text_color(if allowed {
@@ -747,10 +846,7 @@ impl Browser {
         };
         match self.tabs.add("") {
             Ok(_) => self.visit(&url, window, cx),
-            Err(full) => {
-                self.problem = Some(full.into());
-                cx.notify();
-            }
+            Err(_) => self.ask_for_tab(&url, cx),
         }
     }
 
@@ -974,9 +1070,8 @@ impl Browser {
             return;
         }
         self.chose(cx);
-        if let Err(full) = self.tabs.add("") {
-            self.problem = Some(full.into());
-            cx.notify();
+        if self.tabs.add("").is_err() {
+            self.ask_for_tab("", cx);
             return;
         }
         self.show_current(window, cx);
@@ -1435,7 +1530,8 @@ impl Browser {
                     )
             }))
             .child(
-                tool("browser-new-tab", Lucide::Plus, "New browser tab", !full, palette)
+                // Every tab taken, it still answers: with the offer to close one (`full.rs`).
+                tool("browser-new-tab", Lucide::Plus, "New browser tab", true, palette)
                     .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
             )
             .when(!self.tabs.closed.is_empty(), |strip| {
@@ -1769,6 +1865,7 @@ impl Render for Browser {
             .when(!self.tabs.tabs.is_empty(), |pane| {
                 pane.child(self.render_tabs(palette, cx))
             })
+            .children(self.render_offer(palette, cx))
             .child(bar)
             .children(self.render_servers(&url, palette, cx))
             .children(

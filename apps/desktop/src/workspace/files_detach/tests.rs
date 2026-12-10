@@ -20,7 +20,9 @@ use std::{
 };
 mod combined_sources;
 mod combined_tools;
+mod frames;
 mod lifecycle;
+mod memo;
 mod refresh;
 mod returns;
 mod source;
@@ -129,15 +131,17 @@ fn theme(cx: &mut App) {
     )));
 }
 fn install_source(workspace: &mut Workspace, source: &Source, rpc: &Rpc) {
+    workspace.side.ide_beta = true;
     workspace.fixture_terminal_views();
     let Source::Local { data, scope } = source else {
         panic!("local fixture source")
     };
     workspace.code = crate::code::CodeStore::open_in(data, scope.clone()).expect("actual qualified reader");
-    workspace.files_fixture_runs = Some(rpc.runs(source.clone()));
-    workspace.browser_detach_runs = Some(rpc.runs(source.clone()));
+    workspace.returns.files_runs = Some(rpc.runs(source.clone()));
+    workspace.returns.browser_runs = Some(rpc.runs(source.clone()));
     workspace
-        .navigation_place_sink
+        .journal
+        .place_sink
         .get_or_insert_with(|| std::rc::Rc::new(std::cell::RefCell::new(Vec::new())));
     workspace.fixture_files_navigation(THREAD);
     workspace.fixture_files_navigation(OTHER);
@@ -168,8 +172,8 @@ fn setup<'a>(
     (workspace, files, cx)
 }
 fn key(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Key {
-    workspace.read_with(cx, |workspace, _| {
-        workspace.files_key(THREAD).expect("accepted source Files key")
+    workspace.read_with(cx, |workspace, cx| {
+        workspace.files_key(THREAD, cx).expect("accepted source Files key")
     })
 }
 fn detached(owner: u64, cx: &mut VisualTestContext) -> (AnyWindowHandle, Entity<Files>) {

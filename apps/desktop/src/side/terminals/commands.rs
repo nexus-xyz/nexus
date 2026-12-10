@@ -1,6 +1,6 @@
 //! A session's shells before it starts, drawn as the Commands tab it has once it starts (`shared_terminals/view.rs`):
 //! the same toolbar, empty state and rows. A draft has no stored session, so its shells cannot be shared commands
-//! yet. Each terminal is one row; open, it shows its shells side by side in the row's output well.
+//! yet. Each terminal is one row; open, it shows its shells side by side or stacked in the row's output well.
 
 use std::rc::Rc;
 
@@ -9,7 +9,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{MAX_SPLIT, TerminalSet};
+use super::{MAX_SPLIT, SplitAxis, TerminalSet};
 use crate::pages::ui;
 use crate::palette::Palette;
 use crate::side::INSET;
@@ -38,19 +38,24 @@ pub fn render_empty(new_shell: NewShell, palette: Palette) -> AnyElement {
             ),
         )
         .into_any_element();
-    inset(pane_frame(vec![toolbar(0, new_shell, palette)], body))
+    inset(pane_frame(vec![toolbar(0, Some(new_shell), palette)], body))
 }
 
-/// The Active tab, alone as the Commands tab's while History is off, and New shell.
-fn toolbar(active: usize, new_shell: NewShell, palette: Palette) -> AnyElement {
+/// The Active tab, alone as the Commands tab's while History is off, and New shell: dimmed, saying why, with no
+/// `new_shell` at the terminal limit.
+fn toolbar(active: usize, new_shell: Option<NewShell>, palette: Palette) -> AnyElement {
+    let button = ui::ghost_button("commands-native-shell", "New shell", palette);
+    let button = match new_shell {
+        Some(new_shell) => button.on_click(move |_, window, cx| new_shell(window, cx)),
+        None => button
+            .opacity(0.55)
+            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(super::FULL).build(window, cx)),
+    };
     h_flex()
         .gap(px(8.))
         .child(ui::tabs(palette).child(ui::tab("commands-active", format!("Active {active}"), true, palette)))
         .child(div().flex_1())
-        .child(
-            ui::ghost_button("commands-native-shell", "New shell", palette)
-                .on_click(move |_, window, cx| new_shell(window, cx)),
-        )
+        .child(button)
         .into_any_element()
 }
 
@@ -96,8 +101,9 @@ impl TerminalSet {
             if let Some(set) = set.upgrade() {
                 set.update(cx, |set, cx| {
                     set.wells.restore();
-                    set.add(cx);
-                    set.focus(window, cx);
+                    if set.add(cx) {
+                        set.focus(window, cx);
+                    }
                 });
             }
         });
@@ -138,7 +144,35 @@ impl TerminalSet {
                     .child(list),
             )
             .into_any_element();
-        inset(pane_frame(vec![toolbar(self.groups.len(), new_shell, palette)], body))
+        let new_shell = self.can_add().then_some(new_shell);
+        let mut header = vec![toolbar(self.groups.len(), new_shell.clone(), palette)];
+        if new_shell.is_none() {
+            header.push(self.render_full_line(palette, cx));
+        }
+        inset(pane_frame(header, body))
+    }
+
+    /// At the limit, under the toolbar, as the terminal strip says it: why New shell is off, and the offer to close the
+    /// oldest idle terminal, or that every one runs something.
+    fn render_full_line(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let offer = self.idle_offer(cx).map(|(id, name)| {
+            ui::ghost_button("commands-close-idle", super::close_offer(&name), palette)
+                .debug_selector(|| "commands-close-idle".into())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.close_idle(id, window, cx);
+                }))
+        });
+        let none_idle = offer.is_none();
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap(px(8.))
+            .text_size(px(12.))
+            .text_color(palette.faint)
+            .child(super::FULL)
+            .when(none_idle, |line| line.child(super::NONE_IDLE))
+            .children(offer)
+            .into_any_element()
     }
 
     /// A terminal as a command's row: chevron, running mark, name, folder, Split, Maximize and Stop;
@@ -204,18 +238,22 @@ impl TerminalSet {
                 )
             })
             .when(open && split < MAX_SPLIT, |row| {
-                row.child(
+                row.children([SplitAxis::Side, SplitAxis::Stacked].map(|axis| {
+                    let (slug, icon) = match axis {
+                        SplitAxis::Side => ("split", Lucide::Columns2),
+                        SplitAxis::Stacked => ("split-down", Lucide::Rows2),
+                    };
                     well::icon_button(
-                        SharedString::from(format!("draft-split-{id}")),
-                        Lucide::Columns2,
-                        "Split",
+                        SharedString::from(format!("draft-{slug}-{id}")),
+                        icon,
+                        axis.label(),
                         palette,
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.split_group(ix, window, cx);
-                    })),
-                )
+                        this.split_group(ix, None, axis, window, cx);
+                    }))
+                }))
             })
             .when(open, |row| {
                 let key = key.clone();
@@ -272,10 +310,11 @@ impl TerminalSet {
             .into_any_element()
     }
 
-    /// Terminal `ix`'s shells in their well, side by side on hairlines that drag.
+    /// Terminal `ix`'s shells in their well, side by side or stacked on hairlines that drag.
     fn render_well(&self, ix: usize, palette: Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let group = &self.groups[ix];
         let id = group.id;
+        let stacked = group.axis == SplitAxis::Stacked;
         let shares = self.shares_of(group);
         let focused = group
             .shells
@@ -285,18 +324,24 @@ impl TerminalSet {
             .shells
             .get(focused.unwrap_or(group.focused))
             .map(|shell| shell.read(cx).size());
-        // A column's width, for the dividers' whole-column steps: the shells share one font.
-        let cell = group.shells.first().and_then(|shell| shell.read(cx).cell_width());
+        // A cell's size along the split, for the dividers' whole-cell steps: the shells share one font.
+        let cell = if stacked {
+            Some(crate::side::terminal::LINE_HEIGHT)
+        } else {
+            group.shells.first().and_then(|shell| shell.read(cx).cell_width())
+        };
         let mut shells: Vec<AnyElement> = Vec::new();
         for (at, shell) in group.shells.iter().enumerate() {
             if at > 0 {
-                shells.push(divider(id, at - 1, palette));
+                shells.push(divider(id, at - 1, stacked, palette));
             }
-            let cell = div()
-                .h_full()
-                .min_w(px(0.))
-                .w(relative(shares[at]))
-                .child(shell.clone());
+            let cell = div().min_w(px(0.)).min_h(px(0.));
+            let cell = if stacked {
+                cell.w_full().h(relative(shares[at]))
+            } else {
+                cell.h_full().w(relative(shares[at]))
+            };
+            let cell = cell.child(shell.clone());
             shells.push(if self.arrived == Some(shell.entity_id()) {
                 let arrive = SharedString::from(format!("split-arrive-{}", shell.entity_id()));
                 crate::motion::slide_in(cell, arrive).into_any_element()
@@ -304,7 +349,8 @@ impl TerminalSet {
                 cell.into_any_element()
             });
         }
-        let body = h_flex()
+        let body = if stacked { v_flex() } else { h_flex() };
+        let body = body
             .id(SharedString::from(format!("draft-shells-{id}")))
             .size_full()
             .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<DividerDrag>, _, cx| {
@@ -315,8 +361,12 @@ impl TerminalSet {
                 let (Some(cell), bounds) = (cell, event.bounds) else {
                     return;
                 };
-                let x = f32::from(event.event.position.x - bounds.left());
-                this.drag_divider(id, drag.divider, x, f32::from(bounds.size.width), cell, cx);
+                let (at, length) = if stacked {
+                    (event.event.position.y - bounds.top(), bounds.size.height)
+                } else {
+                    (event.event.position.x - bounds.left(), bounds.size.width)
+                };
+                this.drag_divider(id, drag.divider, f32::from(at), f32::from(length), cell, cx);
             }))
             .children(shells)
             .into_any_element();
@@ -328,29 +378,28 @@ impl TerminalSet {
     }
 }
 
-/// The hairline between two shells of a split, with an 8px strip over it that drags it.
-fn divider(group: usize, divider: usize, palette: Palette) -> AnyElement {
-    div()
-        .relative()
-        .w(px(1.))
-        .h_full()
-        .flex_none()
-        .bg(palette.border)
-        .child(
-            div()
-                .id(SharedString::from(format!("draft-divider-{group}-{divider}")))
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(px(-4.))
-                .w(px(9.))
-                .cursor_col_resize()
-                .occlude()
-                .on_drag(DividerDrag { group, divider }, |drag, _, _, cx| {
-                    cx.new(|_| drag.clone())
-                }),
-        )
-        .into_any_element()
+/// The hairline between two shells of a split, with a 9px strip over it that drags it: upright side by side, flat
+/// stacked.
+fn divider(group: usize, divider: usize, stacked: bool, palette: Palette) -> AnyElement {
+    let grip = div()
+        .id(SharedString::from(format!("draft-divider-{group}-{divider}")))
+        .absolute()
+        .occlude()
+        .on_drag(DividerDrag { group, divider }, |drag, _, _, cx| {
+            cx.new(|_| drag.clone())
+        });
+    let grip = if stacked {
+        grip.left_0().right_0().top(px(-4.)).h(px(9.)).cursor_row_resize()
+    } else {
+        grip.top_0().bottom_0().left(px(-4.)).w(px(9.)).cursor_col_resize()
+    };
+    let line = div().relative().flex_none().bg(palette.border);
+    let line = if stacked {
+        line.h(px(1.)).w_full()
+    } else {
+        line.w(px(1.)).h_full()
+    };
+    line.child(grip).into_any_element()
 }
 
 /// A running shell's mark: the Commands tab's dot, breathing at 30 frames a second unless motion is reduced.

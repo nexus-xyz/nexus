@@ -33,6 +33,14 @@ pub(super) enum Mic {
     Refused,
 }
 
+/// Which of a conversation's fields dictates: its composer (with the reply box over a passage), or the editor in a sent
+/// message's place (`message_editor.rs`). The session and a side chat each have both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Field {
+    Composer,
+    Editor,
+}
+
 /// A dictation's state in the window.
 pub(super) struct MicState {
     pub mic: Mic,
@@ -61,8 +69,12 @@ pub(super) struct MicState {
     pub target: Option<Entity<TextareaState>>,
     /// The side chat whose composer dictates, while the dictation is its: its composer shows the pill and the note.
     pub side: Option<WeakEntity<SideChat>>,
+    /// The field that dictates, in the session or in the side chat `side`.
+    pub field: Field,
     /// The side chat whose microphone menu is open.
     pub side_menu: Option<WeakEntity<SideChat>>,
+    /// The field whose microphone menu is open, while one is (the session's `Overlay::MicMenu`, or `side_menu`).
+    pub menu_field: Field,
 }
 
 /// The action a dictation note ends with.
@@ -120,7 +132,9 @@ impl MicState {
             _listing: None,
             target: None,
             side: None,
+            field: Field::Composer,
             side_menu: None,
+            menu_field: Field::Composer,
         }
     }
 
@@ -128,9 +142,19 @@ impl MicState {
         matches!(self.mic, Mic::Starting | Mic::Listening)
     }
 
-    /// Whether the dictation is the side chat `chat`'s, or with None, the session composer's (its reply box included).
+    /// Whether the dictation is the side chat `chat`'s, or with None, the session's (its composer, reply box or editor).
     pub(super) fn owned_by(&self, chat: Option<EntityId>) -> bool {
         self.side.as_ref().map(|side| side.entity_id()) == chat
+    }
+
+    /// Whether the dictation is `field`'s, in the side chat `chat` or, with None, in the session.
+    pub(super) fn owns(&self, chat: Option<EntityId>, field: Field) -> bool {
+        self.owned_by(chat) && self.field == field
+    }
+
+    /// Whether `field` dictates now, in the side chat `chat` or, with None, in the session.
+    pub(super) fn listening_in(&self, chat: Option<EntityId>, field: Field) -> bool {
+        self.busy() && self.owns(chat, field)
     }
 
     /// Whether the side chat `chat`'s microphone menu is open.
@@ -160,10 +184,74 @@ impl MicState {
 impl Workspace {
     /// The session composer's mic: stop its dictation, or start one there (a side chat's ends first).
     pub(super) fn toggle_dictation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dictation.busy() && self.dictation.owned_by(None) {
+        if self.dictation.listening_in(None, Field::Composer) {
             self.stop_dictation(cx);
         } else {
             self.start_dictation_into(None, window, cx);
+        }
+    }
+
+    /// The mic of the editor in a sent message's place, in the session or the open Gateway chat: stop its dictation, or
+    /// start one into `input` (another field's ends first).
+    pub(super) fn toggle_edit_dictation(
+        &mut self,
+        input: Entity<TextareaState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dictation.listening_in(None, Field::Editor) {
+            self.stop_dictation(cx);
+        } else {
+            self.start_dictating(Some(input), Field::Editor, window, cx);
+        }
+    }
+
+    /// A message's editor opened: the composer goes quiet, so its dictation stops. Its words stay, and the last ones
+    /// still land there.
+    pub(super) fn quiet_composer_dictation(&mut self, cx: &mut Context<Self>) {
+        if self.dictation.listening_in(None, Field::Composer) {
+            self.stop_dictation(cx);
+        }
+    }
+
+    /// The editor in the session or the Gateway chat sends or closes: its dictation ends now, keeping what is already
+    /// in it.
+    pub(super) fn cancel_edit_dictation(&mut self) {
+        if self.dictation.owns(None, Field::Editor) {
+            self.drop_dictation();
+        }
+    }
+
+    /// The editor field open in the session or the open Gateway chat, if any.
+    fn edit_input(&self) -> Option<&Entity<TextareaState>> {
+        let session = match &self.view {
+            super::View::Code(view) => view.editing.as_ref().map(|editing| &editing.input),
+            _ => None,
+        };
+        session.or_else(|| {
+            self.chat_edits
+                .rewind
+                .as_ref()
+                .and_then(|open| open.editor.as_ref())
+                .map(|(input, _)| input)
+        })
+    }
+
+    /// The editor that dictates closed some other way (another session or chat opened, the side chat moved on).
+    fn dictating_editor_gone(&self, cx: &App) -> bool {
+        let Some(target) = self
+            .dictation
+            .target
+            .as_ref()
+            .filter(|_| self.dictation.field == Field::Editor)
+        else {
+            return false;
+        };
+        match &self.dictation.side {
+            Some(chat) => !chat
+                .upgrade()
+                .is_some_and(|chat| chat.read(cx).edit_input() == Some(target)),
+            None => self.edit_input() != Some(target),
         }
     }
 
@@ -182,6 +270,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.start_dictating(target, Field::Composer, window, cx);
+    }
+
+    /// Start dictating into `target` (the composer when None), which is `field`'s.
+    pub(super) fn start_dictating(
+        &mut self,
+        target: Option<Entity<TextareaState>>,
+        field: Field,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(account) = self.account_gateway() else { return };
         if let Some(mut handle) = self.dictation.handle.take() {
             handle.cancel();
@@ -190,6 +289,7 @@ impl Workspace {
         self.notify_dictating_side(cx);
         self.dictation.side = None;
         self.dictation.target = target;
+        self.dictation.field = field;
         let (value, cursor) = {
             let state = self.dictation_field().read(cx);
             (state.value().to_string(), state.cursor())
@@ -254,9 +354,13 @@ impl Workspace {
     /// End the session composer's dictation now, keeping what is already in the composer (on send, or a new chat). A
     /// side chat's dictation goes on: it ends with its own send (`end_side_dictation`).
     pub(super) fn cancel_dictation(&mut self) {
-        if !self.dictation.owned_by(None) {
-            return;
+        if self.dictation.owned_by(None) {
+            self.drop_dictation();
         }
+    }
+
+    /// End the session's dictation now, wherever it writes: the words already in place stay, late ones are dropped.
+    fn drop_dictation(&mut self) {
         if let Some(mut handle) = self.dictation.handle.take() {
             handle.cancel();
         }
@@ -269,6 +373,15 @@ impl Workspace {
 
     pub(super) fn on_dictation(&mut self, id: u64, event: DictationEvent, window: &mut Window, cx: &mut Context<Self>) {
         if id != self.dictation.id || self.dictation.handle.is_none() {
+            return;
+        }
+        // An editor that closed without its Send or Cancel takes its dictation with it, so no words go out of sight.
+        if self.dictating_editor_gone(cx) {
+            match self.dictation.side.as_ref().map(|side| side.entity_id()) {
+                Some(chat) => self.end_side_dictation(chat, cx),
+                None => self.cancel_edit_dictation(),
+            }
+            cx.notify();
             return;
         }
         match event {
@@ -309,11 +422,12 @@ impl Workspace {
                 let line = head.matches('\n').count() as u32;
                 let character = head.rsplit('\n').next().unwrap_or("").chars().count() as u32;
                 field.update(cx, |state, cx| {
-                    state.set_value(text.clone(), window, cx);
+                    state.set_value(super::slash::mention::pills::content(&text), window, cx);
                     state.set_cursor_position(Position { line, character }, window, cx);
                 });
                 if self.dictation.target.is_none() {
-                    self.composer.empty = text.trim().is_empty();
+                    self.composer
+                        .edit(cx, |composer, _| composer.empty = text.trim().is_empty());
                 }
                 self.suggestion = None;
                 self.dictation.last = text;
@@ -337,14 +451,15 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Open the microphone menu and read the system's microphones for it, off the UI thread.
-    pub(super) fn open_mic_menu(&mut self, cx: &mut Context<Self>) {
+    /// Open `field`'s microphone menu and read the system's microphones for it, off the UI thread.
+    pub(super) fn open_mic_menu(&mut self, field: Field, cx: &mut Context<Self>) {
         if self.dictation.busy() {
             return;
         }
         self.close_side_mic_menu(cx);
         self.overlay.close_attach_menu();
         self.open_overlay(Overlay::MicMenu);
+        self.dictation.menu_field = field;
         self.list_microphones(cx);
         cx.notify();
     }
@@ -375,7 +490,8 @@ impl Workspace {
         self.close_mic_menu();
         self.close_side_mic_menu(cx);
         if let Err(problem) = crate::paths::save_dictation_microphone(choice.as_ref()) {
-            self.composer.note = Some(problem.into());
+            self.composer
+                .edit(cx, |composer, _| composer.note = Some(problem.into()));
         }
         self.dictation.choice = choice;
         // A note that asked for a microphone has its answer.
@@ -394,21 +510,26 @@ impl Workspace {
         self.close_mic_menu();
         self.close_side_mic_menu(cx);
         if !crate::microphones::open_sound_settings() {
-            self.composer.note = Some("Nexus couldn't open the sound settings.".into());
+            self.composer.edit(cx, |composer, _| {
+                composer.note = Some("Nexus couldn't open the sound settings.".into())
+            });
         }
         cx.notify();
     }
 
-    /// Follow the dictation note's link. Choose opens the microphone menu of the composer that shows the note.
+    /// Follow the dictation note's link. Choose opens the microphone menu of the field that shows the note.
     pub(super) fn follow_note_link(&mut self, link: NoteLink, cx: &mut Context<Self>) {
+        let field = self.dictation.field;
         match link {
             NoteLink::Choose => match self.dictation.side.clone() {
-                Some(chat) => self.open_side_mic_menu(chat, cx),
-                None => self.open_mic_menu(cx),
+                Some(chat) => self.open_side_mic_menu(chat, field, cx),
+                None => self.open_mic_menu(field, cx),
             },
             NoteLink::Privacy => {
                 if !crate::microphones::open_privacy_settings() {
-                    self.composer.note = Some("Nexus couldn't open the system settings.".into());
+                    self.composer.edit(cx, |composer, _| {
+                        composer.note = Some("Nexus couldn't open the system settings.".into())
+                    });
                 }
                 cx.notify();
             }
@@ -418,10 +539,15 @@ impl Workspace {
     /// The link at the end of dictation's note under the composer, while that note shows.
     pub(super) fn render_mic_note_link(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.composer_mic_note()?;
+        self.mic_note_link("mic-note-link", palette, cx)
+    }
+
+    /// The link that follows dictation's note, when the note has one.
+    fn mic_note_link(&self, id: &'static str, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let link = self.dictation.link?;
         Some(
             div()
-                .id("mic-note-link")
+                .id(id)
                 .text_color(palette.foreground)
                 .underline()
                 .cursor_pointer()
@@ -431,16 +557,42 @@ impl Workspace {
         )
     }
 
-    /// The session composer's mic (`mic_view.rs`). A side chat's dictation shows in the side chat, not here.
+    /// The session composer's mic (`mic_view.rs`). A side chat's dictation shows in the side chat, and the editor's in
+    /// the editor, not here.
     pub(super) fn render_mic(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         if let Some(reason) = self.account_control_reason() {
             return super::mic_view::disabled_mic(reason, palette);
         }
-        let look = self
-            .dictation
-            .look(self.dictation.owned_by(None), self.overlay.mic_menu());
+        let look = self.dictation.look(None, Field::Composer, self.overlay.mic_menu());
         let actions = super::mic_actions::composer_actions(cx.weak_entity());
         super::mic_view::render_mic(&look, &actions, palette, cx)
+    }
+
+    /// Dictation in the editor in a sent message's place, in the session or the open Gateway chat: its mic, writing
+    /// into `input`, and dictation's note while the editor dictates.
+    pub(super) fn render_edit_dictation(
+        &self,
+        input: &Entity<TextareaState>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> super::message_editor::Dictation {
+        let mic = match self.account_control_reason() {
+            Some(reason) => super::mic_view::disabled_mic(reason, palette),
+            None => {
+                let look = self.dictation.look(None, Field::Editor, self.overlay.mic_menu());
+                let actions = super::mic_actions::edit_actions(cx.weak_entity(), input.clone());
+                super::mic_view::render_mic(&look, &actions, palette, cx)
+            }
+        };
+        let note = self
+            .mic_note
+            .clone()
+            .filter(|_| self.dictation.owns(None, Field::Editor))
+            .map(|note| {
+                let link = self.mic_note_link("edit-mic-note-link", palette, cx);
+                super::message_editor::note_line(note, link, palette)
+            });
+        super::message_editor::Dictation { mic, note }
     }
 }
 
@@ -473,13 +625,70 @@ mod tests {
     fn only_the_dictating_composer_shows_it() {
         let mut state = MicState::new();
         assert!(state.owned_by(None));
+        let side = Some(EntityId::from(7u64));
         state.mic = Mic::Listening;
-        assert!(state.look(true, false).listening);
-        assert!(!state.look(false, false).listening);
+        assert!(state.look(None, Field::Composer, false).listening);
+        assert!(!state.look(side, Field::Composer, false).listening);
         state.mic = Mic::Refused;
-        assert!(state.look(true, false).refused);
-        assert!(!state.look(false, true).refused);
-        assert!(state.look(false, true).menu_open);
+        assert!(state.look(None, Field::Composer, false).refused);
+        assert!(!state.look(side, Field::Composer, true).refused);
+        assert!(state.look(side, Field::Composer, true).menu_open);
+    }
+
+    /// The editor in a message's place and the composer under it each show only their own dictation and menu.
+    #[test]
+    fn the_editor_and_its_composer_show_only_their_own_dictation() {
+        let mut state = MicState::new();
+        state.mic = Mic::Listening;
+        state.field = Field::Editor;
+        assert!(state.listening_in(None, Field::Editor));
+        assert!(!state.listening_in(None, Field::Composer));
+        assert!(state.look(None, Field::Editor, false).listening);
+        assert!(!state.look(None, Field::Composer, false).listening);
+        // One menu at a time: the open one is the field's that opened it.
+        state.menu_field = Field::Editor;
+        assert!(state.look(None, Field::Editor, true).menu_open);
+        assert!(!state.look(None, Field::Composer, true).menu_open);
+        // A refusal shows on the editor's mic only.
+        state.mic = Mic::Refused;
+        assert!(state.look(None, Field::Editor, false).refused);
+        assert!(!state.look(None, Field::Composer, false).refused);
+        // The pill's motion is each field's own, so both can be drawn at once.
+        assert_ne!(
+            state.look(None, Field::Editor, false).field,
+            state.look(None, Field::Composer, false).field
+        );
+    }
+
+    /// A side chat's editor dictating is not the session's editor, nor the side chat's composer.
+    #[test]
+    fn a_side_chats_editor_owns_only_its_own_dictation() {
+        let mut state = MicState::new();
+        state.mic = Mic::Starting;
+        state.field = Field::Editor;
+        state.side = Some(WeakEntity::new_invalid());
+        let chat = state.side.as_ref().map(|side| side.entity_id());
+        assert!(state.listening_in(chat, Field::Editor));
+        assert!(!state.listening_in(chat, Field::Composer));
+        assert!(!state.listening_in(None, Field::Editor));
+        assert!(!state.look(None, Field::Editor, false).listening);
+    }
+
+    /// A missing or refused microphone says how to fix it, and the note ends with the fix.
+    #[test]
+    fn a_missing_or_refused_microphone_says_how_to_fix_it() {
+        use crate::dictation::Problem;
+        assert_eq!(
+            Problem::NoMicrophone.message(),
+            "No microphone found. Connect one, then try again."
+        );
+        assert_eq!(problem_link(Problem::NoMicrophone), Some(NoteLink::Choose));
+        assert_eq!(problem_link(Problem::Denied), Some(NoteLink::Privacy));
+        assert_eq!(problem_link(Problem::Failed), None);
+        assert_eq!(
+            fell_back_note("USB Mic", None),
+            "USB Mic isn't connected. Using the system default."
+        );
     }
 
     #[test]

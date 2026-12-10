@@ -125,7 +125,7 @@ impl Workspace {
 
     /// Where the open session's files are read: its folder here, or its server when the host reads media. None
     /// leaves the answer's links as links, as the Nexus app does without the host's `inline-media`.
-    fn media_source(&self, id: &str) -> Option<Source> {
+    pub(super) fn media_source(&self, id: &str) -> Option<Source> {
         let machines = crate::machines::get();
         if let Some(machine) = machines.machine_of(id) {
             let server = crate::side::server::ServerPlace {
@@ -330,7 +330,7 @@ fn media_card(
     } = &state
     {
         let (w, h) = fit(*pixels, (width, MEDIA_HEIGHT));
-        let open = state.clone();
+        let open = link.path.clone();
         return v_flex()
             .gap(px(4.))
             .max_w(px(width))
@@ -345,11 +345,8 @@ fn media_card(
                     .bg(palette.hover)
                     .cursor_pointer()
                     .child(img(ImageSource::Image(image.clone())).w(px(w)).h(px(h)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(attachment) = open.attachment() {
-                            this.open_image(&[attachment], 0, cx);
-                        }
-                    })),
+                    // In the Artifacts tab, among the session's other screenshots and videos (`artifact_media.rs`).
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_answer_media(&open, window, cx))),
             )
             .child(
                 h_flex()
@@ -372,7 +369,11 @@ fn media_card(
     let (message, retry, open) = match state {
         Media::Loading => (format!("Loading {noun}…"), false, None),
         Media::TooLarge(size) => (inline_media::too_large(link.kind, size), false, None),
-        Media::Failed(error) => (error, true, None),
+        // A refusal (outside the project, not media) reads the same every time: no "Try again" for it.
+        Media::Failed(error) => {
+            let retry = !nexus_workbench::output_media::refused(&error);
+            (error, retry, None)
+        }
         Media::Video { size, file } => (
             match size {
                 Some(size) => format!("Video · {}", inline_media::size_label(size)),
@@ -412,10 +413,11 @@ fn media_card(
                     .on_click(cx.listener(move |this, _, _, cx| this.retry_media(&path, cx))),
             )
         })
-        .when_some(open, |card, file| {
+        .when_some(open, |card, _file| {
+            let path = link.path.clone();
             card.child(
                 text_button(SharedString::from(format!("{id}-open")), "Open", false, palette)
-                    .on_click(move |_, _, cx| cx.open_with_system(&file)),
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_answer_media(&path, window, cx))),
             )
         })
         .into_any_element()
@@ -452,6 +454,7 @@ mod tests {
                 Vec::new(),
                 Some(images),
                 palette,
+                None,
                 None,
             ))
         }

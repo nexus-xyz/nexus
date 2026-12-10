@@ -1,16 +1,14 @@
 //! The order of a project's sessions in the sidebar once the person dragged them. The store lists them
-//! pinned first, then by their latest activity. A drag keeps the project's whole order (`project_groups.rs`). A session
+//! pinned first, then by their latest activity. A drag keeps the project's whole order (`workspace/project_groups.rs`). A session
 //! the order does not name yet (a new one, or one back from Settled) shows on top, as it would with no order. Pinned
 //! sessions stay above the others: a drag moves a session only among the ones pinned as it is.
 
 use crate::code::CodeSession;
 
 /// `sessions`, in the store's order, arranged by `order`: pinned first; in each part, the ones `order` does not name
-/// first, as they came, then the named ones in `order`'s order.
+/// first, as they came, then the named ones in `order`'s order. Pinned lead even with no order: a section gathers its
+/// sessions project by project, so the store's pinned-first order holds only inside each project's run of them.
 pub(super) fn arrange<'a>(mut sessions: Vec<&'a CodeSession>, order: &[String]) -> Vec<&'a CodeSession> {
-    if order.is_empty() {
-        return sessions;
-    }
     let rank = |session: &CodeSession| order.iter().position(|id| *id == session.id).map_or(0, |at| at + 1);
     // Stable: what `order` does not name keeps the store's order.
     sessions.sort_by_key(|session| (!session.pinned, rank(session)));
@@ -30,6 +28,24 @@ pub(super) fn moved_all(listed: &[&str], dragged: &[&str], target: &str, after: 
     let to = order.iter().position(|id| *id == target)? + usize::from(after);
     order.splice(to..to, dragged.iter().copied());
     (order != listed).then(|| order.into_iter().map(str::to_string).collect())
+}
+
+/// `order`, a list's new order, with each session `before` named and `order` does not put back after the one it
+/// followed in `before` (or on top). `moved_all` orders only the rows on screen; this keeps the place of a session the
+/// project lent to a section (or put aside), so it comes back there.
+pub(super) fn keep_missing(before: &[String], mut order: Vec<String>) -> Vec<String> {
+    for (at, id) in before.iter().enumerate() {
+        if order.contains(id) {
+            continue;
+        }
+        let to = before[..at]
+            .iter()
+            .rev()
+            .find_map(|prev| order.iter().position(|one| one == prev))
+            .map_or(0, |found| found + 1);
+        order.insert(to, id.clone());
+    }
+    order
 }
 
 #[cfg(test)]
@@ -77,6 +93,18 @@ mod tests {
     }
 
     #[test]
+    fn pinned_sessions_lead_with_no_order_too() {
+        // A section's sessions come project by project: one project's unpinned before another's pinned.
+        let (a, b, p, c) = (
+            session("a", false),
+            session("b", false),
+            session("p", true),
+            session("c", false),
+        );
+        assert_eq!(ids(&arrange(vec![&a, &b, &p, &c], &[])), ["p", "a", "b", "c"]);
+    }
+
+    #[test]
     fn a_session_dropped_on_another_lands_before_or_after_it() {
         let listed = ["a", "b", "c", "d"];
         assert_eq!(moved(&listed, "a", "c", true).unwrap(), ["b", "c", "a", "d"]);
@@ -111,6 +139,21 @@ mod tests {
             "where they are already"
         );
         assert_eq!(moved_all(&listed, &["a", "c"], "c", true), None, "on one of them");
+    }
+
+    #[test]
+    fn a_reorder_keeps_the_place_of_a_session_off_screen() {
+        let strings = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        // "b" is in a section: the project shows a, c, d, and "d" is dragged to the top.
+        let before = strings(&["a", "b", "c", "d"]);
+        let shown = moved(&["a", "c", "d"], "d", "a", false).unwrap();
+        assert_eq!(keep_missing(&before, shown), ["d", "a", "b", "c"]);
+        // The first ones missing stay on top, in their order.
+        assert_eq!(
+            keep_missing(&strings(&["x", "y", "a"]), strings(&["a"])),
+            ["x", "y", "a"]
+        );
+        assert_eq!(keep_missing(&[], strings(&["a"])), ["a"]);
     }
 
     #[test]

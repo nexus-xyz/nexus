@@ -71,22 +71,21 @@ pub(super) fn web_search_for(
 
 impl Workspace {
     /// The app window's new chat, where the team chip shows (Nexus UI's large composer).
-    fn chat_home(&self) -> bool {
-        !self.panel && self.current.is_none()
+    fn chat_home(&self, cx: &App) -> bool {
+        !self.panel && self.open_chat.head(cx).id().is_none()
     }
 
     /// The choices the next question goes with. The open session takes the web search it sends.
-    pub(super) fn pending_chat_choices(&self, session: Option<bool>) -> (ChatChoices, Option<bool>) {
+    pub(super) fn pending_chat_choices(&self, session: Option<bool>, cx: &App) -> (ChatChoices, Option<bool>) {
         let default = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .and_then(|account| account.default_team.clone());
         let team = send_team(self.choices.team.as_deref(), default.as_deref());
         let (web_search, patch_web_search, flag) = web_search_for(
-            self.panel || self.current.is_none(),
+            self.panel || self.open_chat.head(cx).id().is_none(),
             self.choices.web_search,
-            session.filter(|_| self.current.is_some()),
+            session.filter(|_| self.open_chat.head(cx).id().is_some()),
             self.choices.org_settings.as_ref(),
         );
         (
@@ -98,8 +97,8 @@ impl Workspace {
             flag,
         )
     }
-    pub(super) fn chat_choices(&mut self) -> ChatChoices {
-        let (choices, flag) = self.pending_chat_choices(self.choices.session_web_search);
+    pub(super) fn chat_choices(&mut self, cx: &App) -> ChatChoices {
+        let (choices, flag) = self.pending_chat_choices(self.choices.session_web_search, cx);
         self.choices.web_search = flag;
         self.choices.session_web_search = Some(choices.web_search);
         choices
@@ -142,7 +141,7 @@ impl Workspace {
     }
 
     fn set_team(&mut self, slug: String, cx: &mut Context<Self>) {
-        if self.chat_home() {
+        if self.chat_home(cx) {
             self.choices.home_team = Some(slug.clone());
         }
         self.choices.team = Some(slug);
@@ -153,14 +152,14 @@ impl Workspace {
 
     /// The team chip after the model, when teams are available.
     pub(super) fn render_chat_team_chip(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let teams = self.org_scope.account.as_ref().map_or(0, |account| account.teams.len());
-        shows_team_chip(self.panel, self.current.is_some(), teams)
+        let teams = self.org_scope.account(cx).map_or(0, |account| account.teams.len());
+        shows_team_chip(self.panel, self.open_chat.head(cx).id().is_some(), teams)
             .then(|| self.render_team_chip(palette, cx).into_any_element())
     }
 
     /// The team (`.picker-team`): the team's name with a chevron, and its menu, "Spend goes to", the default marked.
     fn render_team_chip(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(account) = self.org_scope.account.as_ref() else {
+        let Some(account) = self.org_scope.account(cx) else {
             return div().into_any_element();
         };
         let default = account.default_team.as_deref();
@@ -168,7 +167,7 @@ impl Workspace {
         let current = current_team(&account.teams, chosen, default);
         let label: SharedString = current.map_or("Team".into(), |team| team.name.clone().into());
         let open = self.overlay.team_menu();
-        let compact = self.composer.layout.chat_icons;
+        let compact = self.composer.state(cx).layout.chat_icons;
         let full_label: SharedString = format!("Team: {label}").into();
         let chip = h_flex()
             .id("team-chip")

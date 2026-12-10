@@ -1,7 +1,7 @@
 //! Mid-turn steers from a parent session to a running direct child.
 //!
-//! Only agents with `SessionFeatures::steers_mid_turn` accept a steer mid-turn.
-//! Every other busy target returns `OrchCode::Busy` with [`BUSY`].
+//! Only agents with `SessionFeatures::steers_mid_turn` accept a steer mid-turn. Every other busy target, and a steer
+//! the agent did not take ([`BUSY`]), gets the message queued behind its current turn (`message_child`).
 
 use super::{OrchCode, OrchError, refuse};
 use crate::Workbench;
@@ -10,14 +10,12 @@ use crate::event::{Sender, ThreadStatus, WbEvent};
 use crate::harness::harness;
 use crate::store::ThreadRecord;
 
-/// Refusal text when `message_session` cannot deliver to a busy target.
+/// A steer the agent did not take: `message_child` queues the message instead.
 pub(crate) const BUSY: &str = "That session is at work and cannot take a message now. Wait for its turn to end, or \
                                call stop_session and message it again.";
 
-/// Refusal text when `message_session` cannot deliver to a busy peer. A peer is not a child, so `stop_session` is
-/// not offered.
-pub(crate) const PEER_BUSY: &str =
-    "That session is at work and cannot take a message now. Wait for its turn to end, then message it again.";
+/// Refusal text when the target is starting or stopping: no turn to queue behind, and no agent to take it yet.
+pub(crate) const UNAVAILABLE: &str = "That session is starting or stopping. Message it again in a moment.";
 
 /// Refusal text when `message_child` targets an archived child session.
 pub(crate) const ARCHIVED: &str = "That session is archived and cannot take messages. Restore it first, or start a \
@@ -39,8 +37,10 @@ pub(super) enum ChildDelivery {
     Idle,
     /// The child runs an agent that takes steers mid-turn. Deliver at its next step.
     Steer,
-    /// The child is starting, stopping, done, or runs an agent that cannot steer mid-turn.
-    Busy,
+    /// The child is in a turn on an agent that cannot steer mid-turn. Queue it behind that turn.
+    Queue,
+    /// The child is starting, stopping, or done.
+    Unavailable,
 }
 
 /// Formats a parent's steer so the child sees which session sent it and knows it is not from the person.
@@ -84,7 +84,8 @@ impl Workbench {
             BusyState::ActiveTurn if harness(child.summary.agent).session_features().steers_mid_turn => {
                 ChildDelivery::Steer
             }
-            BusyState::ActiveTurn | BusyState::Unavailable => ChildDelivery::Busy,
+            BusyState::ActiveTurn => ChildDelivery::Queue,
+            BusyState::Unavailable => ChildDelivery::Unavailable,
         })
     }
 
@@ -99,26 +100,30 @@ impl Workbench {
         text: &str,
         root: &str,
         pauses: bool,
-    ) -> Result<(), OrchError> {
+    ) -> Result<i64, OrchError> {
         let marked = steer_text(&parent.summary.title, &parent.summary.id, text);
         let from = Sender::Session {
             thread_id: parent.summary.id.clone(),
             title: parent.summary.title.clone(),
         };
-        if let Err(error) = self.send_parent_steer(child_id, marked, from) {
-            self.give_back_turn(root);
-            if super::halts::is_refusal(&error) {
-                return refuse(OrchCode::Halted, error);
+        let seq = match self.send_parent_steer(child_id, marked, from) {
+            Ok(seq) => seq,
+            Err(error) => {
+                self.give_back_turn(root);
+                if super::halts::is_refusal(&error) {
+                    return refuse(OrchCode::Halted, error);
+                }
+                return refuse(OrchCode::Busy, BUSY);
             }
-            return refuse(OrchCode::Busy, BUSY);
-        }
+        };
         if pauses {
-            self.emit_tree(root);
+            self.show_result_resume_pause(root);
         }
-        Ok(())
+        Ok(seq)
     }
 
-    fn send_parent_steer(&self, child_id: &str, text: String, from: Sender) -> crate::Result<()> {
+    /// The steer's `User` row seq.
+    fn send_parent_steer(&self, child_id: &str, text: String, from: Sender) -> crate::Result<i64> {
         let live = self.live(child_id).ok_or(BUSY)?;
         let row = self.append(
             child_id,
@@ -134,7 +139,7 @@ impl Workbench {
             person: false,
         };
         match self.begin_turn(child_id, &live, true, Some((say, row.seq)), false) {
-            Ok(true) => Ok(()),
+            Ok(true) => Ok(row.seq),
             Ok(false) => {
                 self.append(child_id, WbEvent::QueueCancel { seq: row.seq })?;
                 Err(BUSY.into())

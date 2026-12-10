@@ -15,7 +15,11 @@ import { computerIssue, type ComputerIssue } from "./computer-status";
 import { failureCause, PairingError, type FailureCause } from "./connection-errors";
 import { pendingApprovals, type PendingApproval } from "./pending-approvals";
 import { connectionSignal, RECONNECT_MS } from "./reconnect";
+import { forgetDevices, keepComputers, readDevices, verifiedComputer } from "./remote-cache";
 import { shownError } from "./shown-error";
+import { gatewayListWaits, trustGatewayHere } from "./trust-pin";
+import type { ComputerLinks } from "./computer-links";
+import { computerLinks, useComputerLink, useComputerLinks, useLinksVersion } from "./use-computer-links";
 
 /**
  * This phone as a sender to the person's computers. When Gateway vouches for the person's devices (`trust`
@@ -42,7 +46,49 @@ export async function removeComputer(core: CoreClient, gateway: string, runnerDe
   const device = devices.find((entry) => entry.id === runnerDeviceId);
   if (runnerDeviceId === sender.deviceId || !device || holderKind(device) !== "device") throw new Error("This computer is not one of your devices.");
   if (device.state === "revoked") return;
-  await revokeWith(core, sender.deviceId, webCryptoSigner(sender.holder), runnerDeviceId);
+  try {
+    await revokeWith(core, sender.deviceId, webCryptoSigner(sender.holder), runnerDeviceId);
+  } finally {
+    forgetDevices(core);
+  }
+}
+
+type Account = Awaited<ReturnType<typeof computerAccount>>;
+
+/**
+ * Reads `GET /v1/computers` and verifies each listed computer as this phone (`checkComputerPresence`). The verified
+ * ones and Gateway's clock are kept (`remote-cache.ts`) for the device links.
+ */
+export async function verifyComputers(core: CoreClient, account: Account, signal?: AbortSignal) {
+  const list = await core.computers(signal);
+  const checked = await Promise.all(list.computers.map(async (presence) => {
+    const result = await checkComputerPresence({ presence, scope: account.scope, reader: account.sender, devices: account.devices });
+    return "presence" in result ? result.presence : computerIssue(presence, result.problem);
+  }));
+  const computers = checked.filter((c): c is ComputerPresence => !("problem" in c));
+  const issues = checked.filter((c): c is ComputerIssue => "problem" in c);
+  keepComputers(core, computers, list.serverTime);
+  return { computers, issues, serverTime: list.serverTime };
+}
+
+/**
+ * The computer as this phone last verified it; read and verified now when it was not. A computer that does not
+ * verify against the kept devices list is tried once more with a fresh one: its device may be new here.
+ */
+export async function verifiedPresence(core: CoreClient, account: Account, computerId: string): Promise<ComputerPresence | undefined> {
+  const kept = verifiedComputer(core, computerId);
+  if (kept) return kept;
+  const read = await verifyComputers(core, account);
+  const found = read.computers.find((computer) => computer.computerId === computerId);
+  if (found || !read.issues.some((issue) => issue.computerId === computerId)) return found;
+  const devices = await readDevices(core, { fresh: true });
+  const again = await verifyComputers(core, { ...account, devices: devices.devices });
+  return again.computers.find((computer) => computer.computerId === computerId);
+}
+
+/** Online: a live link, or Gateway lists the computer's link host; or, for a computer that does not speak the link, a fresh presence. */
+export function computerOnline(computer: ComputerPresence, links: ComputerLinks | undefined, gatewayTime: number): boolean {
+  return !!links?.online(computer.computerId) || computer.expiresAt > gatewayTime;
 }
 
 /** The Gateways that answered Remove from list with no such route, this run of the app. */
@@ -83,6 +129,7 @@ export function phoneApprover(devices: E2eDevice[], holder: DeviceKey): string |
 export function useComputers() {
   const core = useCore();
   const { gateway } = useAuth();
+  const links = useComputerLinks();
   const owner = useMemo(() => ({}), [core, gateway]);
   const current = useRef(owner);
   const reading = useRef<object | undefined>(undefined);
@@ -91,6 +138,8 @@ export function useComputers() {
   // computers Gateway lists that do not verify here, with why: none vanishes without a word. `approver`: the device
   // that approved this phone, while the person has not confirmed it here; until then no computer is trusted.
   const [state, setState] = useState<{ owner: object; computers: ComputerPresence[]; issues: ComputerIssue[]; pending: PendingApproval[]; serverTime: number; at: number; error?: string; needsPairing?: boolean; gateway?: boolean; approver?: E2eDevice; approvedBy?: string }>({ owner, computers: [], issues: [], pending: [], serverTime: 0, at: 0 });
+  // Gateway offers to trust every device the person signs in on, and this phone keeps approvals until they opt in here.
+  const [waits, setWaits] = useState(false);
   const refresh = useCallback(async () => {
     if (!gateway || reading.current === owner) return;
     reading.current = owner;
@@ -105,33 +154,49 @@ export function useComputers() {
       ]);
       const approvedBy = phoneApprover(account.devices, sender.holder);
       if (current.current === owner) setState((s) => ({ ...(s.owner === owner ? s : { owner, computers: [], issues: [], serverTime: 0, at: 0 }), pending, gateway: trusts, approver, approvedBy }));
-      const list = await core.computers();
-      const checked = await Promise.all(list.computers.map(async (presence) => {
-        const result = await checkComputerPresence({ presence, scope: account.scope, reader: account.sender, devices: account.devices });
-        return "presence" in result ? result.presence : computerIssue(presence, result.problem);
-      }));
+      // Which computers have a live link host: read once here (on focus and back in the foreground), never on a timer.
+      // An older Gateway has no such route: then no computer speaks the link through it.
+      const [listed, connected] = await Promise.all([
+        verifyComputers(core, account),
+        core.connectedComputers().then((answer) => answer.computers.map((entry) => entry.computerId), () => []),
+      ]);
+      links?.noteConnected(connected);
       if (current.current !== owner) return;
-      const computers = checked.filter((c): c is ComputerPresence => !("problem" in c));
-      const issues = checked.filter((c): c is ComputerIssue => "problem" in c);
-      setState({ owner, computers, issues, pending, serverTime: list.serverTime, at: Date.now(), gateway: trusts, approver, approvedBy });
+      setState({ owner, computers: listed.computers, issues: listed.issues, pending, serverTime: listed.serverTime, at: Date.now(), gateway: trusts, approver, approvedBy });
     } catch (e) { if (current.current !== owner) return; setState((s) => ({ ...(s.owner === owner ? s : { owner, computers: [], issues: [], pending: [], serverTime: 0, at: 0 }), ...(e instanceof PairingError ? { pending: [], issues: [], gateway: e.trust === "gateway", approver: undefined, approvedBy: undefined } : {}), needsPairing: e instanceof PairingError, error: e instanceof CoreError && e.status === 404 ? "Update Nexus Gateway to connect computers from this phone." : e instanceof CoreError ? shownError(e) : e instanceof Error ? e.message : String(e) })); }
-    finally { if (reading.current === owner) reading.current = undefined; }
-  }, [core, gateway, owner]);
+    finally {
+      if (reading.current === owner) reading.current = undefined;
+      if (current.current === owner) setWaits(gatewayListWaits());
+    }
+  }, [core, gateway, owner, links]);
+  // Read on focus and on each return to the foreground. No timer: a computer's link says when it comes and goes.
   useFocusEffect(useCallback(() => {
     void refresh();
-    let timer = setInterval(() => { if (AppState.currentState === "active") void refresh(); }, 15_000);
     const subscription = AppState.addEventListener("change", (s) => { if (s === "active") void refresh(); });
-    return () => { clearInterval(timer); subscription.remove(); };
+    return () => { subscription.remove(); };
   }, [refresh]));
+  // A link opening or closing, or a new connected list, changes who is online.
+  useLinksVersion(links);
   const visible = state.owner === owner ? state : { owner, computers: [], issues: [], pending: [], serverTime: 0, at: 0, error: undefined, needsPairing: false, gateway: undefined, approver: undefined, approvedBy: undefined };
   // Gateway's clock now: its last answer's time, plus the time since.
   const now = () => visible.serverTime + (Date.now() - visible.at);
+  const online = (computer: ComputerPresence) => computerOnline(computer, links, now());
   return {
     ...visible,
     refresh,
-    awake: (computer: ComputerPresence) => computer.enabled && computer.expiresAt > now(),
-    // Its listed presence has lapsed: Remove from list can take it off. Unknown expiry reads as online.
-    offline: (computer: { expiresAt?: number }) => visible.at > 0 && computer.expiresAt !== undefined && computer.expiresAt <= now(),
+    gatewayWaits: waits,
+    /** The computer's device link as the screens name it, once this phone opened one (`computer-links.ts`). */
+    link: (computerId: string) => links?.state(computerId),
+    /** The person chose, on this phone, to trust Gateway's device list. */
+    trustGateway: () => {
+      trustGatewayHere();
+      setWaits(false);
+      void refresh();
+    },
+    awake: (computer: ComputerPresence) => computer.enabled && online(computer),
+    // Not online: Remove from list can take it off. Before the first read, or with no presence known, it reads as online.
+    offline: (computer: { computerId?: string; expiresAt?: number }) => visible.at > 0 && computer.expiresAt !== undefined
+      && !(computer.computerId && links?.online(computer.computerId)) && computer.expiresAt <= now(),
   };
 }
 function parseSaved(value: unknown): ComputerSaved | undefined {
@@ -165,11 +230,13 @@ function parseSaved(value: unknown): ComputerSaved | undefined {
 async function acquire(core: CoreClient, gateway: string, computerId: string, threadId?: string) {
   const account = await computerAccount(core, gateway);
   const journal = computerJournal(`${JSON.stringify(account.scope)}:${computerId}${threadId ? `:session:${threadId}` : ""}`, account.sender.deviceId, account.sender.holder, parseSaved);
-  return computerSession({ core, scope: account.scope, computerId, threadId, sender: account.sender, journal });
+  return computerSession({ core, scope: account.scope, computerId, threadId, sender: account.sender, journal, links: computerLinks(core, gateway) });
 }
 export function useComputerSession(computerId: string, threadId?: string) {
   const core = useCore();
   const { gateway } = useAuth();
+  // The screen keeps the computer's device link open while it shows.
+  useComputerLink(computerId || undefined);
   const owner = useMemo(() => ({}), [core, gateway, computerId, threadId]);
   const [held, setHeld] = useState<{ owner: object; session: ComputerSession }>();
   const session = held?.owner === owner ? held.session : undefined;

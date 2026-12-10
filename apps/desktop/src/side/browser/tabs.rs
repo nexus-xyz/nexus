@@ -118,8 +118,9 @@ pub struct Tabs {
     pub current: usize,
     /// The addresses of closed tabs, the last closed last.
     pub closed: Vec<String>,
-    /// "Trust all tabs": every tab, a new one too, allows agent control until the person takes over. A local Code
-    /// session's browser starts trusted, as in the Nexus app.
+    /// "Trust all tabs": every tab, a new one too, allows agent control until the person takes over. A Code session's
+    /// browser starts trusted (`Browser::allow_agent`); after a take-over, the person turns it back on ("Always in this
+    /// session").
     pub trust_all: bool,
 }
 
@@ -175,6 +176,18 @@ impl Tabs {
 
     pub fn full(&self) -> bool {
         self.tabs.len() >= MAX_TABS
+    }
+
+    /// The tab a full browser offers to close for a new one: the oldest idle tab. Never the one on screen, the one the
+    /// agent last acted on (`agent_tab`), one the agent is acting on, or one still loading. Tabs keep the order they
+    /// opened in. None when no tab is idle.
+    pub fn oldest_idle(&self, agent_tab: Option<&str>) -> Option<usize> {
+        self.tabs.iter().enumerate().position(|(index, tab)| {
+            index != self.current
+                && agent_tab != Some(tab.id.as_str())
+                && tab.activity.is_none()
+                && !tab.loading.loading
+        })
     }
 
     /// A new tab at `url` (empty for a blank one), on screen. [`FULL`] when every tab is taken.
@@ -254,7 +267,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_browser_holds_at_most_eight_tabs() {
+    fn a_browser_holds_at_most_twenty_tabs() {
+        assert_eq!(MAX_TABS, 20);
         let mut tabs = Tabs::default();
         for index in 0..MAX_TABS {
             assert_eq!(tabs.add(&format!("http://localhost:{}", 3000 + index)), Ok(index));
@@ -268,6 +282,28 @@ mod tests {
             ids.iter()
                 .all(|id| id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
         );
+    }
+
+    #[test]
+    fn a_full_browser_offers_its_oldest_idle_tab() {
+        let mut tabs = Tabs::default();
+        for index in 0..MAX_TABS {
+            tabs.add(&format!("http://t{index}.test/")).unwrap();
+        }
+        tabs.select(0);
+        assert_eq!(tabs.oldest_idle(None), Some(1), "not the tab on screen");
+        tabs.tabs[1].activity = Some("browser_click".into());
+        tabs.tabs[2].loading.loading = true;
+        let agent = tabs.tabs[3].id.clone();
+        assert_eq!(
+            tabs.oldest_idle(Some(&agent)),
+            Some(4),
+            "not one the agent acts on, one loading, or the agent's tab"
+        );
+        for tab in &mut tabs.tabs {
+            tab.activity = Some("browser_read".into());
+        }
+        assert_eq!(tabs.oldest_idle(None), None, "every other tab is busy");
     }
 
     #[test]

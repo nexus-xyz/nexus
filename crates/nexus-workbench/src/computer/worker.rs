@@ -6,6 +6,16 @@ use base64::Engine as _;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 
+/// How often this computer says it is here. Gateway lists a presence for 45 s, so one late heartbeat does not show it
+/// offline. A refused presence waits longer each time, up to a minute: a device Gateway does not trust is refused
+/// until someone approves it.
+const PRESENCE_EVERY: Duration = Duration::from_secs(15);
+
+/// The wait before the next presence, after `refused` presences in a row: 15 s, then 30 s, then a minute.
+fn presence_wait(refused: u32) -> Duration {
+    PRESENCE_EVERY * (1 << refused.min(2))
+}
+
 pub(super) async fn bounded<T>(f: BoxFuture<'_, Result<T>>) -> Result<T> {
     tokio::time::timeout(Duration::from_secs(5), f)
         .await
@@ -124,16 +134,21 @@ impl Api {
             let mut marker = None;
             // A host that yields to another runner here stays out of the list, after one presence that says so.
             let mut listed = false;
+            // Without the mailbox, the signed record goes out on start and when it changes, not as a heartbeat.
+            let mut published: Option<(String, String, bool, String, i64)> = None;
+            // Presences refused in a row: each doubles the wait, up to `PRESENCE_EVERY` times 4.
+            let mut refused: u32 = 0;
             loop {
                 let serving = self.workbench().inner.host.serves_computer();
                 if !serving && !listed {
-                    tokio::time::sleep(Duration::from_secs(15)).await;
+                    tokio::time::sleep(PRESENCE_EVERY).await;
                     continue;
                 }
                 if let Ok(backend) = self.computer_backend() {
                     let identity = backend.identity().clone();
                     let enabled = self.computer_enabled(backend.as_ref()).await;
                     let next = (identity.scope.clone(), identity.user.clone(), enabled);
+                    let legacy = self.workbench().legacy_mailbox();
                     let start = marker
                         .as_ref()
                         .is_none_or(|(scope, user, _)| scope != &identity.scope || user != &identity.user);
@@ -145,33 +160,68 @@ impl Api {
                         && let Ok(mut info) = self.computer_info().await
                     {
                         info.generation = generation;
-                        if self.workbench().sync_current(backend.as_ref())
+                        let record = (
+                            identity.scope.clone(),
+                            identity.user.clone(),
+                            enabled,
+                            info.name.clone(),
+                            generation,
+                        );
+                        let due = legacy || published.as_ref() != Some(&record);
+                        if due
+                            && self.workbench().sync_current(backend.as_ref())
                             && let Some(transport) = backend.computer()
                         {
-                            let published = bounded(transport.presence(info, enabled)).await;
-                            if published.is_ok() {
+                            let mut sent = bounded(transport.presence(info.clone(), enabled)).await;
+                            let new_id = sent
+                                .as_ref()
+                                .is_err_and(|e| e == BINDING_CHANGED)
+                                .then(|| self.workbench().store().computer_new_id().ok())
+                                .flatten();
+                            if let Some(id) = new_id {
+                                eprintln!(
+                                    "nexus-workbench: this computer's id belongs to an earlier device key; it now \
+                                     publishes under a new id"
+                                );
+                                info.computer_id = id;
+                                sent = bounded(transport.presence(info, enabled)).await;
+                            }
+                            if sent.is_ok() {
                                 listed = serving;
+                                published = Some(record);
+                                refused = 0;
+                            } else {
+                                refused = refused.saturating_add(1);
                             }
                             // Kept for the Devices page: why the phone can't see this computer, or sees it off.
-                            self.workbench().note_presence(&identity, published.map(|()| enabled));
+                            self.workbench().note_presence(&identity, sent.map(|()| enabled));
                             marker = Some(next);
                         }
                     }
                 } else {
                     marker = None;
                 }
-                tokio::time::sleep(Duration::from_secs(15)).await;
+                tokio::time::sleep(presence_wait(refused)).await;
             }
         };
+        // The mailbox's request inbox, while the switch keeps it.
         let requests = async {
             loop {
-                self.computer_pass().await;
+                if self.workbench().legacy_mailbox() {
+                    self.computer_pass().await;
+                } else {
+                    self.publish_pairings().await;
+                }
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
         };
-        tokio::select! {_=stop.changed()=>{},_=heartbeats=>{},_=requests=>{}}
+        let link = async {
+            self.run_device_link_until_shutdown().await;
+            std::future::pending::<()>().await
+        };
+        tokio::select! {_=stop.changed()=>{},_=heartbeats=>{},_=requests=>{},_=link=>{}}
     }
-    async fn computer_enabled(&self, backend: &dyn Backend) -> bool {
+    pub(super) async fn computer_enabled(&self, backend: &dyn Backend) -> bool {
         let wb = self.workbench();
         wb.sync_current(backend)
             && wb.inner.host.serves_computer()
@@ -184,17 +234,35 @@ impl Api {
                 Ok(ContentPolicy::UserOnly | ContentPolicy::UserAndOrgAdmins)
             )
     }
-    pub async fn computer_pass(&self) {
+    /// Sends the decisions on phones' pairing that wait. A local read when none waits.
+    async fn publish_pairings(&self) {
         let Ok(backend) = self.computer_backend() else { return };
-        let Some(transport) = backend.computer() else { return };
         let wb = self.workbench();
         let identity = backend.identity().clone();
         let decisions = wb.store().phone_pairing_outbox(&identity.scope, &identity.user);
         if let Ok(decisions) = decisions {
+            // The first failure is kept for the Devices page, and logged when it changes.
+            let mut failure = None;
             for decision in decisions {
-                let _ = self.publish_phone_pairing(backend.as_ref(), decision).await;
+                let cancelled = decision.state == "cancelled";
+                if let Err(error) = self.publish_phone_pairing(backend.as_ref(), decision).await {
+                    failure.get_or_insert(crate::session_sync::control::PairingFailure {
+                        identity: identity.clone(),
+                        error,
+                        cancelled,
+                    });
+                }
             }
+            wb.note_pairing_send(&identity, failure);
         }
+    }
+
+    pub async fn computer_pass(&self) {
+        self.publish_pairings().await;
+        let Ok(backend) = self.computer_backend() else { return };
+        let Some(transport) = backend.computer() else { return };
+        let wb = self.workbench();
+        let identity = backend.identity().clone();
         // A prior claim attempt is never executed again. Only a provable row or stored reply can recover it.
         let pending = wb.store().computer_pending(&identity.scope, &identity.user);
         if let Ok(pending) = pending {
@@ -259,34 +327,7 @@ impl Api {
             {
                 continue;
             }
-            let outcome = if target.expires_at <= crate::now_ms() || !self.computer_enabled(backend.as_ref()).await {
-                Outcome::Refused {
-                    code: "unavailable".into(),
-                    message: "This computer is no longer accepting new sessions.".into(),
-                }
-            } else if !wb
-                .store()
-                .control_allows_in(&identity, backend.device_trust(), &target.sender)
-                .unwrap_or(false)
-            {
-                Outcome::Refused {
-                    code: "device_not_connected".into(),
-                    message: "Connect this device in the other computer's Nexus settings first.".into(),
-                }
-            } else {
-                // The request opened with its sender's verified signature.
-                wb.note_control_use(&identity, &target.sender, None);
-                let outcome = self.execute_computer(&backend, &info, request.clone()).await;
-                // A session it started names its sender too. The store's guard is let go before it is taken again.
-                let created = match &outcome {
-                    Outcome::Created { thread_id, .. } => wb.store().control_by_sync(&identity, thread_id),
-                    _ => Ok(None),
-                };
-                if let Ok(Some(created)) = created {
-                    wb.note_control_use(&identity, &target.sender, Some(&created.local));
-                }
-                outcome
-            };
+            let outcome = self.answer_request(&backend, &info, request.clone()).await;
             let Ok(reply) = bounded(transport.seal_reply(target.clone(), outcome)).await else {
                 continue;
             };
@@ -300,7 +341,43 @@ impl Api {
             }
         }
     }
-    fn recovered_computer_result(&self, target: &RequestTarget) -> Outcome {
+    /// The outcome of a reserved request, whether it came through the mailbox or the device link: refused when this
+    /// computer stopped taking requests, it expired, or its sender may not control this computer; else it runs.
+    pub(super) async fn answer_request(&self, backend: &Arc<dyn Backend>, info: &Info, request: Request) -> Outcome {
+        let wb = self.workbench();
+        let identity = backend.identity().clone();
+        let target = request.target.clone();
+        if target.expires_at <= crate::now_ms() || !self.computer_enabled(backend.as_ref()).await {
+            Outcome::Refused {
+                code: "unavailable".into(),
+                message: "This computer is no longer accepting new sessions.".into(),
+            }
+        } else if !wb
+            .store()
+            .control_allows_in(&identity, backend.device_trust(), &target.sender)
+            .unwrap_or(false)
+        {
+            Outcome::Refused {
+                code: "device_not_connected".into(),
+                message: "Connect this device in the other computer's Nexus settings first.".into(),
+            }
+        } else {
+            // The request's sender verified: its signature, or the link's identity step.
+            wb.note_control_use(&identity, &target.sender, None);
+            let outcome = self.execute_computer(backend, info, request).await;
+            // A session it started names its sender too. The store's guard is let go before it is taken again.
+            let created = match &outcome {
+                Outcome::Created { thread_id, .. } => wb.store().control_by_sync(&identity, thread_id),
+                _ => Ok(None),
+            };
+            if let Ok(Some(created)) = created {
+                wb.note_control_use(&identity, &target.sender, Some(&created.local));
+            }
+            outcome
+        }
+    }
+
+    pub(super) fn recovered_computer_result(&self, target: &RequestTarget) -> Outcome {
         let wb = self.workbench();
         if target.creation_hash.is_none() {
             return Outcome::Uncertain { thread_id: None };
@@ -331,7 +408,12 @@ impl Api {
             _ => Outcome::Uncertain { thread_id: None },
         }
     }
-    async fn execute_computer(&self, backend: &Arc<dyn Backend>, _info: &Info, mut request: Request) -> Outcome {
+    pub(super) async fn execute_computer(
+        &self,
+        backend: &Arc<dyn Backend>,
+        _info: &Info,
+        mut request: Request,
+    ) -> Outcome {
         match request.operation {
             Operation::DescribeProjects => match self.phone_projects(backend.as_ref()).await {
                 Ok((projects, agents)) => {
@@ -833,6 +915,12 @@ fn observed_creation(wb: &crate::Workbench, r: &crate::store::ThreadRecord) -> O
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn a_refused_presence_waits_longer_up_to_a_minute() {
+        let waits: Vec<u64> = (0..6).map(|refused| presence_wait(refused).as_secs()).collect();
+        assert_eq!(waits, [15, 30, 60, 60, 60, 60]);
+    }
 
     fn git(repo: &Path, args: &[&str]) {
         let result = crate::process::command("git")

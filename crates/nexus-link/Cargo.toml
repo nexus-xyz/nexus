@@ -1,0 +1,45 @@
+# Device link v1 (crates/nexus-workbench/src/session_sync/LINK.md): one end-to-end encrypted link between a phone and
+# this computer. Noise_NN_25519_ChaChaPoly_SHA256, then each side signs the handshake hash with its Ed25519 device key.
+# The crate owns the wire: the handshake, the framing, the messages, the Gateway host connection, the direct listener
+# and the local socket that other runs on the machine attach to. It knows nothing of sessions: the workbench answers
+# the messages.
+[package]
+name = "nexus-link"
+description = "Nexus device link: the end-to-end encrypted phone-to-computer link, its framing and its transports."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[dependencies]
+# X25519 for the Noise ephemerals, the version nexus-client's HPKE already uses.
+curve25519-dalek.workspace = true
+# ChaCha20-Poly1305, HMAC-SHA256 and SHA-256 for Noise; Ed25519 for the identity step. Already in nexus-client.
+ring.workspace = true
+getrandom.workspace = true
+zeroize.workspace = true
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true
+futures.workspace = true
+tokio = { workspace = true, features = ["net", "time", "sync", "io-util", "macros", "rt"] }
+# The WebSocket, and its dial to Gateway (`dial.rs`), as nexus-client's runner and nexus-remote dial: aws-lc-rs as
+# rustls' provider and the system's roots. The versions the lockfile already has.
+tokio-tungstenite.workspace = true
+rustls.workspace = true
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
+rustls-platform-verifier = "=0.7.1"
+# The direct listener's self-signed certificate (`direct_tls.rs`), made with aws-lc-rs like the rest of its TLS.
+rcgen.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# The private interfaces the direct listener binds (`getifaddrs`).
+nix = { version = "=0.31.3", default-features = false, features = ["net", "user"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

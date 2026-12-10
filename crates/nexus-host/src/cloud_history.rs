@@ -4,6 +4,8 @@
 //! - It starts from Gateway's list of the machine's threads and their last numbers, at boot and after a wake, and
 //!   after any answer that says the two disagree. It then sends each thread's events after that number, in order.
 //! - An append is idempotent, so a batch sent twice (a lost answer, a restart) stores nothing twice.
+//! - An event over Gateway's per-event cap goes with its images drawn smaller (`shrink`), so screenshots reach the
+//!   apps. Only when that is not enough does it go as its size alone.
 //! - It never blocks a session: it reads the store on its own connection, and a failed call only waits and retries,
 //!   from 2 seconds up to 5 minutes.
 //! - A thread that is deleted or archived on the machine has its history deleted on Gateway.
@@ -11,8 +13,12 @@
 //!
 //! The contract is the "Session history" routes of `/v1/cloud/machines/{id}`, with the machine's own token.
 
+mod shrink;
+
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::future::BoxFuture;
@@ -21,8 +27,10 @@ use nexus_workbench::store::{EventText, LoggedThread, Reader};
 use serde_json::{Value, json};
 
 use crate::Result;
+use crate::agent_files::AgentFiles;
 use crate::cloud::CloudFile;
 use crate::files::Credentials;
+use crate::secrets::{HistorySecrets, Redactor};
 
 /// How often a machine with nothing to send looks at its log again.
 pub const TICK: Duration = Duration::from_secs(3);
@@ -38,7 +46,8 @@ const FULL: Duration = Duration::from_secs(60 * 60);
 const BATCH_EVENTS: usize = 32;
 /// A batch's bodies as JSON text, under Gateway's 1 MB request limit with room for the rest.
 const BATCH_BYTES: usize = 640 * 1024;
-/// Gateway keeps a body up to this many bytes. A larger one is sent as its size only, as Gateway would store it.
+/// Gateway keeps a body up to this many bytes. A larger one is sent with smaller images ([`shrink`]), else as its size
+/// only, as Gateway would store it.
 const MAX_EVENT_BYTES: usize = 256 * 1024;
 
 // What the task logs. Fixed texts: none carries a session's content.
@@ -53,7 +62,14 @@ const NO_KEY: &str = "nexus-host: a cloud machine without its Nexus key; no sess
 const LOOK: Duration = Duration::from_secs(2);
 
 /// Starts once `cloud.json` is there, with the machine's own token, then runs until the host stops.
-pub async fn begin(log: Reader, cloud: PathBuf, credentials: PathBuf) {
+pub(crate) async fn begin(
+    log: Reader,
+    cloud: PathBuf,
+    credentials: PathBuf,
+    home: PathBuf,
+    files: Arc<AgentFiles>,
+    secrets: HistorySecrets,
+) {
     let file = loop {
         if let Some(file) = CloudFile::load(&cloud) {
             break file;
@@ -64,6 +80,11 @@ pub async fn begin(log: Reader, cloud: PathBuf, credentials: PathBuf) {
         eprintln!("{NO_KEY}");
         return;
     };
+    secrets.remember([credentials.token.as_str()]);
+    secrets.remember_process_env();
+    secrets
+        .remember_gh_token(crate::provision::github_token_command(&home))
+        .await;
     let gateway = file
         .gateway_url
         .filter(|url| !url.trim().is_empty())
@@ -78,6 +99,8 @@ pub async fn begin(log: Reader, cloud: PathBuf, credentials: PathBuf) {
             client,
             machine_id: file.machine_id,
         },
+        files,
+        secrets,
     )
     .await;
 }
@@ -178,13 +201,21 @@ fn appended_of(answer: &Value) -> Option<i64> {
     Some(answer["lastSeq"].as_i64().unwrap_or(0))
 }
 
-/// One event as Gateway takes it: its stored text, or only its size when Gateway would not keep the text.
-fn wire(event: &EventText) -> (Value, usize) {
+/// One event as Gateway takes it: its stored text, else that text with smaller images ([`shrink`]), else only its
+/// size when Gateway would not keep the text.
+fn wire(event: &EventText, redactor: &Redactor) -> (Value, usize) {
     let bytes = event.body.len();
-    let value = if bytes > MAX_EVENT_BYTES {
-        json!({ "seq": event.seq, "at": event.at, "omittedBytes": bytes })
-    } else {
-        json!({ "seq": event.seq, "at": event.at, "body": event.body })
+    let body = redactor.body(&event.body).and_then(|body| {
+        if body.len() <= MAX_EVENT_BYTES {
+            return Some(body);
+        }
+        let fitted = shrink::fit(&body, MAX_EVENT_BYTES)?;
+        let fitted = redactor.body(&fitted)?.into_owned();
+        (fitted.len() <= MAX_EVENT_BYTES).then_some(Cow::Owned(fitted))
+    });
+    let value = match body {
+        Some(body) => json!({ "seq": event.seq, "at": event.at, "body": body }),
+        None => json!({ "seq": event.seq, "at": event.at, "omittedBytes": bytes }),
     };
     let size = value.to_string().len();
     if size > BATCH_BYTES {
@@ -197,11 +228,11 @@ fn wire(event: &EventText) -> (Value, usize) {
 }
 
 /// The events of one call: in order, at least one, at most [`BATCH_BYTES`] of JSON.
-fn batch(events: &[EventText]) -> Vec<Value> {
+fn batch(events: &[EventText], redactor: &Redactor) -> Vec<Value> {
     let mut out = Vec::new();
     let mut total = 0;
     for event in events {
-        let (value, size) = wire(event);
+        let (value, size) = wire(event, redactor);
         if !out.is_empty() && total + size > BATCH_BYTES {
             break;
         }
@@ -234,16 +265,25 @@ pub enum Outcome {
 pub struct Pusher<L, R> {
     log: L,
     remote: R,
+    secrets: HistorySecrets,
+    agent_files: Option<Arc<AgentFiles>>,
     marks: Option<HashMap<String, i64>>,
     /// Threads Gateway refused for good, already logged: the log says it once, not every round.
     skipped: HashSet<String>,
 }
 
 impl<L: Log, R: Remote> Pusher<L, R> {
-    pub fn new(log: L, remote: R) -> Self {
+    #[cfg(test)]
+    fn new(log: L, remote: R) -> Self {
+        Self::with_secrets(log, remote, HistorySecrets::default())
+    }
+
+    fn with_secrets(log: L, remote: R, secrets: HistorySecrets) -> Self {
         Pusher {
             log,
             remote,
+            secrets,
+            agent_files: None,
             marks: None,
             skipped: HashSet::new(),
         }
@@ -301,7 +341,21 @@ impl<L: Log, R: Remote> Pusher<L, R> {
             if events.is_empty() {
                 return Outcome::Done;
             }
-            match self.remote.append(&thread.id, batch(&events)).await {
+            // Drawing screenshots smaller takes a moment of CPU: off the runtime's threads.
+            let secrets = self.secrets.clone();
+            let files = self.agent_files.clone();
+            let Ok(sent) = tokio::task::spawn_blocking(move || {
+                // A provision or edit can replace the files before the next agent launch reads them.
+                if let Some(files) = files {
+                    files.learn_history_secrets();
+                }
+                batch(&events, &secrets.snapshot())
+            })
+            .await
+            else {
+                return Outcome::Local;
+            };
+            match self.remote.append(&thread.id, sent).await {
                 Ok(Some(last)) => self.set_mark(&thread.id, last),
                 Ok(None) => {
                     self.marks = None;
@@ -410,8 +464,9 @@ fn said(outcome: Outcome) -> Option<&'static str> {
 }
 
 /// Runs until the host stops (the caller aborts it). Logs each new state once, not each retry.
-pub async fn run<L: Log, R: Remote>(log: L, remote: R) {
-    let mut pusher = Pusher::new(log, remote);
+async fn run<L: Log, R: Remote>(log: L, remote: R, files: Arc<AgentFiles>, secrets: HistorySecrets) {
+    let mut pusher = Pusher::with_secrets(log, remote, secrets);
+    pusher.agent_files = Some(files);
     let mut backoff = FIRST_BACKOFF;
     let mut last_said = None;
     let mut resyncs = 0;
@@ -591,6 +646,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn upload_redacts_current_and_previous_values_only_in_the_sent_copy() {
+        const PREVIOUS: &str = "fake-previous-github-token";
+        const CURRENT: &str = "fake-current-github-token";
+        let secrets = HistorySecrets::default();
+        let folder = tempfile::tempdir().expect("host folder");
+        let env = folder.path().join(nexus_credentials::AGENT_ENV_FILE);
+        let files = AgentFiles::new(folder.path().to_path_buf()).with_history_secrets(Some(secrets.clone()));
+        crate::files::save_private(&env, &format!("GH_TOKEN={PREVIOUS}\n")).expect("previous credentials");
+        let _ = files.agent_env();
+        let (url, seen) = crate::test_http::gateway(1, |_, _| json!({ "enabled": true, "lastSeq": 1 })).await;
+        let log = Memory::with(&[("a", 1, false)]);
+        let body = json!({
+            "kind": "tool",
+            "input": { "items": [{ "token": PREVIOUS }, CURRENT] },
+        });
+        log.threads.lock().expect("threads")[0].1[0] = body.to_string();
+        let gateway = Gateway {
+            client: Client::new(crate::gateway::client_options(&url, Some("fake-machine-key".into()))),
+            machine_id: "machine".into(),
+        };
+        let mut pusher = Pusher::with_secrets(log, gateway, secrets);
+        pusher.agent_files = Some(Arc::new(files));
+        pusher.marks = Some(HashMap::new());
+        crate::files::save_private(&env, &format!("GH_TOKEN={CURRENT}\n")).expect("current credentials");
+
+        assert_eq!(pusher.round().await, Outcome::Done);
+
+        let [(route, bytes)] = seen
+            .await
+            .expect("Gateway received request")
+            .try_into()
+            .expect("one request");
+        assert_eq!(route, "POST /v1/cloud/machines/machine/history/a/events");
+        let sent = String::from_utf8(bytes).expect("JSON text");
+        assert!(!sent.contains(PREVIOUS) && !sent.contains(CURRENT));
+        let request: Value = serde_json::from_str(&sent).expect("request JSON");
+        let uploaded = &request["events"][0];
+        let sent_body: Value = serde_json::from_str(uploaded["body"].as_str().expect("body")).expect("event");
+        assert_eq!(
+            sent_body["input"]["items"],
+            json!([{ "token": "[redacted]" }, "[redacted]"])
+        );
+        assert_eq!(
+            pusher.log.events_after("a", 0, 1).expect("events")[0].body,
+            body.to_string()
+        );
+    }
+
+    #[tokio::test]
     async fn backfills_from_gateways_last_number_in_batches() {
         let fake = Fake::default();
         // Gateway already has the first 10 of `a`, from before the machine slept.
@@ -720,12 +824,13 @@ mod tests {
 
     #[test]
     fn large_bodies_go_as_their_size_and_batches_stay_under_the_limit() {
+        let redactor = Redactor::default();
         let event = |seq: i64, bytes: usize| EventText {
             seq,
             at: 1,
             body: format!(r#"{{"t":"{}"}}"#, "a".repeat(bytes)),
         };
-        let (big, _) = wire(&event(1, 300 * 1024));
+        let (big, _) = wire(&event(1, 300 * 1024), &redactor);
         assert_eq!(big["body"], Value::Null);
         assert_eq!(big["omittedBytes"], 300 * 1024 + 8);
         // A control character escapes to six bytes: a body under Gateway's cap can still be too large for one call.
@@ -734,12 +839,12 @@ mod tests {
             at: 1,
             body: "\u{1}".repeat(MAX_EVENT_BYTES),
         };
-        assert_eq!(wire(&escaped).0["omittedBytes"], MAX_EVENT_BYTES);
+        assert_eq!(wire(&escaped, &redactor).0["omittedBytes"], MAX_EVENT_BYTES);
         let events: Vec<EventText> = (1..=10).map(|seq| event(seq, 200 * 1024)).collect();
-        let sent = batch(&events);
+        let sent = batch(&events, &redactor);
         assert_eq!(sent.len(), 3);
         assert!(sent.iter().map(|value| value.to_string().len()).sum::<usize>() <= BATCH_BYTES);
-        assert_eq!(batch(&events[..1]).len(), 1);
+        assert_eq!(batch(&events[..1], &redactor).len(), 1);
     }
 
     #[test]

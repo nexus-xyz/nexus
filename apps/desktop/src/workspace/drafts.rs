@@ -11,9 +11,11 @@ mod browser;
 mod gateway;
 pub(in crate::workspace) use browser::BrowserDraft;
 mod model;
+mod slot;
 pub(super) use gateway::promote_execution_draft;
 #[cfg(test)]
 pub(in crate::workspace) use gateway::{fixture_memory_scope, fixture_scopes, fixture_submission_state};
+pub(super) use slot::DraftSlot;
 mod storage;
 use model::ScopeStore;
 pub(super) use model::{DraftOwner, ParkedDraft};
@@ -244,6 +246,41 @@ fn signature(draft: &attachments::Draft) -> Vec<(bool, u64)> {
         .chain(draft.files.iter().map(|a| (false, a.id)))
         .collect()
 }
+fn parked_signature(draft: &ParkedDraft) -> Vec<(bool, u64)> {
+    draft
+        .images
+        .iter()
+        .map(|a| (true, a.id))
+        .chain(draft.files.iter().map(|a| (false, a.id)))
+        .collect()
+}
+/// A draft carried to a place that has one parked (`carry_draft`): the carried text first, the parked one after it
+/// unless it is the same, and every file once.
+fn carried_onto(carried: ParkedDraft, parked: &ParkedDraft) -> ParkedDraft {
+    let text = match parked.text.trim() {
+        "" => carried.text,
+        _ if parked.text == carried.text => carried.text,
+        _ => format!("{}\n\n{}", carried.text, parked.text),
+    };
+    let mut images = carried.images;
+    for image in &parked.images {
+        if !images.iter().any(|kept| kept.id == image.id) {
+            images.push(image.clone());
+        }
+    }
+    let mut files = carried.files;
+    for file in &parked.files {
+        if !files.iter().any(|kept| kept.id == file.id) {
+            files.push(file.clone());
+        }
+    }
+    ParkedDraft {
+        text,
+        images,
+        files,
+        problem: None,
+    }
+}
 #[derive(Clone)]
 pub(super) struct DetachedDraft {
     owner: DraftOwner,
@@ -253,18 +290,18 @@ pub(super) struct DetachedDraft {
 impl Workspace {
     pub(super) fn detach_draft(&self) -> Option<DetachedDraft> {
         Some(DetachedDraft {
-            owner: self.draft_at.clone()?,
+            owner: self.draft_slot.at.clone()?,
             draft: ParkedDraft {
-                text: self.draft_text.to_string(),
+                text: self.draft_slot.text.to_string(),
                 images: self.draft.images.clone(),
                 files: self.draft.files.clone(),
                 problem: None,
             },
-            revision: self.draft_revision,
+            revision: self.draft_slot.revision,
         })
     }
     pub(super) fn promote_detached_draft(&mut self, previous: Option<DetachedDraft>, id: &str, cx: &mut Context<Self>) {
-        let (Some(previous), Some(account)) = (previous, self.org_scope.account.as_ref()) else {
+        let (Some(previous), Some(account)) = (previous, self.org_scope.account(cx)) else {
             return;
         };
         let Ok(key) = serde_json::to_string(&(&account.org, Some(id))) else {
@@ -279,7 +316,7 @@ impl Workspace {
         });
         schedule_save(true, cx);
     }
-    fn draft_key(&self) -> Option<String> {
+    fn draft_key(&self, cx: &App) -> Option<String> {
         // The panel's composer keeps its text in its own state, outside the draft store.
         if self.panel {
             return None;
@@ -290,13 +327,13 @@ impl Workspace {
                 let org = if self.is_local() {
                     nexus_workbench::session_scope::SessionScope::local_text()
                 } else {
-                    self.org_scope.account.as_ref()?.org.as_str()
+                    self.org_scope.account(cx)?.org.as_str()
                 };
                 Some(composer_drafts::new_session_key(org, composer_drafts::MAIN_WINDOW))
             }
             View::Chat => Some(format!(
                 "chat:{}",
-                serde_json::to_string(&(&self.org_scope.account.as_ref()?.org, self.current.as_deref())).ok()?
+                serde_json::to_string(&(&self.org_scope.account(cx)?.org, self.open_chat.head(cx).id())).ok()?
             )),
             _ => None,
         }
@@ -306,7 +343,7 @@ impl Workspace {
         let org = if local {
             nexus_workbench::session_scope::SessionScope::local_text()
         } else {
-            &self.org_scope.account.as_ref()?.org
+            &self.org_scope.account(cx)?.org
         };
         let proof = if matches!(self.view, View::Chat) {
             Some(self.gateway_account_authority.as_ref()?)
@@ -328,9 +365,9 @@ impl Workspace {
         let persisted = composer_drafts::storage_scope(gateway, org, marker.as_deref());
         let scope = persisted.clone().or_else(|| {
             composer_drafts::storage_scope(self.gateway.url(), org, Some("memory-only"))
-                .map(|id| format!("memory-{id}-{}", self.draft_memory_identity))
+                .map(|id| format!("memory-{id}-{}", self.draft_slot.memory_identity))
         })?;
-        let key = self.draft_key()?;
+        let key = self.draft_key(cx)?;
         let store = cx
             .try_global::<ComposerDrafts>()
             .and_then(|global| global.scopes.get(&scope));
@@ -360,39 +397,36 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let different = self.composer.text.read(cx).value().as_ref() != draft.text;
-        self.draft_at = Some(owner);
-        self.draft_revision = revision;
-        self.draft_text = draft.text.clone().into();
+        let empty = draft.text.trim().is_empty();
         self.draft.images = draft.images;
         self.draft.files = draft.files;
-        self.draft_attachments = signature(&self.draft);
-        self.composer.empty = self.draft_text.trim().is_empty();
+        self.draft_slot
+            .hold(owner, revision, draft.text.clone().into(), signature(&self.draft));
+        self.composer.edit(cx, |composer, _| composer.empty = empty);
         if different {
-            self.composer
-                .text
-                .update(cx, |state, cx| state.set_value(draft.text, window, cx));
+            self.composer.text.update(cx, |state, cx| {
+                state.set_value(super::slash::mention::pills::content(&draft.text), window, cx)
+            });
         }
         self.capture_gateway_draft();
     }
     pub(super) fn sync_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(owner) = self.draft_owner(cx) else { return };
         ensure_scope(&owner, true, cx);
-        let changed_key = self.draft_at.as_ref().is_none_or(|previous| !previous.same_key(&owner));
+        let changed_key = self
+            .draft_slot
+            .at
+            .as_ref()
+            .is_none_or(|previous| !previous.same_key(&owner));
         let current = self.capture_draft(cx);
         let current_signature = signature(&self.draft);
         if changed_key {
-            if let Some(previous) = self.draft_at.clone() {
-                let edited = current.text != self.draft_text.as_ref() || current_signature != self.draft_attachments;
-                if edited {
+            if let Some(previous) = self.draft_slot.at.clone() {
+                if self.draft_slot.edited(&current.text, &current_signature) {
                     ensure_scope(&previous, false, cx);
                     cx.update_global::<ComposerDrafts, _>(|global, _| {
                         if let Some(store) = global.scopes.get_mut(&previous.scope) {
-                            let merged = model::merge_local(
-                                store.get(&previous.key),
-                                current,
-                                &self.draft_text,
-                                &self.draft_attachments,
-                            );
+                            let merged = self.draft_slot.merge(store.get(&previous.key), current);
                             store.put(&previous.key, merged, false);
                         }
                     });
@@ -407,18 +441,13 @@ impl Workspace {
                 schedule_save(!current_signature.is_empty(), cx);
             }
             request_load(&owner, true, cx);
-        } else if current.text != self.draft_text.as_ref() || current_signature != self.draft_attachments {
-            let immediate = !current_signature.is_empty() || current_signature != self.draft_attachments;
+        } else if self.draft_slot.edited(&current.text, &current_signature) {
+            let immediate = !current_signature.is_empty() || current_signature != self.draft_slot.attachments;
             let (merged, revision) = cx.update_global::<ComposerDrafts, _>(|global, _| {
                 let Some(store) = global.scopes.get_mut(&owner.scope) else {
                     return (ParkedDraft::default(), 0);
                 };
-                let merged = model::merge_local(
-                    store.get(&owner.key),
-                    current,
-                    &self.draft_text,
-                    &self.draft_attachments,
-                );
+                let merged = self.draft_slot.merge(store.get(&owner.key), current);
                 let revision = store.put(&owner.key, merged.clone(), false);
                 (merged, revision)
             });
@@ -432,7 +461,7 @@ impl Workspace {
             .get(&owner.scope)
             .map(|store| (store.get(&owner.key), store.revision(&owner.key)))
             .unwrap_or_default();
-        if changed_key || revision != self.draft_revision {
+        if changed_key || revision != self.draft_slot.revision {
             self.apply_draft(owner.clone(), draft, revision, window, cx);
         }
         request_load(&owner, false, cx);
@@ -452,50 +481,107 @@ impl Workspace {
     }
     /// Park the previous identity before clearing the screen. A new sign-in must start with an empty owner.
     pub(super) fn leave_draft_identity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(owner) = self.draft_at.take() {
+        if let Some(owner) = self.draft_slot.at.clone() {
             let visible = self.capture_draft(cx);
             cx.update_global::<ComposerDrafts, _>(|global, _| {
                 if let Some(store) = global.scopes.get_mut(&owner.scope) {
-                    let merged = model::merge_local(
-                        store.get(&owner.key),
-                        visible,
-                        &self.draft_text,
-                        &self.draft_attachments,
-                    );
+                    let merged = self.draft_slot.merge(store.get(&owner.key), visible);
                     store.put(&owner.key, merged, false);
                 }
             });
             schedule_save(true, cx);
         }
         // Unknown credentials never reuse a RAM scope across sign-ins, including late preparation callbacks.
-        self.draft_memory_identity = uuid::Uuid::new_v4();
+        self.draft_slot.leave_identity();
         self.draft = Default::default();
-        self.draft_revision = 0;
-        self.draft_text = "".into();
-        self.draft_attachments.clear();
         self.composer
             .text
             .update(cx, |state, cx| state.set_value("", window, cx));
     }
+    /// Moves the visible draft with a change of place the app made, not the person (`cloud_default.rs`): a project's
+    /// default that flips, or a refused cloud start that comes back to this computer. The text and files follow the
+    /// session, and the place it left keeps nothing. A draft already parked at the new place stays, after it.
+    ///
+    /// The drafts store is the owner: the move is made there, and the composer shows the new place's draft from it.
+    pub(super) fn carry_draft(
+        &mut self,
+        change: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(from) = self.draft_owner(cx) else {
+            return change(self, window, cx);
+        };
+        let carried = self.capture_draft(cx);
+        change(self, window, cx);
+        // Still the same place, or none: the composer keeps what it shows.
+        let Some(to) = self.draft_owner(cx).filter(|to| !to.same_key(&from)) else {
+            return;
+        };
+        ensure_scope(&to, true, cx);
+        // The place it left keeps nothing.
+        let left = self.draft_slot.at.clone().filter(|previous| !previous.same_key(&to));
+        if let Some(previous) = left
+            && !self.draft_slot.is_empty()
+        {
+            ensure_scope(&previous, false, cx);
+            cx.update_global::<ComposerDrafts, _>(|global, _| {
+                if let Some(store) = global.scopes.get_mut(&previous.scope) {
+                    let emptied = self.draft_slot.merge(store.get(&previous.key), ParkedDraft::default());
+                    store.put(&previous.key, emptied, false);
+                }
+            });
+            schedule_save(false, cx);
+        }
+        request_load(&to, true, cx);
+        let (parked, revision) = cx
+            .global::<ComposerDrafts>()
+            .scopes
+            .get(&to.scope)
+            .map(|store| (store.get(&to.key), store.revision(&to.key)))
+            .unwrap_or_default();
+        if carried.is_empty() {
+            self.apply_draft(to.clone(), parked, revision, window, cx);
+            request_load(&to, false, cx);
+            return;
+        }
+        // What was typed comes first, the parked draft after it; the store keeps the result.
+        let visible = carried_onto(carried, &parked);
+        let before = parked_signature(&parked);
+        let immediate = visible.has_attachments();
+        let (moved, revision) = cx.update_global::<ComposerDrafts, _>(|global, _| {
+            let Some(store) = global.scopes.get_mut(&to.scope) else {
+                return (ParkedDraft::default(), 0);
+            };
+            let moved = model::merge_local(store.get(&to.key), visible, &parked.text, &before);
+            let revision = store.put(&to.key, moved.clone(), false);
+            (moved, revision)
+        });
+        self.apply_draft(to.clone(), moved, revision, window, cx);
+        schedule_save(immediate, cx);
+        request_load(&to, false, cx);
+    }
     pub(super) fn draft_problem(&self, cx: &App) -> Option<SharedString> {
-        let owner = self.draft_at.as_ref()?;
+        let owner = self.draft_slot.at.as_ref()?;
         let store = cx.try_global::<ComposerDrafts>()?.scopes.get(&owner.scope)?;
         store.slots.get(&store.key(&owner.key))?.problem.clone().map(Into::into)
     }
     pub(super) fn rename_draft(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
-        let Some(owner) = self.draft_at.clone() else { return };
+        let Some(owner) = self.draft_slot.at.clone() else {
+            return;
+        };
         ensure_scope(&owner, false, cx);
         cx.update_global::<ComposerDrafts, _>(|global, _| {
             if let Some(store) = global.scopes.get_mut(&owner.scope) {
                 store.rename(from, to);
             }
         });
-        if let Some(current) = &mut self.draft_at
+        if let Some(mut current) = self.draft_slot.at.clone()
             && current.scope == owner.scope
             && current.key == from
         {
             current.key = to.to_string();
-            self.draft_revision = 0;
+            self.draft_slot.rekey(current);
         }
         schedule_save(true, cx);
     }
@@ -527,18 +613,13 @@ impl Workspace {
             let current = self.capture_draft(cx);
             cx.update_global::<ComposerDrafts, _>(|global, _| {
                 if let Some(store) = global.scopes.get_mut(&owner.scope) {
-                    let merged = model::merge_local(
-                        store.get(&owner.key),
-                        current,
-                        &self.draft_text,
-                        &self.draft_attachments,
-                    );
+                    let merged = self.draft_slot.merge(store.get(&owner.key), current);
                     store.put(&owner.key, merged, false);
                 }
             });
             // The next render applies the merged snapshot, including edits from another window.
-            self.draft_text = self.composer.text.read(cx).value();
-            self.draft_attachments = signature(&self.draft);
+            self.draft_slot.text = self.composer.text.read(cx).value();
+            self.draft_slot.attachments = signature(&self.draft);
             schedule_save(true, cx);
             return problem;
         }
@@ -573,9 +654,13 @@ impl Workspace {
                 store.rename(&previous.key, &next.key);
             }
         });
-        if self.draft_at.as_ref().is_some_and(|owner| owner.same_key(&previous)) {
-            self.draft_at = Some(next);
-            self.draft_revision = 0;
+        if self
+            .draft_slot
+            .at
+            .as_ref()
+            .is_some_and(|owner| owner.same_key(&previous))
+        {
+            self.draft_slot.rekey(next);
         }
         schedule_save(true, cx);
     }
@@ -584,7 +669,7 @@ impl Workspace {
         Some(Submission {
             owner: self.draft_owner(cx)?,
             draft: self.capture_draft(cx),
-            revision: self.draft_revision,
+            revision: self.draft_slot.revision,
             recovered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }

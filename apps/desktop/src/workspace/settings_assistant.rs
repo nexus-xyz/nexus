@@ -11,7 +11,7 @@ pub(super) enum Away {
     NoAgent,
 }
 
-pub(super) const AWAY_TITLE: &str = "The Assistant runs on your organization's Gateway";
+pub(super) const AWAY_TITLE: &str = "Nexus runs on your organization's Gateway";
 
 impl Away {
     /// The first reason that holds, or None when the Assistant is here.

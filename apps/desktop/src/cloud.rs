@@ -9,9 +9,14 @@
 //! The cloud machines run only while this build owns the store ([`start`]): they write
 //! settings.json. While the Nexus app runs, it runs them, and they are listed here as it saved them.
 
+pub mod project_start;
 pub mod setup_line;
 pub mod waiting;
 pub mod words;
+
+mod start_signal;
+
+pub(crate) use start_signal::StartClock;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,9 +55,6 @@ pub const STUCK_ERROR: &str = "The machine did not start within 3 minutes.";
 
 /// Why a start stops after the person ended its session.
 const ENDED: &str = "The session was ended.";
-
-/// nexus-cloud's words for any 403 from Gateway (`gateway::error`): the error code does not reach this build.
-const ROLE_REFUSAL: &str = "Your role in this organization can't use cloud machines.";
 
 /// What the cloud machines need from this build: the Nexus app's settings.json (written only while this build owns
 /// the store) and keychain, the Gateway sign-in, and `machines.rs`, where their relays' events and their own go.
@@ -160,6 +162,9 @@ pub struct CloudStart {
     pub new: NewSession,
     pub waiting: Waiting,
     pub cloning: CloneProgress,
+    /// A start from a Gateway project (`project_start.rs`): Gateway starts it with every repository of the project.
+    /// None: a start from `repo` alone, as before.
+    pub project: Option<project_start::ProjectRun>,
 }
 
 impl CloudStart {
@@ -168,9 +173,21 @@ impl CloudStart {
         Some(self.repo.as_str()).filter(|repo| !repo.trim().is_empty())
     }
 
-    /// The session's id, which names its machine at Gateway too.
+    /// The session's id: a repository start's names its machine at Gateway too. A project start's is the one Gateway
+    /// gave it on its machine, once known.
     pub fn session_id(&self) -> String {
-        format!("t_{}", self.request_id)
+        self.project
+            .as_ref()
+            .and_then(project_start::ProjectRun::thread)
+            .unwrap_or_else(|| format!("t_{}", self.request_id))
+    }
+
+    /// The `sessionId` its machine carries at Gateway: a project start's Gateway session (`cs_…`), once it answered.
+    pub fn machine_session(&self) -> String {
+        match &self.project {
+            Some(run) => run.session().unwrap_or_else(|| self.session_id()),
+            None => self.session_id(),
+        }
     }
 }
 
@@ -206,6 +223,35 @@ struct SetupView {
     percent: Option<u8>,
     project: Option<Project>,
     reason: Option<String>,
+    /// Every repository the setup checks out, with its folder and base. An older host leaves it out.
+    #[serde(default)]
+    repos: Vec<SetupRepo>,
+}
+
+/// One repository a machine's setup checks out (contract.ts `CloudSetupRepo`).
+#[derive(Debug, Clone, serde::Deserialize)]
+struct SetupRepo {
+    folder: String,
+    branch: Option<String>,
+}
+
+/// The progress line while a machine clones: git's stage for one repository; for several, how many, each folder at its
+/// branch, then the stage ("Cloning 2 repositories: web (main), acme-api (develop) · Receiving objects").
+fn cloning_line(stage: String, repos: &[SetupRepo]) -> String {
+    if repos.len() < 2 {
+        return stage;
+    }
+    let each: Vec<String> = repos
+        .iter()
+        .map(|repo| {
+            format!(
+                "{} ({})",
+                repo.folder,
+                repo.branch.as_deref().unwrap_or("default branch")
+            )
+        })
+        .collect();
+    format!("Cloning {} repositories: {} · {stage}", repos.len(), each.join(", "))
 }
 
 /// Waits for `machine`'s own setup of `start`'s repository (`wb_cloud_setup`), with its progress in
@@ -242,9 +288,10 @@ async fn attach_setup(machines: &Machines, machine: &str, start: &CloudStart) ->
                 break Err(format!("Setting up {} failed: {reason}", view.repo.unwrap_or_default()));
             }
             "setup" => start.cloning.set(Some((words::RUNNING_SETUP.into(), None))),
-            "cloning" => start
-                .cloning
-                .set(Some((view.stage.unwrap_or_else(|| "Starting".into()), view.percent))),
+            "cloning" => start.cloning.set(Some((
+                cloning_line(view.stage.unwrap_or_else(|| "Starting".into()), &view.repos),
+                view.percent,
+            ))),
             _ => break Ok(None),
         }
         tokio::time::sleep(CLONE_POLL).await;
@@ -297,31 +344,38 @@ pub async fn start_session(
     settings: &(dyn Fn() -> Settings + Sync),
     start: &CloudStart,
 ) -> Result<String, String> {
+    if let Some(run) = &start.project {
+        return project_start::start(machines, cloud, settings, start, run).await;
+    }
     let id = start.session_id();
-    let mut clock = StartClock::new(&id);
+    let mut clock = StartClock::new();
     let title = words::session_title(&start.new.text);
     // A session with no project asks for a machine with no repository: Gateway starts it from its base image and sets
     // nothing up at boot (`repo` is only a hint there), and the project step below makes the empty workspace.
     let repo = start.repo_url();
-    let machine = match cloud.create_for(&id, &title, repo).await {
+    let machine = match clock.step_gateway("create", cloud.create_for(&id, &title, repo).await, |error| {
+        error.code()
+    }) {
         Ok(made) => made.machine.id,
-        Err(error) => return Err(refusal(error, || cloud.sync()).await),
+        Err(error) => return Err(words::refused(&error)),
     };
-    clock.lap("create");
     machines.sync(&settings());
     // Try again after a failed step: the machine resumes from it, and that step's error no longer counts.
     let failed = cloud.progress(&machine).filter(|step| step.error.is_some());
     if failed.is_some() {
-        cloud.retry(&machine)?;
+        clock.step("retry", cloud.retry(&machine))?;
     }
-    running(machines, &machine, failed, &start.waiting).await?;
-    clock.lap("machine");
+    clock.step("running", running(machines, &machine, failed, &start.waiting).await)?;
     let new = &start.new;
     if let Some(previous) = machines.thread(&machine, &id) {
         if matches!(previous.status, ThreadStatus::Error | ThreadStatus::Interrupted) {
-            send(machines, &machine, &id, &new.text, &new.attachments).await?;
+            clock.step(
+                "session",
+                send(machines, &machine, &id, &new.text, &new.attachments).await,
+            )?;
         }
-        send_waiting(machines, &machine, &id, &start.waiting).await?;
+        clock.step("message", send_waiting(machines, &machine, &id, &start.waiting).await)?;
+        clock.report();
         return Ok(id);
     }
     let project = match machines.projects_on(&machine).into_iter().next() {
@@ -330,32 +384,18 @@ pub async fn start_session(
             project.id
         }
         // No project: an empty workspace (`~/nexus`), nothing cloned.
-        None if repo.is_none() => {
-            let made = answer(machines, &machine, "wb_project_default", json!({})).await?;
-            let project = serde_json::from_value::<Project>(made)
-                .map(|project| project.id)
-                .map_err(|error| format!("The machine's answer to wb_project_default: {error}"))?;
-            clock.lap("project-empty");
-            project
-        }
-        None => match attach_setup(machines, &machine, start).await? {
-            Some(project) => {
-                clock.lap("project-setup");
-                project.id
-            }
-            None => {
-                let project = clone_repo(machines, &machine, start).await?;
-                clock.lap("project-clone");
-                project
-            }
+        None if repo.is_none() => clock.step("project-empty", empty_project(machines, &machine).await)?,
+        None => match clock.step("project-setup", attach_setup(machines, &machine, start).await)? {
+            Some(project) => project.id,
+            None => clock.step("project-clone", clone_repo(machines, &machine, start).await)?,
         },
     };
     // Ended while it cloned: the session is not made.
     if start.waiting.ended() {
         return Err(ENDED.into());
     }
-    let thread = nexus_workbench::creation_thread_id(&start.request_id)?;
-    let files = machines.upload(&machine, &thread, &new.attachments).await?;
+    let thread = clock.step("session-id", nexus_workbench::creation_thread_id(&start.request_id))?;
+    let files = clock.step("files", machines.upload(&machine, &thread, &new.attachments).await)?;
     let args = CreateArgs {
         request_id: Some(start.request_id.clone()),
         project_id: project,
@@ -377,61 +417,26 @@ pub async fn start_session(
     } else {
         "wb_thread_create_files"
     };
-    let made = answer(machines, &machine, call, json!(args)).await?;
-    let made = serde_json::from_value::<ThreadSummary>(made)
-        .map(|thread| thread.id)
-        .map_err(|error| format!("The machine's answer to {call}: {error}"))?;
-    clock.lap("session");
+    let made = clock.step("session", made_thread(machines, &machine, call, args).await)?;
+    clock.step("message", send_waiting(machines, &machine, &made, &start.waiting).await)?;
     clock.report();
-    send_waiting(machines, &machine, &made, &start.waiting).await?;
     Ok(made)
 }
 
-/// How long each step of one cloud start took, from the click to the session holding the first message. It goes to
-/// the app's log as one line when the session is made, so a slow start says which step was slow. A failed start
-/// writes nothing: its error says where it stopped.
-struct StartClock {
-    session: String,
-    began: std::time::Instant,
-    last: std::time::Instant,
-    laps: Vec<(&'static str, std::time::Duration)>,
+/// The empty workspace on `machine` (`wb_project_default`): its project's id.
+async fn empty_project(machines: &Machines, machine: &str) -> Result<String, String> {
+    let made = answer(machines, machine, "wb_project_default", json!({})).await?;
+    serde_json::from_value::<Project>(made)
+        .map(|project| project.id)
+        .map_err(|error| format!("The machine's answer to wb_project_default: {error}"))
 }
 
-impl StartClock {
-    fn new(session: &str) -> StartClock {
-        let now = std::time::Instant::now();
-        StartClock {
-            session: session.to_string(),
-            began: now,
-            last: now,
-            laps: Vec::new(),
-        }
-    }
-
-    /// Ends step `name` now.
-    fn lap(&mut self, name: &'static str) {
-        let now = std::time::Instant::now();
-        self.laps.push((name, now - self.last));
-        self.last = now;
-    }
-
-    fn line(&self) -> String {
-        let laps = self
-            .laps
-            .iter()
-            .map(|(name, took)| format!("{name} {:.1}s", took.as_secs_f64()))
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!(
-            "cloud start {}: {laps}; first message in {:.1}s",
-            self.session,
-            (self.last - self.began).as_secs_f64()
-        )
-    }
-
-    fn report(&self) {
-        eprintln!("nexus-desktop-gpui: {}", self.line());
-    }
+/// The session `call` made on `machine`: its id.
+async fn made_thread(machines: &Machines, machine: &str, call: &str, args: CreateArgs) -> Result<String, String> {
+    let made = answer(machines, machine, call, json!(args)).await?;
+    serde_json::from_value::<ThreadSummary>(made)
+        .map(|thread| thread.id)
+        .map_err(|error| format!("The machine's answer to {call}: {error}"))
 }
 
 /// Sends the messages that waited for session `id`, in order, each answered before the next: the host queues them
@@ -479,19 +484,6 @@ async fn send(
     let call = if files.is_empty() { "wb_send" } else { "wb_send_files" };
     let args = json!({ "threadId": id, "text": text, "images": images, "files": files });
     answer(machines, machine, call, args).await.map(drop)
-}
-
-/// What a refused create says. nexus-cloud words every 403 as the role's. Gateway lets any role that may use cloud
-/// machines list them, and refuses only the create with 403 `cloud_not_enabled` when the organization has them off.
-/// So a refused create whose list then works was the organization's (`list` asks Gateway's list again).
-async fn refusal<F: Future<Output = Result<(), String>>>(error: String, list: impl FnOnce() -> F) -> String {
-    if error != ROLE_REFUSAL {
-        return error;
-    }
-    match list().await {
-        Ok(()) => words::refusal("cloud_not_enabled").to_string(),
-        Err(_) => error,
-    }
 }
 
 /// What a call says when the machine's answer never came: the call may or may not have been done.
@@ -733,9 +725,21 @@ pub enum Ended {
 /// Ends a cloud session (archive or delete) by deleting its machine: unless `force`,
 /// a machine holding commits that are on no remote stays. A deleted one leaves this computer's list at once.
 pub async fn end_session(machines: &Machines, cloud: &Cloud, machine: &str, force: bool) -> Result<Ended, String> {
+    // A session Gateway started from a project (`cs_…`) ends there too, so it is not left starting.
+    let project_session = machines
+        .cloud()
+        .into_iter()
+        .find(|view| view.id == machine)
+        .and_then(|view| view.info.session_id)
+        .filter(|session| session.starts_with("cs_"));
     let unpushed = cloud.delete(machine, force).await?;
     if !unpushed.is_empty() {
         return Ok(Ended::Unpushed(unpushed));
+    }
+    if let Some(session) = project_session
+        && let Err(error) = cloud.stop_project_session(&session).await
+    {
+        eprintln!("nexus-desktop-gpui: cloud: stop {session}: {error}");
     }
     machines.forget(machine);
     Ok(Ended::Gone)

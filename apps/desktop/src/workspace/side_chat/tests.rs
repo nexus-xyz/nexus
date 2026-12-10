@@ -165,6 +165,7 @@ fn bring_back_sits_in_the_latest_answers_actions_and_becomes_a_queued_note(cx: &
         cost_usd: None,
         tokens: 0,
         model: None,
+        agent: None,
         reverted: false,
     };
     chat.update(cx, |chat, cx| {
@@ -360,6 +361,17 @@ fn queued_messages_wait_over_the_composer_not_in_the_history(cx: &mut TestAppCon
 #[gpui_kit::test]
 fn composer_surface_and_actions_stay_inside_the_shell(cx: &mut TestAppContext) {
     let (panel, cx) = panel(cx);
+    // Send comes once there is something to send.
+    let chat = panel.read_with(cx, |panel, _| panel.chat.clone());
+    cx.update(|window, cx| {
+        chat.update(cx, |chat, cx| {
+            chat.input
+                .update(cx, |input, cx| input.set_value("A draft", window, cx));
+        })
+    });
+    // Send opens in width (`toolbar_slot`): let it finish, on the wall clock as the window's frames run.
+    draw(cx);
+    std::thread::sleep(crate::motion::PANEL * 2);
     for width in [840., 480., 320., 240.] {
         panel.update(cx, |panel, cx| {
             panel.width = width;
@@ -374,10 +386,13 @@ fn composer_surface_and_actions_stay_inside_the_shell(cx: &mut TestAppContext) {
         let send = cx.debug_bounds("side-send").expect("send button");
         assert_eq!(send.size.width, px(28.));
         assert_eq!(send.size.height, px(28.));
-        assert!(send.right() <= shell.right());
-        let toolbar = cx.debug_bounds("composer-toolbar").expect("shared toolbar");
-        assert!(toolbar.left() >= shell.left() && toolbar.right() <= shell.right());
-        assert!(toolbar.bottom() <= shell.bottom());
+        assert!(send.right() <= shell.right(), "Send ends past the box");
+        let line = cx.debug_bounds("composer-line").expect("shared line");
+        assert!(line.left() >= shell.left() && line.right() <= shell.right());
+        assert!(line.bottom() <= shell.bottom());
+        // The chips sit under the box, in its strip.
+        let strip = cx.debug_bounds("side-composer-strip").expect("strip");
+        assert!(strip.top() >= shell.bottom(), "the strip sits under the box");
     }
 }
 

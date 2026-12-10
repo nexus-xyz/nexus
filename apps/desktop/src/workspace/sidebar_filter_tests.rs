@@ -1,6 +1,8 @@
 //! Headless checks for Projects search scope, recovery, and keyboard focus.
 
-use super::{CodeProject, CodeSession, Workspace, matches, searches_messages, snippet_parts};
+use super::{
+    CodeProject, CodeSession, Workspace, dismiss_clears, matches, searches_messages, shows_filter_field, snippet_parts,
+};
 use gpui_kit::{Entity, Focusable, Task, TestAppContext, VisualTestContext, point, px};
 
 fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
@@ -24,12 +26,14 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.auth = crate::workspace::Auth::SignedIn;
         workspace.view = crate::workspace::View::Chat;
-        workspace.sessions = vec![crate::model::SessionSummary {
-            id: "chat".into(),
-            title: "Gateway release".into(),
-            day: None,
-            at_ms: None,
-        }];
+        workspace.chat_sessions.edit(cx, |sessions| {
+            sessions.set_list(vec![crate::model::SessionSummary {
+                id: "chat".into(),
+                title: "Gateway release".into(),
+                day: None,
+                at_ms: None,
+            }])
+        });
         let session = |id: &str, title: &str| {
             let summary = serde_json::from_value(serde_json::json!({
                 "id": id, "projectId": "p", "title": title, "agent": "claude", "model": null,
@@ -71,19 +75,18 @@ fn project_search_stays_local_and_escape_restores_focus_and_expansion(cx: &mut T
         });
         workspace.toggle_project_filter(window, cx);
         assert!(workspace.project_filter_open(workspace.sidebar.state(cx)));
-        assert!(
-            workspace
-                .render_filter_field(
-                    workspace.sidebar.state(cx),
-                    crate::palette::Palette::for_choice(crate::palette::ThemeChoice::Light, window.appearance())
-                )
-                .is_none()
-        );
+        assert!(!shows_filter_field(workspace.sidebar.state(cx)));
         let input = workspace.sidebar.state(cx).filter.input.clone().unwrap();
         assert!(input.focus_handle(cx).is_focused(window));
         workspace.filter_typed("retries".into(), cx);
-        assert!(workspace.filter_kept(workspace.sidebar.state(cx)).chats.is_empty());
-        let kept = workspace.filter_kept(workspace.sidebar.state(cx));
+        let chats = workspace.chat_sessions.rows(cx);
+        assert!(
+            workspace
+                .filter_kept(workspace.sidebar.state(cx), &chats)
+                .chats
+                .is_empty()
+        );
+        let kept = workspace.filter_kept(workspace.sidebar.state(cx), &chats);
         assert_eq!(kept.projects.len(), 1);
         assert_eq!(
             kept.projects[0]
@@ -93,7 +96,7 @@ fn project_search_stays_local_and_escape_restores_focus_and_expansion(cx: &mut T
                 .collect::<Vec<_>>(),
             ["retries"]
         );
-        assert_eq!(workspace.sessions[0].title, "Gateway release");
+        assert_eq!(workspace.chat_sessions.state(cx).list()[0].title, "Gateway release");
         assert!(
             workspace.sidebar.state(cx).filter.pause.is_none(),
             "project search must not start message search"
@@ -124,6 +127,38 @@ fn project_search_stays_local_and_escape_restores_focus_and_expansion(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn the_field_x_clears_the_words_then_closes_the_field(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_filter(window, cx);
+        assert!(shows_filter_field(workspace.sidebar.state(cx)));
+        workspace.filter_typed("retries".into(), cx);
+        // The X, with focus anywhere: a click on it is not a key in the field.
+        workspace.dismiss_filter(window, cx);
+        assert!(
+            shows_filter_field(workspace.sidebar.state(cx)),
+            "words typed: the X only clears"
+        );
+        assert!(workspace.sidebar.state(cx).filter.query.is_empty());
+        let input = workspace.sidebar.state(cx).filter.input.clone().unwrap();
+        assert!(
+            input.focus_handle(cx).is_focused(window),
+            "clearing keeps focus in the field"
+        );
+        workspace.dismiss_filter(window, cx);
+        assert!(!workspace.sidebar.state(cx).filter.open, "an empty field closes");
+    });
+}
+
+#[test]
+fn the_x_clears_with_words_and_closes_without() {
+    assert!(dismiss_clears("deploy"));
+    assert!(dismiss_clears(" "));
+    assert!(!dismiss_clears(""));
+}
+
+#[gpui_kit::test]
 fn project_search_matches_parent_branch_and_titles_and_rejects_stale_broad_hits(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, cx) = fixture(cx);
@@ -131,33 +166,58 @@ fn project_search_matches_parent_branch_and_titles_and_rejects_stale_broad_hits(
         workspace.open_filter(window, cx);
         workspace.filter_typed("Gateway".into(), cx);
         let stale = workspace.sidebar.state(cx).filter.seq | super::SEQ_BIT;
-        assert_eq!(workspace.filter_kept(workspace.sidebar.state(cx)).chats.len(), 1);
+        assert_eq!(
+            workspace
+                .filter_kept(workspace.sidebar.state(cx), &workspace.chat_sessions.rows(cx))
+                .chats
+                .len(),
+            1
+        );
         workspace.toggle_project_filter(window, cx);
         assert!(workspace.sidebar.state(cx).filter.query.is_empty());
         workspace.filter_searched(stale, Ok(vec![]), cx);
         assert!(workspace.filter_hits(workspace.sidebar.state(cx)).is_empty());
         workspace.filter_typed("GATEWAY main".into(), cx);
         assert_eq!(
-            workspace.filter_kept(workspace.sidebar.state(cx)).projects[0].1.len(),
+            workspace
+                .filter_kept(workspace.sidebar.state(cx), &workspace.chat_sessions.rows(cx))
+                .projects[0]
+                .1
+                .len(),
             2
         );
         assert!(
             workspace
-                .filter_targets(workspace.sidebar.state(cx))
+                .filter_targets(workspace.sidebar.state(cx), cx)
                 .iter()
                 .all(|(target, _)| matches!(target, super::Open::Code(_)))
         );
         workspace.filter_typed("missing".into(), cx);
-        assert!(workspace.filter_kept(workspace.sidebar.state(cx)).projects.is_empty());
+        assert!(
+            workspace
+                .filter_kept(workspace.sidebar.state(cx), &workspace.chat_sessions.rows(cx))
+                .projects
+                .is_empty()
+        );
         workspace.clear_filter(window, cx);
         assert_eq!(
-            workspace.filter_kept(workspace.sidebar.state(cx)).projects[0].1.len(),
+            workspace
+                .filter_kept(workspace.sidebar.state(cx), &workspace.chat_sessions.rows(cx))
+                .projects[0]
+                .1
+                .len(),
             2
         );
         workspace.open_filter(window, cx);
         assert!(!workspace.project_filter_open(workspace.sidebar.state(cx)));
         assert!(workspace.sidebar.state(cx).filter.query.is_empty());
-        assert_eq!(workspace.filter_kept(workspace.sidebar.state(cx)).chats.len(), 1);
+        assert_eq!(
+            workspace
+                .filter_kept(workspace.sidebar.state(cx), &workspace.chat_sessions.rows(cx))
+                .chats
+                .len(),
+            1
+        );
     });
 }
 
@@ -215,12 +275,13 @@ fn the_empty_workspace_sessions_are_in_recent_not_a_project(cx: &mut TestAppCont
         );
         workspace.open_filter(window, cx);
         workspace.filter_typed("memo".into(), cx);
-        let kept = workspace.filter_kept(workspace.sidebar.state(cx));
+        let chats = workspace.chat_sessions.rows(cx);
+        let kept = workspace.filter_kept(workspace.sidebar.state(cx), &chats);
         assert_eq!(kept.loose.len(), 1);
         assert!(kept.projects.is_empty());
         assert!(
             workspace
-                .filter_targets(workspace.sidebar.state(cx))
+                .filter_targets(workspace.sidebar.state(cx), cx)
                 .iter()
                 .any(|(target, _)| matches!(target, super::Open::Code(id) if id == "memo"))
         );

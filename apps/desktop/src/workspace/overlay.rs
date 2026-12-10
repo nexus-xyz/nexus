@@ -2,7 +2,7 @@
 //! closes whichever is open before it reaches a running turn's Stop or an approval's Deny (`escape_tests.rs`).
 //!
 //! Not here, because each can stay open beside a menu or is not one: a title being renamed in its row or the top bar,
-//! the Add project dialog with its clone form (`clone_form` is also that dialog's Clone step), Rewind's editor, the
+//! the Add project dialog with its clone form (`clones.form` is also that dialog's Clone step), Rewind's editor, the
 //! share sheets, a Code session's pull request form (`pr_form`: its typed title and description and a create in flight
 //! outlive a popup opened over it; a top bar panel still replaces it, and Esc closes it after any overlay), the crash
 //! prompt (it holds the crash until answered, and stays while it sends), a server's folder field, the focus a session
@@ -35,6 +35,9 @@ pub(super) enum Overlay {
     PanelMenu,
     /// A sidebar project's menu (Pin, Archive), by the project's id.
     ProjectMenu(String),
+    /// A section's menu (New section, Rename, Move up, Move down, Delete section), by the section's id
+    /// (`sidebar_sections.rs`).
+    SectionMenu(String),
     /// A Code session's menu, from its row or the top bar.
     SessionMenu(SessionMenu),
     /// The open chat's "More actions" menu.
@@ -76,6 +79,8 @@ pub(super) enum Overlay {
     AssistantMenu,
     /// The Assistant's conversations, under the title over the thread (`assistant_conversations.rs`).
     ConversationList,
+    /// A subsession block's ⋯ menu (Open, Discard), by the child's session id (`subsession_card/view.rs`).
+    SubsessionMenu(String),
 }
 
 impl Workspace {
@@ -115,7 +120,9 @@ impl Workspace {
         match &self.overlay {
             None => return false,
             Some(Overlay::SessionMenu(_)) => {
-                self.renaming = None;
+                if self.rename.as_ref().is_some_and(|open| open.target.is_row()) {
+                    self.rename = None;
+                }
                 self.restore_session_anchor(window, cx);
             }
             Some(Overlay::MicMenu) => self.close_mic_menu(),
@@ -234,6 +241,7 @@ slots! {
     by_ref {
         OrgMenu(OrgMenu): org_menu, org_menu_mut, close_org_menu;
         ProjectMenu(String): project_menu, project_menu_mut, close_project_menu;
+        SectionMenu(String): section_menu, section_menu_mut, close_section_menu;
         SessionMenu(SessionMenu): session_menu, session_menu_mut, close_session_menu;
         RowMenu(RowMenu): row_menu, row_menu_mut, close_row_menu;
         CardMenu(CardMenu): card_menu, card_menu_mut, close_card_menu;
@@ -242,5 +250,6 @@ slots! {
         CodeTop(TopPanel): code_top, code_top_mut, close_code_top;
         Palette(PaletteOpen): palette, palette_mut, close_palette;
         Feedback(FeedbackOpen): feedback, feedback_mut, close_feedback;
+        SubsessionMenu(String): subsession_menu, subsession_menu_mut, close_subsession_menu;
     }
 }

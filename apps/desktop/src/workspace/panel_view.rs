@@ -111,22 +111,22 @@ pub(super) fn greeting(name: &str) -> [String; 2] {
 
 impl Workspace {
     /// The chat the panel shows, for its next window (`panel.rs`): `None` on a new chat.
-    pub(crate) fn panel_chat(&self) -> Option<SessionSummary> {
-        let id = self.current.clone()?;
+    pub(crate) fn panel_chat(&self, cx: &App) -> Option<SessionSummary> {
+        let id = self.open_chat.head(cx).id().map(String::from)?;
         Some(SessionSummary {
             id,
-            title: self.title.to_string(),
+            title: self.open_chat.head(cx).title().to_string(),
             day: None,
             at_ms: None,
         })
     }
 
     /// The chat this app window shows, for the panel's Move here: none on any other page, or in the panel.
-    pub(crate) fn shown_chat(&self) -> Option<SessionSummary> {
+    pub(crate) fn shown_chat(&self, cx: &App) -> Option<SessionSummary> {
         if self.panel || !matches!(self.view, View::Chat) {
             return None;
         }
-        self.panel_chat()
+        self.panel_chat(cx)
     }
 
     /// Watch the app windows for the chat they show: Move here offers it. Only a
@@ -155,17 +155,18 @@ impl Workspace {
     }
 
     /// The chat Move here offers: the app window's, unless the panel shows it already or an answer is coming in.
-    fn movable(&self) -> Option<&SessionSummary> {
+    fn movable(&self, cx: &App) -> Option<&SessionSummary> {
         movable(
             self.main_chat.as_ref(),
-            self.current.as_deref(),
+            self.open_chat.head(cx).id(),
             self.chat_turns.asking.is_some(),
         )
     }
 
     /// Move here continues the app window's chat in the panel.
     fn move_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(chat) = self.movable().cloned() {
+        if let Some(chat) = self.movable(cx).cloned() {
+            super::chat_voice::end(self, window, cx);
             self.open(&chat, window, cx);
             self.moving = Some(chat.id);
         }
@@ -183,7 +184,7 @@ impl Workspace {
         if !self.panel {
             return None;
         }
-        let chat = self.movable()?;
+        let chat = self.movable(cx)?;
         Some(
             h_flex()
                 .id("panel-move")
@@ -236,10 +237,16 @@ impl Workspace {
         }
     }
 
+    /// The panel closes: a voice call in it ends, and its card lands in the chat and is kept for the next window.
+    pub(crate) fn panel_closing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        super::chat_voice::end(self, window, cx);
+    }
+
     /// The panel's New chat (⋮, Ctrl+N, the tray's New Chat): out of Settings, on a new chat.
     pub(crate) fn panel_new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.close_panel_menu();
         self.panel_settings = None;
+        super::chat_voice::end(self, window, cx);
         // A question on its way keeps its chat.
         if self.chat_turns.asking.is_none() {
             self.new_chat(window, cx);
@@ -248,7 +255,8 @@ impl Workspace {
     }
 
     /// The panel's Settings (⋮, Ctrl+, or the tray's Settings).
-    pub(crate) fn open_panel_settings(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_panel_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        super::chat_voice::end(self, window, cx);
         self.overlay.close_panel_menu();
         self.overlay.close_org_menu();
         if self.panel_settings.is_none() {
@@ -268,7 +276,7 @@ impl Workspace {
 
     /// Open in the app window: the panel's chat continues in the app window, and the panel closes.
     pub(super) fn open_in_app(&mut self, cx: &mut Context<Self>) {
-        crate::panel::open_in_app(self.panel_chat(), cx);
+        crate::panel::open_in_app(self.panel_chat(cx), cx);
     }
 
     /// Fill the composer and place the caret after the prompt.
@@ -278,7 +286,7 @@ impl Workspace {
             state.set_value(text, window, cx);
             state.focus(window, cx);
         });
-        self.composer.empty = false;
+        self.composer.edit(cx, |composer, _| composer.empty = false);
         cx.notify();
     }
 
@@ -288,10 +296,18 @@ impl Workspace {
         apply_kit_theme(Palette::is_dark(self.theme, window.appearance()), window, cx);
         self.sync_placeholder(window, cx);
         let focused = self.composer.text.focus_handle(cx).is_focused(window);
-        self.composer.focused = focused;
+        self.composer.edit(cx, |composer, _| composer.focused = focused);
         let body = match self.auth {
             _ if self.panel_settings.is_some() => self.render_panel_settings(palette, cx).into_any_element(),
-            Auth::SignedIn if matches!(self.view, View::Chat) && self.entries.is_empty() && !self.chat_open.loading => {
+            // A voice call shows in place of the chat, the panel's full height under its head (`chat_voice.rs`).
+            Auth::SignedIn if let Some(pane) = super::chat_voice::pane(self, cx) => {
+                div().size_full().child(pane).into_any_element()
+            }
+            Auth::SignedIn
+                if matches!(self.view, View::Chat)
+                    && self.open_chat.entries(cx).is_empty()
+                    && !self.chat_open.loading =>
+            {
                 self.render_panel_empty(palette, cx).into_any_element()
             }
             Auth::SignedIn => self.render_chat(palette, cx).into_any_element(),
@@ -324,7 +340,13 @@ impl Workspace {
             .bg(palette.background)
             .text_color(palette.foreground)
             .child(self.render_panel_head(palette, cx))
-            .child(v_flex().flex_1().min_h(px(0.)).child(body))
+            .child(
+                v_flex()
+                    .debug_selector(|| "panel-body".into())
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(body),
+            )
             .when(self.overlay.attach_menu() || self.overlay.mic_menu(), |root| {
                 // A click outside the open "+" or microphone menu closes it, as in the app window.
                 root.child(
@@ -381,7 +403,7 @@ impl Workspace {
                     .h_full()
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
             )
-            .when(signed_in && self.org_scope.account.is_some(), |head| {
+            .when(signed_in && self.org_scope.account(cx).is_some(), |head| {
                 head.child(self.render_panel_org(palette, cx))
             })
             .child(
@@ -425,7 +447,7 @@ impl Workspace {
 
     /// The organization pill (`OrgSwitcher variant="pill"`): its mark and name; a click opens the switcher under it.
     fn render_panel_org(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let (name, mark) = self.org_mark(palette);
+        let (name, mark) = self.org_mark(palette, cx);
         div()
             .relative()
             .min_w(px(0.))
@@ -610,8 +632,7 @@ impl Workspace {
                     .child(fact("Gateway", format!("{}{gateway_note}", self.gateway.url()).into()))
                     .children(
                         self.org_scope
-                            .account
-                            .as_ref()
+                            .account(cx)
                             .map(|account| fact("Organization", account.org_name.clone().into())),
                     )
                     .children(
@@ -653,8 +674,7 @@ impl Workspace {
     fn render_panel_empty(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let name = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .map(|account| account.name.as_str())
             .unwrap_or("");
         let [first, second] = greeting(name);
@@ -714,7 +734,7 @@ impl Workspace {
                     .pt(px(4.))
                     .pb(px(10.))
                     .children(self.render_move_here(palette, cx))
-                    .child(self.render_composer(palette, cx)),
+                    .child(self.composer.element()),
             )
     }
 

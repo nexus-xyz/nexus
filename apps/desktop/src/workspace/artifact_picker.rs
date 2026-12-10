@@ -122,7 +122,7 @@ impl Workspace {
         search.update(cx, |state, cx| state.focus(window, cx));
         // The rows come from the Library's lists: read them if this is the first look.
         if !matches!(self.library.lists, Some(Ok(_))) {
-            self.reload_library();
+            self.reload_library(cx);
         }
         self.overlay.close_attach_menu();
         self.artifact_picker = Some(ArtifactPicker {
@@ -166,7 +166,7 @@ impl Workspace {
         match key.key.as_str() {
             "escape" => self.close_artifact_picker(window, cx),
             "up" | "down" => {
-                let count = self.picker_count();
+                let count = self.picker_count(cx);
                 if let Some(picker) = &mut self.artifact_picker {
                     picker.cursor = picker_navigation::step(picker.cursor, count, key.key == "down");
                     picker.scroll.scroll_to_item(picker.cursor);
@@ -196,17 +196,17 @@ impl Workspace {
                 }
             }
             Mode::Session { .. } => {
-                if let Some(choice) = self.session_choices().into_iter().nth(cursor) {
+                if let Some(choice) = self.session_choices(cx).into_iter().nth(cursor) {
                     self.add_to_session(choice.dest, window, cx);
                 }
             }
         }
     }
 
-    fn picker_count(&self) -> usize {
+    fn picker_count(&self, cx: &App) -> usize {
         match self.artifact_picker.as_ref().map(|picker| &picker.mode) {
             Some(Mode::Compose { .. }) => self.picker_rows().len(),
-            Some(Mode::Session { .. }) => self.session_choices().len(),
+            Some(Mode::Session { .. }) => self.session_choices(cx).len(),
             None => 0,
         }
     }
@@ -226,7 +226,7 @@ impl Workspace {
     }
 
     /// A new chat, a new Code session, then recent sessions, newest first, as the search finds them.
-    fn session_choices(&self) -> Vec<Choice> {
+    fn session_choices(&self, cx: &App) -> Vec<Choice> {
         let query = self
             .artifact_picker
             .as_ref()
@@ -234,7 +234,9 @@ impl Workspace {
             .unwrap_or_default();
         let matches = |title: &str| query.is_empty() || title.to_lowercase().contains(&query);
         let mut recent: Vec<(i64, Choice)> = self
-            .sessions
+            .chat_sessions
+            .state(cx)
+            .list()
             .iter()
             .map(|session| {
                 (
@@ -332,7 +334,7 @@ impl Workspace {
         match dest {
             Dest::NewCode => self.start_new_session(window, cx),
             Dest::Chat(id) => {
-                if let Some(session) = self.sessions.iter().find(|session| session.id == id).cloned() {
+                if let Some(session) = self.chat_sessions.state(cx).find(&id).cloned() {
                     self.open(&session, window, cx);
                 }
             }
@@ -360,12 +362,12 @@ impl Workspace {
             .iter()
             .map(|reference| account_gateway.text(reference.source_path()))
             .collect();
-        self.composer.attaching += 1;
+        self.composer.edit(cx, |composer, _| composer.attaching += 1);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let sources = futures::future::join_all(reads).await;
             let _ = this.update(cx, |this, cx| {
-                this.composer.attaching -= 1;
+                this.composer.edit(cx, |composer, _| composer.attaching -= 1);
                 let mut unread = Vec::new();
                 let files = refs
                     .into_iter()
@@ -394,7 +396,8 @@ impl Workspace {
                         unread.join(", ")
                     )
                 });
-                this.composer.note = problem.or(unread).map(Into::into);
+                this.composer
+                    .edit(cx, |composer, _| composer.note = problem.or(unread).map(Into::into));
                 cx.notify();
             });
         })
@@ -417,28 +420,36 @@ impl Workspace {
             return;
         };
         use crate::artifact_refs::Target;
-        let org = self.org_scope.account.as_ref().map(|account| account.org.clone());
+        let org = self.org_scope.account(cx).map(|account| account.org.clone());
         let path = |tail: String| match &org {
             Some(org) => format!("/app/{org}{tail}"),
             None => format!("/app?next={tail}"),
         };
         crate::web::warm();
         self.reveal_manual_workbench();
-        self.page_opening_auto = false;
+        self.page_open.auto = false;
         match &reference.target {
             Target::Page(id) => {
                 let at = path(format!("/pages/{id}"));
                 match reference.version {
                     Some(version) => {
-                        self.page_opening = Some((id.clone(), version));
+                        self.page_open.block = Some((id.clone(), version));
+                        let at = self.artifact_requested(at);
                         account_gateway.frame_page_version(id.clone(), version, at);
                     }
-                    None => account_gateway.frame_page(id.clone(), at),
+                    None => {
+                        let at = self.artifact_requested(at);
+                        account_gateway.frame_page(id.clone(), at)
+                    }
                 }
             }
-            Target::Share(id) => account_gateway.frame_artifact(id.clone(), path(format!("/artifacts/{id}"))),
+            Target::Share(id) => {
+                let at = self.artifact_requested(path(format!("/artifacts/{id}")));
+                account_gateway.frame_artifact(id.clone(), at)
+            }
             Target::Chat(id) => {
-                account_gateway.chat_text(id.clone(), reference.title.clone(), path(format!("/artifacts/{id}")))
+                let at = self.artifact_requested(path(format!("/artifacts/{id}")));
+                account_gateway.chat_text(id.clone(), reference.title.clone(), at)
             }
         }
         cx.notify();
@@ -543,7 +554,7 @@ impl Workspace {
                             ui::button("artifact-picker-retry", "Try again", palette).on_click(cx.listener(
                                 |this, _, _, cx| {
                                     this.library.lists = None;
-                                    this.reload_library();
+                                    this.reload_library(cx);
                                     cx.notify();
                                 },
                             )),
@@ -669,7 +680,7 @@ impl Workspace {
                         reference.version_label()
                     ))),
             );
-        let choices = self.session_choices();
+        let choices = self.session_choices(cx);
         let cursor = picker_navigation::clamp(picker.cursor, choices.len());
         let list: AnyElement = if choices.is_empty() {
             quiet("No session matches this search.", palette).into_any_element()

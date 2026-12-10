@@ -104,8 +104,7 @@ impl Workspace {
         let agent = row.agent;
         let org = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .map(|account| account.org_name.clone())
             .unwrap_or_default();
         let plans = form.plans_allowed();
@@ -119,7 +118,7 @@ impl Workspace {
                 .and_then(|via| form.access.as_ref().map(|access| access.payer(agent, via, &org).0));
             auto_row_hint(resolved, plans, agent, &org)
         };
-        let open = self.composer.picker.who_pays_open.as_ref() == Some(row);
+        let open = self.composer.state(cx).picker.who_pays_open.as_ref() == Some(row);
         let name = options
             .iter()
             .find(|option| option.pick == marked)
@@ -139,11 +138,13 @@ impl Workspace {
             .cursor_pointer()
             .hover(|style| menu_item_hover(style, palette))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.composer.picker.who_pays_open = if this.composer.picker.who_pays_open.as_ref() == Some(&toggle) {
-                    None
-                } else {
-                    Some(toggle.clone())
-                };
+                this.composer.edit(cx, |composer, _| {
+                    composer.picker.who_pays_open = if composer.picker.who_pays_open.as_ref() == Some(&toggle) {
+                        None
+                    } else {
+                        Some(toggle.clone())
+                    };
+                });
                 cx.notify();
             }))
             .child(
@@ -189,7 +190,8 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(|style| menu_item_hover(style, palette).text_color(palette.foreground))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.composer.picker.who_pays_open = None;
+                        this.composer
+                            .edit(cx, |composer, _| composer.picker.who_pays_open = None);
                         this.close_launch_menu(cx);
                         this.open_native(crate::pages::PageId::Subscriptions, window, cx);
                     }))
@@ -283,7 +285,8 @@ impl Workspace {
                     .cursor_pointer()
                     .when(!on, |choice| choice.hover(|style| menu_item_hover(style, palette)))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.composer.picker.who_pays_open = None;
+                        this.composer
+                            .edit(cx, |composer, _| composer.picker.who_pays_open = None);
                         this.select_launch_row(row.clone());
                         match pick {
                             Some(Via::Subscription) => this.code_form.pick_plan(row.agent),

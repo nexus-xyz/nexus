@@ -39,6 +39,29 @@ fn opening_a_long_transcript_leaves_markdown_unparsed(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui_kit::test]
+fn an_answer_shows_a_long_url_short_and_code_as_written(cx: &mut TestAppContext) {
+    let url = "https://github.com/nexus-xyz/nexus/pull/23029/files?diff=split#top";
+    let old = vec![Block::Text("Working".into())];
+    let new = vec![Block::Text(format!("Opened {url}\n\n```\ncurl {url}\n```"))];
+    cx.update(|cx| {
+        let mut cached = vec![Some(cx.new(|cx| TextViewState::markdown("Working", cx)))];
+        let texts = retain_texts(&old, &[1], &mut cached, &new, &[1], cx);
+        let rendered = texts[0]
+            .as_ref()
+            .expect("the answer's view")
+            .read(cx)
+            .rendered_text()
+            .as_str()
+            .to_string();
+        assert!(
+            rendered.contains("Opened github.com/nexus-xyz/nexus/pull/23029…"),
+            "{rendered}"
+        );
+        assert!(rendered.contains(&format!("curl {url}")), "{rendered}");
+    });
+}
+
 fn tool(name: &str, summary: &str) -> Block {
     Block::Tool {
         call_id: format!("{name}:{summary}"),
@@ -77,6 +100,7 @@ fn turn_end(seq: i64) -> Block {
         cost_usd: None,
         tokens: 0,
         model: None,
+        agent: None,
         reverted: false,
     }
 }
@@ -370,6 +394,21 @@ fn only_your_own_live_messages_take_edit_and_rewind() {
 }
 
 #[test]
+fn edit_opens_while_the_agent_runs_but_rewind_waits() {
+    assert_eq!(action_now(MessageAction::Edit, false), (true, "Edit this message"));
+    // The editor's primary stops the turn first (Stop and send), so Edit takes a click while the agent runs.
+    assert_eq!(action_now(MessageAction::Edit, true), (true, "Edit this message"));
+    assert_eq!(
+        action_now(MessageAction::Rewind, false),
+        (true, "Rewind to this message")
+    );
+    assert_eq!(
+        action_now(MessageAction::Rewind, true),
+        (false, "Stop the agent before rewinding")
+    );
+}
+
+#[test]
 fn a_restore_puts_back_the_first_message_it_undoes() {
     let blocks = vec![
         user(1, "first", false, false),
@@ -443,6 +482,7 @@ fn session() -> CodeSession {
         limited: None,
         interrupted: false,
         live: false,
+        started_mode: None,
         parent: None,
         background: false,
         background_busy: false,
@@ -600,6 +640,7 @@ fn a_message_reads_as_read_once_the_agent_says_so_or_answers_after_it() {
         cost_usd: None,
         tokens: 0,
         model: None,
+        agent: None,
         reverted: false,
     };
     for status in [TurnStatus::Interrupted, TurnStatus::Error] {

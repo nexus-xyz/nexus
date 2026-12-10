@@ -55,7 +55,7 @@ export function controlWaitable(control: CodeControl | undefined, now = controlN
   return !!control?.runnerDeviceId && control.enabled && controlAvailability(control, now) === "offline";
 }
 
-/** This device as it reads the devices list: its id, its key, and the list's mode (`deviceTrustMode`). */
+/** This device as it reads the devices list: its id, its key, and the mode it follows (`settleDeviceTrust`). */
 export type DeviceReader = { deviceId: string; holder: DeviceKey; trust?: DeviceTrustMode };
 
 /**

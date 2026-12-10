@@ -1,19 +1,16 @@
 //! Mid-turn steers from a parent session to a running direct child through `message_session`.
 //!
 //! Only direct children whose agent supports `steers_mid_turn` (Claude Code or Codex) accept a steer mid-turn.
-//! Every other busy target returns `busy` with guidance to wait or stop and message again.
+//! Every other target in a turn gets the message queued behind that turn. One starting or stopping answers `busy`.
 
 mod support;
 
 use nexus_workbench::event::{PermissionMode, Sender, SessionAgent, StoredEvent, TurnStatus, WbEvent};
-use nexus_workbench::{Config, Halt, Limits, NewThread, OrchCode, StartChild, ThreadPatch};
+use nexus_workbench::{Config, Halt, Limits, MessageStatus, NewThread, OrchCode, StartChild, ThreadPatch};
 use support::watch::{budget_rows, marker, run_watched, wait_command_ended, watch_notices};
 use support::*;
 
-const EXPECTED_BUSY: &str = "That session is at work and cannot take a message now. Wait for its turn to end, or \
-                             call stop_session and message it again.";
-const EXPECTED_PEER_BUSY: &str =
-    "That session is at work and cannot take a message now. Wait for its turn to end, then message it again.";
+const EXPECTED_UNAVAILABLE: &str = "That session is starting or stopping. Message it again in a moment.";
 
 fn started(events: &[StoredEvent]) -> bool {
     events.iter().any(|e| matches!(e.event, WbEvent::TurnStart { .. }))
@@ -177,11 +174,11 @@ async fn a_parent_steers_a_running_codex_child_at_its_next_step() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// Running ACP (Antigravity) and Nexus children, and running peers, refuse with `busy` and the new guidance,
-/// spending no automatic turn budget.
+/// Running ACP (Antigravity) and Nexus children, and running peers, take the message after their current turn
+/// (`queued`). Each counts one automatic turn.
 #[tokio::test]
-async fn non_steering_children_and_running_peers_refuse_with_new_busy_text() {
-    let s = setup(
+async fn non_steering_children_and_running_peers_queue_the_message() {
+    let s = setup_all_agents(
         "steer-busy-targets",
         Limits {
             max_auto_turns: Some(5),
@@ -202,14 +199,18 @@ async fn non_steering_children_and_running_peers_refuse_with_new_busy_text() {
         .await
         .expect("start agy child");
     approval(&s.workbench, &agy.id).await;
-    let err = s
+    let startup_notices = notices(&s.workbench.events(&agy.id, 0).expect("events"));
+    let sent = s
         .workbench
         .message_session(&lead.id, &agy.id, "Change plan")
         .await
-        .expect_err("acp child cannot steer mid-turn");
-    assert_eq!(err.code, OrchCode::Busy);
-    assert_eq!(err.message, EXPECTED_BUSY);
-    assert!(notices(&s.workbench.events(&agy.id, 0).expect("events")).is_empty());
+        .expect("acp child takes it after its turn");
+    assert_eq!(sent.status, MessageStatus::Queued);
+    assert!(sent.message_id.is_some());
+    assert_eq!(
+        notices(&s.workbench.events(&agy.id, 0).expect("events")),
+        startup_notices
+    );
 
     // 2. Running Nexus agent child.
     let nexus = s
@@ -218,13 +219,12 @@ async fn non_steering_children_and_running_peers_refuse_with_new_busy_text() {
         .await
         .expect("start nexus child");
     approval(&s.workbench, &nexus.id).await;
-    let err = s
+    let sent = s
         .workbench
         .message_session(&lead.id, &nexus.id, "Change plan")
         .await
-        .expect_err("nexus child cannot steer mid-turn");
-    assert_eq!(err.code, OrchCode::Busy);
-    assert_eq!(err.message, EXPECTED_BUSY);
+        .expect("nexus child takes it after its turn");
+    assert_eq!(sent.status, MessageStatus::Queued);
     assert!(notices(&s.workbench.events(&nexus.id, 0).expect("events")).is_empty());
 
     // 3. Running peer (not the caller's child), even when it runs Claude Code.
@@ -238,17 +238,25 @@ async fn non_steering_children_and_running_peers_refuse_with_new_busy_text() {
             == 2
     })
     .await;
-    let err = s
+    let sent = s
         .workbench
         .message_session(&lead.id, &peer.id, "Check this")
         .await
-        .expect_err("running peer cannot be steered");
-    assert_eq!(err.code, OrchCode::Busy);
-    assert_eq!(err.message, EXPECTED_PEER_BUSY);
+        .expect("running peer takes it after its turn");
+    assert_eq!(sent.status, MessageStatus::Queued);
+    // Queued, not steered: no notice, and the agent has not read it yet.
     assert!(notices(&s.workbench.events(&peer.id, 0).expect("events")).is_empty());
+    let peer_message = sent.message_id.expect("logged");
+    assert!(
+        s.workbench
+            .events(&peer.id, 0)
+            .expect("events")
+            .iter()
+            .all(|e| !matches!(e.event, WbEvent::Read { seq } if seq == peer_message))
+    );
 
-    // None of the refused attempts spent automatic turn budget.
-    assert_eq!(turns_left(&s, &lead.id), Some(5));
+    // Each queued message counts one automatic turn.
+    assert_eq!(turns_left(&s, &lead.id), Some(2));
 
     s.workbench.interrupt(&agy.id).expect("interrupt agy");
     s.workbench.interrupt(&nexus.id).expect("interrupt nexus");
@@ -373,7 +381,7 @@ async fn refusals_hold_for_halted_stopped_archived_plan_mode_and_orchestration_o
         .expect_err("stopped child refuses");
     assert_eq!(err.code, OrchCode::Halted);
 
-    // 6. Stopping child (`state.stop.is_some()` while live) refuses with `busy` and new text.
+    // 6. Stopping child (`state.stop.is_some()` while live) refuses with `busy`: no turn to queue behind.
     let deaf = s
         .workbench
         .start_child(
@@ -390,7 +398,7 @@ async fn refusals_hold_for_halted_stopped_archived_plan_mode_and_orchestration_o
         .await
         .expect_err("stopping child refuses");
     assert_eq!(err.code, OrchCode::Busy);
-    assert_eq!(err.message, EXPECTED_BUSY);
+    assert_eq!(err.message, EXPECTED_UNAVAILABLE);
 
     // 7. Halted parent refuses steering its running child and spends no budget.
     let active = s

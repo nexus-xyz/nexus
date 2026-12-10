@@ -16,7 +16,6 @@ use crate::launch::{CredentialEnv, LaunchOptions};
 mod antigravity;
 mod claude;
 mod codex;
-mod cursor;
 mod grok;
 mod opencode;
 
@@ -60,6 +59,9 @@ pub trait LocalAgentT: Sync {
         version: Option<&'a str>,
         env: Option<&'a HashMap<String, String>>,
     ) -> ModelFuture<'a>;
+
+    /// Whether a successful model list includes every ID the installed agent accepts.
+    fn models_are_complete(&self, version: Option<&str>) -> bool;
 
     /// The sign-in its own files under the home folder `home` settle. A settled sign-in skips its check. `None` when
     /// only its check can tell.

@@ -139,6 +139,7 @@ impl CloudEnv for TestEnv {
                 token: "secret".into(),
                 version: None,
                 keep: None,
+                protects_running_version: false,
                 sign_in: None,
             })
         })
@@ -240,6 +241,7 @@ fn start(session_id: &str) -> CloudStart {
         },
         waiting: Waiting::default(),
         cloning: Default::default(),
+        project: None,
     }
 }
 
@@ -430,6 +432,77 @@ async fn a_sleeping_machine_wakes_for_a_call_the_person_makes() {
     let awake = only(&machines);
     assert_eq!(awake.info.state, CloudState::Ready);
     assert!(matches!(awake.status, Status::Connected { .. }));
+}
+
+/// Gateway refuses a wake on a plan's limit (429 `cloud_trial_limit`) in the background: the session's start line says
+/// why in the same words as a refused start, with Try again, and the relay stops asking.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wake_gateway_refuses_says_why_on_the_start_line() {
+    let dir = Scratch::new("wake-refused");
+    let (_boat, gateway) = rig().await;
+    let (machines, env, cloud, _host) = device(dir.path(), &gateway, LAPTOP);
+    let settings = move || env.settings();
+    start_session(&machines, &cloud, &settings, &start(SESSION_8))
+        .await
+        .expect("started");
+    let id = only(&machines).id;
+    cloud.sleep(&id).await.expect("asleep");
+    for _ in 0..100 {
+        cloud.refresh().await;
+        if only(&machines).info.state == CloudState::Sleeping {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    gateway.refuse_wakes(Some((429, "cloud_trial_limit")));
+    cloud.wake(&id).expect("the wake is asked");
+    let mut line = None;
+    for _ in 0..200 {
+        line = words::machine_line(&only(&machines), now());
+        if matches!(line, Some(StartLine::Failed(_))) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let trial = words::refusal(429, "cloud_trial_limit").expect("words");
+    assert_eq!(
+        line,
+        Some(StartLine::Failed(trial.into())),
+        "not a moon that never changes"
+    );
+    let wakes = || {
+        gateway
+            .calls()
+            .iter()
+            .filter(|call| call.method == "POST" && call.path.ends_with("/wake"))
+            .count()
+    };
+    let asked = wakes();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(wakes(), asked, "a lasting refusal is not asked again until Try again");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_repository_start_says_the_words_of_a_project_start() {
+    let dir = Scratch::new("start-refused");
+    let (_boat, gateway) = rig().await;
+    let (machines, env, cloud, _host) = device(dir.path(), &gateway, LAPTOP);
+    let settings = move || env.settings();
+    for (status, code) in [
+        (429, "cloud_trial_limit"),
+        (429, "cloud_daily_starts"),
+        (409, "github_connection_required"),
+        (403, "cloud_not_enabled"),
+    ] {
+        gateway.refuse(Some((status, code)));
+        let refused = start_session(&machines, &cloud, &settings, &start(SESSION_7)).await;
+        assert_eq!(
+            refused,
+            Err(words::refusal(status, code).expect("words").into()),
+            "{code}"
+        );
+    }
 }
 
 /// The session's Cloud panel: its share link and its desktop come from Gateway, for this session's machine only. Its
@@ -711,20 +784,6 @@ async fn a_clone_whose_answer_was_lost_goes_on_once_the_machine_is_back() {
     assert_eq!(looks, 0);
 }
 
-#[tokio::test]
-async fn a_refused_create_says_whose_switch_it_is() {
-    let role = "Your role in this organization can't use cloud machines.";
-    // The list works: the role may use cloud machines, so the organization has them off (`cloud_not_enabled`).
-    let refused = super::refusal(role.into(), || async { Ok(()) }).await;
-    assert_eq!(refused, "Cloud machines aren't turned on for this organization yet.");
-    // The list is refused too: the role's.
-    let refused = super::refusal(role.into(), || async { Err("refused".into()) }).await;
-    assert_eq!(refused, role);
-    // Any other refusal reads as it came.
-    let refused = super::refusal("Over budget.".into(), || async { Ok(()) }).await;
-    assert_eq!(refused, "Over budget.");
-}
-
 #[test]
 fn a_start_is_stuck_three_minutes_after_it_left_the_queue() {
     let limit = super::STUCK;
@@ -785,6 +844,7 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
         step: CloudStep::Ssh,
         detail: None,
         error: None,
+        code: None,
     };
     let view = |info: CloudInfo, progress: Option<CloudProgress>| CloudView {
         id: "cm_1".into(),
@@ -948,12 +1008,12 @@ fn the_setup_the_repositories_and_the_endings_read_as_in_the_nexus_app() {
         "Cloud machines aren't turned on for this organization yet."
     );
     assert_eq!(
-        words::refusal("cloud_not_enabled"),
-        "Cloud machines aren't turned on for this organization yet."
+        words::refusal(403, "cloud_not_enabled"),
+        Some("Cloud machines aren't turned on for this organization yet.")
     );
     assert_eq!(
-        words::refusal("forbidden"),
-        "Your role in this organization can't use cloud machines. Ask an admin if you need one."
+        words::refusal(403, "forbidden"),
+        Some("Your role in this organization can't use cloud machines.")
     );
     assert_eq!(
         words::token_warning(Some(0), 340 * 86_400_000).as_deref(),
@@ -1150,21 +1210,6 @@ async fn history_off_keeps_todays_sleeping_session_and_a_failure_tries_again() {
     assert_eq!(laptop.history(&id, "t_side"), Some(HistoryRead::Kept));
 }
 
-#[test]
-fn a_start_names_each_step_and_the_total() {
-    let mut clock = StartClock::new("t_abc");
-    clock.lap("create");
-    clock.lap("machine");
-    clock.lap("project-clone");
-    clock.lap("session");
-    let line = clock.line();
-    assert!(line.starts_with("cloud start t_abc: create "), "{line}");
-    for step in ["machine ", "project-clone ", "session "] {
-        assert!(line.contains(step), "{line}");
-    }
-    assert!(line.contains("; first message in "), "{line}");
-}
-
 /// A session with no project starts on an empty workspace: its start names no repository to clone.
 #[test]
 fn a_start_with_no_project_has_no_repository() {
@@ -1174,4 +1219,31 @@ fn a_start_with_no_project_has_no_repository() {
     assert_eq!(with.repo_url(), None);
     with.repo = "  ".into();
     assert_eq!(with.repo_url(), None);
+}
+
+/// A project's machine clones several repositories: the line says how many, each folder at its base, then git's stage.
+/// One repository (or an older host that sends no list) keeps git's stage alone.
+#[test]
+fn the_cloning_line_names_each_repository_at_its_base() {
+    let repo = |folder: &str, branch: Option<&str>| SetupRepo {
+        folder: folder.into(),
+        branch: branch.map(String::from),
+    };
+    assert_eq!(cloning_line("Receiving objects".into(), &[]), "Receiving objects");
+    assert_eq!(
+        cloning_line("Receiving objects".into(), &[repo("web", Some("main"))]),
+        "Receiving objects"
+    );
+    assert_eq!(
+        cloning_line(
+            "Cloning acme/api".into(),
+            &[repo("web", None), repo("acme-api", Some("develop"))]
+        ),
+        "Cloning 2 repositories: web (default branch), acme-api (develop) · Cloning acme/api"
+    );
+    let older: SetupView = serde_json::from_value(serde_json::json!({
+        "state": "cloning", "repo": "acme/web", "stage": "x", "percent": null, "project": null, "reason": null
+    }))
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert!(older.repos.is_empty());
 }

@@ -14,6 +14,10 @@
 //! They get the session's browser server too (`nexus_browser`), on the same socket with a credential of its own. Its
 //! calls carry no `tools`; the app runs them on the session's browser tabs, with the rules of its own agents.
 //!
+//! A built-in server on the agent's tools key makes its own connector link, and asks the socket for it
+//! ([`AGENT_LINK_TOOLS`]) only when Gateway refuses the tools key that link. The service then makes it with its own key
+//! and answers only the link, without the app ([`AppRelay::make_links_with`]).
+//!
 //! A credential works only while the service is signed in to the same organization as the same person, as on the
 //! app's own socket. When a run ends, the app hears it ([`RUN_ENDED_EVENT`]) and closes the run's card and files.
 
@@ -26,11 +30,14 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
 use std::time::Duration;
 
 use nexus_workbench::app_socket::{
-    self, CALL_EVENT, Checked, Grant, Grants, Launchables, RUN_ENDED_EVENT, Relayed, read_request, relayed,
+    self, AppLinks, CALL_EVENT, Checked, Grant, Grants, Launchables, LinkSend, RUN_ENDED_EVENT, Relayed, read_request,
+    relayed,
 };
 use nexus_workbench::app_tools::SECRET_TTL;
 use nexus_workbench::event::SessionAgent;
-use nexus_workbench::mcp_servers::{self, BROWSER, BROWSER_WAIT, Handed, REPLY_WAIT, SECRET_TOOLS, SECRET_WAIT};
+use nexus_workbench::mcp_servers::{
+    self, AGENT_LINK_TOOLS, BROWSER, BROWSER_WAIT, Handed, REPLY_WAIT, SECRET_TOOLS, SECRET_WAIT,
+};
 use nexus_workbench::secret_files;
 use serde_json::{Value, json};
 
@@ -46,7 +53,7 @@ pub(crate) async fn launch_saved_provider(
     check_owner: &(dyn Fn() -> Result<(), String> + Sync),
 ) -> Result<nexus_workbench::Launch, String> {
     let settings = nexus_desktop_core::provider_settings::read_for_launch().await?;
-    let Handed { servers, values } = tools.map(|tools| lock(&tools.servers).clone()).unwrap_or_default();
+    let Handed { servers, values, .. } = tools.map(|tools| lock(&tools.servers).clone()).unwrap_or_default();
     let mut native = nexus_workbench::local_provider::NativeMcp::default();
     let mut request = request.clone();
     files.apply_local_mcp(request.agent, &mut request.args, &mut native)?;
@@ -91,6 +98,8 @@ pub struct AppRelay {
     /// whose app writes them on its own computer.
     secret_files: std::sync::OnceLock<PathBuf>,
     written: Mutex<Vec<(String, PathBuf)>>,
+    /// The runs' connector links, made with the service's own key.
+    links: AppLinks,
 }
 
 impl AppRelay {
@@ -109,6 +118,7 @@ impl AppRelay {
             current,
             secret_files: std::sync::OnceLock::new(),
             written: Mutex::default(),
+            links: AppLinks::default(),
         });
         let weak: Weak<AppRelay> = Arc::downgrade(&relay);
         std::thread::Builder::new()
@@ -162,6 +172,12 @@ impl AppRelay {
         lock(&self.grants).end_run(run);
     }
 
+    /// Makes the runs' connector links with `send`, the service's own key, for a built-in server on the agent's tools key
+    /// that Gateway refused the link ([`mcp_servers::with_app_links`]).
+    pub fn make_links_with(&self, send: LinkSend) {
+        self.links.make_with(send);
+    }
+
     /// On a person's own server: `request_secret`'s files go in `base` (see [`AppRelay::secret_files`]).
     pub fn write_secrets_in(&self, base: PathBuf) {
         let _ = std::fs::remove_dir_all(&base);
@@ -176,6 +192,7 @@ impl AppRelay {
             }
             of != run
         });
+        self.links.end_run(run);
         if lock(&self.grants).end_run(run) {
             self.hub.push(RUN_ENDED_EVENT, &json!({ "run": run }));
         }
@@ -196,6 +213,7 @@ impl AppRelay {
             return;
         }
         lock(&self.grants).clear();
+        self.links.clear();
         // Wake the accept loop so it sees the flag.
         let _ = TcpStream::connect(self.address);
     }
@@ -208,6 +226,10 @@ impl AppRelay {
         let checked = lock(&self.grants).check(&input, &scope, &sign_in);
         let reply = match checked {
             Checked::Answered(reply) => reply,
+            // The connector link is the service's to make: the app is not asked.
+            Checked::Call(grant) if input["tools"] == AGENT_LINK_TOOLS => {
+                self.links.answer(&grant.run, &input["message"])
+            }
             Checked::Call(grant) => self.ask(grant, &input),
         };
         writeln!(stream, "{reply}").map_err(|error| error.to_string())
@@ -282,6 +304,7 @@ impl Drop for AppRelay {
 /// it, and the servers from the app's Settings, as the app last handed them ([`AppTools::set_servers`]).
 pub struct AppTools {
     local_memory: bool,
+    redaction_dir: Option<PathBuf>,
     pub program: PathBuf,
     pub relay: Option<Arc<AppRelay>>,
     servers: Mutex<Handed>,
@@ -306,6 +329,7 @@ impl AppTools {
     pub(crate) fn with_relay(program: PathBuf, relay: Option<Arc<AppRelay>>) -> AppTools {
         AppTools {
             local_memory: false,
+            redaction_dir: None,
             program,
             relay,
             servers: Mutex::default(),
@@ -317,14 +341,23 @@ impl AppTools {
         self
     }
 
+    pub(crate) fn with_redaction_dir(mut self, redaction_dir: Option<PathBuf>) -> Self {
+        self.redaction_dir = redaction_dir;
+        self
+    }
+
     /// Settings' servers and their values, as the app hands them in its sign-in and when Settings saves the list. Runs
     /// started from now on get them; a running agent keeps its own until it starts again, as in the app.
     pub fn set_servers(&self, servers: Handed) {
         *lock(&self.servers) = servers;
     }
 
+    pub(crate) fn opencode_allow_mcp_reads(&self) -> bool {
+        lock(&self.servers).opencode_allow_mcp_reads
+    }
+
     pub(crate) fn configure_local(&self, launch: &mut nexus_workbench::Launch, agent: SessionAgent) {
-        let Handed { servers, values } = lock(&self.servers).clone();
+        let Handed { servers, values, .. } = lock(&self.servers).clone();
         mcp_servers::configure_local(
             launch,
             agent,
@@ -338,7 +371,9 @@ impl AppTools {
     /// What the run `run` of `thread` starts with, as the app's own agents start: the built-in server on the sign-in
     /// `gateway` and `token`, with a new credential for the socket (unless Settings has a server named nexus), then
     /// Settings' servers, then the session's browser server with a credential of its own (unless Settings has a server
-    /// named `nexus_browser`). `memory` is the session's shared memory mode, from its project's Memory choice.
+    /// named `nexus_browser`). `tools_key`: the agent's tools key, where Gateway offers one: the built-in server runs on
+    /// it, and asks the socket for its connector link. `memory` is the session's shared memory mode, from its project's
+    /// Memory choice.
     #[expect(
         clippy::too_many_arguments,
         reason = "each is one fact of the launch, as the gateway hands them over"
@@ -351,7 +386,9 @@ impl AppTools {
         run: &str,
         gateway: &str,
         token: &str,
+        tools_key: Option<&str>,
         memory: nexus_agent_memory::Sharing,
+        fence: &[(String, String)],
     ) -> Launched {
         let Some(relay) = self.relay.as_ref() else {
             return Launched::default();
@@ -363,22 +400,39 @@ impl AppTools {
         let Handed {
             mut servers,
             mut values,
+            ..
         } = lock(&self.servers).clone();
         let program = self.program.to_string_lossy();
         let address = relay.address().to_string();
         let sign_in = nexus_workbench::session_choice::sign_in_identity(token);
-        if let Some((mut server, mut own)) = mcp_servers::builtin(&servers, &program, gateway, token) {
+        let mut app_servers = mcp_servers::AppServers::default();
+        if let Some((mut server, mut own)) =
+            mcp_servers::builtin(&servers, &program, gateway, tools_key.unwrap_or(token))
+        {
+            if let Some(directory) = &self.redaction_dir {
+                crate::mcp::with_redaction(&mut server, &mut own, directory);
+            }
             let credential = relay.grant(thread, scope, run, &sign_in);
             mcp_servers::with_app_tools(&mut server, &mut own, &address, &credential);
+            // On the agent's tools key, the server makes its own connector link; when Gateway refuses the tools key that,
+            // the socket makes it with the service's key.
+            if tools_key.is_some() {
+                mcp_servers::with_app_links(&mut server, &mut own);
+            }
+            if mcp_servers::launcher_strips_fence(agent) {
+                mcp_servers::with_fence(&mut server, &mut own, fence);
+            }
             if self.local_memory {
                 mcp_servers::with_shared_memory(&mut server, &mut own, agent, thread, memory);
             }
+            app_servers.nexus = true;
             servers.insert(0, server);
             values.extend(own);
         }
         if !mcp_servers::named(&servers, BROWSER) {
             let credential = relay.grant(thread, scope, run, &sign_in);
             if let Some((server, own)) = mcp_servers::browser(&servers, &program, &address, &credential) {
+                app_servers.browser = true;
                 servers.push(server);
                 values.extend(own);
             }
@@ -399,7 +453,7 @@ impl AppTools {
         let session = match mcp_servers::session(agent, &servers, &values) {
             Some(session) if in_session => {
                 let token = relay.grant_launch(thread, scope, run, &sign_in, session.launchable.clone());
-                mcp_servers::session_entries(&program, &address, &token, &session)
+                mcp_servers::session_entries(&program, &address, &token, &session).with_app_servers(app_servers)
             }
             // The servers that did not start, for the session's notice.
             _ => mcp_servers::SessionMcp {
@@ -555,7 +609,9 @@ mod tests {
                 "run",
                 "https://gw",
                 "test-token",
+                None,
                 Default::default(),
+                &[],
             );
             assert!(launch.args.is_empty());
             assert!(launch.env.is_empty());
@@ -579,6 +635,11 @@ mod tests {
                    {"name": "docs", "url": "https://mcp.example.test"}]),
             json!({"db": {"DB_TOKEN": "fixture-secret"}}),
         ));
+        let fence = [
+            (nexus_client::fence::SESSION_VAR.into(), "cs_test".into()),
+            (nexus_client::fence::TOKEN_VAR.into(), "5".into()),
+        ];
+        assert!(!mcp_servers::launcher_strips_fence(SessionAgent::Antigravity));
         let launch = tools.launch(
             SessionAgent::Antigravity,
             "thread",
@@ -586,7 +647,9 @@ mod tests {
             "run",
             "https://gw",
             "test-token",
+            None,
             Default::default(),
+            &fence,
         );
         assert!(launch.args.is_empty() && launch.env.is_empty());
         assert_eq!(launch.session.remote, ["docs"]);
@@ -608,10 +671,25 @@ mod tests {
             let reply = app_socket::relay(&tools_relay.address(), &request, REPLY_WAIT).expect("reply");
             serde_json::from_str::<Value>(&reply).expect("json")
         };
-        assert_eq!(ask("db")["result"]["env"]["DB_TOKEN"], "fixture-secret");
+        let db = ask("db");
+        assert_eq!(db["result"]["env"]["DB_TOKEN"], "fixture-secret");
         let nexus = ask("nexus");
         assert_eq!(nexus["result"]["args"], json!(["--mcp"]));
         assert_eq!(nexus["result"]["env"]["NEXUS_MCP_TOKEN"], "test-token");
+        for reply in [db, nexus] {
+            let server = nexus_workbench::mcp_launch::answer(&reply.to_string()).expect("launchable");
+            let command = nexus_workbench::mcp_launch::command(
+                &server,
+                fence.iter().map(|(name, value)| (name.into(), value.into())),
+            );
+            for (name, _) in &fence {
+                assert!(!server.env.contains_key(name));
+                assert!(
+                    command.get_envs().all(|(key, _)| key != std::ffi::OsStr::new(name)),
+                    "{name} must pass through from the agent's environment"
+                );
+            }
+        }
         tools_relay.end_run("run");
         assert_eq!(ask("db")["error"]["message"], INVALID);
     }
@@ -661,7 +739,9 @@ mod tests {
             "ns_1",
             "https://gw",
             "nx_tok",
+            None,
             Default::default(),
+            &[],
         );
         assert_eq!(names, vec!["nexus".to_string(), BROWSER.to_string()]);
         let config = claude_config(&args);
@@ -693,6 +773,73 @@ mod tests {
         );
     }
 
+    /// On the agent's tools key the built-in server never gets the sign-in: it runs on the tools key and asks the socket
+    /// for its connector link, which the service makes with its own key and the app is never asked; the run's end
+    /// deletes it.
+    #[test]
+    fn on_the_tools_key_the_service_makes_the_built_in_servers_link() {
+        use nexus_workbench::mcp_servers::{APP_LINKS_VAR, TOKEN_VAR};
+
+        let hub = Hub::new();
+        let mut pushes = hub.subscribe();
+        let relay = AppRelay::bind(hub, signed_in_as("nx_tok")).expect("bind");
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        relay.make_links_with({
+            let seen = seen.clone();
+            Arc::new(move |method, path, _| {
+                lock(&seen).push(format!("{method} {path}"));
+                Ok(json!({"id": "agl_1", "token": "nxo_link"}))
+            })
+        });
+        let tools = AppTools::new("/opt/Nexus/nexus-desktop".into(), relay.clone());
+        let Launched { env, .. } = tools.launch(
+            SessionAgent::Claude,
+            "t1",
+            "gw|acme",
+            "ns_1",
+            "https://gw",
+            "nx_tok",
+            Some("nxa_tools"),
+            Default::default(),
+            &[],
+        );
+        let launch_token = env_value(&env, APP_TOKEN_VAR).expect("a launch credential");
+        let nexus = ask_launch(&relay, &launch_token, "nexus");
+        assert_eq!(nexus["result"]["env"][TOKEN_VAR], "nxa_tools", "{nexus}");
+        assert_eq!(nexus["result"]["env"][APP_LINKS_VAR], "1", "{nexus}");
+        assert!(!nexus.to_string().contains("nx_tok"), "{nexus}");
+        let credential = nexus["result"]["env"][APP_TOKEN_VAR]
+            .as_str()
+            .expect("a tool credential");
+        let link = nexus_workbench::mcp_bridge::link_from_app(&relay.address(), credential, "Nexus server session")
+            .expect("the link");
+        assert_eq!(link, json!({"id": "agl_1", "token": "nxo_link"}));
+        assert!(pushes.try_recv().is_err(), "the app was asked");
+        relay.end_run("ns_1");
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while lock(&seen).len() < 2 && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(*lock(&seen), ["POST /v1/agent-links", "DELETE /v1/agent-links/agl_1"]);
+
+        // Without the tools key, the sign-in as before, and no link from the socket.
+        let Launched { env, .. } = tools.launch(
+            SessionAgent::Claude,
+            "t1",
+            "gw|acme",
+            "ns_2",
+            "https://gw",
+            "nx_tok",
+            None,
+            Default::default(),
+            &[],
+        );
+        let launch_token = env_value(&env, APP_TOKEN_VAR).expect("a launch credential");
+        let nexus = ask_launch(&relay, &launch_token, "nexus");
+        assert_eq!(nexus["result"]["env"][TOKEN_VAR], "nx_tok", "{nexus}");
+        assert!(nexus["result"]["env"].get(APP_LINKS_VAR).is_none(), "{nexus}");
+    }
+
     fn handed(servers: Value, values: Value) -> Handed {
         serde_json::from_value(json!({ "servers": servers, "values": values })).expect("handed")
     }
@@ -712,7 +859,9 @@ mod tests {
             "ns_1",
             "https://gw",
             "nx_tok",
+            None,
             Default::default(),
+            &[],
         );
         assert_eq!(names, vec!["nexus".to_string(), "db".to_string(), BROWSER.to_string()]);
         let config = claude_config(&args);
@@ -736,7 +885,9 @@ mod tests {
             "ns_2",
             "https://gw",
             "nx_tok",
+            None,
             Default::default(),
+            &[],
         );
         assert!(
             codex
@@ -754,7 +905,9 @@ mod tests {
             "ns_3",
             "https://gw",
             "nx_tok",
+            None,
             Default::default(),
+            &[],
         );
         assert_eq!(mine.names, vec!["Nexus".to_string(), BROWSER.to_string()]);
         let config = claude_config(&mine.args);
@@ -778,7 +931,9 @@ mod tests {
                     "ns_4",
                     "https://gw",
                     "nx_tok",
-                    Default::default()
+                    None,
+                    Default::default(),
+                    &[],
                 )
                 .names,
             vec!["nexus".to_string(), BROWSER.to_string()]
@@ -801,7 +956,9 @@ mod tests {
             "ns_1",
             "https://gw",
             "nx_tok",
+            None,
             Default::default(),
+            &[],
         );
         let config = claude_config(&args);
         assert_eq!(
@@ -863,7 +1020,9 @@ mod tests {
             "ns_2",
             "https://gw",
             "nx_tok",
+            None,
             Default::default(),
+            &[],
         );
         assert_eq!(mine.names, vec!["nexus".to_string(), "Nexus_Browser".to_string()]);
         let launch_token = env_value(&mine.env, APP_TOKEN_VAR).expect("a launch credential");
@@ -892,7 +1051,9 @@ mod tests {
             "ns_1",
             "https://gw",
             "nx_tok",
+            None,
             Default::default(),
+            &[],
         );
         let config = claude_config(&args);
         let servers = config["mcpServers"].as_object().expect("servers");

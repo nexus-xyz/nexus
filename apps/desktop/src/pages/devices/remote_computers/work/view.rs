@@ -173,7 +173,13 @@ impl RemoteComputers {
                 }),
         );
         if let Some(Ok(peers)) = &self.work.peers {
+            let now = nexus_workbench::now_ms();
             for peer in peers {
+                card = card.child(ui::card_rule(p));
+                if self.work.removal.confirming.as_deref() == Some(peer.computer_id.as_str()) {
+                    card = card.child(self.removal_confirm_row(peer, p, cx));
+                    continue;
+                }
                 let id = SharedString::from(format!("remote-computer-{}", peer.computer_id));
                 let online = peer.ready();
                 let button = if online {
@@ -184,7 +190,9 @@ impl RemoteComputers {
                 } else {
                     ui::disabled_button(id, "Choose project", p)
                 };
-                card = card.child(ui::card_rule(p)).child(
+                let remove = (!self.work.removal.unsupported && removal::offline(peer, now))
+                    .then(|| self.remove_button(peer, p, cx));
+                card = card.child(
                     ui::card_row()
                         .justify_between()
                         .child(ui::two_lines(
@@ -192,11 +200,63 @@ impl RemoteComputers {
                             if online { "Available" } else { "Unavailable" },
                             p,
                         ))
-                        .child(button),
+                        .child(h_flex().gap(px(6.)).children(remove).child(button)),
                 );
+                if let Some((_, line)) = self
+                    .work
+                    .removal
+                    .message
+                    .as_ref()
+                    .filter(|(computer, _)| computer == &peer.computer_id)
+                {
+                    card = card.child(ui::card_row().child(ui::footnote(line.clone(), p)));
+                }
             }
         }
         card
+    }
+
+    /// Remove from list, for an offline computer; "Removing…" while it goes.
+    fn remove_button(&self, peer: &Peer, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let id = SharedString::from(format!("remote-remove-{}", peer.computer_id));
+        match &self.work.removal.removing {
+            Some(removing) if removing == &peer.computer_id => ui::disabled_button(id, "Removing\u{2026}", p),
+            Some(_) => ui::disabled_button(id, "Remove from list", p),
+            None => {
+                let computer_id = peer.computer_id.clone();
+                ui::ghost_button(id, "Remove from list", p).on_click(cx.listener(move |this, _, _, cx| {
+                    this.confirm_removal(computer_id.clone(), cx);
+                }))
+            }
+        }
+    }
+
+    /// The short confirm before Remove from list: it only leaves the list.
+    fn removal_confirm_row(&self, peer: &Peer, p: Palette, cx: &mut Context<Self>) -> Div {
+        let computer_id = peer.computer_id.clone();
+        ui::card_row()
+            .child(
+                ui::setting_lines(
+                    format!("Remove {} from the list?", peer.name),
+                    removal::CONFIRM_DETAIL,
+                    p,
+                )
+                .flex_1(),
+            )
+            .child(
+                ui::primary_button(
+                    SharedString::from(format!("remote-remove-confirm-{}", peer.computer_id)),
+                    "Remove",
+                    p,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.remove_from_list(computer_id.clone(), cx);
+                })),
+            )
+            .child(
+                ui::ghost_button("remote-remove-cancel", "Cancel", p)
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_removal(cx))),
+            )
     }
 
     fn work_header(

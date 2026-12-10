@@ -161,9 +161,6 @@ describe("the agent client, against a fake API", () => {
     expect(events).toEqual(["started", "model", "text", "text", "done"]);
     expect(seen[0]).toMatchObject({ url: "https://gateway.invalid/v1/agent/ask", method: "POST", headers: { authorization: "Bearer nxs_token" } });
     expect(seen[0]!.headers["idempotency-key"]).toMatch(/\S{8,}/);
-    await via(() => json(200, { level: "balanced" })).proactivity();
-    expect(seen[1]).toMatchObject({ url: "https://gateway.invalid/v1/agent/proactivity", method: "GET" });
-    expect(seen[1]!.headers["idempotency-key"]).toBeUndefined();
     const unreachable = { error: { message: "The agent service did not answer.", type: "api_error", code: "agents_api_unreachable" } };
     expect(await via(() => json(502, unreachable)).ask("x")).toEqual({
       kind: "failed",
@@ -182,6 +179,12 @@ describe("the agent client, against a fake API", () => {
     expect(JSON.parse(seen[0]!.body!)).toEqual({ message: "Hi", stream: true });
   });
 
+  it("marks a voice turn as spoken", async () => {
+    const seen: Seen[] = [];
+    await fake(seen, () => sse(STREAM)).ask("Hi", { voice: true });
+    expect(JSON.parse(seen[0]!.body!)).toEqual({ message: "Hi", stream: true, voice: true });
+  });
+
   it("returns the API's failure, before the stream and inside it, and a stream that stops early", async () => {
     expect(await fake([], () => json(403, { error: "not_a_person", detail: "Use your own key." })).ask("x")).toEqual({
       kind: "failed",
@@ -192,18 +195,6 @@ describe("the agent client, against a fake API", () => {
       failure: { status: 504, error: "timeout", detail: "Too long." },
     });
     expect(await fake([], () => sse('event: started\ndata: {"conversation":"c1"}\n\nevent: text\ndata: {"delta":"Hel"}\n\n')).ask("x")).toEqual({ kind: "cut" });
-  });
-
-  it("reads the proactivity and sets it, and says when the API has none (A10)", async () => {
-    const seen: Seen[] = [];
-    const view = { level: "balanced", ownLevel: false, agentProactivity: "ask_first", muted: [], quietHours: null, batchMinutes: 15 };
-    expect(await fake(seen, () => json(200, view)).proactivity()).toEqual({ kind: "view", view });
-    expect(seen[0]).toMatchObject({ url: "https://agents.invalid/agent/proactivity", method: "GET", headers: { authorization: "Bearer nxs_token" } });
-    const hours = { start: "22:00", end: "07:00", timezone: "Europe/Madrid" };
-    expect(await fake(seen, () => json(200, { ...view, level: "quiet", quietHours: hours })).setProactivity({ level: "quiet", quietHours: hours })).toMatchObject({ kind: "view", view: { level: "quiet", quietHours: hours } });
-    expect(seen[1]).toMatchObject({ url: "https://agents.invalid/agent/proactivity", method: "PUT", body: JSON.stringify({ level: "quiet", quietHours: hours }) });
-    expect(await fake([], () => json(503, { error: "proactivity_off" })).proactivity()).toEqual({ kind: "off" });
-    expect(await fake([], () => json(200, { level: "loud" })).proactivity()).toEqual({ kind: "failed", status: 502 });
   });
 
   it("takes a reply in one piece, as JSON", async () => {

@@ -30,14 +30,14 @@ use crate::web::Startup;
 const BINDING: &str = "__nexusPageMessage";
 
 /// Runs first in each document of a Nexus page. Only the top document gets a parent: a frame inside the page keeps
-/// its own. Only `fullscreen`, `present`, `escape`, `ready`, `board` and the comment pins' messages go to the app, so
-/// the pointer's moves cost nothing. `__nexusToPage` is the way back: the app's `pins` and `focus` arrive as messages
+/// its own. Only `fullscreen`, `present`, `escape`, `ready`, `board`, `view` and the comment pins' messages go to the
+/// app, so the pointer's moves cost nothing. The canvas posts `view` once the reader stops moving it. `__nexusToPage` is the way back: the app's `pins` and `focus` arrive as messages
 /// from that parent, as a framed canvas hears them. Then a doc's comment script (`page_doc_comments.js`).
 const SCRIPT: &str = concat!(
     r#"(function () {
   if (window.parent !== window) return;
   var name = "__nexusPageMessage";
-  var wanted = { fullscreen: 1, present: 1, escape: 1, ready: 1, board: 1, pin: 1, "pin-open": 1, "pin-cancel": 1 };
+  var wanted = { fullscreen: 1, present: 1, escape: 1, ready: 1, board: 1, view: 1, pin: 1, "pin-open": 1, "pin-cancel": 1 };
   // Where the pointer last went down, and when: a pin placed or opened by a click carries it as `point`, so the
   // app opens its comment card there.
   var pressed = null;
@@ -97,6 +97,8 @@ pub(super) enum Message {
     Ready(Kind),
     /// A board's ⋯ asks for `ask` on `board`, its `data-id`.
     Board { ask: Ask, board: String },
+    /// Where the reader is: a design's `nx-view=` or a deck's `nx-slide=` hash, which the next version opens at.
+    View(String),
     /// The canvas's Comment tool placed a pin (Gateway's `PagePin`) on the board named `name`; `point` is where the
     /// click was, in the page's pixels, when a click placed it.
     Pin {
@@ -110,6 +112,12 @@ pub(super) enum Message {
     OpenThread(String, Option<(f32, f32)>),
     /// A doc's selection: its passage and the point under its end, in the page's pixels; `None` when it cleared.
     Selection(Option<(Anchor, (f32, f32))>),
+    /// In comment mode, a drag over a doc's text: a new thread on that passage, its card under the selection's end.
+    QuotePick(Anchor, (f32, f32)),
+    /// The pointer went over a thread's pin, whose top right is at `point`: its preview opens there.
+    PinHover(String, (f32, f32)),
+    /// The pointer left thread `id`'s pin.
+    PinLeave(String),
 }
 
 /// What a board's ⋯ asks for: Gateway's `PageBoardAsk` (`@nexus/kit`).
@@ -211,6 +219,10 @@ pub(super) fn parse(cdp: &str) -> Option<Message> {
                 point: point_of(&message["point"]),
             })
         }
+        "view" => {
+            let hash = message["hash"].as_str().filter(|hash| view_hash(hash))?;
+            Some(Message::View(hash.to_string()))
+        }
         "pin-cancel" => Some(Message::PinCancel),
         "pin-open" | "quote-open" => {
             let id = message["id"].as_str().filter(|id| anchors::thread_id(id))?;
@@ -219,9 +231,19 @@ pub(super) fn parse(cdp: &str) -> Option<Message> {
         "quote" if message.get("quote").is_none() => Some(Message::Selection(None)),
         "quote" => {
             let anchor = anchors::quote_of(&message)?;
-            let at = &message["at"];
-            let point = (at[0].as_f64()? as f32, at[1].as_f64()? as f32);
-            Some(Message::Selection(Some((anchor, point))))
+            Some(Message::Selection(Some((anchor, point_of(&message["at"])?))))
+        }
+        "quote-pick" => Some(Message::QuotePick(
+            anchors::quote_of(&message)?,
+            point_of(&message["at"])?,
+        )),
+        "pin-hover" => {
+            let id = message["id"].as_str().filter(|id| anchors::thread_id(id))?;
+            Some(Message::PinHover(id.to_string(), point_of(&message["point"])?))
+        }
+        "pin-leave" => {
+            let id = message["id"].as_str().filter(|id| anchors::thread_id(id))?;
+            Some(Message::PinLeave(id.to_string()))
         }
         _ => None,
     }
@@ -239,6 +261,43 @@ fn point_of(value: &serde_json::Value) -> Option<(f32, f32)> {
     Some((number(&point[0])?, number(&point[1])?))
 }
 
+/// A place the page reported, as Nexus UI's `VIEW_HASH` takes it: `nx-view=<x>,<y>,<zoom>`, then `&nx-panels=0` or `1`
+/// once the reader showed or hid the panels, or `nx-slide=<n>`. The page
+/// is untrusted, and the hash goes into the next version's address.
+fn view_hash(hash: &str) -> bool {
+    if let Some(slide) = hash.strip_prefix("nx-slide=") {
+        return (1..=5).contains(&slide.len()) && slide.bytes().all(|byte| byte.is_ascii_digit());
+    }
+    let Some(view) = hash.strip_prefix("nx-view=") else {
+        return false;
+    };
+    // A design adds whether the reader showed or hid its panels, once they chose.
+    let view = view
+        .strip_suffix("&nx-panels=0")
+        .or_else(|| view.strip_suffix("&nx-panels=1"))
+        .unwrap_or(view);
+    let parts: Vec<&str> = view.split(',').collect();
+    parts.len() == 3 && decimal(parts[0], true) && decimal(parts[1], true) && decimal(parts[2], false)
+}
+
+/// `12`, `0.25`, or with `signed` also `-12.5`.
+fn decimal(text: &str, signed: bool) -> bool {
+    let text = if signed {
+        text.strip_prefix('-').unwrap_or(text)
+    } else {
+        text
+    };
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, "0"));
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    digits(whole) && digits(fraction)
+}
+
+/// The page address `url` that opens at the place `hash` ([`view_hash`]), in place of any it named.
+pub(super) fn with_view(url: &str, hash: &str) -> String {
+    let base = url.split_once('#').map_or(url, |(base, _)| base);
+    format!("{base}#{hash}")
+}
+
 /// The script that hands the page `message` from its parent (`pins`, `focus`), as a framed canvas hears it.
 pub(super) fn to_page(message: &serde_json::Value) -> String {
     call("__nexusToPage", &message.to_string())
@@ -247,6 +306,11 @@ pub(super) fn to_page(message: &serde_json::Value) -> String {
 /// The script that marks a doc's open passages (`page_comment_anchors::quote_marks`).
 pub(super) fn mark_quotes(marks: &serde_json::Value) -> String {
     call("__nexusMarkQuotes", &marks.to_string())
+}
+
+/// The script that turns a doc's comment mode on or off.
+pub(super) fn comment_mode(on: bool) -> String {
+    call("__nexusCommentMode", if on { "true" } else { "false" })
 }
 
 /// The script that brings thread `id`'s passage into view in a doc.
@@ -343,6 +407,58 @@ mod tests {
     }
 
     #[test]
+    fn reads_where_the_reader_is_and_refuses_a_malformed_place() {
+        let view = |hash: serde_json::Value| {
+            parse(&called(
+                BINDING,
+                serde_json::json!({ "nexusDesign": 1, "type": "view", "hash": hash }),
+            ))
+        };
+        for hash in [
+            "nx-view=-12.5,40,0.25",
+            "nx-view=0,0,1",
+            "nx-view=0,0,1&nx-panels=0",
+            "nx-view=0,0,1&nx-panels=1",
+            "nx-slide=3",
+        ] {
+            assert_eq!(view(hash.into()), Some(Message::View(hash.into())), "{hash}");
+        }
+        // The same shapes Nexus UI's `designMessage` refuses: the hash goes into the next version's address.
+        for hash in [
+            "nx-view=1,2,3&evil",
+            "nx-view=1,2,3&nx-panels=2",
+            "nx-view=1,2,3&nx-panels=0&nx-panels=1",
+            "nx-slide=3&nx-panels=0",
+            "javascript:alert(1)",
+            "nx-view=1,2",
+            "nx-view=1,2,-3",
+            "nx-view=1,2,.5",
+            "nx-view=a,2,3",
+            "nx-slide=",
+            "nx-slide=123456",
+        ] {
+            assert_eq!(view(hash.into()), None, "{hash}");
+        }
+        assert_eq!(view(7.into()), None);
+        // The script forwards it.
+        assert!(SCRIPT.contains("view: 1"));
+    }
+
+    #[test]
+    fn the_next_version_opens_at_the_kept_place() {
+        let signed = "https://pag-1.example.test/?v=4&exp=1&sig=ab";
+        assert_eq!(
+            with_view(signed, "nx-view=1,2,0.5"),
+            format!("{signed}#nx-view=1,2,0.5")
+        );
+        // A place the address named already gives way to the kept one.
+        assert_eq!(
+            with_view(&format!("{signed}#nx-view=9,9,9"), "nx-slide=2"),
+            format!("{signed}#nx-slide=2")
+        );
+    }
+
+    #[test]
     fn ignores_everything_else() {
         // Another binding, another event, a reply, and text that is not JSON.
         let other = called("other", serde_json::json!({ "nexusDesign": 1, "type": "fullscreen" }));
@@ -388,8 +504,8 @@ mod tests {
     fn a_pin_placed_or_opened_carries_the_clicks_point() {
         assert!(SCRIPT.contains(r#"window.addEventListener("pointerdown""#));
         assert!(SCRIPT.contains(r#"(data.type === "pin" || data.type === "pin-open") && pressed"#));
-        // A doc's marked passage says where it was clicked.
-        assert!(SCRIPT.contains(r#"type: "quote-open", id: marks[i].id, point:"#));
+        // A doc's pin says where it was clicked.
+        assert!(SCRIPT.contains(r#"send({ type: "pin-open", id: spot.id, point:"#));
     }
 
     #[test]
@@ -397,7 +513,7 @@ mod tests {
         // The canvas hides a tool whose message is not on the list: Edit, Comment and Presenter view here.
         assert!(SCRIPT.contains("accepts: Object.keys(wanted)"));
         assert!(SCRIPT.contains(
-            r#"wanted = { fullscreen: 1, present: 1, escape: 1, ready: 1, board: 1, pin: 1, "pin-open": 1, "pin-cancel": 1 }"#
+            r#"wanted = { fullscreen: 1, present: 1, escape: 1, ready: 1, board: 1, view: 1, pin: 1, "pin-open": 1, "pin-cancel": 1 }"#
         ));
     }
 
@@ -487,6 +603,57 @@ mod tests {
             message(serde_json::json!({ "nexusDesign": 1, "type": "quote" })),
             Some(Message::Selection(None))
         );
+        // Comment mode: a drag picks a passage, and a pin's hover asks for its preview.
+        let pick = serde_json::json!({ "nexusDesign": 1, "type": "quote-pick", "quote": "p99", "at": [120, 48] });
+        assert_eq!(
+            message(pick),
+            Some(Message::QuotePick(
+                Anchor::Quote {
+                    quote: "p99".into(),
+                    prefix: "".into(),
+                    suffix: "".into()
+                },
+                (120., 48.)
+            ))
+        );
+        assert_eq!(
+            message(serde_json::json!({ "nexusDesign": 1, "type": "quote-pick", "quote": " ", "at": [1, 2] })),
+            None
+        );
+        assert_eq!(
+            message(serde_json::json!({ "nexusDesign": 1, "type": "pin-hover", "id": "pcm_a", "point": [30, 40] })),
+            Some(Message::PinHover("pcm_a".into(), (30., 40.)))
+        );
+        assert_eq!(
+            message(serde_json::json!({ "nexusDesign": 1, "type": "pin-hover", "id": "pcm_a" })),
+            None
+        );
+        assert_eq!(
+            message(serde_json::json!({ "nexusDesign": 1, "type": "pin-leave", "id": "pcm_a" })),
+            Some(Message::PinLeave("pcm_a".into()))
+        );
+    }
+
+    #[test]
+    fn comment_mode_keeps_the_page_from_its_clicks() {
+        assert!(SCRIPT.contains("window.__nexusCommentMode = function"));
+        assert!(SCRIPT.contains(r#"document.addEventListener(name, swallow, true)"#));
+        // A point comment is on board "page", named by what was clicked.
+        assert!(SCRIPT.contains(r#"var BOARD = "page";"#));
+        assert!(SCRIPT.contains(r#"send({ type: "pin", pin: pin, name: pin.layer"#));
+    }
+
+    #[test]
+    fn comment_mode_picks_a_designs_comment_tool() {
+        // The canvas's contract (`canvas-runtime.ts` in pages-host): its tool on the root, C for Comment, V for Select.
+        assert!(SCRIPT.contains(r#"document.documentElement.getAttribute("data-nx-tool")"#));
+        assert!(SCRIPT.contains(r#"var key = on ? "c" : "v";"#));
+        assert!(SCRIPT.contains(r#"code: on ? "KeyC" : "KeyV""#));
+        // Before the doc's own mode, which a design never has.
+        let mode = SCRIPT.find("window.__nexusCommentMode = function").unwrap();
+        let tool = SCRIPT[mode..].find("canvasTool(on);").unwrap();
+        let doc = SCRIPT[mode..].find("mode = on && !!root();").unwrap();
+        assert!(tool < doc);
     }
 
     #[test]

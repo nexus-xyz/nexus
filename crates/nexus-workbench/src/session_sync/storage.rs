@@ -138,6 +138,42 @@ impl Store {
         Ok(())
     }
 
+    /// Every synced session of `identity`, with its archive here and the last archive this computer and Gateway agreed
+    /// on (none before the first comparison).
+    pub(crate) fn sync_archives(&self, identity: &Identity) -> Result<Vec<crate::session_sync::archive::Row>> {
+        let mut statement = self
+            .db
+            .prepare(
+                "select s.thread_id, s.sync_id, t.archived, s.archived_synced, t.side_chat from session_sync_threads s
+                 join threads t on t.id = s.thread_id where s.scope = ?1 and s.owner = ?2",
+            )
+            .map_err(sql)?;
+        statement
+            .query_map(params![identity.scope, identity.user], |row| {
+                Ok(crate::session_sync::archive::Row {
+                    local: row.get(0)?,
+                    sync_id: row.get(1)?,
+                    here: row.get(2)?,
+                    agreed: row.get(3)?,
+                    side_chat: row.get(4)?,
+                })
+            })
+            .map_err(sql)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(sql)
+    }
+
+    /// Records the archive this computer and Gateway now agree on for session `thread`.
+    pub(crate) fn sync_archive_agreed(&self, thread: &str, archived: bool) -> Result<()> {
+        self.db
+            .execute(
+                "update session_sync_threads set archived_synced = ?2 where thread_id = ?1",
+                params![thread, archived],
+            )
+            .map_err(sql)?;
+        Ok(())
+    }
+
     pub(crate) fn sync_targets(&self, identity: &Identity) -> Result<Vec<Target>> {
         let mut statement = self
             .db

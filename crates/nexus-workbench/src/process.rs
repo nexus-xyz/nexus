@@ -55,6 +55,9 @@ fn hide_console(command: &mut std::process::Command) {
     command.creation_flags(CREATE_NO_WINDOW);
 }
 
+mod temp_dir;
+pub(crate) use temp_dir::child_temp_dir;
+
 /// A child gets no window of its own outside Windows.
 #[cfg(not(windows))]
 fn hide_console(_: &mut std::process::Command) {}
@@ -166,7 +169,17 @@ pub fn spawn(spec: &Spawn) -> std::io::Result<Child> {
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
-    command.spawn()
+    // A missing working folder fails as a missing program does ("No such file or directory"): say which is missing.
+    command.spawn().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound && !spec.cwd.is_dir() {
+            std::io::Error::new(
+                error.kind(),
+                format!("The folder {} does not exist.", spec.cwd.display()),
+            )
+        } else {
+            error
+        }
+    })
 }
 
 /// Asks the agent's process group to end (SIGTERM).
@@ -424,8 +437,28 @@ pub(crate) mod tests {
 
         let missing = super::spawn(&spawn("/no/such/agent")).expect_err("no agent there");
         assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+        assert!(!missing.to_string().contains("folder"), "{missing}");
         // A bare name is found on PATH by the OS, as before.
         assert_eq!(below_the_app(Path::new("sh")), (PathBuf::from("sh"), Vec::new()));
+    }
+
+    /// A session whose folder was deleted names the folder, not the agent that is still installed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_missing_folder_is_named_as_the_folder() {
+        let gone = std::env::temp_dir().join(format!("nexus-no-such-folder-{}", std::process::id()));
+        let spawn = Spawn {
+            program: PathBuf::from("/bin/sh"),
+            args: vec!["-c".into(), "true".into()],
+            env: HashMap::new(),
+            cwd: gone.clone(),
+        };
+        let error = super::spawn(&spawn).expect_err("no folder there");
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(
+            error.to_string(),
+            format!("The folder {} does not exist.", gone.display())
+        );
     }
 
     /// A process left running with the output open (as a shell profile's daemon) does not hold the reader: what was

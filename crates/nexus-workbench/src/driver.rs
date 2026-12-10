@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use crate::event::{
     AgentCapabilities, Effort, Image, PLAN_TOOL, PermissionMode, QUESTION_TOOL, SessionAgent, Usage, Via, WbEvent,
 };
-use crate::harness::{RunFacts, ToolNames, harness};
+use crate::harness::{Harness, RunFacts, ToolNames, harness};
 
 /// The most output an agent tool result keeps in its event.
 pub const MAX_TOOL_OUTPUT: usize = 64 * 1024;
@@ -39,7 +39,7 @@ pub const WEB_OUTPUT_GUIDANCE: &str = "When asked to build a website or web app,
 
 /// Proof the person sees in the reply: screenshots and short videos, saved in the project and linked, show
 /// inline in Nexus ([`crate::output_media`] sets the types and caps named here).
-pub const MEDIA_GUIDANCE: &str = "When the person asks to see the work, such as a screenshot or a video of a feature, save each file under `.nexus/artifacts/` in the project. Before the first file, make sure that the file at `git rev-parse --git-path info/exclude` has the line `.nexus/artifacts/`, so git ignores the folder. Do not change `.gitignore` for this. In your reply, link each file with its path from the folder you started in: `![Login page](.nexus/artifacts/login.png)` for an image, `[Login flow](.nexus/artifacts/login.webm)` for a video. Nexus shows PNG, JPEG, GIF and WebP images up to 10 MB and MP4, WebM and MOV videos up to 50 MB in the reply. Keep each video shorter than 60 seconds. With the Playwright browser tools, give `browser_take_screenshot` a `filename` under `.nexus/artifacts/`. To record when the tools have `browser_start_video`, call it with a `filename` under `.nexus/artifacts/`, do the steps, then call `browser_stop_video`. When `ffmpeg` is available, use it to cut a long video or to make a GIF. Never claim that a file shows the result before you saved it.";
+pub const MEDIA_GUIDANCE: &str = "When the person asks to see the work, such as a screenshot or a video of a feature, save each file under `.nexus/artifacts/` in the project. Before the first file, make sure that the file at `git rev-parse --git-path info/exclude` has the line `.nexus/artifacts/`, so git ignores the folder. Do not change `.gitignore` for this. In your reply, link each file with its path from the folder you started in: `![Login page](.nexus/artifacts/login.png)` for an image, `[Login flow](.nexus/artifacts/login.webm)` for a video. Nexus shows PNG, JPEG, GIF and WebP images up to 10 MB and MP4, WebM and MOV videos up to 50 MB in the reply. Keep each video shorter than 60 seconds. With the Nexus browser tools, give `browser_screenshot` a `filename` such as `login.png`: it saves the capture under `.nexus/artifacts/` and its result names the saved path to link. An image a tool shows you is not a file in the project: link only a path under `.nexus/artifacts/` that a tool saved or that you saved. With the Playwright browser tools, give `browser_take_screenshot` a `filename` under `.nexus/artifacts/`. To record when the tools have `browser_start_video`, call it with a `filename` under `.nexus/artifacts/`, do the steps, then call `browser_stop_video`. When `ffmpeg` is available, use it to cut a long video or to make a GIF. Never claim that a file shows the result before you saved it.";
 
 /// Files the person keeps: on a cloud machine the host names a folder in `NEXUS_OUTPUTS_DIR` and copies each file
 /// saved there to Nexus, where the person downloads it from the session after the machine sleeps.
@@ -56,7 +56,7 @@ pub const TERMINAL_GUIDANCE: &str = include_str!("terminal/instructions.txt").tr
 /// How an agent reaches another of the app's sessions by its name, and starts an independent one: the `nexus` CLI's
 /// `sessions` commands, through the app's Outside access. No tool of its own. Said to every agent whose prompt the
 /// workbench builds, with or without the subsession tools; an agent with its own prompt (`Instructions::OwnPrompt`:
-/// OpenCode, Cursor, Nexus) does not get it. When to archive or hand off is in the subsession tools' own text.
+/// Nexus) does not get it. When to archive or hand off is in the subsession tools' own text.
 pub const SESSIONS_GUIDANCE: &str = "To reach another session: `nexus sessions list`, then `nexus sessions send <name> \"<message>\"`. Use start_session for coordinated work, even if the person says \"new session\", and in another trusted project. If it refuses the project, tell the person why and wait. Without start_session, or for a session the person owns, run `nexus sessions start \"<prompt>\" --project <owner/repo or the project's folder>`. From a worktree, always pass --project. Before a hand-over, first commit your work on its branch and name the branch in its prompt. For its result, ask for a report to `$NEXUS_SESSION_ID` or run `nexus sessions wait <id>`.";
 
 /// What the workbench adds to every agent's system prompt: Claude Code's `--append-system-prompt`, Codex's
@@ -69,21 +69,55 @@ pub fn instructions() -> String {
     )
 }
 
-/// [`instructions`] for an agent that takes its MCP servers in its session (Antigravity, [`crate::acp`]): it gets the
-/// built-in `nexus` server (pages, connectors) and `nexus_browser`, but not the app's session tools (`nexus_app`: the
-/// shared terminal) or a structured question tool. The guidance that names a tool it lacks would only have it explain
-/// that the tool is missing.
+/// Session guidance for the built-in Nexus and browser servers.
 pub fn session_tool_instructions() -> String {
     session_tool_instructions_with(ToolNames::Bare)
 }
 
-/// Render session tool guidance with the names the agent uses to call those tools.
 pub(crate) fn session_tool_instructions_with(names: ToolNames) -> String {
-    let text = render_session_tool_instructions(crate::browser_routing::GUIDANCE, PAGE_INSTRUCTIONS);
-    match names {
-        ToolNames::Bare => text,
-        ToolNames::ServerQualified => qualify_session_tool_names(text),
+    session_tool_instructions_for(names, None)
+}
+
+/// Adds guidance for the app tools granted to this session, using the agent's tool names.
+pub(crate) fn session_tool_instructions_for(names: ToolNames, tools: Option<crate::orchestra::Toolsets>) -> String {
+    let mut text = render_session_tool_instructions(crate::browser_routing::GUIDANCE, PAGE_INSTRUCTIONS);
+    if matches!(names, ToolNames::ServerQualified) {
+        text = qualify_session_tool_names(text);
+        if tools.is_some_and(|tools| tools.crew) {
+            text = qualify_app_tool_names(&text);
+        }
     }
+    if let Some(tools) = tools {
+        use crate::orchestra::{CREW_INSTRUCTIONS, REPORT_INSTRUCTIONS, TERMINAL_INSTRUCTIONS};
+
+        for section in [
+            tools.crew.then_some(CREW_INSTRUCTIONS),
+            tools.report.then_some(REPORT_INSTRUCTIONS),
+            tools.terminal.then_some(TERMINAL_INSTRUCTIONS),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            text.push_str("\n\n");
+            if matches!(names, ToolNames::ServerQualified) {
+                text.push_str(&qualify_app_tool_names(&qualify_session_tool_names(section.to_owned())));
+            } else {
+                text.push_str(section);
+            }
+        }
+    }
+    text
+}
+
+fn qualify_app_tool_names(text: &str) -> String {
+    let spans = text.split_inclusive(|ch| !tool_name_char(ch)).map(|span| {
+        let word = span.trim_end_matches(|ch| !tool_name_char(ch));
+        let app_tool = crate::orchestra::tools::NAMES.contains(&word)
+            || word == crate::orchestra::tools::REPORT
+            || crate::terminal::NAMES.contains(&word);
+        (span, app_tool)
+    });
+    qualify_tool_names(spans, crate::orchestra::SERVER)
 }
 
 fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
@@ -286,6 +320,8 @@ pub enum Say {
 /// What one line of the agent's output means for the session.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Out {
+    /// The live runtime cannot take the prepared app server. Revoke the grant before opening the session.
+    AppToolsUnavailable,
     /// Runtime observations. The workbench whitelists fields before storing or displaying them.
     Observe(Value),
     /// A navigation title from the session's own agent. Manual titles always win.
@@ -385,6 +421,12 @@ pub trait Protocol: Send {
     /// ([`crate::mcp_servers::session_entries`]). Comes after [`Protocol::open`] and before the agent's first line is
     /// read, so before the conversation opens; other agents ignore it.
     fn session_mcp(&mut self, _mcp: crate::mcp_servers::SessionMcp) {}
+    /// The capability checked for the installed binary before configuring the app's HTTP server.
+    fn app_http_capability(&mut self, _probe: crate::acp::AppHttpProbe) {}
+    /// Evidence that a run's authenticated MCP server was asked for its tools.
+    fn app_http_discovery(&mut self, _discovered: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
+    /// The temporary directory resolved from the child process's launch environment.
+    fn agent_temp_dir(&mut self, _path: PathBuf) {}
     /// The model the host resolved for this run (for example, after Auto routing).
     fn launch_model(&mut self, _model: &str) {}
     /// A saved server's native model reference must be active before the first prompt.
@@ -451,6 +493,8 @@ pub fn args(agent: SessionAgent, start: &Start, sandbox: bool, auto: Option<bool
     let run = RunFacts {
         sandbox,
         auto_offered: auto,
+        opencode_mcp_reads: None,
+        app_tools: None,
     };
     harness(agent).args(start, &run)
 }
@@ -473,14 +517,59 @@ pub(crate) fn semver(version: &str) -> Option<(u64, u64, u64)> {
     parts.next().is_none().then_some(version)
 }
 
-/// Refuse a mode the agent does not offer before it can start or change a session.
-pub(crate) fn check_mode(agent: SessionAgent, mode: PermissionMode) -> Result<(), String> {
-    let harness = harness(agent);
-    if harness.offered_modes().contains(&mode) {
-        Ok(())
-    } else {
-        Err(format!("{} does not offer this permission mode.", harness.label()))
+/// The modes `agent` offers at or below `ceiling`, lowest risk first.
+pub(crate) fn modes_within(agent: SessionAgent, ceiling: PermissionMode) -> Vec<PermissionMode> {
+    let mut modes: Vec<PermissionMode> = harness(agent)
+        .offered_modes()
+        .iter()
+        .copied()
+        .filter(|mode| mode.rank() <= ceiling.rank())
+        .collect();
+    modes.sort_by_key(|mode| mode.rank());
+    modes
+}
+
+pub(crate) fn mode_choices(reason: &str, modes: impl Iterator<Item = PermissionMode>) -> String {
+    let names: Vec<_> = modes.map(PermissionMode::as_str).collect();
+    if names.is_empty() {
+        return reason.to_owned();
     }
+    format!(
+        "{reason} The modes it offers here: permission_mode {}.",
+        names.join(" or ")
+    )
+}
+
+/// Explain unavailable Auto and list the less permissive choices.
+pub(crate) fn auto_mode_refusal(
+    behavior: &dyn Harness,
+    mode: PermissionMode,
+    within: &[PermissionMode],
+) -> Option<String> {
+    if mode != PermissionMode::Auto {
+        return None;
+    }
+    let reason = behavior.no_auto_reason()?;
+    let modes = within
+        .iter()
+        .copied()
+        .filter(|mode| mode.rank() < PermissionMode::Auto.rank());
+    Some(mode_choices(reason, modes))
+}
+
+/// Refuse a mode the agent does not offer before it can start or change a session.
+pub(crate) fn check_mode(
+    agent: SessionAgent,
+    mode: PermissionMode,
+    ceiling: Option<PermissionMode>,
+) -> Result<(), String> {
+    let behavior = harness(agent);
+    if behavior.offered_modes().contains(&mode) {
+        return Ok(());
+    }
+    let within = modes_within(agent, ceiling.unwrap_or(PermissionMode::BypassPermissions));
+    Err(auto_mode_refusal(behavior, mode, &within)
+        .unwrap_or_else(|| format!("{} does not offer this permission mode.", behavior.label())))
 }
 
 /// The agent as people name it.
@@ -627,6 +716,22 @@ mod tests {
         assert!(!session_tool_instructions().contains("terminal_run"));
     }
 
+    /// Every session with the shared terminal is told to stop what it no longer needs before its turn ends, with the
+    /// tool that ends a whole process group, and to mark what must outlive the turn.
+    #[test]
+    fn sessions_are_told_to_stop_commands_they_leave_running() {
+        let text = instructions();
+        let cleanup = TERMINAL_GUIDANCE
+            .lines()
+            .find(|line| line.starts_with("Leave nothing running that nobody needs."))
+            .expect("the cleanup guidance");
+        assert!(text.contains(cleanup));
+        assert!(cleanup.contains("Before you end your turn"));
+        assert!(cleanup.contains("terminal_stop"));
+        assert!(cleanup.contains("keep_running set to true"));
+        assert!(!session_tool_instructions().contains("terminal_stop"));
+    }
+
     #[test]
     fn qualified_session_guidance_names_only_the_expected_tools() {
         use std::collections::BTreeSet;
@@ -660,6 +765,7 @@ mod tests {
             .filter(|word| word.starts_with("nexus__") || word.starts_with("nexus_browser__"))
             .collect();
         let expected = BTreeSet::from([
+            "nexus__changePageTrash",
             "nexus__checkPage",
             "nexus__createPage",
             "nexus__getDesignSystem",

@@ -1,20 +1,26 @@
 # The leak gate: scans every tracked file for secrets (gitleaks, the semgrep rules, trufflehog's verified findings)
-# and internal references (the blocklist), and a pull request's commits with gitleaks and the blocklist. Any finding
-# fails. Read .github/oss-leak-gate/README.md. No secrets.
+# and internal references (the blocklist), and a pull request's commits (lines, messages, authors) and its title and
+# description with gitleaks and the blocklist. Any finding fails, except an email address in commit metadata or text,
+# which warns. The same job fails on a permissive default (permissive.yml) and a crate RustSec flags, and
+# reports npm audit findings. Read .github/oss-leak-gate/README.md. No secrets.
 # Each tool is pinned, and each download is checked against its release's checksums file.
 name: leak-gate
 
 on:
   pull_request:
+    # edited: a new title or description is scanned again.
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
 
 permissions:
   contents: read
 
+# A pull request run cancels the one it replaces. A run on main never does: a release needs a finished green run
+# on the exact commit, so each push to main gets its own group.
 concurrency:
-  group: leak-gate-${{ github.ref }}
-  cancel-in-progress: true
+  group: leak-gate-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   leak-gate:
@@ -54,6 +60,26 @@ jobs:
             "trufflehog_${TRUFFLEHOG_VERSION}_linux_amd64.tar.gz" "trufflehog_${TRUFFLEHOG_VERSION}_checksums.txt" trufflehog
           echo "$bin" >> "$GITHUB_PATH"
           python3 -m pip install --quiet "semgrep==$SEMGREP_VERSION"
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.97 --profile minimal --component rustfmt,clippy --no-self-update
+          rustup default 1.97
+      - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
+        with:
+          tool: cargo-deny@0.20.2
+      # Crates RustSec flags and yanked crates in Cargo.lock (deny.toml's [advisories]) fail the job.
+      - name: cargo deny (advisories)
+        run: cargo deny --locked check advisories
+      # npm audit findings in the packages that ship (the phone app) or run with the release's credentials
+      # (eas-cli). A signal, not a gate: both lockfiles have open findings today.
+      - name: npm audit (production dependencies)
+        continue-on-error: true
+        run: |
+          status=0
+          for dir in apps/mobile .github/tools/eas-cli; do
+            (cd "$dir" && npm audit --omit=dev) || { echo "::warning::npm audit: findings in $dir"; status=1; }
+          done
+          exit "$status"
       # A rule that stops flagging its own marked cases would let a leak through as a clean run.
       - name: Semgrep rule tests
         run: (cd .github/oss-leak-gate && semgrep --test --metrics=off --disable-version-check .)
@@ -67,3 +93,10 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 .github/scripts/leak_gate.py commits "$BASE_SHA" "$HEAD_SHA" --summary "$GITHUB_STEP_SUMMARY"
+      # The title and description are public too. They reach the script only through env, never through ${{ }}.
+      - name: Scan the pull request's title and description
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: printf '%s\n\n%s\n' "$PR_TITLE" "$PR_BODY" | python3 .github/scripts/leak_gate.py text pr --summary "$GITHUB_STEP_SUMMARY"

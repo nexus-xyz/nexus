@@ -2,7 +2,8 @@
 //!
 //! `GET /v1/devices` names it in a top-level `trust`. With `approvals`, or with no field, a new device waits until a
 //! trusted one approves it, and the page shows pairing as before. With `gateway`, Gateway vouches for every device the
-//! person signs in on: a computer registers itself at sign-in, and the page shows no codes, QR codes or approvals.
+//! person signs in on: a computer registers itself at sign-in. Once the person opts in on this computer
+//! (`trust_pin.rs`), the page shows no codes, QR codes or approvals.
 
 use serde_json::Value;
 

@@ -32,7 +32,8 @@ impl Workbench {
         };
         let scope = &live.scope;
         let identity = live.identity.clone().unwrap_or_default();
-        let native = self.record(thread)?.native_id;
+        let record = self.record(thread)?;
+        let native = record.native_id;
         let key = format!("native:{native}:{}:{call}", parent.as_deref().unwrap_or(""));
         let prior = self.store().terminal_receipt(scope, &identity, thread, &key)?;
         if let WbEvent::ToolResult { is_error, .. } = event {
@@ -56,9 +57,13 @@ impl Workbench {
             return Ok(());
         };
         let injected = live.state().grant.as_ref().is_some_and(|g| g.toolsets.terminal);
-        // An agent the app gives no tools runs every command in its own shell, by design: recorded, not a bypass.
+        // Some agents keep their native shell even when they receive the Terminal tools.
         let harness = harness(live.agent);
-        let own_shell = !harness.app_tools().offered();
+        let own_shell = match harness.app_tools() {
+            crate::harness::AppTools::NotOffered => true,
+            crate::harness::AppTools::AcpHttp(profile) => !injected || !profile.shell_disabled_at_launch,
+            _ => false,
+        };
         let code = if own_shell {
             "agent_own_shell".to_string()
         } else if !self.config().terminal {
@@ -76,6 +81,9 @@ impl Workbench {
                 .unwrap_or_else(|| "native_execution_unintercepted".into())
         };
         let reason = match code.as_str() {
+            "agent_own_shell" if injected || live.antigravity_launch.is_some() => {
+                format!("{} ran this command in its own shell.", harness.label())
+            }
             "agent_own_shell" => format!(
                 "{} has no shared terminal yet, so it runs commands in its own shell.",
                 harness.label()
@@ -88,7 +96,6 @@ impl Workbench {
             "terminal_spawn_failed" => "The shared executor confirmed that its process failed to start.".into(),
             _ => "The provider bypassed shared terminal routing; the cause is unknown.".into(),
         };
-        let mode = self.record(thread)?.summary.permission_mode;
         let now = crate::now_ms();
         let info = Info {
             id: uuid::Uuid::new_v4().to_string(),
@@ -107,7 +114,7 @@ impl Workbench {
             agent_cursor: 0,
             input_count: 0,
             restored: false,
-            permission_mode: Some(mode),
+            permission_mode: Some(record.summary.permission_mode),
             decision_source: Some("provider".into()),
             created_at: now,
             started_at: Some(now),

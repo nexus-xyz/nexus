@@ -48,7 +48,7 @@ struct Topic {
 fn places() -> [(&'static str, String); 7] {
     use crate::agent_routes::launchers;
     [
-        // Every agent's name: `Claude Code, Codex, Antigravity and Cursor`.
+        // Every agent's name: `Claude Code, Codex, Antigravity and OpenCode`.
         ("{{agents}}", agent_names(|_| true)),
         // The agents with a Gateway route: `Claude Code and Codex`.
         (
@@ -60,7 +60,7 @@ fn places() -> [(&'static str, String); 7] {
             "{{plan_agents}}",
             agent_names(|agent| agent.entry().billing.gateway.is_none()),
         ),
-        // Each launcher: `` `nexus claude`, `nexus codex`, `nexus agy` and `nexus cursor-agent` ``.
+        // Each launcher: `` `nexus claude`, `nexus codex`, `nexus agy` ``.
         (
             "{{launchers}}",
             prose_list(
@@ -137,7 +137,7 @@ macro_rules! topic {
     };
 }
 
-/// The names of the agents `which` keeps, as a person lists them: `Claude Code, Codex, Antigravity and Cursor`.
+/// The names of the agents `which` keeps, as a person lists them: `Claude Code, Codex, Antigravity and OpenCode`.
 fn agent_names(which: impl Fn(&Agent) -> bool) -> String {
     let names: Vec<String> = Agent::ALL
         .into_iter()
@@ -196,6 +196,11 @@ fn topics() -> Vec<Topic> {
         topic!(&places, "plan-agents", plan_agents_covers()),
         topic!(
             &places,
+            "commits",
+            "the Nexus co-author line on commits made in Nexus sessions, and how to turn it off"
+        ),
+        topic!(
+            &places,
             "organization",
             "organizations, roles, members, teams and the audit log"
         ),
@@ -223,11 +228,6 @@ fn topics() -> Vec<Topic> {
             &places,
             "slack-and-inbox",
             "Slack and `@nexus` in it, routines (the morning brief) and the notifications inbox"
-        ),
-        topic!(
-            &places,
-            "errands",
-            "the assistant's errands: their threads, the Errands view and errands in projects"
         ),
         topic!(
             &places,
@@ -279,13 +279,14 @@ const ALIASES: &[(&str, &str)] = &[
     ("codex", "coding-agents"),
     ("antigravity", "plan-agents"),
     ("agy", "plan-agents"),
-    ("cursor", "plan-agents"),
-    ("cursor-agent", "plan-agents"),
     ("opencode", "plan-agents"),
     ("grok", "plan-agents"),
     ("agents", "coding-agents"),
     ("mcp", "coding-agents"),
     ("memory", "shared-memory"),
+    ("commit", "commits"),
+    ("co-author", "commits"),
+    ("trailer", "commits"),
     ("org", "organization"),
     ("orgs", "organization"),
     ("team", "organization"),
@@ -306,7 +307,6 @@ const ALIASES: &[(&str, &str)] = &[
     ("routines", "slack-and-inbox"),
     ("notifications", "slack-and-inbox"),
     ("inbox", "slack-and-inbox"),
-    ("errand", "errands"),
     ("app", "desktop"),
     ("workbench", "desktop"),
     ("sessions", "desktop-sessions"),
@@ -731,7 +731,7 @@ mod tests {
             "If `start_session` answers `project_not_open`, `project_untrusted` or `cross_project_off`, tell the \
              person why.",
             "For `project_not_open`, ask the person to open or unarchive the project.",
-            "For `project_untrusted`, ask the person to right-click the project in the Nexus sidebar and choose Trust project.",
+            "For `project_untrusted`, tell the person what the refusal message says.",
             "For `cross_project_off`, ask the person to turn on cross-project subsessions in Settings.",
             "Then wait. Do not start the work another way.",
             "\"independent\", \"I own it\", \"I'll take it from here\", \"don't wait for it\", \"no need to report back\"",
@@ -822,9 +822,9 @@ mod tests {
         // Grok is listed only with nexus-agents' `grok` feature.
         let grok = Agent::ALL.contains(&Agent::Grok);
         let plan_agents = if grok {
-            "Antigravity, Cursor, OpenCode and Grok"
+            "Antigravity, OpenCode and Grok"
         } else {
-            "Antigravity, Cursor and OpenCode"
+            "Antigravity and OpenCode"
         };
         assert_eq!(
             read("plan-agents", &offline).1.matches("## Grok").count(),
@@ -854,11 +854,11 @@ mod tests {
                 .contains("for each coding agent (`claude`, `codex`).")
         );
         let overview = if grok {
-            "| Claude Code, Codex, Antigravity, Cursor, OpenCode and Grok | Coding agents. For CLI sessions, use `nexus claude`, \
-             `nexus codex`, `nexus agy`, `nexus cursor-agent` and `nexus grok`. |"
+            "| Claude Code, Codex, Antigravity, OpenCode and Grok | Coding agents. For CLI sessions, use `nexus claude`, \
+             `nexus codex`, `nexus agy` and `nexus grok`. |"
         } else {
-            "| Claude Code, Codex, Antigravity, Cursor and OpenCode | Coding agents. For CLI sessions, use `nexus claude`, \
-             `nexus codex`, `nexus agy` and `nexus cursor-agent`. |"
+            "| Claude Code, Codex, Antigravity and OpenCode | Coding agents. For CLI sessions, use `nexus claude`, \
+             `nexus codex` and `nexus agy`. |"
         };
         assert!(read("overview", &offline).1.contains(overview));
         assert!(

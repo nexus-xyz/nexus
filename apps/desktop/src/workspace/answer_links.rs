@@ -9,7 +9,7 @@
 //! once the turn has ended. A server's session shows no media chips: its files are not on this computer.
 
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{Icon, h_flex};
@@ -336,6 +336,8 @@ impl Workspace {
                         .flex_none()
                         .size(px(13.))
                         .into_any_element(),
+                    // Answer chips name files and links only.
+                    Glyph::None | Glyph::Status(_) => div().into_any_element(),
                 })
             })
             .child(div().min_w(px(0.)).truncate().child(label))
@@ -363,7 +365,7 @@ impl Workspace {
                     self.focus_changes(ChangesSource::Turn(turn), None, window, cx);
                 }
             }
-            Chip::Media(path) => self.open_answer_media(path, cx),
+            Chip::Media(path) => self.open_answer_media(path, window, cx),
         }
     }
 
@@ -373,34 +375,6 @@ impl Workspace {
             return false;
         };
         crate::machines::get().machine_of(&view.id).is_none()
-    }
-
-    /// An image full size, as an image sent in the chat opens; a video in the system's player.
-    pub(super) fn open_answer_media(&mut self, path: &str, cx: &mut Context<Self>) {
-        let View::Code(view) = &self.view else {
-            return;
-        };
-        let Some(folder) = self.code.as_ref().and_then(|code| code.folder(&view.id).ok()) else {
-            return;
-        };
-        let full = folder.path.join(path);
-        if media_kind(path) == Some(true) {
-            cx.open_with_system(&full);
-            return;
-        }
-        let Ok(bytes) = std::fs::read(&full) else {
-            return;
-        };
-        let name = file_name(path).to_string();
-        let image = crate::attachments::Attachment {
-            artifact: None,
-            id: 0,
-            media_type: crate::attachments::image_type(&name),
-            name,
-            bytes: Arc::new(bytes),
-            thumbnail: None,
-        };
-        self.open_image(&[image], 0, cx);
     }
 }
 
@@ -432,6 +406,7 @@ mod tests {
             cost_usd: None,
             tokens: 0,
             model: None,
+            agent: None,
             reverted: false,
         }
     }

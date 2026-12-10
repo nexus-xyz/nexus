@@ -10,12 +10,11 @@ use gpui_kit::*;
 use serde_json::Value;
 
 pub use crate::gateway::Verb;
-use crate::palette::Palette;
 
 pub mod ui;
 
 pub(crate) mod agent;
-/// The Assistant's views beside its chat: Errands, Discover, What Nexus knows and Approvals.
+/// The Assistant's views beside its chat: Discover, What Nexus knows and Approvals.
 pub(crate) mod assistant_views;
 /// A Code session's pull request page: not a page of Nexus UI, so it has no [`PageId`].
 pub mod pull_request;
@@ -26,12 +25,14 @@ mod api_explorer;
 mod audit;
 mod billing;
 mod cloud;
+mod co_author;
 mod connectors;
 mod design_systems;
 /// Settings › App, and the panel's Settings (`workspace/panel_view.rs`).
 pub mod desktop_app;
 mod devices;
-mod download;
+/// Saving an export, here and in the page's Share popover (`workspace/page_share.rs`).
+pub(crate) mod download;
 mod gateways;
 mod general;
 mod hooks;
@@ -70,266 +71,8 @@ pub(crate) use connectors::{authorize_url, oauth_request, row_anchor, usable_acc
 #[cfg_attr(test, allow(unused_imports))] // The workspace calls it outside tests.
 pub(crate) use devices::register_this_computer;
 
-/// A page of Nexus UI that the app can show.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum PageId {
-    // Places, in the sidebar.
-    Overview,
-    Usage,
-    /// The Assistant: only with an agent API (`agent.rs`).
-    Agent,
-    /// The Assistant's other views (`assistant_views.rs`): Errands, Discover, What Nexus knows, Approvals,
-    /// Passwords and payments and Privacy. Only with an agent API, as the Assistant.
-    AgentErrands,
-    AgentDiscover,
-    AgentMemory,
-    AgentApprovals,
-    AgentVault,
-    AgentPrivacy,
-    /// Watches: what Nexus watches for the person.
-    AgentWatches,
-    // You: account and access.
-    Referrals,
-    Subscriptions,
-    Agents,
-    Devices,
-    ApiExplorer,
-    // You: customize.
-    /// The person's own connector accounts: Settings › Connections.
-    Connectors,
-    Mcp,
-    Skills,
-    // You: this computer.
-    Gateways,
-    Worktrees,
-    Subsessions,
-    Hooks,
-    Servers,
-    Cloud,
-    DesktopApp,
-    KeepAwake,
-    LocalSessions,
-    SharedMemory,
-    Privacy,
-    // The organization.
-    /// Who in the organization can use each connector, and its own accounts: Settings › Integrations.
-    ConnectorRules,
-    Members,
-    Teams,
-    Policy,
-    Providers,
-    Audit,
-    General,
-    DesignSystems,
-    Repositories,
-    Billing,
-}
-
-impl PageId {
-    pub const ALL: [PageId; 39] = [
-        PageId::Overview,
-        PageId::Usage,
-        PageId::Agent,
-        PageId::AgentErrands,
-        PageId::AgentDiscover,
-        PageId::AgentMemory,
-        PageId::AgentApprovals,
-        PageId::AgentVault,
-        PageId::AgentPrivacy,
-        PageId::AgentWatches,
-        PageId::Referrals,
-        PageId::Subscriptions,
-        PageId::Agents,
-        PageId::Devices,
-        PageId::ApiExplorer,
-        PageId::Connectors,
-        PageId::Mcp,
-        PageId::Skills,
-        PageId::Gateways,
-        PageId::Worktrees,
-        PageId::Subsessions,
-        PageId::Hooks,
-        PageId::Servers,
-        PageId::Cloud,
-        PageId::DesktopApp,
-        PageId::KeepAwake,
-        PageId::LocalSessions,
-        PageId::SharedMemory,
-        PageId::Privacy,
-        PageId::ConnectorRules,
-        PageId::Members,
-        PageId::Teams,
-        PageId::Policy,
-        PageId::Providers,
-        PageId::Audit,
-        PageId::General,
-        PageId::DesignSystems,
-        PageId::Repositories,
-        PageId::Billing,
-    ];
-
-    /// The page Nexus UI draws at `path` (`settings/members`), for `NEXUS_OPEN_PAGE`.
-    pub fn from_web_path(path: &str) -> Option<PageId> {
-        let path = path.trim_matches('/');
-        PageId::ALL.into_iter().find(|id| id.web_path() == path)
-    }
-
-    /// A place has the main area to itself; any other page is a section of Settings.
-    pub fn is_place(self) -> bool {
-        matches!(self, PageId::Overview | PageId::Usage | PageId::Agent) || self.is_assistant_view()
-    }
-
-    /// One of the Assistant's views beside its chat.
-    pub fn is_assistant_view(self) -> bool {
-        matches!(
-            self,
-            PageId::AgentErrands
-                | PageId::AgentDiscover
-                | PageId::AgentMemory
-                | PageId::AgentApprovals
-                | PageId::AgentVault
-                | PageId::AgentPrivacy
-                | PageId::AgentWatches
-        )
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            PageId::Overview => "Overview",
-            PageId::Usage => "Usage",
-            PageId::Agent => "Assistant",
-            PageId::AgentErrands => "Errands",
-            PageId::AgentDiscover => "Discover",
-            // Nexus UI's name for the view; "What Nexus knows" before the design named it.
-            PageId::AgentMemory => "Memory",
-            PageId::AgentApprovals => "Approvals",
-            PageId::AgentVault => "Passwords and payments",
-            PageId::AgentPrivacy => "Privacy",
-            PageId::AgentWatches => "Watches",
-            PageId::Referrals => "Referrals",
-            PageId::Subscriptions => "Subscriptions",
-            PageId::Agents => "Coding agents",
-            PageId::Devices => "Devices",
-            PageId::ApiExplorer => "API Explorer",
-            PageId::Connectors => "Connections",
-            PageId::ConnectorRules => "Integrations",
-            PageId::Mcp => "MCP servers",
-            PageId::Skills => "Skills",
-            PageId::Gateways => "Gateways",
-            PageId::Worktrees => "Projects & worktrees",
-            PageId::Subsessions => "Subsessions",
-            PageId::Hooks => "Hooks",
-            PageId::Servers => "Remote servers",
-            PageId::Cloud => "Cloud",
-            PageId::DesktopApp => "Desktop app",
-            PageId::KeepAwake => "Keep awake",
-            PageId::LocalSessions => "Local sessions",
-            PageId::SharedMemory => "Shared memory",
-            PageId::Privacy => "Privacy",
-            PageId::Members => "Members",
-            PageId::Teams => "Teams",
-            PageId::Policy => "Model policy",
-            PageId::Providers => "Providers",
-            PageId::Audit => "Audit log",
-            PageId::General => "General",
-            PageId::DesignSystems => "Design systems",
-            PageId::Repositories => "Repositories",
-            PageId::Billing => "Billing",
-        }
-    }
-
-    /// Whether the app draws it; else it opens in the browser.
-    pub fn is_native(self) -> bool {
-        match self {
-            PageId::Overview => overview::NATIVE,
-            PageId::Usage => usage::NATIVE,
-            PageId::Agent => agent::NATIVE,
-            PageId::AgentErrands
-            | PageId::AgentDiscover
-            | PageId::AgentMemory
-            | PageId::AgentApprovals
-            | PageId::AgentVault
-            | PageId::AgentPrivacy
-            | PageId::AgentWatches => true,
-            PageId::Referrals => referrals::NATIVE,
-            PageId::Subscriptions => subscriptions::NATIVE,
-            PageId::Agents => agents::NATIVE,
-            PageId::Devices => devices::NATIVE,
-            PageId::ApiExplorer => api_explorer::NATIVE,
-            PageId::Connectors | PageId::ConnectorRules => connectors::NATIVE,
-            PageId::Mcp => mcp::NATIVE,
-            PageId::Skills => skills::NATIVE,
-            PageId::Gateways => gateways::NATIVE,
-            PageId::Worktrees => worktrees::NATIVE,
-            PageId::Subsessions => true,
-            PageId::Hooks => hooks::NATIVE,
-            PageId::Servers => servers::NATIVE,
-            PageId::Cloud => cloud::NATIVE,
-            PageId::DesktopApp => desktop_app::NATIVE,
-            PageId::KeepAwake => true,
-            PageId::LocalSessions => local_sessions::NATIVE,
-            PageId::SharedMemory => true,
-            PageId::Privacy => privacy::NATIVE,
-            PageId::Members => members::NATIVE,
-            PageId::Teams => teams::NATIVE,
-            PageId::Policy => policy::NATIVE,
-            PageId::Providers => providers::NATIVE,
-            PageId::Audit => audit::NATIVE,
-            PageId::General => general::NATIVE,
-            PageId::DesignSystems => design_systems::NATIVE,
-            PageId::Repositories => repositories::NATIVE,
-            PageId::Billing => billing::NATIVE,
-        }
-    }
-
-    /// Where Nexus UI draws it, under `/app/<org>/`.
-    pub fn web_path(self) -> &'static str {
-        match self {
-            PageId::Overview => "overview",
-            PageId::Usage => "usage",
-            PageId::Agent => "agent",
-            // Nexus UI's views of the Assistant (`?view=`).
-            PageId::AgentErrands => "agent?view=errands",
-            PageId::AgentDiscover => "agent?view=discover",
-            PageId::AgentMemory => "agent?view=memory",
-            PageId::AgentApprovals => "agent?view=approvals",
-            PageId::AgentVault => "agent?view=vault",
-            PageId::AgentPrivacy => "agent?view=privacy",
-            PageId::AgentWatches => "agent?view=watches",
-            PageId::Referrals => "referrals",
-            PageId::Subscriptions => "settings/plan-usage",
-            PageId::Agents => "settings/agents",
-            PageId::Devices => "settings/devices",
-            PageId::ApiExplorer => "settings/api-explorer",
-            PageId::Connectors => "settings/connectors",
-            // Desktop only: Nexus UI's connectors page holds both sides; this build draws the organization's apart.
-            PageId::ConnectorRules => "settings/connector-rules",
-            PageId::Mcp => "settings/mcp",
-            PageId::Skills => "skills",
-            PageId::Gateways => "settings/gateways",
-            PageId::Worktrees => "settings/worktrees",
-            PageId::Subsessions => "settings/subsessions",
-            // Desktop only: the Nexus app's Computer page holds it (`#hooks`); this build draws it.
-            PageId::Hooks => "settings/hooks",
-            PageId::Servers => "settings/servers",
-            PageId::Cloud => "settings/cloud",
-            PageId::DesktopApp => "settings/this-computer",
-            PageId::KeepAwake => "settings/keep-awake",
-            PageId::LocalSessions => "settings/local-sessions",
-            PageId::SharedMemory => "settings/shared-memory",
-            PageId::Privacy => "settings/privacy",
-            PageId::Members => "settings/members",
-            PageId::Teams => "settings/teams",
-            PageId::Policy => "settings/model-policy",
-            PageId::Providers => "settings/providers",
-            PageId::Audit => "settings/audit",
-            PageId::General => "settings/general",
-            PageId::DesignSystems => "settings/design-systems",
-            PageId::Repositories => "settings/repositories",
-            PageId::Billing => "settings/billing",
-        }
-    }
-}
+/// A page of Nexus UI that the app can show (`nexus-desktop-models`).
+pub use crate::models::page_id::PageId;
 
 /// The Settings addresses of a person's connectors page and the organization's, for the registry's tests.
 #[cfg(test)]
@@ -484,8 +227,60 @@ impl Builder {
     }
 }
 
-impl PageId {
-    pub(crate) fn builder(self) -> Builder {
+/// What only the pages know of a page: whether the app draws it, and how. `PageId` itself is in
+/// `nexus-desktop-models`, so these are a trait here.
+pub(crate) trait PageExt {
+    /// Whether the app draws it; else it opens in the browser.
+    fn is_native(self) -> bool;
+    /// How the app builds it.
+    fn builder(self) -> Builder;
+}
+
+impl PageExt for PageId {
+    /// Whether the app draws it; else it opens in the browser.
+    fn is_native(self) -> bool {
+        match self {
+            PageId::Overview => overview::NATIVE,
+            PageId::Usage => usage::NATIVE,
+            PageId::Agent => agent::NATIVE,
+            PageId::AgentDiscover
+            | PageId::AgentMemory
+            | PageId::AgentApprovals
+            | PageId::AgentVault
+            | PageId::AgentPrivacy
+            | PageId::AgentWatches => true,
+            PageId::Referrals => referrals::NATIVE,
+            PageId::Subscriptions => subscriptions::NATIVE,
+            PageId::Agents => agents::NATIVE,
+            PageId::Devices => devices::NATIVE,
+            PageId::ApiExplorer => api_explorer::NATIVE,
+            PageId::Connectors | PageId::ConnectorRules => connectors::NATIVE,
+            PageId::Mcp => mcp::NATIVE,
+            PageId::Skills => skills::NATIVE,
+            PageId::Gateways => gateways::NATIVE,
+            PageId::Worktrees => worktrees::NATIVE,
+            PageId::Subsessions => true,
+            PageId::Hooks => hooks::NATIVE,
+            PageId::Servers => servers::NATIVE,
+            PageId::Cloud => cloud::NATIVE,
+            PageId::DesktopApp => desktop_app::NATIVE,
+            PageId::KeepAwake => true,
+            PageId::LocalSessions => local_sessions::NATIVE,
+            PageId::SharedMemory => true,
+            PageId::Privacy => privacy::NATIVE,
+            PageId::Members => members::NATIVE,
+            PageId::Teams => teams::NATIVE,
+            PageId::Policy => policy::NATIVE,
+            PageId::Providers => providers::NATIVE,
+            PageId::Audit => audit::NATIVE,
+            PageId::General => general::NATIVE,
+            PageId::DesignSystems => design_systems::NATIVE,
+            PageId::Repositories => repositories::NATIVE,
+            PageId::Billing => billing::NATIVE,
+        }
+    }
+
+    fn builder(self) -> Builder {
         use Builder::{Device, Mixed};
         match self {
             Self::Overview => Builder::account(|_, ctx, window, cx| overview::build(ctx, window, cx)),
@@ -509,8 +304,7 @@ impl PageId {
                     .into(),
                 )
             }),
-            Self::AgentErrands
-            | Self::AgentDiscover
+            Self::AgentDiscover
             | Self::AgentMemory
             | Self::AgentApprovals
             | Self::AgentVault
@@ -554,7 +348,9 @@ impl PageId {
             ),
             Self::Gateways => Device(|_, ctx, window, cx| gateways::build(ctx, window, cx)),
             Self::Worktrees => Mixed(|_, device, account, window, cx| worktrees::build(device, account, window, cx)),
-            Self::Subsessions => Device(|_, ctx, window, cx| subsessions::build(ctx, window, cx)),
+            Self::Subsessions => {
+                Mixed(|_, device, account, window, cx| subsessions::build(device, account, window, cx))
+            }
             Self::Hooks => Device(|_, ctx, window, cx| hooks::build(ctx, window, cx)),
             Self::Servers => Mixed(|_, device, account, window, cx| servers::build(device, account, window, cx)),
             Self::Cloud => Builder::account_with_locked(
@@ -611,14 +407,9 @@ pub fn build(id: PageId, ctx: Ctx, window: &mut Window, cx: &mut App) -> Option<
     id.builder().build(id, ctx.device.clone(), Some(ctx), window, cx)
 }
 
-/// The colors the window draws with now. The workspace sets it on every frame; a page reads it with [`palette`].
-pub struct Theme(pub Palette);
+pub use crate::palette::Theme;
 
-impl Global for Theme {}
-
-pub fn palette(cx: &App) -> Palette {
-    cx.global::<Theme>().0
-}
+pub use crate::palette::current as palette;
 
 /// A value a page reads from Gateway.
 #[derive(Debug, Clone)]

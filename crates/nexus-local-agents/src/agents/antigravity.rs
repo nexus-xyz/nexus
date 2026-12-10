@@ -49,6 +49,12 @@ impl LocalAgentT for Antigravity {
         Box::pin(async { None })
     }
 
+    /// ACP refuses unlisted IDs. Older versions accept only the Gemini models in their list.
+    /// Without a parsed version, the Gemini list may omit models ACP accepts.
+    fn models_are_complete(&self, version: Option<&str>) -> bool {
+        version.and_then(crate::read_version).is_some()
+    }
+
     fn models<'a>(
         &self,
         program: &'a std::path::Path,

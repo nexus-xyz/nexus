@@ -120,8 +120,8 @@ async fn a_project_not_open_trusted_or_allowed_is_refused() {
     assert_eq!(code, OrchCode::ProjectUntrusted, "never asked: {message}");
     assert_eq!(
         message,
-        "The project elsewhere is not trusted in Nexus, so a subsession can't start there. The person can right-click \
-         the project elsewhere in the Nexus sidebar and choose Trust project."
+        "A subsession needs trust to start in elsewhere. \
+         To trust it, right-click the project in the Nexus sidebar and choose Trust project."
     );
     s.workbench
         .set_claude_trust(&other.id, false)
@@ -174,7 +174,7 @@ async fn a_project_not_open_trusted_or_allowed_is_refused() {
     assert_eq!(
         message,
         "The person turned off \"Enable cross-project subsessions\", so this session starts subsessions only in its \
-         own project. The person can turn it on in Settings › Code › Subsessions."
+         own project. The person can turn it on in Settings › This computer › Subsessions."
     );
     // Its own project still starts.
     let own = finished_child(&s, &lead.id, into(&s.project, "Build it")).await;

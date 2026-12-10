@@ -2,7 +2,8 @@
 //! composer's (`code_dock.rs`).
 use super::*;
 use crate::palette::Palette;
-use crate::workspace::code_dock::{self, MODES, effort, menu_box, menu_label, menu_row};
+use crate::workspace::code_dock::{self, effort, menu_box, menu_label, menu_row};
+use crate::workspace::model_menu::harness_mark;
 use crate::workspace::queue_drag::{QueuedDrag, drop_before, grip};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Textarea;
@@ -52,6 +53,7 @@ fn catalog(value: &Value, agent: SessionAgent) -> Vec<Model> {
                 id: row["id"].as_str()?.into(),
                 name: row["name"].as_str()?.into(),
                 efforts: serde_json::from_value(row["efforts"].clone()).unwrap_or_default(),
+                synthetic_default: false,
                 resolved_id: row["resolvedId"].as_str().map(String::from),
                 fast: row["fast"].as_bool().unwrap_or_default(),
             })
@@ -129,6 +131,7 @@ impl SideChat {
                     id: m.id.clone(),
                     name: m.name.clone(),
                     efforts: vec![],
+                    synthetic_default: false,
                     resolved_id: None,
                     fast: false,
                 })
@@ -265,19 +268,28 @@ impl SideChat {
     pub(super) fn render_model_menu(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let values = self.picker_values();
         let selected = values.model.as_deref();
+        let agent = self.summary.agent;
         self.side_menu("side-model-menu", 280., p, cx)
             .child(menu_label("Model", p))
             .child(
-                menu_row("side-model-default", "Default".into(), None, selected.is_none(), p)
-                    .on_click(cx.listener(|this, _, window, cx| this.pick_model(None, window, cx))),
+                code_dock::menu_row_with_mark(
+                    "side-model-default",
+                    "Default".into(),
+                    None,
+                    selected.is_none(),
+                    Some(harness_mark(agent)),
+                    p,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.pick_model(None, window, cx))),
             )
             .children(self.models.iter().map(|model| {
                 let id = model.id.clone();
-                menu_row(
+                code_dock::menu_row_with_mark(
                     SharedString::from(format!("side-model-{id}")),
                     model.name.clone().into(),
                     None,
                     selected == Some(id.as_str()),
+                    Some(harness_mark(agent)),
                     p,
                 )
                 .on_click(cx.listener(move |this, _, window, cx| this.pick_model(Some(&id), window, cx)))
@@ -320,7 +332,7 @@ impl SideChat {
             .into_any_element()
     }
 
-    /// Reasoning and permissions, as the session's effort menu.
+    /// Reasoning, as the session's effort menu, and the side chat's one permission mode.
     pub(super) fn render_effort_menu(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let efforts = self.efforts();
         let current = self.picker_values().effort;
@@ -347,28 +359,17 @@ impl SideChat {
                 }))
                 .child(div().h(px(8.)));
         }
-        let agent = self.summary.agent;
-        let configured = agent.permission_settings().is_some();
-        let offered = nexus_workbench::harness::harness(agent).offered_modes();
+        // A side chat only reads: its mode is Plan only and can't change (`nexus_workbench::side_chat::MODE`).
+        let (label, _) = code_dock::permission_copy(self.summary.agent, nexus_workbench::side_chat::MODE);
+        let hint = "A side chat only reads.";
         menu.child(menu_label("Permissions", p))
-            .children(
-                MODES
-                    .iter()
-                    .filter(|(mode, ..)| !configured || offered.contains(mode))
-                    .map(|&(mode, ..)| {
-                        let (label, hint) = code_dock::permission_copy(agent, mode);
-                        menu_row(
-                            SharedString::from(format!("side-mode-{}", mode.as_str())),
-                            label.into(),
-                            Some(hint.into()),
-                            self.summary.permission_mode == mode,
-                            p,
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.update_thread(json!({"permissionMode":mode.as_str()}), window, cx)
-                        }))
-                    }),
-            )
+            .child(code_dock::menu_row_still(
+                "side-mode",
+                label.into(),
+                Some(hint.into()),
+                true,
+                p,
+            ))
             .into_any_element()
     }
 

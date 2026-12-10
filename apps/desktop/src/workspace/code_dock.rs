@@ -97,8 +97,17 @@ pub(crate) fn permission_copy(agent: SessionAgent, mode: PermissionMode) -> (&'s
         })
 }
 
+/// The hint for a visible Auto row that the agent cannot run.
+pub(crate) fn unavailable_mode_hint(agent: SessionAgent, mode: PermissionMode) -> Option<&'static str> {
+    if mode == PermissionMode::Auto {
+        nexus_workbench::harness::harness(agent).no_auto_reason()
+    } else {
+        None
+    }
+}
+
 /// A mode's name and what it does, in the agent's own words where the design gives them
-/// (Codex's and Cursor's), else Claude's (`MODES`).
+/// (Codex's), else Claude's (`MODES`).
 pub(crate) fn mode_words(agent: SessionAgent, mode: PermissionMode) -> (&'static str, &'static str) {
     agent
         .permission_settings()
@@ -115,13 +124,22 @@ pub(crate) fn mode_words(agent: SessionAgent, mode: PermissionMode) -> (&'static
                 "Full access",
                 "Any file on this computer and the internet, without asking.",
             ),
-            (SessionAgent::Cursor, PermissionMode::AcceptEdits) => ("Agent", "Makes the change directly."),
-            (SessionAgent::Cursor, PermissionMode::Plan) => ("Plan", "Writes a plan you review before any code."),
             _ => MODES
                 .iter()
                 .find(|(each, ..)| *each == mode)
                 .map_or(("Manual", ""), |&(_, name, hint)| (name, hint)),
         })
+}
+
+pub(super) fn mode_restart_hint(
+    agent: SessionAgent,
+    started: Option<PermissionMode>,
+    mode: PermissionMode,
+) -> Option<String> {
+    let started = started?;
+    nexus_workbench::harness::harness(agent)
+        .mode_change_requires_restart(started, mode)
+        .then(|| format!("Stop the session to use {}.", mode_words(agent, mode).0))
 }
 
 /// The mode ⇧Tab moves to at the start of the prompt: the next the agent offers, in the menu's order, round to the
@@ -174,6 +192,8 @@ pub(super) struct Dock {
     /// Queued messages sent now or taken back whose request has not answered: a second press does nothing. A failed
     /// request clears them (`Workspace::on_code_events`).
     pub(super) acting: HashSet<i64>,
+    /// Nexus commands typed during the turn, in order: they run when it ends (`slash.rs`).
+    pub(super) commands: Vec<super::slash::QueuedCommand>,
     /// The options picked, by question.
     picked: HashMap<String, Vec<String>>,
     /// The questions answered (also) with your own words.
@@ -259,6 +279,7 @@ impl Dock {
             edit,
             editing: None,
             acting: HashSet::new(),
+            commands: Vec::new(),
             picked: HashMap::new(),
             custom: HashMap::new(),
             draft_for: None,
@@ -710,6 +731,25 @@ fn session_model_label(catalog: &[nexus_workbench::agent_models::Model], id: &st
 }
 
 impl Workspace {
+    /// The dock's request may have changed: a new question's fields are cleared and a card takes the keys, after this
+    /// update. The transcript landing, a request answered or opened, a question's step, the runner arriving and a
+    /// secret request opening or closing call it.
+    pub(super) fn dock_request_changed(&self, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let window = self.window_handle;
+        cx.defer(move |cx| {
+            let settled = window.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| {
+                    this.prepare_question_fields(window, cx);
+                    this.focus_approval(window, cx);
+                })
+            });
+            if let Err(error) = settled.and_then(|settled| settled) {
+                eprintln!("nexus-desktop-gpui: dock focus: {error}");
+            }
+        });
+    }
+
     /// Clear before unmasking a reused field, so a previous private answer never flashes in another question.
     pub(super) fn prepare_question_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, request, tool, input)) = self.pending_request() else {
@@ -826,7 +866,7 @@ impl Workspace {
             return;
         };
         runs.approve(thread, request, decision, message, suggestion, answers);
-        self.composer.note = None;
+        self.composer.edit(cx, |composer, _| composer.note = None);
         if let Some(dock) = self.dock_mut() {
             dock.menu = None;
         }
@@ -873,7 +913,7 @@ impl Workspace {
             mode,
             super::code_title::code_meter::permissions(agent, mode),
         );
-        self.composer.note = None;
+        self.composer.edit(cx, |composer, _| composer.note = None);
         cx.notify();
     }
 
@@ -930,6 +970,7 @@ impl Workspace {
         };
         dock.step = to.min(count);
         dock.refocus = true;
+        self.dock_request_changed(cx);
         cx.notify();
     }
 
@@ -1142,8 +1183,9 @@ impl Workspace {
                     )
                 })
             });
-            let org = self.session_pick_org();
-            let pick = self.code_form.start_session_pick(agent, pair, mode);
+            let org = self.session_pick_org(cx);
+            // The mode is this session's alone: only a model pick carries over to New session.
+            let pick = self.code_form.start_session_pick(agent, pair);
             let answer = runs.update(id.clone(), model, effort, mode);
             cx.spawn(async move |this, cx| {
                 let answer = answer.await.unwrap_or_else(|_| {
@@ -1156,18 +1198,18 @@ impl Workspace {
                         match &answer {
                             Ok(_) => {
                                 let refusal = view.dock.update_refusal.take();
-                                if this.composer.note == refusal {
-                                    this.composer.note = None;
+                                if this.composer.state(cx).note == refusal {
+                                    this.composer.set_note(None, cx);
                                 }
                             }
                             Err(error) => {
                                 let note: SharedString = crate::machine_view::plain_error(error).into();
                                 view.dock.update_refusal = Some(note.clone());
-                                this.composer.note = Some(note);
+                                this.composer.set_note(Some(note), cx);
                             }
                         }
                     }
-                    if answer.is_ok() && org == this.session_pick_org() {
+                    if answer.is_ok() && org == this.session_pick_org(cx) {
                         this.accept_session_pick(org, pick);
                     }
                     this.refresh_code(cx);
@@ -1199,7 +1241,7 @@ impl Workspace {
                 let Some(session) = self.code_session() else {
                     return false;
                 };
-                self.cycle_open_session_mode(session.agent, session.picker_values().mode, session.live, cx);
+                self.cycle_open_session_mode(session.agent, session.picker_values().mode, session.started_mode, cx);
                 true
             }
             View::NewCode => {
@@ -1219,10 +1261,10 @@ impl Workspace {
         &mut self,
         agent: SessionAgent,
         current: PermissionMode,
-        live: bool,
+        started: Option<PermissionMode>,
         cx: &mut Context<Self>,
     ) {
-        match nexus_workbench::cycle::next_session_mode(agent, current, live) {
+        match nexus_workbench::cycle::next_session_mode(agent, current, started) {
             Ok(Some(next)) => self.update_session(None, None, Some(next), cx),
             Ok(None) => {}
             Err(text) => {
@@ -1328,7 +1370,15 @@ impl Workspace {
             .children(self.render_continue_bar(view, palette, cx))
             .children(self.render_waiting_messages(palette, cx))
             .children(self.render_usage_warning(palette, cx))
-            .child(self.render_composer(palette, cx))
+            // Cached on a frame where it did not change, as in the chat's dock (`composer_cache.rs`): the session's
+            // output draws its transcript and not the composer. Its looping marks paint over it from their own view
+            // (`composer_marks.rs`); the box holds both, so the dock's gap stays one.
+            .child(
+                div()
+                    .w_full()
+                    .child(self.composer.cached_element())
+                    .child(self.composer.marks_element()),
+            )
             .into_any_element()
     }
 
@@ -1409,9 +1459,25 @@ impl Workspace {
                 _ => None,
             })
             .collect();
-        if sent.is_empty() && queued.is_empty() {
+        if sent.is_empty() && queued.is_empty() && view.dock.commands.is_empty() {
             return None;
         }
+        // Nexus commands typed during the turn: they run when it ends, after the messages above. Only X applies.
+        let command_rows = view.dock.commands.iter().map(|command| {
+            let id = command.id;
+            on_queue_row(("queued-command", id), &command.line(), None, palette)
+                .child(
+                    icon_button(("queued-command-take-back", id), Lucide::X, palette)
+                        .tooltip(|window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tr("Take back")).build(window, cx)
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.take_back_command(id, cx);
+                            this.focus_composer(window, cx);
+                        })),
+                )
+                .into_any_element()
+        });
         let agent: SharedString = self
             .code_session()
             .map(|session| nexus_workbench::driver::label(session.agent).into())
@@ -1543,15 +1609,16 @@ impl Workspace {
                 )
                 .into_any_element()
         });
-        // A hairline under the rows parts them from the text. A long queue scrolls (about five rows show), as chat's.
+        // In a classic box a hairline under the rows parts them from the text; in the minimal composer's tray nothing
+        // is under them. A long queue scrolls (about five rows show), as chat's.
+        let classic = !crate::paths::minimal_composer();
         Some(
             v_flex()
                 .id("code-on-queue")
                 .mx(px(12.))
                 .pt(px(8.))
                 .pb(px(4.))
-                .border_b_1()
-                .border_color(palette.border)
+                .when(classic, |rows| rows.border_b_1().border_color(palette.border))
                 .child(
                     v_flex()
                         .id("code-on-queue-rows")
@@ -1559,7 +1626,8 @@ impl Workspace {
                         .max_h(px(168.))
                         .overflow_y_scroll()
                         .children(sent_rows)
-                        .children(queued_rows),
+                        .children(queued_rows)
+                        .children(command_rows),
                 )
                 .into_any_element(),
         )
@@ -1607,12 +1675,6 @@ impl Workspace {
                 .unwrap_or_else(|| nexus_workbench::driver::label(session.agent).to_string())
                 .into(),
         };
-        // The model's maker, else the agent's (Default, or a model id that does not say).
-        let maker = shown
-            .model
-            .as_deref()
-            .and_then(|id| super::answer_footer::maker_of(raw_id(id)))
-            .unwrap_or_else(|| super::new_code::agent_maker(session.agent));
         let efforts = self.session_efforts(session);
         let fast = self.session_has_fast(session);
         let effort_label: SharedString = match shown.effort {
@@ -1644,7 +1706,7 @@ impl Workspace {
                     .child(
                         chip(
                             "code-model-chip",
-                            maker,
+                            Some(super::model_menu::harness_mark(session.agent)),
                             model_label.clone(),
                             open == Some(Menu::Model),
                             palette,
@@ -1692,7 +1754,7 @@ impl Workspace {
                                 "code-effort-chip",
                                 effort_label.clone(),
                                 open == Some(Menu::Effort),
-                                self.composer.layout.control_icons,
+                                self.composer.state(cx).layout.control_icons,
                                 Lucide::Brain,
                                 palette,
                             )
@@ -1735,7 +1797,7 @@ impl Workspace {
                             session.agent,
                             shown.mode,
                             open == Some(Menu::Mode),
-                            self.composer.layout.control_icons,
+                            self.composer.state(cx).layout.control_icons,
                             shown.waiting_mode,
                             palette,
                         )
@@ -1755,6 +1817,7 @@ impl Workspace {
                                 "code-mode",
                                 agent,
                                 shown.mode,
+                                session.started_mode,
                                 palette,
                                 |row, mode| {
                                     row.on_click(cx.listener(move |this, _, _, cx| {
@@ -2245,7 +2308,7 @@ impl Workspace {
         if let Some(line) = self.render_card_limit(palette, cx) {
             return line;
         }
-        match &self.composer.note {
+        match &self.composer.state(cx).note {
             Some(note) => div()
                 .text_size(px(13.))
                 .text_color(palette.destructive)
@@ -2429,6 +2492,18 @@ pub(super) fn answer_button(
     enabled: bool,
     palette: Palette,
 ) -> Stateful<Div> {
+    answer_button_with(id, None, label, primary, enabled, palette)
+}
+
+/// `answer_button` with a glyph before its words, such as the editor's Stop and send (`message_editor.rs`).
+pub(super) fn answer_button_with(
+    id: impl Into<ElementId>,
+    lead: Option<AnyElement>,
+    label: impl Into<SharedString>,
+    primary: bool,
+    enabled: bool,
+    palette: Palette,
+) -> Stateful<Div> {
     let label: SharedString = label.into();
     h_flex()
         .id(id)
@@ -2464,6 +2539,7 @@ pub(super) fn answer_button(
                     .active(|style| style.opacity(0.72))
             }
         })
+        .children(lead)
         .child(label)
 }
 
@@ -2636,22 +2712,10 @@ pub(super) fn icon_button(id: impl Into<ElementId>, icon: Lucide, palette: Palet
         .child(Icon::new(icon).size(px(13.)).text_color(palette.muted))
 }
 
-/// The model in the composer's toolbar: the `maker`'s mark, then the name as plain text in the bright ink, no chevron,
-/// as a new session's. The effort follows it, fainter, so the two read as one phrase ("Opus 5.5 Medium").
-pub(super) fn chip(id: &'static str, maker: &str, label: SharedString, open: bool, palette: Palette) -> Stateful<Div> {
-    chip_with_mark(
-        id,
-        super::model_menu::maker_mark(maker, 14., palette),
-        label,
-        open,
-        palette,
-    )
-}
-
-/// [`chip`] with any mark before the name (Auto's sparkle).
-pub(super) fn chip_with_mark(
+/// The model in a session's toolbar, with its mark and name.
+pub(super) fn chip(
     id: &'static str,
-    mark: AnyElement,
+    maker: Option<&str>,
     label: SharedString,
     open: bool,
     palette: Palette,
@@ -2663,7 +2727,9 @@ pub(super) fn chip_with_mark(
         .h(px(26.))
         .px(px(3.))
         .gap(px(5.))
-        .child(div().flex_none().child(mark))
+        .when_some(maker, |chip, maker| {
+            chip.child(super::model_menu::maker_mark(maker, 14., palette))
+        })
         .rounded(px(6.))
         .text_size(px(13.))
         .text_color(palette.foreground)
@@ -2702,7 +2768,7 @@ pub(super) fn effort_chip(
 }
 
 /// The permission mode's chip after the effort (`composer-foot`'s `mode`): a quiet shield at the agent's default, the
-/// mode's name otherwise, and red with its own icon for the riskiest mode. Its tooltip names the mode, with ⇧Tab.
+/// mode's name otherwise, and only a red icon of its own for the riskiest mode. Its tooltip names the mode, with ⇧Tab.
 pub(super) fn mode_chip(
     id: &'static str,
     agent: SessionAgent,
@@ -2742,9 +2808,15 @@ pub(super) fn mode_chip(
         .aria_label(SharedString::from(mode_tip(name)))
         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         .child(Icon::new(if risky { Lucide::ShieldX } else { Lucide::Shield }).size(px(14.)))
-        .when(!quiet && !compact, |chip| {
+        .when(mode_chip_names(mode, quiet, compact), |chip| {
             chip.child(div().max_w(px(160.)).truncate().child(name))
         })
+}
+
+/// Whether the mode chip writes the mode's name beside its icon. The agent's default mode and a compact composer show
+/// only the icon. So does the riskiest mode: its red icon is the signal, and its tooltip names it.
+pub(super) fn mode_chip_names(mode: PermissionMode, quiet: bool, compact: bool) -> bool {
+    !quiet && !compact && mode != PermissionMode::BypassPermissions
 }
 
 /// The mode chip's tooltip: "Mode · Auto", and the key that cycles it.
@@ -2767,6 +2839,7 @@ pub(super) fn mode_menu(
     id: &'static str,
     agent: SessionAgent,
     current: PermissionMode,
+    started: Option<PermissionMode>,
     palette: Palette,
     pick: impl Fn(Stateful<Div>, PermissionMode) -> Stateful<Div>,
 ) -> AnyElement {
@@ -2777,11 +2850,13 @@ pub(super) fn mode_menu(
                 .iter()
                 .filter(|(mode, ..)| offered.contains(mode))
                 .flat_map(|&(mode, ..)| {
-                    let (name, hint) = mode_words(agent, mode);
+                    let (name, description) = mode_words(agent, mode);
+                    let hint = mode_restart_hint(agent, started, mode)
+                        .map_or_else(|| SharedString::from(description), SharedString::from);
                     let row = menu_row(
                         SharedString::from(format!("{id}-{}", mode.as_str())),
                         name.into(),
-                        Some(hint.into()),
+                        Some(hint),
                         current == mode,
                         palette,
                     );
@@ -2935,7 +3010,18 @@ pub(crate) fn menu_row(
     picked: bool,
     palette: Palette,
 ) -> Stateful<Div> {
-    menu_row_still(id, label, hint, picked, palette)
+    menu_row_with_mark(id, label, hint, picked, None, palette)
+}
+
+pub(super) fn menu_row_with_mark(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    hint: Option<SharedString>,
+    picked: bool,
+    maker: Option<&str>,
+    palette: Palette,
+) -> Stateful<Div> {
+    menu_row_content(id, label, hint, picked, maker, palette)
         .cursor_pointer()
         .hover(|style| menu_item_hover(style, palette))
 }
@@ -2948,6 +3034,17 @@ pub(crate) fn menu_row_still(
     picked: bool,
     palette: Palette,
 ) -> Stateful<Div> {
+    menu_row_content(id, label, hint, picked, None, palette)
+}
+
+fn menu_row_content(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    hint: Option<SharedString>,
+    picked: bool,
+    maker: Option<&str>,
+    palette: Palette,
+) -> Stateful<Div> {
     h_flex()
         .id(id)
         .w_full()
@@ -2956,6 +3053,13 @@ pub(crate) fn menu_row_still(
         .py(px(6.))
         .gap(px(8.))
         .rounded(px(8.))
+        .when_some(maker, |row, maker| {
+            row.child(
+                div()
+                    .pt(px(2.))
+                    .child(super::model_menu::maker_mark(maker, 13., palette)),
+            )
+        })
         .child(
             v_flex()
                 .flex_1()
@@ -3037,9 +3141,37 @@ mod menu_box_scroll {
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+#[path = "code_dock_focus_tests.rs"]
+mod focus_tests;
+
 /// The agent's plan above the composer: a 28 chip, "2 of 5 done" and, faint,
 /// what it does now; a click opens the whole plan in a box over the chip: done steps checked and muted, the current
 /// one dotted and medium, the rest hollow.
+/// One step of a plan: done steps dim, the step in progress stands out. The dock's plan and a subsession's block
+/// (`subsession_card/view.rs`) draw the same row.
+pub(super) fn todo_row(todo: &Todo, palette: Palette) -> Div {
+    let (icon, color, weight) = match todo.status {
+        TodoStatus::Completed => (Lucide::CircleCheck, palette.muted, FontWeight::NORMAL),
+        TodoStatus::InProgress => (Lucide::CircleDot, palette.foreground, FontWeight::MEDIUM),
+        TodoStatus::Pending => (Lucide::Circle, palette.foreground, FontWeight::NORMAL),
+    };
+    let mark = if todo.status == TodoStatus::InProgress {
+        palette.foreground
+    } else {
+        palette.faint
+    };
+    h_flex()
+        .min_h(px(30.))
+        .px(px(8.))
+        .gap(px(8.))
+        .text_size(px(13.))
+        .text_color(color)
+        .font_weight(weight)
+        .child(Icon::new(icon).size(px(14.)).text_color(mark))
+        .child(div().min_w(px(0.)).child(todo.content.clone()))
+}
+
 fn render_todo_bar(todos: &[Todo], open: bool, palette: Palette, cx: &mut Context<Workspace>) -> impl IntoElement {
     let done = todos.iter().filter(|todo| todo.status == TodoStatus::Completed).count();
     let now = todos
@@ -3074,27 +3206,7 @@ fn render_todo_bar(todos: &[Todo], open: bool, palette: Palette, cx: &mut Contex
                 .child(format!("{done} of {} done", todos.len())),
         )
         .children(now.map(|now| div().min_w(px(0.)).truncate().text_color(palette.faint).child(now)));
-    let list = todos.iter().map(|todo| {
-        let (icon, color, weight) = match todo.status {
-            TodoStatus::Completed => (Lucide::CircleCheck, palette.muted, FontWeight::NORMAL),
-            TodoStatus::InProgress => (Lucide::CircleDot, palette.foreground, FontWeight::MEDIUM),
-            TodoStatus::Pending => (Lucide::Circle, palette.foreground, FontWeight::NORMAL),
-        };
-        let mark = if todo.status == TodoStatus::InProgress {
-            palette.foreground
-        } else {
-            palette.faint
-        };
-        h_flex()
-            .min_h(px(30.))
-            .px(px(8.))
-            .gap(px(8.))
-            .text_size(px(13.))
-            .text_color(color)
-            .font_weight(weight)
-            .child(Icon::new(icon).size(px(14.)).text_color(mark))
-            .child(div().min_w(px(0.)).child(todo.content.clone()))
-    });
+    let list = todos.iter().map(|todo| todo_row(todo, palette));
     // The plan opens over its chip in the layout: its height grows from the chip and folds back into it as it fades
     // (`motion::reveal`), so what sits above it slides instead of jumping. The 8px under it is its own, to fold with it.
     v_flex()
@@ -3250,6 +3362,7 @@ mod receipt_layout_tests {
                 id: "default".into(),
                 name: "Default".into(),
                 efforts: Vec::new(),
+                synthetic_default: false,
                 resolved_id: Some("claude-opus-5-5".into()),
                 fast: false,
             },
@@ -3257,6 +3370,7 @@ mod receipt_layout_tests {
                 id: "opus".into(),
                 name: "Opus 5.5".into(),
                 efforts: Vec::new(),
+                synthetic_default: false,
                 resolved_id: Some("claude-opus-5-5".into()),
                 fast: false,
             },
@@ -3264,6 +3378,7 @@ mod receipt_layout_tests {
                 id: "gpt-6.1-sol".into(),
                 name: "GPT-6.1 Sol".into(),
                 efforts: Vec::new(),
+                synthetic_default: false,
                 resolved_id: None,
                 fast: false,
             },

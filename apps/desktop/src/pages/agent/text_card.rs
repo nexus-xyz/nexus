@@ -1,6 +1,6 @@
 //! A text Nexus prepared, on the Mac (as the phone's `text-card.tsx`): a normal approval for a send, in the thread. The
 //! person asked "text Ana that the demo works", and the answer carries a text card
-//! (`nexus_desktop_core::agent_texts`). The card finds Ana in this Mac's contacts (`services/contacts.rs`; they never
+//! (`nexus_desktop_core::agent_texts`). The card finds Ana in this Mac's contacts (`nexus_desktop_services::contacts`; they never
 //! leave the Mac), then shows To, the exact text, and Edit, Cancel and Send. Send opens Messages with the number and the
 //! text filled in; nothing goes until the person sends it there. An invitation ends with the person's referral link,
 //! which the app adds: the model never writes one.

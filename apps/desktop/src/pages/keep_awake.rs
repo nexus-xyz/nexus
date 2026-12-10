@@ -1,6 +1,6 @@
 //! Settings › Keep awake: whether agents' work keeps this computer awake, the general rules that apply to every
 //! activity (the display, and later power rules such as battery), how long one piece of work may hold it, and which
-//! activities count. Below them, what holds the computer now, with Let it sleep. The worker applies each saved change
+//! activities count, and Remote control's own rule. Below them, what holds the computer now, with Let it sleep. The worker applies each saved change
 //! at once (`crate::keep_awake::configure`, through `DeviceCtx::settings_saved`).
 
 use std::time::Duration;
@@ -51,8 +51,8 @@ const SCOPE: [(Activity, &str, &str); 5] = [
     ),
     (
         Activity::Linked,
-        "Linked sessions",
-        "A session waiting on sessions it started.",
+        "Subsessions",
+        "A parent waiting on subsessions it started.",
     ),
 ];
 
@@ -291,10 +291,28 @@ impl KeepAwakePage {
         }
     }
 
+    /// `field` for a row of a card, at `edge` of it.
+    fn card_field(&self, anchor: &'static str, row: Div, edge: ui::CardEdge, cx: &mut Context<Self>) -> AnyElement {
+        match &self.device {
+            Some(device) => device
+                .settings_fields
+                .card_field(anchor, row, None, edge, cx)
+                .into_any_element(),
+            None => row.into_any_element(),
+        }
+    }
+
     fn now_card(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
         let status = &self.status;
         let now = nexus_workbench::now_ms();
-        let (head, dot, lines): (&str, Hsla, Vec<String>) = if !status.on {
+        let remote = status
+            .remote_control
+            .then(|| "Remote control is on, and it keeps this computer awake".to_string());
+        let (head, dot, lines): (&str, Hsla, Vec<String>) = if status.kept.is_empty()
+            && let Some(remote) = remote
+        {
+            ("Awake now", Palette::success(), vec![remote])
+        } else if !status.on {
             ("Off", palette.icon, Vec::new())
         } else if status.kept.is_empty() {
             ("The computer may sleep: nothing holds it now", palette.icon, Vec::new())
@@ -346,7 +364,7 @@ impl Render for KeepAwakePage {
 
         let general = ui::group(
             [
-                Some(self.field(
+                Some(self.card_field(
                     "keep-awake",
                     ui::setting_row(
                         "Keep this computer awake while agents work",
@@ -354,9 +372,10 @@ impl Render for KeepAwakePage {
                         self.switch("keep-awake-switch", master, locked, |s, on| s.keep_awake = Some(on), cx),
                         palette,
                     ),
+                    ui::CardEdge::TOP,
                     cx,
                 )),
-                Some(self.field(
+                Some(self.card_field(
                     "keep-awake-display",
                     ui::setting_row(
                         "Keep the display on",
@@ -374,6 +393,7 @@ impl Render for KeepAwakePage {
                         ),
                         palette,
                     ),
+                    ui::CardEdge::BOTTOM,
                     cx,
                 )),
             ],
@@ -432,6 +452,25 @@ impl Render for KeepAwakePage {
             .into_any_element(),
         ));
         let scope = ui::group(scope_rows, palette);
+        // Remote control's rule holds whatever the switch above says: a turn from the phone is not cut by idle sleep.
+        let remote_control = ui::group(
+            [Some(
+                ui::setting_row(
+                    "Keep this computer awake while Remote control is on",
+                    "So your phone always reaches it. On a laptop, only while it's plugged in. While Remote control is on, a running turn keeps it awake either way.",
+                    self.switch(
+                        "keep-awake-remote-control",
+                        self.settings.keeps_awake_for_remote_control(),
+                        locked,
+                        |s, on| s.keep_awake_remote_control = Some(on),
+                        cx,
+                    ),
+                    palette,
+                )
+                .into_any_element(),
+            )],
+            palette,
+        );
 
         v_flex()
             .children(read_only_note(palette))
@@ -446,6 +485,8 @@ impl Render for KeepAwakePage {
             ))
             .child(ui::group_head("Activity scope", palette))
             .child(self.field("keep-awake-scope", scope, cx))
+            .child(ui::group_head("Remote control", palette))
+            .child(remote_control)
             .child(ui::group_head("Now", palette))
             .child(self.now_card(palette, cx))
             .children(crate::keep_awake::problem().map(|problem| ui::error_line(problem, palette)))

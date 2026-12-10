@@ -134,6 +134,7 @@ mod tests {
             id: id.into(),
             name: id.into(),
             efforts: efforts.to_vec(),
+            synthetic_default: false,
             resolved_id: None,
             fast: false,
         }
@@ -166,13 +167,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             [Effort::Low, Effort::Medium, Effort::High]
         );
-    }
-
-    #[test]
-    fn cursor_offers_no_effort_even_with_model_levels() {
-        let models = [model("reasoner", &[Effort::High])];
-        assert!(options(SessionAgent::Cursor, &models, None).is_empty());
-        assert!(options(SessionAgent::Cursor, &[], None).is_empty());
     }
 
     #[test]
@@ -214,7 +208,6 @@ mod tests {
             ));
             assert!(!has_fast(SessionAgent::Claude, via, &claude, Some("haiku")));
         }
-        assert!(!has_fast(SessionAgent::Cursor, plan, &codex, Some("gpt-6-sol")));
     }
 
     #[test]

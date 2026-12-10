@@ -2,6 +2,8 @@
 
 use nexus_agents::{Agent, Codex};
 
+use nexus_credentials::Kind;
+
 use super::{Check, CloudAgent, FirstRun, InstructionsFile};
 use crate::event::Via;
 
@@ -33,8 +35,8 @@ impl CloudAgent for Codex {
     }
 
     /// None: a ChatGPT plan never goes to a cloud machine until Nexus can use Sign in with ChatGPT.
-    fn token_var(&self) -> Option<&'static str> {
-        Agent::Codex.entry().sign_in.token_var
+    fn plan_sign_in(&self) -> Option<Kind> {
+        None
     }
 
     fn first_run(&self) -> Option<FirstRun> {

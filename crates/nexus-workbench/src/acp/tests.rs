@@ -5,7 +5,9 @@ use crate::harness::{
 };
 use nexus_agents::Antigravity;
 
+mod antigravity_app;
 mod grok;
+mod levels;
 
 fn antigravity(start: &Start) -> Driver {
     Driver::new(start, ACP_PROFILE)
@@ -105,6 +107,7 @@ fn launched_servers_go_in_every_open_and_skipped_ones_are_named_once() {
         ],
         remote: vec!["docs".into(), "jira".into()],
         left_out: vec!["local-db".into()],
+        ..SessionMcp::default()
     };
     let notices = |out: &[Out]| -> Vec<String> {
         out.iter()
@@ -325,7 +328,16 @@ fn recorded_turns_stream_ask_and_end_with_their_tokens() {
     let append = new["_meta"]["antigravity"]["systemPrompt"]["append"]
         .as_str()
         .unwrap_or_default();
-    assert_eq!(append, crate::harness::antigravity::instructions());
+    let base = crate::driver::session_tool_instructions();
+    let card_guidance = "The app shows a published page as a card, so you need not print its link when you publish it. When the person asks for a page's link, give the link from the tool answer's `View it:` line.";
+    let agy_guidance = "After you create or update a page, print the viewer link from the tool answer's `View it:` line in your reply: the app shows the page as a card from that link.";
+    assert_eq!(
+        append,
+        format!(
+            "{}\n\nUse run_command for shell commands.",
+            base.replace(card_guidance, agy_guidance)
+        )
+    );
     // agy forwards no tool answer to the app: it prints the page's link, which the app shows as a card.
     assert!(append.contains("`View it:`") && !append.contains("you need not print its link"));
     assert_ne!(append, crate::driver::session_tool_instructions());
@@ -1018,7 +1030,7 @@ fn picked_model_and_level_are_set_as_the_conversation_opens() {
     assert_eq!(set(&level[0]), (json!("thought_level"), json!("xhigh")));
     let taken = acp.read(&json!({ "jsonrpc": "2.0", "id": level[0]["id"], "result": {} }).to_string());
     assert_eq!(methods(&taken), ["session/prompt"]);
-    // Back to Default: agy's first model, and then the level a new conversation opened at.
+    // An empty model reply leaves the opening default available.
     let back = sent(&acp.say(Say::Model {
         request: "default".into(),
         model: None,
@@ -1111,16 +1123,18 @@ fn settings_apply_as_the_conversation_opens_and_after() {
             error: None
         }]
     );
-    // Extra high is agy's xhigh, which agy offers for the models it lists at it.
-    let asked = sent(&acp.say(Say::Effort {
-        request: "x".into(),
-        effort: Some(Effort::Xhigh),
-    }))
-    .pop()
-    .unwrap_or_default();
     assert_eq!(
-        (&asked["params"]["configId"], &asked["params"]["value"]),
-        (&json!("thought_level"), &json!("xhigh"))
+        acp.say(Say::Effort {
+            request: "xhigh".into(),
+            effort: Some(Effort::Xhigh),
+        }),
+        [Out::Ack {
+            request_id: "xhigh".into(),
+            error: Some(
+                "The current model does not offer xhigh. Select Default or one of these thinking levels: low, medium, high."
+                    .into()
+            ),
+        }]
     );
     assert!(matches!(
         &acp.say(Say::Effort {
@@ -1832,7 +1846,6 @@ fn full_access_on_a_conversation_left_in_agys_auto_is_set_to_accept_edits() {
     assert_eq!(acp.in_force.1, PermissionMode::BypassPermissions);
 }
 
-mod cursor;
 mod opencode;
 
 /// OpenCode on Nexus's route asks for no sign-in of its own: a sign-in error on a `nexus/` model is Gateway's refusal,

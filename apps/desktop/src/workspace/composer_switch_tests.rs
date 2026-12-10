@@ -1,7 +1,6 @@
 //! Switching sessions draws the composer at its own height on the first frame: no squash while the new session's area
 //! is measured, and no row over the text opening or closing from the last session's.
 
-use crate::palette::{Palette, ThemeChoice};
 use crate::workspace::{View, Workspace, code_view::CodeView, machine_source::MachineSource};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -14,11 +13,8 @@ use std::sync::Arc;
 struct Host(Entity<Workspace>);
 
 impl Render for Host {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = Palette::for_choice(ThemeChoice::Dark, window.appearance());
-        let composer = self.0.update(cx, |workspace, cx| {
-            workspace.render_composer(palette, cx).into_any_element()
-        });
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let composer = self.0.read(cx).composer.element();
         div().w(px(600.)).child(composer)
     }
 }
@@ -52,13 +48,13 @@ fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCont
 /// Open session `id` as the sidebar does (`Workspace::open_code`): the composer leaves the last one, and a new view.
 fn switch(workspace: &Entity<Workspace>, id: &str, cx: &mut VisualTestContext) {
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.reset_chat();
+        workspace.reset_chat(cx);
         workspace.view = View::Code(CodeView::new(id.into(), window, cx));
         cx.notify();
     });
 }
 
-/// Stack a reply to a passage: a row over the composer's text (`stacked_replies.rs`).
+/// Stack a reply to a passage: a row at the top of the composer's box (`stacked_replies.rs`).
 fn stack_reply(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.begin_reply(
@@ -76,10 +72,10 @@ fn stack_reply(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     });
 }
 
-/// The composer's height after one frame.
+/// The composer's height after one frame: the tray over the box (the queues), the box, and the strip under it.
 fn drawn_height(cx: &mut VisualTestContext) -> Pixels {
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    cx.debug_bounds("composer-surface")
+    cx.debug_bounds("composer-stack")
         .expect("the composer is drawn")
         .size
         .height

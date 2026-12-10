@@ -79,9 +79,14 @@ pub fn launch(agent: SessionAgent, servers: &[McpServer], values: &Values) -> (V
     }
 }
 
-/// Whether the agent takes its MCP servers in its session protocol (Antigravity: ACP's `session/new`).
+/// Whether the agent takes its MCP servers in its session protocol (ACP's `session/new`).
 pub fn in_session(agent: SessionAgent) -> bool {
     matches!(harness(agent).mcp_servers(&[], &Values::new()), McpDelivery::Session(_))
+}
+
+/// Whether the runner fence goes directly to the built-in Nexus launcher instead of the agent.
+pub fn launcher_strips_fence(agent: SessionAgent) -> bool {
+    session(agent, &[], &Values::new()).is_some_and(|servers| servers.strip_inherited_fence)
 }
 
 /// The enabled servers for an agent that takes them in its session; None for any other agent.
@@ -118,10 +123,12 @@ pub enum InheritedEnv {
     #[default]
     #[serde(rename = "app_credential_only")]
     AppCredentialOnly,
-    /// All of it but every credential variable ([`crate::credential_env`]): Claude Code's servers
-    /// ([`launcher_config`]), which inherit Claude Code's whole environment, the Nexus token included.
+    /// All of it but every credential variable ([`crate::credential_env`]).
     #[serde(rename = "no_credentials")]
     NoCredentials,
+    /// OpenCode's session servers receive neither inherited credentials nor the runner fence.
+    #[serde(rename = "no_credentials_or_fence")]
+    NoCredentialsOrFence,
 }
 
 /// The servers for an agent that takes them in its session: the local ones the launcher starts, and the remote ones
@@ -130,6 +137,8 @@ pub enum InheritedEnv {
 pub struct SessionServers {
     pub launchable: crate::app_socket::Launchables,
     pub remote: Vec<String>,
+    pub invalid_names: Vec<String>,
+    pub strip_inherited_fence: bool,
 }
 
 impl SessionServers {
@@ -196,15 +205,29 @@ pub fn launch_arg(name: &str) -> String {
     format!("{LAUNCH_ARG}={name}")
 }
 
+/// Built-in servers added by the app rather than loaded from Settings.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct AppServers {
+    pub nexus: bool,
+    pub browser: bool,
+    /// The toolsets granted to the app's loopback server in this ACP session.
+    pub session_tools: Option<crate::orchestra::Toolsets>,
+    pub tool_access: crate::orchestra::AppToolAccess,
+}
+
 /// What a session-protocol agent gets for its MCP servers at launch ([`crate::Launch::session_mcp`]).
 #[derive(Clone, Default, PartialEq)]
 pub struct SessionMcp {
-    /// ACP's stdio servers: `{name, command, args, env: [{name, value}]}`.
+    /// The stdio and HTTP server entries sent to the agent over ACP.
     pub servers: Vec<serde_json::Value>,
     /// Configured servers that use a remote transport.
     pub remote: Vec<String>,
+    /// Local servers with names the agent cannot use.
+    pub invalid_names: Vec<String>,
     /// Servers that could not start for this run.
     pub left_out: Vec<String>,
+    pub app_servers: AppServers,
+    pub cloud_without_tools: bool,
 }
 
 impl SessionMcp {
@@ -212,9 +235,29 @@ impl SessionMcp {
     pub fn unstarted(servers: &SessionServers) -> Self {
         Self {
             remote: servers.remote.clone(),
+            invalid_names: servers.invalid_names.clone(),
             left_out: servers.launchable.keys().cloned().collect(),
             ..Self::default()
         }
+    }
+
+    pub(crate) fn unavailable_notice(&self) -> Option<String> {
+        if self.cloud_without_tools {
+            Some("This agent does not receive Nexus tools on cloud machines.".into())
+        } else {
+            left_out_notice(&self.left_out)
+        }
+    }
+
+    /// Whether Nexus added its built-in server to the session's launch entries.
+    #[cfg(feature = "opencode")]
+    pub(crate) fn has_builtin_nexus(&self) -> bool {
+        self.app_servers.nexus && self.servers.iter().any(|server| server["name"] == BUILTIN)
+    }
+
+    pub fn with_app_servers(mut self, app_servers: AppServers) -> Self {
+        self.app_servers = app_servers;
+        self
     }
 
     /// The servers the agent gets, by name.
@@ -241,7 +284,8 @@ pub fn session_entries(program: &str, address: &str, token: &str, servers: &Sess
             .map(|name| serde_json::json!({"name": name, "command": program, "args": [launch_arg(name)], "env": env}))
             .collect(),
         remote: servers.remote.clone(),
-        left_out: Vec::new(),
+        invalid_names: servers.invalid_names.clone(),
+        ..SessionMcp::default()
     }
 }
 
@@ -555,20 +599,26 @@ fn env_of(servers: &[McpServer], values: &Values, local: bool) -> Vec<(String, S
 /// `nexus-desktop --mcp`: the built-in Nexus server (`nexus_client::mcp`).
 pub const SERVE_ARG: &str = "--mcp";
 pub const URL_VAR: &str = "NEXUS_MCP_URL";
-pub const TOKEN_VAR: &str = "NEXUS_MCP_TOKEN";
+pub const TOKEN_VAR: &str = nexus_credentials::machine_key::CLOUD_TOOLS_ENV;
 /// The app's loopback socket and the run's credential for it ([`crate::app_socket`]), for the pull request tools and
 /// `request_secret`.
 pub const APP_ADDRESS_VAR: &str = "NEXUS_MCP_APP_ADDR";
-pub const APP_TOKEN_VAR: &str = "NEXUS_MCP_APP_TOKEN";
+pub const APP_TOKEN_VAR: &str = nexus_credentials::loopback_grant::APP_ENV;
 /// The app's socket and the run's launch credential, for a plugin's launcher under an agent that starts its servers
 /// itself (Codex, [`through_launcher_or_builtin`]). Their own names: the built-in server's [`APP_TOKEN_VAR`] holds
 /// another credential in the same environment. The launcher reads these first.
 pub const LAUNCH_ADDRESS_VAR: &str = "NEXUS_MCP_LAUNCH_ADDR";
-pub const LAUNCH_TOKEN_VAR: &str = "NEXUS_MCP_LAUNCH_TOKEN";
+pub const LAUNCH_TOKEN_VAR: &str = nexus_credentials::loopback_grant::LAUNCH_ENV;
 pub(crate) const BUILTIN: &str = "nexus";
 
 /// What the built-in server's relayed calls say in `tools`, so the socket hands them to the pull request watch.
 pub const PULL_REQUEST_TOOLS: &str = "pull_request";
+
+/// What the built-in server's ask for its connector link says in `tools` ([`crate::app_socket::AppLinks`]).
+pub const AGENT_LINK_TOOLS: &str = "agent_link";
+
+/// Set to `1` when the built-in server runs on the agent's tools key ([`with_app_links`]).
+pub const APP_LINKS_VAR: &str = "NEXUS_MCP_APP_LINKS";
 
 /// How long a relayed call waits for the app's reply, unless it says otherwise.
 pub const REPLY_WAIT: Duration = Duration::from_secs(15);
@@ -594,6 +644,40 @@ pub fn builtin(servers: &[McpServer], program: &str, gateway: &str, token: &str)
     Some((server, Values::from([(BUILTIN.into(), values)])))
 }
 
+#[cfg(any(feature = "opencode", feature = "memory-mcp"))]
+mod antigravity_grants;
+#[cfg(any(feature = "opencode", feature = "memory-mcp"))]
+pub use antigravity_grants::{ANTIGRAVITY_GRANT_SERVERS, antigravity_allow_rules};
+
+/// Built-in Nexus tools that can run without approval. Ask can spend model budget.
+#[cfg(any(feature = "opencode", feature = "memory-mcp"))]
+pub fn nexus_tools_safe_without_approval() -> std::collections::BTreeSet<String> {
+    nexus_client::mcp::tools()
+        .into_iter()
+        .filter(|tool| tool.is_read_only())
+        .map(|tool| tool.name)
+        .chain(
+            nexus_agent_memory::tools::definitions()
+                .into_iter()
+                .filter_map(|definition| {
+                    (definition["annotations"]["readOnlyHint"] == true)
+                        .then(|| definition["name"].as_str().map(String::from))
+                        .flatten()
+                }),
+        )
+        .filter(|name| name != nexus_client::mcp_catalog::ASK_TOOL_NAME)
+        .collect()
+}
+
+/// Adds the native session's fence to the built-in server so it can fence connector writes.
+pub fn with_fence(server: &mut McpServer, values: &mut Values, fence: &[(String, String)]) {
+    let own = values.entry(server.name.clone()).or_default();
+    for (name, value) in fence {
+        server.secrets.push(name.clone());
+        own.insert(name.clone(), value.clone());
+    }
+}
+
 /// Gives the built-in server the session's pull request tools and `request_secret`: the app's socket and the run's credential for it, through the agent's environment as its
 /// other secrets. Codex waits for a tool for a minute by default; `request_secret` waits for the person longer.
 pub fn with_app_tools(server: &mut McpServer, values: &mut Values, address: &str, token: &str) {
@@ -602,6 +686,17 @@ pub fn with_app_tools(server: &mut McpServer, values: &mut Values, address: &str
     let own = values.entry(server.name.clone()).or_default();
     own.insert(APP_ADDRESS_VAR.into(), address.into());
     own.insert(APP_TOKEN_VAR.into(), token.into());
+}
+
+/// The built-in server runs on the agent's tools key, which makes the session's connector link itself. When Gateway
+/// refuses the tools key that link, it asks the app's socket ([`with_app_tools`]) for it, which the app makes with its
+/// own key ([`crate::app_socket::AppLinks`]). Only with the app's socket.
+pub fn with_app_links(server: &mut McpServer, values: &mut Values) {
+    server.secrets.push(APP_LINKS_VAR.into());
+    values
+        .entry(server.name.clone())
+        .or_default()
+        .insert(APP_LINKS_VAR.into(), "1".into());
 }
 
 /// The shared memory tools for a session in mode `sharing` (the project's Memory choice, `crate::memory_sharing`).
@@ -648,7 +743,7 @@ fn add_memory_env(
 /// `tools`, which sends them to the session's browser.
 pub const BROWSER_ARG: &str = "--browser-mcp";
 pub const BROWSER_ADDRESS_VAR: &str = "NEXUS_BROWSER_ADDR";
-pub const BROWSER_TOKEN_VAR: &str = "NEXUS_BROWSER_TOKEN";
+pub const BROWSER_TOKEN_VAR: &str = nexus_credentials::loopback_grant::BROWSER_ENV;
 /// The server's name in the agent's config, and in `initialize`.
 pub const BROWSER: &str = "nexus_browser";
 /// How long a browser call may wait for the person to allow the browser (`nexus_browser::access::WAIT`).
@@ -692,6 +787,13 @@ pub struct Handed {
     pub servers: Vec<McpServer>,
     #[serde(default)]
     pub values: Values,
+    /// Settings' OpenCode read-only MCP opt-in for this host.
+    #[serde(
+        default,
+        rename = "opencodeAllowMcpReads",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub opencode_allow_mcp_reads: bool,
 }
 
 /// The names of each server's values, never the values: what [`Handed`]'s `{:?}` shows.
@@ -720,6 +822,7 @@ impl std::fmt::Debug for SessionMcp {
         f.debug_struct("SessionMcp")
             .field("servers", &self.names())
             .field("remote", &self.remote)
+            .field("invalid_names", &self.invalid_names)
             .field("left_out", &self.left_out)
             .finish()
     }
@@ -753,12 +856,28 @@ pub fn handed(servers: &[McpServer], values: &Values) -> Handed {
             (!own.is_empty()).then(|| (server.name.clone(), own))
         })
         .collect();
-    Handed { servers, values }
+    Handed {
+        servers,
+        values,
+        ..Handed::default()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsupported_cloud_tools_have_a_notice() {
+        let session = SessionMcp {
+            cloud_without_tools: true,
+            ..SessionMcp::default()
+        };
+        assert_eq!(
+            session.unavailable_notice().as_deref(),
+            Some("This agent does not receive Nexus tools on cloud machines.")
+        );
+    }
 
     #[test]
     fn debug_shows_names_never_secret_values() {
@@ -780,6 +899,7 @@ mod tests {
         let handed = Handed {
             servers: Vec::new(),
             values: BTreeMap::from([("db".into(), BTreeMap::from([("DB_KEY".into(), "handed_secret".into())]))]),
+            ..Handed::default()
         };
         let shown = format!("{launchable:?} {session:?} {handed:?}");
         for secret in ["launch_secret", "session_secret", "handed_secret"] {

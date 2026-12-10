@@ -22,6 +22,7 @@
 //!   coding agent, organization team, policy, model provider and notification routes, each path named once.
 //! - [`account`], [`spend`], [`audit`], [`models`], [`github`], [`design_systems`]: Gateway's account and organization,
 //!   spend and usage, audit log, model catalogue, GitHub and design system routes, each path named once.
+//! - [`ops`]: typed Gateway operations the CLI and the MCP server share, each checked against the contract.
 //! - [`chat`], [`library`], [`skills`], [`diagnostics`], [`guest`]: Gateway's chat, Library (artifacts and pages), skill,
 //!   diagnostics and guest chat routes, each path named once.
 //! - [`staff`]: whether the person signed in is one of Nexus's own people.
@@ -52,7 +53,9 @@ pub mod auto_route;
 pub mod base;
 pub mod billing;
 pub mod chat;
+pub mod client_notices;
 pub mod commit_trailer;
+pub mod computers;
 pub mod config;
 pub mod connectors;
 pub mod design_systems;
@@ -72,14 +75,18 @@ pub mod local_sessions;
 pub mod machine_key;
 pub mod models;
 pub mod notifications;
+pub mod ops;
 pub mod org_teams;
 pub mod page_comments;
 pub mod policies;
 pub mod projects;
 pub mod providers;
 pub mod qr;
+mod rate_limit;
 pub mod runner;
 pub mod session_share;
+pub mod sessions;
+mod shared_read;
 pub mod skills;
 pub mod spend;
 pub mod sse;

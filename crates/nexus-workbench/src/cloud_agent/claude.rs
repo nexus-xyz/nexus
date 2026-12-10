@@ -2,6 +2,8 @@
 
 use nexus_agents::{Agent, Claude};
 
+use nexus_credentials::Kind;
+
 use super::{Check, CloudAgent, FirstRun, InstructionsFile};
 use crate::event::Via;
 
@@ -25,8 +27,8 @@ impl CloudAgent for Claude {
         })
     }
 
-    fn token_var(&self) -> Option<&'static str> {
-        Agent::Claude.entry().sign_in.token_var
+    fn plan_sign_in(&self) -> Option<Kind> {
+        Some(Kind::PlanSignIn(nexus_credentials::Provider::Anthropic))
     }
 
     /// `~/.claude.json`: onboarding done, so Claude Code starts without its welcome, and its own updates off.

@@ -28,8 +28,8 @@ use crate::style::{
 use crate::usage_signals;
 use crate::{
     Context, VERSION, agent_routes, agent_share, agents, apps, artifacts, audit, billing, budgets, chat, completion,
-    connections, design_systems, exports, jobs, machines, mcp, members, models, notifications, org, pages, routines,
-    search, service_accounts, skills, slack, spend, teams, tokens, update,
+    connections, design_systems, exports, jobs, machines, mcp, members, models, notices, notifications, org, pages,
+    routines, search, service_accounts, skills, slack, spend, teams, tokens, update,
 };
 
 /// Every Gateway client the CLI makes: idempotent, retried writes, `x-nexus-client: cli/<version>` and
@@ -216,7 +216,7 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
     // `--help` never runs a command. A command with a help screen of its own prints it below, alone or
     // with one argument; a subcommand, more arguments or any other command prints its catalog entry here, before
     // sign-in and with no request.
-    // `nexus agent ask|chat` is Nexus, the personal agent; any other `nexus agent` is still `nexus agents`.
+    // `nexus agent ask|chat|pause|resume|trust` is Nexus, the personal agent; any other `nexus agent` is still `nexus agents`.
     let agent_chat =
         command == Some("agent") && rest0.is_some_and(|verb| crate::agent_chat::AGENT_CHAT_VERBS.contains(&verb));
     if let Some(command) = command.filter(|_| args.has("help")) {
@@ -317,10 +317,14 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         return crate::recordings::recordings_command(words, ctx, args, json, style);
     }
 
-    // Code sessions in Nexus for desktop, through its outside access: no sign-in, nothing sent to Gateway.
+    // Code sessions in Nexus for desktop, through its outside access: no sign-in, nothing sent to Gateway. With
+    // `start --cloud`, a headless cloud session through Gateway instead, under the sign-in.
     if command == "sessions" || command == "session" {
         let help = ["help".to_string()];
         let words = if args.has("help") { &help[..] } else { &rest[..] };
+        if words.first().map(String::as_str) == Some("start") && args.has("cloud") {
+            return crate::sessions::start_cloud(words, ctx, config, args, json, style);
+        }
         return crate::sessions::sessions_command(words, ctx, args, json, style);
     }
 
@@ -699,6 +703,12 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         return agent_routes::agents_command(&rest, ctx, config, style, json);
     }
 
+    // Notices: anyone reads and dismisses them, signed in or not; the staff commands need a sign-in, and the Gateway
+    // decides who may.
+    if command == "notices" {
+        return notices::notices_command(&rest, ctx, config, style, json, args);
+    }
+
     let Some(api_key) = &config.api_key else {
         // Without an account (NEXUS_BYO_PROVIDERS): chat says how to get one or use an agent instead; any other
         // command says it needs an account, and where to make one.
@@ -726,7 +736,7 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         .into());
     };
     let cmd = Cmd {
-        core: cli_client(&config.url, Some(api_key)),
+        core: cli_client(&config.url, Some(api_key)).with_host_redaction(crate::host_redaction::host_dir(config)),
         style,
         json,
         args,
@@ -3049,9 +3059,9 @@ mod tests {
         let rows: Vec<_> = home_launcher_rows(Some(Platform::Linux)).collect();
         let commands: Vec<_> = rows.iter().map(|(command, _)| *command).collect();
         #[cfg(feature = "grok")]
-        let expected = ["claude", "codex", "agy", "cursor-agent", "grok"];
+        let expected = ["claude", "codex", "agy", "grok"];
         #[cfg(not(feature = "grok"))]
-        let expected = ["claude", "codex", "agy", "cursor-agent"];
+        let expected = ["claude", "codex", "agy"];
         assert_eq!(commands, expected);
         assert_eq!(
             rows[0],

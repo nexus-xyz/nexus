@@ -129,10 +129,17 @@ impl Provider for NexusCloudProvider {
     ) -> BoxFuture<'a, Result<Credential, ProviderError>> {
         Box::pin(async move {
             self.launches(agent)?;
-            let Prepared::Gateway { session_id, team, .. } = prepared else {
+            let Prepared::Gateway {
+                session_id,
+                team,
+                agent_token,
+                ..
+            } = prepared
+            else {
                 return Err(ProviderError::Refused("Nexus Gateway did not open the session.".into()));
             };
             let (core_url, key) = sign_in(cx.route.gateway(agent)?.client, agent)?;
+            let key = agent_token.key(key);
             Ok(credential(Route::Gateway, core_url, key, session_id, team.as_deref()))
         })
     }

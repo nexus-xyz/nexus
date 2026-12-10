@@ -63,7 +63,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, Arc<BackendFixture>) 
 fn read(workspace: &Entity<Workspace>, account: Account, cx: &mut TestAppContext) {
     workspace.update(cx, |workspace, cx| {
         workspace.projects_account_read(&account, cx);
-        workspace.org_scope.account = Some(account);
+        workspace.org_scope.put_account(Some(account), cx);
     });
     cx.run_until_parked();
 }
@@ -217,7 +217,13 @@ fn every_part_builds_in_both_modes(cx: &mut TestAppContext) {
     let build = |workspace: &Entity<Workspace>, row: &str, chip: bool, cx: &mut TestAppContext| {
         workspace.update(cx, |workspace, cx| {
             assert!(cloud_parts(workspace.project_link(row, cx), palette).is_some());
-            assert!(cloud_default_row(workspace.project_cloud(cx), palette).is_some());
+            // In Gateway mode the row shows inside a Gateway project (`cloud_default.rs`).
+            let default = super::DefaultRow {
+                checked: false,
+                blocked: None,
+                pick: std::rc::Rc::new(|_, _| {}),
+            };
+            assert!(cloud_default_row(workspace.project_cloud(cx), Some(default), palette).is_some());
             assert_eq!(status_slot(workspace.project_link(row, cx), palette).is_some(), chip);
         });
     };

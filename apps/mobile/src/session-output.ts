@@ -9,11 +9,13 @@
  *   desktop's own rules;
  * - screenshots: images that came back from a screenshot, browser or computer-use tool, or from reading an image the
  *   agent saved under `.nexus/artifacts/`;
- * - the pull request: what `gh pr …` commands and GitHub tools printed, as the agent last saw it.
+ * - the pull request: what `gh pr …` commands and GitHub tools printed, as the agent last saw it;
+ * - what was too large: screenshots a cloud machine left out of its history, and events it sent without a body.
  *
  * Pure: no React Native, so vitest runs it.
  */
 import type { SessionEvent } from "@nexus/kit";
+import type { OpenedEvent } from "@nexus/kit/synced-sessions";
 import type { InlineImage } from "@nexus/kit/synced-timeline";
 import { spokenAgo } from "./ago";
 import { isFileEdit } from "./turn-output";
@@ -67,8 +69,38 @@ export interface SessionOutput {
   /** Newest first. */
   screenshots: Screenshot[];
   pr: PullRequest | null;
-  /** How many files the agent edited, for "4 files changed · no pull request yet". */
+  /** How many files the agent edited. */
   changedFiles: number;
+  /** What the history left out as too large: screenshots the machine could not shrink, and whole events. */
+  tooLarge: TooLarge;
+}
+
+export interface TooLarge {
+  screenshots: number;
+  events: number;
+}
+
+/**
+ * What a cloud session's history left out (`cloudEventsToOpened`): how many events came without a body, and how many
+ * images each tool result lost, by its call's id. A cloud machine draws an event's images smaller to fit Gateway's
+ * per-event cap, and counts in `imagesOmitted` those that still did not fit (`crates/nexus-host/src/cloud_history/shrink.rs`).
+ */
+export interface LeftOut {
+  events: number;
+  images: ReadonlyMap<string, number>;
+}
+
+const NOTHING_LEFT_OUT: LeftOut = { events: 0, images: new Map() };
+
+/** What `history` (a cloud session's `cloudEventsToOpened`) left out. */
+export function leftOut(history: { opened: readonly OpenedEvent[]; omitted: number }): LeftOut {
+  const images = new Map<string, number>();
+  for (const entry of history.opened) {
+    if (entry.state !== "open" || entry.event.kind !== "toolResult") continue;
+    const { id, imagesOmitted } = entry.event;
+    if (typeof id === "string" && typeof imagesOmitted === "number" && imagesOmitted > 0) images.set(id, (images.get(id) ?? 0) + imagesOmitted);
+  }
+  return { events: history.omitted, images };
 }
 
 /** At most this many screenshots, the newest. */
@@ -88,9 +120,10 @@ interface Call {
   denied: boolean;
 }
 
-/** What `timeline` (a synced or cloud session's `syncedTimeline`) produced. */
-export function sessionOutput(timeline: { events: readonly SessionEvent[]; images: readonly InlineImage[] }): SessionOutput {
+/** What `timeline` (a synced or cloud session's `syncedTimeline`) produced. `left` is what its history left out. */
+export function sessionOutput(timeline: { events: readonly SessionEvent[]; images: readonly InlineImage[] }, left: LeftOut = NOTHING_LEFT_OUT): SessionOutput {
   const images = new Map(timeline.images.map((image) => [image.id, image]));
+  let shotsLeftOut = 0;
   const calls = new Map<string, Call>();
   const approvals = new Map<string, string>();
   const files = new Set<string>();
@@ -148,7 +181,9 @@ export function sessionOutput(timeline: { events: readonly SessionEvent[]; image
         }
         if (!event.isError) preview = commandServer(call, event.output) ?? preview;
         pulls.read(call, event.output, event.isError ?? false);
-        if (event.isError || !event.images?.length || !isScreenshot(call)) break;
+        if (event.isError || !isScreenshot(call)) break;
+        shotsLeftOut += left.images.get(event.id) ?? 0;
+        if (!event.images?.length) break;
         for (const id of event.images) {
           const image = images.get(id);
           const key = image && `${image.data.length}:${image.data.slice(0, 96)}:${image.data.slice(-96)}`;
@@ -163,12 +198,30 @@ export function sessionOutput(timeline: { events: readonly SessionEvent[]; image
     }
   }
   endTurn(null);
-  return { summary, preview, screenshots: screenshots.reverse().slice(0, MAX_SCREENSHOTS), pr: pulls.latest(), changedFiles: files.size };
+  return {
+    summary,
+    preview,
+    screenshots: screenshots.reverse().slice(0, MAX_SCREENSHOTS),
+    pr: pulls.latest(),
+    changedFiles: files.size,
+    tooLarge: { screenshots: shotsLeftOut, events: left.events },
+  };
 }
 
-/** Whether there is anything for the Summary to show. */
+/** Whether there is anything for the Summary to show. Events left out alone are not: the Transcript says so. */
 export function hasOutput(output: SessionOutput): boolean {
-  return !!(output.summary || output.preview || output.screenshots.length || output.pr || output.changedFiles);
+  return !!(output.summary || output.preview || output.screenshots.length || output.tooLarge.screenshots || output.pr || output.changedFiles);
+}
+
+/** At most this many earlier history pages read for the Summary (`needsEarlier`), past the latest. */
+export const SUMMARY_EARLIER_PAGES = 5;
+
+/**
+ * Whether the Summary reads earlier history: the loaded events hold no pull request or no turn that edited files. A
+ * long session's latest page may hold neither.
+ */
+export function needsEarlier(output: SessionOutput): boolean {
+  return !output.pr || !output.summary;
 }
 
 /**
@@ -314,9 +367,17 @@ function firstLine(value: string, max = 80): string {
 // The pull request.
 
 const PULL = /https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/g;
-const ALONE = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+\/?$/;
+const PULL_START = new RegExp(`^${PULL.source}`);
+const ALONE = new RegExp(`^${PULL.source}/?$`);
 const GH_PR = /\bgh\s+pr\s+(create|view|edit|merge|ready|close|reopen|checks)\b/;
 const GITHUB_TOOL = /github|pull|connector/i;
+
+export function pullRequestFromUrl(url: string, title: string | null = null): PullRequest | null {
+  const match = ALONE.exec(url);
+  if (!match) return null;
+  const [, owner, repo, number] = match;
+  return { url: match[0].replace(/\/$/, ""), repo: `${owner}/${repo}`, number: Number(number), title, state: null, checks: null };
+}
 
 /** The pull requests the agent touched, by URL, and which it touched last. */
 class PullRequests {
@@ -383,10 +444,11 @@ class PullRequests {
   }
 
   private touch(url: string, facts: Partial<Pick<PullRequest, "title" | "state" | "checks">>) {
-    const match = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/.exec(url);
-    if (!match) return;
-    const key = match[0];
-    const held = this.byUrl.get(key) ?? { url: key, repo: `${match[1]}/${match[2]}`, number: Number(match[3]), title: null, state: null, checks: null };
+    const match = PULL_START.exec(url)?.[0];
+    const pull = match && pullRequestFromUrl(match);
+    if (!pull) return;
+    const key = pull.url;
+    const held = this.byUrl.get(key) ?? pull;
     this.byUrl.set(key, {
       ...held,
       title: facts.title?.trim() || held.title,
@@ -503,7 +565,21 @@ export function checksWords(checks: PullChecks): string {
 
 /** "4 files changed · no pull request yet". */
 export function noPullWords(changedFiles: number): string {
-  return `${changedFiles} ${changedFiles === 1 ? "file" : "files"} changed · no pull request yet`;
+  return `${changedFileWords(changedFiles)} · no pull request yet`;
+}
+
+export function changedFileWords(count: number): string {
+  return `${count} ${count === 1 ? "file" : "files"} changed`;
+}
+
+/** "2 screenshots were too large to show", "1 screenshot and 3 events were too large to show"; null when none were. */
+export function tooLargeWords({ screenshots, events }: TooLarge): string | null {
+  const parts = [
+    screenshots ? `${screenshots} ${screenshots === 1 ? "screenshot" : "screenshots"}` : "",
+    events ? `${events} ${events === 1 ? "event" : "events"}` : "",
+  ].filter(Boolean);
+  if (!parts.length) return null;
+  return `${parts.join(" and ")} ${screenshots + events === 1 ? "was" : "were"} too large to show`;
 }
 
 /** What Ask to fix and Ask for a pull request put in the composer. Neither sends on its own. */

@@ -1,7 +1,7 @@
 //! Privacy and trust, as Nexus UI's `agent-privacy.tsx`: the two switches that stop everything, and
 //! what Nexus can see per account.
 //!
-//! - Pause: one confirm, then every errand, watch, brief and message stops. While paused, a bar says since when, with
+//! - Pause: one confirm, then every task, watch, brief and message stops. While paused, a bar says since when, with
 //!   Resume, and the sidebar's Assistant row says Paused (`Moves::paused`). Nothing is deleted.
 //! - Revoke all access: a dialog that names each agent link and each of the person's own accounts that ends, and says
 //!   the organization's accounts stay. Then one call ends them, and the view reads again.
@@ -502,8 +502,8 @@ impl Render for PrivacyPage {
                 .gap(px(0.))
                 .pt(px(2.))
                 .child(switch_row(
-                    "Pause the Assistant",
-                    "Every errand, watch, brief and message stops at once. Nothing is deleted.",
+                    "Pause Nexus",
+                    "Every task, watch, brief and message stops at once. Nothing is deleted.",
                     pause,
                     palette,
                 ))

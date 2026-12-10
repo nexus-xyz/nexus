@@ -11,6 +11,7 @@
 //! places: each opens its destination at its own section.
 
 use super::SettingsSection;
+use crate::pages::PageExt as _;
 use crate::pages::PageId;
 use crate::pages::assistant_views::Part as AssistantPart;
 
@@ -354,7 +355,7 @@ impl Dest {
             Dest::Billing => "Billing",
             Dest::Data => "Data",
             Dest::Account => "Account",
-            Dest::Assistant => "Assistant",
+            Dest::Assistant => "Nexus",
         }
     }
 
@@ -652,7 +653,7 @@ impl Dest {
                     ),
                     field(
                         "Activity scope",
-                        "Which activities hold the computer awake: turns, background commands, wake-ups, sub-agents, linked sessions and other machines.",
+                        "Which activities hold the computer awake: turns, background commands, wake-ups, sub-agents, subsessions and other machines.",
                         "keep-awake-scope",
                         &["wake-up", "background command", "sub-agent"],
                         page,
@@ -713,6 +714,20 @@ impl Dest {
                         "Reduce animated effects in the app.",
                         "reduce-motion",
                         &["animations", "movement", "accessibility"],
+                        S::Appearance,
+                    ),
+                    field(
+                        "Agent logos",
+                        "Show which agent runs each session, as Claude's or Codex's mark.",
+                        "agent-logos",
+                        &["icon", "claude", "codex", "provider", "harness", "badge"],
+                        S::Appearance,
+                    ),
+                    field(
+                        "Minimal composer",
+                        "One line to type in, with the project, model and usage under it. Off: the classic box with its toolbar.",
+                        "minimal-composer",
+                        &["composer", "classic", "toolbar", "prompt box", "input", "compact"],
                         S::Appearance,
                     ),
                     field(
@@ -893,6 +908,13 @@ impl Dest {
                         app,
                     ),
                     field(
+                        "Credit Nexus as co-author",
+                        "Adds a Co-authored-by: Nexus line to commits made in Nexus sessions.",
+                        "commit-co-author",
+                        &["co-author", "coauthor", "commit", "trailer", "git", "attribution"],
+                        app,
+                    ),
+                    field(
                         "Desktop updates",
                         "Check your app version and available updates.",
                         "desktop-updates",
@@ -952,7 +974,7 @@ impl Dest {
             Dest::Subscriptions => vec![
                 field(
                     "Plan usage",
-                    "Your Claude and ChatGPT accounts on this computer, and what is left of each plan.",
+                    "Your Claude and ChatGPT accounts on this computer, and how much of each plan is used.",
                     "plan-usage",
                     &["quota", "limits", "claude max", "chatgpt"],
                     S::Page(PageId::Agents),
@@ -1597,7 +1619,9 @@ mod tests {
         "language",
         "shared-memory",
         "subsessions",
+        "commit-co-author",
         "watch-notice-limit",
+        "minimal-composer",
     ];
 
     #[test]

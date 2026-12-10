@@ -1,4 +1,4 @@
-//! A withdrawn build against a fake Gateway on loopback (`revoked.rs`): every client of the Gateway reports the
+//! A withdrawn build against a fake Gateway on loopback (`services/revoked.rs`): every client of the Gateway reports the
 //! refusal, the first one starts one update check, an ordinary error starts none, and the calls Gateway exempts still
 //! go out.
 
@@ -20,12 +20,7 @@ enum Refusal {
     ServerError,
 }
 
-const EXEMPT: &[&str] = &[
-    "/v1/auth/device",
-    "/v1/auth/token",
-    "/v1/auth/logout",
-    "/v1/desktop/download-access",
-];
+const EXEMPT: &[&str] = &["/v1/auth/device", "/v1/auth/token", "/v1/auth/logout"];
 
 /// Gateway's body for the refusal on `path`, as `ErrorShape::for_path` picks it.
 fn refusal_body(path: &str) -> String {
@@ -190,16 +185,13 @@ fn every_call_reports_the_refusal_once_and_the_exempt_calls_still_go_out() {
     );
     assert_eq!(checks.load(Ordering::SeqCst), 1);
 
-    // What Gateway exempts still goes out after the refusal, with this build's header: sign-in, sign-out and the
-    // internal channel's check.
+    // What Gateway exempts still goes out after the refusal, with this build's header: sign-in and sign-out.
     for path in ["/v1/auth/device", "/v1/auth/logout"] {
         let answer = runtime.block_on(gateway.request(Verb::Post, path, Some(serde_json::json!({}))));
         assert!(answer.is_ok(), "{path}: {answer:?}");
     }
-    let access = runtime.block_on(gateway.request(Verb::Get, "/v1/desktop/download-access", None));
-    assert!(access.is_ok(), "{access:?}");
     let seen = seen.lock().expect("seen").clone();
-    for path in ["/v1/auth/device", "/v1/auth/logout", "/v1/desktop/download-access"] {
+    for path in ["/v1/auth/device", "/v1/auth/logout"] {
         assert!(seen.iter().any(|(seen, _)| seen == path), "{path} not sent: {seen:?}");
     }
     let client = format!("desktop/{}", crate::channel::VERSION).to_ascii_lowercase();

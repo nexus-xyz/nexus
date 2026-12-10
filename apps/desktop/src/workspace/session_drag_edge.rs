@@ -54,10 +54,11 @@ pub(super) fn spring(target: &Target, folded: impl Fn(&Place) -> bool) -> Option
 }
 
 impl Sidebar {
-    /// Whether `place` is folded now: a project folded by hand, or a group closed.
+    /// Whether `place` is folded now: a project or section folded by hand, or a group closed.
     fn folded(&self, place: &Place) -> bool {
         match place {
             Place::Project(lead) => self.folded_projects.contains(lead),
+            Place::Section(id) => self.folded_sections.contains(id),
             Place::Aside(group) => !self.open_aside.contains(group),
             Place::Archived => !self.archived_open,
         }
@@ -96,10 +97,11 @@ impl Sidebar {
     /// Opens `place` as a click on its head does.
     fn unfold(&mut self, place: &Place, cx: &mut Context<Self>) {
         match place {
-            Place::Project(lead) => {
-                self.folded_projects.remove(lead);
-                self.project_fold_motion
-                    .entry(lead.clone())
+            Place::Project(lead) => self.set_project_fold(lead, false, cx),
+            Place::Section(id) => {
+                self.folded_sections.remove(id);
+                self.section_fold_motion
+                    .entry(id.clone())
                     .or_insert_with(|| super::folder_motion::Transition::settled(0.))
                     .retarget(1., motion::UI_LONG);
             }
@@ -117,6 +119,7 @@ impl Sidebar {
                 self.archived_fold_motion.retarget(1., motion::UI_LONG);
             }
         }
+        self.save_folds();
         cx.notify();
     }
 
@@ -225,6 +228,7 @@ mod tests {
         );
         let row = Target::Row(super::super::session_drop::Spot {
             project: "p".into(),
+            section: None,
             members: ["p".to_string()].into_iter().collect(),
             listed: ["a".to_string()].into_iter().collect(),
             id: "a".into(),

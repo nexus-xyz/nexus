@@ -49,6 +49,8 @@ fn event_text(event: &Opened) -> Option<(&'static str, String)> {
             WbEvent::Text { text, .. } => Some(("Assistant", text.clone())),
             WbEvent::Thinking { text, .. } => Some(("Thinking", text.clone())),
             WbEvent::Notice { text } => Some(("Notice", text.clone())),
+            // A viewer sees the owner's mode change, in the words the owner's picker used.
+            WbEvent::ModeChanged { agent, mode, .. } => Some(("Notice", crate::code::mode_marker(*agent, *mode))),
             WbEvent::Error { text, .. } => Some(("Error", text.clone())),
             WbEvent::Task { description, .. } => Some(("Task", description.clone())),
             WbEvent::QueueEdit { text, .. } => Some(("Message edited", text.clone())),
@@ -74,7 +76,7 @@ impl Workspace {
     }
     pub(in crate::workspace) fn render_team_sessions(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         if let Some(why) = off_note(
-            self.team_scope().is_some(),
+            self.team_scope(cx).is_some(),
             self.org_scope.team_presence.disabled,
             self.org_scope.team_presence.sessions,
         ) {
@@ -123,8 +125,7 @@ impl Workspace {
             );
             let self_id = self
                 .org_scope
-                .account
-                .as_ref()
+                .account(cx)
                 .and_then(|account| account.user_id.as_deref())
                 .unwrap_or_default();
             if let Some(session) = &transcript.session {

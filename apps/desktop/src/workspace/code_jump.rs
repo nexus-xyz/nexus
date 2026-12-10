@@ -39,6 +39,27 @@ impl Workspace {
         }
     }
 
+    /// Light block `ix` of the open session for a moment, as a jump does once it lands, and keep it in view while the
+    /// rows around it are measured: a prompt reached by a key (`code_nav.rs`). The caller scrolls to it first.
+    pub(super) fn light_code_block(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let View::Code(view) = &mut self.view else { return };
+        view.jump = Some(Jump {
+            seq: view.starts.get(ix).copied().unwrap_or_default(),
+            shown: Some((ix as isize - view.shifted as isize, Instant::now())),
+            reveal: REVEAL_FRAMES,
+        });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FLASH).await;
+            if let Err(error) = this.update(cx, |this, cx| {
+                cx.notify();
+                this.notify_code_view(cx);
+            }) {
+                log::debug!("the lit block's window closed before it dimmed: {error}");
+            }
+        })
+        .detach();
+    }
+
     /// The block lit by a jump, if `ix` is it.
     pub(super) fn jump_lit(&self, ix: usize) -> bool {
         let View::Code(view) = &self.view else {

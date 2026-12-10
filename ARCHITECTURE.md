@@ -15,7 +15,7 @@ For where code goes and how to test it, read [docs/guides/contributing.md](docs/
 - `@nexus/kit`, the TypeScript Gateway client that the phone app uses (`packages/kit`).
 
 Every client talks to Nexus Gateway. Gateway is not in this repository.
-Its HTTP contract is in [docs/openapi/](docs/openapi/).
+The Gateway serves its [HTTP contract](https://api.nexus.inc/v1/openapi.json).
 
 ## How the pieces talk
 
@@ -104,7 +104,7 @@ These rules hold today. Each one names where it is enforced or written.
 - **A Gateway path is named once, in `nexus-client`.** Its modules hold each `/v1/` path as a constant or a function.
   An example is `crates/nexus-client/src/notifications.rs`.
   The desktop ratchet counts `"/v1/` literals in the app and blocks growth.
-- **The desktop app reads `NEXUS_*` settings in one file**, `apps/desktop/src/services/config.rs`.
+- **The desktop app reads `NEXUS_*` settings in one file**, `crates/nexus-desktop-services/src/config.rs`.
   The ratchet counts reads elsewhere and blocks growth.
 - **The desktop architecture counts only go down.** `apps/desktop/scripts/architecture_check.py` compares them with `architecture_baseline.json`.
   CI runs it in `.github/workflows/architecture.yml`.
@@ -140,11 +140,11 @@ Pull request checks, one workflow each:
 | `.github/workflows/architecture.yml` | The desktop architecture ratchet. |
 | `.github/workflows/leak-gate.yml` | Secrets and internal references. |
 
-Releases start from tags, from pushes to `main`, or from a run by hand. Each workflow's header comment explains its process.
+Releases start from a run by hand on `main` or from pushes to `main`. Each workflow's header comment explains its process.
 
 | What | Trigger | Workflow |
 | --- | --- | --- |
-| Desktop app and `nexus-host` | a `v*` tag | `.github/workflows/release.yml` |
+| Desktop app and `nexus-host` | a run by hand on `main`, which makes the `v*` tag for beta and stable | `.github/workflows/release.yml` |
 | `nexus` CLI | a run by hand on `main`, which makes the `cli-v*` tag | `.github/workflows/cli-release.yml` |
 | Phone app | a run by hand on `main`, which makes the `mobile-v*` tag | `.github/workflows/mobile-release.yml` |
 | `@nexus/kit` tarball | a push to `main` that changes `packages/kit` | `.github/workflows/kit-release.yml` |

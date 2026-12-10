@@ -17,7 +17,40 @@ fn comment(id: &str, thread: Option<&str>) -> Comment {
         version: 7,
         resolved_at: None,
         created_at: "2026-12-02T10:00:00Z".into(),
+        chat_session_id: None,
+        nexus: false,
+        working: false,
     }
+}
+
+#[test]
+fn nexus_replies_name_who_asked() {
+    let mut reply = comment("pcm_2", Some("pcm_1"));
+    assert!(!by_nexus(&reply));
+    assert_eq!(byline(&reply), "Ana Ruiz");
+    reply = serde_json::from_value(json!({
+        "id": "pcm_2", "threadId": "pcm_1", "author": "Ruy", "body": "Asked Nexus to make this change.",
+        "chatSessionId": "ses_1", "createdAt": "2026-12-02T10:05:00Z"
+    }))
+    .expect("reads");
+    assert!(by_nexus(&reply));
+    assert_eq!(byline(&reply), "Nexus · via Ruy");
+}
+
+#[test]
+fn a_typed_mention_is_taken_out() {
+    assert_eq!(take_mention("@Nexus fix the title"), Some("fix the title".into()));
+    assert_eq!(
+        take_mention("fix it @nexus"),
+        None,
+        "not ended yet: it may become @nexusbot"
+    );
+    assert_eq!(take_mention("fix it @nexus "), Some("fix it ".into()));
+    assert_eq!(take_mention("ask @NEXUS, please"), Some("ask , please".into()));
+    assert_eq!(take_mention("mail me@nexus.example"), None, "inside a word");
+    assert_eq!(take_mention("@Nexusbot"), None);
+    assert_eq!(take_mention("café @Nexus ok"), Some("café ok".into()));
+    assert_eq!(take_mention("no mention"), None);
 }
 
 #[test]
@@ -63,9 +96,28 @@ fn the_count_and_the_filters_follow_resolution() {
     let threads = threads(&[comment("a", None), resolved]);
     assert_eq!(open_count(&threads), 1);
     let shown = |filter: Filter| threads.iter().filter(|thread| filter.shows(thread)).count();
-    assert_eq!(shown(Filter::Open), 1);
-    assert_eq!(shown(Filter::Resolved), 1);
-    assert_eq!(shown(Filter::All), 2);
+    // Show resolved is off by default: the list shows the open thread only.
+    assert_eq!(Filter::default(), Filter::Open);
+    assert_eq!(shown(Filter::showing_resolved(false)), 1);
+    assert_eq!(shown(Filter::showing_resolved(true)), 2);
+    assert!(Filter::showing_resolved(true).shows_resolved());
+    assert!(!Filter::Open.shows_resolved());
+    assert_eq!(empty_list(&threads), "No open comments.");
+    assert_eq!(empty_list(&[]), "No comments yet.");
+}
+
+#[test]
+fn a_row_counts_its_replies() {
+    let threads = threads(&[
+        comment("a", None),
+        comment("a1", Some("a")),
+        comment("b", None),
+        comment("b1", Some("b")),
+        comment("b2", Some("b")),
+        comment("c", None),
+    ]);
+    let labels: Vec<_> = threads.iter().map(replies_label).collect();
+    assert_eq!(labels, [Some("1 reply".into()), Some("2 replies".into()), None]);
 }
 
 #[test]
@@ -97,10 +149,6 @@ fn only_the_owner_asks_nexus_and_only_on_open_threads() {
     assert!(can_ask(&threads[0], true));
     assert!(!can_ask(&threads[0], false));
     assert!(!can_ask(&threads[1], true));
-    assert!(can_ask_all(&threads, true));
-    assert!(!can_ask_all(&threads, false));
-    // One open thread asks from the thread itself.
-    assert!(!can_ask_all(&threads[..2], true));
 }
 
 #[test]

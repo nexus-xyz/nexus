@@ -15,13 +15,20 @@ use serde_json::{Value, json};
 use super::keystore::{Audience, KeyStore, Recipient, StoredKey};
 use super::org_key;
 use super::trust::{self, Holder, Keys, Listed, Trusted};
-use super::{Backend, Batch, ContentKey, ContentPolicy, DeviceTrust, Event, Identity, KEY_ROTATED, Policy, STORE_FULL};
+use super::{
+    Backend, Batch, ContentKey, ContentPolicy, DeviceTrust, Event, Identity, KEY_ROTATED, Policy, STORE_FULL,
+    THREAD_GONE, Wakes,
+};
 use crate::Result;
 
+mod cache;
 mod computer;
 mod control;
 #[cfg(test)]
 mod inbox_tests;
+mod link;
+#[cfg(test)]
+mod load_tests;
 mod org;
 mod team;
 mod team_policy;
@@ -51,6 +58,9 @@ pub struct GatewayBackend {
     owner: String,
     /// One key preparation at a time, so two threads never race the directory's memory.
     preparing: tokio::sync::Mutex<()>,
+    /// One read of the directory from Gateway at a time: callers that ask while it is out take its answer
+    /// ([`GatewayBackend::directory`]).
+    reading_directory: tokio::sync::Mutex<()>,
     /// The administrator file is local; team operations read it again so an opt-out takes effect.
     team_policy_path: std::path::PathBuf,
     members: team::Members,
@@ -66,6 +76,9 @@ pub struct GatewayBackend {
     hindrance: std::sync::Mutex<Option<super::control::Hindrance>>,
     /// The trusted devices the last verified directory named.
     holders: std::sync::Mutex<Holders>,
+    /// `GET /v1/devices` and `GET /v1/orgs/settings`, as last read: no pass reads them again (LINK.md, What stays on
+    /// Gateway).
+    cache: cache::Cache,
 }
 
 /// The trusted devices a verified directory named.
@@ -82,6 +95,11 @@ struct Holders {
 
 /// How long a verified directory names this device for a call that names only this device.
 const ME_FRESH: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long one read of the directory from Gateway serves every check that verifies it: each read of the mailbox, each
+/// key preparation, each presence. Each check still verifies it. A revocation made on another device takes effect
+/// within it. Without it, every upload batch and every command pass read the whole device list again.
+pub(crate) const DIRECTORY_FRESH: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A content key from the crypto core. Its seal count starts at zero each time it is opened (`e2e::ContentKey`).
 struct SealingKey(e2e::ContentKey);
@@ -127,6 +145,11 @@ fn hindrance(error: &str, listed_here: bool) -> super::control::Hindrance {
 
 fn not_found(error: &ClientError) -> bool {
     matches!(error, ClientError::Core(core) if core.status == 404)
+}
+
+/// Gateway keeps the thread's deletion (410 `thread_deleted`): the person deleted it on another device.
+fn deleted_there(error: &ClientError) -> bool {
+    matches!(error, ClientError::Core(core) if core.status == 410 && core.code.as_deref() == Some("thread_deleted"))
 }
 
 /// `sessionContent` of `GET /v1/orgs/settings`. Absent or unknown is an error, never a default.
@@ -192,6 +215,36 @@ pub(crate) fn wire_event(event: &Event) -> std::result::Result<Value, &'static s
     }))
 }
 
+/// Threads in one `GET /v1/threads` page: Gateway's most.
+const THREAD_PAGE: usize = 200;
+/// Pages one archive comparison reads at most. Threads past them are left alone.
+const MAX_THREAD_PAGES: usize = 10;
+
+/// One `GET /v1/threads` page: each thread's id and whether it is archived, and the next page's `before`. None when a
+/// thread does not say whether it is archived, as from a Gateway before archives.
+type ArchivePage = (Vec<(String, bool)>, Option<String>);
+fn archive_page(page: &Value) -> std::result::Result<Option<ArchivePage>, &'static str> {
+    let threads = page.get("threads").and_then(Value::as_array).ok_or(INVALID_ANSWER)?;
+    let mut read = Vec::with_capacity(threads.len());
+    for thread in threads {
+        let id = thread.get("threadId").and_then(Value::as_str).ok_or(INVALID_ANSWER)?;
+        let Some(archived) = thread.get("archived").and_then(Value::as_bool) else {
+            return Ok(None);
+        };
+        read.push((id.to_string(), archived));
+    }
+    let next = match page.get("nextBefore") {
+        None | Some(Value::Null) => None,
+        Some(next) => Some(
+            next.as_str()
+                .ok_or(INVALID_ANSWER)
+                .and_then(|next| thread_path(next))?
+                .to_string(),
+        ),
+    };
+    Ok(Some((read, next)))
+}
+
 /// Gateway's `lastSeq`: the highest stored event number, or none for an empty thread.
 fn last_seq(answer: &Value) -> std::result::Result<Option<u64>, &'static str> {
     match answer.get("lastSeq") {
@@ -247,6 +300,7 @@ impl GatewayBackend {
             keys,
             owner,
             preparing: tokio::sync::Mutex::new(()),
+            reading_directory: tokio::sync::Mutex::new(()),
             team_policy_path: nexus_client::config::managed_config_path(&|name| std::env::var(name).ok()),
             members: tokio::sync::Mutex::new(None),
             handed_over: tokio::sync::Mutex::new(None),
@@ -255,13 +309,68 @@ impl GatewayBackend {
             clock: control::Clock::default(),
             hindrance: std::sync::Mutex::new(None),
             holders: std::sync::Mutex::new(Holders::default()),
+            cache: cache::Cache::default(),
         };
         // The device list's trust, read now so the Remote control default is right before the first sync. An
         // unanswered read leaves approvals, and the next read of the list sets it.
         if let Ok(answer) = backend.client.get("/v1/devices").await {
+            backend.cache.keep_devices(&answer);
             backend.note_trust(&answer);
         }
         Ok(backend)
+    }
+
+    /// `GET /v1/devices` from Gateway now. The answer is kept for the device link's reads.
+    async fn devices_now(&self) -> std::result::Result<Value, String> {
+        let answer = self.client.get("/v1/devices").await.map_err(|error| refusal(&error))?;
+        self.cache.keep_devices(&answer);
+        Ok(answer)
+    }
+
+    /// `GET /v1/devices`, from the cache while it stands ([`cache::MAX_AGE`]). Only the device link and its host's
+    /// bookkeeping read it: the mailbox, key preparation and presence read the directory within [`DIRECTORY_FRESH`].
+    ///
+    /// While Gateway cannot be reached, the last answer read stands up to [`cache::STALE_MAX`]: the direct path keeps
+    /// working through a short outage, and then fails closed (LINK.md, section 3).
+    pub(super) async fn devices_cached(&self) -> std::result::Result<Value, String> {
+        if let Some(answer) = self.cache.devices() {
+            return Ok(answer);
+        }
+        match self.devices_now().await {
+            Err(error) if error == UNREACHABLE => self.cache.devices_within(cache::STALE_MAX).ok_or(error),
+            read => read,
+        }
+    }
+
+    /// `GET /v1/orgs/settings`, from the cache while it stands ([`cache::SETTINGS_MAX_AGE`]).
+    pub(super) async fn org_settings(&self) -> std::result::Result<Value, String> {
+        if let Some(answer) = self.cache.settings() {
+            return Ok(answer);
+        }
+        let answer = self
+            .client
+            .get("/v1/orgs/settings")
+            .await
+            .map_err(|error| refusal(&error))?;
+        self.cache.keep_settings(&answer);
+        Ok(answer)
+    }
+
+    /// The directory read again from Gateway, when a device the link's cache does not know tries to link from `source`.
+    /// None when that source, or any, made it read a moment ago (`cache::UNKNOWN_EVERY`, `cache::UNKNOWN_ANY`).
+    async fn directory_again(&self, source: &str) -> Option<std::result::Result<Trusted, String>> {
+        if !self.cache.may_refresh(source) {
+            return None;
+        }
+        Some(self.directory_now().await)
+    }
+
+    /// The directory from the cache while it stands: the device link and its host's bookkeeping only. Every mailbox
+    /// read, key preparation and presence verifies a directory read within [`DIRECTORY_FRESH`]
+    /// ([`GatewayBackend::directory`]).
+    pub(super) async fn directory_cached(&self) -> std::result::Result<Trusted, String> {
+        let answer = self.devices_cached().await?;
+        self.verify_directory(&answer)
     }
 
     /// Keeps the trust this computer follows for a `GET /v1/devices` answer, for [`Backend::device_trust`]. Gateway's
@@ -277,15 +386,45 @@ impl GatewayBackend {
         trust
     }
 
+    /// The directory, read from Gateway within [`DIRECTORY_FRESH`] and verified: each read of the mailbox, each key
+    /// preparation and each presence. Callers that ask at once share one read. A revocation made on another device
+    /// takes effect within [`DIRECTORY_FRESH`].
     async fn directory(&self) -> std::result::Result<Trusted, String> {
-        let answer = self.client.get("/v1/devices").await.map_err(|error| refusal(&error))?;
+        let answer = match self.cache.devices_within(DIRECTORY_FRESH) {
+            Some(answer) => answer,
+            None => {
+                let _one = self.reading_directory.lock().await;
+                match self.cache.devices_within(DIRECTORY_FRESH) {
+                    Some(answer) => answer,
+                    None => self.devices_now().await?,
+                }
+            }
+        };
+        self.verify_directory(&answer)
+    }
+
+    /// Lets the shared read of the directory go stale after a change made from here (a registration or an approval), so
+    /// the next check reads it again. Tests call it for a change made through another connection, as
+    /// [`DIRECTORY_FRESH`] passing does.
+    pub(crate) fn directory_changed(&self) {
+        self.cache.age_devices(DIRECTORY_FRESH);
+    }
+
+    /// The directory, read from Gateway now and verified: for pairing, where a device approved a moment ago must show,
+    /// and for a device the link does not know. The read serves [`GatewayBackend::directory`] too.
+    async fn directory_now(&self) -> std::result::Result<Trusted, String> {
+        let answer = self.devices_now().await?;
+        self.verify_directory(&answer)
+    }
+
+    fn verify_directory(&self, answer: &Value) -> std::result::Result<Trusted, String> {
         let listed: Vec<Listed> = answer
             .get("devices")
             .cloned()
             .and_then(|devices| serde_json::from_value(devices).ok())
             .ok_or(INVALID_ANSWER)?;
         let mut memory = self.keys.memory(&self.owner)?;
-        let verified = match self.note_trust(&answer) {
+        let verified = match self.note_trust(answer) {
             // Gateway vouches for the person's devices: no approval chain, approver or handover.
             DeviceTrust::Gateway => trust::verify_gateway(&listed, &self.me, &mut memory),
             DeviceTrust::Approvals => {
@@ -307,7 +446,7 @@ impl GatewayBackend {
             hindrance(error, listed_here)
         });
         self.note_holders(verified.as_ref().ok());
-        self.note_names(&answer);
+        self.note_names(answer);
         Ok(verified?)
     }
 
@@ -372,6 +511,14 @@ impl GatewayBackend {
         match self.known_me() {
             Some(id) => Ok(id),
             None => Ok(self.directory().await?.me.id),
+        }
+    }
+
+    /// [`GatewayBackend::me`] for the device link's host, from the cached directory.
+    pub(super) async fn me_cached(&self) -> std::result::Result<String, String> {
+        match self.known_me() {
+            Some(id) => Ok(id),
+            None => Ok(self.directory_cached().await?.me.id),
         }
     }
 
@@ -704,8 +851,28 @@ impl Backend for GatewayBackend {
         Box::pin(async move { self.finish_control(&thread, &id, completed).await })
     }
 
-    fn control_watch(&self, wake: Arc<tokio::sync::Notify>) -> BoxFuture<'_, Result<()>> {
-        Box::pin(async move { self.watch_control(&wake).await })
+    fn control_watch(&self, wakes: Wakes) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move { self.watch_control(&wakes).await })
+    }
+
+    fn link_access(&self) -> Option<super::LinkAccess> {
+        self.access()
+    }
+
+    fn link_sign(&self, message: &[u8]) -> Option<[u8; 64]> {
+        self.sign_link(message)
+    }
+
+    fn link_device(&self) -> BoxFuture<'_, Result<String>> {
+        Box::pin(async move { self.me_cached().await })
+    }
+
+    fn link_phone<'a>(&'a self, device: &'a str, source: Option<&'a str>) -> BoxFuture<'a, Option<[u8; 32]>> {
+        Box::pin(self.phone_key(device, source))
+    }
+
+    fn link_peers(&self, linked: bool) {
+        self.cache.linked(linked);
     }
 
     fn identity(&self) -> &Identity {
@@ -718,11 +885,7 @@ impl Backend for GatewayBackend {
 
     fn policy(&self) -> BoxFuture<'_, Result<Policy>> {
         Box::pin(async move {
-            let settings = self
-                .client
-                .get("/v1/orgs/settings")
-                .await
-                .map_err(|error| refusal(&error))?;
+            let settings = self.org_settings().await?;
             Ok(Policy {
                 content: content_policy(&settings)?,
             })
@@ -774,6 +937,63 @@ impl Backend for GatewayBackend {
         })
     }
 
+    fn archives(&self) -> BoxFuture<'_, Result<Option<std::collections::HashMap<String, bool>>>> {
+        Box::pin(async move {
+            let mut archives = std::collections::HashMap::new();
+            let mut before: Option<String> = None;
+            for _ in 0..MAX_THREAD_PAGES {
+                let mut path = format!("/v1/threads?archived=include&limit={THREAD_PAGE}");
+                if let Some(before) = &before {
+                    path.push_str(&format!("&before={before}"));
+                }
+                let page = self.client.get(&path).await.map_err(|error| refusal(&error))?;
+                let Some((threads, next)) = archive_page(&page)? else {
+                    return Ok(None);
+                };
+                archives.extend(threads);
+                match next {
+                    Some(next) => before = Some(next),
+                    None => break,
+                }
+            }
+            Ok(Some(archives))
+        })
+    }
+
+    fn set_archived(&self, thread: &str, archived: bool) -> BoxFuture<'_, Result<()>> {
+        let path = thread_path(thread).map(|thread| format!("/v1/threads/{thread}/archived"));
+        Box::pin(async move {
+            self.client
+                .put(&path?, json!({ "archived": archived }))
+                .await
+                .map_err(|error| refusal(&error))?;
+            Ok(())
+        })
+    }
+
+    fn set_private(&self, thread: &str) -> BoxFuture<'_, Result<()>> {
+        let path = thread_path(thread).map(|thread| format!("/v1/threads/{thread}/private"));
+        Box::pin(async move {
+            self.client
+                .put(&path?, json!({ "private": true }))
+                .await
+                .map_err(|error| refusal(&error))?;
+            Ok(())
+        })
+    }
+
+    fn deleted(&self, thread: &str) -> BoxFuture<'_, Result<bool>> {
+        let path = thread_path(thread).map(|thread| format!("/v1/threads/{thread}"));
+        Box::pin(async move {
+            match self.client.get(&path?).await {
+                Ok(_) => Ok(false),
+                Err(error) if deleted_there(&error) => Ok(true),
+                Err(error) if not_found(&error) => Ok(false),
+                Err(error) => Err(refusal(&error)),
+            }
+        })
+    }
+
     fn delete(&self, thread: &str) -> BoxFuture<'_, Result<()>> {
         let thread = thread_path(thread).map(str::to_string);
         Box::pin(async move {
@@ -795,6 +1015,28 @@ mod tests {
     use crate::event::SessionAgent;
     use crate::session_sync::{Status, Usage};
     use nexus_client::{CoreError, Transport};
+
+    #[test]
+    fn an_archive_page_reads_each_thread_and_the_next_page_and_an_older_gateway_reads_as_none() {
+        let next = "0190a000-0000-7000-8000-000000000002";
+        let page = json!({
+            "threads": [{ "threadId": "a", "archived": true }, { "threadId": "b", "archived": false }],
+            "nextBefore": next,
+        });
+        assert_eq!(
+            archive_page(&page),
+            Ok(Some((vec![("a".into(), true), ("b".into(), false)], Some(next.into()))))
+        );
+        let last = json!({ "threads": [], "nextBefore": null });
+        assert_eq!(archive_page(&last), Ok(Some((vec![], None))));
+        // A Gateway from before archives does not say: nothing is read as brought back.
+        let older = json!({ "threads": [{ "threadId": "a", "archived": true }, { "threadId": "b" }] });
+        assert_eq!(archive_page(&older), Ok(None));
+        // A cursor that is not a thread id never goes in a path.
+        let odd = json!({ "threads": [], "nextBefore": "x&scope=team" });
+        assert_eq!(archive_page(&odd), Err(INVALID_THREAD));
+        assert_eq!(archive_page(&json!({})), Err(INVALID_ANSWER));
+    }
 
     fn event(epoch: Option<u64>, sealed: Option<&[u8]>) -> Event {
         Event {
@@ -867,6 +1109,9 @@ mod tests {
         );
         assert!(not_found(&core(404, "thread_not_found")));
         assert!(!not_found(&core(410, "thread_deleted")));
+        assert!(deleted_there(&core(410, "thread_deleted")));
+        assert!(!deleted_there(&core(404, "thread_not_found")));
+        assert!(!deleted_there(&core(410, "other")));
     }
 
     #[test]

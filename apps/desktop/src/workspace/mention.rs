@@ -1,12 +1,16 @@
 //! Mentions in a Code session's composer, as the Nexus app's (`file-mentions.ts`, `mentions.ts`,
-//! `mention-menu.tsx`): "@" (at the start or after a space) lists other sessions, then the folder's files; "#" (or "!",
-//! GitLab's sign) lists the repository's open pull requests. The words after the sign narrow the list. Up and Down
-//! move, Enter or Tab or a click puts the pick in place of what was typed, Esc closes the menu for that text. The rows
-//! are drawn by the slash menu's popup (`slash.rs` `render_menu`), so all three menus look and behave the same.
+//! `mention-menu.tsx`): "@" (at the start or after a space) lists other sessions, each with its state, project and
+//! age, then the folder's files and folders in one list (`mention_files.rs`); "#" (or "!", GitLab's sign) lists the
+//! repository's open pull requests. The words after the sign narrow the list. Up and Down move, Enter or a click puts
+//! the pick in place of what was typed, Tab on a folder lists what it holds instead, Esc closes the menu for that
+//! text. While a folder's files are read the menu shows still placeholder rows, and a word that matches nothing says
+//! so. The rows are drawn by the composer menus' popup (`composer_menu.rs`), so all three menus look and behave the
+//! same.
 //!
-//! A pick is plain text, as the Nexus app inserts it: `@src/app.ts` (`@"my notes.md"` with a space), a session as
-//! `[Fix the login](session:t_1a2b)`, a pull request as `#123` (`!123` on GitLab). The shared core reads the session
-//! links and numbers when the message is sent (nexus-workbench `mentions.rs`) and tells the agent what each one is.
+//! A pick is plain text, as the Nexus app inserts it: `@src/app.ts` (`@"my notes.md"` with a space), a folder as
+//! `@src/`, a session as `[Fix the login](session:t_1a2b)`, a pull request as `#123` (`!123` on GitLab). The shared
+//! core reads the session links and numbers when the message is sent (nexus-workbench `mentions.rs`) and tells the
+//! agent what each one is.
 //!
 //! The files come from nexus-workbench `files::list` (what git knows of, less what .gitignore hides, capped at 25k),
 //! read off the UI thread and kept per folder, with each path's lowercase made once, so typing ranks a big repository
@@ -28,10 +32,17 @@ use nexus_workbench::source_host::Host;
 use gpui_kit::component::input::TextareaState;
 
 use super::super::{View, Workspace};
-use super::{Glyph, MenuRow, render_menu};
-use crate::code::CodeSession;
+use super::{Glyph, MenuLook, MenuRow, RowKind, render_menu};
+use crate::code::{CodeSession, Status};
 use crate::file_icons::FileIcon;
 use crate::palette::Palette;
+
+#[path = "mention_files.rs"]
+mod files;
+use files::{Entry, MentionFiles, last_part, parent};
+
+#[path = "mention_pills.rs"]
+pub(in crate::workspace) mod pills;
 
 /// How many files the "@" menu lists (`MENU_LIMIT`).
 pub(in crate::workspace) const FILE_LIMIT: usize = 50;
@@ -180,6 +191,27 @@ pub(in crate::workspace) fn put_token<T: 'static>(
     cx: &mut Context<T>,
 ) {
     let text = input.read(cx).value();
+    if let Some(pill) = pills::token_of(token) {
+        let following = text[at.end..].chars().next().filter(|c| c.is_whitespace());
+        let after = at.start + token.len();
+        let put = input.update(cx, |state, cx| {
+            if let Err(error) = state.replace_range_with_token(at.start..at.end, pill, window, cx) {
+                log::warn!("mention pill not inserted: {error}");
+                return false;
+            }
+            state.set_selected_range(after..after, cx);
+            if following.is_none() {
+                state.replace(" ".to_string(), window, cx);
+            }
+            let caret = after + following.map_or(1, char::len_utf8);
+            state.set_selected_range(caret..caret, cx);
+            state.focus(window, cx);
+            true
+        });
+        if put {
+            return;
+        }
+    }
     let (next, caret) = insert_token(&text, at, token);
     let inserted = next[at.start..next.len() - (text.len() - at.end)].to_string();
     input.update(cx, |state, cx| {
@@ -245,6 +277,40 @@ fn score_from(chars: &[char], lower: &[char], query: &[char], start: usize) -> O
     Some(score)
 }
 
+/// How well `path` (`lower`, its lowercase) matches `q` (lowercase), or None: the tiers [`rank_files`] says. A
+/// folder's path ends in a slash; its name is its last part.
+fn score(path: &str, lower: &str, q: &str) -> Option<f64> {
+    let name = last_part(lower);
+    if q.is_empty() {
+        Some(0.)
+    } else if name == q {
+        Some(5000.)
+    } else if name.starts_with(q) {
+        Some(4000.)
+    } else if name.contains(q) {
+        Some(3000.)
+    } else if let Some(at) = lower.find(q) {
+        Some(2000. - lower[..at].chars().count() as f64 / 100.)
+    } else if lower.contains(q.chars().next().unwrap_or_default()) {
+        // Capped, so a long query never lifts a scattered match above one that contains it.
+        fuzzy_score(path.strip_suffix('/').unwrap_or(path), q).map(|score| score.min(1999.))
+    } else {
+        None
+    }
+}
+
+/// Best score first; then shallower, then shorter paths (a folder's without its slash), then alphabetical order.
+fn rank_order(a: (f64, &str), b: (f64, &str)) -> std::cmp::Ordering {
+    let (pa, pb) = (
+        a.1.strip_suffix('/').unwrap_or(a.1),
+        b.1.strip_suffix('/').unwrap_or(b.1),
+    );
+    b.0.total_cmp(&a.0)
+        .then_with(|| pa.matches('/').count().cmp(&pb.matches('/').count()))
+        .then_with(|| pa.chars().count().cmp(&pb.chars().count()))
+        .then_with(|| pa.cmp(pb))
+}
+
 /// The files that match `query`, best first, at most `limit` (`rankFiles`). Case aside: a name that is the query, then
 /// names that start with it, names that contain it, paths that contain it (earlier is better), and last paths that
 /// hold its letters in order. Inside a tier, shallower and shorter paths win, then alphabetical order. Nothing typed:
@@ -253,35 +319,12 @@ pub(in crate::workspace) fn rank_files(index: &FileIndex, query: &str, limit: us
     let q = query.to_lowercase();
     let mut scored: Vec<(f64, usize)> = Vec::new();
     for (ix, lower) in index.lower.iter().enumerate() {
-        let name = &lower[lower.rfind('/').map_or(0, |slash| slash + 1)..];
-        let score = if q.is_empty() {
-            Some(0.)
-        } else if name == q {
-            Some(5000.)
-        } else if name.starts_with(&q) {
-            Some(4000.)
-        } else if name.contains(&q) {
-            Some(3000.)
-        } else if let Some(at) = lower.find(&q) {
-            Some(2000. - lower[..at].chars().count() as f64 / 100.)
-        } else if lower.contains(q.chars().next().unwrap_or_default()) {
-            // Capped, so a long query never lifts a scattered match above one that contains it.
-            fuzzy_score(&index.paths[ix], &q).map(|score| score.min(1999.))
-        } else {
-            None
-        };
-        if let Some(score) = score {
+        if let Some(score) = score(&index.paths[ix], lower, &q) {
             scored.push((score, ix));
         }
     }
     let paths = &index.paths;
-    let order = |a: &(f64, usize), b: &(f64, usize)| {
-        let (pa, pb) = (&paths[a.1], &paths[b.1]);
-        b.0.total_cmp(&a.0)
-            .then_with(|| pa.matches('/').count().cmp(&pb.matches('/').count()))
-            .then_with(|| pa.chars().count().cmp(&pb.chars().count()))
-            .then_with(|| pa.cmp(pb))
-    };
+    let order = |a: &(f64, usize), b: &(f64, usize)| rank_order((a.0, &paths[a.1]), (b.0, &paths[b.1]));
     // Only the best `limit` are put in order: nothing typed in a 25k-file folder sorts 50, not 25k.
     if scored.len() > limit {
         scored.select_nth_unstable_by(limit, order);
@@ -325,6 +368,59 @@ pub(in crate::workspace) fn rank_sessions<'a>(
     scored.into_iter().take(limit).map(|(_, session)| session).collect()
 }
 
+/// The sessions part of the "@" menu: [`rank_sessions`], each with its state, its project's name and its age at
+/// `now_ms`.
+pub(in crate::workspace) fn session_rows(
+    sessions: &[(&CodeSession, &str)],
+    query: &str,
+    self_id: Option<&str>,
+    now_ms: i64,
+) -> Vec<Choice> {
+    rank_sessions(sessions.iter().map(|(session, _)| *session), query, self_id)
+        .into_iter()
+        .map(|session| {
+            let project = sessions
+                .iter()
+                .find(|(listed, _)| std::ptr::eq(*listed, session))
+                .map_or("", |(_, project)| project);
+            Choice {
+                hint: project.into(),
+                end: crate::code::age(session.updated_at, now_ms),
+                token: session_link(&session.id, &session.title),
+                status: Some(session.status),
+                ..Choice::row(Kind::Session, session.title.clone())
+            }
+        })
+        .collect()
+}
+
+/// How many still rows stand for the files while they are read.
+const LOADING_ROWS: usize = 3;
+
+/// The files part of the "@" menu for `query`: files and folders ranked together. A query that names a folder and
+/// ends in a slash lists that folder ("This folder" first, to insert it whole), then what it holds. While `files` is
+/// None (being read) it is [`LOADING_ROWS`] placeholders; when nothing matches a typed query, one note that says so in
+/// `place`, the folder's name.
+pub(in crate::workspace) fn file_rows(files: Option<&MentionFiles>, query: &str, place: &str) -> Vec<Choice> {
+    let Some(files) = files else {
+        return (0..LOADING_ROWS).map(|_| Choice::row(Kind::Loading, "")).collect();
+    };
+    let rows: Vec<Choice> = match files.folder(query) {
+        Some(folder) => std::iter::once(Choice {
+            end: files_label(files.count(folder)),
+            token: mention_text(folder),
+            ..Choice::row(Kind::Folder, "This folder")
+        })
+        .chain(files.children(folder, FILE_LIMIT).into_iter().map(Choice::entry))
+        .collect(),
+        None => files.rank(query, FILE_LIMIT).into_iter().map(Choice::entry).collect(),
+    };
+    if rows.is_empty() && !query.is_empty() {
+        return vec![Choice::row(Kind::Note, no_match(query, place))];
+    }
+    rows
+}
+
 /// The pull requests the "#" menu offers (`rankPullRequests`): digits match the number's start (`#12` finds 12 and
 /// 123), words the title or the branch. The list's own order (newest first) is kept.
 pub(in crate::workspace) fn rank_pull_requests<'a>(
@@ -351,7 +447,27 @@ pub(in crate::workspace) fn rank_pull_requests<'a>(
 pub(in crate::workspace) enum Kind {
     Session,
     File,
+    Folder,
     PullRequest,
+    /// Why the list is empty: not a pick.
+    Note,
+    /// A still row while the folder's files are read: not a pick.
+    Loading,
+}
+
+impl Kind {
+    pub(in crate::workspace) fn pickable(self) -> bool {
+        !matches!(self, Kind::Note | Kind::Loading)
+    }
+
+    /// The group the row shows under: files and folders share one.
+    fn group(self) -> &'static str {
+        match self {
+            Kind::Session => "Sessions",
+            Kind::File | Kind::Folder | Kind::Note | Kind::Loading => "Files",
+            Kind::PullRequest => "Pull requests",
+        }
+    }
 }
 
 /// One row of the menu, and what a pick puts in the message.
@@ -359,9 +475,91 @@ pub(in crate::workspace) enum Kind {
 pub(in crate::workspace) struct Choice {
     pub kind: Kind,
     pub name: String,
-    /// Dimmed after the name: a file's folder, a pull request's title. A session's shows none.
+    /// Dimmed after the name: a file's or folder's own folder, a session's project, a pull request's title.
     pub hint: String,
+    /// After the hint: a session's age, a folder's file count.
+    pub end: String,
     pub token: String,
+    /// What Tab puts in place of the query instead of `token`: a folder's `@path/`, to list what it holds.
+    pub open: Option<String>,
+    /// A session's state, drawn as its dot.
+    pub status: Option<Status>,
+}
+
+impl Choice {
+    fn row(kind: Kind, name: impl Into<String>) -> Choice {
+        Choice {
+            kind,
+            name: name.into(),
+            hint: String::new(),
+            end: String::new(),
+            token: String::new(),
+            open: None,
+            status: None,
+        }
+    }
+
+    fn file(path: &str) -> Choice {
+        Choice {
+            hint: parent(path).trim_end_matches('/').into(),
+            token: mention_text(path),
+            ..Choice::row(Kind::File, last_part(path))
+        }
+    }
+
+    /// A folder (`path` with its slash) that holds `files`. Tab opens it, unless its path has a space: a quoted
+    /// mention is not a query.
+    fn folder(path: &str, files: usize) -> Choice {
+        Choice {
+            hint: parent(path).trim_end_matches('/').into(),
+            end: files_label(files),
+            token: mention_text(path),
+            open: (!path.chars().any(char::is_whitespace)).then(|| format!("@{path}")),
+            ..Choice::row(Kind::Folder, format!("{}/", last_part(path)))
+        }
+    }
+
+    fn entry(entry: Entry) -> Choice {
+        match entry {
+            Entry::File(path) => Choice::file(&path),
+            Entry::Folder(path, files) => Choice::folder(&path, files),
+        }
+    }
+}
+
+/// "1 file", "412 files".
+pub(in crate::workspace) fn files_label(files: usize) -> String {
+    if files == 1 {
+        "1 file".into()
+    } else {
+        format!("{files} files")
+    }
+}
+
+/// What the menu says when nothing matches `query` in the folder named `folder`.
+pub(in crate::workspace) fn no_match(query: &str, folder: &str) -> String {
+    format!("Nothing named “{query}” in {folder}. Type a path from the folder’s top, or press Esc.")
+}
+
+/// What Enter (`tab` false) or Tab does with the highlighted row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::workspace) enum Pick {
+    /// Put this in place of the query, and a space.
+    Insert(String),
+    /// Put this in place of the query, and keep the menu open on it: a folder's contents.
+    Open(String),
+}
+
+/// What `tab` or Enter does with `choice`: Tab opens a folder, any other key or row inserts. None for a row that is
+/// not a pick.
+pub(in crate::workspace) fn pick_of(choice: &Choice, tab: bool) -> Option<Pick> {
+    if !choice.kind.pickable() {
+        return None;
+    }
+    Some(match (&choice.open, tab) {
+        (Some(open), true) => Pick::Open(open.clone()),
+        _ => Pick::Insert(choice.token.clone()),
+    })
 }
 
 /// A folder's list, and when it was read.
@@ -378,7 +576,7 @@ pub(in crate::workspace) struct MentionState {
     key: Option<(usize, String)>,
     /// The composer's text when Esc closed the menu, or a pick filled it.
     dismissed: RefCell<Option<String>>,
-    files: RefCell<HashMap<PathBuf, Loaded<Arc<FileIndex>>>>,
+    files: RefCell<HashMap<PathBuf, Loaded<Arc<MentionFiles>>>>,
     prs: RefCell<HashMap<PathBuf, Loaded<Arc<Vec<PullRequestInfo>>>>>,
     /// Folders being read now, files and pull requests apart.
     loading: RefCell<HashSet<(PathBuf, bool)>>,
@@ -413,14 +611,14 @@ impl MentionState {
 
     /// The menu's query and rows for `text` with the caret at `caret`: an "@" or "#" word there, not dismissed, not
     /// under a selection, in a composer with a folder (`folder`), with something to list. `sessions` are the ones "@"
-    /// may name; `self_id` is the composer's own session, which it never lists.
+    /// may name, each with its project's name; `self_id` is the composer's own session, which it never lists.
     pub(in crate::workspace) fn matches<'a>(
         &self,
         text: &str,
         caret: usize,
         selected: bool,
         folder: impl FnOnce() -> Option<PathBuf>,
-        sessions: impl FnOnce() -> Vec<&'a CodeSession>,
+        sessions: impl FnOnce() -> Vec<(&'a CodeSession, &'a str)>,
         self_id: Option<&str>,
     ) -> Option<(MentionQuery, Arc<Vec<Choice>>)> {
         let state = self;
@@ -464,32 +662,26 @@ impl MentionState {
                 for pr in rank_pull_requests(&list.value, &at.query) {
                     let number = request_ref(pr.host, pr.number);
                     rows.push(Choice {
-                        kind: Kind::PullRequest,
-                        name: number.clone(),
                         hint: pr.title.clone(),
-                        token: number,
+                        token: number.clone(),
+                        ..Choice::row(Kind::PullRequest, number)
                     });
                 }
             }
         } else {
-            for session in rank_sessions(sessions, &at.query, self_id) {
-                rows.push(Choice {
-                    kind: Kind::Session,
-                    name: session.title.clone(),
-                    hint: String::new(),
-                    token: session_link(&session.id, &session.title),
-                });
-            }
-            if let Some(index) = state.files.borrow().get(&folder) {
-                for path in rank_files(&index.value, &at.query, FILE_LIMIT) {
-                    let (folder, name) = path.rsplit_once('/').unwrap_or(("", &path));
-                    rows.push(Choice {
-                        kind: Kind::File,
-                        name: name.into(),
-                        hint: folder.into(),
-                        token: mention_text(&path),
-                    });
-                }
+            rows.extend(session_rows(&sessions, &at.query, self_id, crate::code::now_ms()));
+            let files = state.files.borrow();
+            let place = folder
+                .file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+            rows.extend(file_rows(
+                files.get(&folder).map(|loaded| &*loaded.value),
+                &at.query,
+                &place,
+            ));
+            // A session matched: the files' "nothing named" would only contradict it.
+            if rows.iter().any(|row| row.kind == Kind::Session) {
+                rows.retain(|row| row.kind != Kind::Note);
             }
         }
         let rows = Arc::new(rows);
@@ -550,7 +742,7 @@ impl MentionState {
                     let files = nexus_workbench::files::list(&dir)
                         .map(|list| list.files)
                         .unwrap_or_default();
-                    FileIndex::new(files)
+                    MentionFiles::new(files)
                 });
                 cx.spawn(async move |this, cx| {
                     let index = read.await;
@@ -572,25 +764,26 @@ impl MentionState {
         }
     }
 
-    /// The highlighted row for the mention `at`: another starts again at the top.
-    pub(in crate::workspace) fn active_for(&self, at: &MentionQuery, rows: usize) -> usize {
+    /// The highlighted row for the mention `at`: another starts again at the first pick.
+    pub(in crate::workspace) fn active_for(&self, at: &MentionQuery, rows: &[Choice]) -> usize {
         if self.key.as_ref() == Some(&(at.start, at.query.clone())) {
-            self.active.min(rows.saturating_sub(1))
+            self.active.min(rows.len().saturating_sub(1))
         } else {
-            0
+            rows.iter().position(|row| row.kind.pickable()).unwrap_or(0)
         }
     }
 
-    /// Up or Down: the next row, wrapping, scrolled into view.
+    /// Up or Down: the next pick, wrapping, scrolled into view. Notes and placeholders are passed over.
     pub(in crate::workspace) fn step(&mut self, at: MentionQuery, rows: &[Choice], down: bool) {
-        let active = self.active_for(&at, rows.len());
-        self.active = if down {
-            (active + 1) % rows.len()
-        } else {
-            (active + rows.len() - 1) % rows.len()
-        };
+        let active = self.active_for(&at, rows);
+        self.active = next_pick(rows, active, down);
         self.key = Some((at.start, at.query));
         self.scroll.scroll_to_item(row_child(rows, self.active));
+    }
+
+    /// What Enter (`tab` false) or Tab does with the highlighted row of `rows`.
+    pub(in crate::workspace) fn pick_active(&self, at: &MentionQuery, rows: &[Choice], tab: bool) -> Option<Pick> {
+        pick_of(rows.get(self.active_for(at, rows))?, tab)
     }
 
     /// Esc: the menu stays closed while the text is `text`.
@@ -609,29 +802,77 @@ impl MentionState {
     }
 }
 
-/// The mention menu's rows as the popup draws them: a group header over each kind, then a glyph, the name and the
-/// dimmed hint.
-pub(in crate::workspace) fn menu_rows(rows: &[Choice]) -> Vec<MenuRow> {
+/// The name's bytes that match the typed word, case aside: the query's last part (after its last slash), where it
+/// first appears in the name. None when the cases change the name's length (no byte offsets to share).
+pub(in crate::workspace) fn name_marks(name: &str, query: &str) -> Vec<std::ops::Range<usize>> {
+    let needle = query.rsplit('/').next().unwrap_or_default().to_lowercase();
+    let lower = name.to_lowercase();
+    if needle.is_empty() || lower.len() != name.len() {
+        return Vec::new();
+    }
+    lower
+        .find(&needle)
+        .map(|at| at..at + needle.len())
+        .into_iter()
+        .collect()
+}
+
+/// The mention menu's rows as the popup draws them: a group header over each group (files and folders share one),
+/// then a glyph, the name with the letters `query` matched, the dimmed hint and the end mark.
+pub(in crate::workspace) fn menu_rows(rows: &[Choice], query: &str) -> Vec<MenuRow> {
     rows.iter()
         .map(|choice| {
-            let (group, icon) = match choice.kind {
-                Kind::Session => ("Sessions", Lucide::MessageSquare.into()),
+            let icon = match choice.kind {
+                Kind::Session => choice.status.map_or(Lucide::MessageSquare.into(), Glyph::Status),
                 // The file's type icon. Its hint is its folder, so the folder can pick it (`.config/…`).
-                Kind::File => (
-                    "Files",
-                    Glyph::File(FileIcon::file(&format!("{}/{}", choice.hint, choice.name))),
-                ),
-                Kind::PullRequest => ("Pull requests", Lucide::GitFork.into()),
+                Kind::File => Glyph::File(FileIcon::file(&format!("{}/{}", choice.hint, choice.name))),
+                Kind::Folder => Glyph::File(FileIcon::folder(&choice.name, false)),
+                Kind::PullRequest => Lucide::GitFork.into(),
+                Kind::Note | Kind::Loading => Glyph::None,
+            };
+            let kind = match choice.kind {
+                Kind::Note => RowKind::Note,
+                Kind::Loading => RowKind::Placeholder,
+                _ => RowKind::Pick,
+            };
+            let marks = match choice.kind {
+                Kind::Session | Kind::File | Kind::Folder => name_marks(&choice.name, query),
+                _ => Vec::new(),
             };
             MenuRow {
-                group,
+                group: choice.kind.group(),
                 icon,
                 name: choice.name.clone().into(),
+                marks,
                 hint: choice.hint.clone().into(),
+                end: choice.end.clone().into(),
+                opens: choice.open.is_some(),
                 dim: false,
+                kind,
             }
         })
         .collect()
+}
+
+/// Put `pick` in place of the mention `at` in `input`: a token and a space, or a folder's path to list what it holds
+/// (no space, so the menu stays open on it).
+pub(in crate::workspace) fn put_pick<T: 'static>(
+    input: &Entity<TextareaState>,
+    at: &MentionQuery,
+    pick: &Pick,
+    window: &mut Window,
+    cx: &mut Context<T>,
+) {
+    match pick {
+        Pick::Insert(token) => put_token(input, at, token, window, cx),
+        Pick::Open(path) => input.update(cx, |state, cx| {
+            state.set_selected_range(at.start..at.end, cx);
+            state.replace(path.clone(), window, cx);
+            let caret = at.start + path.len();
+            state.set_selected_range(caret..caret, cx);
+            state.focus(window, cx);
+        }),
+    }
 }
 
 impl Workspace {
@@ -640,9 +881,57 @@ impl Workspace {
         self.code.as_ref()?.folder(id).ok().map(|folder| folder.path)
     }
 
-    /// The sessions "@" may name: every project's.
-    pub(in crate::workspace) fn mention_sessions(&self) -> Vec<&CodeSession> {
-        self.projects.iter().flat_map(|project| &project.sessions).collect()
+    /// The sessions "@" may name: every project's, each with its project's name.
+    pub(in crate::workspace) fn mention_sessions(&self) -> Vec<(&CodeSession, &str)> {
+        self.projects
+            .iter()
+            .flat_map(|project| project.sessions.iter().map(|session| (session, project.name.as_str())))
+            .collect()
+    }
+
+    /// A mentioned session's state and project, for its pill.
+    pub(in crate::workspace) fn mention_status(&self, id: &str) -> Option<(Status, String)> {
+        self.projects.iter().find_map(|project| {
+            let session = project.sessions.iter().find(|session| session.id == id)?;
+            Some((session.status, project.name.clone()))
+        })
+    }
+
+    /// Open what a clicked pill names: the session, the file in Files, or the Files tool for a folder.
+    pub(in crate::workspace) fn open_mention(
+        &mut self,
+        mentioned: &pills::Mentioned,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match mentioned {
+            pills::Mentioned::Session(id) => self.open_code(id, window, cx),
+            pills::Mentioned::File(path) => self.open_in_files(path.clone(), None, window, cx),
+            pills::Mentioned::Folder(_) => self.pick_tool(super::super::side_pane::Tool::Files, window, cx),
+        }
+    }
+
+    /// A composer text box that draws its mentions as pills: hovered, a pill says what it names; clicked, it opens it.
+    pub(in crate::workspace) fn pill_textarea(
+        textarea: gpui_kit::component::input::Textarea,
+        workspace: WeakEntity<Workspace>,
+    ) -> gpui_kit::component::input::Textarea {
+        let read = workspace.clone();
+        textarea
+            .token(move |context, _, cx| {
+                let read = read.clone();
+                pills::pill(
+                    context,
+                    move |id, cx| read.upgrade().and_then(|this| this.read(cx).mention_status(id)),
+                    cx,
+                )
+            })
+            .on_token_click(move |event, window, cx| {
+                let Some(mentioned) = pills::Mentioned::of(event.token()) else {
+                    return;
+                };
+                let _ = workspace.update(cx, |this, cx| this.open_mention(&mentioned, window, cx));
+            })
     }
 
     /// The folder whose files and pull requests the composer on screen mentions: the open session's, or the new
@@ -662,7 +951,7 @@ impl Workspace {
     /// The menu's query and rows while it is open: a Code composer, focused, the slash menu closed, an "@" or "#" word
     /// at the caret, not dismissed, with something to list.
     pub(in crate::workspace) fn mention_matches(&self, cx: &App) -> Option<(MentionQuery, Arc<Vec<Choice>>)> {
-        if !self.composer.focused
+        if !self.composer.state(cx).focused
             || !matches!(self.view, View::Code(_) | View::NewCode)
             || self.slash_matches(cx).is_some()
         {
@@ -689,11 +978,7 @@ impl Workspace {
             .load_wanted(cx, |this: &Workspace| &this.slash.mention);
     }
 
-    fn mention_active(&self, at: &MentionQuery, rows: usize) -> usize {
-        self.slash.mention.active_for(at, rows)
-    }
-
-    /// Up or Down while the menu is open: the next row, wrapping. False when it is closed.
+    /// Up or Down while the menu is open: the next pick, wrapping. False when it is closed.
     pub(in crate::workspace) fn mention_move(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
         let Some((at, rows)) = self.mention_matches(cx) else {
             return false;
@@ -715,25 +1000,34 @@ impl Workspace {
         true
     }
 
-    /// Enter or Tab while the menu is open: the highlighted row goes in the message.
-    pub(in crate::workspace) fn mention_pick_active(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Enter (`tab` false) or Tab while the menu is open: the highlighted row goes in the message, or Tab opens the
+    /// highlighted folder. False when the menu is closed or shows no pick, so the key keeps its meaning.
+    pub(in crate::workspace) fn mention_pick_active(
+        &mut self,
+        tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some((at, rows)) = self.mention_matches(cx) else {
             return false;
         };
-        let token = rows[self.mention_active(&at, rows.len())].token.clone();
-        self.mention_pick(&at, &token, window, cx);
+        let Some(pick) = self.slash.mention.pick_active(&at, &rows, tab) else {
+            return false;
+        };
+        self.mention_pick(&at, &pick, window, cx);
         true
     }
 
-    /// Put `token` in place of the mention `at`, a space after it, and the caret after that.
-    fn mention_pick(&mut self, at: &MentionQuery, token: &str, window: &mut Window, cx: &mut Context<Self>) {
-        put_token(&self.composer.text, at, token, window, cx);
-        self.composer.empty = false;
+    /// Put `pick` in place of the mention `at` (`put_pick`).
+    fn mention_pick(&mut self, at: &MentionQuery, pick: &Pick, window: &mut Window, cx: &mut Context<Self>) {
+        put_pick(&self.composer.text, at, pick, window, cx);
+        self.composer.edit(cx, |composer, _| composer.empty = false);
         self.slash.mention.picked();
         cx.notify();
     }
 
-    /// The menu, as the slash menu's: a group header over each kind, then a glyph, the name and the dimmed hint.
+    /// The menu, as the slash menu's: a group header over each group, then a glyph, the name, the dimmed hint and the
+    /// end mark, and a footer that names the keys.
     pub(in crate::workspace) fn render_mention_menu(
         &self,
         below: bool,
@@ -744,7 +1038,7 @@ impl Workspace {
         self.load_wanted(cx);
         let shown = open
             .as_ref()
-            .map(|(at, rows)| (menu_rows(rows), self.mention_active(at, rows.len())));
+            .map(|(at, rows)| (menu_rows(rows, &at.query), self.slash.mention.active_for(at, rows)));
         // A closed menu leaves with the rows it showed last (`motion::presence_of`); it takes no picks then.
         let (phase, (menu_rows, active)) = crate::motion::presence_of("mention-menu", shown, cx)?;
         Some(render_menu(
@@ -755,11 +1049,12 @@ impl Workspace {
             below,
             phase,
             palette,
+            MenuLook::MENTION,
             move |this: &mut Workspace, ix, window, cx| {
                 if let Some((at, picks)) = &open
-                    && let Some(choice) = picks.get(ix)
+                    && let Some(pick) = picks.get(ix).and_then(|choice| pick_of(choice, false))
                 {
-                    this.mention_pick(at, &choice.token, window, cx);
+                    this.mention_pick(at, &pick, window, cx);
                 }
             },
             cx,
@@ -769,230 +1064,24 @@ impl Workspace {
 
 /// The child index of row `active` in the menu's list, its group headers counted.
 fn row_child(rows: &[Choice], active: usize) -> usize {
-    super::menu_row_child(rows.iter().map(|row| row.kind), active)
+    super::menu_row_child(rows.iter().map(|row| row.kind.group()), active)
+}
+
+/// The pick after (or before) `active` in `rows`, wrapping; `active` itself when it is the only one.
+pub(in crate::workspace) fn next_pick(rows: &[Choice], active: usize, down: bool) -> usize {
+    let len = rows.len();
+    (1..=len)
+        .map(|step| {
+            if down {
+                (active + step) % len
+            } else {
+                (active + len * 2 - step) % len
+            }
+        })
+        .find(|&ix| rows[ix].kind.pickable())
+        .unwrap_or(active)
 }
 
 #[cfg(test)]
-mod tests {
-    // Named, not `super::*`: GPUI's prelude has a `test` attribute of its own.
-    use super::{
-        CodeSession, FILE_LIMIT, FileIndex, Host, MentionQuery, PullRequestInfo, fuzzy_score, insert_token,
-        mention_query, mention_text, pull_request_query, rank_files, rank_pull_requests, rank_sessions, request_ref,
-        session_link,
-    };
-    use std::sync::Arc;
-    use std::time::{Duration, Instant};
-
-    fn index(paths: &[&str]) -> FileIndex {
-        FileIndex::new(Arc::new(paths.iter().map(|path| path.to_string()).collect()))
-    }
-
-    #[test]
-    fn at_opens_at_a_word_start_only() {
-        assert_eq!(
-            mention_query("see @src/a", 10),
-            Some(MentionQuery {
-                query: "src/a".into(),
-                start: 4,
-                end: 10
-            })
-        );
-        assert_eq!(mention_query("@", 1).map(|at| at.start), Some(0));
-        assert_eq!(mention_query("me@acme.test", 12), None);
-        assert_eq!(mention_query("@\"my no", 7), None);
-        assert_eq!(mention_query("@a b", 4), None);
-        // The caret mid-word ends the query there.
-        assert_eq!(mention_query("@compo", 3).map(|at| at.query), Some("co".into()));
-    }
-
-    #[test]
-    fn hash_takes_numbers_and_words() {
-        assert_eq!(pull_request_query("fix #12", 7).map(|at| at.query), Some("12".into()));
-        assert_eq!(pull_request_query("!login-fix", 10).map(|at| at.start), Some(0));
-        assert_eq!(pull_request_query("a#1", 3), None);
-        assert_eq!(pull_request_query("#!", 2), None);
-        assert_eq!(pull_request_query("# ", 2), None);
-    }
-
-    #[test]
-    fn picks_read_as_the_nexus_app_writes_them() {
-        assert_eq!(mention_text("src/app.ts"), "@src/app.ts");
-        assert_eq!(mention_text("docs/my notes.md"), "@\"docs/my notes.md\"");
-        assert_eq!(
-            session_link("t_1", "Fix [the] login\n(now)"),
-            "[Fix the login now](session:t_1)"
-        );
-        assert_eq!(session_link("t_2", " [] "), "[session](session:t_2)");
-        assert_eq!(request_ref(Host::GitHub, 12), "#12");
-        assert_eq!(request_ref(Host::GitLab, 12), "!12");
-        let at = mention_query("look @co now", 8).unwrap();
-        assert_eq!(
-            insert_token("look @co now", &at, "@composer.rs"),
-            ("look @composer.rs now".into(), 18)
-        );
-        let at = mention_query("@co", 3).unwrap();
-        assert_eq!(insert_token("@co", &at, "#1"), ("#1 ".into(), 3));
-    }
-
-    #[test]
-    fn names_beat_paths_and_paths_beat_scattered_letters() {
-        let files = index(&[
-            "src/workspace/composer.rs",
-            "src/composer/mod.rs",
-            "composer.rs",
-            "docs/my-composer-notes.md",
-            "src/code/mention_picker.rs",
-            "src/main.rs",
-        ]);
-        assert_eq!(
-            rank_files(&files, "composer.rs", 10),
-            ["composer.rs", "src/workspace/composer.rs", "src/composer/mod.rs"]
-        );
-        assert_eq!(
-            rank_files(&files, "comp", 10),
-            [
-                "composer.rs",
-                "src/workspace/composer.rs",
-                "docs/my-composer-notes.md",
-                "src/composer/mod.rs",
-                "src/code/mention_picker.rs"
-            ]
-        );
-        // No path holds "mepi" as typed; the fuzzy tier finds "mention_picker".
-        assert_eq!(rank_files(&files, "mepi", 10), ["src/code/mention_picker.rs"]);
-        // Case aside.
-        assert_eq!(rank_files(&files, "MAIN", 10), ["src/main.rs"]);
-    }
-
-    #[test]
-    fn nothing_typed_lists_the_top_of_the_folder_and_caps() {
-        let files = index(&["b/deep/x.rs", "z.rs", "a/y.rs", "a.rs"]);
-        assert_eq!(rank_files(&files, "", 3), ["a.rs", "z.rs", "a/y.rs"]);
-    }
-
-    #[test]
-    fn fuzzy_prefers_word_starts() {
-        let starts = fuzzy_score("src/new_code.rs", "nc").unwrap();
-        let middle = fuzzy_score("src/financial.rs", "nc").unwrap();
-        assert!(starts > middle, "{starts} vs {middle}");
-        assert_eq!(fuzzy_score("abc", "x"), None);
-        // A capital after a small letter starts a word too.
-        assert!(fuzzy_score("MentionMenu.tsx", "mm").unwrap() > fuzzy_score("mammoth.tsx", "mm").unwrap());
-    }
-
-    #[test]
-    fn a_big_folder_ranks_fast() {
-        let paths: Vec<String> = (0..25_000)
-            .map(|ix| format!("crates/part{}/src/module_{ix}/file_{}.rs", ix % 97, ix % 1013))
-            .collect();
-        let files = FileIndex::new(Arc::new(paths));
-        let started = Instant::now();
-        for query in ["", "f", "file_1", "mod5fil", "zzz"] {
-            assert!(rank_files(&files, query, FILE_LIMIT).len() <= FILE_LIMIT);
-        }
-        // Generous for debug builds on a busy CI machine; a release build takes a few milliseconds each.
-        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
-    }
-
-    fn session(id: &str, title: &str, updated_at: i64, archived: bool) -> CodeSession {
-        CodeSession {
-            saved_provider: false,
-            id: id.into(),
-            linked: None,
-            title: title.into(),
-            name: None,
-            status: crate::code::Status::Idle,
-            updated_at,
-            created_at: 0,
-            acted_at: 0,
-            agent: nexus_workbench::event::SessionAgent::Claude,
-            model: None,
-            mode: nexus_workbench::event::PermissionMode::Auto,
-            effort: None,
-            fast: false,
-            pinned: false,
-            branch: None,
-            snoozed_until: None,
-            settled: false,
-            archived,
-            machine: None,
-            limited: None,
-            interrupted: false,
-            live: false,
-            parent: None,
-            background: false,
-            background_busy: false,
-            background_work: vec![],
-            background_total: 0,
-            wake: None,
-            waits_on: vec![],
-            source: None,
-            has_worktree: false,
-            side_chat: false,
-            side_chats: Vec::new(),
-            compact: false,
-            orchestration: false,
-            at_depth_limit: false,
-            handoff_from: None,
-            agent_started: false,
-            crew: Default::default(),
-            start_choices: Vec::new(),
-            project_id: "p".into(),
-            pull_request: None,
-            review: false,
-            cost_usd: 0.0,
-            context: None,
-            pending: None,
-            account: None,
-            connection: None,
-            via: nexus_workbench::event::Via::Nexus,
-            activity: nexus_workbench::attention::Activity {
-                status: nexus_workbench::event::ThreadStatus::Idle,
-                updated_at,
-                listed_at: None,
-            },
-        }
-    }
-
-    #[test]
-    fn sessions_rank_by_title_then_recency() {
-        let sessions = [
-            session("a", "Fix the login", 1, false),
-            session("b", "Login page polish", 2, false),
-            session("c", "Relogin flow", 3, false),
-            session("d", "Login old", 9, true),
-            session("e", "Me", 10, false),
-        ];
-        let ids = |list: Vec<&CodeSession>| list.into_iter().map(|s| s.id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids(rank_sessions(&sessions, "login", Some("e"))), ["b", "a", "c"]);
-        // Nothing typed: the three last worked in, never this one or an archived one.
-        assert_eq!(ids(rank_sessions(&sessions, "", Some("e"))), ["c", "b", "a"]);
-    }
-
-    #[test]
-    fn pull_requests_match_numbers_by_start_and_words_anywhere() {
-        let pr = |number, title: &str, head: &str| PullRequestInfo {
-            number,
-            title: title.into(),
-            url: String::new(),
-            author: String::new(),
-            head: head.into(),
-            base: "main".into(),
-            host: Host::GitHub,
-        };
-        let prs = [
-            pr(123, "Fix login", "fix/login"),
-            pr(12, "Docs", "docs"),
-            pr(45, "Speed", "perf/12"),
-        ];
-        let numbers = |q| {
-            rank_pull_requests(&prs, q)
-                .into_iter()
-                .map(|pr| pr.number)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(numbers("12"), [123, 12]);
-        assert_eq!(numbers("perf"), [45]);
-        assert_eq!(numbers(""), [123, 12, 45]);
-    }
-}
+#[path = "mention_tests.rs"]
+mod tests;

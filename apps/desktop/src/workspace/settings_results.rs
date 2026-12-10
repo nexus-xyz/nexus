@@ -98,16 +98,16 @@ impl Workspace {
                 if selected == ix && self.settings.shell.results_selected.replace(Some(selected)) != Some(selected) {
                     let window = window.window_handle();
                     let reveal = anchor.clone();
-                    let epoch = self.navigation_epoch;
-                    let at = self.history_at;
+                    let epoch = self.journal.epoch;
+                    let at = self.journal.at;
                     let query = self.settings.shell.query.read(cx).value().to_string();
                     let weak = cx.weak_entity();
                     cx.defer(move |cx| {
                         let _ = window.update(cx, |_, window, cx| {
                             let current = weak.upgrade().is_some_and(|view| {
                                 view.read_with(cx, |view, cx| {
-                                    view.navigation_epoch == epoch
-                                        && view.history_at == at
+                                    view.journal.epoch == epoch
+                                        && view.journal.at == at
                                         && view.navigation_allowed()
                                         && matches!(view.view, View::Settings(_))
                                         && view.settings.shell.searching

@@ -26,7 +26,7 @@ fn parked_pages_rebind_to_frozen_owner_before_fresh_runner_readiness(cx: &mut Te
     let (fresh, cx) = fixture(cx, &probe);
     let window = fresh.update_in(cx, |workspace, window, cx| {
         install_source(workspace, &source.source(), &replacement_rpc);
-        workspace.browser_detach_runs = None;
+        workspace.returns.browser_runs = None;
         assert!(
             workspace.runs(THREAD).is_none(),
             "fresh runner genuinely has not arrived"
@@ -60,7 +60,7 @@ fn parked_pages_rebind_to_frozen_owner_before_fresh_runner_readiness(cx: &mut Te
         );
     });
     fresh.update_in(cx, |workspace, window, cx| {
-        workspace.browser_detach_runs = Some(replacement_rpc.runs(source.source()));
+        workspace.returns.browser_runs = Some(replacement_rpc.runs(source.source()));
         workspace.sync_side(window, cx);
     });
     cx.run_until_parked();
@@ -86,9 +86,13 @@ fn first_account_journal_adoption_preserves_return_until_real_render(cx: &mut Te
     let rpc = Rpc::default();
     let (page, page_probe) = crate::web::fixture_page(6403);
     let (primary, _, cx) = setup(cx, &probe, &source, &rpc, page);
-    let (account, proof) = primary.read_with(cx, |workspace, _| {
+    let (account, proof) = primary.read_with(cx, |workspace, cx| {
         (
-            workspace.org_scope.account.clone().expect("verified Account receipt"),
+            workspace
+                .org_scope
+                .account(cx)
+                .cloned()
+                .expect("verified Account receipt"),
             workspace
                 .gateway_account_authority
                 .clone()
@@ -108,10 +112,10 @@ fn first_account_journal_adoption_preserves_return_until_real_render(cx: &mut Te
                     let mut workspace = crate::workspace::gateway_chat::tests::fixture_model(window, cx, &fresh_probe);
                     install_source(&mut workspace, &source_desc, &fresh_rpc);
                     // Publish this fresh presentation before Account readiness, not with pre-seeded authority.
-                    workspace.org_scope.account = None;
+                    workspace.org_scope.put_account(None, cx);
                     workspace.terminal_identity = None;
                     workspace.gateway_account_authority = None;
-                    workspace.browser_detach_runs = None;
+                    workspace.returns.browser_runs = None;
                     workspace
                 })
             })
@@ -132,12 +136,12 @@ fn first_account_journal_adoption_preserves_return_until_real_render(cx: &mut Te
     cx.run_until_parked();
     assert_eq!(created.borrow().len(), 1);
     let (window, fresh) = created.borrow()[0].clone();
-    fresh.read_with(cx, |workspace, _| {
-        assert!(workspace.org_scope.account.is_none());
+    fresh.read_with(cx, |workspace, cx| {
+        assert!(workspace.org_scope.account(cx).is_none());
         assert!(workspace.terminal_identity.is_none());
         assert!(workspace.gateway_account_authority.is_none());
         assert!(
-            workspace.browser_return.is_some(),
+            workspace.returns.browser.is_some(),
             "real native Return queued before Account"
         );
     });
@@ -148,13 +152,13 @@ fn first_account_journal_adoption_preserves_return_until_real_render(cx: &mut Te
                 // Resource startup is deliberately excluded: it opens user stores and starts live Code services.
                 workspace.accept_navigation_identity(&account, cx);
                 workspace.gateway_account_authority = Some(proof);
-                workspace.org_scope.account = Some(account);
+                workspace.org_scope.put_account(Some(account), cx);
                 assert!(
                     workspace.restore_primary_terminals(window, cx),
                     "actual saved primary adopted"
                 );
                 assert!(
-                    workspace.browser_return.is_some(),
+                    workspace.returns.browser.is_some(),
                     "internal journal visit cannot cancel Return"
                 );
                 assert!(
@@ -175,7 +179,7 @@ fn first_account_journal_adoption_preserves_return_until_real_render(cx: &mut Te
     }
     fresh.read_with(cx, |workspace, _| {
         assert!(
-            workspace.browser_return.is_none(),
+            workspace.returns.browser.is_none(),
             "render applied the original Return ticket"
         );
         assert!(matches!(&workspace.view, crate::workspace::View::Code(view) if view.id == THREAD));
