@@ -13,7 +13,7 @@ use nexus_desktop_core::settings::Settings;
 use serde_json::Value;
 
 use super::locked;
-use crate::palette::Palette;
+use nexus_desktop_ui::palette::Palette;
 
 struct Current(OrgLocks);
 
@@ -47,7 +47,11 @@ pub fn effective(setting: LockedSetting, own: bool, cx: &App) -> bool {
 
 /// Whether a crash report goes without asking: the saved "Send crash and error reports", or the organization's lock.
 pub fn error_reports(cx: &App) -> bool {
-    effective(LockedSetting::CrashReports, crate::paths::error_reports(), cx)
+    effective(
+        LockedSetting::CrashReports,
+        nexus_desktop_services::paths::error_reports(),
+        cx,
+    )
 }
 
 /// Save "Send crash and error reports", unless the organization locked it: then nothing changes, and the error says
@@ -55,7 +59,7 @@ pub fn error_reports(cx: &App) -> bool {
 pub fn save_error_reports(on: bool, cx: &App) -> Result<(), String> {
     match lock(LockedSetting::CrashReports, cx) {
         Some(lock) => Err(lock.reason()),
-        None => crate::paths::save_error_reports(on),
+        None => nexus_desktop_services::paths::save_error_reports(on),
     }
 }
 

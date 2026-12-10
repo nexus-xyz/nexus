@@ -142,6 +142,7 @@ pub mod send_back;
 pub mod session_choice;
 pub mod session_name;
 pub mod session_notices;
+pub mod session_pulls;
 pub mod session_results;
 pub mod session_scope;
 pub mod session_share;
@@ -155,6 +156,7 @@ pub mod shell_pty;
 pub mod side_chat;
 pub mod snooze;
 pub mod source_host;
+mod start_timing;
 pub mod store;
 pub mod stream_snapshot;
 pub mod subagent;
@@ -3280,6 +3282,7 @@ impl Workbench {
             .project(&new.project_id)?
             .ok_or_else(|| "That project is no longer open.".to_string())?;
         let id = id.unwrap_or_else(|| format!("t_{}", short_id()));
+        start_timing::name(&id);
         // A crew's lead starting it: one level below the lead.
         let depth = match &new.parent {
             Some(link) => self.record(&link.thread_id)?.summary.depth + 1,
@@ -3289,6 +3292,7 @@ impl Workbench {
             Some(wanted) if new.provider.is_none() => Some(self.make_worktree(&project, &id, &new.text, wanted).await?),
             _ => None,
         };
+        start_timing::mark("worktree");
         self.check_creation_admission(guard.as_ref()).await?;
         let now = now_ms();
         let record = ThreadRecord {
@@ -3376,6 +3380,7 @@ impl Workbench {
         }
         self.register_session_sync(&id, sync_identity.as_ref());
         self.inner.host.emit(Emit::Thread(Box::new(record.summary.clone())));
+        start_timing::mark("saved");
         let outcome = async {
             // A new worktree's setup script runs first: the first message waits for it, without holding this up.
             let admitted = self.check_creation_admission(guard.as_ref()).await?;
@@ -4709,10 +4714,12 @@ impl Workbench {
         }
         // The worktree's setup script runs first (`setup`); the session may have changed while it ran.
         // Messages that waited leave in the order they came: each keeps its place until `start` has handed it over.
+        start_timing::mark("message");
         let (record, _in_line) = match self.wait_for_setup(thread_id).await {
             Some(place) => (self.record(thread_id)?, Some(place)),
             None => (record, None),
         };
+        start_timing::mark("setup");
         // Before the agent touches anything: what the folder looked like, for the first turn's diff. A session whose
         // agent ran before and has no refs was archived (that drops them): its folder now is a base for the next diff,
         // named apart (a letter after the number), and is never "before the first turn", which a fork would take for
@@ -4734,6 +4741,7 @@ impl Workbench {
             })
             .await;
         }
+        start_timing::mark("checkpoint");
         // Boxed: `start` is a large future, and every caller up to a phone's request would carry it inline.
         let started = Box::pin(self.start(record, say, user.seq, StartTurn::message(person), admitted_execution)).await;
         if started.is_ok()
@@ -5697,6 +5705,7 @@ impl Workbench {
             }
             Err(error) => return fail(self, UNSAVED.into(), Some(error)),
         }
+        start_timing::mark("prepare");
 
         // A stop that came in while the launch was being prepared wins over the launch failing: the session reads as
         // stopped either way, not as an error the person did not cause.
@@ -5756,6 +5765,7 @@ impl Workbench {
                 }
             }
         }
+        start_timing::mark("account");
         live.state().account_dir = request.account_dir.clone();
         let mut launch = match self.inner.host.launch(request).await {
             Ok(launch) => launch,
@@ -5767,6 +5777,7 @@ impl Workbench {
                 return fail(self, error, None);
             }
         };
+        start_timing::mark("launch");
         // OpenCode's limit on the project's own config (claude_trust.rs), over anything the host set.
         launch.spawn.env.extend(trust.env);
         let mut local_run = launch.local_run.take().map(|id| LocalRun {
@@ -5791,6 +5802,7 @@ impl Workbench {
             self.arm(&record, &live, &mut launch.spawn, &mut launch.session_mcp)
                 .await;
         }
+        start_timing::mark("arm");
         // OpenCode reads a mode's permission rules only as it starts (harness/opencode.rs).
         #[cfg(feature = "opencode")]
         if agent == SessionAgent::Opencode {
@@ -5898,6 +5910,7 @@ impl Workbench {
             self.end_unspawned(launch.nexus_session.clone()).await;
             return fail(self, error, None);
         }
+        start_timing::mark("payer check");
         if stopped(&live) {
             drop(local_run.take());
             return self
@@ -5945,6 +5958,7 @@ impl Workbench {
         } else {
             tied_spawn::spawn_tied(&launch.spawn)
         };
+        start_timing::mark("spawn");
         let mut child = match spawned {
             Ok(child) => {
                 if live.saved_provider

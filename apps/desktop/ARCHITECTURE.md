@@ -155,6 +155,7 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
    What the models took from the app now comes in as arguments: the agents' `PATH` getter for cloning, and the
    account's ids for the projects mode's key. The few reads only the app's tests use sit behind its `test-support`
    feature.
+   `plan_book` (the limits each login's plan reports) joined it later, at its old `crate::plan_book` path.
    The models still inside `Workspace` (`ChatList`, `ChatHead`, `ChatEntries`, `PlanProbe`, ...) join it as each one
    stops using app modules. A model's data types go with it. For example `ChatEntries` holds `transcript::Entry`, so
    `Entry` moves out of `workspace/transcript.rs` first.
@@ -184,6 +185,8 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
      small page in a web view. `main.rs` names it `crate::rich_text`. Its page files stay in `apps/desktop/rich-text/`.
    - `nexus-desktop-keep-awake` (`crates/nexus-desktop-keep-awake`): done. What holds the computer awake, and the OS
      inhibitor. `main.rs` names it `crate::keep_awake`. The app hands `start` a function that reads the servers' holds.
+   - `nexus-desktop-setup` (`crates/nexus-desktop-setup`): done. Setup lines: what blocks an action, its fix, and who
+     can fix it. `main.rs` names it `crate::setup` and sets where it reads the agents' `PATH` (`set_agent_path`).
 5. The binary keeps `main`, the windows, the tray and the thin `Workspace` shell.
 
 How each move ships:

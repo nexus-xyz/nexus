@@ -12,7 +12,7 @@ use super::access::{self, Decision, OrgAccess};
 use super::fix::{Ask, Fix};
 use super::line::SetupLine;
 use super::{FixKey, Fixer, state};
-use crate::palette::Palette;
+use nexus_desktop_ui::palette::Palette;
 
 /// The Ask button's height: a step under a page's 28 px controls, as it sits in a row's text.
 const PILL: f32 = 24.;
@@ -199,8 +199,8 @@ fn notice_ask(needs: &'static str, message: String, access: &OrgAccess) -> (Stri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pages::PageId;
     use core::prelude::v1::test;
+    use nexus_desktop_models::page_id::PageId;
     use serde_json::json;
 
     fn acme(permissions: &[&str]) -> OrgAccess {

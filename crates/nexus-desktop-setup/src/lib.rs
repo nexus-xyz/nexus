@@ -10,9 +10,9 @@
 #![allow(dead_code, unused_imports)]
 
 pub mod access;
-pub(crate) mod agent;
+pub mod agent;
 pub mod fix;
-pub(crate) mod github_cli;
+pub mod github_cli;
 pub mod line;
 pub mod locked;
 pub mod org_lock;
@@ -49,7 +49,7 @@ impl Fixer {
     }
 
     /// A fixer that does nothing: for a page's tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn inert() -> Self {
         Self::new(None, |_, _, _, _| {})
     }

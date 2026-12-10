@@ -6,7 +6,10 @@ mod context_fold;
 mod detail;
 mod environment;
 mod fact_parts;
+pub(super) use fact_parts::{DETAILS_INSET, fold_head};
+pub(super) use sections::Section;
 mod facts;
+mod session_fold;
 
 mod crew_status;
 mod crew_waiting;
@@ -21,6 +24,7 @@ pub(super) mod model;
 mod needs_card;
 mod render;
 mod rows;
+mod sections;
 mod side_chats;
 mod subsession_controls;
 use gpui_kit::component::text::TextViewState;
@@ -46,6 +50,10 @@ pub(super) struct AgentsTool {
     folds: Arc<std::sync::Mutex<CrewFolder>>,
     pub(super) summary: Option<ThreadSummary>,
     facts_open: std::collections::HashSet<&'static str>,
+    /// The sections the person folded or opened (`sections.rs`); the rest open by what they hold.
+    sections: std::collections::HashMap<sections::Section, bool>,
+    /// The mini map shows over the agents' tree: the Agents head's map button.
+    show_map: bool,
     side_chats: Vec<ThreadSummary>,
     /// When each side chat's title last changed while listed, for its row's motion (`motion::retitle`).
     side_chat_retitled: std::collections::HashMap<String, Instant>,
@@ -107,6 +115,8 @@ impl AgentsTool {
             folds: Arc::new(std::sync::Mutex::new(CrewFolder::new(provider))),
             summary: None,
             facts_open: Default::default(),
+            sections: Default::default(),
+            show_map: false,
             side_chats: vec![],
             side_chat_retitled: Default::default(),
             show_all_side_chats: false,
@@ -699,12 +709,31 @@ impl Workspace {
             }
         } else if ["up", "down", "home", "end"].contains(&key) {
             let rows = model::folded_rows(crew, state.show_finished, state.cursor.as_deref(), &state.collapsed);
-            // The keys walk the rows on screen: a command folded under "N more" is skipped.
+            // The keys walk the rows on screen: a command folded under "N more" is skipped, and so is a folded
+            // section's every row.
+            let kept = |section| state.sections.get(&section).copied();
+            let agents_open = sections::is_open(
+                sections::Section::Agents,
+                sections::Holds {
+                    count: rows.agents.len(),
+                    notable: false,
+                },
+                kept(sections::Section::Agents),
+            );
+            let commands_open = sections::is_open(
+                sections::Section::Commands,
+                sections::Holds {
+                    count: rows.commands.len(),
+                    notable: rows.commands.iter().any(|node| model::port_of(node).is_some()),
+                },
+                kept(sections::Section::Commands),
+            );
             let commands = model::shown_commands(&rows.commands, state.show_all_commands, state.cursor.as_deref());
             let ids: Vec<_> = rows
                 .agents
                 .iter()
-                .chain(commands.shown.iter())
+                .filter(|_| agents_open)
+                .chain(commands.shown.iter().filter(|_| commands_open))
                 .map(|n| n.id.as_str())
                 .collect();
             let next = model::step(&ids, state.cursor.as_deref(), key);

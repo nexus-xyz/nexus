@@ -35,7 +35,7 @@ impl Book {
 
 /// A probe's fresh readings, and the logins as now known. Only readings go in: what a view showed is not one, and
 /// learning it again would undo [`forget`].
-pub(crate) fn read(plans: &[PlanUsage]) -> Vec<PlanUsage> {
+pub fn read(plans: &[PlanUsage]) -> Vec<PlanUsage> {
     with(|book| {
         book.keep(plans);
         book.book.read(plans);
@@ -44,7 +44,7 @@ pub(crate) fn read(plans: &[PlanUsage]) -> Vec<PlanUsage> {
 }
 
 /// A probe's fresh readings, for a view that shows more than they cover.
-pub(crate) fn learn(plans: &[PlanUsage]) {
+pub fn learn(plans: &[PlanUsage]) {
     with(|book| {
         book.keep(plans);
         book.book.read(plans);
@@ -52,12 +52,12 @@ pub(crate) fn learn(plans: &[PlanUsage]) {
 }
 
 /// `plans` with what is known now.
-pub(crate) fn shown(plans: &[PlanUsage]) -> Vec<PlanUsage> {
+pub fn shown(plans: &[PlanUsage]) -> Vec<PlanUsage> {
     with(|book| book.book.shown(plans))
 }
 
 /// The login's limits as known now (`account`: None for the agent's own login); None when this app never read it.
-pub(crate) fn current(agent: SessionAgent, account: &Option<String>) -> Option<PlanUsage> {
+pub fn current(agent: SessionAgent, account: &Option<String>) -> Option<PlanUsage> {
     with(|book| {
         let reading = book
             .readings
@@ -68,11 +68,11 @@ pub(crate) fn current(agent: SessionAgent, account: &Option<String>) -> Option<P
     })
 }
 
-pub(crate) fn reported(report: &PlanReport) {
+pub fn reported(report: &PlanReport) {
     with(|book| book.book.reported(report));
 }
 
-pub(crate) fn forget(agent: SessionAgent, account: Option<String>) {
+pub fn forget(agent: SessionAgent, account: Option<String>) {
     with(|book| {
         book.readings
             .retain(|plan| !(plan.agent == agent && plan.account == account));
@@ -81,7 +81,7 @@ pub(crate) fn forget(agent: SessionAgent, account: Option<String>) {
 }
 
 /// Grows when what is known changes.
-pub(crate) fn changes() -> u64 {
+pub fn changes() -> u64 {
     with(|book| book.book.changes())
 }
 
@@ -131,7 +131,7 @@ mod tests {
     #[cfg(feature = "grok")]
     #[test]
     fn grok_readings_show_in_settings_but_do_not_supply_launch_limits() {
-        let agent = crate::agents::grok_for_test();
+        let agent = SessionAgent::Grok;
         let mut grok = PlanUsage {
             agent,
             email: None,
@@ -149,7 +149,7 @@ mod tests {
     #[cfg(feature = "grok")]
     #[test]
     fn a_grok_session_report_updates_the_display_without_feeding_auto_routing() {
-        let agent = crate::agents::grok_for_test();
+        let agent = SessionAgent::Grok;
         let mut old = PlanUsage {
             agent,
             email: None,
@@ -180,14 +180,23 @@ mod tests {
             source: nexus_workbench::plans::PlanSource::Cached { checked_at: 3 },
             ..old
         };
-        assert_eq!(super::shown(std::slice::from_ref(&fallback)), [fallback.clone()]);
+        assert_eq!(
+            super::shown(std::slice::from_ref(&fallback)),
+            std::slice::from_ref(&fallback)
+        );
         assert_eq!(super::current(agent, &None), None);
         let signed_out = PlanUsage {
             fetched_at: Some(4),
             ..PlanUsage::signed_out(agent, None)
         };
-        assert_eq!(super::read(std::slice::from_ref(&signed_out)), [signed_out.clone()]);
-        assert_eq!(super::shown(std::slice::from_ref(&signed_out)), [signed_out.clone()]);
+        assert_eq!(
+            super::read(std::slice::from_ref(&signed_out)),
+            std::slice::from_ref(&signed_out)
+        );
+        assert_eq!(
+            super::shown(std::slice::from_ref(&signed_out)),
+            std::slice::from_ref(&signed_out)
+        );
     }
 
     #[test]

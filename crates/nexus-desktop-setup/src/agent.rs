@@ -7,12 +7,12 @@ use gpui_kit::assets::IconName as Lucide;
 use nexus_workbench::event::SessionAgent;
 
 use super::{Fix, FixKey, SetupLine, SignIn, TerminalStep};
-use crate::agents::Mode;
-use crate::pages::PageId;
+use nexus_desktop_agents::Mode;
+use nexus_desktop_models::page_id::PageId;
 
 /// What an agent lacks, read from an error's words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Gap {
+pub enum Gap {
     /// Not installed. `here`: on this computer, where the Workbench can install it.
     Missing { here: bool },
     /// Not signed in to its own account.
@@ -22,7 +22,7 @@ pub(crate) enum Gap {
 /// What an agent lacks, when `error` says it: the launch's "… is not installed on this computer. Install it with …",
 /// nexus-host's "… on this machine", and the agent's own "… is not signed in (…)" (`acp.rs`) or "… is not signed in.
 /// Run `agy` …". A server's Nexus sign-in ("This machine is not signed in to Nexus") is not the agent's.
-pub(crate) fn gap(error: &str) -> Option<Gap> {
+pub fn gap(error: &str) -> Option<Gap> {
     if error.contains(" is not installed on this computer") {
         Some(Gap::Missing { here: true })
     } else if error.contains(" is not installed on this machine") {
@@ -35,12 +35,12 @@ pub(crate) fn gap(error: &str) -> Option<Gap> {
 }
 
 /// The anchor of the agent's section in Settings › Coding agents (`pages/agents.rs`).
-pub(crate) fn anchor(agent: SessionAgent) -> &'static str {
-    crate::agents::ui(agent).settings_anchor()
+pub fn anchor(agent: SessionAgent) -> &'static str {
+    nexus_desktop_agents::ui(agent).settings_anchor()
 }
 
 /// The vendor's install command for this computer or a server.
-pub(crate) fn install_command(agent: SessionAgent, here: bool) -> Option<&'static str> {
+pub fn install_command(agent: SessionAgent, here: bool) -> Option<&'static str> {
     agent.coding().map(|coding| {
         if here {
             coding.local_install_command()
@@ -51,29 +51,29 @@ pub(crate) fn install_command(agent: SessionAgent, here: bool) -> Option<&'stati
 }
 
 /// The agent's own sign-in command, run in a terminal (`agy`, `codex login`).
-pub(crate) fn login_command(agent: SessionAgent) -> Option<&'static str> {
+pub fn login_command(agent: SessionAgent) -> Option<&'static str> {
     agent.coding().map(|coding| coding.entry().sign_in.login)
 }
 
 /// Whether Nexus signs the agent in itself, from Settings › Coding agents (`connect_on_open`).
-pub(crate) fn signs_in_here(agent: SessionAgent) -> bool {
-    crate::agents::ui(agent).login_args(None, Mode::Browser).is_ok()
+pub fn signs_in_here(agent: SessionAgent) -> bool {
+    nexus_desktop_agents::ui(agent).login_args(None, Mode::Browser).is_ok()
 }
 
 /// "Coding agents ›": the agent's section in Settings.
-pub(crate) fn open_agent(agent: SessionAgent) -> Fix {
+pub fn open_agent(agent: SessionAgent) -> Fix {
     Fix::open_at(PageId::Agents, anchor(agent))
 }
 
 /// Install `command` in the Workbench terminal, in a tab named after the agent.
-pub(crate) fn install_fix(agent: SessionAgent, command: impl Into<String>) -> Fix {
+pub fn install_fix(agent: SessionAgent, command: impl Into<String>) -> Fix {
     let mut step = TerminalStep::new(command);
     step.name = Some(format!("Install {}", nexus_workbench::driver::label(agent)));
     Fix::RunInTerminal(step)
 }
 
 /// The agent's sign-in: Nexus's browser sign-in where it has one, else its own command in the Workbench terminal.
-pub(crate) fn sign_in_fix(agent: SessionAgent) -> Option<Fix> {
+pub fn sign_in_fix(agent: SessionAgent) -> Option<Fix> {
     if signs_in_here(agent) {
         return Some(Fix::SignIn(SignIn::Agent(agent)));
     }
@@ -85,7 +85,7 @@ pub(crate) fn sign_in_fix(agent: SessionAgent) -> Option<Fix> {
 /// "Codex isn't installed on this computer.", with Install when the Workbench can run `install`, and "Coding agents ›"
 /// when `settings` (the agent is this computer's). The command shows under the line with Copy
 /// (`workspace/agent_setup.rs`).
-pub(crate) fn missing_line(
+pub fn missing_line(
     key: impl Into<FixKey>,
     agent: SessionAgent,
     place: &str,
@@ -110,7 +110,7 @@ pub(crate) fn missing_line(
 
 /// "Antigravity isn't signed in.", with `sign_in` (the agent's own, [`sign_in_fix`], when `None`), then "Coding
 /// agents ›" when `settings` and Sign in does not open them already.
-pub(crate) fn signed_out_line(
+pub fn signed_out_line(
     key: impl Into<FixKey>,
     agent: SessionAgent,
     what: String,
@@ -133,7 +133,7 @@ pub(crate) fn signed_out_line(
 }
 
 /// Whether a press of `fix` starts something whose end resumes the blocked action: a terminal step or a sign-in.
-pub(crate) fn resumes(fix: &Fix) -> bool {
+pub fn resumes(fix: &Fix) -> bool {
     matches!(fix, Fix::RunInTerminal(_) | Fix::SignIn(_))
 }
 
@@ -150,8 +150,8 @@ mod tests {
         } else {
             server
         };
-        assert_eq!(install_command(crate::agents::grok_for_test(), true), local);
-        assert_eq!(install_command(crate::agents::grok_for_test(), false), server);
+        assert_eq!(install_command(nexus_desktop_agents::grok_for_test(), true), local);
+        assert_eq!(install_command(nexus_desktop_agents::grok_for_test(), false), server);
     }
 
     #[test]
