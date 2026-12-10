@@ -293,6 +293,21 @@ fn the_composers_marks_tick_without_the_composer(cx: &mut TestAppContext) {
     named(&probe, &a, "a");
     delta(&probe, &a, "An");
     cx.run_until_parked();
+    // Each tick told only the marks' view: the composer draws for none of them.
+    let marks = workspace.read_with(cx, |workspace, _| workspace.composer.marks_view.clone());
+    let tick = |cx: &mut gpui_kit::VisualTestContext| {
+        marks.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    };
+    // The new chat's handover moves the composer on the wall clock, and hides the pill for its first part. The caret
+    // blinks on the wall clock too. Let the one end and take the focus from the other. Two ticks then draw the composer
+    // once more and lay it out cached, to keep.
+    std::thread::sleep(std::time::Duration::from_secs_f32(
+        2. * crate::workspace::launch_motion::END,
+    ));
+    cx.update(|window, cx| window.blur(cx));
+    tick(cx);
+    tick(cx);
     let (dot, arc) = workspace.read_with(cx, |workspace, _| {
         (
             workspace.composer.marks.placed(Mark::Dot),
@@ -309,20 +324,6 @@ fn the_composers_marks_tick_without_the_composer(cx: &mut TestAppContext) {
         "and so is Stop's turning arc"
     );
 
-    // Each tick told only the marks' view: the composer draws for none of them.
-    let marks = workspace.read_with(cx, |workspace, _| workspace.composer.marks_view.clone());
-    let tick = |cx: &mut gpui_kit::VisualTestContext| {
-        marks.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
-    };
-    // The new chat's handover moves the composer on the wall clock, and the caret blinks on it: let the one end and
-    // take the focus from the other. Two ticks then draw the composer once more and lay it out cached, to keep.
-    std::thread::sleep(std::time::Duration::from_secs_f32(
-        2. * crate::workspace::launch_motion::END,
-    ));
-    cx.update(|window, cx| window.blur(cx));
-    tick(cx);
-    tick(cx);
     let drawn = drawn::count(Region::Composer);
     for _ in 0..3 {
         tick(cx);
