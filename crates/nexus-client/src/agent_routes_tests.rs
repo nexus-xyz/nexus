@@ -220,6 +220,7 @@ fn the_tools_key_keeps_the_launch_key_on_a_4xx_and_stops_on_anything_else() {
     }
 }
 
+#[test]
 fn opencode_runs_on_the_session_key_only_where_it_reaches_the_chat_route() {
     use crate::agent_entries::Agent;
     use crate::error::Transport;

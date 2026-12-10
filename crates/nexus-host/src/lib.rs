@@ -348,8 +348,8 @@ pub async fn serve_as(
                 }
                 Err(error) => return Err(error),
             };
-            // A built-in server on the agent's tools key asks this socket for its connector link: made here with this
-            // host's own key, which never reaches the agent.
+            // A built-in server on the agent's tools key that Gateway refused its own connector link asks this socket for
+            // it: made here with this host's own key, which never reaches the agent.
             if let Some(relay) = &relay {
                 let (signed_in, runtime) = (Arc::downgrade(&host), tokio::runtime::Handle::current());
                 relay.make_links_with(Arc::new(move |method, path, body| {
