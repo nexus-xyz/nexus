@@ -522,6 +522,13 @@ impl Workspace {
                 }
                 Ok(json!({ "open": now, "changed": now != was }))
             }
+            // The Settings controls' own getters and setters (`agent_settings.rs`).
+            WindowCommand::ReadSettings { keys } => {
+                super::agent_settings::read(self, keys, crate::managed::policy(), cx)
+            }
+            WindowCommand::SetSetting { key, value } => {
+                super::agent_settings::set(self, key, value, crate::managed::policy(), window, cx)
+            }
         }
     }
 

@@ -15,9 +15,12 @@
 //! A Confirm-tier action asks the person first, on a card in the calling session ([`confirm`]).
 //!
 //! A window-backed action runs in a Nexus window ([`window`]); with none open it is refused with `ui_unavailable`.
+//!
+//! Agents read and change only the settings on an allowlist ([`settings`]), in a window too.
 
 mod confirm;
 mod owned;
+pub mod settings;
 mod store;
 mod undo;
 pub mod window;
@@ -140,6 +143,13 @@ pub const CATALOG: &[Action] = &[
         runs: Runs::Window(window::read),
     },
     Action {
+        id: "setting.get",
+        summary: "Read a Nexus setting agents may change, such as the theme. No key lists them, with values.",
+        args: settings::get_args,
+        tier: Tier::Read,
+        runs: Runs::Window(settings::get),
+    },
+    Action {
         id: "session.archive",
         summary: "Archive sessions, in any project. The person can restore them.",
         args: store::session_ids_args,
@@ -222,6 +232,13 @@ pub const CATALOG: &[Action] = &[
         args: window::side_pane_args,
         tier: Tier::Reversible,
         runs: Runs::Window(window::side_pane),
+    },
+    Action {
+        id: "setting.set",
+        summary: "Change a Nexus setting from setting.get, as its Settings control does.",
+        args: settings::set_args,
+        tier: Tier::Reversible,
+        runs: Runs::Window(settings::set),
     },
     Action {
         id: "session.delete",

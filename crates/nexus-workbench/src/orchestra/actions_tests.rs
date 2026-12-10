@@ -35,6 +35,16 @@ impl Host for Quiet {
             crate::app_actions::WindowCommand::SidePane { open } => {
                 json!({"open": open.unwrap_or(true), "changed": true})
             }
+            // As a managed policy that holds Open at login; every other setting was "system" before.
+            crate::app_actions::WindowCommand::SetSetting { key, .. } if key == "open-at-login" => {
+                return Err(crate::linked::OrchError::new(
+                    crate::linked::OrchCode::PolicyLocked,
+                    "managed",
+                ));
+            }
+            crate::app_actions::WindowCommand::SetSetting { key, value } => {
+                json!({"key": key, "value": value, "was": "system", "changed": true})
+            }
             _ => json!({ "ran": call.command, "for": call.caller }),
         })
     }
@@ -620,6 +630,87 @@ async fn window_changes_undo_through_the_window_and_views_have_no_undo() {
         assert_eq!(answer["code"], code, "{id} {args}: {answer}");
     }
     assert_eq!(bench.host.windows.lock().expect("windows").len(), asked);
+}
+
+/// Settings run in the window: a read runs in Plan mode, a change shows an Undo notice and its undo sets the value the
+/// window had before. A key off the allowlist, or a value it does not take, never reaches the window; a value managed
+/// policy holds comes back refused, with no notice.
+#[tokio::test]
+async fn settings_read_and_change_in_the_window_and_undo_restores_the_old_value() {
+    let bench = bench();
+    let (failed, answer) = bench.call("lead", DO, json!({"id": "setting.get"})).await;
+    assert!(failed);
+    assert_eq!(answer["code"], "ui_unavailable", "no window, no settings");
+    bench.host.window_open.store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let (failed, answer) = bench
+        .call("plan", DO, json!({"id": "setting.get", "args": {"key": "theme"}}))
+        .await;
+    assert!(!failed, "{answer}");
+    assert_eq!(
+        answer["result"]["ran"],
+        json!({"command": "read_settings", "keys": ["theme"]})
+    );
+
+    let (failed, answer) = bench
+        .call(
+            "lead",
+            DO,
+            json!({"id": "setting.set", "args": {"key": "theme", "value": "Dark"}}),
+        )
+        .await;
+    assert!(!failed, "{answer}");
+    assert_eq!(answer["result"]["value"], "dark");
+    let token = answer["undo"].as_str().expect("an undo token").to_string();
+    assert_eq!(
+        bench
+            .host
+            .notices
+            .lock()
+            .expect("notices")
+            .last()
+            .map(|notice| notice.text.clone()),
+        Some("“lead” set theme to dark.".to_string())
+    );
+    bench.workbench.undo_app_action(&token, Some("lead")).expect("undone");
+    let last = bench
+        .host
+        .windows
+        .lock()
+        .expect("windows")
+        .last()
+        .cloned()
+        .expect("a call");
+    assert_eq!(
+        last.command,
+        crate::app_actions::WindowCommand::SetSetting {
+            key: "theme".into(),
+            value: json!("system")
+        }
+    );
+
+    let asked = bench.host.windows.lock().expect("windows").len();
+    let notices = bench.host.notices.lock().expect("notices").len();
+    for (caller, args, code) in [
+        ("lead", json!({"key": "hooks", "value": []}), "bad_input"),
+        ("lead", json!({"key": "theme", "value": "blue"}), "bad_input"),
+        ("plan", json!({"key": "theme", "value": "dark"}), "plan_mode"),
+    ] {
+        let (failed, answer) = bench.call(caller, DO, json!({"id": "setting.set", "args": args})).await;
+        assert!(failed, "{args}");
+        assert_eq!(answer["code"], code, "{args}: {answer}");
+    }
+    assert_eq!(bench.host.windows.lock().expect("windows").len(), asked);
+    let (failed, answer) = bench
+        .call(
+            "lead",
+            DO,
+            json!({"id": "setting.set", "args": {"key": "open-at-login", "value": true}}),
+        )
+        .await;
+    assert!(failed);
+    assert_eq!(answer["code"], "policy_locked");
+    assert_eq!(bench.host.notices.lock().expect("notices").len(), notices);
 }
 
 /// The toolset's context budget: at most 300 tokens a session (P0 measured about 4 bytes a token for both agents),

@@ -5,6 +5,8 @@
 //!
 //! The command goes to the window that shows the calling session, else to the window focused last. With no window
 //! open, no window opens for it: the call is refused with `ui_unavailable`.
+//!
+//! Settings run here too ([`super::settings`]): the app's window process keeps them and their setters.
 
 use std::time::Duration;
 
@@ -36,6 +38,12 @@ pub enum WindowCommand {
     OpenSettings { section: String },
     /// Show (`Some(true)`) or hide the side pane, or toggle it (`None`). Answers `{"open", "changed"}`.
     SidePane { open: Option<bool> },
+    /// Answer the settings `keys` ([`super::settings`]), each described with its value. Changes nothing.
+    ReadSettings { keys: Vec<String> },
+    /// Set setting `key` to `value`, already checked against the allowlist, with the setter its Settings control
+    /// calls. Answers `{"key", "value", "was", "changed"}`; a value managed policy holds is refused with
+    /// `policy_locked`.
+    SetSetting { key: String, value: Value },
 }
 
 /// A window command for session `caller`: the window that shows it takes the command.
@@ -170,6 +178,13 @@ fn undo_of(command: &WindowCommand, result: &Value) -> Vec<Step> {
             }],
             None => Vec::new(),
         },
+        // A setting goes back to the value the window had before.
+        WindowCommand::SetSetting { key, .. } if result["changed"] == true && !result["was"].is_null() => {
+            vec![Step {
+                id: "setting.set",
+                args: json!({"key": key, "value": result["was"]}),
+            }]
+        }
         _ => Vec::new(),
     }
 }

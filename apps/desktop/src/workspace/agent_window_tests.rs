@@ -167,6 +167,71 @@ fn open_session_and_settings_move_the_view_and_the_side_pane_says_what_changed(c
     });
 }
 
+/// An agent reads and sets the theme with the Settings page's own getter and setter: the window's theme changes and
+/// is saved, and the answer says what it was, for the undo. A key off the list does not exist; a value managed policy
+/// holds is refused.
+#[gpui_kit::test]
+fn an_agent_reads_and_sets_a_setting_as_its_settings_control_does(cx: &mut TestAppContext) {
+    use nexus_desktop_core::policy::{Value as Pref, key};
+    use nexus_workbench::linked::OrchCode;
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (workspace, cx) = fixture(cx, &probe);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.theme = super::ThemeChoice::System;
+        let read = workspace
+            .on_window_command(
+                &WindowCommand::ReadSettings {
+                    keys: vec!["theme".into()],
+                },
+                window,
+                cx,
+            )
+            .expect("read");
+        assert_eq!(read["settings"][0]["key"], "theme");
+        assert_eq!(read["settings"][0]["value"], "system");
+        assert_eq!(read["settings"][0]["values"], json!(["system", "light", "dark"]));
+
+        let set = |value: &str| WindowCommand::SetSetting {
+            key: "theme".into(),
+            value: json!(value),
+        };
+        let changed = workspace.on_window_command(&set("dark"), window, cx).expect("set");
+        assert_eq!(
+            changed,
+            json!({"key": "theme", "value": "dark", "was": "system", "changed": true})
+        );
+        assert_eq!(workspace.theme, super::ThemeChoice::Dark);
+        assert_eq!(super::settings_view::saved_theme(), super::ThemeChoice::Dark, "kept");
+        let same = workspace.on_window_command(&set("dark"), window, cx).expect("set");
+        assert_eq!(same["changed"], false);
+
+        let unknown = workspace
+            .on_window_command(
+                &WindowCommand::SetSetting {
+                    key: "hooks".into(),
+                    value: json!([]),
+                },
+                window,
+                cx,
+            )
+            .expect_err("refused");
+        assert_eq!(unknown.code, OrchCode::BadInput);
+        let wrong = workspace
+            .on_window_command(&set("blue"), window, cx)
+            .expect_err("refused");
+        assert_eq!(wrong.code, OrchCode::BadInput);
+
+        let forced = crate::managed::tests::policy_of(&[(key::LAUNCH_AT_LOGIN, Pref::Bool(true))], None);
+        let locked = super::agent_settings::set(workspace, "open-at-login", &json!(false), &forced, window, cx)
+            .expect_err("refused");
+        assert_eq!(locked.code, OrchCode::PolicyLocked);
+        let read = super::agent_settings::read(workspace, &["open-at-login".into()], &forced, cx).expect("read");
+        assert_eq!(read["settings"][0]["locked"], true);
+    });
+}
+
 #[test]
 fn a_settings_view_reads_as_its_address_and_a_page_as_its_path() {
     let computer = super::dispatch::view_state(&View::Settings(SettingsSection::Page(PageId::DesktopApp)));
