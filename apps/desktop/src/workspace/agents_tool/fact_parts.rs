@@ -74,6 +74,47 @@ pub(super) fn legend_row(color: Hsla, label: String, amount: String, share: Stri
         )
 }
 
+/// One row of a fact's grid: an 84 px label in `faint`, then the value.
+pub(super) fn grid_row(label: &'static str, value: impl IntoElement, p: Palette) -> Div {
+    h_flex()
+        .w_full()
+        .min_h(px(22.))
+        .gap_3()
+        .child(
+            div()
+                .flex_none()
+                .w(px(84.))
+                .text_size(px(12.))
+                .text_color(p.faint)
+                .child(label),
+        )
+        .child(h_flex().flex_1().min_w(px(0.)).gap(px(6.)).child(value))
+}
+
+/// A grid value: a 14 px icon in `icon`, then the text, mono for paths and names, `faint` when it is gone.
+pub(super) fn grid_value(
+    icon: Option<gpui_kit::assets::IconName>,
+    text: String,
+    mono: bool,
+    quiet: bool,
+    p: Palette,
+) -> Div {
+    h_flex()
+        .flex_1()
+        .min_w(px(0.))
+        .gap(px(6.))
+        .children(icon.map(|icon| crate::pages::ui::icon(icon, p.icon).size(px(14.)).flex_none()))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .when(mono, |text| text.font_family(crate::pages::ui::MONO).text_size(px(12.)))
+                .text_color(if quiet { p.faint } else { p.foreground })
+                .child(text),
+        )
+}
+
 /// A quiet line under a fact: how it was measured or who reports it.
 pub(super) fn hint(text: &'static str, p: Palette) -> impl IntoElement {
     div().text_size(px(12.)).text_color(p.faint).child(text)

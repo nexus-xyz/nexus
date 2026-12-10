@@ -95,6 +95,23 @@ pub fn done_text(id: &str, result: &Value) -> String {
     }
 }
 
+/// The row an app action leaves in the transcript of the session that ran it: "App action session.archive: archived
+/// 2 sessions (a, b)." The ids name what it touched, since titles change.
+pub fn audit_text(id: &str, result: &Value) -> String {
+    let touched: Vec<&str> = ["archived", "restored", "changed"]
+        .iter()
+        .filter_map(|key| result[*key].as_array())
+        .flatten()
+        .filter_map(Value::as_str)
+        .chain(result["deleted"].as_str())
+        .collect();
+    let what = done_text(id, result);
+    match touched.is_empty() {
+        true => format!("App action {id}: {what}."),
+        false => format!("App action {id}: {what} ({}).", touched.join(", ")),
+    }
+}
+
 /// The undo action's id.
 pub const UNDO: &str = "app.undo";
 
@@ -110,7 +127,8 @@ impl Workbench {
         self.inner.app_undos.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Shows the person what session `caller` (titled `title`) did with `action`, with Undo when `undo` is given.
+    /// Shows the person what session `caller` (titled `title`) did with `action`, with Undo when `undo` is given, and
+    /// records it in that session's transcript: the notice goes, the record stays.
     pub(crate) fn tell_app_action(
         &self,
         caller: &str,
@@ -119,6 +137,10 @@ impl Workbench {
         result: &Value,
         undo: Option<String>,
     ) {
+        let text = audit_text(action.id, result);
+        if let Err(error) = self.append(caller, crate::event::WbEvent::Notice { text }) {
+            eprintln!("nexus-workbench: {caller}: {error}");
+        }
         self.inner.host.emit(crate::Emit::AppAction(Notice {
             thread_id: caller.into(),
             action: action.id.into(),
