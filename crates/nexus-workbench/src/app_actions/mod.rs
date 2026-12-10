@@ -11,7 +11,10 @@
 //!
 //! A change's undo steps stay for a while under a token ([`undo`]): the agent gets the token, the person an Undo
 //! notice, and `app.undo` replays the steps.
+//!
+//! A Confirm-tier action asks the person first, on a card in the calling session ([`confirm`]).
 
+mod confirm;
 mod owned;
 mod store;
 mod undo;
@@ -22,6 +25,8 @@ use crate::Workbench;
 use crate::event::Project;
 use crate::linked::{OrchCode, OrchError};
 use crate::store::ThreadRecord;
+pub(crate) use confirm::Requests;
+pub use confirm::{ActionRequest, MAX_WAITING};
 pub use owned::Owned;
 pub(crate) use undo::Undos;
 pub use undo::{Notice, UNDO, done_text};
@@ -176,6 +181,13 @@ pub const CATALOG: &[Action] = &[
         args: store::project_ids_args,
         tier: Tier::Reversible,
         runs: Runs::Store(store::project_restore),
+    },
+    Action {
+        id: "session.delete",
+        summary: "Delete a session and the worktree Nexus made for it. The person confirms first.",
+        args: store::session_id_args,
+        tier: Tier::Confirm,
+        runs: Runs::Store(store::session_delete),
     },
     Action {
         id: UNDO,

@@ -8,6 +8,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 mod authority;
 mod backend;
 mod closed;
+mod composer_pixels;
 mod first_token;
 mod frame_cost;
 mod frame_demand;

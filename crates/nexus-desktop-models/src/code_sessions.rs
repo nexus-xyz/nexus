@@ -109,6 +109,8 @@ pub struct CodeSession {
     /// What the crew line under the composer reads (`nexus_workbench::crew_chips`).
     pub crew: nexus_workbench::crew_chips::Facts,
     pub start_choices: Vec<nexus_workbench::session_choice::StartChoice>,
+    /// Its agent's app actions that wait for the person's answer (`workspace/action_card.rs`).
+    pub action_requests: Vec<nexus_workbench::app_actions::ActionRequest>,
 }
 
 /// What a side chat's state reads, kept on its parent session.
@@ -156,6 +158,7 @@ impl CodeSession {
             side_chat: thread.side_chat,
             side_chats: Vec::new(),
             start_choices: thread.start_choices.clone(),
+            action_requests: thread.action_requests.clone(),
             compact: thread.capabilities.as_ref().is_some_and(|caps| caps.compact),
             orchestration: thread.orchestration,
             at_depth_limit: thread.at_depth_limit,

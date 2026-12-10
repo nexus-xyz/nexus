@@ -18,9 +18,18 @@ libc = "=0.2.191"
 # The parent-death signal (prctl PR_SET_PDEATHSIG).
 libc = "=0.2.191"
 
+[target.'cfg(windows)'.dependencies]
+# The Job Object that holds a run's process tree.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
 [lints.rust]
-# Denied, not forbidden: src/macos.rs reads other processes through sysctl and libproc, and src/linux.rs sets the
-# parent-death signal between fork and exec; allowed in those modules alone.
+# Denied, not forbidden: src/macos.rs reads other processes through sysctl and libproc, src/linux.rs sets the
+# parent-death signal between fork and exec, and src/windows.rs makes Job Objects; allowed in those modules alone.
 unsafe_code = "deny"
 
 [lints.clippy]

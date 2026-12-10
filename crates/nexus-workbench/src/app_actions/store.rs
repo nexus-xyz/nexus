@@ -469,6 +469,59 @@ pub(super) fn project_restore(
     archive_projects(workbench, targets, args, false)
 }
 
+pub(super) fn session_id_args() -> Value {
+    json!({"type": "object", "properties": {"session_id": {"type": "string"}}, "required": ["session_id"],
+        "additionalProperties": false})
+}
+
+/// What the person's card asks before `session.delete`, found before anything waits. A session never asks to delete
+/// itself: its agent would end mid-call.
+pub(super) fn session_delete_card(
+    targets: &dyn Targets,
+    caller: &str,
+    args: &Map<String, Value>,
+) -> Result<(String, String), OrchError> {
+    let id = text(args, "session_id")?.ok_or_else(|| bad("session_id is required."))?;
+    let record = targets.session(id)?;
+    if record.summary.id == caller {
+        return Err(bad("A session can't delete itself."));
+    }
+    Ok((
+        format!("Delete “{}”?", record.summary.title),
+        "Its transcript and the worktree Nexus made for it go for good. Uncommitted or unpushed work in that \
+         worktree stops the delete."
+            .to_string(),
+    ))
+}
+
+/// Deletes a session as the app's Delete does (`wb_thread_delete`, [`Workbench::delete_thread_and_attachments`]),
+/// never discarding uncommitted or unpushed work. Runs on a blocking thread of the app's runtime: the delete stops the
+/// session's agent and waits for it. No undo.
+pub(super) fn session_delete(
+    workbench: &Workbench,
+    targets: &dyn Targets,
+    args: &Map<String, Value>,
+) -> Result<Outcome, OrchError> {
+    let id = text(args, "session_id")?.ok_or_else(|| bad("session_id is required."))?;
+    let record = targets.session(id)?;
+    let runtime = tokio::runtime::Handle::try_current()
+        .map_err(|_| OrchError::new(OrchCode::Failed, "Nexus can't delete a session from here."))?;
+    let attachments = workbench
+        .attachments_root()
+        .ok_or_else(|| "this app names no folder for them".to_string());
+    let left = runtime
+        .block_on(workbench.delete_thread_and_attachments(&record.summary.id, false, attachments))
+        .map_err(|error| OrchError::new(OrchCode::Failed, error))?;
+    let mut result = json!({"deleted": record.summary.id, "title": record.summary.title});
+    if let Some(left) = left {
+        result["left"] = left.into();
+    }
+    Ok(Outcome {
+        result,
+        undo: Vec::new(),
+    })
+}
+
 #[cfg(test)]
 pub(super) fn snooze_until_for_tests(args: &Map<String, Value>, now: i64) -> Result<Option<i64>, OrchError> {
     snooze_until(args, now)
