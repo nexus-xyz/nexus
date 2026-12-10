@@ -1813,8 +1813,8 @@ impl Workspace {
                 .pt(top)
                 .child(self.render_sign_in_error(ix, error, detail.as_deref(), palette, cx)),
             // The agent is missing or signed out: setup, not a failure.
-            Some(Block::Error(error, _)) if crate::agents::setup::gap(error).is_some() => {
-                let gap = crate::agents::setup::gap(error).unwrap_or(crate::agents::setup::Gap::SignedOut);
+            Some(Block::Error(error, _)) if crate::setup::agent::gap(error).is_some() => {
+                let gap = crate::setup::agent::gap(error).unwrap_or(crate::setup::agent::Gap::SignedOut);
                 column.pt(top).child(self.render_agent_error(gap, palette, cx))
             }
             // A watched command's end reads as its step, not as the sentence the agent got (`watched_row.rs`).
@@ -3123,7 +3123,7 @@ impl Workspace {
                 && let Some(error) = failed.filter(|_| !setup)
             {
                 // An agent that is missing or signed out is setup: its line installs or signs it in, then starts again.
-                tail.push(match crate::agents::setup::gap(&error) {
+                tail.push(match crate::setup::agent::gap(&error) {
                     Some(gap) => self.render_start_setup(&view.id, pending.new.agent, gap, palette, cx),
                     None => self.render_start_failed(error, palette, cx).into_any_element(),
                 });

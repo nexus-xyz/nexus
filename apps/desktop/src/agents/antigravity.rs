@@ -1,7 +1,7 @@
 use nexus_desktop_core::settings::Settings;
 
+use super::Mode;
 use super::{AgentUi, ServerSetup};
-use crate::pages::subscriptions::login::Mode;
 
 /// Google's Antigravity (`agy`): one Google sign-in, which it makes on its own first start.
 pub(super) struct Antigravity;

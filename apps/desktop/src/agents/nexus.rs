@@ -1,7 +1,7 @@
 use nexus_desktop_core::settings::Settings;
 
+use super::Mode;
 use super::{AgentUi, ServerSetup};
-use crate::pages::subscriptions::login::Mode;
 
 /// Nexus's own agent: it runs on the organization's Gateway budget, with no plan and no sign-in of its own.
 pub(super) struct Nexus;

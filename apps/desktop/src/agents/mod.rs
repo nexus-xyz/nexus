@@ -7,8 +7,6 @@
 use nexus_desktop_core::settings::Settings;
 use nexus_workbench::event::SessionAgent;
 
-use crate::pages::subscriptions::login::Mode;
-
 mod antigravity;
 mod claude;
 mod codex;
@@ -16,7 +14,33 @@ mod codex;
 mod grok;
 mod nexus;
 mod opencode;
-pub(crate) mod setup;
+
+/// How the login reaches the browser. Claude has only the browser.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// The login opens the browser, and the vendor calls it back.
+    Browser,
+    /// Codex prints a link and a one-time code to enter there.
+    DeviceCode,
+}
+
+/// A Codex tier as a person says it: `plus` is Plus, `self_serve_business_prolite` is Business.
+pub fn tier_name(tier: &str) -> String {
+    let lower = tier.to_lowercase();
+    if lower.contains("business") {
+        return "Business".into();
+    }
+    lower
+        .split('_')
+        .filter(|word| !word.is_empty() && !matches!(*word, "self" | "serve"))
+        .map(|word| {
+            let mut chars = word.chars();
+            let first = chars.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+            format!("{first}{}", chars.as_str())
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
 /// What a person runs on a server to set an agent up there. Nexus never sees these sign-ins.
 pub(crate) struct ServerSetup {

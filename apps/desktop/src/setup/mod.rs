@@ -10,6 +10,7 @@
 #![allow(dead_code, unused_imports)]
 
 pub mod access;
+pub(crate) mod agent;
 pub mod fix;
 pub(crate) mod github_cli;
 pub mod line;

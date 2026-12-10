@@ -1,7 +1,7 @@
 use nexus_desktop_core::settings::Settings;
 
+use super::Mode;
 use super::{AgentUi, ServerSetup};
-use crate::pages::subscriptions::login::Mode;
 
 /// OpenAI's Codex.
 pub(super) struct Codex;
@@ -59,7 +59,7 @@ impl AgentUi for Codex {
     /// Codex names only the tier (`plus`), shown as `ChatGPT Plus`.
     fn plan_name(&self, plan: Option<&str>) -> String {
         match plan.filter(|tier| !tier.is_empty()) {
-            Some(tier) => format!("ChatGPT {}", crate::pages::subscriptions::tier_name(tier)),
+            Some(tier) => format!("ChatGPT {}", super::tier_name(tier)),
             None => "ChatGPT".into(),
         }
     }

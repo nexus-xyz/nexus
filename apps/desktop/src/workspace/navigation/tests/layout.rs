@@ -1,5 +1,6 @@
 //! Actual native Settings views, child-only deferred data and user input/layout lifecycle.
 use super::{BackendProbe, Place, SettingsSection, View, Workspace, fixture};
+use crate::pages::PageExt as _;
 use crate::pages::PageId;
 use gpui_kit::{
     Modifiers, ScrollDelta, ScrollSource, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, point, px,
