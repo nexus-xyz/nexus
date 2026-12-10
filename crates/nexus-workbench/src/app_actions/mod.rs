@@ -9,6 +9,7 @@
 //! Who may act on what is not decided here: a runner finds each target through [`Targets`], which refuses what the
 //! caller may not touch.
 
+mod owned;
 mod store;
 
 use serde_json::{Map, Value, json};
@@ -17,6 +18,7 @@ use crate::Workbench;
 use crate::event::Project;
 use crate::linked::{OrchCode, OrchError};
 use crate::store::ThreadRecord;
+pub use owned::Owned;
 
 /// The most sessions or projects one call may change.
 pub const MAX_ITEMS: usize = 20;
