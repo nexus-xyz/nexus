@@ -76,13 +76,15 @@ fn builtin(redaction: Option<&Paths>) -> i32 {
         None => "Nexus server session".to_string(),
     };
     // On a cloud machine the link is made with the machine's own key, read from the host's folder, as `nexus mcp` there
-    // makes it: this server's own key may be the agent's tools key, which makes no link. Elsewhere, this server's key.
+    // makes it, and is held there to the runner lease. Elsewhere, this server's key: the agent's tools key makes the
+    // session's connector link too.
     let env = |name: &str| std::env::var(name).ok();
     let host_dir = redaction
         .map(|paths| paths.dir.clone())
         .unwrap_or_else(|| nexus_client::machine_key::host_dir(&nexus_client::config::home_dir(&env), &env));
     let machine = nexus_client::machine_key::cloud_machine_key(&host_dir, &url);
-    // On the agent's tools key with the host's socket, the host makes it with its own key (`app_relay`).
+    // On the agent's tools key with the host's socket, the host makes it with its own key when Gateway refuses the tools
+    // key that link (`app_relay`).
     let session = nexus_client::mcp::SessionLink::new(Some(token.clone()), label)
         .made_with(machine)
         .made_by_app(nexus_workbench::mcp_bridge::app_link_maker());

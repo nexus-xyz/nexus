@@ -14,7 +14,7 @@
 //! - [`relay`]: the client side, which the built-in server uses (`mcp::relay_to_app`).
 //! - [`Relayed`]: a call the background service (nexus-host's `app_relay`) passes to the app over its connection.
 //! - [`AppLinks`]: the session's connector link, which the socket's owner makes with its own key for a built-in server
-//!   on the agent's tools key ([`crate::mcp_servers::AGENT_LINK_TOOLS`]).
+//!   on the agent's tools key that Gateway refused the link ([`crate::mcp_servers::AGENT_LINK_TOOLS`]).
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -310,10 +310,10 @@ pub type LinkSend = Arc<dyn Fn(nexus_client::Method, &str, Option<Value>) -> nex
 const LINK_LABEL_MAX: usize = 120;
 
 /// The connector links the socket's owner made for its runs' built-in servers, one live link per run. A built-in server
-/// on the agent's tools key makes no link: it asks the socket ([`crate::mcp_servers::AGENT_LINK_TOOLS`]), and the
-/// owner makes the session link (`connectors.use` only, `nexus_client::agent_routes::session_link_body`) with its own key and
-/// answers only the link. The owner's key never reaches the agent, and the tools key never makes a link. A run's new
-/// ask deletes its earlier link first; the run's end deletes its last one.
+/// on the agent's tools key makes its own link; when Gateway refuses the tools key that link, it asks the socket
+/// ([`crate::mcp_servers::AGENT_LINK_TOOLS`]), and the owner makes the session link (`connectors.use` only,
+/// `nexus_client::agent_routes::session_link_body`) with its own key and answers only the link. The owner's key never
+/// reaches the agent. A run's new ask deletes its earlier link first; the run's end deletes its last one.
 #[derive(Default)]
 pub struct AppLinks {
     send: OnceLock<LinkSend>,

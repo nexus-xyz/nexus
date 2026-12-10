@@ -10,8 +10,9 @@
 //!   JSON-RPC answer out. `tools` says where the call goes: `pull_request` to the pull request watch (`pr_watch.rs`),
 //!   `secret` to the run's `request_secret` (`code_run/secret_request.rs`), and none to the session's browser: the agent's
 //!   `nexus_browser` server (`nexus_desktop_mcp::browser`), which the windows answer (`side/browser/agent.rs`).
-//!   `agent_link` asks for the run's connector link: a built-in server on the agent's tools key makes none, so this app
-//!   makes it with its own sign-in and answers only the link ([`AppSocket::make_links_with`]).
+//!   `agent_link` asks for the run's connector link: a built-in server on the agent's tools key makes its own, and asks
+//!   here only when Gateway refuses the tools key that link. This app then makes it with its own sign-in and answers
+//!   only the link ([`AppSocket::make_links_with`]).
 
 use std::io::Write;
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -99,8 +100,8 @@ impl AppSocket {
         })
     }
 
-    /// Makes the runs' connector links with `send`, this app's own sign-in: a built-in server on the agent's tools key
-    /// makes none itself (`nexus_workbench::mcp_servers::with_app_links`).
+    /// Makes the runs' connector links with `send`, this app's own sign-in, for a built-in server on the agent's tools key
+    /// that Gateway refused the link (`nexus_workbench::mcp_servers::with_app_links`).
     pub fn make_links_with(&self, send: LinkSend) {
         self.links.make_with(send);
     }
