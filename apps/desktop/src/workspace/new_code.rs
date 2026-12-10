@@ -1894,14 +1894,21 @@ impl Workspace {
             div()
                 .w_full()
                 .px(px(4.))
-                .child(self.render_where_line(plain, palette, cx))
+                .child(self.render_where_line(plain, false, palette, cx))
         })
     }
 
     /// The where line under the composer: the project, where it runs and the workspace. Who pays is in the model
     /// panel. Each chip opens its menu 8px under it. `plain`: no project, so the row reads "No project", "No branch" and
-    /// the machine.
-    pub(super) fn render_where_line(&self, plain: bool, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    /// the machine. `in_strip`: the line shares the strip with the launch chips, so a crowded strip drops the machine's
+    /// name before the project and section truncate (`where_fit.rs`).
+    pub(super) fn render_where_line(
+        &self,
+        plain: bool,
+        in_strip: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let form = &self.code_form;
         let project = (!plain)
             .then(|| {
@@ -1947,10 +1954,24 @@ impl Workspace {
         } else {
             project.is_some() || missing.is_some()
         };
-        // The box's width decides how much each chip says (`composer_strip::StripTier`).
+        // In the strip, the room decides which names go: the machine's, then the section's, then the project truncates
+        // (`where_fit.rs`). Elsewhere, and once the strip stacks its halves, the box's width does
+        // (`composer_strip::StripTier`).
         let tier = self.composer.state(cx).layout.strip;
-        let section_chip = super::section_pick::shows(plain, has_repository)
-            .then(|| self.render_section_chip(project_label.clone(), side, frosted, tier.where_icons, palette, cx));
+        let fit = self.composer.state(cx).where_fit.clone();
+        let fitted = in_strip && !tier.two_rows;
+        let (section_icon, machine_icon_only) = if fitted {
+            (fit.step().section_icon(), fit.step().machine_icon())
+        } else {
+            (tier.where_icons, tier.where_icons)
+        };
+        let shows_section = super::section_pick::shows(plain, has_repository);
+        let section_name: Option<SharedString> = (fitted && shows_section).then(|| {
+            super::section_pick::chip_label(self.groups.groups.sections(), self.groups.section_pending.as_deref())
+                .into()
+        });
+        let section_chip = shows_section
+            .then(|| self.render_section_chip(project_label.clone(), side, frosted, section_icon, palette, cx));
         let project = project.filter(|_| !self.cloud_ui.on && missing.is_none());
         // Each chip's frame shrinks with its chip, so a long name truncates and never runs under the right half.
         let project_chip = div()
@@ -2049,6 +2070,17 @@ impl Workspace {
             Some(server) => (Lucide::Server, server.name.clone().into()),
             None => (Lucide::Laptop, crate::code::THIS_COMPUTER.into()),
         };
+        let shows_machine = self.account_gateway().is_some();
+        let control_reason = self.account_control_reason();
+        let machine_names: Vec<(SharedString, bool)> = if fitted {
+            shows_machine
+                .then(|| (machine.clone(), true))
+                .into_iter()
+                .chain(control_reason.map(|_| (crate::code::THIS_COMPUTER.into(), false)))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let machine_chip = div()
             .relative()
             .min_w_0()
@@ -2059,7 +2091,7 @@ impl Workspace {
                     machine,
                     Some(open == Some(LaunchMenu::Machine)),
                     frosted,
-                    tier.where_icons,
+                    machine_icon_only,
                     palette,
                 )
                 .menu_trigger(
@@ -2097,26 +2129,36 @@ impl Workspace {
         // The strip's left half (`composer_strip.rs`): it shrinks before the launch chips on its right do, and its
         // chips truncate rather than wrap.
         h_flex()
+            .relative()
             .min_w_0()
             .gap(px(2.))
+            .when(fitted, |row| row.child(fit.measure_names(machine_names, section_name)))
             // What and where sit together; the workspace follows.
             .child(project_chip)
             .children(section_chip)
             .children(branch_chip)
-            .when(self.account_gateway().is_some(), |row| row.child(machine_chip))
-            .when_some(self.account_control_reason(), |row, reason| {
+            .when(shows_machine, |row| row.child(machine_chip))
+            .when_some(control_reason, |row, reason| {
                 row.child(
                     h_flex()
                         .id("launch-local-machine")
+                        .debug_selector(|| "launch-local-machine".into())
+                        .flex_none()
                         .h(px(28.))
-                        .px(px(8.))
+                        .map(|label| {
+                            if machine_icon_only {
+                                label.w(px(28.)).justify_center()
+                            } else {
+                                label.px(px(8.))
+                            }
+                        })
                         .gap(px(6.))
                         .text_size(px(13.))
                         .text_color(palette.faint)
                         .aria_label(reason)
                         .tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
-                        .child(glyph(Lucide::Laptop, palette.faint))
-                        .child(crate::code::THIS_COMPUTER),
+                        .child(glyph(Lucide::Laptop, palette.faint).size(px(14.)))
+                        .when(!machine_icon_only, |label| label.child(crate::code::THIS_COMPUTER)),
                 )
             })
             .children(workspace_chip)
@@ -4571,8 +4613,8 @@ fn usage_hint(source: nexus_workbench::allowance::Source, read: PlanRead<'_>, no
 }
 
 /// The donut: the share used as an arc over a full track, 2px thick. Low, the arc is the billing amber. Hollow (no
-/// arc) when nothing was read or nothing is used.
-fn usage_donut(used: Option<i64>, low: bool, palette: Palette) -> impl IntoElement {
+/// arc) when nothing was read or nothing is used. The Overview's Context fact uses it as its gauge.
+pub(in crate::workspace) fn usage_donut(used: Option<i64>, low: bool, palette: Palette) -> impl IntoElement {
     let arc = if low { palette.warning } else { palette.muted };
     gpui_kit::canvas(
         |_, _, _| (),

@@ -3,9 +3,9 @@
 //! On Linux the agent gets SIGTERM when its parent ends (`PR_SET_PDEATHSIG`,
 //! [`nexus_process_tree::term_on_parent_death`]). Linux sends it when the *thread* that forked the agent ends, not the
 //! whole process. So every tied agent is forked on one thread that lives as long as the process. A tokio blocking
-//! thread ends after 10 s idle, and its agents would get SIGTERM with it. Elsewhere [`spawn_tied`] is
-//! [`crate::process::spawn`]: on macOS the launch sweep ([`crate::run_mark::end_orphaned_runs`]) ends what a killed
-//! host left.
+//! thread ends after 10 s idle, and its agents would get SIGTERM with it. On Windows the agent joins a Job Object that
+//! ends with this process ([`crate::run_job`]). On macOS [`spawn_tied`] is [`crate::process::spawn`]: the launch sweep
+//! ([`crate::run_mark::end_orphaned_runs`]) ends what a killed host left.
 //!
 //! Plan probes are not tied: they must outlive an app that quits ([`crate::process::retire`]).
 
@@ -18,7 +18,14 @@ pub fn spawn_tied(spec: &Spawn) -> std::io::Result<Child> {
     #[cfg(target_os = "linux")]
     return linux::on_spawner(spec);
     #[cfg(not(target_os = "linux"))]
-    crate::process::spawn(spec)
+    {
+        let child = crate::process::spawn(spec)?;
+        // Windows: the agent joins a job that ends its tree with a stop, or with this process ([`crate::run_job`]).
+        if let Some(pid) = child.id() {
+            crate::run_job::hold(pid);
+        }
+        Ok(child)
+    }
 }
 
 #[cfg(target_os = "linux")]

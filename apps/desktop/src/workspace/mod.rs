@@ -283,6 +283,7 @@ mod onboarding;
 mod queue_drag;
 mod queue_hold;
 const REQUIRES_SIGN_IN: &str = "Requires sign-in";
+mod action_card;
 mod chat_voice;
 mod restart_prompt;
 mod revoked_notice;
@@ -369,6 +370,7 @@ mod usage_prompt;
 mod usage_warning;
 mod watched_row;
 mod web_sources;
+mod where_fit;
 mod working_times;
 
 use crate::workspace::overlay::{Overlay, OverlaySlot};
@@ -3375,6 +3377,7 @@ impl Workspace {
             return page;
         }
         self.follow_session_start(window, cx);
+        self.follow_action_request(window, cx);
         self.refresh_code_find(cx);
         self.refresh_code_jump(cx);
         if matches!(self.view, View::NewCode | View::Code(_))

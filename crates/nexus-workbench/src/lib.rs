@@ -131,6 +131,7 @@ pub mod restack;
 pub mod resume_recovery;
 mod rewind;
 pub mod rotate;
+pub mod run_job;
 pub mod run_mark;
 mod running_work;
 pub mod runs_as;
@@ -1225,6 +1226,8 @@ struct Inner {
     session_choices: Mutex<session_choice::Choices>,
     /// The undo of each recent change an agent made through an app action, by its token ([`app_actions`]).
     app_undos: Mutex<app_actions::Undos>,
+    /// Agents' Confirm-tier app actions that wait for the person's answer ([`app_actions`]).
+    app_requests: Mutex<app_actions::Requests>,
     /// Where hooks come from ([`hooks`]): set only by the app that owns the store.
     hooks: Mutex<Option<Arc<dyn hooks::Source>>>,
     /// Who hears of each thread's first agent action ([`first_action`]).
@@ -2067,6 +2070,7 @@ impl Workbench {
                 terminals,
                 session_choices: Mutex::new(session_choice::Choices::default()),
                 app_undos: Mutex::default(),
+                app_requests: Mutex::default(),
                 hooks: Mutex::new(None),
                 first_action: Mutex::default(),
                 agy_auto: Mutex::default(),
@@ -3322,6 +3326,7 @@ impl Workbench {
                 waits_on: vec![],
                 pending_results: 0,
                 start_choices: vec![],
+                action_requests: vec![],
                 halt: None,
                 crew_paused: false,
                 crew_tripped: false,
@@ -3538,6 +3543,34 @@ impl Workbench {
     /// a folder while a program holds a file in it open. Returns what stayed, in words for the person.
     pub async fn delete_thread(&self, thread_id: &str) -> Result<Vec<String>> {
         self.delete_thread_with_options(thread_id, false).await
+    }
+
+    /// The app's Delete (`wb_thread_delete`) and an agent's `session.delete`: [`Workbench::delete_thread_with_options`],
+    /// then the session's attached files under `attachments`. None: everything went; else what stayed, in words for
+    /// the person.
+    pub async fn delete_thread_and_attachments(
+        &self,
+        thread_id: &str,
+        discard_uncommitted: bool,
+        attachments: Result<PathBuf>,
+    ) -> Result<Option<String>> {
+        let mut left = self.delete_thread_with_options(thread_id, discard_uncommitted).await?;
+        let id = thread_id.to_string();
+        let attached = match attachments {
+            Ok(root) => tokio::task::spawn_blocking(move || attachments::remove(&root, &id))
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|removed| removed),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = attached {
+            left.push(format!("Its attached files are still there ({error})."));
+        }
+        if left.is_empty() {
+            return Ok(None);
+        }
+        eprintln!("nexus-workbench: {thread_id}: {}", left.join(" "));
+        Ok(Some(format!("The session is deleted. {}", left.join(" "))))
     }
 
     /// With confirmation, remove the entire session worktree. Its local branch stays.
@@ -3822,6 +3855,7 @@ impl Workbench {
                 waits_on: vec![],
                 pending_results: 0,
                 start_choices: vec![],
+                action_requests: vec![],
                 halt: None,
                 crew_paused: false,
                 crew_tripped: false,
