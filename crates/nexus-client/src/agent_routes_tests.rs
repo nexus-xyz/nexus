@@ -151,6 +151,76 @@ fn the_launch_key_is_the_session_s_the_sign_in_s_or_none() {
 }
 
 #[test]
+fn a_tools_key_comes_only_from_an_answer_that_says_it_carries_the_tools_grant() {
+    use serde_json::json;
+    assert_eq!(AGENT_TOOLS_TOKEN_PATH, "/v1/agents/tools-token");
+    let answer =
+        json!({ "token": "nxa_abc.def", "expiresAt": "2026-12-16T00:00:00.000Z", "tools": true, "routes": [] });
+    assert_eq!(agent_tools_key(Some(&answer)).as_deref(), Some("nxa_abc.def"));
+    assert_eq!(agent_tools_key(None), None);
+    // A session key's answer, or one that says no, is no tools key.
+    assert_eq!(agent_tools_key(Some(&json!({ "token": "nxa_abc.def" }))), None);
+    assert_eq!(
+        agent_tools_key(Some(&json!({ "token": "nxa_abc.def", "tools": false }))),
+        None
+    );
+    assert_eq!(
+        agent_tools_key(Some(&json!({ "token": "nxa_abc.def", "tools": "true" }))),
+        None
+    );
+    assert_eq!(
+        agent_tools_key(Some(&json!({ "token": "nx_person", "tools": true }))),
+        None
+    );
+}
+
+#[test]
+fn the_tools_key_keeps_the_launch_key_on_a_4xx_and_stops_on_anything_else() {
+    use crate::error::Transport;
+    use serde_json::json;
+    let minted = tools_mint_result(Ok(json!({ "token": "nxa_abc.def", "tools": true })));
+    assert_eq!(minted, (Mint::Minted, Some("nxa_abc.def".into())));
+    assert_eq!(tools_warning(&Mint::Minted), None);
+    // Off: 404 or 405, quietly.
+    for off in [refused(404, json!({})), refused(405, json!({}))] {
+        assert_eq!(tools_mint_result(off), (Mint::NotOffered, None));
+    }
+    assert_eq!(tools_warning(&Mint::NotOffered), None);
+    // A refusal keeps the launch's own key, with a warning.
+    let machine = tools_mint_result(refused(
+        403,
+        json!({ "error": { "message": "scope", "code": MACHINE_TOKEN_SCOPE } }),
+    ));
+    assert_eq!(machine, (Mint::MachineScope, None));
+    assert!(tools_warning(&machine.0).is_some_and(|warning| warning.contains("tools key")));
+    for status in [401, 403, 409] {
+        let (mint, key) = tools_mint_result(refused(status, json!({})));
+        assert_eq!(mint, Mint::Refused { status, code: None });
+        assert!(tools_warning(&mint).is_some());
+        assert_eq!(key, None);
+    }
+    // Anything else stops the launch.
+    for (case, failed) in [
+        refused(500, json!({})),
+        refused(503, json!({})),
+        Err(Transport::Timeout.into()),
+        Err(Transport::Unreachable("connection refused".into()).into()),
+        Err(Transport::Other("body is not JSON".into()).into()),
+        Ok(json!({})),
+        Ok(json!({ "token": "nxa_abc.def" })),
+        Ok(json!({ "token": "nxa_abc.def", "tools": false })),
+        Ok(json!({ "token": "nx_person", "tools": true })),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (mint, key) = tools_mint_result(failed);
+        assert!(matches!(mint, Mint::Failed(_)), "case {case}");
+        assert_eq!(key, None, "case {case}");
+    }
+}
+
+#[test]
 fn opencode_runs_on_the_session_key_only_where_it_reaches_the_chat_route() {
     use crate::agent_entries::Agent;
     use crate::error::Transport;

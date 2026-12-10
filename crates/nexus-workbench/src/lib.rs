@@ -21,6 +21,7 @@ pub mod local_provider;
 pub mod opencode_config;
 pub use nexus_local_agents::antigravity_models;
 pub mod api;
+pub mod app_actions;
 pub mod app_socket;
 pub mod app_store;
 pub mod app_tools;
@@ -130,6 +131,7 @@ pub mod restack;
 pub mod resume_recovery;
 mod rewind;
 pub mod rotate;
+pub mod run_mark;
 mod running_work;
 pub mod runs_as;
 pub mod schedules;
@@ -5879,7 +5881,12 @@ impl Workbench {
                 return fail(self, UNSAVED.into(), Some(error));
             }
         }
+        live.protocol()
+            .agent_temp_dir(process::child_temp_dir(&launch.spawn.env, &launch.spawn.cwd));
         launch.spawn.env.insert("NEXUS_SESSION_ID".into(), thread_id.clone());
+        // Every process of this run carries it, also one that leaves the harness's process group ([`run_mark`]).
+        let run = run_mark::RunMark::new();
+        launch.spawn.env.insert(run_mark::RUN_VAR.into(), run.to_string());
         let billing = plans::session_poll::SessionPoll::open(agent, self.inner.host.as_ref(), &launch.spawn);
         let started = Instant::now();
         let spawned = if live.saved_provider {
@@ -5970,6 +5977,7 @@ impl Workbench {
         })();
         if let Err(error) = saved {
             self.end_unread(&thread_id, &live, child, started).await;
+            run_mark::end_run(run);
             return fail(self, UNSAVED.into(), Some(error));
         }
 
@@ -6088,6 +6096,7 @@ impl Workbench {
                         // with it: a process the agent left behind keeps its token, and no call from it is taken.
                         live.mark_reaped();
                         process::end_leftovers(pid);
+                        run_mark::end_run(run.clone());
                         drained_by = Some(tokio::time::Instant::now() + process::DRAIN);
                     }
                     () = tokio::time::sleep_until(drained_by.unwrap_or_else(tokio::time::Instant::now)),
@@ -6100,6 +6109,7 @@ impl Workbench {
                     let status = exit.await;
                     live.mark_reaped();
                     process::end_leftovers(pid);
+                    run_mark::end_run(run.clone());
                     status
                 }
             };

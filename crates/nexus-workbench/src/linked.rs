@@ -277,6 +277,10 @@ pub enum OrchCode {
     Busy,
     /// The app could not do it (its store failed, say): not the caller's doing.
     Failed,
+    /// An app action named a session or project that is not the person's in the signed-in organization.
+    NotOwned,
+    /// `do_app_action` named no action in the catalog.
+    UnknownAction,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1718,6 +1722,8 @@ mod tests {
             (OrchCode::Halted, "halted"),
             (OrchCode::Busy, "busy"),
             (OrchCode::Failed, "failed"),
+            (OrchCode::NotOwned, "not_owned"),
+            (OrchCode::UnknownAction, "unknown_action"),
         ] {
             assert_eq!(serde_json::to_value(code).ok(), Some(serde_json::json!(wire)));
         }
