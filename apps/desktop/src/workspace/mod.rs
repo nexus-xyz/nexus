@@ -39,7 +39,7 @@ mod cloud_default;
 #[path = "cloud_default_view_tests.rs"]
 mod cloud_default_view_tests;
 mod cloud_view;
-pub(crate) mod code_block;
+pub(crate) use crate::ui::code_block;
 mod code_dock;
 mod code_find;
 mod code_folds;

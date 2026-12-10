@@ -1036,11 +1036,8 @@ pub(crate) fn open_link(href: &str, cx: &mut App) {
     }
 }
 
-/// Nexus's avatar: the F5 mark in one ink, still at rest and breathing while it thinks (A13·A). `id` keeps its turn,
-/// so a reply's mark eases to rest where the thinking one was.
-pub fn avatar(id: impl Into<ElementId>, size: f32, thinking: bool, palette: Palette) -> impl IntoElement {
-    crate::motion::breathing_mark(id, size, palette.foreground).breathing(thinking)
-}
+/// Nexus's avatar, in the ui crate; this path keeps it where it was.
+pub use crate::motion::avatar;
 
 /// The board's quiet ink for the thread's small lines (`nexus-desktop-ui`).
 pub use crate::palette::quiet_ink;
