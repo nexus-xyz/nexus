@@ -35,11 +35,6 @@ pub fn tier(agent: SessionAgent, raw: &str) -> Option<&'static str> {
     // "Claude Max", "max_20x", "max-5x": the first word after the product's name.
     let word = lower
         .strip_prefix("claude")
-        .or_else(|| {
-            (agent == SessionAgent::Antigravity)
-                .then(|| lower.strip_prefix("google ai"))
-                .flatten()
-        })
         .unwrap_or(&lower)
         .split(|c: char| !c.is_ascii_alphanumeric())
         .find(|word| !word.is_empty())

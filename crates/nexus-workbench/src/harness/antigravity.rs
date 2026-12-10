@@ -477,13 +477,8 @@ impl Harness for Antigravity {
         }
     }
 
-    fn plan_tier(&self, name: &str) -> Option<&'static str> {
-        Some(match name {
-            "free" => "free",
-            "pro" => "pro",
-            "ultra" => "ultra",
-            _ => "unknown",
-        })
+    fn plan_tier(&self, _name: &str) -> Option<&'static str> {
+        Some("unknown")
     }
 
     fn observed_plan(&self, _observation: &Value) -> PlanSeen {
