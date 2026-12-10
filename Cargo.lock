@@ -5843,6 +5843,7 @@ dependencies = [
  "nexus-desktop-record",
  "nexus-desktop-rich-text",
  "nexus-desktop-services",
+ "nexus-desktop-setup",
  "nexus-desktop-ui",
  "nexus-desktop-updates",
  "nexus-desktop-voice",
@@ -6008,6 +6009,23 @@ dependencies = [
  "tokio-tungstenite 0.28.0",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "nexus-desktop-setup"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "gpui-pre",
+ "log",
+ "nexus-desktop-agents",
+ "nexus-desktop-core",
+ "nexus-desktop-models",
+ "nexus-desktop-services",
+ "nexus-desktop-ui",
+ "nexus-pull-requests",
+ "nexus-workbench",
+ "serde_json",
 ]
 
 [[package]]

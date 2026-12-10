@@ -7,7 +7,7 @@ use gpui_kit::{App, ClipboardItem, Window};
 use nexus_pull_requests::pull_page::{self, ErrorKind, PullError};
 use nexus_workbench::source_host::Host;
 
-use crate::setup::{Fix, FixKey, SetupLine, TerminalStep, Tone};
+use crate::{Fix, FixKey, SetupLine, TerminalStep, Tone};
 
 /// The official install guide, for a computer whose package manager is not known here.
 pub const GUIDE: &str = "https://github.com/cli/cli#installation";
@@ -94,9 +94,26 @@ fn step(command: &str, name: &str) -> Fix {
     Fix::RunInTerminal(step)
 }
 
+/// The app's reader of the `PATH` agents get (`code_run::agent_env`), set once at start.
+static AGENT_PATH: std::sync::OnceLock<fn() -> String> = std::sync::OnceLock::new();
+
+/// Set where [`install`] reads the agents' `PATH`. Before it is set, [`install`] reads this process's `PATH`.
+pub fn set_agent_path(read: fn() -> String) {
+    if AGENT_PATH.set(read).is_err() {
+        log::warn!("setup: the agents' PATH reader was already set");
+    }
+}
+
+fn agent_path() -> String {
+    match AGENT_PATH.get() {
+        Some(read) => read(),
+        None => std::env::var("PATH").unwrap_or_default(),
+    }
+}
+
 /// How this computer installs the GitHub CLI, by the package managers on the `PATH` agents get.
 pub fn install() -> Install {
-    let path = crate::code_run::agent_env().remove("PATH").unwrap_or_default();
+    let path = agent_path();
     install_for(std::env::consts::OS, |program| {
         nexus_workbench::clone::on_path(program, &path)
     })

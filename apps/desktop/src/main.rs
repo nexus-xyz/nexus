@@ -45,7 +45,8 @@ pub(crate) use nexus_desktop_rich_text as rich_text;
 mod selection;
 mod service;
 mod settings_fields;
-mod setup;
+// Setup lines (`crates/nexus-desktop-setup`), at their old `crate::setup` path.
+pub(crate) use nexus_desktop_setup as setup;
 mod side;
 mod tray;
 #[cfg(test)]
@@ -211,6 +212,8 @@ fn main() {
     logging::install();
     // The interface keeps its choices (zoom, theme, language, ...) in this app's settings files (`ui/saved.rs`).
     services::ui_saved::install();
+    // Setup finds a package manager for the GitHub CLI on the agents' `PATH`.
+    setup::github_cli::set_agent_path(|| code_run::agent_env().remove("PATH").unwrap_or_default());
     // `NEXUS_FROST_PREVIEW=1`: the windows stay opaque over a painted desktop (`ui/frost.rs`).
     frost::start_preview(services::config::frost_preview_is_on());
     // Chromium's helper processes, the web host process, Code sessions' built-in MCP server and the launcher of an

@@ -11,12 +11,12 @@ use super::access::{self, Decision};
 use super::fix::{Ask, BillingBlock, Fix};
 use super::state::{self, Run};
 use super::{FixKey, Fixer};
-use crate::motion::{self, Phase};
-use crate::palette::Palette;
+use nexus_desktop_ui::motion::{self, Phase};
+use nexus_desktop_ui::palette::Palette;
 
 /// The line's height at least, its corner and its buttons' height.
 const HEIGHT: f32 = 40.;
-const RADIUS: f32 = crate::tokens::radius::CARD;
+const RADIUS: f32 = nexus_desktop_ui::tokens::radius::CARD;
 const PILL: f32 = 28.;
 /// The narrowest the text gets beside the buttons; narrower, the buttons wrap below it.
 const TEXT_MIN: f32 = 200.;
@@ -267,7 +267,7 @@ impl SetupLine {
                     .cursor_pointer()
                     .hover(|style| style.text_color(palette.strong))
                     .child(format!("{label} ›"))
-                    .on_click(move |_, _, cx| crate::external_link::open(&url, cx)),
+                    .on_click(move |_, _, cx| nexus_desktop_ui::external_link::open(&url, cx)),
             );
         }
         h_flex()
@@ -379,8 +379,8 @@ pub fn slot<V: 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pages::PageId;
     use core::prelude::v1::test;
+    use nexus_desktop_models::page_id::PageId;
     use serde_json::json;
 
     fn acme(cx: &mut App, permissions: &[&str]) -> Fixer {
@@ -423,7 +423,7 @@ mod tests {
                 .why("npm error path /usr/lib/node_modules/@openai/codex")
                 .fix("Try again", Fix::run("npm install -g @openai/codex"))
                 .fix("Coding agents", Fix::open(PageId::Agents));
-            let palette = Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark);
+            let palette = Palette::for_choice(nexus_desktop_ui::palette::ThemeChoice::Dark, WindowAppearance::Dark);
             div().w(px(self.width)).child(line.render(&fixer, palette, cx))
         }
     }
