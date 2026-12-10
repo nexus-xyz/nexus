@@ -39,14 +39,14 @@ impl Tween {
 
 /// Where one tween is: the value it left from, the one it goes to, and when it left.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Course {
+pub struct Course {
     from: f32,
     to: f32,
     at: Instant,
 }
 
 impl Course {
-    pub(crate) fn new(value: f32, now: Instant) -> Self {
+    pub fn new(value: f32, now: Instant) -> Self {
         Self {
             from: value,
             to: value,
@@ -55,7 +55,7 @@ impl Course {
     }
 
     /// The value at `now`, and whether it still moves.
-    pub(crate) fn at(&self, now: Instant, tween: &Tween) -> (f32, bool) {
+    pub fn at(&self, now: Instant, tween: &Tween) -> (f32, bool) {
         if self.from == self.to || tween.duration.is_zero() {
             return (self.to, false);
         }
@@ -67,7 +67,7 @@ impl Course {
     }
 
     /// Head for `to` from where the value is at `now`. The same target again changes nothing.
-    pub(crate) fn retarget(&mut self, to: f32, now: Instant, tween: &Tween) {
+    pub fn retarget(&mut self, to: f32, now: Instant, tween: &Tween) {
         if to == self.to {
             return;
         }

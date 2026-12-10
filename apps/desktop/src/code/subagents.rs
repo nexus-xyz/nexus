@@ -117,16 +117,8 @@ impl AgentRow {
     }
 }
 
-/// The canon's marks: shape says the state, not hue. Only a failed one is red.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mark {
-    Running,
-    Needs,
-    Idle,
-    Done,
-    Failed,
-    Stopped,
-}
+/// The canon's marks: shape says the state, not hue (`nexus-desktop-ui`, which draws them).
+pub use crate::palette::Mark;
 
 /// Agents the group card lists before "+N more" (a proposed default).
 pub const GROUP_ROWS: usize = 4;

@@ -54,9 +54,9 @@ pub struct TypingDots;
 impl Render for TypingDots {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let color = cx
-            .try_global::<crate::pages::Theme>()
+            .try_global::<crate::palette::Theme>()
             .map_or(gpui_kit::hsla(0., 0., 0.5, 1.), |theme| {
-                crate::pages::agent::quiet_ink(theme.0)
+                crate::palette::quiet_ink(theme.0)
             });
         let row = h_flex().gap(px(GAP));
         if cx.reduce_motion() {

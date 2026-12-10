@@ -56,7 +56,7 @@ type P3 = [f32; 3];
 
 /// A wire line's piece: where it starts and ends in 3D (the radius is 1), how wide it is at 120 px, and how lit.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Segment {
+pub struct Segment {
     pub from: P3,
     pub to: P3,
     pub width: f32,
@@ -74,7 +74,7 @@ fn ry([x, y, z]: P3, a: f32) -> P3 {
 }
 
 /// Where a point lands in an icon `size` wide, from its top left, and how much nearness scales it.
-pub(crate) fn project([x, y, z]: P3, size: f32) -> (f32, f32, f32) {
+pub fn project([x, y, z]: P3, size: f32) -> (f32, f32, f32) {
     let k = EYE / (EYE - z);
     (size / 2. + x * k * size * REACH, size / 2. + y * k * size * REACH, k)
 }
@@ -123,7 +123,7 @@ fn outline(points: &[P3], width: f32, light: impl Fn(f32) -> f32, out: &mut Vec<
 }
 
 /// The icon's segments `t` seconds into its motion; `still` stands it facing front.
-pub(crate) fn segments(solid: Solid, t: f32, still: bool) -> Vec<Segment> {
+pub fn segments(solid: Solid, t: f32, still: bool) -> Vec<Segment> {
     let mut out = Vec::new();
     match solid {
         Solid::Depth => {

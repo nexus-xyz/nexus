@@ -2,6 +2,8 @@
 //! pull-request badges need no fixed widths. The row's pin and title follow the changing layout together.
 //!
 //! [`reveal_width`] does the same for a control that comes into a row and leaves it.
+// Moved from the app, whose lints did not include this one; kept as written.
+#![allow(clippy::field_reassign_with_default)]
 
 use std::time::Instant;
 
