@@ -17,7 +17,9 @@ use super::messages::{MessageStatus, SentMessage};
 use super::{Halt, OrchCode, OrchError, refuse};
 use crate::branch_changes::{BranchChanges, DiffStat, tests_line};
 use crate::driver::Say;
-use crate::event::{Sender, SessionAgent, StoredEvent, ThreadStatus, ThreadSummary, TurnStatus, WbEvent};
+use crate::event::{
+    InboxRelation, Sender, SessionAgent, StoredEvent, ThreadStatus, ThreadSummary, TurnStatus, WbEvent,
+};
 use crate::store::ThreadRecord;
 use crate::{Emit, Live, Sending, StartTurn, UpdateActivity, Workbench, short_id};
 
@@ -898,6 +900,7 @@ impl ResultTurn {
                     thread_id: first.session_id.clone(),
                     title: first.title.clone(),
                 }),
+                inbox_ids: vec![],
             },
         )?;
         self.row = row.seq;
@@ -1729,6 +1732,8 @@ impl Workbench {
         self.child_moved(thread_id);
         self.offer_results(thread_id);
         self.peer_turn_ended(thread_id);
+        // The person's queued message, if any, began already: the inbox goes once the run is idle.
+        self.poke_inbox(thread_id);
     }
 
     /// A background sub-agent of the session's agent ended. Claude Code owes a turn of its own to answer one that ends
@@ -1749,6 +1754,7 @@ impl Workbench {
         self.emit_summary(thread_id);
         self.child_moved(thread_id);
         self.peer_turn_ended(thread_id);
+        self.poke_inbox(thread_id);
     }
 
     /// The agent read the message logged as `seq`: the results it carried are confirmed.
@@ -2233,14 +2239,15 @@ impl Workbench {
         ))
     }
 
-    /// Sends a direct child a message from its parent (`message_session`), starting its agent if idle.
-    /// Steers a running child mid-turn when its agent supports `steers_mid_turn` (Claude Code or Codex). Any other
-    /// child at work gets it after its current turn ([`MessageStatus::Queued`]). Counts as one automatic turn in every case.
+    /// Sends a direct child a message from its parent (`message_session`), through its inbox (`linked::inbox`): an
+    /// idle child starts its agent with it at once. Steers a running child mid-turn when its agent supports
+    /// `steers_mid_turn` (Claude Code or Codex). Any other child at work, starting or stopping gets it at its next idle
+    /// point ([`MessageStatus::Queued`]). Counts as one automatic turn in every case.
     ///
     /// Refused: outside this organization (`org_mismatch`); not a direct child (`not_your_session`); parent
     /// orchestration off (`off`) or in Plan only (`plan_mode`); either halted (`halted`); tree paused (`paused`);
-    /// child starting or stopping (`busy`); active children at the limit when waking an idle child
-    /// (`children_limit`); archived child at work, empty or overlong text, or forged header (`bad_input`).
+    /// active children at the limit when waking an idle child (`children_limit`); archived child at work, empty or
+    /// overlong text, or forged header (`bad_input`); a full inbox (`inbox_full`).
     pub async fn message_child(&self, parent_id: &str, child_id: &str, text: &str) -> Result<SentMessage, OrchError> {
         let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
             return refuse(
@@ -2346,10 +2353,8 @@ impl Workbench {
             if self.paused_in(&trees, &root) {
                 return refuse(OrchCode::Paused, super::PAUSED);
             }
+            // A child starting or stopping takes the message from its inbox once it is idle.
             let delivery = self.child_delivery(&child)?;
-            if matches!(delivery, super::steer::ChildDelivery::Unavailable) {
-                return refuse(OrchCode::Busy, super::steer::UNAVAILABLE);
-            }
             if !matches!(delivery, super::steer::ChildDelivery::Idle) && child.summary.archived {
                 return refuse(OrchCode::BadInput, super::steer::ARCHIVED);
             }
@@ -2362,63 +2367,69 @@ impl Workbench {
             trees.entry(root.clone()).or_default().auto_turns += 1;
             break (delivery, self.paused_in(&trees, &root));
         };
-        let status = match delivery {
-            super::steer::ChildDelivery::Steer => {
-                match self.steer_running_child(&parent, child_id, text, &root, pauses) {
-                    Ok(seq) => {
-                        return Ok(SentMessage {
-                            message_id: Some(seq),
-                            status: MessageStatus::Steered,
-                        });
-                    }
-                    // Its turn ended or it began to stop meanwhile: the steer gave the turn back. Queue it instead.
-                    Err(error) if error.code == OrchCode::Busy => {
+        let roots = [root.clone()];
+        if matches!(delivery, super::steer::ChildDelivery::Steer) {
+            // The steer carries the inbox message: delivered once the agent took it, else pending for the pump.
+            let id = self.inbox_accept(
+                &parent.summary.id,
+                &parent.summary.title,
+                child_id,
+                InboxRelation::Parent,
+                text,
+                true,
+            );
+            let id = match id {
+                Ok(id) => id,
+                Err(error) => {
+                    self.give_back_turn(&root);
+                    return Err(error);
+                }
+            };
+            match self.steer_running_child(&parent, child_id, text, &root, pauses, id) {
+                Ok(seq) => {
+                    self.inbox_steered(child_id, id, seq)?;
+                    return Ok(SentMessage {
+                        message_id: Some(id.0),
+                        status: MessageStatus::Steered,
+                    });
+                }
+                // Its turn ended or it began to stop meanwhile: the steer gave the turn back. The message waits in
+                // the inbox, and holds its turn again.
+                Err(error) if error.code == OrchCode::Busy => {
+                    pauses = {
                         let mut trees = self.trees();
                         trees.entry(root.clone()).or_default().auto_turns += 1;
-                        pauses = self.paused_in(&trees, &root);
-                        MessageStatus::Queued
+                        self.paused_in(&trees, &root)
+                    };
+                    let delivered = self.pump_inbox_locked(child_id).await.unwrap_or_default();
+                    if pauses {
+                        self.show_result_resume_pause(&root);
                     }
-                    Err(error) => return Err(error),
+                    return Ok(SentMessage::of(super::inbox::Accepted {
+                        id,
+                        delivered: delivered.contains(&id.0),
+                    }));
+                }
+                Err(error) => {
+                    // Refused (halted): the message is taken back, as its sender is told.
+                    if let Ok(Some(row)) = self.reader().inbox_row(id.0) {
+                        self.inbox_withdraw(&row);
+                    }
+                    return Err(error);
                 }
             }
-            super::steer::ChildDelivery::Queue => MessageStatus::Queued,
-            super::steer::ChildDelivery::Idle | super::steer::ChildDelivery::Unavailable => MessageStatus::Started,
-        };
-        let from = Sender::Session {
-            thread_id: parent.summary.id.clone(),
-            title: parent.summary.title.clone(),
-        };
-        let lead = super::messages::parent_lead(&parent.summary.title);
-        let sent = self
-            .send_logged(
-                child_id,
-                text,
-                vec![],
-                Some(from),
-                false,
-                crate::SendContext {
-                    lead: Some(lead),
-                    ..Default::default()
-                },
-            )
-            .await;
-        let message_id = match sent {
-            Ok(seq) => seq,
-            Err(error) => {
-                self.give_back_turn(&root);
-                // The person stopped or interrupted it after the check above: `start` refused it, and took its row
-                // back.
-                if super::halts::is_refusal(&error) {
-                    return refuse(OrchCode::Halted, error);
-                }
-                return Err(error.into());
-            }
-        };
+        }
+        // A message that wakes an archived idle child brings it back, as a message from its parent always has.
+        if child.summary.archived {
+            self.change(child_id, |record| record.summary.archived = false)?;
+        }
+        let child = self.reader().thread(child_id)?.unwrap_or(child);
+        let accepted = self.inbox_send(&parent, &child, text, &roots).await?;
         // The message that reached the limit pauses the whole tree: every session in it shows the pause.
         if pauses {
             self.show_result_resume_pause(&root);
         }
-        Ok(SentMessage { message_id, status })
+        Ok(SentMessage::of(accepted))
     }
 
     /// Stops a direct child (`stop_session`) as the person's Stop does, with no halt: the child and every session
@@ -2822,6 +2833,7 @@ mod tests {
             text: text.into(),
             images: vec![],
             from,
+            inbox_ids: vec![],
         }
     }
 

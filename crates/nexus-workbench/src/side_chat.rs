@@ -275,6 +275,7 @@ mod tests {
                 text: text.into(),
                 images: vec![],
                 from: None,
+                inbox_ids: vec![],
             },
         )
     }

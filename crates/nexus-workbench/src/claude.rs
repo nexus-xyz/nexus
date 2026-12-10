@@ -1916,6 +1916,7 @@ mod tests {
                 text: "hi".into(),
                 images: vec![],
                 from: None,
+                inbox_ids: vec![],
             }
         );
         assert_eq!(

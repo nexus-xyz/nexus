@@ -4,6 +4,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod inbox;
+pub use inbox::{InboxRelation, InboxStatus};
+
 /// The agent a session runs: a coding agent ([`nexus_agents::Agent`], [`SessionAgent::coding`]) or Nexus's own agent,
 /// which only sessions have. Its id ([`SessionAgent::as_str`]) is its serde value, on the wire and in stored rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -970,6 +973,34 @@ pub enum WbEvent {
         /// Who wrote it, when not the person (a linked session). Messages saved before linked sessions read as none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<Sender>,
+        /// The inbox messages this row carries to the agent (`InboxSent::inbox_id`), in order. A surface shows those
+        /// messages' own blocks, not this row. Empty for any other row.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        inbox_ids: Vec<i64>,
+    },
+    /// Another session's message entered this session's inbox (`linked::inbox`). It is not a `User` row: the agent
+    /// gets it later, inside a framed `User` row that names it in `inbox_ids`. `at`: when the inbox took it.
+    InboxSent {
+        inbox_id: i64,
+        from: Sender,
+        relation: InboxRelation,
+        text: String,
+        at: i64,
+    },
+    /// The sender rewrote inbox message `inbox_id` while it waited: the agent gets `text`.
+    InboxEdited {
+        inbox_id: i64,
+        text: String,
+    },
+    /// Inbox message `inbox_id` changed state. `reason` says why it was cancelled or expired (`sender`,
+    /// `target_archived`, `ttl`). `delivered_seq`: the `User` row that carried it, once delivered.
+    InboxState {
+        inbox_id: i64,
+        state: InboxStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delivered_seq: Option<i64>,
     },
     Session {
         nexus_session_id: Option<String>,
@@ -1787,6 +1818,7 @@ mod tests {
                 thread_id: "t_lead".into(),
                 title: "Lead".into(),
             }),
+            inbox_ids: vec![],
         };
         assert_eq!(
             serde_json::to_value(&event).ok(),

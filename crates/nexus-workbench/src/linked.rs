@@ -11,6 +11,7 @@ pub mod cross_project;
 pub mod halts;
 pub(crate) use halts::is_refusal as is_halt_refusal;
 pub mod handoff;
+pub mod inbox;
 mod list_projects;
 pub mod local_child;
 pub mod merge;
@@ -275,6 +276,8 @@ pub enum OrchCode {
     Halted,
     /// The target is busy and cannot take a mid-turn steer.
     Busy,
+    /// Too many of the caller's messages, or of all messages, wait in the target's inbox (`linked::inbox`).
+    InboxFull,
     /// The app could not do it (its store failed, say): not the caller's doing.
     Failed,
     /// An app action named a session or project that is not the person's in the signed-in organization.
@@ -1283,6 +1286,7 @@ impl Workbench {
                     text: prompt.into(),
                     images,
                     from,
+                    inbox_ids: vec![],
                 },
             )?;
         }
@@ -1399,6 +1403,11 @@ impl Workbench {
             eprintln!("nexus-workbench: {}: {error}", record.summary.id);
             Vec::new()
         });
+        // The halts kept their inboxes waiting (`linked::inbox`). This session's own inbox waits for the person's
+        // turn to end: a pump now would race that turn's start.
+        for id in cleared.iter().filter(|id| **id != record.summary.id) {
+            self.poke_inbox(id);
+        }
         let unpaused = match self.ancestors(record) {
             Ok(ancestors) if ancestors.is_empty() => {
                 let mut trees = self.trees();

@@ -1,8 +1,9 @@
 //! Mid-turn steers from a parent session to a running direct child.
 //!
 //! Only agents with `SessionFeatures::steers_mid_turn` accept a steer mid-turn. Every other busy target, and a steer
-//! the agent did not take ([`BUSY`]), gets the message queued behind its current turn (`message_child`).
+//! the agent did not take ([`BUSY`]), gets the message in its inbox, delivered at its next idle point (`linked::inbox`).
 
+use super::inbox::InboxId;
 use super::{OrchCode, OrchError, refuse};
 use crate::Workbench;
 use crate::driver::Say;
@@ -10,12 +11,9 @@ use crate::event::{Sender, ThreadStatus, WbEvent};
 use crate::harness::harness;
 use crate::store::ThreadRecord;
 
-/// A steer the agent did not take: `message_child` queues the message instead.
+/// A steer the agent did not take: `message_child` leaves the message in the inbox instead.
 pub(crate) const BUSY: &str = "That session is at work and cannot take a message now. Wait for its turn to end, or \
                                call stop_session and message it again.";
-
-/// Refusal text when the target is starting or stopping: no turn to queue behind, and no agent to take it yet.
-pub(crate) const UNAVAILABLE: &str = "That session is starting or stopping. Message it again in a moment.";
 
 /// Refusal text when `message_child` targets an archived child session.
 pub(crate) const ARCHIVED: &str = "That session is archived and cannot take messages. Restore it first, or start a \
@@ -37,7 +35,7 @@ pub(super) enum ChildDelivery {
     Idle,
     /// The child runs an agent that takes steers mid-turn. Deliver at its next step.
     Steer,
-    /// The child is in a turn on an agent that cannot steer mid-turn. Queue it behind that turn.
+    /// The child is in a turn on an agent that cannot steer mid-turn. Its inbox holds it until that turn ends.
     Queue,
     /// The child is starting, stopping, or done.
     Unavailable,
@@ -89,7 +87,7 @@ impl Workbench {
         })
     }
 
-    /// Steers a running direct child with a message from `parent`.
+    /// Steers a running direct child with a message from `parent`, inbox message `inbox_id`: its `User` row names it.
     ///
     /// Refunds the counted automatic turn on failure. A halt refusal returns `halted`.
     /// Any other delivery failure returns `busy`.
@@ -100,13 +98,14 @@ impl Workbench {
         text: &str,
         root: &str,
         pauses: bool,
+        inbox_id: InboxId,
     ) -> Result<i64, OrchError> {
         let marked = steer_text(&parent.summary.title, &parent.summary.id, text);
         let from = Sender::Session {
             thread_id: parent.summary.id.clone(),
             title: parent.summary.title.clone(),
         };
-        let seq = match self.send_parent_steer(child_id, marked, from) {
+        let seq = match self.send_parent_steer(child_id, marked, from, inbox_id) {
             Ok(seq) => seq,
             Err(error) => {
                 self.give_back_turn(root);
@@ -123,7 +122,7 @@ impl Workbench {
     }
 
     /// The steer's `User` row seq.
-    fn send_parent_steer(&self, child_id: &str, text: String, from: Sender) -> crate::Result<i64> {
+    fn send_parent_steer(&self, child_id: &str, text: String, from: Sender, inbox_id: InboxId) -> crate::Result<i64> {
         let live = self.live(child_id).ok_or(BUSY)?;
         let row = self.append(
             child_id,
@@ -131,6 +130,7 @@ impl Workbench {
                 text: text.clone(),
                 images: vec![],
                 from: Some(from),
+                inbox_ids: vec![inbox_id.0],
             },
         )?;
         let say = Say::Steer {
@@ -246,7 +246,7 @@ mod tests {
         assert_eq!(wb.list_children("t_parent").expect("list").limits.turns_left, Some(1));
 
         let err = wb
-            .steer_running_child(&parent, "t_child", "Redirect", "t_parent", false)
+            .steer_running_child(&parent, "t_child", "Redirect", "t_parent", false, InboxId(1))
             .expect_err("non-live child refuses steer");
         assert_eq!(err.code, OrchCode::Busy);
         assert_eq!(err.message, BUSY);

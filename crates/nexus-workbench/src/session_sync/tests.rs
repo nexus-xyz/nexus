@@ -496,6 +496,7 @@ impl Fixture {
                     text: text.into(),
                     images: vec![],
                     from: None,
+                    inbox_ids: vec![],
                 },
             )
             .expect("event");

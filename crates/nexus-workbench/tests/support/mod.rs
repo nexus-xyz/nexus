@@ -638,9 +638,14 @@ pub fn reopen(s: &Setup, limits: Limits) -> Workbench {
 
 /// Waits until the turn that took the message `text` ended.
 pub async fn answered(workbench: &Workbench, id: &str, text: &str) -> Vec<StoredEvent> {
+    // Another session's message arrives inside the inbox frame.
+    let framed = format!(">{text}</nexus-message>");
     wait_for(workbench, id, |e| {
         e.iter()
-            .position(|e| matches!(&e.event, WbEvent::User { text: said, .. } if said == text))
+            .position(|e| {
+                matches!(&e.event, WbEvent::User { text: said, inbox_ids, .. }
+                    if said == text || (!inbox_ids.is_empty() && said.contains(&framed)))
+            })
             .is_some_and(|at| e[at..].iter().any(|e| matches!(e.event, WbEvent::TurnEnd { .. })))
     })
     .await

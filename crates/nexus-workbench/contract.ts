@@ -789,6 +789,12 @@ export interface SessionStartChoice {
 /** Who wrote a `user` row other than the person: a linked session (its parent starting or messaging it). */
 export type Sender = { kind: "session"; threadId: string; title: string };
 
+/** Who an inbox message's sender is to its recipient. `notice`: Nexus's bounce about the recipient's own message. */
+export type InboxRelation = "peer" | "parent" | "child" | "notice";
+
+/** How far an inbox message got. */
+export type InboxStatus = "pending" | "delivered" | "read" | "cancelled" | "expired";
+
 /** The session that handed its work to another (`handoff_session`), as it was when it did. */
 export interface HandoffFrom {
   threadId: string;
@@ -988,7 +994,16 @@ export type WbEvent =
    * by a linked session, so readers that take a `user` row as the person's (the timeline's labels, editing a prompt,
    * the queue) skip it or show it as the session's.
    */
-  | { kind: "user"; text: string; images?: WbImage[]; from?: Sender | null }
+  | { kind: "user"; text: string; images?: WbImage[]; from?: Sender | null; inboxIds?: number[] }
+  /**
+   * Another session's message entered this session's inbox. It is not a `user` row: the agent gets it later, inside
+   * a framed `user` row whose `inboxIds` name it. Show it once, as this block, with its latest `inboxState`.
+   */
+  | { kind: "inboxSent"; inboxId: number; from: Sender; relation: InboxRelation; text: string; at: number }
+  /** The sender rewrote a waiting inbox message: the agent gets `text`. */
+  | { kind: "inboxEdited"; inboxId: number; text: string }
+  /** An inbox message changed state. `reason`: why it was cancelled or expired. `deliveredSeq`: the `user` row that carried it. */
+  | { kind: "inboxState"; inboxId: number; state: InboxStatus; reason?: string; deliveredSeq?: number }
   /** A run of the agent process began: its Nexus session, Claude's own session id, the model it resolved. */
   | { kind: "session"; nexusSessionId: string | null; nativeId: string | null; model: string | null; via: Via; resumed: boolean }
   | { kind: "turnStart"; turnId: string }
