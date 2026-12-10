@@ -742,6 +742,44 @@ const LOGOS_UNREAD: u8 = 0;
 const LOGOS_OFF: u8 = 1;
 const LOGOS_ON: u8 = 2;
 
+/// Settings › Appearance's "Minimal composer" (`composerStyle`): the composer keeps one line, with where and who in
+/// a strip under the box and what waits in a tray over it (`composer_strip.rs`). On by default; off keeps `"classic"`,
+/// the box with the text over its toolbar. Every composer reads it while it draws, so the value is kept in memory, as
+/// `agent_logos`'s.
+pub fn minimal_composer() -> bool {
+    match MINIMAL_COMPOSER.load(Ordering::Relaxed) {
+        LOGOS_ON => true,
+        LOGOS_OFF => false,
+        _ => {
+            let on = stored_setting("composerStyle").and_then(|value| value.as_str().map(String::from))
+                != Some("classic".into());
+            MINIMAL_COMPOSER.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+pub fn save_minimal_composer(on: bool) -> Result<(), String> {
+    try_update_app_settings(|stored| {
+        if on {
+            stored.remove("composerStyle");
+        } else {
+            stored.insert("composerStyle".into(), Value::String("classic".into()));
+        }
+    })?;
+    MINIMAL_COMPOSER.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Tests pick the composer's style in memory only. Each test runs in a process of its own (nextest).
+#[cfg(test)]
+pub fn set_minimal_composer_in_memory(on: bool) {
+    MINIMAL_COMPOSER.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+}
+
+/// `minimal_composer`'s value in memory, in `AGENT_LOGOS`'s states.
+static MINIMAL_COMPOSER: AtomicU8 = AtomicU8::new(LOGOS_UNREAD);
+
 /// Where the clones of each machine go: `cloneParent.<machine>`, `""` for this computer. The Nexus app keeps the
 /// same map in its window's local storage (`clone.ts`, `nexus.wb.cloneParent`), which no other process reads.
 const CLONE_PARENT: &str = "cloneParent";
