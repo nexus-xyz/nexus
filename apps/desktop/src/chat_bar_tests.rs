@@ -68,3 +68,22 @@ fn the_bar_is_a_mac_feature() {
         assert!(!enabled());
     }
 }
+
+#[gpui_kit::test]
+fn the_shortcut_opens_nothing_until_the_app_hands_in_its_windows(cx: &mut gpui_kit::TestAppContext) {
+    cx.update(|cx| {
+        show(cx);
+        assert!(open(cx).is_none(), "no host yet");
+        install(
+            Host {
+                running: |_| false,
+                agent: |_| unreachable!("the windows are not up, so the bar asks nothing"),
+                conversation: |_| None,
+                open_answer: |_, _| {},
+            },
+            cx,
+        );
+        show(cx);
+        assert!(open(cx).is_none(), "the windows are not up");
+    });
+}
