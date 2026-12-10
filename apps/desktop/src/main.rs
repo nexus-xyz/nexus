@@ -24,7 +24,6 @@ mod inbox;
 mod keep_awake;
 mod limit_stop;
 mod machines;
-mod motion;
 mod notify;
 mod onboarding;
 mod outside;
@@ -47,7 +46,8 @@ mod tray;
 #[cfg(test)]
 mod vendor_names_tests;
 mod voice;
-mod web;
+// Web views in CEF and the web host process (`crates/nexus-desktop-web`), at their old `crate::web` paths.
+pub(crate) use nexus_desktop_web as web;
 mod windows;
 mod workspace;
 
@@ -72,7 +72,7 @@ pub(crate) use services::touch_id;
 pub(crate) use setup::github_cli;
 pub(crate) use workspace::{key_bindings, project_commands, project_groups};
 #[rustfmt::skip]
-pub(crate) use ui::{appearance, assets, chat_width, file_icons, frost, crew_route, external_link, i18n, machine_view, palette, panel_motion, shortcut_label, snooze, title_bar, tokens, zoom};
+pub(crate) use ui::{appearance, assets, chat_width, file_icons, frost, crew_route, external_link, i18n, machine_view, motion, palette, panel_motion, shortcut_label, snooze, title_bar, tokens, zoom};
 
 use gpui_kit::*;
 

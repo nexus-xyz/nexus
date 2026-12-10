@@ -5,9 +5,9 @@ Read the files themselves for values: this list names them, and the code is the 
 
 ## Design system
 
-- `ui/tokens.rs`: radii (`radius::INLINE`, `CONTROL`, `CARD`, `MODAL`, `COMPOSER`, `PILL`), row and group sizes,
+- `/crates/nexus-desktop-ui/src/tokens.rs`: radii (`radius::INLINE`, `CONTROL`, `CARD`, `MODAL`, `COMPOSER`, `PILL`), row and group sizes,
   `FOCUS_RING`, the head height, the sidebar width, menu widths. Inner radius equals outer radius minus the inset.
-- `palette.rs`: light and dark colors. Fills (`hover`, `selected`, `bubble`, `menu_hover`) are ink at low alpha.
+- `/crates/nexus-desktop-ui/src/palette.rs`: light and dark colors. Fills (`hover`, `selected`, `bubble`, `menu_hover`) are ink at low alpha.
   Text tones are `foreground`, `secondary`, `muted` (`text_2()`), `faint` (`text_3()`). State tones are
   `status_*`, `working()`, `waiting()`, `success()`, `steel()`. Shadows are `pop_shadow`, `pop_drop`, `focus_ring()`.
 - `pages/ui.rs`: `CONTROL_HEIGHT`, `READ_WIDTH`, `SETTINGS_COLUMN`, `PAGE_GUTTER`, the mono font, and the UI kit.
@@ -16,18 +16,18 @@ Read the files themselves for values: this list names them, and the code is the 
 
 ## Motion
 
-- `motion.rs`: durations (`UI`, `UI_EXIT`, `UI_LONG`, `PANEL`, `MENU_IN`, `MENU_OUT`, `HOVER`, `COLLAPSE`, `POP`,
+- `/crates/nexus-desktop-ui/src/motion.rs`: durations (`UI`, `UI_EXIT`, `UI_LONG`, `PANEL`, `MENU_IN`, `MENU_OUT`, `HOVER`, `COLLAPSE`, `POP`,
   `SLOW`, `PULSE`, `BREATHE`, `HOLD_OFF`, `SCROLLBAR_LINGER`), curves (`ease_out`, `standard`, `back_out`) and helpers
   (`arrive`, `rise`, `retitle`, `pop`, `fade_in`, `fade_out`, `ease_height`, `slide_in`).
-- `motion/`: `hover_fill`, `presence` (exit fades), `reveal`, `tween`, `width`, `shimmer`, `typing`, `spin`.
+- `/crates/nexus-desktop-ui/src/motion/`: `hover_fill`, `presence` (exit fades), `reveal`, `tween`, `width`, `shimmer`, `typing`, `spin`.
   `LOOP_FPS` caps every loop, and `motion/loops_capped.rs` guards it.
 - Surface motion: `workspace/launch_motion.rs`, `workspace/pane_motion.rs`, `workspace/side_pane/tab_motion.rs`,
-  `workspace/folder_motion.rs`, `command_tray/motion.rs`, `voice/motion.rs`, `ui/panel_motion.rs`.
-- Reduced motion: `ui/os_motion.rs` reads the system setting, `ui/zoom.rs` holds the app's switch and text zoom.
+  `workspace/folder_motion.rs`, `command_tray/motion.rs`, `voice/motion.rs`, `/crates/nexus-desktop-ui/src/panel_motion.rs`.
+- Reduced motion: `/crates/nexus-desktop-ui/src/os_motion.rs` reads the system setting, `/crates/nexus-desktop-ui/src/zoom.rs` holds the app's switch and text zoom.
 
 ## Transparency
 
-- `frost.rs`: `Transparency::{Opaque, Frost, Glass}` and custom `Frost { see_through, blur }`. `Tiers` (`page`,
+- `/crates/nexus-desktop-ui/src/frost.rs`: `Transparency::{Opaque, Frost, Glass}` and custom `Frost { see_through, blur }`. `Tiers` (`page`,
   `well`, `card`, `floating`, `chip`, `thumb`, `line`) replace palette surfaces through `Palette::frosted`.
   `cover()` is the fill for sticky headers and overlays. `INSET` and `PANEL_RADIUS` shape the sidebar card.
 - `workspace/glass.rs`: backdrop blur for the composer, menus and toasts.
