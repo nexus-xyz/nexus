@@ -4,7 +4,7 @@ use std::rc::Rc;
 use futures::channel::oneshot;
 
 use super::*;
-use crate::voice::speaker::best_voice;
+use crate::speaker::best_voice;
 
 #[test]
 fn each_sentence_is_its_own_piece_and_a_long_one_is_cut_at_a_word_boundary() {

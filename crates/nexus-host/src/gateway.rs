@@ -295,7 +295,13 @@ impl HeadlessHost {
                 SessionScope::from(format!("{gateway}|{org}")),
             ))),
             local_sync: Default::default(),
-            files: Arc::new(AgentFiles::new(data.clone()).with_history_secrets(history_secrets.clone())),
+            files: Arc::new(
+                AgentFiles::new(data.clone())
+                    .with_history_secrets(history_secrets.clone())
+                    .with_cli_redaction(
+                        std::env::var(crate::agent_files::CLI_REDACTION_ENV).is_ok_and(|value| value == "1"),
+                    ),
+            ),
             history_secrets,
             data,
             hub,

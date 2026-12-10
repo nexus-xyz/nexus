@@ -26,6 +26,10 @@ Nexus adds Linux notification regression tests. Every other change has a comment
   It creates no frame demand. Re-arming it leaves idle windows asleep.
   `app/test_context.rs` exposes `test_window` so downstream tests inspect native frame demand.
   `defer_draws_to_platform` disables synchronous test draws so tests exercise native frame delivery.
+- `gpui-pre/src/view.rs`: `ViewElement::reuse_in_parent_draw()` lets a cached view reuse its last frame while a
+  cached view around it draws again. Upstream draws every view inside a redrawn one again. `window.rs` keeps
+  `refreshing_frame`, so a frame after `refresh` still draws it. A chat's settled messages use it
+  (`apps/desktop/src/workspace/transcript/settled_row.rs`): a streamed token draws the transcript, not them.
 - `gpui-pre/src/window.rs`: `Window::is_refreshing()`, whether this frame draws every view again. `Workspace::render`
   reads it to skip its bookkeeping on frames where only a view inside it changed.
 - `gpui-pre/src/window.rs` and `window/a11y.rs`: `Window::force_a11y_active()` builds the accessibility tree with no

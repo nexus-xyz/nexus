@@ -10,7 +10,7 @@ use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use nexus_desktop_core::agent::Message;
 
 use super::{Heard, Hearing, Senses, Speaker, VoiceEvent, VoicePane, VoiceState};
-use crate::agent::{Chunk, Stream};
+use nexus_desktop_models::agent::{Chunk, Stream};
 
 #[derive(Default)]
 struct World {
@@ -35,8 +35,8 @@ impl Senses for Fake {
         Hearing { events, _stop: None }
     }
 
-    fn ask(&self, call: crate::agent::Call) -> Stream {
-        let crate::agent::Call::Ask { body } = call else {
+    fn ask(&self, call: nexus_desktop_models::agent::Call) -> Stream {
+        let nexus_desktop_models::agent::Call::Ask { body } = call else {
             panic!("only asks")
         };
         let (out, chunks) = unbounded();
@@ -167,10 +167,12 @@ fn open(
     let (senses, speaker) = (fake.clone(), fake.clone());
     cx.update(|cx| {
         gpui_kit::init(cx);
-        cx.set_global(crate::palette::Theme(crate::palette::Palette::for_choice(
-            crate::palette::ThemeChoice::Dark,
-            gpui_kit::WindowAppearance::Dark,
-        )));
+        cx.set_global(nexus_desktop_ui::palette::Theme(
+            nexus_desktop_ui::palette::Palette::for_choice(
+                nexus_desktop_ui::palette::ThemeChoice::Dark,
+                gpui_kit::WindowAppearance::Dark,
+            ),
+        ));
     });
     let (pane, cx) = cx.add_window_view(move |window, cx| match session {
         true => VoicePane::for_place(Rc::new(senses), Box::new(speaker), "session", window, cx),
@@ -366,7 +368,7 @@ fn a_code_sessions_turn_is_relayed_not_asked_and_its_answer_said(cx: &mut TestAp
     pane.update(cx, |pane, cx| {
         pane.answered(
             turn,
-            crate::voice::call::VoiceReply::Said {
+            crate::call::VoiceReply::Said {
                 say: "All tests pass.".into(),
                 needs_you: false,
                 messages: Vec::new(),

@@ -10,8 +10,8 @@ use std::sync::atomic::AtomicBool;
 
 use tokio::sync::{mpsc, oneshot};
 
-use crate::dictation::{DictationEvent, Problem};
-use crate::microphones::{Choice, Microphones};
+use nexus_desktop_services::dictation::{DictationEvent, Problem};
+use nexus_desktop_services::microphones::{Choice, Microphones};
 
 /// Which path opens the call's microphone.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -51,17 +51,17 @@ pub fn capture(
     emit: Arc<dyn Fn(DictationEvent) + Send + Sync>,
 ) {
     #[cfg(target_os = "macos")]
-    if path(true, choice.as_ref(), crate::microphones::list) == Path::VoiceProcessing {
+    if path(true, choice.as_ref(), nexus_desktop_services::microphones::list) == Path::VoiceProcessing {
         let level = {
             let emit = emit.clone();
             move |rms| emit(DictationEvent::Level(rms))
         };
         let to_ears = audio.clone();
         let sink = move |rate: u32| -> super::voice_io::Sink {
-            let mut resampler = crate::dictation::Resampler::new(rate, to_ears, level);
+            let mut resampler = nexus_desktop_services::dictation::Resampler::new(rate, to_ears, level);
             Box::new(move |samples: &[f32]| resampler.push(samples.iter().copied()))
         };
-        match super::voice_io::VoiceUnit::open(crate::dictation::RATE, sink) {
+        match super::voice_io::VoiceUnit::open(nexus_desktop_services::dictation::RATE, sink) {
             Ok(unit) => {
                 // The ears stopped waiting: nobody listens.
                 if opened.send(Ok(())).is_err() {
@@ -78,14 +78,14 @@ pub fn capture(
             }
         }
     }
-    crate::dictation::capture(choice, audio, opened, running, emit)
+    nexus_desktop_services::dictation::capture(choice, audio, opened, running, emit)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dictation::{CHUNK, RATE, Resampler};
-    use crate::microphones::Microphone;
+    use nexus_desktop_services::dictation::{CHUNK, RATE, Resampler};
+    use nexus_desktop_services::microphones::Microphone;
 
     fn microphones(default: &str, names: &[&str]) -> Microphones {
         Microphones {
@@ -95,7 +95,7 @@ mod tests {
                 .map(|&name| Microphone {
                     id: name.into(),
                     name: name.into(),
-                    kind: crate::microphones::Kind::Other,
+                    kind: nexus_desktop_services::microphones::Kind::Other,
                 })
                 .collect(),
         }

@@ -31,6 +31,9 @@ pub(super) enum Region {
     /// Only counts the session title's draws in tests: it is a view of its own (`title_bar.rs`).
     #[cfg_attr(not(test), allow(dead_code))]
     TitleBar,
+    /// Only counts a settled chat message's draws in tests: it is a view of its own (`transcript/settled_row.rs`).
+    #[cfg_attr(not(test), allow(dead_code))]
+    SettledRow,
 }
 
 /// The chat's transcript, inside the main area: a view of its own (`transcript/view.rs`), as a Code session's is
@@ -60,6 +63,11 @@ impl Transcripts {
     pub(super) fn chat_follows_answer(&self, cx: &App) -> bool {
         self.chat.read(cx).follows_answer()
     }
+
+    /// How many settled messages the chat's transcript draws through a cached view (`transcript/settled_row.rs`).
+    pub(super) fn chat_settled_rows(&self, cx: &App) -> usize {
+        self.chat.read(cx).settled_rows()
+    }
 }
 
 impl Workspace {
@@ -69,7 +77,9 @@ impl Workspace {
         let pane = match region {
             Region::ChatTranscript => &self.transcripts.chat,
             Region::CodeTranscript => return self.render_code_transcript(),
-            Region::Sidebar | Region::Composer | Region::Center | Region::TitleBar => unreachable!("not a transcript"),
+            Region::Sidebar | Region::Composer | Region::Center | Region::TitleBar | Region::SettledRow => {
+                unreachable!("not a transcript")
+            }
         };
         pane.clone().cached(transcript_style()).into_any_element()
     }
@@ -153,7 +163,7 @@ impl Render for Pane {
             let palette = Palette::for_choice(workspace.theme, window.appearance());
             match region {
                 // The sidebar is a view of its own (`sidebar.rs`).
-                Region::Sidebar | Region::Composer | Region::TitleBar => div().into_any_element(),
+                Region::Sidebar | Region::Composer | Region::TitleBar | Region::SettledRow => div().into_any_element(),
                 // A row the size of the pane, so a view that grows with `flex_1` fills it.
                 Region::Center => {
                     let _timed = crate::measure::renders::main();

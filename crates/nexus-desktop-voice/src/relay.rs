@@ -10,7 +10,7 @@
 //! The chats relay the same way (`chat_relay.rs`): each spoken turn is a message in the chat, and its answer is said as
 //! it streams.
 
-use crate::models::code_blocks::Block;
+use nexus_desktop_models::code_blocks::Block;
 use nexus_workbench::event::TurnStatus;
 
 use super::call::VoiceReply;

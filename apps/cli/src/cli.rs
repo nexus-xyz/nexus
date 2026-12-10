@@ -736,7 +736,7 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         .into());
     };
     let cmd = Cmd {
-        core: cli_client(&config.url, Some(api_key)),
+        core: cli_client(&config.url, Some(api_key)).with_host_redaction(crate::host_redaction::host_dir(config)),
         style,
         json,
         args,
