@@ -288,6 +288,8 @@ pub const COMMANDS: &[&str] = &[
     "wb_settle_merged",
     "wb_check_failed",
     "wb_link_pull_request",
+    "wb_attach_pull_requests",
+    "wb_detach_pull_requests",
     "wb_voice_call",
     "wb_receipt",
 ];
@@ -1461,6 +1463,21 @@ impl Api {
                 }
                 let a: Args = args_of(name, args)?;
                 json(self.wb.link_pull_request(&a.thread_id, &a.url))
+            }
+            // The session's agent attached or detached pull requests with its tools (`session_pulls.rs`).
+            "wb_attach_pull_requests" | "wb_detach_pull_requests" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Args {
+                    thread_id: String,
+                    urls: Vec<String>,
+                }
+                let a: Args = args_of(name, args)?;
+                if name == "wb_attach_pull_requests" {
+                    json(self.wb.attach_pull_requests(&a.thread_id, &a.urls))
+                } else {
+                    json(self.wb.detach_pull_requests(&a.thread_id, &a.urls))
+                }
             }
             // A voice call in the session ended: its card goes in the session's log (`voice_call.rs`).
             "wb_voice_call" => {

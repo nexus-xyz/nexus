@@ -370,6 +370,21 @@ impl Worktree {
         }
         self.pull_request = Some(url.to_string());
     }
+
+    /// Takes `url` off the session's pull requests. The latest becomes the last one left. Whether it had `url`.
+    pub fn remove_pull(&mut self, url: &str) -> bool {
+        if !self.pulls().contains(&url) {
+            return false;
+        }
+        if self.pull_requests.is_empty()
+            && let Some(older) = self.pull_request.take()
+        {
+            self.pull_requests.push(older);
+        }
+        self.pull_requests.retain(|known| known != url);
+        self.pull_request = self.pull_requests.last().cloned();
+        true
+    }
 }
 
 impl ThreadSummary {
@@ -401,6 +416,18 @@ impl ThreadSummary {
             None => {
                 self.pull_requests.retain(|known| known != url);
                 self.pull_requests.push(url.to_string());
+            }
+        }
+    }
+
+    /// Takes `url` off the session's pull requests: its worktree's, else its own. Whether it had `url`.
+    pub fn remove_pull(&mut self, url: &str) -> bool {
+        match self.worktree.as_mut() {
+            Some(worktree) => worktree.remove_pull(url),
+            None => {
+                let before = self.pull_requests.len();
+                self.pull_requests.retain(|known| known != url);
+                self.pull_requests.len() < before
             }
         }
     }

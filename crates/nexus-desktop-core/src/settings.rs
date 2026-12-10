@@ -675,6 +675,10 @@ pub struct AutoWake {
     /// The pull request the agent named, by URL or number; None: its branch's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// The pull requests the agent took off the session (`detach_pull_requests`), by URL: the watch neither reads them
+    /// nor saves them again when it finds one on the session's branch. Attaching one again takes it off this list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub detached: Vec<String>,
 }
 
 /// `orchestration` with a value that does not read (a wrong type, a negative number) is no block, so no limit, rather
