@@ -64,30 +64,13 @@ const FOOT_GAP: f32 = 36.;
 /// The pane's column is no wider than the web's, centred, when the pane covers a wide thread.
 const COLUMN_MAX: f32 = 560.;
 
-/// The ears and the agent the call uses: the Gateway backend in the app, fakes in the tests.
+/// The ears and the agent the call uses: the signed-in account's gateway in the app (`AccountGateway`, in
+/// `workspace/gateway_access.rs`), fakes in the tests.
 pub trait Senses {
     /// Open the microphone and the speech service.
     fn hear(&self) -> Hearing;
     /// One call to the agent API.
     fn ask(&self, call: crate::agent::Call) -> crate::agent::Stream;
-}
-
-/// The app's senses: the backend's ears, and the agent API the Assistant asks.
-pub struct BackendSenses(pub(crate) crate::workspace::gateway_access::AccountGateway);
-
-impl Senses for BackendSenses {
-    fn hear(&self) -> Hearing {
-        self.0.hear()
-    }
-
-    fn ask(&self, call: crate::agent::Call) -> crate::agent::Stream {
-        // Read at each call, as the Assistant reads the setting.
-        let base = rules::base_url(
-            crate::desktop_settings::load().agents_api_url.as_deref(),
-            &crate::gateway::app_gateway_url(),
-        );
-        self.0.agent(base, call)
-    }
 }
 
 /// Who answers the call's turns: the Assistant's conversation, asked here, or a place's own agent (a Code session's,

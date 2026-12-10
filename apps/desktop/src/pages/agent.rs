@@ -666,8 +666,7 @@ impl AgentPage {
 
     /// The voice button: open voice mode in this conversation. The microphone is asked for only now.
     pub fn start_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let senses: std::rc::Rc<dyn crate::voice::pane::Senses> =
-            std::rc::Rc::new(crate::voice::BackendSenses(self.ctx.gateway.clone()));
+        let senses: std::rc::Rc<dyn crate::voice::pane::Senses> = std::rc::Rc::new(self.ctx.gateway.clone());
         self.start_voice_with(senses, self.ctx.gateway.voice(), window, cx);
     }
 

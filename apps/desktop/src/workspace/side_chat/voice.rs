@@ -106,7 +106,7 @@ impl SideChat {
             return;
         };
         let speaker = gateway.voice();
-        let senses: Rc<dyn crate::voice::pane::Senses> = Rc::new(crate::voice::BackendSenses(gateway));
+        let senses: Rc<dyn crate::voice::pane::Senses> = Rc::new(gateway);
         self.start_voice_with(senses, speaker, window, cx);
     }
 
