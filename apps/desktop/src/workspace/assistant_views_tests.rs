@@ -846,7 +846,12 @@ fn the_vault_keeps_logins_on_the_device_and_sends_only_an_index(cx: &mut TestApp
     assert!(kept.iter().all(|login| !login.granted()), "an import allows nothing");
     // The passwords are in the Keychain item and nowhere in a call.
     let everything = format!("{:?}", calls(&backend));
-    for secret in ["Pw-Typed-Secret-77", "Pw-Csv-Secret-88", "maya@mail.com", "sam-csv-user"] {
+    for secret in [
+        "Pw-Typed-Secret-77",
+        "Pw-Csv-Secret-88",
+        "maya@mail.com",
+        "sam-csv-user",
+    ] {
         assert!(!everything.contains(secret), "{secret} crossed to the network");
     }
     let last = index_bodies(&backend).pop().expect("an index");
