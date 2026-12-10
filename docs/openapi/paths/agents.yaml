@@ -40,7 +40,7 @@
       subscription mode off). Yours in every organization, not audited (each session records its route). 403
       `subscriptions_disabled` for a subscription the organization turned off; 400 `route_unsupported` for the gateway
       route of an agent that runs only on the person's own plan; 400 for a key-only organization key (a route belongs to
-      a person).
+      a person); 400 `agent_retired` if the request names `cursor`.
     parameters:
       - $ref: ../components/common.yaml#/parameters/AgentLaunchers
       - $ref: ../components/common.yaml#/parameters/IdempotencyKey
@@ -82,7 +82,7 @@
                 type:
                   - string
                   - "null"
-                description: "Cursor runs only on the person's Cursor plan: `gateway` is a 400 `route_unsupported`."
+                description: Cursor is retired. Including this property returns 400 `agent_retired`.
                 enum:
                   - subscription
                   - null
@@ -90,8 +90,11 @@
                 type:
                   - string
                   - "null"
-                description: OpenCode uses its configured provider. Gateway refuses `gateway` with `route_unsupported`.
+                description: >-
+                  OpenCode's model picks the provider, so `gateway` is paid by any of the organization's own provider
+                  keys.
                 enum:
+                  - gateway
                   - subscription
                   - null
               grok:
@@ -137,8 +140,8 @@
     operationId: checkAgent
     summary: >-
       May the agent launch on this model (no model: what `nexus/default` resolves to)? The model policy's decision, the
-      same the gateway makes on every call. An agent without a Gateway route (such as `antigravity`, `cursor` or `grok`)
-      is a 400 `route_unsupported`.
+      same the gateway makes on every call. An agent without a Gateway route (such as `antigravity` or `grok`) is a 400
+      `route_unsupported`.
     requestBody:
       required: true
       content:
@@ -180,8 +183,8 @@
     operationId: agentPolicy
     summary: >-
       Deprecated: an alias of `GET /v1/policies/agents/{agent}`. Allowed and default models for each coding agent
-      (`provider/model` ids), as the model policy resolves them. An agent without a Gateway route (such as
-      `antigravity`, `cursor` or `grok`) allows none, and its `defaultModel` is empty.
+      (`provider/model` ids), as the model policy resolves them. An agent without a Gateway route (such as `antigravity`
+      or `grok`) allows none, and its `defaultModel` is empty.
     responses:
       "200":
         description: OK
@@ -902,11 +905,11 @@
       - Agents
     operationId: reportAgentSessionUsage
     summary: >-
-      Usage from a subscription session as an OpenTelemetry logs export (OTLP/HTTP JSON). Grok and Cursor sessions
-      return 409 `usage_unsupported`. A record whose event.name (else its body) is api_request or
-      claude_code.api_request counts as one model call. A request_id seen among the session's last 512 does not count
-      again. Codex's codex.sse_event for response.completed counts too, once per conversation.id and event.timestamp.
-      Other records are dropped unread. A body without resourceLogs is a 400.
+      Usage from a subscription session as an OpenTelemetry logs export (OTLP/HTTP JSON). Grok sessions return 409
+      `usage_unsupported`. A record whose event.name (else its body) is api_request or claude_code.api_request counts as
+      one model call. A request_id seen among the session's last 512 does not count again. Codex's codex.sse_event for
+      response.completed counts too, once per conversation.id and event.timestamp. Other records are dropped unread. A
+      body without resourceLogs is a 400.
     parameters:
       - name: id
         in: path

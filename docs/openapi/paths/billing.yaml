@@ -5,16 +5,17 @@
       - Billing
     operationId: getBilling
     summary: >-
-      The organization's billing (owner only): the Stripe mode of this Gateway, whether the organization has a Stripe
-      customer yet, its payment method on file (`defaultPaymentMethod`, of any type; `paymentMethod` only when it is a
-      card), the additional payment method that off-session charges try when it is declined (`additionalPaymentMethod`),
-      how it pays for what Nexus runs (pricing v2.0: `freeStart`, `credits` and `autoTopup`, `afterTheFact`; `plan`
-      where this Gateway sells plans), the numbers a page shows (`pricing`), and `pastDue`. `pastDue` is null, or names
-      the oldest month Stripe could not collect: when it first failed (`since`), its period, and when model calls stop
-      (`blockedFrom`, `since` plus a server setting, 7 days by default). From `blockedFrom` until an owner pays, every
-      model call is refused with 402 `payment_past_due`. Never Stripe's customer id or the card number. A customer made
-      in the other mode (test or live) is not shown. 503 `not_configured` until the server settings are both set and
-      well formed (the message says which is wrong).
+      The organization's billing (owner only; during a free period, any member reads `mode`, `trial` and `planAllowance`
+      alone): the Stripe mode of this Gateway, whether the organization has a Stripe customer yet, its payment method on
+      file (`defaultPaymentMethod`, of any type; `paymentMethod` only when it is a card), the additional payment method
+      that off-session charges try when it is declined (`additionalPaymentMethod`), how it pays for what Nexus runs
+      (pricing v2.0: `freeStart`, `credits` and `autoTopup`, `afterTheFact`; `plan` where this Gateway sells plans), the
+      numbers a page shows (`pricing`), and `pastDue`. `pastDue` is null, or names the oldest month Stripe could not
+      collect: when it first failed (`since`), its period, and when model calls stop (`blockedFrom`, `since` plus a
+      server setting, 7 days by default). From `blockedFrom` until an owner pays, every model call is refused with 402
+      `payment_past_due`. Never Stripe's customer id or the card number. A customer made in the other mode (test or
+      live) is not shown. 503 `not_configured` until the server settings are both set and well formed (the message says
+      which is wrong).
     responses:
       "200":
         description: OK
@@ -23,7 +24,7 @@
             schema:
               $ref: ../components/schemas.yaml#/Billing
       "403":
-        description: Not the owner (`permission_error`)
+        description: Not the owner, and no free period runs (`permission_error`)
         content:
           application/json:
             schema:
@@ -42,7 +43,7 @@
           application/json:
             schema:
               $ref: ../components/schemas.yaml#/Error
-    x-nexus-permission: org.billing
+    x-nexus-permission: org.read
     x-internal-stability: beta
 /v1/billing/after-the-fact:
   put:
@@ -956,8 +957,10 @@
     operationId: listReceipts
     summary: >-
       The organization's receipts (owner only; pricing v2.0), newest first, at most 100: credit purchases (`credits`,
-      `auto_topup`), charges for usage after the fact (`usage`) and invoiced months (`invoice`). Read from Gateway's own
-      records, with no call to Stripe. 503 `not_configured` until Stripe is set up.
+      `auto_topup`), charges for usage after the fact (`usage`) and invoiced months (`invoice`), read from Gateway's own
+      records; and the plan's invoices (kind `invoice`, id `in_…`, with `plan`), read from Stripe for an organization
+      that has had a plan. When Stripe does not answer, the other receipts are listed with `planInvoicesError`. 503
+      `not_configured` until Stripe is set up.
     responses:
       "200":
         description: OK
@@ -994,8 +997,9 @@
     operationId: getReceipt
     summary: >-
       Stripe's receipt page of one of the organization's payments (owner only; pricing v2.0): a credit purchase or a
-      charge for usage after the fact, by its `pi_…` id. 404 `not_found` for a payment that is not the organization's;
-      409 `no_receipt` while Stripe has none; 502 `stripe_error`; 503 `not_configured` until Stripe is set up.
+      charge for usage after the fact, by its `pi_…` id; or a plan invoice's page and PDF (`pdfUrl`), by its `in_…` id.
+      404 `not_found` for a payment or invoice that is not the organization's; 409 `no_receipt` while Stripe has none;
+      502 `stripe_error`; 503 `not_configured` until Stripe is set up.
     parameters:
       - name: paymentId
         in: path
@@ -1003,7 +1007,7 @@
         schema:
           type: string
           pattern: ^[A-Za-z0-9_-]+$
-        description: The payment's id (`pi_…`); any other id is no receipt (404).
+        description: The payment's id (`pi_…`) or a plan invoice's (`in_…`); any other id is no receipt (404).
     responses:
       "200":
         description: OK

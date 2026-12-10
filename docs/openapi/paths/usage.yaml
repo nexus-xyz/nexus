@@ -41,6 +41,175 @@
             schema:
               $ref: ../components/schemas.yaml#/Error
     x-nexus-permission: spend.read_own
+/v1/analytics/agents/sessions:
+  get:
+    tags:
+      - Usage and budgets
+    operationId: getAgentSessionStats
+    summary: >-
+      Agent session statistics: the agent sessions started on each UTC day of a range (inclusive; at most 366), with
+      their outcomes and approximate median and p90 durations, grouped by day, agent, route or person. A session counts
+      on the day it started. Days are kept 367 days, past the 500 newest sessions an organization keeps. Owners and
+      admins see the organization; members only themselves.
+    parameters:
+      - name: from
+        in: query
+        required: false
+        description: YYYY-MM-DD; default 29 days before to
+        schema:
+          type: string
+          format: date
+      - name: to
+        in: query
+        required: false
+        description: YYYY-MM-DD; default today
+        schema:
+          type: string
+          format: date
+      - name: groupBy
+        in: query
+        required: false
+        description: day (default), agent, via or person
+        schema:
+          type: string
+          enum:
+            - day
+            - agent
+            - via
+            - person
+          default: day
+    responses:
+      "200":
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: ../components/schemas.yaml#/AgentSessionStats
+      "429":
+        $ref: ../components/common.yaml#/responses/RateLimited
+      default:
+        description: Error
+        content:
+          application/json:
+            schema:
+              $ref: ../components/schemas.yaml#/Error
+    x-nexus-permission: spend.read_own
+/v1/analytics/agents/subscription:
+  get:
+    tags:
+      - Usage and budgets
+    operationId: getAgentSubscriptionUsage
+    summary: >-
+      Own-plan agent usage over a date range (UTC days, inclusive; at most 366): what people ran on their own Claude or
+      ChatGPT plan (`subscription` sessions), as calls, tokens and a list-price estimate, with totals, groups and a
+      daily series. The estimate is never a charge, and none of it is in `/v1/analytics/usage`. A total, group or day
+      with no reported call has `null` figures, never 0. Owners and admins see the organization; everyone else only
+      their own rows.
+    parameters:
+      - name: groupBy
+        in: query
+        required: false
+        description: How to group (default day)
+        schema:
+          type: string
+          enum:
+            - day
+            - person
+            - agent
+            - model
+            - client
+      - name: from
+        in: query
+        required: false
+        description: YYYY-MM-DD; default 29 days before to
+        schema:
+          type: string
+          format: date
+      - name: to
+        in: query
+        required: false
+        description: YYYY-MM-DD; default today
+        schema:
+          type: string
+          format: date
+      - name: agent
+        in: query
+        required: false
+        description: Only this agent's usage, such as `claude` or `codex`
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9_-]{0,31}$
+      - name: person
+        in: query
+        required: false
+        description: >-
+          `me`: only your own usage, and `scope` is `own`. A user id: only that person's usage; owners and admins only,
+          else 403 `not_your_usage` unless it is your own id.
+        schema:
+          type: string
+    responses:
+      "200":
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: ../components/schemas.yaml#/AgentSubscriptionUsage
+      "429":
+        $ref: ../components/common.yaml#/responses/RateLimited
+      default:
+        description: Error
+        content:
+          application/json:
+            schema:
+              $ref: ../components/schemas.yaml#/Error
+    x-nexus-permission: spend.read_own
+/v1/analytics/artifacts:
+  get:
+    tags:
+      - Usage and budgets
+    operationId: getArtifactUsage
+    summary: >-
+      What the organization shared over a range of UTC days, counted, never a title or content (owners and admins):
+      distinct pages, chats and coding sessions with an active share, shares by audience, top authors by user id, shares
+      per day, and the opens, readers, requests and reports of the shares outside it. Opens by members are not recorded.
+      Chat and session shares go when chat retention expires them; a page in Trash counts none.
+    parameters:
+      - name: from
+        in: query
+        schema:
+          type: string
+          format: date
+        description: "The first UTC day (default: 29 days before `to`). At most 366 days in all."
+      - name: to
+        in: query
+        schema:
+          type: string
+          format: date
+        description: "The last UTC day (default: today)"
+      - name: top
+        in: query
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 100
+          default: 10
+        description: How many authors to name
+    responses:
+      "200":
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: ../components/schemas.yaml#/ArtifactUsage
+      "429":
+        $ref: ../components/common.yaml#/responses/RateLimited
+      default:
+        description: Error
+        content:
+          application/json:
+            schema:
+              $ref: ../components/schemas.yaml#/Error
+    x-nexus-permission: artifacts.manage_all
 /v1/analytics/chat:
   get:
     tags:
@@ -73,6 +242,55 @@
             schema:
               $ref: ../components/schemas.yaml#/Error
     x-nexus-permission: spend.read_own
+/v1/analytics/cloud:
+  get:
+    tags:
+      - Usage and budgets
+    operationId: getCloudUsage
+    summary: >-
+      Organization cloud usage: for each UTC day of a range (inclusive; at most 366), the Nexus Cloud machines the
+      organization's people started and the hours their machines ran, with the plan's cloud hours this usage month.
+      Owners and admins. An organization without Nexus Cloud gets 0 everywhere and a null allowance.
+    parameters:
+      - name: from
+        in: query
+        required: false
+        description: YYYY-MM-DD; default 29 days before to
+        schema:
+          type: string
+          format: date
+      - name: to
+        in: query
+        required: false
+        description: YYYY-MM-DD; default today
+        schema:
+          type: string
+          format: date
+      - name: groupBy
+        in: query
+        required: false
+        description: What `groups` is keyed by; default day
+        schema:
+          type: string
+          enum:
+            - day
+            - person
+    responses:
+      "200":
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: ../components/schemas.yaml#/CloudUsage
+      "429":
+        $ref: ../components/common.yaml#/responses/RateLimited
+      default:
+        description: Error
+        content:
+          application/json:
+            schema:
+              $ref: ../components/schemas.yaml#/Error
+    x-nexus-permission: spend.read_all
 /v1/analytics/usage:
   get:
     tags:

@@ -40,11 +40,13 @@
       Each event is `event: <type>` and one line of JSON `data`. `request` (`ComputerRequestChanged`) says one of your
       computer requests is now queued, claimed or replied: read it with `getComputerRequest`. `command`
       (`CodeCommandChanged`) says one of your Code commands is now queued, claimed, completed or rejected: read it with
-      `getCodeCommand`, or read your computer's inbox with `listRunnerCodeCommands`. No event carries ciphertext. An
-      event sent while Gateway's listener was down is lost, so keep a slow poll, and read your pending receipts again
-      when the stream opens. A `: keep-alive` comment goes out every 15 s, and your token and membership are checked
-      again then: the stream ends when either is lost, when you fall behind, or when the Gateway copy is draining.
-      Reconnect then. Owner-only: only your own requests and commands, and only with `sessions.control`.
+      `getCodeCommand`, or read your computer's inbox with `listRunnerCodeCommands`. `session` (`LocalSessionChanged`)
+      says one of your local sessions has an input that waits for its computer: read the computer's queue with
+      `listComputerSessions`. No event carries ciphertext. An event sent while Gateway's listener was down is lost, so
+      keep a slow poll, and read your pending receipts again when the stream opens. A `: keep-alive` comment goes out
+      every 15 s, and your token and membership are checked again then: the stream ends when either is lost, when you
+      fall behind, or when the Gateway copy is draining. Reconnect then. Owner-only: only your own requests and
+      commands, and only with `sessions.control`.
     x-nexus-permission: sessions.control
     responses:
       "200":
@@ -55,6 +57,7 @@
               oneOf:
                 - $ref: ../components/schemas.yaml#/ComputerRequestChanged
                 - $ref: ../components/schemas.yaml#/CodeCommandChanged
+                - $ref: ../components/schemas.yaml#/LocalSessionChanged
       "403":
         description: Not a person, not a current member, or without `sessions.control`
         content:
@@ -79,6 +82,50 @@
           application/json:
             schema:
               $ref: ../components/schemas.yaml#/Error
+/v1/computers/{computerId}:
+  delete:
+    operationId: removeComputer
+    tags:
+      - Computers
+    summary: Remove an offline computer from your list, and keep its device
+    description: >-
+      Takes one of your computers off `listComputers`, with its expired requests. Its device stays trusted: it keeps
+      syncing, and nothing is revoked. Only an offline computer can go: its last presence must have expired. An online
+      computer answers 409 `computer_online`: quit Nexus on it first, or revoke its device instead. If the computer runs
+      Nexus again later, its next presence lists it again. To keep it off your list for good, revoke its device. A
+      computer whose device is revoked is not listed, and answers 404. Owner-only, with `sessions.control`.
+    x-nexus-permission: sessions.control
+    parameters:
+      - name: computerId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+      - $ref: ../components/common.yaml#/parameters/IdempotencyKey
+    responses:
+      "204":
+        description: Removed from your list.
+      "403":
+        description: Not a person, not a current member, or without `sessions.control`.
+        content:
+          application/json:
+            schema:
+              $ref: ../components/schemas.yaml#/Error
+      "404":
+        description: No such computer on your list (`computer_not_found`).
+        content:
+          application/json:
+            schema:
+              $ref: ../components/schemas.yaml#/Error
+      "409":
+        description: The computer is online (`computer_online`).
+        content:
+          application/json:
+            schema:
+              $ref: ../components/schemas.yaml#/Error
+    x-idempotency: optional
 /v1/computers/{computerId}/presence:
   put:
     operationId: publishComputerPresence

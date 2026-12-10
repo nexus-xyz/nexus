@@ -61,6 +61,16 @@
             - creation
             - activity
         description: Creation order by default. Activity order uses server updated_at DESC and thread_id DESC.
+      - name: archived
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+            - exclude
+            - include
+            - only
+        description: "Which threads to keep by their archive (setSyncedThreadArchived): `exclude` by default, `include` or `only`"
       - name: cursor
         in: query
         required: false

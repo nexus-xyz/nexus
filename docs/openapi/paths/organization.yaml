@@ -1617,7 +1617,7 @@
               kind: company
               role: owner
               current: true
-              imageUrl: https://storage.example.com/org-logos/ten_8Hq2LmP4xRtK/3f2a9c1d8e7b6a50
+              imageUrl: https://api.nexus.inc/v1/orgs/ten_8Hq2LmP4xRtK/logo?v=3f2a9c1d8e7b6a50
       "400":
         $ref: ../components/common.yaml#/responses/BadRequest
       "409":
@@ -2222,8 +2222,9 @@
         $ref: ../components/common.yaml#/responses/BadRequest
       "409":
         description: >-
-          Another company organization has the slug (`slug_taken`), a personal organization's name and slug are its
-          person's (`personal_org`), or the Gateway does not hold this organization yet (`use_nexus_ui`)
+          Another organization has the slug or still holds it after a rename (`handle_taken`), a personal organization's
+          name and slug are its person's (`personal_org`), or the Gateway does not hold this organization yet
+          (`use_nexus_ui`)
         content:
           application/json:
             schema:
@@ -2324,7 +2325,9 @@
     operationId: setOrgSettings
     summary: >-
       Change the organization's settings (owners and admins). chatRetentionDays: 1 to 3650, or null for the default; a
-      shorter window deletes expired messages at once. Audited as org.settings_changed.
+      shorter window deletes expired messages at once. cloudIdleMinutes: 5 to 240 in a team organization, or null for
+      the default (5); a number out of range answers 400 cloud_idle_out_of_range, and a number in a personal
+      organization 403 cloud_idle_teams_only. Audited as org.settings_changed.
     parameters:
       - $ref: ../components/common.yaml#/parameters/IdempotencyKey
       - $ref: ../components/common.yaml#/parameters/IfMatch
@@ -2538,6 +2541,17 @@
                 description: >-
                   Whether Gateway stores the organization's cloud session history, readable by Nexus's systems and
                   encrypted at rest; null for the default, true. Off, Gateway stores none and deletes what it holds
+              cloudIdleMinutes:
+                type:
+                  - integer
+                  - "null"
+                minimum: 5
+                maximum: 240
+                description: >-
+                  Minutes a cloud machine's agent stays idle before the machine sleeps and keeps its disk; null for the
+                  default, 5. Only a team organization sets a number: a personal one answers 403 cloud_idle_teams_only.
+                  Out of 5 to 240 answers 400 cloud_idle_out_of_range. A running machine takes a change at its host's
+                  next report
               webSessionViewer:
                 type:
                   - boolean
@@ -2546,6 +2560,15 @@
                   Whether Nexus UI in a browser opens the organization's synced sessions; null for the default, true.
                   Needs synced_sessions.manage_policy. Off, Nexus UI's credential gets 403 web_session_viewer_off for
                   sealed events, key copies and a new device; the desktop, the phone and the CLI read as before
+              personalConnectors:
+                type:
+                  - boolean
+                  - "null"
+                description: >-
+                  Whether members' personal accounts (their own Gmail, Drive, Figma…) serve them and their own agents in
+                  this organization; null for the default, true. Off, a member's own connection to a personal account's
+                  connector does not serve here (403 personal_connectors_blocked) and still serves in their other
+                  organizations. A personal organization answers 400 for false: its one member is the person
     responses:
       "200":
         description: OK

@@ -294,6 +294,8 @@
         description: >-
           No such machine of yours: another person's machine, another organization's and a deleted one are as absent as
           a missing one.
+      "426":
+        $ref: ../components/common.yaml#/responses/CloudDesktopUpgradeRequired
       "428":
         $ref: ../components/common.yaml#/responses/PreconditionRequired
       "429":
@@ -324,10 +326,11 @@
       one in `~/.nexus/host/credentials`): whether its agent works, since when it is idle, the person's last interaction
       and the kernel's out-of-memory kill count. Gateway stores the last report. A time after now is taken as now. The
       report never extends the machine's longest run (a server setting, from the person's last create, wake or access).
-      Gateway puts the machine to sleep (`idle`) when its agent was idle 5 minutes and its person did not interact for
-      20 minutes, and never while its agent works. A machine whose host sends no report for 15 minutes (or never sent
-      one) sleeps 20 minutes after its last interaction, create, wake or access. A rise in the out-of-memory count
-      restarts the machine one size bigger, up to `large` (`resize`).
+      Gateway puts the machine to sleep (`idle`), keeping its disk, when its agent was idle for its organization's
+      `cloudIdleMinutes` (5 by default), counted from the later of the agent's finish and the machine's last create,
+      wake or access, and never while its agent works. The person's interactions do not keep it up. A machine whose host
+      sends no report for 15 minutes (or never sent one) sleeps 20 minutes after its last interaction, create, wake or
+      access. A rise in the out-of-memory count restarts the machine one size bigger, up to `large` (`resize`).
     parameters:
       - name: id
         in: path
@@ -814,6 +817,8 @@
         description: >-
           No such machine of yours: another person's machine, another organization's and a deleted one are as absent as
           a missing one.
+      "426":
+        $ref: ../components/common.yaml#/responses/CloudDesktopUpgradeRequired
       "428":
         $ref: ../components/common.yaml#/responses/PreconditionRequired
       "429":
