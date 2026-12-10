@@ -51,7 +51,8 @@ mod windows;
 mod workspace;
 
 mod models;
-mod services;
+// The config, the OS integrations and the Gateway wrappers (`crates/nexus-desktop-services`), at their old paths.
+pub(crate) use nexus_desktop_services as services;
 // Widgets, tokens and appearance (`crates/nexus-desktop-ui`), at their old `crate::ui` paths.
 pub(crate) use nexus_desktop_ui as ui;
 // Old module paths (`crate::wakeups`, `super::tokens`, ...) keep working through these re-exports.
@@ -488,6 +489,14 @@ mod tests {
     use core::prelude::v1::test;
 
     use super::*;
+
+    /// The services crate reads the app's version from this crate's Cargo.toml (its `build.rs`), which the release bumps.
+    #[test]
+    fn the_services_crate_reports_the_apps_version() {
+        if option_env!("NEXUS_DESKTOP_BUILD_VERSION").is_none() {
+            assert_eq!(crate::channel::VERSION, env!("CARGO_PKG_VERSION"));
+        }
+    }
 
     /// The Workbench's keys, and New Window, reach the workspace with the composer's text field focused, which has keys
     /// of its own (its context is `Input`, under `Workspace`).

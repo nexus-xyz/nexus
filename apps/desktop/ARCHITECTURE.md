@@ -114,8 +114,10 @@ Where step 3 stands for the chat:
   The transcript view observes the streaming answer's text view, so one token draws one frame, not two.
   GPUI still draws a notified view's parents, so the main area draws with the transcript.
 - Measure with `frame_cost_streaming` (`gateway_chat/tests/frame_cost.rs`).
-- Next: make the main area's own draw cheap, so a token costs the transcript's draw and little more.
-  The composer is the biggest part left. It is not cached, because its height follows its content.
+- The chat's composer draws cached at the height it last measured, on a frame where it did not change
+  (`composer_cache.rs`). A frame where it changed draws it as before, so its height follows its content.
+- The activity pill's breathing dot still draws the composer on its own clock, up to 30 times a second.
+- Next: keep the composer's looping marks from drawing the whole composer, and cut what else the main area draws.
 
 Where moving methods out of `workspace/mod.rs` stands:
 
@@ -141,10 +143,11 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
    `main.rs` names it `crate::ui`, so the app's paths did not change.
    `motion` (the shared animations every feature folder draws with) joined it later, with the two things it took
    from the app: `quiet_ink` and the crew `Mark`, both now in `palette.rs`.
-2. `nexus-desktop-services`: `src/services` (the config, the OS integrations, the wrappers over `nexus-client`).
-   Before it moves, it must stop importing `code_run`, `gateway`, `machines`, `notify`, `setup` and
-   `touch_id` from the app's top level: each either moves into `services` or gets called through a trait the app
-   implements.
+2. `nexus-desktop-services` (`crates/nexus-desktop-services`): done. No views.
+   `main.rs` names it `crate::services` and re-exports its modules at their old paths (`crate::paths`, ...).
+   It reads the app's version from `apps/desktop/Cargo.toml` in its `build.rs`, since the release bumps that file.
+   Its stand-ins for tests (folders, settings, keychain, vault) are behind its `test-support` feature, which the app
+   turns on in its dev-dependencies: `cfg(test)` is set only for a crate's own tests.
 3. `nexus-desktop-models`: `src/models` and the models that leave `Workspace` (`ChatList`, `ChatHead`,
    `ChatEntries`, `PlanProbe`, ...).
    Before it moves, it must stop importing `backend`, `code`, `code_run`, `gateway` and `project_groups`.
