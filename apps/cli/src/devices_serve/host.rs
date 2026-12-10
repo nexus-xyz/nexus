@@ -9,12 +9,14 @@ use std::sync::{Arc, RwLock};
 
 use futures::future::BoxFuture;
 use nexus_client::Client;
-use nexus_client::agents::{self, LaunchOptions, Route};
-use nexus_workbench::agent_launch::{AutoContext, Catalog, OpenedSession, load_catalog, model_key};
+use nexus_client::agents;
+use nexus_workbench::agent_launch::gateway::{HostSetup, Placement, Start};
+use nexus_workbench::agent_launch::{AutoContext, Catalog, load_catalog, model_key};
 use nexus_workbench::api::{AgentInfo, Machine};
 use nexus_workbench::computer::settings::{AccountProfiles, NativeChoices, native_choices_by_account};
 use nexus_workbench::driver::label;
-use nexus_workbench::event::{SessionAgent, SessionAttribution, Usage, Via};
+use nexus_workbench::event::{SessionAgent, Usage};
+#[cfg(test)]
 use nexus_workbench::process::Spawn;
 use nexus_workbench::session_sync::{Backend, GatewayBackend};
 use nexus_workbench::{Emit, Host, Launch, LaunchRequest, ProcessEnd, accounts, nexus_runtime};
@@ -268,90 +270,35 @@ impl Host for ServeHost {
                 plan_limits: None,
                 now_ms: now_ms(),
             });
-            let OpenedSession {
-                session_id,
-                model,
-                team,
-                access,
-                agent_token,
-                args,
-            } = nexus_workbench::agent_launch::open_session(
-                &client,
-                &request,
-                &program,
-                env.clone(),
-                home.as_deref(),
+            let start = Start {
+                client: &client,
+                gateway: &gateway,
+                token: &token,
+                data: &data,
+                program: &program,
+                request: &request,
+                launch_env: env.clone(),
+                launch_home: home.as_deref(),
                 auto,
-                &nexus_workbench::provider::SessionFacts { usage_data: false },
-            )
-            .await?;
-            let mut env = env;
-            if let Some(dir) = &request.account_dir
-                && let Some(variable) = accounts::account_variable(request.agent)
-            {
-                env.insert(variable.into(), dir.to_string_lossy().into_owned());
-            }
-            // A model the person chose reaches the agent through the workbench's own arguments.
-            let launch_model =
-                if request.model.is_some() && client_agent != nexus_client::agent_entries::Agent::Opencode {
-                    None
-                } else {
-                    model.as_deref()
-                };
-            let (args, env) = nexus_workbench::agent_launch::launch(
-                client_agent,
-                &program,
-                &data,
-                LaunchOptions {
-                    core_url: &gateway,
-                    // The agent's own session key; the sign-in's only from an older Gateway.
-                    api_key: agent_token.as_deref().unwrap_or(&token),
-                    session_id: &session_id,
-                    team: team.as_deref(),
-                    model: launch_model,
-                    route: if request.via == Via::Subscription {
-                        Route::Subscription
-                    } else {
-                        Route::Gateway
-                    },
-                    model_catalog: None,
-                    web_search: false,
-                    args,
-                    env,
+                prices: &prices,
+            };
+            let request = &request;
+            let placement = Placement::CliServe {
+                configure: move |_, args| async move {
+                    let mut env = env;
+                    if let Some(dir) = &request.account_dir
+                        && let Some(variable) = accounts::account_variable(request.agent)
+                    {
+                        env.insert(variable.into(), dir.to_string_lossy().into_owned());
+                    }
+                    Ok(HostSetup {
+                        args,
+                        env,
+                        ..HostSetup::default()
+                    })
                 },
-            )
-            .await;
-            let catalog = load_catalog(&client).await;
-            if !catalog.is_empty()
-                && let Ok(mut known) = prices.write()
-            {
-                *known = catalog;
-            }
-            Ok(Launch {
-                attribution: Some(SessionAttribution {
-                    gateway: nexus_workbench::connection::gateway_origin(&gateway),
-                    organization: request
-                        .scope
-                        .as_str()
-                        .split_once('|')
-                        .map(|(_, org)| org.to_string())
-                        .filter(|org| !org.is_empty()),
-                    team,
-                    access,
-                    configured_mcp: None,
-                }),
-                spawn: Spawn {
-                    program,
-                    args,
-                    env,
-                    cwd: request.cwd,
-                },
-                nexus_session: Some(session_id),
-                local_run: None,
-                local_provider: None,
-                model,
-                session_mcp: Default::default(),
-            })
+            };
+            start.run(placement, |_, _| {}).await
         })
     }
 

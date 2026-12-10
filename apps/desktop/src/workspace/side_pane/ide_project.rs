@@ -79,7 +79,8 @@ impl SidePane {
             return None;
         }
         self.ide_terminal
-            .carry_project(&checkout.project, session, &checkout.folder);
+            .carry_project(&checkout.project, session.clone(), &checkout.folder);
+        self.bottom.carry_project(&checkout.project, session, &checkout.folder);
         self.project_editor.parked.remove(&checkout)
     }
 }

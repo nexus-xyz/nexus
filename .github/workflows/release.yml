@@ -4,10 +4,6 @@
 # A tag pushed by hand starts nothing.
 #
 # The channels ("Run workflow", apps/desktop/packaging/ON-DEMAND-RELEASE.md):
-#   internal    `<app version>-internal.<run number>`, for Nexus staff: `desktop/internal/`. It signs in
-#               `release`, with the stable updater key, and uploads from `release-internal`, which holds only its
-#               publisher's variables. It has no tag and no GitHub release. Off until the repository variable
-#               DESKTOP_INTERNAL_RELEASES is `true`.
 #   rehearsal   `0.0.0-test.<run number>`: builds, signs with what `release` holds, publishes nothing.
 #   beta        `<app version>-beta.<next N>`: `desktop-oss/beta/`, signed with this repository's updater key
 #               (updater-keys.txt).
@@ -21,10 +17,10 @@
 # reviewer. The controls are the code and the checks: the workflow that reads a secret is main's, which a reviewed
 # pull request merged, and a run builds only a commit on main with a green `desktop` run. Only the `release` job reads
 # the signing secrets in `release`. The `plan` and `host` jobs read no secret. Every secret is in `release`, for every
-# channel. The `publish` job, which writes the bucket, reads none: it runs in `release` for beta and stable, and in
-# `release-internal`, which holds no secret, for internal. In a publishing run, the Linux and Windows builds run in
-# `release` too, for one secret only: BRAND_ASSETS_KEY, the read-only deploy key of the private nexus-xyz/nexus-brand,
-# which holds Nexus's app icons (the tree carries them too, TRADEMARKS.md). A rehearsal builds with the tree's icons.
+# channel. The `publish` job, which writes the bucket, reads none, and runs in `release` too. In a publishing run, the
+# Linux and Windows builds run in `release` too, for one secret only: BRAND_ASSETS_KEY, the read-only deploy key of the
+# private nexus-xyz/nexus-brand, which holds Nexus's app icons (the tree carries them too, TRADEMARKS.md). A rehearsal
+# builds with the tree's icons.
 #
 # Windows signing is off until the repository variable DESKTOP_WINDOWS_SIGNING is `true`. Off, the Windows installer
 # and the exe in it are unsigned (Authenticode), as before. On, the Windows build leaves as binaries, as macOS does, and
@@ -48,9 +44,9 @@
 # feed. Without them it still runs: the macOS app is signed ad hoc, and the updater signatures use a throwaway key
 # made in the run. Use it to test the workflow, and the environment, the keys and the signing after a change here.
 #
-# A move back: `move_back_to` names an older published version of internal, beta or stable, and the `move-back` job
-# points that channel's feed at it (apps/desktop/packaging/move-feed-back.sh). It builds nothing and waits for no
-# approval: beta and stable run in `release`, internal in `release-internal`. Installed builds never install an older
+# A move back: `move_back_to` names an older published version of beta or stable, and the `move-back` job points that
+# channel's feed at it (apps/desktop/packaging/move-feed-back.sh). It builds nothing and waits for no approval: it runs
+# in `release`. Installed builds never install an older
 # version: people who updated already stay until a newer release, and the others stay on the version it names.
 # `dry_run` runs `plan` alone: it says who asked, which commit and which version, and builds nothing. The commit is
 # on main and its `desktop` run there is green; empty takes the newest such commit.
@@ -58,7 +54,9 @@
 #
 # Each beta or stable publishing run and move back posts one Slack notice at its end, from a Slack app that can only
 # post: the secret RELEASE_SLACK_TOKEN and variable RELEASE_SLACK_CHANNEL_ID of `release`. Without either it posts
-# nothing, and a Slack failure is only a warning. An internal build posts none: `release-internal` holds no secret.
+# nothing, and a Slack failure is only a warning.
+# The notice mentions the person who asked, by Slack id, from the optional secret RELEASE_SLACK_PEOPLE of `release`
+# (a JSON object of GitHub login to Slack user id). Without it, the notice names their login.
 #
 # Cost: four desktop builds with thin LTO (Linux, Windows, and macOS for Apple silicon and for Intel) and two host
 # builds, with no cache (a release does not trust one). The `release` job signs and notarizes two Mac disk images.
@@ -69,9 +67,9 @@ on:
   workflow_dispatch:
     inputs:
       channel:
-        description: internal (Nexus staff), rehearsal (publishes nothing), beta or stable (in the release environment).
+        description: rehearsal (publishes nothing), beta or stable (in the release environment).
         type: choice
-        options: [internal, rehearsal, beta, stable]
+        options: [rehearsal, beta, stable]
         default: rehearsal
       sha:
         description: A commit on main (40 hex) whose desktop run is green. Empty takes the newest one.
@@ -89,8 +87,7 @@ on:
 permissions: {}
 
 # One publishing run per channel at a time, and a second one waits: a release is never cancelled halfway. The
-# `publish` job also queues on one group for every beta or stable run, so two never race the feed. Internal builds
-# share one group, so two internal builds never run at once: the second waits. GitHub keeps one
+# `publish` job also queues on one group for every beta or stable run, so two never race the feed. GitHub keeps one
 # waiting run per group, so a third one replaces the one that waits. A dry run or a rehearsal publishes nothing and
 # waits for no one.
 concurrency:
@@ -116,7 +113,7 @@ jobs:
       folder: ${{ steps.request.outputs.folder }}
       publish: ${{ steps.request.outputs.publish }}
       pubkey: ${{ steps.request.outputs.pubkey }}
-      # The stable feed's keys. Internal and beta builds also read the stable feed and check its files with them.
+      # The stable feed's keys. Beta builds also read the stable feed and check its files with them.
       stable_pubkey: ${{ steps.request.outputs.stable_pubkey }}
       # The beta feed's keys. A stable build whose person chooses the beta checks the beta feed's files with them.
       beta_pubkey: ${{ steps.request.outputs.beta_pubkey }}
@@ -126,15 +123,15 @@ jobs:
       # The environment that holds the run's secrets, for the builds and the `release` job that signs: `release`, or
       # none for a request that publishes nothing.
       environment: ${{ steps.request.outputs.environment }}
-      # The environment of the jobs that write the bucket, `publish` and `move-back`: `release-internal` for the
-      # internal channel, `release` for beta and stable, none for a request that publishes nothing.
+      # The environment of the jobs that write the bucket, `publish` and `move-back`: `release` for beta and stable,
+      # none for a request that publishes nothing.
       publisher: ${{ steps.request.outputs.publisher }}
       # `false` stops before any build: a dry run.
       build: ${{ steps.request.outputs.build }}
       # `true` runs the `move-back` job instead of a build.
       move_back: ${{ steps.request.outputs.move_back }}
       # The release's tag: the pushed tag, or the one a beta or stable request creates in its `publish` job. Empty for
-      # an internal build and a requested rehearsal.
+      # a requested rehearsal.
       tag: ${{ steps.request.outputs.tag }}
       # `true` signs the Windows app and installer in `sign-windows`. Read once here, so the jobs below agree even if
       # the variable changes during the run.
@@ -144,19 +141,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # An internal request publishes only once a person turned the channel on. GitHub creates a missing environment
-      # the first time a job names it, so `release-internal` is named only after this passes. Beta and stable need no
-      # switch.
-      - name: The channel takes requests
-        if: github.event_name == 'workflow_dispatch' && !inputs.dry_run && inputs.channel == 'internal'
-        env:
-          INTERNAL_ON: ${{ vars.DESKTOP_INTERNAL_RELEASES }}
-        run: |
-          if [[ "$INTERNAL_ON" != true ]]; then
-            echo "::error title=Internal channel off::The repository variable DESKTOP_INTERNAL_RELEASES is not true. ON-DEMAND-RELEASE.md lists what the channel needs first. Nothing was built."
-            exit 1
-          fi
-
       # A request: the commit, the version and what the run may do.
       - name: Check the request
         id: request
@@ -178,10 +162,9 @@ jobs:
           # job checks that version's folder before the feed moves.
           if [[ -n "$MOVE_BACK" ]]; then
             case "$CHANNEL_INPUT" in
-              internal) pattern='^[0-9]+\.[0-9]+\.[0-9]+-internal\.[0-9]+$' folder=desktop/internal publisher=release-internal ;;
               beta) pattern='^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$' folder=desktop-oss/beta publisher=release ;;
               stable) pattern='^[0-9]+\.[0-9]+\.[0-9]+$' folder=desktop/stable publisher=release ;;
-              *) stop "move_back_to needs the channel internal, beta or stable, not \"$CHANNEL_INPUT\"." ;;
+              *) stop "move_back_to needs the channel beta or stable, not \"$CHANNEL_INPUT\"." ;;
             esac
             [[ "$MOVE_BACK" =~ $pattern ]] || stop "move_back_to \"$MOVE_BACK\" is not a $CHANNEL_INPUT version."
             move=true
@@ -221,13 +204,6 @@ jobs:
           [[ "$app" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || stop "apps/desktop/Cargo.toml at $sha has no version x.y.z."
           environment='' publisher='' tag=''
           case "$CHANNEL_INPUT" in
-            internal)
-              # The run number only grows, so a later build is always the newer version.
-              version="$app-internal.$RUN_NUMBER" channel=internal folder=desktop/internal
-              # Internal builds trust the stable key, as Nexus's internal builds always did: a stable install of a
-              # Nexus employee reads the internal feed and must be able to verify its files.
-              # It signs in `release`, with the stable key held there, and only its upload runs in `release-internal`.
-              keyfile=updater-keys-stable.txt publish=true environment=release publisher=release-internal ;;
             rehearsal)
               # Signs with what `release` holds, and its `publish` job only reads the beta feed.
               version="0.0.0-test.$RUN_NUMBER" channel=beta folder=desktop-oss/beta
@@ -239,7 +215,7 @@ jobs:
             stable)
               version="$app" channel=stable folder=desktop/stable
               keyfile=updater-keys-stable.txt publish=true environment=release publisher=release tag="v$version" ;;
-            *) stop "channel is internal, rehearsal, beta or stable, not \"$CHANNEL_INPUT\"." ;;
+            *) stop "channel is rehearsal, beta or stable, not \"$CHANNEL_INPUT\"." ;;
           esac
           # A beta or stable request releases under the tag its `publish` job creates. A version is published once: a
           # GitHub release of it, or its tag on another commit, refuses the request. Its tag on this same commit is a
@@ -263,13 +239,13 @@ jobs:
             [[ -z "$tag" ]] || note="Dry run: nothing is built. A real run creates the tag $tag in its \`publish\` job."
           fi
 
-          # A beta or internal version must sort above the stable feed's version. Installed builds compare versions as
-          # semver, where `0.11.4-internal.15` sorts below `0.11.4`, so they would call the new build "up to date" and
+          # A beta version must sort above the stable feed's version. Installed builds compare versions as semver,
+          # where `0.11.4-beta.15` sorts below `0.11.4`, so they would call the new build "up to date" and
           # never offer it. A dry run checks too. A rehearsal builds `0.0.0-test.N` and publishes nothing. A stable
           # version has its own check: the `publish` job refuses a version that is not newer than the stable feed.
           # This job has no other read of the stable feed, so a feed it cannot read stops the request (no tolerance,
           # no retry beyond curl's).
-          if [[ "$CHANNEL_INPUT" == internal || "$CHANNEL_INPUT" == beta ]]; then
+          if [[ "$CHANNEL_INPUT" == beta ]]; then
             feed="$RUNNER_TEMP/stable-latest.json"
             curl --fail --silent --show-error --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors --max-time 20 \
               --output "$feed" https://downloads.nexus.inc/desktop/stable/latest.json ||
@@ -586,11 +562,9 @@ jobs:
           HAS_BUCKET: ${{ vars.DOWNLOADS_BUCKET != '' && vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
           BETA_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT }}
           STABLE_ACCOUNT: ${{ vars.GCP_STABLE_SERVICE_ACCOUNT }}
-          INTERNAL_ACCOUNT: ${{ vars.GCP_INTERNAL_SERVICE_ACCOUNT }}
         run: |
           case "$CHANNEL" in
             stable) account="$STABLE_ACCOUNT" name=GCP_STABLE_SERVICE_ACCOUNT ;;
-            internal) account="$INTERNAL_ACCOUNT" name=GCP_INTERNAL_SERVICE_ACCOUNT ;;
             *) account="$BETA_ACCOUNT" name=GCP_SERVICE_ACCOUNT ;;
           esac
           if [[ "$HAS_BUCKET" != true || -z "$account" ]]; then
@@ -615,13 +589,14 @@ jobs:
 
       # The same notice as a release's. A dry run never reaches this job, so it posts nothing.
       - name: Post the move-back notice to Slack
-        if: ${{ !cancelled() && needs.plan.outputs.channel != 'internal' }}
+        if: ${{ !cancelled() }}
         continue-on-error: true
         timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
           SLACK_TOKEN: ${{ secrets.RELEASE_SLACK_TOKEN }}
           SLACK_CHANNEL: ${{ vars.RELEASE_SLACK_CHANNEL_ID }}
+          SLACK_PEOPLE: ${{ secrets.RELEASE_SLACK_PEOPLE }}
           ENVIRONMENT: ${{ needs.plan.outputs.publisher }}
           OUTCOME: ${{ job.status }}
         run: |
@@ -629,7 +604,18 @@ jobs:
             echo "::notice title=No Slack notice::RELEASE_SLACK_TOKEN or RELEASE_SLACK_CHANNEL_ID is not set in the $ENVIRONMENT environment."
             exit 0
           fi
-          asked="Asked by $GITHUB_TRIGGERING_ACTOR"
+          # The requester's Slack mention, from the environment secret RELEASE_SLACK_PEOPLE: a JSON object of GitHub
+          # login to Slack user id. A secret, so the run's public log shows *** for it. The map and the id are never
+          # printed. Without an entry, with a bad map, or for a bot, the notice names the login.
+          login="$GITHUB_TRIGGERING_ACTOR"
+          id="$(jq -r --arg login "$login" 'if type == "object" then ([to_entries[] | select((.key | ascii_downcase) == ($login | ascii_downcase)) | .value | strings] | first // empty) else empty end' <<< "$SLACK_PEOPLE" 2> /dev/null)" || id=""
+          # GitHub masks the whole secret, not a value taken out of it: mask the id before anything else can print it.
+          if [[ -n "$id" ]]; then echo "::add-mask::$id"; fi
+          if [[ "$login" != *"[bot]" && "$id" =~ ^[UW][A-Z0-9]{2,}$ ]]; then who="<@$id>"; else who="@$login"; fi
+          if [[ -n "$SLACK_PEOPLE" ]] && ! jq -e 'type == "object"' <<< "$SLACK_PEOPLE" > /dev/null 2>&1; then
+            echo "::warning title=Slack mention::RELEASE_SLACK_PEOPLE is not a JSON object, so the notice names the requester by login."
+          fi
+          asked="Asked by $who"
           approvers="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" \
             --jq '[.[] | select(.state == "approved") | .user.login] | unique | join(", ")' 2> /dev/null)" || approvers=""
           run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
@@ -863,8 +849,7 @@ jobs:
           PUBLISH: ${{ needs.plan.outputs.publish }}
           PUBKEY: ${{ needs.plan.outputs.pubkey }}
         run: |
-          # Internal builds sign with the stable key: a stable install of a Nexus employee reads the internal feed.
-          if [[ "$CHANNEL" == stable || "$CHANNEL" == internal ]]; then
+          if [[ "$CHANNEL" == stable ]]; then
             updater="$HAS_STABLE_UPDATER" updater_name="the stable updater key (STABLE_UPDATER_PRIVATE_KEY)"
           else
             updater="$HAS_BETA_UPDATER" updater_name="the updater key (UPDATER_PRIVATE_KEY)"
@@ -1004,11 +989,11 @@ jobs:
             printf '%s\n' "$UPDATER_KEY_PASSWORD" > "$KEYS/password")
           printf '%s\n' "$PUBKEY" > "$KEYS/trusted.txt"
       # The key every installed stable build trusts: the old release's updater key (its TAURI_SIGNING_PRIVATE_KEY,
-      # which is already the base64 of a minisign key file) and its password. Internal builds sign with it too.
+      # which is already the base64 of a minisign key file) and its password.
       - name: The stable updater key
         if: >-
           steps.secrets.outputs.updater == 'true'
-          && (needs.plan.outputs.channel == 'stable' || needs.plan.outputs.channel == 'internal')
+          && needs.plan.outputs.channel == 'stable'
         env:
           STABLE_UPDATER_PRIVATE_KEY: ${{ secrets.STABLE_UPDATER_PRIVATE_KEY }}
           STABLE_UPDATER_KEY_PASSWORD: ${{ secrets.STABLE_UPDATER_KEY_PASSWORD }}
@@ -1113,8 +1098,8 @@ jobs:
           compression-level: 0
 
       # A publishing run's files, for the `publish` job, which holds no signing secret and writes them. Kept one day:
-      # the release is in the bucket by then, and the files are public there (beta, stable) or for Nexus staff
-      # (internal). This repository is public, so its artifacts are too: an internal build's files hold no secret.
+      # the release is in the bucket by then, and the files are public there. This repository is public, so its
+      # artifacts are too: they hold no secret.
       - name: Hand the files to the publisher
         if: needs.plan.outputs.publish == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1131,8 +1116,7 @@ jobs:
           security delete-keychain "$KEYCHAIN" 2> /dev/null || true
           rm -rf "$KEYS" "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/stable-probe"
 
-  # Publishes what `release` signed. It runs in the channel's publisher environment: `release` for beta and stable,
-  # `release-internal` for internal, which holds no secret, only the bucket's variables. It reads no signing secret.
+  # Publishes what `release` signed. It runs in the publisher environment, `release`, and reads no signing secret.
   # A rehearsal runs it too, in `release`, to read the beta feed. A dry run does not.
   publish:
     needs: [plan, release]
@@ -1141,12 +1125,10 @@ jobs:
     timeout-minutes: 20
     environment: ${{ needs.plan.outputs.publisher }}
     # Every publishing run, beta or stable, queues on one group: two tags never read and move a feed at once. A
-    # rehearsal publishes nothing, so it waits for no one. An internal build moves only its own feed, so it has its
-    # own group: GitHub keeps one waiting run per group, and an internal build must never replace a waiting release.
+    # rehearsal publishes nothing, so it waits for no one.
     concurrency:
       group: >-
-        ${{ needs.plan.outputs.publish != 'true' && format('release-rehearsal-{0}', github.run_id)
-        || needs.plan.outputs.channel == 'internal' && 'release-feed-internal' || 'release-feed' }}
+        ${{ needs.plan.outputs.publish != 'true' && format('release-rehearsal-{0}', github.run_id) || 'release-feed' }}
       cancel-in-progress: false
     permissions:
       contents: write # the tag and the GitHub release
@@ -1180,13 +1162,11 @@ jobs:
           HAS_BUCKET: ${{ vars.DOWNLOADS_BUCKET != '' && vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
           BETA_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT }}
           STABLE_ACCOUNT: ${{ vars.GCP_STABLE_SERVICE_ACCOUNT }}
-          INTERNAL_ACCOUNT: ${{ vars.GCP_INTERNAL_SERVICE_ACCOUNT }}
           PUBLISH: ${{ needs.plan.outputs.publish }}
           ENVIRONMENT: ${{ needs.plan.outputs.publisher }}
         run: |
           case "$CHANNEL" in
             stable) account="$STABLE_ACCOUNT" name=GCP_STABLE_SERVICE_ACCOUNT ;;
-            internal) account="$INTERNAL_ACCOUNT" name=GCP_INTERNAL_SERVICE_ACCOUNT ;;
             *) account="$BETA_ACCOUNT" name=GCP_SERVICE_ACCOUNT ;;
           esac
           bucket=false
@@ -1237,8 +1217,7 @@ jobs:
           {
             echo "PREFIX=gs://$BUCKET/$FOLDER"
             # The beta's files are public and immutable. Stable keeps the old release's headers: the downloads
-            # service serves it, and a cache must never hold an old pointer. Internal is for Nexus staff only, so
-            # no shared cache may hold it either.
+            # service serves it, and a cache must never hold an old pointer.
             if [[ "$CHANNEL" != beta ]]; then
               echo "FILE_CACHE=private, no-store, max-age=0"
               echo "FEED_CACHE=private, no-store, max-age=0"
@@ -1337,9 +1316,8 @@ jobs:
           done
           upload "$OUT/SHA256SUMS"
 
-      # An internal build has none: this repository's releases are public, and its files are for Nexus staff.
       - name: Create the GitHub release
-        if: needs.plan.outputs.publish == 'true' && needs.plan.outputs.channel != 'internal'
+        if: needs.plan.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.plan.outputs.tag }}
@@ -1351,7 +1329,7 @@ jobs:
             {
               echo "A beta of Nexus for desktop. Installed betas update to it from the beta feed."
               echo
-              echo "**Stable and internal installs do not move to the beta by themselves.** To try the beta, choose Beta"
+              echo "**Stable installs do not move to the beta by themselves.** To try the beta, choose Beta"
               echo "under Settings › App. A version without that choice refuses a beta version: install the beta by hand"
               echo "from this page. From then on it updates from the beta feed."
             } > "$notes"
@@ -1443,17 +1421,17 @@ jobs:
           AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
         run: apps/desktop/packaging/linux/aur/update-aur.sh "$VERSION"
 
-      # One notice per beta or stable run, as this job's last step. An internal build posts none: its environment holds
-      # no secret. A run that fails before this job posts nothing; its page shows the failure. A Slack failure is a
-      # warning: the notice never fails the release.
+      # One notice per beta or stable run, as this job's last step. A run that fails before this job posts nothing; its
+      # page shows the failure. A Slack failure is a warning: the notice never fails the release.
       - name: Post the release notice to Slack
-        if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && needs.plan.outputs.channel != 'internal' }}
+        if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' }}
         continue-on-error: true
         timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
           SLACK_TOKEN: ${{ secrets.RELEASE_SLACK_TOKEN }}
           SLACK_CHANNEL: ${{ vars.RELEASE_SLACK_CHANNEL_ID }}
+          SLACK_PEOPLE: ${{ secrets.RELEASE_SLACK_PEOPLE }}
           ENVIRONMENT: ${{ needs.plan.outputs.publisher }}
           OUTCOME: ${{ job.status }}
         run: |
@@ -1461,7 +1439,18 @@ jobs:
             echo "::notice title=No Slack notice::RELEASE_SLACK_TOKEN or RELEASE_SLACK_CHANNEL_ID is not set in the $ENVIRONMENT environment."
             exit 0
           fi
-          asked="Asked by $GITHUB_TRIGGERING_ACTOR"
+          # The requester's Slack mention, from the environment secret RELEASE_SLACK_PEOPLE: a JSON object of GitHub
+          # login to Slack user id. A secret, so the run's public log shows *** for it. The map and the id are never
+          # printed. Without an entry, with a bad map, or for a bot, the notice names the login.
+          login="$GITHUB_TRIGGERING_ACTOR"
+          id="$(jq -r --arg login "$login" 'if type == "object" then ([to_entries[] | select((.key | ascii_downcase) == ($login | ascii_downcase)) | .value | strings] | first // empty) else empty end' <<< "$SLACK_PEOPLE" 2> /dev/null)" || id=""
+          # GitHub masks the whole secret, not a value taken out of it: mask the id before anything else can print it.
+          if [[ -n "$id" ]]; then echo "::add-mask::$id"; fi
+          if [[ "$login" != *"[bot]" && "$id" =~ ^[UW][A-Z0-9]{2,}$ ]]; then who="<@$id>"; else who="@$login"; fi
+          if [[ -n "$SLACK_PEOPLE" ]] && ! jq -e 'type == "object"' <<< "$SLACK_PEOPLE" > /dev/null 2>&1; then
+            echo "::warning title=Slack mention::RELEASE_SLACK_PEOPLE is not a JSON object, so the notice names the requester by login."
+          fi
+          asked="Asked by $who"
           approvers="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" \
             --jq '[.[] | select(.state == "approved") | .user.login] | unique | join(", ")' 2> /dev/null)" || approvers=""
           run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

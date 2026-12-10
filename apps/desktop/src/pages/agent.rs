@@ -90,7 +90,6 @@ mod decisions;
 mod reactions;
 mod remembered;
 mod runs_on;
-mod short_links;
 mod sign_in;
 mod thread_cards;
 mod thread_layout;
@@ -122,6 +121,8 @@ enum Kind {
     Intro,
     /// `POST /agent/intro/seen`: its answer changes nothing.
     Seen,
+    /// `POST /agent/conversations/{id}/compact`: Try again on a failed compaction.
+    Compact,
     /// A decision on this card (A9).
     Decide(String),
     /// A Save on this card's Edit (A24·b).
@@ -152,6 +153,8 @@ pub struct AgentPage {
     /// The ask and the read-back in flight: dropping one stops its call.
     asking: Option<Task<()>>,
     _reading: Option<Task<()>>,
+    /// Try again's compact call in flight.
+    _compacting: Option<Task<()>>,
     /// The first open's read, then the call that keeps it seen.
     _intro: Option<Task<()>>,
     _seen: Option<Task<()>>,
@@ -189,15 +192,10 @@ pub struct AgentPage {
     reactions: Reactions,
     /// The window the page draws in: ⌘I and Esc act only there.
     window_id: WindowId,
-    /// The errands that need the person, for the overview card at the top (A12·c), and how a row opens one.
-    errands: Vec<nexus_desktop_core::agent_errands::Errand>,
-    open_errand: Option<OpenErrand>,
     /// Open one of the Assistant's views from the contact card (A24·d): the workspace gives it.
     open_view: Option<crate::pages::assistant_views::Open>,
-    /// Every errand as the latest list has it, by id: an errand card shows its state now (A1·5).
-    errand_now: HashMap<String, nexus_desktop_core::agent_errands::Errand>,
     /// How a desktop session card's `nexus://new?` link opens: a New session draft, never sent (A1·5).
-    open_draft: Option<OpenErrand>,
+    open_draft: Option<OpenDraft>,
     /// Where each watch proposal in the thread stands (A3·b, `watch_card.rs`), and the Keep calls in flight.
     watch_stands: HashMap<(usize, usize), watch_card::Stand>,
     _watch_keeps: Vec<Task<()>>,
@@ -219,8 +217,8 @@ pub struct AgentPage {
     _subscriptions: Vec<Subscription>,
 }
 
-/// Open one errand's thread, from the chat's overview card.
-pub type OpenErrand = std::rc::Rc<dyn Fn(String, &mut Window, &mut App)>;
+/// Open a desktop session card's `nexus://new?` link, by its URL.
+pub type OpenDraft = std::rc::Rc<dyn Fn(String, &mut Window, &mut App)>;
 
 /// How long after it arrives a message may still move: a frame drawn late still plays the whole motion, and a thread
 /// shown again later does not move.
@@ -355,6 +353,7 @@ impl AgentPage {
             draft: None,
             asking: None,
             _reading: None,
+            _compacting: None,
             _intro: None,
             _seen: None,
             person,
@@ -376,10 +375,7 @@ impl AgentPage {
             picking: None,
             reactions: Reactions::default(),
             window_id: window.window_handle().window_id(),
-            errands: Vec::new(),
-            open_errand: None,
             open_view: None,
-            errand_now: HashMap::new(),
             open_draft: None,
             watch_stands: HashMap::new(),
             _watch_keeps: Vec::new(),
@@ -437,44 +433,13 @@ impl AgentPage {
         &self.name
     }
 
-    /// How the contact card reaches the Assistant's views (`workspace/assistant_errands.rs`).
+    /// How the contact card reaches the Assistant's views (`workspace/assistant.rs`).
     pub fn set_open_view(&mut self, open: crate::pages::assistant_views::Open) {
         self.open_view = Some(open);
     }
 
-    /// The errands that need the person (`workspace/assistant_errands.rs`): the overview card names them, and a row
-    /// opens its thread with `open`.
-    pub fn set_errands(
-        &mut self,
-        errands: Vec<nexus_desktop_core::agent_errands::Errand>,
-        open: OpenErrand,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_errand = Some(open);
-        if errands != self.errands {
-            self.errands = errands;
-            cx.notify();
-        }
-    }
-
-    /// Every errand as the agent API listed it last, open or closed: an errand card in the thread shows its state now,
-    /// and an errand the list no longer has keeps the state its notice carried.
-    pub fn set_errand_states(&mut self, rows: Vec<nexus_desktop_core::agent_errands::Errand>, cx: &mut Context<Self>) {
-        let mut changed = false;
-        for row in rows {
-            if self.errand_now.get(&row.id) != Some(&row) {
-                self.errand_now.insert(row.id.clone(), row);
-                changed = true;
-            }
-        }
-        if changed {
-            self.keep_arcs(cx);
-            cx.notify();
-        }
-    }
-
     /// How a desktop session card opens its draft (`Workspace::open_prompt_link`).
-    pub fn set_open_draft(&mut self, open: OpenErrand) {
+    pub fn set_open_draft(&mut self, open: OpenDraft) {
         self.open_draft = Some(open);
     }
 
@@ -487,7 +452,7 @@ impl AgentPage {
 
     /// A turning arc for each card that runs now, and none for the rest.
     fn keep_arcs(&mut self, cx: &mut Context<Self>) {
-        let turning = self.links.turning(&self.errand_now);
+        let turning = self.links.turning();
         self.arcs.retain(|key, _| turning.contains(key));
         for key in turning {
             self.arcs
@@ -512,8 +477,7 @@ impl AgentPage {
             .map(|_| self.step.read(cx).line().to_string())
     }
 
-    /// The link cards drawn now, for the view tests: each errand card's name, state and line, and each session card's
-    /// title and line.
+    /// The link cards drawn now, for the view tests: each session card's title and line.
     #[cfg(test)]
     pub fn link_cards(&self) -> Vec<String> {
         use nexus_desktop_core::agent_thread as words;
@@ -522,23 +486,13 @@ impl AgentPage {
         keys.iter()
             .flat_map(|key| {
                 let links = &self.links.messages[key];
-                let errand = links.errand.as_ref().map(|errand| {
-                    let now = self.errand_now.get(&errand.id).unwrap_or(errand);
-                    format!(
-                        "errand {} · {} · {}",
-                        nexus_desktop_core::agent_errands::errand_name(now),
-                        words::errand_state_word(now.status),
-                        words::errand_card_line(now)
-                    )
-                });
-                let sessions = links.sessions.iter().map(|session| {
+                links.sessions.iter().map(|session| {
                     format!(
                         "session {} · {}",
                         session.title,
                         words::session_card_line(session).lead()
                     )
-                });
-                errand.into_iter().chain(sessions).collect::<Vec<_>>()
+                })
             })
             .collect()
     }
@@ -562,84 +516,6 @@ impl AgentPage {
     #[cfg(test)]
     pub fn vault(&self) -> Entity<crate::pages::assistant_views::VaultPage> {
         self.vault.clone()
-    }
-
-    /// The errands the overview card names, for the view tests.
-    #[cfg(test)]
-    pub fn errands_card(&self) -> Option<String> {
-        nexus_desktop_core::agent_errands::overview_title(self.errands.len())
-    }
-
-    /// The overview card (A12·c): "2 errands need you", then one row per errand, at most three: the still mark, its
-    /// name and what it needs. A row opens that errand's thread. Nothing when none needs the person.
-    fn errands_overview(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
-        use nexus_desktop_core::agent_errands as words;
-        let title = words::overview_title(self.errands.len())?;
-        let rows = self
-            .errands
-            .iter()
-            .take(words::OVERVIEW_ERRANDS)
-            .enumerate()
-            .map(|(at, errand)| {
-                let id = errand.id.clone();
-                h_flex()
-                    .id(("agent-errand-row", at))
-                    .w_full()
-                    .gap(px(10.))
-                    .px(px(8.))
-                    .py(px(6.))
-                    .rounded(px(8.))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(palette.hover))
-                    .child(crate::pages::assistant_views::errand_mark(
-                        errand.status,
-                        false,
-                        palette,
-                    ))
-                    .child(
-                        div()
-                            .flex_none()
-                            .max_w(px(220.))
-                            .truncate()
-                            .text_size(px(14.))
-                            .text_color(palette.foreground)
-                            .child(words::errand_name(errand).to_string()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .truncate()
-                            .text_size(px(13.))
-                            .text_color(palette.muted)
-                            .child(words::errand_line(errand)),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(open) = this.open_errand.clone() {
-                            open(id.clone(), window, cx);
-                        }
-                    }))
-            });
-        let card = card(palette)
-            .gap(px(2.))
-            .px(px(8.))
-            .py(px(8.))
-            .child(
-                div()
-                    .px(px(8.))
-                    .pb(px(4.))
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(palette.foreground)
-                    .child(title),
-            )
-            .children(rows);
-        Some(from_nexus(
-            usize::MAX,
-            false,
-            v_flex().flex_1().min_w(px(0.)).child(card),
-            palette,
-        ))
     }
 
     /// The conversation the thread is in, kept for the next start (`workspace/assistant.rs`).
@@ -666,7 +542,11 @@ impl AgentPage {
     /// written or a read is under way, and only for the conversation the page holds. The read ends scrolled to the last
     /// answer ([`AgentPage::read_chunk`]).
     pub fn read_again(&mut self, conversation: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pane.busy() || self.pane.loading || self.pane.conversation.as_deref() != Some(conversation) {
+        if self.pane.busy()
+            || self.pane.loading
+            || self.pane.compaction == crate::agent::Compaction::Compacting
+            || self.pane.conversation.as_deref() != Some(conversation)
+        {
             self.scroll.scroll_to_bottom();
             return;
         }
@@ -717,6 +597,7 @@ impl AgentPage {
                     Kind::Read => page.read_chunk(chunk, window, cx),
                     Kind::Intro => page.intro_chunk(chunk, window, cx),
                     Kind::Seen => {}
+                    Kind::Compact => page.compact_chunk(chunk, window, cx),
                     Kind::Decide(card) => {
                         page.decisions.chunk(card, chunk);
                         cx.notify();
@@ -785,9 +666,8 @@ impl AgentPage {
 
     /// The voice button: open voice mode in this conversation. The microphone is asked for only now.
     pub fn start_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let senses: std::rc::Rc<dyn crate::voice::pane::Senses> =
-            std::rc::Rc::new(crate::voice::BackendSenses(self.ctx.gateway.clone()));
-        self.start_voice_with(senses, crate::voice::speaker::system(), window, cx);
+        let senses: std::rc::Rc<dyn crate::voice::pane::Senses> = std::rc::Rc::new(self.ctx.gateway.clone());
+        self.start_voice_with(senses, self.ctx.gateway.voice(), window, cx);
     }
 
     /// [`AgentPage::start_voice`] with its senses and voice given, for the tests.
@@ -826,6 +706,8 @@ impl AgentPage {
                 }
             }
             VoiceEvent::SwitchToText => self.composer.update(cx, |state, cx| state.focus(window, cx)),
+            // The Assistant's call asks the agent API itself: it relays nothing.
+            VoiceEvent::Relay { .. } => {}
         }
         cx.notify();
     }
@@ -1006,7 +888,7 @@ impl AgentPage {
         match (&self.pane.draft, &self.draft) {
             (Some(draft), Some(view)) => {
                 // Long links show short while the answer streams too.
-                let text = short_links::short_links(&draft.text);
+                let text = crate::ui::short_links::short_links(&draft.text);
                 view.update(cx, |state, cx| state.set_text(&text, cx));
             }
             (None, _) => {
@@ -1102,6 +984,23 @@ impl AgentPage {
         self.pane.first_open()
     }
 
+    /// Try again on a failed compaction: the compact route, once. A 200 reads the conversation again.
+    fn compact_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(call) = self.pane.compact() {
+            self._compacting = Some(self.run(call, Kind::Compact, window, cx));
+            cx.notify();
+        }
+    }
+
+    fn compact_chunk(&mut self, chunk: Chunk, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pane.compact_chunk(chunk)
+            && let Some(conversation) = self.pane.conversation.clone()
+        {
+            self.read_again(&conversation, window, cx);
+        }
+        cx.notify();
+    }
+
     fn read_chunk(&mut self, chunk: Chunk, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.pane.entries.len();
         let ended = matches!(chunk, Chunk::End);
@@ -1125,7 +1024,7 @@ impl AgentPage {
     fn answer_view(&mut self, key: (usize, usize), text: &str, cx: &mut Context<Self>) -> Entity<TextViewState> {
         self.answers
             .entry(key)
-            .or_insert_with(|| cx.new(|cx| TextViewState::markdown(&short_links::short_links(text), cx)))
+            .or_insert_with(|| cx.new(|cx| TextViewState::markdown(&crate::ui::short_links::short_links(text), cx)))
             .clone()
     }
 }
@@ -1137,21 +1036,11 @@ pub(crate) fn open_link(href: &str, cx: &mut App) {
     }
 }
 
-/// Nexus's avatar: the F5 mark in one ink, still at rest and breathing while it thinks (A13·A). `id` keeps its turn,
-/// so a reply's mark eases to rest where the thinking one was.
-pub fn avatar(id: impl Into<ElementId>, size: f32, thinking: bool, palette: Palette) -> impl IntoElement {
-    crate::motion::breathing_mark(id, size, palette.foreground).breathing(thinking)
-}
+/// Nexus's avatar, in the ui crate; this path keeps it where it was.
+pub use crate::motion::avatar;
 
-/// The board's quiet ink for the thread's small lines (A1·C, A22): receipts, times, time lines, the typing dots and
-/// the scope. #8A8A8E in dark and #6E6E73 in light, between the palette's muted and faint.
-pub fn quiet_ink(palette: Palette) -> Hsla {
-    if palette.dark {
-        rgb(0x8A8A8E).into()
-    } else {
-        rgb(0x6E6E73).into()
-    }
-}
+/// The board's quiet ink for the thread's small lines (`nexus-desktop-ui`).
+pub use crate::palette::quiet_ink;
 
 /// Which side of the thread a bubble is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1239,10 +1128,6 @@ impl Render for AgentPage {
         if !self.pane.loading {
             thread = thread.children(self.child_strip(palette, cx));
         }
-        // The main chat stays the overview (A12·c): what needs the person, one click to each errand's thread.
-        if !self.pane.loading && self.pane.first_open().is_none() {
-            thread = thread.children(self.errands_overview(palette, cx));
-        }
         if let Some(intro) = self.pane.first_open().cloned() {
             thread = thread.child(self.first_open_view(&intro, palette, cx));
         } else if self.pane.empty() && !self.pane.intro_pending() {
@@ -1251,8 +1136,8 @@ impl Render for AgentPage {
             // person's own starters arrive.
             let starters = self.starter_row(cards::starters_for(None), palette, cx);
             let mut empty = v_flex().w_full().items_center().gap(px(14.));
-            // The line only stands alone: the brief and the errands already say something.
-            if self.brief.shown.is_none() && self.errands.is_empty() {
+            // The line only stands alone: the brief already says something.
+            if self.brief.shown.is_none() {
                 empty = empty.child(div().w_full().text_center().child(ui::note(
                     format!("Ask {} anything. It knows your memory and your saved model.", self.name),
                     palette,
@@ -1391,6 +1276,26 @@ impl Render for AgentPage {
         thread = thread.children(crate::setup::slot(
             "assistant-sign-in",
             setup,
+            &self.ctx.fixer,
+            palette,
+            cx,
+        ));
+        // A failed compaction, at the end of the thread: what failed, and Try again.
+        let compaction = (self.pane.compaction == crate::agent::Compaction::Failed).then(|| {
+            let page = cx.entity().downgrade();
+            crate::workspace::compaction::failed_line(
+                None,
+                crate::setup::Fix::act(move |window, cx| {
+                    if let Err(error) = page.update(cx, |page, cx| page.compact_again(window, cx)) {
+                        eprintln!("nexus-desktop-gpui: compact again: {error}");
+                    }
+                }),
+                None,
+            )
+        });
+        thread = thread.children(crate::setup::slot(
+            "assistant-compaction-failed",
+            compaction,
             &self.ctx.fixer,
             palette,
             cx,
@@ -1773,7 +1678,7 @@ impl AgentPage {
                     .filter_map(|source| {
                         let url = rules::safe_url(&source.url)?;
                         let title = if source.title.is_empty() {
-                            short_links::short_url(&url, short_links::SHORT_URL_CHARS)
+                            crate::ui::short_links::short_url(&url, crate::ui::short_links::SHORT_URL_CHARS)
                         } else {
                             source.title.clone()
                         };
@@ -1865,28 +1770,7 @@ impl AgentPage {
                     .map_or_else(|| div().into_any_element(), IntoElement::into_any_element)
             }
             Message::Notice { text, .. } => {
-                // The agent opened an errand for a bigger job (A1·5): the board's line, then the errand's card, as
-                // the errands list has it now.
-                let opened = self.links.messages.get(&key).and_then(|links| links.errand.clone());
-                let Some(opened) = opened else {
-                    return self.nexus_bubble(key, bubble(palette, tail).child(text.clone()), palette, cx);
-                };
-                let errand = self.errand_now.get(&opened.id).cloned().unwrap_or(opened);
-                let arc = self.arcs.get(&thread_links::errand_key(&errand.id)).cloned();
-                let line = bubble(palette, false).child(nexus_desktop_core::agent_thread::OPENED_ERRAND);
-                v_flex()
-                    .w_full()
-                    .items_start()
-                    .gap(px(4.))
-                    .child(self.nexus_bubble(key, line, palette, cx))
-                    .child(thread_links::errand_card(
-                        key.0 * 100 + key.1,
-                        &errand,
-                        arc.as_ref(),
-                        palette,
-                        cx,
-                    ))
-                    .into_any_element()
+                self.nexus_bubble(key, bubble(palette, tail).child(text.clone()), palette, cx)
             }
             Message::Insight { text, url } => match rules::safe_url(url) {
                 Some(url) => card(palette)
@@ -2176,25 +2060,11 @@ pub(crate) fn link(
         .child(text.into())
 }
 
-/// The composer's voice button (A18): quiet until hovered, as Nexus UI's `composer-voice`; dimmed while a call is open.
+/// The composer's voice button (A18, `voice::pane::button`): a click opens voice mode in this conversation.
 fn voice_button(in_call: bool, palette: Palette, cx: &mut Context<AgentPage>) -> Stateful<Div> {
-    div()
-        .id("agent-voice")
-        .size(px(30.))
-        .flex_none()
-        .rounded_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(in_call, |button| button.opacity(0.4))
-        .when(!in_call, |button| {
-            button
-                .cursor_pointer()
-                .hover(|style| style.bg(palette.hover))
-                .on_click(cx.listener(|this, _, window, cx| this.start_voice(window, cx)))
-        })
-        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Talk to Nexus").build(window, cx))
-        .child(Icon::new(Lucide::AudioLines).size(px(15.)).text_color(palette.muted))
+    crate::voice::pane::button("agent-voice", in_call, palette).when(!in_call, |button| {
+        button.on_click(cx.listener(|this, _, window, cx| this.start_voice(window, cx)))
+    })
 }
 
 /// The composer's 28px round button.

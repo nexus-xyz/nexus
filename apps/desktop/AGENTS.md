@@ -45,6 +45,17 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   A title renamed in place (a session's or chat's row, a session's top bar title, the open chat's title) is one
   `RenameForm` (`workspace/rename_form.rs`). It owns its field and sends `RenameEvent` (submit, cancel).
   `Workspace.rename` holds the one open `RenameSlot`: what it renames, the form and the subscription.
+  The chat list is its own entity (`ChatList`, `workspace/chat_sessions.rs`, field `chat_sessions`). Read it with
+  `chat_sessions.state(cx)`, or `rows(cx)` for rows a draw holds while it changes other state. Change it with
+  `chat_sessions.edit(cx, ..)`, which sends `ChatSessionsEvent::Changed`.
+  Which chat is open, its title and whether it is archived are `ChatHead`, an entity inside `OpenChat`
+  (`workspace/open_chat.rs`, field `open_chat`). Read it with `open_chat.head(cx)`, change it with
+  `open_chat.edit_head(cx, ..)`, which sends `ChatHeadEvent::Changed` only when something changed (`ChatList::edit`
+  sends on every call).
+  The open chat's entries are `ChatEntries`, an entity inside `OpenChat`. Read them with `open_chat.entries(cx)`, change
+  them in place with `open_chat.edit_entries(cx, ..)`; add or drop them with `push_new`, `extend`, `set_entries`,
+  `truncate`. While the chat's transcript draws it holds that entity: its rows get the entries as an argument, and
+  must not read `open_chat.entries(cx)` (that panics while the entity is held).
   The sidebar's folds, hovers, drags and filter live in `Sidebar`. Read them with `sidebar.state(cx)`, change them with
   `sidebar.edit(cx, ..)` and `cx.notify()` on the context it gives. While the sidebar draws, its helpers get `sb: &Sidebar`.
   The plan usage probe is `PlanProbe` (`workspace/plan_probe.rs`, field `plan_probe`). It owns the selected host's
@@ -58,14 +69,17 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 - `src/pages/`: native Settings and account pages.
 - `src/side/`: the side pane tools (browser, terminals, files, changes).
 - `src/web/`: the embedded browser (CEF).
-- `src/services/`: code with no views. Config, HTTP, keychain, OS integrations.
+- `crates/nexus-desktop-services` (the crate `crate::services` names): code with no views. Config, HTTP, keychain, OS integrations.
   `services/config.rs` reads every `NEXUS_*` setting.
   `services/wakeups.rs` paces polling. `services/watchdog.rs` logs UI stalls.
-- `src/ui/`: widgets, tokens, appearance and other view helpers. It never calls Gateway.
+- `crates/nexus-desktop-ui` (`crate::ui` in the app): widgets, tokens, appearance and other view helpers.
+  It never calls Gateway, and it cannot import the app.
+  It reads and writes the choices it keeps (zoom, theme, language, chat width) through `ui::saved::saved()`.
+  The app installs the store behind it (`services/ui_saved.rs`).
 - `src/gateway.rs` and `src/backend.rs`: Gateway calls and the events they send back.
 - `crates/nexus-client`: the typed Gateway client. Every `/v1/` path is named here.
 - `src/code.rs` and `src/code_run.rs`: Code sessions.
-- `src/motion.rs` and `src/motion/`: animation helpers.
+- `crates/nexus-desktop-ui/src/motion.rs` and `motion/` next to it: animation helpers (`crate::motion` in the app).
 - `crates/`: the other shared crates, such as `nexus-workbench` and `nexus-host`.
   The `nexus` CLI uses them too.
 
@@ -77,9 +91,9 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   Move a large inline `mod tests` to a sibling `*_tests.rs` file.
 - Reuse `motion::` helpers before you write an animation.
 - Reuse `MenuTrigger::menu_trigger` (`workspace/code_dock.rs`) for a menu trigger.
-- Search `src/ui/format.rs` before you add a formatter (money, token counts, sizes, durations, ages). Each variant there says where it is used; do not add a near copy.
+- Search `crates/nexus-desktop-ui/src/format.rs` before you add a formatter (money, token counts, sizes, durations, ages). Each variant there says where it is used; do not add a near copy.
 - Name a Gateway path once, as a fn in `crates/nexus-client`. Do not write a new `"/v1/` literal in the app.
-- Read a `NEXUS_*` setting in one place. Add an accessor in `src/services/config.rs`.
+- Read a `NEXUS_*` setting in one place. Add an accessor in `crates/nexus-desktop-services/src/config.rs`.
   Do not call `std::env::var("NEXUS_...")` anywhere else.
 
 ## My feature needs state
@@ -115,7 +129,7 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 6. Run a polling timer only while its result is on screen. Pace it with `wakeups::pace`.
 7. Run slow work on the background executor. Send the result back with `this.update(..)`.
 
-`motion/loops_capped.rs` is a test that fails on an uncapped loop.
+`crates/nexus-desktop-ui/src/motion/loops_capped.rs` is a test that fails on an uncapped loop.
 
 ## GPUI traps
 
@@ -124,6 +138,17 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 - Use the closure's own `cx` inside an `update` closure. Updating an entity twice at once panics.
 - Do not write `let _ =` on a `Result`. Log the error.
 - In tests, use GPUI timers, not `smol::Timer`. `run_until_parked` cannot see other timers.
+- `overflow_hidden` clips children to a rectangle. It ignores the parent's `rounded` corners. Give each fill or tint
+  inside a rounded box its own `rounded` corners, or its square corners show past the box's curve.
+- Any overflow clip (`overflow_hidden`, `overflow_y_scroll`) also cuts a child's shadow at the clip's edge, which
+  draws a hard square around the child. A soft shadow reaches about 3 × blur past the box, plus its offset. Keep
+  clipped and scrolling boxes away from a shadowed child, or make them scroll only when they must.
+- Every surface follows the Transparency setting (Opaque, Frost, Glass). On Frost and Glass, `palette.raised`,
+  `palette.background` and a raw color are see-through, and nothing blurs under them. A box over text with one of
+  these fills shows that text, sharp. A box that floats over the window (a modal, its bar, a popover, a toast) takes
+  `palette.menu` or `palette.pop` through `FloatingGround::floating_ground` (`floating_scroll_ground` when it
+  scrolls). A strip that covers scrolling content takes `frost::cover`. Never call `.bg(..)` on a floating box. Test
+  it on a frosted palette: `debug_bounds("floating-glass")` finds the glass, as in `workspace/glass.rs`.
 
 ## Check your work
 

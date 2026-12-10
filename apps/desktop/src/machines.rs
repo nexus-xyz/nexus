@@ -98,7 +98,6 @@ pub struct Machines {
     runtime: tokio::runtime::Handle,
     /// The Gateway the app is signed in to: a server's sign-in goes to it.
     gateway: Mutex<String>,
-    account_client: Mutex<Option<nexus_client::Client>>,
     /// The cloud machines' relays, once they run here (`cloud.rs`).
     cloud: Mutex<Option<Cloud>>,
     /// The GitHub sign-in running on each cloud machine (`cloud:github`), its latest word.
@@ -262,7 +261,7 @@ fn installer(ssh: &str) -> Installer {
 
 /// The host's downloads, with the sign-in now: a server's and a cloud machine's.
 pub fn host_fetch() -> nexus_remote::install::Fetch {
-    nexus_desktop_updates::access::host_fetch(Arc::new(|| get().download_sign_in()))
+    nexus_desktop_updates::host_download::host_fetch()
 }
 
 /// Where a relay's events go: back into [`Machines`], tagged with the server.
@@ -306,7 +305,6 @@ impl Machines {
             backoff,
             runtime,
             gateway: Mutex::new(String::new()),
-            account_client: Mutex::new(None),
             cloud: Mutex::new(None),
             github: Mutex::new(HashMap::new()),
             sign_in_asked: Mutex::new(None),
@@ -377,24 +375,6 @@ impl Machines {
         if changed {
             self.close_previews(None);
         }
-    }
-
-    fn gateway(&self) -> String {
-        self.gateway.lock().map(|gateway| gateway.clone()).unwrap_or_default()
-    }
-
-    pub fn set_account_client(&self, client: Option<nexus_client::Client>) {
-        if let Ok(mut current) = self.account_client.lock() {
-            *current = client;
-        }
-    }
-
-    fn download_sign_in(&self) -> (String, Option<String>) {
-        if let Some(client) = self.account_client.lock().ok().and_then(|client| client.clone()) {
-            let opts = client.options();
-            return (opts.base_url.clone(), opts.api_key.clone());
-        }
-        (self.gateway(), None)
     }
 
     /// Hears every change from now on, until the receiver is dropped.
@@ -1142,6 +1122,18 @@ impl Machines {
         if kept == Some(true) {
             self.changed(machine);
         }
+    }
+
+    /// Where `machine`'s connection stands ([`nexus_remote::machine::Remote::retry_state`]); None when it has no relay
+    /// here.
+    pub fn retry_state(&self, machine: &str) -> Option<nexus_remote::retry::Retry> {
+        self.remote(machine).ok().map(|remote| remote.retry_state())
+    }
+
+    /// A saved server's next try, once its wait is over ([`nexus_remote::machine::Remote::retry_if_due`]). The view
+    /// that shows `machine` calls it while open.
+    pub fn retry_if_due(&self, machine: &str) -> bool {
+        self.remote(machine).is_ok_and(|remote| remote.retry_if_due())
     }
 
     /// "Retry": connect again now. A cloud machine wakes when it sleeps.

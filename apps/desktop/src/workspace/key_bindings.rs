@@ -17,9 +17,9 @@ use nexus_desktop_core::key_bindings::{self as rules, Bindings, KeyBinding as Ke
 
 use crate::workspace::code_nav::{NextPrompt, PreviousPrompt, SessionLatest, SessionTop};
 use crate::workspace::session_keys::{
-    AddProject, ArchiveSession, CopyBranch, CycleEffort, CycleMode, CycleModel, DeleteSession, FocusComposer,
-    JUMP_BINDS, NextSession, OpenArtifacts, OpenInbox, PickModel, PreviousSession, RenameSession, SnoozeSession,
-    StopTurn, ToggleChanges,
+    AccountMenu, AddProject, ArchiveSession, CopyBranch, CycleEffort, CycleMode, CycleModel, DeleteSession,
+    FocusComposer, JUMP_BINDS, NextAccount, NextSession, OpenArtifacts, OpenInbox, PickModel, PreviousSession,
+    RenameSession, SnoozeSession, StopTurn, ToggleChanges,
 };
 use crate::workspace::{
     FindInChat, FindNext, FindPrevious, GoBack, GoForward, NewChat, SideTool1, SideTool2, SideTool3, SideTool4,
@@ -54,7 +54,9 @@ impl Rebindable {
 }
 
 /// The session keys that run while typing, over a text box's own key with the same keystroke.
-const OVER_TEXT_BOXES: [&str; 16] = [
+const OVER_TEXT_BOXES: [&str; 18] = [
+    "account-menu",
+    "next-account",
     "add-project",
     "previous-session",
     "next-session",
@@ -85,7 +87,7 @@ fn defaults(id: &str) -> Option<rules::Shortcut> {
 }
 
 /// The shortcuts a person can change here, in the Nexus app's order and groups.
-pub const REBINDABLE: [Rebindable; 37] = [
+pub const REBINDABLE: [Rebindable; 39] = [
     Rebindable {
         id: "new-session",
         label: "New session",
@@ -243,6 +245,18 @@ pub const REBINDABLE: [Rebindable; 37] = [
         bind: |keys, context| KeyBinding::new(keys, CycleMode, Some(context)),
     },
     Rebindable {
+        id: "account-menu",
+        label: "Pick the plan account new sessions start on",
+        group: "Session",
+        bind: |keys, context| KeyBinding::new(keys, AccountMenu, Some(context)),
+    },
+    Rebindable {
+        id: "next-account",
+        label: "Next plan account",
+        group: "Session",
+        bind: |keys, context| KeyBinding::new(keys, NextAccount, Some(context)),
+    },
+    Rebindable {
         id: "archive-session",
         label: "Archive or restore the session",
         group: "Session",
@@ -317,7 +331,15 @@ pub fn fixed_keys() -> Vec<(String, Key)> {
         ("Open Nexus".to_string(), Key::mod_key("j")),
         ("Stash the draft".to_string(), Key::mod_key("s")),
         ("Show or hide the chat browser".to_string(), Key::mod_key("b").shift()),
-        ("New terminal".to_string(), Key::at("`", "Backquote").shift().ctrl()),
+        (
+            if crate::services::config::bottom_panel_enabled() {
+                "Maximize the terminal"
+            } else {
+                "New terminal"
+            }
+            .to_string(),
+            Key::at("`", "Backquote").shift().ctrl(),
+        ),
         ("Comment on the open page".to_string(), Key::at("c", "KeyC").alt()),
     ]
 }
@@ -903,6 +925,8 @@ mod tests {
             (format!("{MOD}-shift-m"), "CycleModel"),
             (format!("{MOD}-shift-e"), "CycleEffort"),
             (format!("{MOD}-alt-shift-a"), "CycleMode"),
+            (format!("{MOD}-alt-p"), "AccountMenu"),
+            (format!("{MOD}-alt-shift-p"), "NextAccount"),
             (format!("{MOD}-shift-s"), "ArchiveSession"),
             (format!("{MOD}-shift-h"), "SnoozeSession"),
             (format!("{MOD}-shift-c"), "CopyBranch"),

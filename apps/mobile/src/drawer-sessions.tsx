@@ -14,12 +14,15 @@ import { EMPTY_DRAWER_ORGANIZATION, moveDrawerSession, organizeDrawerSessions, t
 import { DrawerSectionGhost, DrawerSectionGrip, useDrawerSectionDrag } from "@/drawer-section-drag";
 import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
+import { RowLead } from "@/drawer-row-lead";
 import { NavIcon, NavRow, NavSection, SessionMark, SUBSESSION_INDENT } from "@/nav-row";
 import { RowMenu, type RowAction } from "@/row-menu";
 import { sessionDetail, sessionKey, sessionTitle, useHistoryTitles, type UnifiedSession } from "@/session-history";
 import { Sheet, SheetRow, SheetTitle } from "@/sheet";
 import { SwipeActions, type SwipeAction } from "@/swipe-actions";
+import { visibleSessions } from "@/team-sessions";
 import { useToast } from "@/toast";
+import { useHiddenAuthors } from "@/use-hidden-authors";
 import { useSessionPins } from "@/use-session-pins";
 import { ACCESSIBILITY_FONT_SCALE } from "@/text-size";
 import { font, mono, text, useTheme } from "@/theme";
@@ -159,10 +162,12 @@ export function DrawerSessions({
     } });
   };
   const pins = useSessionPins(core, drawerOpen, organization.pinned);
+  // A pinned session of a person you hid leaves the drawer too (`team-sessions.ts`).
+  const { hidden } = useHiddenAuthors();
   const olderPins = useMemo(() => {
     const recentKeys = new Set(sessions.map(sessionKey));
-    return pins.rows.filter((row) => !recentKeys.has(sessionKey(row)));
-  }, [pins.rows, sessions]);
+    return visibleSessions(pins.rows, hidden).filter((row) => !recentKeys.has(sessionKey(row)));
+  }, [pins.rows, sessions, hidden]);
   const pinTitles = useHistoryTitles(core, olderPins);
   const titles = { ...pinTitles, ...recentTitles };
   const pinnedKeys = new Set(pins.keys);
@@ -246,7 +251,7 @@ export function DrawerSessions({
     // the row's actions.
     const draw = (onLongPress?: () => void) => (
       <NavRow
-        leading={<NavIcon name={session.source === "chat" ? "comment" : "agents"} />}
+        leading={session.source === "chat" ? <RowLead agent={null} chat /> : <RowLead agent={session.thread.agent} />}
         label={title}
         trailing={state === "idle" ? undefined : <SessionMark state={state} current={selected} />}
         selected={selected}
@@ -297,7 +302,7 @@ export function DrawerSessions({
             <View style={{ backgroundColor: theme.sidebar }}>
               <RowMenu title={cloudSession.title} actions={rowActions}>{(onLongPress) => (
                 <NavRow
-                  leading={<NavIcon name="agents" />}
+                  leading={<RowLead agent={cloudSession.agent} />}
                   label={cloudSession.title}
                   trailing={cloudSession.state === "idle" ? undefined : <SessionMark state={cloudSession.state} current={selected} />}
                   selected={selected}

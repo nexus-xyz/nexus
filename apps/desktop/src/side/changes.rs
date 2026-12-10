@@ -40,6 +40,7 @@ use nexus_workbench::diff_source::{self, COMMIT_LIMIT, DiffTargets};
 use nexus_workbench::find::{ChangesMatch, changes_matches};
 use nexus_workbench::{GitState, Repo, git};
 
+use super::changes_filter::{FilterState, PathFilter};
 use super::diff_pane::DiffPane;
 use super::git_identity::IdentityForm;
 use super::{INSET, Place, empty_state, error_note, field_fill};
@@ -205,6 +206,14 @@ pub struct Changes {
     /// The file the agent edited, as its tool named it, to scroll to once the diff has it (`follow_file`).
     follow: Option<String>,
     find: Find,
+    /// The path filter's rule (`changes_filter.rs`), its field, and the window that clears the field.
+    filter: PathFilter,
+    filter_input: Entity<InputState>,
+    _filter_change: Subscription,
+    window: AnyWindowHandle,
+    /// Every file and its lines from the last read, before the filter: `lines` and the diff hold the kept ones.
+    read_files: Vec<DiffFile>,
+    read_lines: Vec<(SharedString, Vec<DiffLine>)>,
 }
 
 impl EventEmitter<ChangesEvent> for Changes {}
@@ -220,6 +229,13 @@ impl Changes {
         let this = cx.entity();
         let diff = cx.new(|cx| DiffState::new(Vec::new(), cx));
         let diff_pane = cx.new(|cx| DiffPane::new(&this, &diff, cx));
+        let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter by path"));
+        let filter_change = cx.subscribe_in(&filter_input, window, |this, state, event: &InputEvent, _, cx| {
+            if let InputEvent::Change = event {
+                let text = state.read(cx).value().to_string();
+                this.filter_to(&text, cx);
+            }
+        });
         let mut changes = Changes {
             source: if thread_id.is_some() {
                 Source::Session
@@ -258,6 +274,12 @@ impl Changes {
             focus: None,
             follow: None,
             find: Find::default(),
+            filter: PathFilter::default(),
+            filter_input,
+            _filter_change: filter_change,
+            window: window.window_handle(),
+            read_files: Vec::new(),
+            read_lines: Vec::new(),
         };
         changes.refresh(cx);
         changes
@@ -415,6 +437,7 @@ impl Changes {
             self.repos.picked = Some(repo);
             self.targets = None;
             self.comment = None;
+            self.clear_filter(cx);
         }
         self.refresh(cx);
     }
@@ -435,7 +458,72 @@ impl Changes {
         self.comment = None;
         self.commit_note = None;
         self.diff.update(cx, |state, cx| state.set_selected_lines(None, cx));
+        self.clear_filter(cx);
         self.refresh(cx);
+    }
+
+    /// The person typed in the path filter: the diff keeps the files it matches.
+    fn filter_to(&mut self, text: &str, cx: &mut Context<Self>) {
+        let paths = self.read_files.iter().map(|file| file.path().as_ref());
+        if self.filter.set_text(text, paths) {
+            self.show_filtered(cx);
+            self.refind(cx);
+        }
+    }
+
+    /// Another repository shows: its files are not the ones the text was typed for, so the filter and its field clear.
+    /// The field needs the window, which a followed edit's call does not have, so it clears once this update ends.
+    fn clear_filter(&mut self, cx: &mut Context<Self>) {
+        if !self.filter.has_text() {
+            return;
+        }
+        self.filter.clear();
+        let (input, window) = (self.filter_input.clone(), self.window);
+        cx.defer(move |cx| {
+            let cleared = window.update(cx, |_, window, cx| {
+                input.update(cx, |state, cx| state.set_value("", window, cx));
+            });
+            if let Err(error) = cleared {
+                eprintln!("nexus-desktop-gpui: clear the changes filter: {error}");
+            }
+        });
+        self.show_filtered(cx);
+    }
+
+    /// The files read that the filter keeps, into the diff and the lines find and comments read.
+    fn show_filtered(&mut self, cx: &mut Context<Self>) {
+        let filter = &self.filter;
+        let kept: Vec<DiffFile> = self
+            .read_files
+            .iter()
+            .filter(|file| filter.keeps(file.path()))
+            .cloned()
+            .collect();
+        self.lines = self
+            .read_lines
+            .iter()
+            .filter(|(path, _)| filter.keeps(path))
+            .cloned()
+            .collect();
+        self.diff.update(cx, |state, cx| state.set_files(kept, cx));
+        cx.notify();
+    }
+
+    /// A read's files land: the filter counts them again, and the diff shows the ones it keeps.
+    fn show_read(
+        &mut self,
+        files: Vec<DiffFile>,
+        lines: Vec<(SharedString, Vec<DiffLine>)>,
+        truncated: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.filter.recount(files.iter().map(|file| file.path().as_ref()));
+        self.error = None;
+        self.files = files.len();
+        self.truncated = truncated;
+        self.read_files = files;
+        self.read_lines = lines;
+        self.show_filtered(cx);
     }
 
     /// Read the diff again, off the UI thread, with the turns and the picker's base branch and commits.
@@ -509,12 +597,9 @@ impl Changes {
                 this.read_once = true;
                 this.not_repo = read.is_none();
                 let Some(read) = read else {
-                    this.error = None;
-                    this.files = 0;
                     this.uncommitted = None;
                     this.repos = Repos::default();
-                    this.diff.update(cx, |state, cx| state.set_files(Vec::new(), cx));
-                    cx.notify();
+                    this.show_read(Vec::new(), Vec::new(), this.truncated, cx);
                     return;
                 };
                 let (list, picked) = match read.repos {
@@ -522,8 +607,9 @@ impl Changes {
                     None => (Vec::new(), None),
                 };
                 if picked != this.repos.picked {
-                    // Another repository's commits are not this one's.
+                    // Another repository's commits and files are not this one's.
                     this.targets = None;
+                    this.clear_filter(cx);
                 }
                 this.repos.list = list;
                 this.repos.picked = picked;
@@ -540,11 +626,7 @@ impl Changes {
                     })
                 }) {
                     Ok((files, lines, truncated)) => {
-                        this.lines = lines;
-                        this.error = None;
-                        this.files = files.len();
-                        this.truncated = truncated;
-                        this.diff.update(cx, |state, cx| state.set_files(files, cx));
+                        this.show_read(files, lines, truncated, cx);
                         this.reveal_followed(cx);
                         if let Some(path) = this.focus.take() {
                             this.diff.update(cx, |state, cx| {
@@ -556,9 +638,8 @@ impl Changes {
                     }
                     Err(error) => {
                         this.not_repo = error.contains("not a git repository");
+                        this.show_read(Vec::new(), Vec::new(), this.truncated, cx);
                         this.error = Some(error.into());
-                        this.files = 0;
-                        this.diff.update(cx, |state, cx| state.set_files(Vec::new(), cx));
                     }
                 }
                 cx.notify();
@@ -1423,8 +1504,42 @@ impl Render for Changes {
             }
             .into_any_element()
         } else {
-            DiffPane::element(&self.diff_pane)
+            match self.filter.state() {
+                FilterState::NoMatch { .. } => {
+                    let line: SharedString = self.filter.no_results().unwrap_or_default().into();
+                    empty_state(Some(Lucide::FileDiff), None, line, palette).into_any_element()
+                }
+                FilterState::Empty | FilterState::Filtering { .. } => DiffPane::element(&self.diff_pane),
+            }
         };
+        // The path filter, under the views, while there are files to filter or text to clear.
+        let filter = (self.error.is_none() && (self.files > 0 || self.filter.has_text())).then(|| {
+            h_flex()
+                .flex_none()
+                .gap(px(8.))
+                .px(px(INSET))
+                .pb(px(6.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h(px(28.))
+                        .px(px(10.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(crate::tokens::radius::CONTROL))
+                        .bg(field_fill(palette))
+                        .text_size(px(12.5))
+                        .child(Input::new(&self.filter_input).appearance(false)),
+                )
+                .children(self.filter.count_label().map(|count| {
+                    div()
+                        .flex_none()
+                        .text_size(px(12.))
+                        .text_color(palette.faint)
+                        .child(count)
+                }))
+        });
         let stat = self.uncommitted.as_ref().filter(|stat| stat.files > 0);
         let footer = v_flex()
             .flex_none()
@@ -1530,6 +1645,7 @@ impl Render for Changes {
             .key_context("Changes")
             .on_action(cx.listener(Self::on_find))
             .child(picker)
+            .children(filter)
             .child(body)
             .child(footer)
             .into_any_element()
@@ -1593,6 +1709,94 @@ mod tests {
         assert!(
             DIFF_BUILDS.with(|builds| builds.get()) > builds,
             "a change to the tab draws the diff again"
+        );
+    }
+
+    /// A patch of 48 changed files, 7 of them under `tests/`.
+    fn forty_eight_patch() -> String {
+        let paths = (1..=7)
+            .map(|n| format!("tests/case_{n}.rs"))
+            .chain((1..=41).map(|n| format!("src/module_{n}.rs")));
+        paths
+            .map(|path| {
+                format!(
+                    "diff --git a/{path} b/{path}\nindex 1111111..2222222 100644\n--- a/{path}\n+++ b/{path}\n\
+                     @@ -1,1 +1,1 @@\n-old\n+new\n"
+                )
+            })
+            .collect()
+    }
+
+    /// The filter field narrows the diff and the lines find reads, says "7 of 48", gives way to the No results line,
+    /// and clears, field included, when another repository shows.
+    #[gpui_kit::test]
+    fn the_path_filter_narrows_the_diff_and_clears_on_another_repository(cx: &mut gpui_kit::TestAppContext) {
+        use super::FilterState;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(crate::pages::Theme(crate::palette::Palette::for_choice(
+                crate::palette::ThemeChoice::Light,
+                gpui_kit::WindowAppearance::Light,
+            )));
+        });
+        let (changes, cx) = cx.add_window_view(|window, cx| {
+            let place = super::Place::Here(Err("test".into()));
+            let mut changes = super::Changes::new(None, place, true, window, cx);
+            changes.read_once = true;
+            let patch = forty_eight_patch();
+            let files = super::parse_patch(&patch, false).unwrap_or_else(|e| panic!("{e}"));
+            let lines = super::file_lines(&files, &patch);
+            changes.show_read(files, lines, false, cx);
+            changes.error = None;
+            changes
+        });
+        cx.run_until_parked();
+        let read = |cx: &mut gpui_kit::VisualTestContext| {
+            changes.read_with(cx, |changes, cx| {
+                (
+                    changes.filter.state(),
+                    changes.lines.len(),
+                    changes.files,
+                    changes.filter_input.read(cx).value().to_string(),
+                )
+            })
+        };
+        assert_eq!(
+            read(cx),
+            (FilterState::Empty, 48, 48, String::new()),
+            "no filter: every file"
+        );
+        let input = changes.read_with(cx, |changes, _| changes.filter_input.clone());
+        let type_in = |text: &str, cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| {
+                input.update(cx, |state, cx| {
+                    state.set_value("", window, cx);
+                    state.focus(window, cx);
+                })
+            });
+            cx.run_until_parked();
+            cx.simulate_input(text);
+            cx.run_until_parked();
+        };
+        type_in("TESTS/", cx);
+        assert_eq!(read(cx).0, FilterState::Filtering { kept: 7, total: 48 });
+        assert_eq!(read(cx).1, 7, "find and comments read only the kept files");
+        assert_eq!(
+            changes
+                .read_with(cx, |changes, _| changes.filter.count_label())
+                .as_deref(),
+            Some("7 of 48")
+        );
+        type_in("billing/", cx);
+        assert_eq!(read(cx).0, FilterState::NoMatch { total: 48 });
+        assert_eq!(read(cx).1, 0);
+        changes.update(cx, |changes, cx| changes.show_repo("other".into(), cx));
+        cx.run_until_parked();
+        let (state, _, _, text) = read(cx);
+        assert_eq!(
+            (state, text.as_str()),
+            (FilterState::Empty, ""),
+            "another repository clears the filter"
         );
     }
 

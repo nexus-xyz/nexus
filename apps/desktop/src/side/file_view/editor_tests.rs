@@ -131,6 +131,139 @@ fn disk_changes_reload_a_clean_editor_and_keep_a_dirty_draft(cx: &mut TestAppCon
     });
 }
 
+const LINES: &str = "one\ntwo\nthree\nfour\n";
+/// The person's unsaved line 2, and the agent's write to the same line.
+const MINE: &str = "one\nTWO (mine)\nthree\nfour\n";
+const AGENTS: &str = "one\ntwo (agent)\nthree\nfour\n";
+
+fn held(view: &Entity<FileView>, cx: &mut VisualTestContext) -> bool {
+    view.read_with(cx, |view, _| view.local_document().unwrap().holds_change())
+}
+
+fn buffer(editor: &Entity<EditorState>, cx: &mut VisualTestContext) -> String {
+    editor.read_with(cx, |editor, _| editor.value().to_string())
+}
+
+/// A buffer with `yours` unsaved, then `theirs` written to disk by another writer (the agent).
+fn agent_writes<'a>(
+    root: &Path,
+    yours: &str,
+    theirs: &str,
+    cx: &'a mut TestAppContext,
+) -> (Entity<FileView>, &'a mut VisualTestContext) {
+    let (view, cx) = open(root, cx);
+    fs::write(root.join(PATH), LINES).unwrap();
+    refresh(&view, cx);
+    let editor = editor(&view, cx);
+    assert_eq!(buffer(&editor, cx), LINES);
+    editor.update_in(cx, |editor, window, cx| editor.replace_all(yours, window, cx));
+    cx.run_until_parked();
+    fs::write(root.join(PATH), theirs).unwrap();
+    refresh(&view, cx);
+    (view, cx)
+}
+
+/// Current → Current, merged: "the agent's edits on untouched lines land live" in a buffer with unsaved edits.
+#[gpui_kit::test]
+fn the_agents_edit_on_untouched_lines_lands_in_a_dirty_buffer(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = agent_writes(dir.path(), "ONE\ntwo\nthree\nfour\n", "one\ntwo\nthree\nFOUR\n", cx);
+    let editor = editor(&view, cx);
+    assert_eq!(buffer(&editor, cx), "ONE\ntwo\nthree\nFOUR\n");
+    assert!(!held(&view, cx));
+    assert!(dirty(&view, cx), "the person's line is still unsaved");
+    view.update_in(cx, |view, window, cx| {
+        assert!(view.local_document().unwrap().can_save_now());
+        assert_eq!(view.fixture_preview_text(), Some("one\ntwo\nthree\nFOUR\n"));
+        view.save(&SaveFile, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        fs::read_to_string(dir.path().join(PATH)).unwrap(),
+        "ONE\ntwo\nthree\nFOUR\n"
+    );
+}
+
+/// Current → Changed: "When the agent wants lines you are editing, it holds its change and asks".
+#[gpui_kit::test]
+fn an_overlapping_write_is_held_and_never_overwrites_yours(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = agent_writes(dir.path(), MINE, AGENTS, cx);
+    let editor = editor(&view, cx);
+    assert!(held(&view, cx));
+    assert_eq!(buffer(&editor, cx), "one\nTWO (mine)\nthree\nfour\n");
+    view.update_in(cx, |view, window, cx| {
+        assert!(
+            !view.local_document().unwrap().can_save_now(),
+            "no save over a held change"
+        );
+        view.save(&SaveFile, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        fs::read_to_string(dir.path().join(PATH)).unwrap(),
+        "one\ntwo (agent)\nthree\nfour\n"
+    );
+}
+
+/// Changed → Current by Keep yours: the buffer stays, and a save writes it.
+#[gpui_kit::test]
+fn keep_yours_keeps_the_buffer_and_lets_it_save(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = agent_writes(dir.path(), MINE, AGENTS, cx);
+    view.update_in(cx, |view, window, cx| {
+        view.resolve_held(Resolve::KeepYours, window, cx);
+        assert!(view.local_document().unwrap().can_save_now());
+        view.save(&SaveFile, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(!held(&view, cx));
+    assert_eq!(
+        fs::read_to_string(dir.path().join(PATH)).unwrap(),
+        "one\nTWO (mine)\nthree\nfour\n"
+    );
+}
+
+/// Changed → Current by Take the agent's: the buffer is the disk's, and clean.
+#[gpui_kit::test]
+fn take_the_agents_loads_the_disk_text(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = agent_writes(dir.path(), MINE, AGENTS, cx);
+    view.update_in(cx, |view, window, cx| {
+        view.resolve_held(Resolve::TakeTheirs, window, cx)
+    });
+    cx.run_until_parked();
+    let editor = editor(&view, cx);
+    assert_eq!(buffer(&editor, cx), "one\ntwo (agent)\nthree\nfour\n");
+    assert!(!dirty(&view, cx) && !held(&view, cx));
+}
+
+/// Changed → Current by Keep both: both versions of the place, marked, and unsaved.
+#[gpui_kit::test]
+fn keep_both_puts_both_versions_in_the_buffer(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = agent_writes(dir.path(), MINE, "one\ntwo (agent)\nthree\nFOUR\n", cx);
+    view.update_in(cx, |view, window, cx| view.resolve_held(Resolve::KeepBoth, window, cx));
+    cx.run_until_parked();
+    let editor = editor(&view, cx);
+    assert_eq!(
+        buffer(&editor, cx),
+        "one\n<<<<<<< Yours\nTWO (mine)\n=======\ntwo (agent)\n>>>>>>> The agent's\nthree\nFOUR\n"
+    );
+    assert!(dirty(&view, cx) && !held(&view, cx));
+}
+
+/// Changed → Current when the other writer puts the base back: nothing is held any more.
+#[gpui_kit::test]
+fn a_held_change_clears_when_the_disk_returns_to_the_base(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = agent_writes(dir.path(), MINE, AGENTS, cx);
+    fs::write(dir.path().join(PATH), LINES).unwrap();
+    refresh(&view, cx);
+    assert!(!held(&view, cx));
+    view.read_with(cx, |view, _| assert!(view.local_document().unwrap().can_save_now()));
+}
+
 #[test]
 fn directory_watch_filters_reads_and_keeps_atomic_replacements() {
     let dir = Path::new("project");

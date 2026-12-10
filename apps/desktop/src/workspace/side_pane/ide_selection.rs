@@ -54,7 +54,11 @@ impl Workspace {
                 excerpt(&label, code.language, &code.text)
             })
             .or_else(|| {
-                let (terminal, text) = self.ide_terminal()?.read(cx).selected_output(window, cx)?;
+                let (terminal, text) = self
+                    .bottom_terminal()
+                    .or(self.ide_terminal())?
+                    .read(cx)
+                    .selected_output(window, cx)?;
                 if text.trim().is_empty() {
                     return None;
                 }

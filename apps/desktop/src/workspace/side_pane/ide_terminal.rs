@@ -1,4 +1,5 @@
-//! The IDE's integrated terminal, using the Workbench's existing project and server shell sets.
+//! The IDE's integrated terminal, using the Workbench's existing project and server shell sets. With the bottom panel
+//! on (`bottom_panel.rs`), that panel is the IDE's terminal instead.
 use std::path::Path;
 
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
@@ -47,17 +48,10 @@ fn height(window: &Window, preferred: Option<f32>) -> f32 {
 impl Workspace {
     pub(in crate::workspace) fn ide_terminal(&self) -> Option<&Entity<TerminalSet>> {
         let (scope, key) = self.side.ide_terminal.shown.as_ref()?;
-        if !self.ide_active() || self.side.scope.as_ref() != Some(scope) {
+        if self.side.bottom_beta || !self.ide_active() || self.side.scope.as_ref() != Some(scope) {
             return None;
         }
         self.side.terminals.get(key).map(|(set, _)| set)
-    }
-
-    pub(super) fn private_terminal_in_workbench(&self) -> bool {
-        self.side.tool == Tool::Terminal
-            && !self.side.has_commands()
-            && !self.side.side_chat_visible
-            && self.side.connection.is_none()
     }
 
     pub(super) fn toggle_ide_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -79,7 +73,7 @@ impl Workspace {
         if !self.ide_active() {
             return;
         }
-        let scope = self.side_scope();
+        let scope = self.side_scope(cx);
         let (key, set) = match self.ide_shell_set(&scope, new, window, cx) {
             Ok(set) => set,
             Err(error) => {
@@ -135,7 +129,7 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.ide_active() {
+        if self.side.bottom_beta || !self.ide_active() {
             return None;
         }
         let shown = self.ide_terminal().is_some();

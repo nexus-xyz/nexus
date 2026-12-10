@@ -18,11 +18,12 @@
 
 mod view;
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use gpui_kit::*;
 
-use crate::agent::{Entry, Message, Pane};
+use crate::agent::{Asks, Entry, Message, Pane};
 
 /// The bar's width, and its composer row's height, from the design.
 pub const WIDTH: f32 = 640.;
@@ -138,6 +139,27 @@ fn open(cx: &App) -> Option<AnyWindowHandle> {
     cx.try_global::<Current>().map(|current| current.window)
 }
 
+/// What the bar takes from the app's windows. The app hands it in once at start ([`install`]); until then the
+/// shortcut opens nothing.
+#[derive(Clone, Copy)]
+pub struct Host {
+    /// Whether the app's windows are up.
+    pub running: fn(&App) -> bool,
+    /// The Assistant's agent API, through the shared Gateway.
+    pub agent: fn(&App) -> Arc<dyn Asks>,
+    /// The conversation of the Assistant's thread in the app window focused last.
+    pub conversation: fn(&App) -> Option<String>,
+    /// Open in Nexus: show the thread at this conversation, at the answer; the app window when there is none.
+    pub open_answer: fn(Option<String>, &mut App),
+}
+
+impl Global for Host {}
+
+/// Hand the bar what it takes from the app's windows.
+pub fn install(host: Host, cx: &mut App) {
+    cx.set_global(host);
+}
+
 /// The shortcut: open the bar, or close it when it is open.
 pub fn toggle(cx: &mut App) {
     if open(cx).is_some() {
@@ -149,11 +171,14 @@ pub fn toggle(cx: &mut App) {
 
 /// Open the bar over whatever is in front, on the display with the menu bar, a fifth of the way down.
 pub fn show(cx: &mut App) {
-    if !crate::windows::running(cx) || open(cx).is_some() {
+    let Some(host) = cx.try_global::<Host>().copied() else {
+        return;
+    };
+    if !(host.running)(cx) || open(cx).is_some() {
         return;
     }
-    let gateway = crate::windows::gateway(cx);
-    let conversation = crate::windows::assistant_conversation(cx);
+    let agent = (host.agent)(cx);
+    let conversation = (host.conversation)(cx);
     let (width, height) = (WIDTH + 2. * MARGIN, height(&Body::Empty, ""));
     let display = cx.primary_display();
     let bounds = display
@@ -184,7 +209,7 @@ pub fn show(cx: &mut App) {
         ..WindowOptions::default()
     };
     let opened = gpui_kit::open_window(options, cx, |window, cx| {
-        cx.new(|cx| view::ChatBar::new(gateway, conversation, window, cx))
+        cx.new(|cx| view::ChatBar::new(agent, conversation, window, cx))
     });
     match opened {
         Ok((window, _)) => {
@@ -215,11 +240,8 @@ fn hide_later(cx: &mut App) {
 fn open_in_nexus(conversation: Option<String>, cx: &mut App) {
     cx.defer(move |cx| {
         hide(cx);
-        match conversation {
-            Some(conversation) => crate::windows::with_workspace(cx, move |workspace, window, cx| {
-                workspace.open_chat_bar_answer(conversation, window, cx)
-            }),
-            None => crate::windows::run(crate::tray::Command::Open, cx),
+        if let Some(host) = cx.try_global::<Host>().copied() {
+            (host.open_answer)(conversation, cx);
         }
     });
 }

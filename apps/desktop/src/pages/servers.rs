@@ -37,14 +37,6 @@ pub const NATIVE: bool = true;
 /// How long a Copy button reads "Copied".
 const COPIED: Duration = Duration::from_millis(1200);
 
-fn host_source_requires_account(source: &nexus_remote::install::Source) -> bool {
-    match source {
-        nexus_remote::install::Source::Release { manifest, .. } => reqwest::Url::parse(manifest)
-            .is_ok_and(|url| nexus_desktop_updates::access::host_download_requires_account(&url)),
-        nexus_remote::install::Source::Local { .. } => false,
-    }
-}
-
 pub fn build(ctx: DeviceCtx, account: Option<Ctx>, window: &mut Window, cx: &mut App) -> Option<AnyView> {
     let view = cx.new(|cx| {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("The host's name, unless you name it"));
@@ -417,15 +409,8 @@ impl ServersPage {
         false
     }
 
-    fn update_requires_sign_in(&self) -> bool {
-        self.account.is_none() && host_source_requires_account(&crate::machines::host_source())
-    }
-
     /// "Update": asked once more while sessions run there, since they stop.
     fn update(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.update_requires_sign_in() {
-            return;
-        }
         let busy = self.machine(&id).map_or(0, |machine| machine.busy);
         if busy > 0 {
             self.ask(id, Confirm::Update, window, cx);
@@ -435,9 +420,6 @@ impl ServersPage {
     }
 
     fn update_now(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.update_requires_sign_in() {
-            return;
-        }
         let answer = crate::machines::get().update(&id);
         self.act(id, answer, |_, _, _| {}, cx);
     }
@@ -686,22 +668,6 @@ impl Render for ServersPage {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-
-    #[test]
-    fn server_settings_only_private_host_downloads_need_an_account() {
-        use nexus_remote::install::{DOWNLOADS, Source};
-        assert!(super::host_source_requires_account(&Source::release(
-            DOWNLOADS,
-            "1.0.0-internal.1",
-            None
-        )));
-        assert!(!super::host_source_requires_account(&Source::release(
-            DOWNLOADS, "1.0.0", None
-        )));
-        assert!(!super::host_source_requires_account(&Source::Local {
-            path: "/tmp/host".into()
-        }));
-    }
 
     #[test]
     fn says_whether_the_host_starts_on_boot() {

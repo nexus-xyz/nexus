@@ -10,6 +10,7 @@ mod commit_trailer;
 mod contract_copies;
 mod fence;
 mod if_match;
+mod rate_limit;
 #[cfg(all(feature = "runner", unix))]
 mod runner;
 mod subscriptions;

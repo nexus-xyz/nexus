@@ -19,7 +19,7 @@ The architecture check fails when `Workspace` grows.
   State that changes often becomes its own `Entity` with typed events. `NoticeHost` (`apps/desktop/src/workspace/notice_host.rs`) is the example.
 - **Logic with no UI.** Sorting, labels, parsing and defaults go in a plain function with unit tests, not in `render`.
 - **A widget or a token.** Put it in `apps/desktop/src/ui/`. That folder never calls Gateway.
-- **A new `NEXUS_*` setting.** Add an accessor in `apps/desktop/src/services/config.rs` and call it.
+- **A new `NEXUS_*` setting.** Add an accessor in `crates/nexus-desktop-services/src/config.rs` and call it.
 
 ### A CLI command
 
@@ -74,7 +74,7 @@ The full list is "Render rules" in [apps/desktop/AGENTS.md](../../apps/desktop/A
 - Compute when data changes, keep the result and read it in `render`.
 - Use `uniform_list` or `list` for a list that can pass about 50 rows.
 - Give fast-changing state, such as a streamed answer or a timer, its own small view.
-- Cap a looping animation at 30 fps. The `motion::` helpers do this, and `apps/desktop/src/motion/loops_capped.rs` tests it.
+- Cap a looping animation at 30 fps. The `motion::` helpers do this, and `crates/nexus-desktop-ui/src/motion/loops_capped.rs` tests it.
 - Nothing moves while the app is idle. Poll only while the result is on screen.
 
 `apps/desktop/scripts/architecture_check.py` blocks growth of the counts that cause these problems.
@@ -118,13 +118,13 @@ Every fix lands with a test that fails before the change.
 
 | Variable | Effect | Where it is read |
 | --- | --- | --- |
-| `NEXUS_LOG` | The desktop log level, such as `debug` or `warn,nexus_desktop_gpui=debug`. Logs go to stderr. Unset, the app reads `RUST_LOG`. | `apps/desktop/src/services/logging.rs` |
-| `NEXUS_UI_WATCHDOG=1` | Logs UI-thread stalls to `ui-stalls.log` in the app's data folder. Debug builds do it always. | `apps/desktop/src/services/watchdog.rs` |
-| `NEXUS_URL` | The Gateway to use. The desktop app reads it at launch. The CLI uses it when no config file is saved. | `apps/desktop/src/services/config.rs`, `crates/nexus-client/src/config.rs` |
+| `NEXUS_LOG` | The desktop log level, such as `debug` or `warn,nexus_desktop_gpui=debug`. Logs go to stderr. Unset, the app reads `RUST_LOG`. | `crates/nexus-desktop-services/src/logging.rs` |
+| `NEXUS_UI_WATCHDOG=1` | Logs UI-thread stalls to `ui-stalls.log` in the app's data folder. Debug builds do it always. | `crates/nexus-desktop-services/src/watchdog.rs` |
+| `NEXUS_URL` | The Gateway to use. The desktop app reads it at launch. The CLI uses it when no config file is saved. | `crates/nexus-desktop-services/src/config.rs`, `crates/nexus-client/src/config.rs` |
 | `NEXUS_CONFIG` | Another path for the config file of `nexus-client`. The default is `~/.nexus/factory/config.json`. | `crates/nexus-client/src/config.rs` |
 | `CEF_PATH` | Where the build downloads CEF. The default is `target/cef`. Set `$HOME/.cache/nexus-cef` to share one copy. | `.cargo/config.toml`, `apps/desktop/build.rs` |
 | `NEXUS_BUILD_SHA` | The sha in the version string. Set `local` to stop a rebuild on each commit. | `build/version.rs` |
-| `NEXUS_WEB_TRACE=1` | Frame traces from the web host process. | `apps/desktop/src/services/config.rs` |
+| `NEXUS_WEB_TRACE=1` | Frame traces from the web host process. | `crates/nexus-desktop-services/src/config.rs` |
 
 Point the app at a local Gateway like this:
 

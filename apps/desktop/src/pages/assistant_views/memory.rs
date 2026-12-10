@@ -1,6 +1,6 @@
 //! Memory ("What Nexus knows" before), as Nexus UI's `agent-memory.tsx`: the notes as Markdown files by kind (people,
-//! preferences, places, routines, notes) and one per errand, with their fact counts; the open file's lines numbered in
-//! the code theme, each with where it came from; Show where, with Open the errand when an errand taught it; Edit and
+//! preferences, places, routines, notes), with their fact counts; the open file's lines numbered in
+//! the code theme, each with where it came from; Show where; Edit and
 //! Delete on a line; Forget all; and with the memory controls on, the learning switch, Add a note and Export, a ZIP of
 //! the files and `memory.json`. The side says whose memory it is: Personal, or "Kept by <Org>'s Assistant".
 //!
@@ -15,13 +15,14 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::super::{Ctx, PageId, palette, ui};
+use super::super::{Ctx, palette, ui};
 use super::{Moves, Reply, call, day, pill, primary_pill, problem, quiet, quiet_pill};
 use crate::agent::Call;
 use crate::palette::Palette;
 use nexus_desktop_core::agent::Problem;
 use nexus_desktop_core::agent_compaction;
 use nexus_desktop_core::agent_memory::{self as words, MemoryFile, MemoryView, Note};
+use nexus_desktop_core::org_locks::{self, LockedSetting, OrgLock};
 
 /// A line of a file: its note's index in the view, and its place in that note.
 pub type LineKey = (usize, usize);
@@ -184,6 +185,22 @@ impl MemoryPage {
         self.view.as_ref().is_some_and(|view| view.controls)
     }
 
+    /// The organization's lock on personal memory, when an admin locked it off.
+    fn memory_lock(&self, cx: &App) -> Option<OrgLock> {
+        crate::setup::setting_locks::lock(LockedSetting::PersonalMemory, cx)
+    }
+
+    /// With personal memory locked, nothing is saved: the page says why and sends nothing. Forgetting still goes.
+    pub(super) fn refuse_if_locked(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(lock) = self.memory_lock(cx) else {
+            return false;
+        };
+        self.adding = false;
+        self.status = Some(org_locks::memory_off_text(&self.ctx.org_name, &lock));
+        cx.notify();
+        true
+    }
+
     #[cfg(test)]
     pub fn files(&self) -> &[MemoryFile] {
         &self.files
@@ -210,6 +227,12 @@ impl MemoryPage {
         self.delete_line(key, window, cx);
     }
 
+    #[cfg(test)]
+    pub fn add_note(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.adder.update(cx, |state, cx| state.set_value(text, window, cx));
+        self.add(window, cx);
+    }
+
     fn pick_file(&mut self, path: String, cx: &mut Context<Self>) {
         self.open = Some(path);
         self.picked = None;
@@ -226,7 +249,7 @@ impl MemoryPage {
         done: impl FnOnce(&mut Self, serde_json::Value, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let Some(made) = made else { return };
-        if self.working {
+        if self.working || (!forgetting && self.refuse_if_locked(cx)) {
             return;
         }
         self.working = true;
@@ -328,6 +351,9 @@ impl MemoryPage {
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_if_locked(cx) {
+            return;
+        }
         let text = self.adder.read(cx).value().to_string();
         let text = match words::note_draft(&text) {
             Ok(text) => text,
@@ -455,13 +481,13 @@ fn code_ground(palette: Palette) -> Hsla {
     }
 }
 
-/// A file in the side list: its name and its fact count, indented under `errands/`.
+/// A file in the side list: its name and its fact count.
 fn file_row(id: usize, file: &MemoryFile, open: bool, palette: Palette) -> Stateful<Div> {
     h_flex()
         .id(("memory-file", id))
         .h(px(30.))
         .gap(px(8.))
-        .pl(px(if file.errand.is_some() { 26. } else { 10. }))
+        .pl(px(10.))
         .pr(px(8.))
         .rounded(px(7.))
         .text_size(px(13.))
@@ -517,7 +543,7 @@ impl Render for MemoryPage {
         let scope = words::memory_scope(self.moves.personal, &self.ctx.org_name);
         let open_path = self.file().map(|file| file.path.clone());
 
-        // The side: whose memory, the files, and the errands' folder.
+        // The side: whose memory and the files.
         let mut side = v_flex()
             .id("memory-files")
             .w(px(230.))
@@ -561,19 +587,7 @@ impl Render for MemoryPage {
                     )),
             );
         }
-        let mut folder = false;
         for (at, file) in self.files.iter().enumerate() {
-            if file.errand.is_some() && !folder {
-                folder = true;
-                side = side.child(
-                    h_flex()
-                        .h(px(30.))
-                        .pl(px(10.))
-                        .text_size(px(13.))
-                        .text_color(palette.muted)
-                        .child("errands/"),
-                );
-            }
             let path = file.path.clone();
             side = side.child(
                 file_row(at, file, Some(&file.path) == open_path.as_ref(), palette)
@@ -592,8 +606,11 @@ impl Render for MemoryPage {
             );
         }
 
-        // The head of the open file: its name, facts and last change, then the switches.
+        // The head of the open file: its name, facts and last change, then the switches. With personal memory locked
+        // off, what would save a note goes, and the lock names who locked it.
+        let lock = self.memory_lock(cx);
         let controls = view.controls;
+        let saving = controls && lock.is_none();
         let name = self.moves.name();
         let paused = view.learning.as_ref().is_some_and(|learning| learning.paused);
         let working = self.working;
@@ -635,19 +652,27 @@ impl Render for MemoryPage {
                     ),
             );
         }
+        if let Some(lock) = &lock {
+            head = head.child(crate::setup::setting_locks::reason(lock, palette));
+        }
+        if saving {
+            head = head.child(
+                h_flex().gap(px(8.)).text_color(palette.muted).child("Learning").child(
+                    ui::switch("memory-learning", !paused, working, palette)
+                        .on_click(cx.listener(move |page, _, window, cx| page.pause(!paused, window, cx))),
+                ),
+            );
+        }
         if controls {
-            head = head
-                .child(
-                    h_flex().gap(px(8.)).text_color(palette.muted).child("Learning").child(
-                        ui::switch("memory-learning", !paused, working, palette)
-                            .on_click(cx.listener(move |page, _, window, cx| page.pause(!paused, window, cx))),
-                    ),
-                )
-                .child(pill("memory-export", "Export", palette).on_click(cx.listener(|page, _, _, cx| page.export(cx))))
-                .child(
-                    pill("memory-import", "Import", palette)
-                        .on_click(cx.listener(|page, _, window, cx| page.open_import(window, cx))),
-                );
+            head = head.child(
+                pill("memory-export", "Export", palette).on_click(cx.listener(|page, _, _, cx| page.export(cx))),
+            );
+        }
+        if saving {
+            head = head.child(
+                pill("memory-import", "Import", palette)
+                    .on_click(cx.listener(|page, _, window, cx| page.open_import(window, cx))),
+            );
         }
         if !self.files.is_empty() && !self.forget_all {
             head = head.child(pill("memory-forget-all", "Forget all", palette).on_click(cx.listener(
@@ -662,6 +687,9 @@ impl Render for MemoryPage {
         let mut notes = v_flex().w_full().gap(px(10.)).px(px(16.)).pt(px(12.));
         if let Some(bar) = self.import_bar(cx, palette) {
             notes = notes.child(bar);
+        }
+        if let (Some(lock), None) = (&lock, &self.status) {
+            notes = notes.child(quiet(org_locks::memory_off_text(&self.ctx.org_name, lock), palette));
         }
         if let Some(status) = &self.status {
             notes = notes.child(quiet(status.clone(), palette));
@@ -682,7 +710,7 @@ impl Render for MemoryPage {
                 palette,
             ));
         }
-        if controls && paused {
+        if saving && paused {
             let since = view
                 .learning
                 .as_ref()
@@ -701,7 +729,7 @@ impl Render for MemoryPage {
                     .child(primary_pill("memory-resume", "Resume", palette).on_click(cx.listener(|page, _, window, cx| page.pause(false, window, cx)))),
             );
         }
-        if controls {
+        if saving {
             if self.adding {
                 notes = notes.child(self.editor_view(
                     "memory-add",
@@ -971,7 +999,7 @@ impl MemoryPage {
             )
     }
 
-    /// Learned from ("Show where"): the source and its dates, where Nexus uses it, and the errand that taught it.
+    /// Learned from ("Show where"): the source and its dates, and where Nexus uses it.
     fn learned_from(&self, note: &Note, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let audience = words::audience(note);
         let mut when = format!(
@@ -987,7 +1015,6 @@ impl MemoryPage {
         if let Some(edited) = &note.edited_at {
             when.push_str(&format!(" · edited {}", day(edited)));
         }
-        let errand = note.source.as_ref().and_then(|source| source.errand.clone());
         v_flex()
             .absolute()
             .right(px(24.))
@@ -1015,19 +1042,6 @@ impl MemoryPage {
             .child(
                 h_flex()
                     .gap(px(6.))
-                    .when_some(errand, |actions, (id, _)| {
-                        actions.child(
-                            pill("memory-open-errand", "Open the errand", palette).on_click(cx.listener(
-                                move |page, _, window, cx| {
-                                    let (moves, ctx, id) = (page.moves.clone(), page.ctx.clone(), id.clone());
-                                    // After this view's update: opening Errands replaces it.
-                                    window.defer(cx, move |window, cx| {
-                                        moves.open(&ctx, PageId::AgentErrands, Some(id), window, cx)
-                                    });
-                                },
-                            )),
-                        )
-                    })
                     .child(
                         pill("memory-where-close", "Close", palette).on_click(cx.listener(|page, _, _, cx| {
                             page.picked = None;

@@ -4,7 +4,8 @@
 //!
 //! A side chat runs its own model, effort and permission menus, and compacts or restarts its own agent. The session's
 //! tools (browser, terminal, status, MCP, help) open in the workspace (`SideEvent::Slash`). `/name` and `/btw` are
-//! not listed: a side chat has no unique name and no side chat of its own.
+//! not listed: a side chat has no unique name and no side chat of its own. `/context` and `/clear` are not listed
+//! either: they act on the session, and the side chat's own commands do not queue behind its turn.
 use super::super::slash::mention::{self, Choice, MentionQuery};
 use super::super::slash::{
     self, Action, SlashAt, SlashCommand, Submission, render_menu, rows_for, slash_commands, submission,
@@ -17,7 +18,10 @@ use std::sync::Arc;
 
 /// Whether the side chat offers the Nexus command `action`.
 fn offered(action: Action) -> bool {
-    !matches!(action, Action::Name | Action::SideChat)
+    !matches!(
+        action,
+        Action::Name | Action::SideChat | Action::Context | Action::Clear
+    )
 }
 
 impl SideChat {
@@ -139,9 +143,10 @@ impl SideChat {
             self.slash_pick(&at, &command, window, cx);
             return true;
         }
-        if let Some((at, rows)) = self.mention_rows(window, cx) {
-            let token = rows[self.menus.mention.active_for(&at, rows.len())].token.clone();
-            self.mention_pick(&at, &token, window, cx);
+        if let Some((at, rows)) = self.mention_rows(window, cx)
+            && let Some(pick) = self.menus.mention.pick_active(&at, &rows, !enter)
+        {
+            self.mention_pick(&at, &pick, window, cx);
             return true;
         }
         false
@@ -158,8 +163,8 @@ impl SideChat {
         cx.notify();
     }
 
-    fn mention_pick(&mut self, at: &MentionQuery, token: &str, window: &mut Window, cx: &mut Context<Self>) {
-        mention::put_token(&self.input, at, token, window, cx);
+    fn mention_pick(&mut self, at: &MentionQuery, pick: &mention::Pick, window: &mut Window, cx: &mut Context<Self>) {
+        mention::put_pick(&self.input, at, pick, window, cx);
         self.menus.mention.picked();
         cx.notify();
     }
@@ -208,6 +213,8 @@ impl SideChat {
                 }
             }
             (Action::Compact, _) => self.compact(None, window, cx),
+            // Not offered here (`offered`): typed anyway, they go to the agent as text before reaching this.
+            (Action::Context | Action::Clear, _) => {}
             (Action::Restart, _) => {
                 let args = json!({"threadId": self.summary.id, "restart": true});
                 self.command("wb_stop", args, false, None, window, cx);
@@ -233,6 +240,7 @@ impl SideChat {
                 false,
                 phase,
                 p,
+                slash::MenuLook::SLASH,
                 |this: &mut SideChat, ix, window, cx| {
                     if let Some((at, rows)) = this.slash_rows(window, cx)
                         && let Some(command) = rows.get(ix).cloned()
@@ -247,9 +255,12 @@ impl SideChat {
         self.menus
             .mention
             .load_wanted(cx, |this: &SideChat| &this.menus.mention);
-        let shown = open
-            .as_ref()
-            .map(|(at, rows)| (mention::menu_rows(rows), self.menus.mention.active_for(at, rows.len())));
+        let shown = open.as_ref().map(|(at, rows)| {
+            (
+                mention::menu_rows(rows, &at.query),
+                self.menus.mention.active_for(at, rows),
+            )
+        });
         if let Some((phase, (rows, active))) = crate::motion::presence_of("side-mention-menu", shown, cx) {
             menus.push(render_menu(
                 "side-mention-menu",
@@ -259,11 +270,12 @@ impl SideChat {
                 false,
                 phase,
                 p,
+                slash::MenuLook::MENTION,
                 move |this: &mut SideChat, ix, window, cx| {
                     if let Some((at, picks)) = &open
-                        && let Some(choice) = picks.get(ix)
+                        && let Some(pick) = picks.get(ix).and_then(|choice| mention::pick_of(choice, false))
                     {
-                        this.mention_pick(at, &choice.token, window, cx);
+                        this.mention_pick(at, &pick, window, cx);
                     }
                 },
                 cx,

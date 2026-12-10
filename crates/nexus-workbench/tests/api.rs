@@ -590,6 +590,10 @@ async fn mentioned_sessions_reach_the_agent_but_not_the_log() {
 #[tokio::test]
 async fn drives_a_session_through_the_shared_commands() {
     let s = setup("session");
+    // Word by word: the fake agent's one-line answer streams as it comes.
+    s.api
+        .workbench()
+        .set_reply_streaming(nexus_workbench::reply_stream::ReplyStreaming::Word);
     let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
     assert_eq!(keys(&project), ["id", "name", "path", "branch", "addedAt"]);
     let project_id = project["id"].as_str().unwrap_or_default().to_string();
@@ -1362,11 +1366,18 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             json!({ "rules": { "merged": false, "archived": true, "idleDays": 14 } }),
         ),
         ("wb_move_to_worktree", json!({ "threadId": t })),
+        ("wb_subsession_merge", json!({ "threadId": t })),
+        ("wb_subsession_keep", json!({ "threadId": t })),
+        ("wb_subsession_discard", json!({ "threadId": t })),
         ("wb_thread_delete", json!({ "threadId": t })),
         ("wb_thread_fork", json!({ "threadId": t, "turn": null })),
         ("wb_send_back", json!({ "threadId": t })),
         ("wb_side_chat", json!({ "threadId": t })),
         ("wb_side_chat_close", json!({ "threadId": t })),
+        (
+            "wb_subsession_start",
+            json!({ "threadId": t, "text": "Check the build" }),
+        ),
         ("wb_thread_events", json!({ "threadId": t, "afterSeq": 0 })),
         ("wb_thread_stream", json!({ "threadId": t, "afterSeq": 0 })),
         (
@@ -1414,6 +1425,16 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         (
             "wb_link_pull_request",
             json!({ "threadId": t, "url": "https://github.com/example/repo/pull/7" }),
+        ),
+        (
+            "wb_voice_call",
+            json!({ "threadId": t, "call": { "startedAt": 1, "length": "40 s", "line": "40 s · 1 question",
+                    "acted": false, "done": ["Asked: hi"], "turns": [{ "who": "you", "text": "hi", "at": 1 }] } }),
+        ),
+        (
+            "wb_receipt",
+            json!({ "threadId": t, "receipt": { "merchant": "shop.example.com", "amount": "$12.00",
+                    "url": "https://shop.example.com/thanks", "at": 1 } }),
         ),
     ];
     for name in COMMANDS {
@@ -1857,4 +1878,82 @@ async fn a_local_first_message_cannot_be_created_in_a_new_account_scope() {
     assert!(workbench.threads().expect("account sessions").is_empty());
     workbench.set_scope(LOCAL_SCOPE);
     assert!(workbench.threads().expect("local sessions").is_empty());
+}
+
+/// A voice call's end-of-call card goes in the session's log as a typed `voiceCall` event, and reads back the same
+/// once the store is opened again; a call where nothing was said writes nothing.
+#[tokio::test]
+async fn a_voice_calls_card_is_kept_in_the_sessions_log() {
+    use nexus_workbench::event::{VoiceCall, VoiceLine, VoiceSide};
+
+    let s = setup("voice-call");
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let created = call(
+        &s.api,
+        "wb_thread_create",
+        json!({
+            "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
+            "effort": null, "via": "nexus", "text": "hi", "images": [], "worktree": null,
+        }),
+    )
+    .await;
+    let id = created["id"].as_str().unwrap_or_default().to_string();
+    let card = VoiceCall {
+        started_at: 1_000,
+        length: "40 s".into(),
+        line: "40 s · 1 question".into(),
+        acted: false,
+        done: vec!["Asked: Run the tests.".into()],
+        turns: vec![
+            VoiceLine {
+                who: VoiceSide::You,
+                text: "Run the tests.".into(),
+                at: 1_000,
+            },
+            VoiceLine {
+                who: VoiceSide::Nexus,
+                text: "All tests pass.".into(),
+                at: 9_000,
+            },
+        ],
+    };
+    let answer = call(&s.api, "wb_voice_call", json!({ "threadId": id, "call": card })).await;
+    assert_eq!(answer, Value::Null);
+    let empty = VoiceCall {
+        turns: Vec::new(),
+        ..card.clone()
+    };
+    let refused = s
+        .api
+        .call("wb_voice_call", json!({ "threadId": id, "call": empty }))
+        .await;
+    assert!(refused.is_err(), "nothing said, no card");
+    let missing = s
+        .api
+        .call("wb_voice_call", json!({ "threadId": "missing", "call": card }))
+        .await;
+    assert!(missing.is_err(), "no session, no card");
+    s.api.workbench().shutdown().await;
+
+    // Opened again: the card reads back as it was written.
+    let store = Store::open(&s.root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+    let config = Config {
+        scope: "gw|org".into(),
+        shell: nexus_workbench::process::Shell::sh(),
+        ..Config::default()
+    };
+    let workbench = Workbench::new(store, s.host.clone(), config).unwrap_or_else(|e| panic!("{e}"));
+    let api = Api::new(workbench, s.machine.clone());
+    let events = call(&api, "wb_thread_events", json!({ "threadId": id, "afterSeq": 0 })).await;
+    let events: Vec<StoredEvent> = serde_json::from_value(events).unwrap_or_else(|e| panic!("{e}"));
+    let calls: Vec<&VoiceCall> = events
+        .iter()
+        .filter_map(|stored| match &stored.event {
+            WbEvent::VoiceCall(call) => Some(call),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls, [&card], "one card, as written");
+    api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
 }

@@ -333,7 +333,7 @@ impl Workspace {
             }
             View::Chat => Some(format!(
                 "chat:{}",
-                serde_json::to_string(&(&self.org_scope.account(cx)?.org, self.open_chat.id())).ok()?
+                serde_json::to_string(&(&self.org_scope.account(cx)?.org, self.open_chat.head(cx).id())).ok()?
             )),
             _ => None,
         }
@@ -404,9 +404,9 @@ impl Workspace {
             .hold(owner, revision, draft.text.clone().into(), signature(&self.draft));
         self.composer.edit(cx, |composer, _| composer.empty = empty);
         if different {
-            self.composer
-                .text
-                .update(cx, |state, cx| state.set_value(draft.text, window, cx));
+            self.composer.text.update(cx, |state, cx| {
+                state.set_value(super::slash::mention::pills::content(&draft.text), window, cx)
+            });
         }
         self.capture_gateway_draft();
     }

@@ -299,6 +299,131 @@ pub(crate) fn panel_rows<A: Copy + Eq>(
     }
 }
 
+/// A heading over the panel's rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Heading {
+    /// The heading over "Auto · any agent".
+    Auto,
+    /// The heading over the pinned models, and over an empty Pinned.
+    Pinned,
+    /// A group's heading: where its models' calls go.
+    Source(Source),
+}
+
+/// One item of the panel's list, in the order it draws. Headings and the rows around the models are items too, so the
+/// list counts its items without building them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PanelItem {
+    /// "No model matches." and its kin.
+    Empty,
+    Heading(Heading),
+    /// "Pin a model to keep it here, with a digit to pick it."
+    PinnedNote,
+    /// "Auto · any agent".
+    AutoAgent,
+    /// A model row, by its place in [`Panel::rows`].
+    Model(usize),
+    /// "More models", the calm panel's foot.
+    MoreModels,
+    /// The gap before the agents that can't run here.
+    Gap,
+    /// A row under the models, by its place in the panel's missing rows.
+    Missing(usize),
+    /// The way to Settings › Coding agents.
+    MissingSettings,
+    /// A blocked model, by its place in the panel's blocked rows.
+    Blocked(usize),
+}
+
+/// What the panel draws around its rows, as the window reads it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PanelExtras {
+    /// Nothing is listed, so the panel says so.
+    pub empty: bool,
+    /// "Auto · any agent" is offered above the rows.
+    pub auto_any: bool,
+    /// The note under an empty Pinned.
+    pub pinned_note: bool,
+    /// How many agents that can't run here follow the rows.
+    pub missing: usize,
+    /// The way to Settings › Coding agents follows them.
+    pub missing_settings: bool,
+    /// How many blocked models follow the rows.
+    pub blocked: usize,
+}
+
+/// The panel's list: its items in drawing order, and the item that shows each place the cursor can be.
+pub(crate) struct PanelList {
+    pub items: Vec<PanelItem>,
+    /// For each cursor place, its item: the model rows in order, then "More models" or the rows under the models.
+    cursor_items: Vec<usize>,
+}
+
+impl PanelList {
+    /// How many items the list draws.
+    pub(crate) fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// The item at `ix`.
+    pub(crate) fn item(&self, ix: usize) -> Option<PanelItem> {
+        self.items.get(ix).copied()
+    }
+
+    /// The item that shows the row at `cursor`, for the list to scroll to.
+    pub(crate) fn item_of_cursor(&self, cursor: usize) -> Option<usize> {
+        self.cursor_items.get(cursor).copied()
+    }
+}
+
+/// The panel's items, from its rows and what the window draws around them.
+pub(crate) fn panel_list<A>(panel: &Panel<A>, extras: PanelExtras) -> PanelList {
+    let rows = panel.rows.len();
+    let mut items = Vec::with_capacity(rows + extras.missing + extras.blocked + 8);
+    let mut cursor_items = Vec::with_capacity(rows + extras.missing + usize::from(panel.calm));
+    if extras.empty {
+        items.push(PanelItem::Empty);
+    }
+    if extras.auto_any {
+        items.push(PanelItem::Heading(Heading::Auto));
+        items.push(PanelItem::AutoAgent);
+    }
+    if extras.pinned_note {
+        items.push(PanelItem::Heading(Heading::Pinned));
+        items.push(PanelItem::PinnedNote);
+    }
+    let mut groups = panel.groups.iter().peekable();
+    for ix in 0..rows {
+        if ix < panel.starred && ix == 0 {
+            items.push(PanelItem::Heading(Heading::Pinned));
+        } else if groups.peek().is_some_and(|(_, at)| *at == ix)
+            && let Some((source, _)) = groups.next()
+        {
+            items.push(PanelItem::Heading(Heading::Source(*source)));
+        }
+        cursor_items.push(items.len());
+        items.push(PanelItem::Model(ix));
+    }
+    if panel.calm {
+        cursor_items.push(items.len());
+        items.push(PanelItem::MoreModels);
+    }
+    if extras.missing > 0 {
+        items.push(PanelItem::Gap);
+        for ix in 0..extras.missing {
+            cursor_items.push(items.len());
+            items.push(PanelItem::Missing(ix));
+        }
+        if extras.missing_settings {
+            items.push(PanelItem::MissingSettings);
+        }
+    }
+    for ix in 0..extras.blocked {
+        items.push(PanelItem::Blocked(ix));
+    }
+    PanelList { items, cursor_items }
+}
+
 /// Lists the catalogs by source, Your plans first, keeping each source's own order.
 pub(crate) fn order_by_source<A>(catalogs: &mut [Catalog<A>]) {
     catalogs.sort_by_key(|catalog| catalog.source);
@@ -644,5 +769,98 @@ mod tests {
         assert_eq!(source_of(&catalogs, &row(Claude, Some("sonnet"))), Some(Source::Plans));
         assert_eq!(source_of(&catalogs, &deepseek), Some(Source::Gateway));
         assert_eq!(source_of(&catalogs, &row(Missing, None)), None);
+    }
+
+    #[test]
+    fn the_list_puts_a_heading_over_each_group_and_keeps_headings_off_the_cursor() {
+        let catalogs = split_catalogs();
+        let panel = panel_rows(&catalogs, true, None, &[], "", true);
+        let list = panel_list(&panel, PanelExtras::default());
+        assert_eq!(
+            list.items,
+            [
+                PanelItem::Heading(Heading::Source(Source::Plans)),
+                PanelItem::Model(0),
+                PanelItem::Model(1),
+                PanelItem::Heading(Heading::Source(Source::Gateway)),
+                PanelItem::Model(2),
+            ]
+        );
+        // The cursor walks the rows only: each place maps past the headings.
+        let items: Vec<_> = (0..4).map(|cursor| list.item_of_cursor(cursor)).collect();
+        assert_eq!(items, [Some(1), Some(2), Some(4), None]);
+    }
+
+    #[test]
+    fn the_list_counts_the_rows_around_the_models_in_the_cursors_order() {
+        let favorites = [row(Codex, Some("codex-mini"))];
+        let calm = panel_rows(&catalogs(), true, None, &favorites, "", false);
+        let extras = PanelExtras {
+            auto_any: true,
+            ..PanelExtras::default()
+        };
+        let list = panel_list(&calm, extras);
+        assert_eq!(
+            list.items,
+            [
+                PanelItem::Heading(Heading::Auto),
+                PanelItem::AutoAgent,
+                PanelItem::Heading(Heading::Pinned),
+                PanelItem::Model(0),
+                PanelItem::MoreModels,
+            ]
+        );
+        // "More models" is the cursor place after the rows.
+        assert_eq!(list.item_of_cursor(0), Some(3));
+        assert_eq!(list.item_of_cursor(1), Some(4));
+
+        // An empty Pinned says how to fill it, and the agents that can't run here follow the rows.
+        let browsing = panel_rows(&catalogs(), true, None, &[], "", true);
+        let extras = PanelExtras {
+            pinned_note: true,
+            missing: 2,
+            missing_settings: true,
+            blocked: 1,
+            ..PanelExtras::default()
+        };
+        let list = panel_list(&browsing, extras);
+        assert_eq!(
+            &list.items[..3],
+            [
+                PanelItem::Heading(Heading::Pinned),
+                PanelItem::PinnedNote,
+                PanelItem::Heading(Heading::Source(Source::Plans)),
+            ]
+        );
+        assert_eq!(
+            &list.items[7..],
+            [
+                PanelItem::Gap,
+                PanelItem::Missing(0),
+                PanelItem::Missing(1),
+                PanelItem::MissingSettings,
+                PanelItem::Blocked(0),
+            ]
+        );
+        // The rows come first, then the rows under them: the cursor places match the keyboard's count.
+        assert_eq!(list.item_of_cursor(0), Some(3));
+        assert_eq!(list.item_of_cursor(3), Some(6));
+        assert_eq!(list.item_of_cursor(4), Some(8));
+        assert_eq!(list.item_of_cursor(5), Some(9));
+        assert_eq!(list.item_of_cursor(6), None);
+    }
+
+    #[test]
+    fn nothing_listed_is_one_item_with_no_cursor_places() {
+        let panel = panel_rows(&catalogs(), true, None, &[], "no results", false);
+        let list = panel_list(
+            &panel,
+            PanelExtras {
+                empty: true,
+                ..PanelExtras::default()
+            },
+        );
+        assert_eq!(list.items, [PanelItem::Empty]);
+        assert_eq!(list.item_of_cursor(0), None);
     }
 }

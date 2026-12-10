@@ -10,7 +10,7 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use std::rc::Rc;
 
 #[path = "library_dialog.rs"]
-mod dialog;
+pub(in crate::workspace) mod dialog;
 pub(super) use dialog::LibraryDialog;
 
 impl Workspace {
@@ -101,8 +101,8 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The open page's ⋯ menu in the Artifacts header: the Library's menu for its item, without Open (it is open)
-    /// and Share (the header's own button). While the Library has no row for it, only Open in browser.
+    /// The end of the open page's title menu in the Artifacts header: the Library's menu for its item, without Open (it
+    /// is open) and Share (the header's own button). While the Library has no row for it, only Open in browser.
     pub(in crate::workspace) fn page_menu(&self, menu: PopupMenu, cx: &Context<Self>) -> PopupMenu {
         if let Some(row) = self.page_item() {
             return self.item_menu(menu, row, &[Action::Open, Action::Share], cx);
@@ -113,13 +113,6 @@ impl Workspace {
         menu.item(
             PopupMenuItem::new(Action::Browser.label()).on_click(move |_, _, cx| crate::external_link::open(&link, cx)),
         )
-    }
-
-    /// The header's Share: the Library's Share dialog for the open page, beside it.
-    pub(in crate::workspace) fn share_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(row) = self.page_item().cloned() {
-            self.library_action(Action::Share, &row, window, cx);
-        }
     }
 
     /// A page card's Share: the Library's Share sheet for page `page_id`, over the conversation. A page the lists have

@@ -59,6 +59,7 @@ pub struct TestHost {
     /// Antigravity's Sandbox switch, as Settings would answer it.
     pub antigravity_sandbox: AtomicBool,
     pub opencode_allow_mcp_reads: AtomicBool,
+    pub opencode_mcp_reads_fixed: AtomicBool,
     pub session_mcp: Mutex<nexus_workbench::mcp_servers::SessionMcp>,
     #[cfg(feature = "grok")]
     pub grok_billing: AtomicBool,
@@ -90,6 +91,9 @@ impl Host for TestHost {
     }
     fn opencode_allow_mcp_reads(&self) -> bool {
         self.opencode_allow_mcp_reads.load(Ordering::SeqCst)
+    }
+    fn opencode_mcp_reads_configurable(&self) -> bool {
+        !self.opencode_mcp_reads_fixed.load(Ordering::SeqCst)
     }
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
         let n = {
@@ -372,6 +376,7 @@ pub fn child(agent: SessionAgent, prompt: &str) -> StartChild {
         permission_mode: None,
         key: None,
         project: None,
+        repo: None,
     }
 }
 

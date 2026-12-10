@@ -70,24 +70,6 @@ pub(crate) fn plan_name(plan: &PlanUsage) -> String {
     crate::agents::ui(plan.agent).plan_name(plan.plan.as_deref())
 }
 
-/// A Codex tier as a person says it: `plus` is Plus, `self_serve_business_prolite` is Business.
-pub(crate) fn tier_name(tier: &str) -> String {
-    let lower = tier.to_lowercase();
-    if lower.contains("business") {
-        return "Business".into();
-    }
-    lower
-        .split('_')
-        .filter(|word| !word.is_empty() && !matches!(*word, "self" | "serve"))
-        .map(|word| {
-            let mut chars = word.chars();
-            let first = chars.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
-            format!("{first}{}", chars.as_str())
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 /// The limit as the design names it: the reader says `Session` and `Weekly`.
 pub(crate) fn limit_label(label: &str) -> String {
     if label == "Session" {
@@ -1042,6 +1024,23 @@ impl Plans {
         self.save_controls(
             move |settings| {
                 crate::agents::ui(agent).set_switches_accounts(settings, on);
+                Ok(())
+            },
+            cx,
+        );
+    }
+
+    /// Leaves `account` of `agent` (None: its own login) out of switching, or puts it back: no session moves to it.
+    pub(crate) fn skip_rotation(
+        &mut self,
+        agent: SessionAgent,
+        account: Option<String>,
+        skip: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_controls(
+            move |settings| {
+                settings.set_rotation_skip(agent.as_str(), account.as_deref(), skip);
                 Ok(())
             },
             cx,

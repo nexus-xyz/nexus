@@ -1,9 +1,9 @@
 //! The primary window's journal and plain Settings presentation; fresh views perform every read.
 use super::runs::Source;
 use super::settings_shell::{Positions, SavedPosition};
-use super::{Place, RetainedNewCode, View, Workspace};
+use super::{Auth, Place, RetainedNewCode, RetainedPrimary, View, Workspace};
 use crate::windows::retention::Identity;
-use gpui_kit::{Context, Pixels, Point, Window, px};
+use gpui_kit::{App, Context, Pixels, Point, Window, px};
 use std::collections::HashMap;
 
 mod journal;
@@ -57,9 +57,63 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn discard_private_terminals(&mut self, cx: &mut Context<Self>) {
+        self.revoke_gateway_chat(cx);
+        self.gateway_account_authority = None;
+        self.pending_account_authority = None;
+        if self.terminal_identity.is_some() {
+            self.clear_navigation();
+        }
+        self.side.clear_files(false, cx);
+        self.side.clear_commands(false, cx);
+        self.side.clear_browsers(cx);
+        self.side.clear_side_chats(cx);
+        self.side.clear_private_terminals();
+        self.terminal_identity = None;
+    }
+
+    /// Called after native closure, while the registry still owns this Workspace.
+    pub(crate) fn retain_primary_terminals(&mut self, cx: &mut Context<Self>) -> Option<RetainedPrimary> {
+        let identity = self.terminal_identity.clone()?;
+        if !matches!(self.auth, Auth::SignedIn)
+            || !identity.matches_credential(self.gateway.url(), self.gateway.marker().as_deref())
+        {
+            return None;
+        }
+        let execution = self.retain_gateway_chat(cx);
+        let navigation = self.retain_navigation();
+        Some(RetainedPrimary {
+            identity,
+            execution,
+            navigation,
+            new_code: matches!(self.view, View::NewCode).then(|| RetainedNewCode {
+                project: self.code_form.project.clone(),
+                source: self
+                    .code_form
+                    .project
+                    .as_ref()
+                    .and_then(|id| self.route_source(&Place::Code(id.clone()))),
+                plain: self.code_form.plain,
+                cloud: self.cloud_ui.on,
+            }),
+            terminals: self.retain_private_terminals(cx),
+        })
+    }
+
+    pub(super) fn restore_primary_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(identity) = self.terminal_identity.as_ref() else {
+            return false;
+        };
+        let Some(saved) = crate::windows::take_primary_terminals(window.window_handle().window_id(), identity, cx)
+        else {
+            return false;
+        };
+        self.apply_primary_retained(saved, window, cx)
+    }
+
     pub(super) fn apply_primary_retained(
         &mut self,
-        saved: super::RetainedPrimary,
+        saved: RetainedPrimary,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -74,13 +128,13 @@ impl Workspace {
         let selected = self.adopt_gateway_chat(saved.execution, window, cx);
         // Account readiness adopts a parked journal internally. Its explicit visit must not cancel
         // a Return queued before the first Account; a later real user visit still clears that ticket.
-        let browser_return = self.browser_return.take();
-        let files_return = self.files_return.take();
-        let commands_return = self.commands_return.take();
+        let browser_return = self.returns.browser.take();
+        let files_return = self.returns.files.take();
+        let commands_return = self.returns.commands.take();
         self.restore_navigation(saved.navigation, saved.new_code, window, cx);
-        self.browser_return = browser_return;
-        self.files_return = files_return;
-        self.commands_return = commands_return;
+        self.returns.browser = browser_return;
+        self.returns.files = files_return;
+        self.returns.commands = commands_return;
         if !explicit {
             self.restore_gateway_selection(selected, window, cx);
         }
@@ -118,6 +172,9 @@ impl Workspace {
     /// whether the person looks at it (`assistant.rs`).
     pub(super) fn set_view(&mut self, next: View, cx: &mut Context<Self>) {
         self.view = next;
+        // A voice call ends with its view: New session's, or its session's (`session_voice.rs`).
+        let open = super::session_voice::place_of(&self.view);
+        self.code_state.voice.end_unless(open.as_ref(), cx);
         // Leaving New session forgets the section its "+" named: a session started later goes to its project.
         if !matches!(self.view, View::NewCode) {
             self.groups.section_pending = None;
@@ -134,6 +191,18 @@ impl Workspace {
         if !matches!(self.view, View::Library) {
             self.library.reader = None;
         }
+        // Another session is open: ask who controlled it (`controlled_from.rs`).
+        self.probe_controlled_from(cx);
+        // Another session or the New session form: its host's plans (`plan_probe.rs`).
+        self.probe_plans_in_view(cx);
+        // Chatting or idle, and the Team sessions view's own poll (`team_presence.rs`).
+        self.team_presence_changed(cx);
+        // The chat opened on a `/` already typed lists its skills (`chat_skills.rs`).
+        self.read_chat_skills(cx);
+        // What the person looks at, so its session is not notified (`seen.rs`), and the sub-agent its transcript shows
+        // (`agents_tool.rs`).
+        self.viewing_changed(cx);
+        self.agent_focus_changed(cx);
     }
 
     pub(super) fn cancel_navigation_restore(&mut self) {
@@ -372,3 +441,94 @@ impl Workspace {
 pub(super) mod test_backend;
 #[cfg(test)]
 mod tests;
+
+/// Where a step back (`-1`) or forward (`1`) from `at` lands in a history of `len` places: none past either end.
+pub(super) fn history_step(at: usize, len: usize, step: isize) -> Option<usize> {
+    at.checked_add_signed(step).filter(|at| *at < len)
+}
+
+impl Workspace {
+    /// Record a place visited: what was ahead of the current one is dropped, as in a browser.
+    pub(super) fn visit(&mut self, place: Place, cx: &App) {
+        if self.journal.restoring || !self.navigation_allowed() {
+            return;
+        }
+        self.returns.clear();
+        self.journal.explicit = true;
+        self.cancel_navigation_restore();
+
+        self.session_anchor = None;
+        if self.journal.current() == Some(&place) {
+            self.journal.revisit(&place, self.route_source(&place));
+            return;
+        }
+        // Settings' scroll position stays with its entry, for a step back to it; entries ahead are dropped.
+        if !self.settings.shell.restoring {
+            self.remember_settings_position();
+        }
+        let at = self.journal.at;
+        self.settings.shell.positions.retain(|(_, entry), _| *entry <= at);
+        // The next launch opens here (`last_place.rs`).
+        self.remember_place(&place, cx);
+        let source = self.route_source(&place);
+        self.journal.push(place, source);
+    }
+
+    /// Go back (`-1`) or forward (`1`) in the history.
+    pub(super) fn go(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.navigation_allowed() {
+            return;
+        }
+        // A row read from the Library is a step inside it: back is the list as it was.
+        if step < 0 && self.library_reading() {
+            self.library_back(window, cx);
+            return;
+        }
+        let Some(at) = history_step(self.journal.at, self.journal.places.len(), step) else {
+            return;
+        };
+        self.returns.clear();
+        self.journal.explicit = true;
+        self.remember_settings_position();
+        self.cancel_navigation_restore();
+        self.journal.at = at;
+        self.journal.restoring = true;
+        self.settings.shell.restoring = true;
+        self.open_navigation_place(window, cx);
+        self.settings.shell.restoring = false;
+        self.journal.restoring = false;
+        if let Some(place) = self.journal.places.get(at) {
+            self.remember_place(place, cx);
+        }
+        self.restore_settings_position(at, window, cx);
+        cx.notify();
+    }
+
+    /// Open `place` as a visit would: back and forward, and the launch's last place.
+    pub(super) fn open_place(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.navigation_allowed() {
+            return;
+        }
+        match place {
+            Place::Chat(None) => {
+                self.reset_chat(cx);
+                if self.resume_live_chat(None, window, cx) {
+                    return;
+                }
+                self.focus_composer(window, cx);
+            }
+            Place::Chat(Some(session)) => self.open(&session, window, cx),
+            Place::Code(id) => self.open_code(&id, window, cx),
+            Place::NewCode => self.open_new_code(window, cx),
+            Place::Library => self.open_library(window, cx),
+            Place::Inbox => self.open_inbox(window, cx),
+            Place::Docs(path) => self.open_docs(path, cx),
+            Place::Issues => self.open_issues(cx),
+            Place::Settings(section) => self.open_settings(section, window, cx),
+            Place::SettingsField(section, anchor) => self.open_settings_field(section, anchor, window, cx),
+            Place::Models => self.open_models(window, cx),
+            Place::Page(id) => self.open_native(id, window, cx),
+            Place::Pull(id) => self.open_pull(&id, window, cx),
+        }
+    }
+}

@@ -758,6 +758,9 @@ async fn a_deleted_project_folder_is_named_when_the_agent_cannot_start() {
 #[tokio::test]
 async fn runs_a_turn_and_numbers_its_events() {
     let s = setup("turn");
+    // Word by word: the fake agent's one-line answer streams as it comes.
+    s.workbench
+        .set_reply_streaming(nexus_workbench::reply_stream::ReplyStreaming::Word);
     let created = s
         .workbench
         .create_thread(new_thread(&s.project, "Where do calls go? env"))
@@ -6981,6 +6984,7 @@ async fn a_new_plan_session_starts_on_the_handed_account() {
         agent: SessionAgent::Claude,
         account: Some(account.into()),
         rotate: false,
+        skip: Vec::new(),
     };
     workbench.apply_account_choices(&[handed(&account)]);
     let session = workbench

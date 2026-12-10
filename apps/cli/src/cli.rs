@@ -28,8 +28,8 @@ use crate::style::{
 use crate::usage_signals;
 use crate::{
     Context, VERSION, agent_routes, agent_share, agents, apps, artifacts, audit, billing, budgets, chat, completion,
-    connections, design_systems, exports, jobs, machines, mcp, members, models, notifications, org, pages, routines,
-    search, service_accounts, skills, slack, spend, teams, tokens, update,
+    connections, design_systems, exports, jobs, machines, mcp, members, models, notices, notifications, org, pages,
+    routines, search, service_accounts, skills, slack, spend, teams, tokens, update,
 };
 
 /// Every Gateway client the CLI makes: idempotent, retried writes, `x-nexus-client: cli/<version>` and
@@ -703,6 +703,12 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         return agent_routes::agents_command(&rest, ctx, config, style, json);
     }
 
+    // Notices: anyone reads and dismisses them, signed in or not; the staff commands need a sign-in, and the Gateway
+    // decides who may.
+    if command == "notices" {
+        return notices::notices_command(&rest, ctx, config, style, json, args);
+    }
+
     let Some(api_key) = &config.api_key else {
         // Without an account (NEXUS_BYO_PROVIDERS): chat says how to get one or use an agent instead; any other
         // command says it needs an account, and where to make one.
@@ -730,7 +736,7 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         .into());
     };
     let cmd = Cmd {
-        core: cli_client(&config.url, Some(api_key)),
+        core: cli_client(&config.url, Some(api_key)).with_host_redaction(crate::host_redaction::host_dir(config)),
         style,
         json,
         args,

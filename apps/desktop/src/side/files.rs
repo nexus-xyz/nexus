@@ -22,11 +22,14 @@ use crate::file_icons::FileIcon;
 use crate::palette::Palette;
 
 mod explorer_resize;
+pub(crate) mod recent;
 mod tabs;
 use explorer_resize::MAX_EXPLORER_SHARE;
 use tabs::{SavedTabs, Tabs};
 
 const ROW: f32 = 26.;
+/// How much of an ignored row shows.
+const IGNORED_OPACITY: f32 = 0.5;
 /// The most files "Show all" lists: past it the tree would cost more to build on each click than it is worth.
 const MAX_ALL: usize = 250_000;
 
@@ -39,7 +42,12 @@ struct Row {
     folder: bool,
     /// The file's git status letter, or a folder's mark for changes inside it.
     status: Option<char>,
+    /// Git ignores it: the row shows dimmed, and a filter never lists it.
+    ignored: bool,
 }
+
+/// The status map's letter for an entry git ignores (`git status`'s `!!`). A wholly ignored folder's key ends in "/".
+const IGNORED: char = '!';
 
 /// Plain navigation state; no UI entities, callbacks, tasks or native handles.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -372,7 +380,9 @@ impl Files {
                     }
                     let list = if all { list_all(&dir) } else { files::read(&dir) };
                     let list = list.map(|list| (list.files, list.truncated));
-                    (list, git_status(&dir))
+                    let mut status = git_status(&dir);
+                    status.extend(ignored(&dir).into_iter().map(|path| (path, IGNORED)));
+                    (list, status)
                 })
             }
             Place::Server(server) => {
@@ -392,20 +402,27 @@ impl Files {
         self.rows = rows(&self.files, &self.expanded, &self.status, &self.query);
     }
 
-    fn click(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// A click on row `ix`: a folder opens or closes; a file opens as the preview tab, and a double click pins it.
+    fn click(&mut self, ix: usize, double: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_current() {
             return;
         }
         let Some(row) = self.rows.get(ix).cloned() else {
             return;
         };
+        // An ignored folder's files are not listed, and a deleted file has nothing to read.
+        if row.ignored && row.folder || row.status == Some('D') && !row.folder {
+            return;
+        }
         if row.folder {
             if !self.expanded.remove(&row.path) {
                 self.expanded.insert(row.path);
             }
             self.rebuild();
-        } else {
+        } else if double {
             self.open_file(row.path, window, cx);
+        } else {
+            self.preview_file(row.path, window, cx);
         }
         cx.notify();
     }
@@ -498,8 +515,43 @@ fn list_all(dir: &Path) -> Result<files::FileList, String> {
     })
 }
 
+/// What git ignores in `dir`, as `git ls-files --directory` names it: a wholly ignored folder once, ending in "/", and
+/// each other ignored file. At most [`files::MAX_FILES`]. Empty outside a repository. The local walk only: a server's
+/// list drops ignored entries.
+fn ignored(dir: &Path) -> Vec<String> {
+    let mut command = Command::new("git");
+    command
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+        ])
+        .current_dir(dir)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    let Some(output) = command.output().ok().filter(|output| output.status.success()) else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .take(files::MAX_FILES)
+        .map(String::from)
+        .collect()
+}
+
 /// The tree's rows: folders first, then files, each sorted by name, inside the expanded folders only. A filter keeps
-/// the files whose path holds it, and shows every folder open, as the Nexus app does.
+/// the files whose path holds it, and shows every folder open, as the Nexus app does. Ignored entries ([`IGNORED`])
+/// show dimmed and a filter skips them; a deleted file keeps its row and its D.
 fn rows(files: &[String], expanded: &HashSet<String>, status: &HashMap<String, char>, filter: &str) -> Vec<Row> {
     let filtering = !filter.trim().is_empty();
     #[derive(Default)]
@@ -507,21 +559,48 @@ fn rows(files: &[String], expanded: &HashSet<String>, status: &HashMap<String, c
         folders: BTreeMap<String, Node>,
         files: Vec<String>,
     }
+    let listed: HashSet<&str> = files.iter().map(String::as_str).collect();
+    let mut deleted: Vec<&str> = status
+        .iter()
+        .filter(|(path, letter)| **letter == 'D' && !listed.contains(path.as_str()))
+        .map(|(path, _)| path.as_str())
+        .collect();
+    deleted.sort_unstable();
+    let mut ignored: Vec<&str> = status
+        .iter()
+        .filter(|(_, letter)| **letter == IGNORED)
+        .map(|(path, _)| path.as_str())
+        .filter(|_| !filtering)
+        .collect();
+    ignored.sort_unstable();
     let mut root = Node::default();
-    for file in files.iter().filter(|file| files::matches_filter(file, filter)) {
+    let shown = files
+        .iter()
+        .map(String::as_str)
+        .chain(deleted)
+        .filter(|file| files::matches_filter(file, filter))
+        .chain(ignored);
+    for file in shown {
         let mut node = &mut root;
-        let mut parts = file.split('/').peekable();
+        let folder = file.ends_with('/');
+        let mut parts = file.trim_end_matches('/').split('/').peekable();
         while let Some(part) = parts.next() {
-            if parts.peek().is_none() {
+            if parts.peek().is_none() && !folder {
                 node.files.push(part.to_string());
             } else {
                 node = node.folders.entry(part.to_string()).or_default();
             }
         }
     }
+    let is_ignored = |path: &str, folder: bool| {
+        let key = if folder { format!("{path}/") } else { path.to_string() };
+        status.get(&key) == Some(&IGNORED)
+    };
     let changed_inside = |folder: &str| {
         let prefix = format!("{folder}/");
-        status.keys().any(|path| path.starts_with(&prefix))
+        status
+            .iter()
+            .any(|(path, letter)| *letter != IGNORED && path.starts_with(&prefix))
     };
     fn walk(
         node: &Node,
@@ -529,19 +608,21 @@ fn rows(files: &[String], expanded: &HashSet<String>, status: &HashMap<String, c
         depth: usize,
         expanded: &HashSet<String>,
         status: &HashMap<String, char>,
-        changed_inside: &dyn Fn(&str) -> bool,
+        marks: &Marks<'_>,
         filtering: bool,
         out: &mut Vec<Row>,
     ) {
         for (name, child) in &node.folders {
             let path = format!("{prefix}{name}");
             let open = filtering || expanded.contains(&path);
+            let ignored = (marks.ignored)(&path, true);
             out.push(Row {
-                status: changed_inside(&path).then_some('•'),
+                status: (!ignored && (marks.changed_inside)(&path)).then_some('•'),
                 path: path.clone(),
                 name: name.clone(),
                 depth,
                 folder: true,
+                ignored,
             });
             if open {
                 walk(
@@ -550,7 +631,7 @@ fn rows(files: &[String], expanded: &HashSet<String>, status: &HashMap<String, c
                     depth + 1,
                     expanded,
                     status,
-                    changed_inside,
+                    marks,
                     filtering,
                     out,
                 );
@@ -558,25 +639,36 @@ fn rows(files: &[String], expanded: &HashSet<String>, status: &HashMap<String, c
         }
         let mut names = node.files.clone();
         names.sort();
+        names.dedup();
         for name in names {
             let path = format!("{prefix}{name}");
+            let ignored = (marks.ignored)(&path, false);
             out.push(Row {
-                status: status.get(&path).copied(),
+                status: status.get(&path).copied().filter(|letter| *letter != IGNORED),
                 path,
                 name,
                 depth,
                 folder: false,
+                ignored,
             });
         }
     }
+    struct Marks<'a> {
+        ignored: &'a dyn Fn(&str, bool) -> bool,
+        changed_inside: &'a dyn Fn(&str) -> bool,
+    }
+    let marks = Marks {
+        ignored: &is_ignored,
+        changed_inside: &changed_inside,
+    };
     let mut out = Vec::new();
-    walk(&root, "", 0, expanded, status, &changed_inside, filtering, &mut out);
+    walk(&root, "", 0, expanded, status, &marks, filtering, &mut out);
     out
 }
 
 /// Each changed file's status letter, as the Nexus app shows it: M modified, A added, D deleted, R renamed, U
 /// untracked. Empty outside a repository.
-fn git_status(dir: &Path) -> HashMap<String, char> {
+pub(crate) fn git_status(dir: &Path) -> HashMap<String, char> {
     let git = |args: &[&str]| {
         let mut command = Command::new("git");
         command.args(args).current_dir(dir).env("GIT_OPTIONAL_LOCKS", "0");
@@ -683,9 +775,10 @@ impl Render for Files {
             .min_h(px(0.))
             .h_full()
             .bg(palette.background)
-            .when(self.tabs.has_documents() || self.ide_source(cx).is_some(), |files| {
-                files.child(self.render_tabs(palette, cx))
-            })
+            .when(
+                self.tabs.has_documents() || self.tabs.has_preview() || self.ide_source(cx).is_some(),
+                |files| files.child(self.render_tabs(palette, cx)),
+            )
             .child(
                 div()
                     .flex_1()
@@ -764,7 +857,7 @@ impl Files {
         if let Some(error) = self.error.clone() {
             return note(error, palette).into_any_element();
         }
-        if self.files.is_empty() {
+        if self.rows.is_empty() && !self.filtering() {
             return note(
                 if self.loading {
                     "Reading the folder…"
@@ -788,6 +881,7 @@ impl Files {
                     .map(|(ix, row)| {
                         let open = row.folder && (this.filtering() || this.expanded.contains(&row.path));
                         let selected = !row.folder && selected_path == Some(Path::new(&row.path));
+                        let deleted = !row.folder && row.status == Some('D');
                         h_flex()
                             .id(("file-row", ix))
                             .w_full()
@@ -798,10 +892,15 @@ impl Files {
                             .text_size(px(13.))
                             .text_color(palette.foreground)
                             .cursor_pointer()
+                            // Ignored rows are dimmed (the design's "ignored rows dimmed").
+                            .when(row.ignored, |row| row.opacity(IGNORED_OPACITY))
                             .when(selected, |row| row.bg(palette.selected))
                             .when(!selected, |row| row.hover(|style| style.bg(palette.hover)))
-                            .on_click(cx.listener(move |this, _, window, cx| this.click(ix, window, cx)))
-                            // A chevron says a folder opens; a file keeps its place so the names line up.
+                            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                                this.click(ix, event.click_count() >= 2, window, cx)
+                            }))
+                            // A chevron says a folder opens; a file keeps its place so the names line up. An ignored
+                            // folder's files are not listed, so it has none.
                             .child(
                                 div()
                                     .flex_none()
@@ -809,7 +908,7 @@ impl Files {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .when(row.folder, |slot| {
+                                    .when(row.folder && !row.ignored, |slot| {
                                         slot.child(
                                             Icon::new(if open {
                                                 Lucide::ChevronDown
@@ -834,7 +933,14 @@ impl Files {
                                 .size(px(14.))
                                 .mr(px(2.)),
                             )
-                            .child(div().flex_1().min_w(px(0.)).truncate().child(row.name.clone()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .when(deleted, |name| name.line_through().text_color(palette.faint))
+                                    .child(row.name.clone()),
+                            )
                             .when_some(row.status, |row_el, letter| {
                                 row_el.child(
                                     div()
@@ -949,6 +1055,86 @@ mod tests {
         let names: Vec<(&str, usize)> = kept.iter().map(|row| (row.name.as_str(), row.depth)).collect();
         assert_eq!(names, [("src", 0), ("Store.ts", 1)]);
         assert!(rows(&files, &HashSet::new(), &HashMap::new(), "nothing").is_empty());
+    }
+
+    /// "ignored rows dimmed" (the explorer's design), and file search skips them.
+    #[test]
+    fn ignored_entries_show_dimmed_and_a_filter_skips_them() {
+        let files = vec!["src/main.rs".to_string(), "README.md".into()];
+        let status = HashMap::from([
+            ("build/".to_string(), IGNORED),
+            (".env".to_string(), IGNORED),
+            ("src/gen/".to_string(), IGNORED),
+        ]);
+        let tree = rows(&files, &HashSet::from(["src".to_string()]), &status, "");
+        let shown: Vec<(&str, bool, bool, Option<char>)> = tree
+            .iter()
+            .map(|row| (row.path.as_str(), row.folder, row.ignored, row.status))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("build", true, true, None),
+                ("src", true, false, None),
+                ("src/gen", true, true, None),
+                ("src/main.rs", false, false, None),
+                (".env", false, true, None),
+                ("README.md", false, false, None),
+            ],
+            "an ignored folder is one dimmed row, and it marks no change on its parent"
+        );
+        for filter in ["build", "env", "gen", "s"] {
+            let found = rows(&files, &HashSet::new(), &status, filter);
+            assert!(found.iter().all(|row| !row.ignored), "{filter} found an ignored entry");
+        }
+    }
+
+    /// "A and D in the diff colours": a deleted file keeps its row and its D.
+    #[test]
+    fn a_deleted_file_keeps_its_row_and_its_d() {
+        let files = vec!["src/kept.rs".to_string()];
+        let status = HashMap::from([("src/gone.rs".to_string(), 'D'), ("old.md".to_string(), 'D')]);
+        let tree = rows(&files, &HashSet::from(["src".to_string()]), &status, "");
+        let shown: Vec<(&str, Option<char>)> = tree.iter().map(|row| (row.path.as_str(), row.status)).collect();
+        assert_eq!(
+            shown,
+            [
+                ("src", Some('•')),
+                ("src/gone.rs", Some('D')),
+                ("src/kept.rs", None),
+                ("old.md", Some('D'))
+            ]
+        );
+        let found = rows(&files, &HashSet::new(), &status, "gone");
+        assert_eq!(found.last().map(|row| row.status), Some(Some('D')));
+    }
+
+    /// The local walk: what git ignores, a wholly ignored folder once.
+    #[test]
+    fn the_local_walk_names_what_git_ignores() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = |args: &[&str]| {
+            let ok = Command::new("git")
+                .current_dir(root)
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(root.join(".gitignore"), "build/\n*.log\n").unwrap();
+        std::fs::create_dir_all(root.join("build/deep")).unwrap();
+        std::fs::write(root.join("build/deep/out.bin"), "x").unwrap();
+        std::fs::write(root.join("run.log"), "x").unwrap();
+        std::fs::write(root.join("main.rs"), "x").unwrap();
+        let mut found = ignored(root);
+        found.sort();
+        assert_eq!(found, ["build/", "run.log"]);
+        let empty = tempfile::tempdir().unwrap();
+        assert!(ignored(empty.path()).is_empty(), "outside a repository");
     }
 
     #[test]

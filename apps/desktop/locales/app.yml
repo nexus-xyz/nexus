@@ -1,4 +1,4 @@
-# The interface's translations (src/ui/i18n.rs). Each key is the English text exactly as the code passes it to `tr`;
+# The interface's translations (crates/nexus-desktop-ui/src/i18n.rs). Each key is the English text exactly as the code passes it to `tr`;
 # an entry gives every language in i18n::LANGUAGES but English. `every_text_in_tr_is_translated` fails on a missing one.
 # Spanish is Latin American (computadora, tú). Machine-drafted: a native speaker has not reviewed them yet.
 _version: 2
@@ -98,6 +98,12 @@ _version: 2
 "A soft sound when you send and when Nexus replies, while Nexus is in front. Quiet under Reduce motion.":
   es: "Un sonido suave cuando envías y cuando Nexus responde, mientras Nexus está al frente. En silencio con Reducir movimiento."
   pt-BR: "Um som suave quando você envia e quando o Nexus responde, enquanto o Nexus está em primeiro plano. Fica em silêncio com Reduzir movimento."
+"Agent logos":
+  es: "Logos de agentes"
+  pt-BR: "Logos dos agentes"
+"Show which agent runs each session, as Claude's or Codex's mark.":
+  es: "Muestra qué agente ejecuta cada sesión, con la marca de Claude o de Codex."
+  pt-BR: "Mostra qual agente executa cada sessão, com a marca do Claude ou do Codex."
 "Nexus":
   es: "Nexus"
   pt-BR: "Nexus"
@@ -146,6 +152,9 @@ _version: 2
 "Move to section":
   es: "Mover a sección"
   pt-BR: "Mover para seção"
+"Detach to top level":
+  es: "Sacar al nivel superior"
+  pt-BR: "Mover para o nível superior"
 "Move up":
   es: "Subir"
   pt-BR: "Mover para cima"
@@ -503,6 +512,30 @@ _version: 2
 "Preview at this window's size: column {px} px, about {chars} characters a line.":
   es: "Vista previa al tamaño de esta ventana: columna de {px} px, unos {chars} caracteres por línea."
   pt-BR: "Prévia no tamanho desta janela: coluna de {px} px, cerca de {chars} caracteres por linha."
+"Show replies":
+  es: "Mostrar respuestas"
+  pt-BR: "Mostrar respostas"
+"How an agent's reply appears while it writes it.":
+  es: "Cómo aparece la respuesta de un agente mientras la escribe."
+  pt-BR: "Como a resposta de um agente aparece enquanto ele a escreve."
+"Paragraph by paragraph":
+  es: "Párrafo por párrafo"
+  pt-BR: "Parágrafo por parágrafo"
+"Show each paragraph, list item or code block once it is complete.":
+  es: "Muestra cada párrafo, elemento de lista o bloque de código cuando está completo."
+  pt-BR: "Mostra cada parágrafo, item de lista ou bloco de código quando estiver completo."
+"When the reply is done":
+  es: "Cuando la respuesta termine"
+  pt-BR: "Quando a resposta terminar"
+"Show the reply in one piece when the agent finishes it.":
+  es: "Muestra la respuesta completa cuando el agente la termina."
+  pt-BR: "Mostra a resposta inteira quando o agente a termina."
+"Word by word":
+  es: "Palabra por palabra"
+  pt-BR: "Palavra por palavra"
+"Show the text as the agent writes it.":
+  es: "Muestra el texto mientras el agente lo escribe."
+  pt-BR: "Mostra o texto enquanto o agente o escreve."
 "Conversation width":
   es: "Ancho de la conversación"
   pt-BR: "Largura da conversa"
@@ -842,15 +875,18 @@ _version: 2
 "Only when nothing would be lost: no uncommitted changes, no unpushed commits":
   es: "Solo cuando no se perdería nada: sin cambios sin confirmar ni commits sin enviar"
   pt-BR: "Só quando nada seria perdido: sem alterações não confirmadas nem commits não enviados"
-"Terminal":
-  es: "Terminal"
-  pt-BR: "Terminal"
-"Subsessions":
-  es: "Subsesiones"
-  pt-BR: "Subsessões"
-"End the agent process":
-  es: "Terminar el proceso del agente"
-  pt-BR: "Encerrar o processo do agente"
+"Open terminal":
+  es: "Abrir terminal"
+  pt-BR: "Abrir terminal"
+"Allow subsessions":
+  es: "Permitir subsesiones"
+  pt-BR: "Permitir subsessões"
+"Stop agent":
+  es: "Detener el agente"
+  pt-BR: "Parar o agente"
+"Not running":
+  es: "No está en ejecución"
+  pt-BR: "Não está em execução"
 "The update's answer was lost.":
   es: "Se perdió la respuesta de la actualización."
   pt-BR: "A resposta da atualização foi perdida."
@@ -881,3 +917,10 @@ _version: 2
 "New session on {machine}":
   es: "Nueva sesión en {machine}"
   pt-BR: "Nova sessão em {machine}"
+
+"Minimal composer":
+  es: "Compositor mínimo"
+  pt-BR: "Compositor mínimo"
+"One line to type in, with the project, model and usage under it. Off: the classic box with its toolbar.":
+  es: "Una línea para escribir, con el proyecto, el modelo y el uso debajo. Desactivado: el cuadro clásico con su barra de herramientas."
+  pt-BR: "Uma linha para digitar, com o projeto, o modelo e o uso abaixo. Desativado: a caixa clássica com sua barra de ferramentas."

@@ -27,7 +27,9 @@ pub mod app_tools;
 pub mod attachment_upload;
 pub mod attachments;
 pub mod attention;
+pub mod attribution;
 pub mod awake;
+pub mod branch_changes;
 pub mod browser_routing;
 pub mod changes_source;
 pub mod chat_queue;
@@ -107,6 +109,7 @@ pub mod plugins;
 mod private_fs;
 pub mod process;
 pub mod project_defaults;
+pub mod project_env;
 pub mod project_files;
 pub mod project_links;
 pub mod project_lookup;
@@ -120,6 +123,9 @@ pub mod pull_link;
 mod queue_hold;
 pub mod queued_delivery;
 pub mod reader;
+mod receipt;
+mod reply_show;
+pub mod reply_stream;
 pub mod restack;
 pub mod resume_recovery;
 mod rewind;
@@ -156,6 +162,7 @@ mod tool_images;
 pub mod tool_rows;
 pub mod turn_files;
 pub mod update_restart;
+mod voice_call;
 pub mod wake;
 pub mod work_folds;
 
@@ -171,6 +178,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::agents::{Take, TaskBook};
+pub use crate::branch_changes::{BranchChanges, ChangedFile, DiffStat};
 use crate::changes_source::{checkpoint_prefix, seq_of};
 pub use crate::diff_source::{Commit, DiffSource, DiffTargets};
 use crate::driver::{Background, Out, Protocol, Say};
@@ -181,6 +189,8 @@ use crate::event::{
 };
 pub use crate::linked::cloud::{ChildStart, ChildTransport, CloudChild};
 pub use crate::linked::handoff::HandOff;
+pub use crate::linked::messages::{MessageStatus, SentMessage};
+pub use crate::linked::outbox::{MessageEdit, MessageProgress};
 pub use crate::linked::results::{
     BlockReason, Blocked, ChildInfo, Children, LimitsLeft, ResultStatus, Running, SessionResult, Wait, WaitAnswer,
     WaitMode,
@@ -371,6 +381,12 @@ pub trait Host: Send + Sync + 'static {
     fn opencode_allow_mcp_reads(&self) -> bool {
         false
     }
+    /// Whether the host receives changes to the OpenCode read-only MCP setting.
+    fn opencode_mcp_reads_configurable(&self) -> bool {
+        true
+    }
+    /// Records the workbench's tool credential for hosts that redact session output.
+    fn remember_app_tool_credential(&self, _agent: SessionAgent, _credential: &str) {}
     fn emit(&self, emit: Emit);
 }
 
@@ -645,6 +661,8 @@ pub struct NewWorktree {
     pub review: Option<NewReview>,
     /// The prefix of a branch named from the first message; None: [`Config::branch_prefix`].
     pub branch_prefix: Option<String>,
+    /// In a project that is a folder of repositories, the one to make it from, by folder name; None: the only one.
+    pub repo: Option<String>,
 }
 
 /// The pull request a review session checks out: its number, its URL and the branch it targets (`main`).
@@ -870,6 +888,10 @@ struct LiveState {
     usage_written: Option<Instant>,
     /// The text of each streamed message the screen has, by message id and parent (`delta_suffix`).
     streamed: HashMap<StreamKey, Sent>,
+    /// What of each streamed message the screen may see yet ("Show replies", [`reply_stream`]).
+    replies: reply_stream::ReplyFilter,
+    /// A task waits to show held text when it is due ([`Workbench::arm_reply_flush`]).
+    reply_timer: bool,
     stderr: String,
     /// The driver ended the run after an error it showed (`Out::Close`): its exit is no crash to report again.
     explained: bool,
@@ -1139,6 +1161,8 @@ struct Inner {
     session_sync_stop: watch::Sender<bool>,
     /// Events a CLI run just logged: the upload loop runs at once instead of at its next tick.
     session_sync_wake: tokio::sync::Notify,
+    /// A CLI run logged a notice or an approval: the next upload pass waits for no thread's `UPLOAD_GAP`.
+    session_sync_urgent: std::sync::atomic::AtomicBool,
     /// The last content policy Phone control read, for whom, and when: a brief read failure keeps it.
     control_policy: Mutex<Option<session_sync::control_loop::ReadPolicy>>,
     /// The live command streams open here that stayed open [`session_sync::STREAM_SETTLED`]: while any is, the
@@ -1151,6 +1175,9 @@ struct Inner {
     /// When each thread last got a notice for a phone command whose sender did not verify: at most one in
     /// `control_loop::UNVERIFIED_NOTICE_EVERY`.
     control_notices: Mutex<HashMap<String, tokio::time::Instant>>,
+    /// The failed inbox reads in a row, and when the last one failed: the next read waits
+    /// (`control_loop::lease_retry`), so a device Gateway does not trust is not asked about every pass.
+    control_read_failed: Mutex<Option<(tokio::time::Instant, u32)>>,
     store: Arc<Mutex<Store>>,
     /// Reads that must not wait for the store's lock (the log replayed on open, scope checks on every event).
     reader: Reader,
@@ -1160,6 +1187,8 @@ struct Inner {
     live: Mutex<HashMap<String, Arc<Live>>>,
     /// Set under `live` before an update installs; agent launch checks it under the same lock.
     update_restart: std::sync::atomic::AtomicBool,
+    /// "Show replies" ([`reply_stream::ReplyStreaming`], as its `to_u8`): read for each piece of streamed text.
+    reply_streaming: std::sync::atomic::AtomicU8,
     update_activities: std::sync::atomic::AtomicUsize,
     /// Nexus sessions whose agent was running when the app last stopped without ending them, and when each started.
     lost: Mutex<Vec<(String, i64)>>,
@@ -1657,6 +1686,83 @@ pub fn child_repos(dir: &Path) -> Vec<Repo> {
     repos
 }
 
+/// The repository a new worktree in `project` is made from: the project's own, or in a folder of repositories, the
+/// one `name` picks (the only one when there is one).
+pub(crate) fn worktree_source(project: &Path, name: Option<&str>) -> Result<PathBuf> {
+    if git::in_repo(project) {
+        return Ok(project.to_path_buf());
+    }
+    if let Some(name) = name {
+        return child_repo(project, name);
+    }
+    let names = repo_names(project);
+    match names.as_slice() {
+        [only] => Ok(project.join(only)),
+        [] => Err(format!("{} has no branch to start a worktree from.", project.display())),
+        _ => Err(several_repos(project, &names)),
+    }
+}
+
+/// The folder names of the repositories directly inside `dir`, sorted: the `repo` values `start_session` takes.
+pub(crate) fn repo_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| git::is_repo(&entry.path()))
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn several_repos(project: &Path, names: &[String]) -> String {
+    format!(
+        "{} holds several repositories. Name the one to work in with repo: {}.",
+        project.display(),
+        names.join(", ")
+    )
+}
+
+/// The repository a new subsession's worktree in `project` is made from, by folder name, settled before the
+/// subsession is saved. None: the project is a repository itself, or holds none ([`worktree_source`] then fails the
+/// start). Else the one `asked` names, the one any of `near` (where its parent works) is in, or the only one; several
+/// and none of those settle it: refused, with their names.
+pub(crate) fn subsession_repo(project: &Path, asked: Option<&str>, near: &[PathBuf]) -> Result<Option<String>> {
+    if git::in_repo(project) {
+        return Ok(None);
+    }
+    if let Some(name) = asked.map(str::trim).filter(|name| !name.is_empty()) {
+        return child_repo(project, name).map(|_| Some(name.to_string()));
+    }
+    let names = repo_names(project);
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let near: Vec<PathBuf> = near.iter().map(|path| real(path)).collect();
+    let around = names.iter().find(|name| {
+        let repo = real(&project.join(name));
+        near.iter().any(|near| near.starts_with(&repo))
+    });
+    match (around, names.as_slice()) {
+        (Some(name), _) | (None, [name]) => Ok(Some(name.clone())),
+        (None, []) => Ok(None),
+        (None, _) => Err(several_repos(project, &names)),
+    }
+}
+
+/// The repository a session's worktree belongs to: the project's own, or in a folder of repositories, the one it was
+/// made from ([`worktree_source`]), named by its folder in `<worktrees>/<repository>/<branch>`.
+pub(crate) fn worktree_repo(project: &Path, worktree: &Path) -> PathBuf {
+    if git::in_repo(project) {
+        return project.to_path_buf();
+    }
+    worktree
+        .parent()
+        .and_then(Path::file_name)
+        .map(|name| project.join(name))
+        .filter(|repo| git::is_repo(repo))
+        .unwrap_or_else(|| project.to_path_buf())
+}
+
 /// `name` as a repository directly inside `dir`: one folder name (the webview sends it), never a path out of `dir`.
 fn child_repo(dir: &Path, name: &str) -> Result<PathBuf> {
     let mut parts = Path::new(name).components();
@@ -1915,11 +2021,13 @@ impl Workbench {
                 session_sync_threads: Mutex::new(HashMap::new()),
                 session_sync_stop: watch::channel(false).0,
                 session_sync_wake: tokio::sync::Notify::new(),
+                session_sync_urgent: std::sync::atomic::AtomicBool::new(false),
                 control_policy: Mutex::new(None),
                 control_streams: std::sync::atomic::AtomicUsize::new(0),
                 computer_presence: Mutex::new(None),
                 pairing_send: Mutex::new(None),
                 control_notices: Mutex::new(HashMap::new()),
+                control_read_failed: Mutex::new(None),
                 reader,
                 store,
                 host,
@@ -1927,6 +2035,7 @@ impl Workbench {
                 config: Mutex::new(config),
                 live: Mutex::new(HashMap::new()),
                 update_restart: std::sync::atomic::AtomicBool::new(false),
+                reply_streaming: std::sync::atomic::AtomicU8::new(0),
                 update_activities: std::sync::atomic::AtomicUsize::new(0),
                 lost: Mutex::new(Vec::new()),
                 accounts: SessionAgent::ALL
@@ -2020,6 +2129,17 @@ impl Workbench {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         config.worktrees = worktrees;
         config.reviews = reviews;
+    }
+
+    /// "Show replies": how streamed text reaches the screen from its next piece on, in every running session.
+    pub fn set_reply_streaming(&self, mode: reply_stream::ReplyStreaming) {
+        self.inner
+            .reply_streaming
+            .store(mode.to_u8(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn reply_streaming(&self) -> reply_stream::ReplyStreaming {
+        reply_stream::ReplyStreaming::from_u8(self.inner.reply_streaming.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     /// What new worktrees' branches start with when none is named; sessions already made keep theirs.
@@ -2578,6 +2698,9 @@ impl Workbench {
                 .filter(|account| self.account_dir(choice.agent, account).is_ok());
             self.use_account_of(choice.agent, account);
             self.set_rotation_of(choice.agent, choice.rotate);
+            if let Some(mut rotation) = self.rotation_of(choice.agent) {
+                rotation.skip = choice.skip.clone();
+            }
         }
     }
 
@@ -2845,6 +2968,7 @@ impl Workbench {
         // a delta): the next delta of each stream is whole again.
         if let Some(live) = self.live(thread_id) {
             live.state().streamed.clear();
+            self.replies_reloaded(thread_id, &live);
         }
         self.reader().events_after(thread_id, after_seq)
     }
@@ -2856,6 +2980,7 @@ impl Workbench {
             && let Some(live) = self.live(thread_id)
         {
             live.state().streamed.clear();
+            self.replies_reloaded(thread_id, &live);
         }
         self.reader().events_page(thread_id, before, limit)
     }
@@ -3275,6 +3400,10 @@ impl Workbench {
             .filter(|branch| !branch.is_empty())
             .unwrap_or_else(|| branch_for(&prefix, text, id));
         let worktree = tokio::task::spawn_blocking(move || {
+            let repo = worktree_source(
+                &repo,
+                wanted.repo.as_deref().map(str::trim).filter(|name| !name.is_empty()),
+            )?;
             let base = wanted
                 .base
                 .filter(|base| !base.trim().is_empty())
@@ -3295,6 +3424,7 @@ impl Workbench {
                 pull_request: None,
                 pull_requests: Vec::new(),
                 review: None,
+                changes: None,
             })
         })
         .await
@@ -3336,6 +3466,7 @@ impl Workbench {
                     number: review.number,
                     url: review.url,
                 }),
+                changes: None,
             })
         })
         .await
@@ -3365,7 +3496,7 @@ impl Workbench {
         let path = worktree.path.clone();
         let prefix = checkpoint_prefix(thread_id);
         tokio::task::spawn_blocking(move || {
-            let repo = Path::new(&project.path);
+            let repo = &worktree_repo(Path::new(&project.path), Path::new(&path));
             git::remove_worktree(repo, Path::new(&path))?;
             // The worktree's checkpoints went with it.
             git::drop_refs(repo, &prefix)
@@ -3425,7 +3556,10 @@ impl Workbench {
         if let Some(project) = project {
             let prefix = checkpoint_prefix(thread_id);
             left = tokio::task::spawn_blocking(move || -> Result<Vec<String>> {
-                let repo = Path::new(&project.path);
+                let repo = &match &worktree {
+                    Some(worktree) => worktree_repo(Path::new(&project.path), Path::new(&worktree.path)),
+                    None => PathBuf::from(&project.path),
+                };
                 let mut left = Vec::new();
                 if let Some(dir) = known_worktree {
                     // Checks again: the agent may have written more before it stopped.
@@ -3575,7 +3709,10 @@ impl Workbench {
         let id = format!("t_{}", short_id());
         let title = format!("Fork of {}", source.summary.title);
         let branch = branch_for(&self.config().branch_prefix, &title, &id);
-        let repo = PathBuf::from(&project.path);
+        let repo = match &source.summary.worktree {
+            Some(worktree) => worktree_repo(Path::new(&project.path), Path::new(&worktree.path)),
+            None => PathBuf::from(&project.path),
+        };
         let base = source.summary.worktree.as_ref().map(|worktree| worktree.base.clone());
         let review = source
             .summary
@@ -3602,6 +3739,7 @@ impl Workbench {
                 pull_request: None,
                 pull_requests: Vec::new(),
                 review,
+                changes: None,
             })
         })
         .await
@@ -3709,7 +3847,7 @@ impl Workbench {
         // Not saved (a full disk): the worktree made for it goes too, so a failed fork leaves nothing behind.
         if let Err(error) = saved {
             if let Some(worktree) = record.summary.worktree.clone() {
-                let repo = PathBuf::from(&project.path);
+                let repo = worktree_repo(Path::new(&project.path), Path::new(&worktree.path));
                 let _ = tokio::task::spawn_blocking(move || {
                     git::discard_worktree(&repo, Path::new(&worktree.path), &worktree.branch)
                 })
@@ -3832,26 +3970,73 @@ impl Workbench {
     /// After a turn: what the folder looks like now, named by the turn's end event (off the runtime's workers), then
     /// `written`. The run's next turn waits for it (`send_lined_up`); `Out::Result` armed it (`LiveState::checkpoint`)
     /// when it took that turn's message.
+    ///
+    /// A subsession in a worktree also gets what its branch changed against its base, from that checkpoint
+    /// ([`branch_changes`]), saved on its worktree before `written`: its result waits for them
+    /// (`linked::results`), then its parent is told it moved.
     fn checkpoint_after(&self, thread_id: &str, seq: i64, written: watch::Sender<bool>) {
         // An archived session keeps no checkpoints (see `drop_checkpoints`), nor does a side chat (side_chat.rs).
-        let Some(dir) = self
+        let Some((record, dir)) = self
             .record(thread_id)
             .ok()
             .filter(|record| !record.summary.archived && !record.summary.side_chat)
-            .and_then(|record| self.workdir(&record))
+            .and_then(|record| self.workdir(&record).map(|dir| (record, dir)))
         else {
             let _ = written.send(true);
             return;
         };
+        // A subsession in a worktree: its result waits for this checkpoint (`linked::results`).
+        let holds_result = record.summary.parent_thread_id.is_some() && record.summary.worktree.is_some();
+        // The base a subsession's branch is measured against: its worktree's.
+        let base = record
+            .summary
+            .worktree
+            .as_ref()
+            .filter(|worktree| record.summary.parent_thread_id.is_some() && !worktree.removed)
+            .map(|worktree| worktree.base.clone());
         let refname = format!("{}{seq:010}", checkpoint_prefix(thread_id));
         self.checkpoints().insert(thread_id.to_string(), written.subscribe());
+        let this = self.clone();
+        let id = thread_id.to_string();
+        // Only git runs off the runtime: saving the changes and telling the parent go back on it, where every other
+        // save and offer runs, so their locks are never taken from two threads at once.
+        let runtime = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || {
-            if git::in_repo(&dir)
-                && let Err(error) = git::checkpoint(&dir, &refname)
-            {
-                eprintln!("nexus-workbench: checkpoint {refname}: {error}");
+            let mut checkpointed = false;
+            if git::in_repo(&dir) {
+                match git::checkpoint(&dir, &refname) {
+                    Ok(()) => checkpointed = true,
+                    Err(error) => eprintln!("nexus-workbench: checkpoint {refname}: {error}"),
+                }
             }
-            let _ = written.send(true);
+            let changes = base.filter(|_| checkpointed).and_then(|base| {
+                match branch_changes::branch_changes(&dir, &base, &refname, seq) {
+                    Ok(changes) => Some(changes),
+                    Err(error) => {
+                        eprintln!("nexus-workbench: {id}: changes against {base}: {error}");
+                        None
+                    }
+                }
+            });
+            runtime.spawn(async move {
+                if let Some(changes) = changes {
+                    let saved = this.change_at(&id, false, |record| {
+                        if let Some(worktree) = record.summary.worktree.as_mut()
+                            && worktree.changes.as_ref().is_none_or(|known| known.seq <= seq)
+                        {
+                            worktree.changes = Some(changes);
+                        }
+                    });
+                    if let Err(error) = saved {
+                        eprintln!("nexus-workbench: {id}: {error}");
+                    }
+                }
+                let _ = written.send(true);
+                // Its result waited for this: its parent offers it now.
+                if holds_result {
+                    this.child_moved(&id);
+                }
+            });
         });
     }
 
@@ -3863,6 +4048,7 @@ impl Workbench {
         title: &str,
         body: &str,
         path: &str,
+        footer: Option<&attribution::PrFooter>,
     ) -> Result<ThreadSummary> {
         let record = self.record(thread_id)?;
         let worktree = record
@@ -3881,7 +4067,7 @@ impl Workbench {
         if title.is_empty() {
             return Err("Give the pull request a title.".into());
         }
-        let (body, path) = (body.to_string(), path.to_string());
+        let (body, path, footer) = (body.to_string(), path.to_string(), footer.cloned());
         let marked = self.inner.host.marks_commits().await;
         let url = tokio::task::spawn_blocking(move || {
             let dir = Path::new(&worktree.path);
@@ -3893,6 +4079,12 @@ impl Workbench {
                     .split_once('/')
                     .map_or(worktree.base.clone(), |(_, name)| name.to_string())
             });
+            let body = match &footer {
+                Some(footer) if git::may_carry_footer(dir, footer.own_repos_only, &path) => {
+                    attribution::with_footer(&body, &footer.text)
+                }
+                _ => body,
+            };
             git::pull_request(dir, &base, &title, &body, &path)
         })
         .await
@@ -4092,6 +4284,8 @@ impl Workbench {
     pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<u32> {
         // A turn's end reaches the log before its checkpoint ref exists. Validate after that write, including busy state.
         self.checkpoint_written(thread_id).await;
+        // A subsession whose turn just ended holds the revert until what its branch changed is measured.
+        self.children_measured(thread_id).await;
         let busy = |this: &Workbench| -> Result<bool> {
             let live_busy = this.live(thread_id).is_some_and(|live| {
                 let state = live.state();
@@ -4309,6 +4503,22 @@ impl Workbench {
         person: bool,
         context: SendContext<'_>,
     ) -> Result<()> {
+        self.send_logged(thread_id, text, images, from, person, context)
+            .await
+            .map(|_| ())
+    }
+
+    /// [`Workbench::send_with`], with the logged `User` row's seq: None when nothing was logged (an empty message, or a
+    /// command the live agent runs itself).
+    pub(crate) async fn send_logged(
+        &self,
+        thread_id: &str,
+        text: &str,
+        images: Vec<Image>,
+        from: Option<Sender>,
+        person: bool,
+        context: SendContext<'_>,
+    ) -> Result<Option<i64>> {
         let SendContext {
             lead,
             mentions: context,
@@ -4320,7 +4530,7 @@ impl Workbench {
         let _update_activity = UpdateActivity::begin(self)?;
         let text = text.trim_end();
         if text.trim().is_empty() && images.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         check_images(&images)?;
         self.check_saved_provider_launch(thread_id)?;
@@ -4338,7 +4548,7 @@ impl Workbench {
             })
         {
             Gated::gate(self).check_saved_provider_start(thread_id, creating)?;
-            return self.send_native_command(thread_id, name, text, images);
+            return self.send_native_command(thread_id, name, text, images).map(|()| None);
         }
         // Until `start` has handed the message over, a revert waits its turn (it is refused), and the other way round.
         // R2 is covered jointly: `Sending` drops when this returns, which can be before a deferred `send_after`
@@ -4375,6 +4585,8 @@ impl Workbench {
         }
         // A slash command goes alone: Claude Code runs it only as the whole message. The results go after its turn.
         let batch = if person && !text.trim_start().starts_with('/') {
+            // A result still being measured goes with this message too.
+            self.children_measured(thread_id).await;
             self.results_for_person(&record)?
         } else {
             None
@@ -4460,15 +4672,14 @@ impl Workbench {
             })
             .await;
         }
-        let started = self
-            .start(record, say, user.seq, StartTurn::message(person), admitted_execution)
-            .await;
+        // Boxed: `start` is a large future, and every caller up to a phone's request would carry it inline.
+        let started = Box::pin(self.start(record, say, user.seq, StartTurn::message(person), admitted_execution)).await;
         if started.is_ok()
             && let Some(batch) = batch
         {
             batch.keep();
         }
-        started.map(|_| ())
+        started.map(|_| Some(user.seq))
     }
 
     /// Waits until the session's agent, if it is stopping or ending, has left: a message must reach a fresh agent,
@@ -4836,6 +5047,12 @@ impl Workbench {
 
     /// Rewrites the queued message numbered `seq` before the agent gets it. Its images stay.
     pub fn queue_edit(&self, thread_id: &str, seq: i64, text: &str) -> Result<()> {
+        self.queue_edit_as(thread_id, seq, text, "")
+    }
+
+    /// [`Workbench::queue_edit`] for another session's message: the agent gets `lead` (who wrote it and how to
+    /// answer) in front of the new text, and the log keeps the text alone, as the first send did.
+    pub(crate) fn queue_edit_as(&self, thread_id: &str, seq: i64, text: &str, lead: &str) -> Result<()> {
         let text = text.trim_end();
         if commands::native_name(text).is_some() {
             return Err("Run slash commands from the composer after the current turn finishes.".into());
@@ -4848,7 +5065,7 @@ impl Workbench {
                 if text.trim().is_empty() && images.is_empty() {
                     return Err("The message is empty. Remove it from the queue instead.".into());
                 }
-                *said = text.to_string();
+                *said = format!("{lead}{text}");
             }
             // The rewrite is saved: it holds the queue no longer (`queue_hold.rs`).
             state.turns[at].editing = false;
@@ -5097,7 +5314,18 @@ impl Workbench {
         let place = matches!(agent_harness.instructions(), harness::Instructions::All { .. })
             .then(|| project_place::note(&project.name, &cwd))
             .flatten();
-        let after: Vec<&str> = [place.as_deref(), trust.instructions.as_deref()]
+        // The Made with Nexus footer, decided for this folder (attribution.rs); its check runs the GitHub CLI.
+        let footer = match agent_harness.instructions() {
+            harness::Instructions::All { .. } => {
+                let (dir, path) = (cwd.clone(), self.inner.host.tool_path());
+                tokio::task::spawn_blocking(move || attribution::agent_instruction_for(&dir, &path))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            _ => None,
+        };
+        let after: Vec<&str> = [place.as_deref(), trust.instructions.as_deref(), footer.as_deref()]
             .into_iter()
             .flatten()
             .collect();
@@ -5216,6 +5444,8 @@ impl Workbench {
                 unwritten: None,
                 usage_written: None,
                 streamed: HashMap::new(),
+                replies: reply_stream::ReplyFilter::default(),
+                reply_timer: false,
                 stderr: String::new(),
                 explained: false,
                 requests: 0,
@@ -5493,11 +5723,12 @@ impl Workbench {
         // OpenCode reads a mode's permission rules only as it starts (harness/opencode.rs).
         #[cfg(feature = "opencode")]
         if agent == SessionAgent::Opencode {
-            let allow_reads = self.inner.host.opencode_allow_mcp_reads();
             let app_tools = launch.session_mcp.app_servers.session_tools;
-            live.state().opencode_mcp_reads =
-                (launch.session_mcp.has_builtin_nexus() || app_tools.is_some()).then_some(allow_reads);
-            if !allow_reads
+            let reads_setting = (self.inner.host.opencode_mcp_reads_configurable()
+                && (launch.session_mcp.has_builtin_nexus() || app_tools.is_some()))
+            .then(|| self.inner.host.opencode_allow_mcp_reads());
+            live.state().opencode_mcp_reads = reads_setting;
+            if reads_setting == Some(false)
                 && app_tools.is_some_and(|tools| tools.report)
                 && !record.summary.permission_mode.allows_unasked()
             {
@@ -5510,8 +5741,21 @@ impl Workbench {
                 &mut launch.spawn.env,
                 record.summary.permission_mode,
                 &launch.session_mcp,
-                allow_reads,
+                reads_setting.unwrap_or(false),
             );
+            // OpenCode builds its own prompt and adds each file that its config's `instructions` names.
+            let dir = self
+                .config()
+                .instructions
+                .unwrap_or_else(|| std::env::temp_dir().join("nexus-workbench"));
+            let text = harness::opencode::instructions_text(&launch.session_mcp);
+            match driver::instructions_file_with_text(&dir, &text) {
+                Ok(file) => harness::opencode::with_instructions(&mut launch.spawn.env, &file),
+                Err(error) => eprintln!(
+                    "nexus-workbench: could not write the agent instructions in {}: {error}",
+                    dir.display()
+                ),
+            }
         }
         // The conversation opens only once the agent answers `initialize`, which it cannot do before it spawns below.
         live.protocol().session_mcp(std::mem::take(&mut launch.session_mcp));
@@ -5925,22 +6169,34 @@ impl Workbench {
                     self.begin_own_turn(thread_id, live)?;
                 }
                 self.partial_delta(thread_id, live, &id, parent.as_deref(), &text);
-                // At most one update every 50 ms per stream reaches the screen; the final text replaces it anyway. The main
-                // answer and each sub-agent have their own slot, so one streaming beside another never starves it.
-                let show = delta_due(&mut live.state().last_delta, &parent, Instant::now());
-                if show && self.shown(thread_id) {
-                    // Only what the screen does not have yet: the whole text every 50 ms made a long answer cost O(n²).
-                    let (text, offset) = delta_suffix(&mut live.state().streamed, &id, &parent, text);
-                    self.inner.host.emit(Emit::Delta(Delta {
-                        thread_id: thread_id.into(),
-                        id,
-                        text,
-                        parent,
-                        offset,
-                    }));
+                // "Show replies" decides how much of the text the screen gets now ([`reply_stream`]).
+                let mode = self.reply_streaming();
+                let now = Instant::now();
+                let key = (id, parent);
+                let (shown, arm) = {
+                    let state = &mut *live.state();
+                    let shown = state.replies.delta(mode, &key, &text, now);
+                    // Word by word: at most one update every 50 ms per stream reaches the screen; the final text
+                    // replaces it anyway. The main answer and each sub-agent have their own slot, so one streaming
+                    // beside another never starves it. Paragraph mode keeps its own, slower pace.
+                    let shown = shown.filter(|_| {
+                        mode != reply_stream::ReplyStreaming::Word || delta_due(&mut state.last_delta, &key.1, now)
+                    });
+                    let arm = state.replies.next_due().is_some() && !state.reply_timer;
+                    if arm {
+                        state.reply_timer = true;
+                    }
+                    (shown, arm)
+                };
+                if let Some(text) = shown {
+                    self.show_reply(thread_id, live, key, text);
+                }
+                if arm {
+                    self.arm_reply_flush(thread_id);
                 }
             }
             Out::Event(event) => {
+                self.replies_before(thread_id, live, &event);
                 self.inner
                     .terminals
                     .observe_command_parent(&live.scope, &live.identity, thread_id, &event);
@@ -6416,6 +6672,8 @@ impl Workbench {
                         },
                     )?;
                     self.checkpoint_after(thread_id, ended.seq, written);
+                    // Its agent may have merged a subsession's branch: that subsession archives itself.
+                    self.after_turn_merges(thread_id);
                     self.keep_transcript(thread_id, live);
                     if let Some(turn_id) = next {
                         self.append_from(thread_id, live, WbEvent::TurnStart { turn_id })?;
@@ -6640,6 +6898,8 @@ impl Workbench {
         (exit_code, signal): (i32, Option<String>),
         started: Instant,
     ) {
+        // Text held back shows before the run's last events.
+        self.finish_replies(thread_id, live, |_| true);
         let (
             turns,
             lined,
@@ -7192,6 +7452,7 @@ impl Workbench {
                 return Ok(());
             }
         }
+        self.finish_replies(thread_id, &live, |_| true);
         live.partial.lock().unwrap_or_else(|p| p.into_inner()).stop();
         // Its wait ends, and what that carried goes back (linked `interrupt`). A result message's turn settles at
         // its end: a queued message may still carry results in front of it.
@@ -7474,6 +7735,7 @@ impl Workbench {
                 Some((state.spawned, !state.turns.is_empty(), state.local_run.take()))
             }
         };
+        self.stop_replies(live);
         live.partial.lock().unwrap_or_else(|p| p.into_inner()).stop();
         let (spawned, busy, run) = stopping?;
         drop(run);
@@ -7804,6 +8066,11 @@ impl Workbench {
             return;
         };
         let prefix = checkpoint_prefix(&summary.id);
+        // A worktree session's refs live in the repository it came from: in a folder of repositories, not the folder.
+        let repo = match &summary.worktree {
+            Some(worktree) => worktree_repo(Path::new(&project.path), Path::new(&worktree.path)),
+            None => PathBuf::from(&project.path),
+        };
         let pending = self.pending_checkpoint(&summary.id);
         // Nothing reads the entry once archived: `checkpoint_after` skips archived sessions, and an unarchived one
         // writes a fresh entry with its next turn's checkpoint.
@@ -7816,10 +8083,9 @@ impl Workbench {
                     std::thread::sleep(Duration::from_millis(20));
                 }
             }
-            // Any repository will do, a detached HEAD too: a worktree session's refs live in the project's repo.
-            let repo = Path::new(&project.path);
-            if git::in_repo(repo)
-                && let Err(error) = git::drop_refs(repo, &prefix)
+            // Any repository will do, a detached HEAD too.
+            if git::in_repo(&repo)
+                && let Err(error) = git::drop_refs(&repo, &prefix)
             {
                 eprintln!("nexus-workbench: dropping {prefix}: {error}");
             }
@@ -8151,8 +8417,44 @@ mod saved_provider_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{PermissionMode, Suggested, rule_under_ancestors, suggested_mode};
+    use super::{PermissionMode, Suggested, git, rule_under_ancestors, suggested_mode, worktree_repo, worktree_source};
     use serde_json::json;
+
+    /// A project that is a folder of repositories: a worktree comes from the one named, or the only one, and a
+    /// session's worktree is traced back to the repository it came from.
+    #[test]
+    fn a_folder_of_repositories_makes_worktrees_from_the_one_named() {
+        let folder = std::env::temp_dir().join(format!("nexus-folder-of-repos-{}", uuid::Uuid::new_v4().simple()));
+        let init = |name: &str| {
+            let repo = folder.join(name);
+            std::fs::create_dir_all(&repo).unwrap_or_else(|e| panic!("{e}"));
+            git::git(&repo, &["init", "--quiet", "--initial-branch=main"]).unwrap_or_else(|e| panic!("{e}"));
+            repo
+        };
+        std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
+        let none = worktree_source(&folder, None).err().unwrap_or_default();
+        assert!(none.contains("has no branch to start a worktree from"), "{none}");
+
+        let api = init("api");
+        assert_eq!(worktree_source(&folder, None), Ok(api.clone()));
+        let web = init("web");
+        let several = worktree_source(&folder, None).err().unwrap_or_default();
+        assert!(several.contains("repo: api, web"), "{several}");
+        assert_eq!(worktree_source(&folder, Some("web")), Ok(web.clone()));
+        assert!(worktree_source(&folder, Some("../web")).is_err());
+        assert!(worktree_source(&folder, Some("docs")).is_err());
+        // A project that is a repository itself is its own source, whatever is named.
+        assert_eq!(worktree_source(&web, Some("api")), Ok(web.clone()));
+
+        let worktrees = folder.join("worktrees");
+        assert_eq!(worktree_repo(&folder, &worktrees.join("web").join("fix-login")), web);
+        assert_eq!(worktree_repo(&web, &worktrees.join("api").join("fix-login")), web);
+        assert_eq!(
+            worktree_repo(&folder, &worktrees.join("docs").join("fix-login")),
+            folder
+        );
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     #[test]
     fn an_unknown_suggested_mode_is_never_read_as_no_mode_switch() {
