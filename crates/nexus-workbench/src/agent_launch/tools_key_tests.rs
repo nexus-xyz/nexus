@@ -68,28 +68,35 @@ async fn an_answer_without_the_session_still_gives_a_key_that_names_no_session()
 }
 
 #[tokio::test]
-async fn a_cloud_machine_refuses_the_launch_when_no_tools_key_is_offered() {
-    let off = json!({ "error": { "message": "no such endpoint", "code": "not_found" } });
+async fn a_cloud_machine_refuses_the_launch_when_gateway_refuses_the_tools_key() {
     let foreign = json!({ "error": { "message": "not yours", "code": "agent_session_token" } });
-    for (case, answer) in [("off", off), ("another machine's session", foreign)] {
-        let status = if case == "off" { 404 } else { 403 };
-        let (client, _, server) = gateway(Some((status, answer))).await;
-        let cloud = agent_tools_key_for(
-            &client,
-            SessionAgent::Nexus,
-            Some(SESSION),
-            SessionKeyPolicy::CloudMachine,
-        )
-        .await;
-        assert!(
-            matches!(&cloud, Err(message) if message.contains("Start a local session")),
-            "{case}: {cloud:?}"
-        );
-        // Off a cloud machine, the launch keeps its own key, as before.
-        let local = agent_tools_key_for(&client, SessionAgent::Nexus, Some(SESSION), SessionKeyPolicy::Local).await;
-        assert_eq!(local, Ok(None), "{case}");
-        server.abort();
+    let (client, _, server) = gateway(Some((403, foreign))).await;
+    let cloud = agent_tools_key_for(
+        &client,
+        SessionAgent::Nexus,
+        Some(SESSION),
+        SessionKeyPolicy::CloudMachine,
+    )
+    .await;
+    assert!(
+        matches!(&cloud, Err(message) if message.contains("Start a local session")),
+        "{cloud:?}"
+    );
+    // Off a cloud machine, the launch keeps its own key, as before.
+    let local = agent_tools_key_for(&client, SessionAgent::Nexus, Some(SESSION), SessionKeyPolicy::Local).await;
+    assert_eq!(local, Ok(None));
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_cloud_machine_keeps_its_key_where_the_tools_route_is_off() {
+    let off = json!({ "error": { "message": "no such endpoint", "code": "not_found" } });
+    let (client, _, server) = gateway(Some((404, off))).await;
+    for policy in [SessionKeyPolicy::CloudMachine, SessionKeyPolicy::Local] {
+        let key = agent_tools_key_for(&client, SessionAgent::Nexus, Some(SESSION), policy).await;
+        assert_eq!(key, Ok(None), "{policy:?}");
     }
+    server.abort();
 }
 
 #[tokio::test]
