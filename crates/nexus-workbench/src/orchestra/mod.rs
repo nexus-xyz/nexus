@@ -95,7 +95,9 @@ fn codex_asks() -> String {
 pub enum AppToolAccess {
     #[default]
     Full,
-    SubsessionsOnly,
+    /// Everything but the Terminal tools: commands stay in the agent's own shell (Antigravity, #638). The app actions
+    /// stay, under the agent's own permission check.
+    NoTerminal,
     ReportOnly,
 }
 
@@ -103,9 +105,8 @@ impl AppToolAccess {
     fn restrict(self, tools: Toolsets) -> Toolsets {
         match self {
             Self::Full => tools,
-            Self::SubsessionsOnly => Toolsets {
+            Self::NoTerminal => Toolsets {
                 terminal: false,
-                app: false,
                 ..tools
             },
             Self::ReportOnly => Toolsets {
@@ -116,10 +117,17 @@ impl AppToolAccess {
     }
 }
 
-/// Whether a run gets the app actions: Claude Code, Codex and the Nexus agent do. The ACP agents (Cursor, Grok,
-/// OpenCode, Antigravity) wait until each one's permission rules are checked for the two tools.
+/// Whether a run gets the app actions: every agent Nexus hands its server to. Claude Code, Codex and the Nexus agent
+/// pre-allow both tools; of the ACP agents ([`AppTools::AcpHttp`]), OpenCode pre-allows them as its rules permit
+/// (`opencode_mcp::app_allows`), Antigravity grants `find_app_action` (`antigravity_grants`) and asks for
+/// `do_app_action` in its own permission mode, and Grok's own mode decides, as for its other app tools (it asks outside
+/// Auto). The policy gate in
+/// `do_app_action` holds for all. A sandboxed Antigravity run gets none ([`AppToolAccess::ReportOnly`]).
 fn grants_app_actions(tools: &AppTools) -> bool {
-    matches!(tools, AppTools::ClaudeOptions { .. } | AppTools::CodexOverride)
+    matches!(
+        tools,
+        AppTools::ClaudeOptions { .. } | AppTools::CodexOverride | AppTools::AcpHttp(_)
+    )
 }
 
 /// The tools available under this run's grant, as listed by the server.
@@ -695,11 +703,25 @@ mod tests {
     }
 
     #[test]
-    fn claude_codex_and_nexus_get_the_app_actions_and_acp_agents_wait() {
-        assert!(grants_app_actions(&harness(SessionAgent::Claude).app_tools()));
-        assert!(grants_app_actions(&harness(SessionAgent::Codex).app_tools()));
-        assert!(grants_app_actions(&harness(SessionAgent::Nexus).app_tools()));
+    fn every_agent_given_the_server_gets_the_app_actions() {
+        for agent in SessionAgent::ALL {
+            let tools = harness(agent).app_tools();
+            assert_eq!(grants_app_actions(&tools), tools.offered(), "{agent:?}");
+        }
+        assert!(grants_app_actions(&harness(SessionAgent::Antigravity).app_tools()));
         assert!(!grants_app_actions(&AppTools::NotOffered));
+        // Antigravity outside its sandbox keeps them without the Terminal tools; in it, it only reports.
+        let all = Toolsets {
+            crew: true,
+            report: true,
+            terminal: true,
+            app: true,
+            ..Toolsets::default()
+        };
+        let kept = AppToolAccess::NoTerminal.restrict(all);
+        assert!(kept.app && kept.crew && !kept.terminal);
+        let sandboxed = AppToolAccess::ReportOnly.restrict(all);
+        assert!(!sandboxed.app && sandboxed.report);
     }
 
     #[test]

@@ -126,6 +126,42 @@ fn each_modes_serialized_rules_put_specific_allows_after_the_server_wildcards() 
     }
 }
 
+/// The app actions run unasked, as in Claude Code and Codex, without the reads opt-in: `do_app_action`'s policy gate
+/// decides. Plan and OpenCode's plan agent keep `do_app_action` under the server's deny.
+#[cfg(feature = "opencode")]
+#[test]
+fn the_app_actions_are_allowed_outside_plan() {
+    use crate::orchestra::{SERVER, Toolsets};
+
+    let mcp = delivered(
+        &[SERVER],
+        crate::mcp_servers::AppServers {
+            session_tools: Some(Toolsets {
+                app: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    let (find, run) = ("nexus_app_find_app_action", "nexus_app_do_app_action");
+    for (mode, ran) in [
+        (PermissionMode::Default, Some("allow")),
+        (PermissionMode::Auto, Some("allow")),
+        (PermissionMode::Plan, None),
+        (PermissionMode::BypassPermissions, Some("allow")),
+    ] {
+        let mut env = HashMap::new();
+        with_mode(&mut env, mode, &mcp, false);
+        let config = config(&env);
+        let rules = &config["permission"];
+        assert_eq!(rules[find], "allow", "{mode:?}");
+        assert_eq!(rules[run].as_str(), ran, "{mode:?}");
+        assert_eq!(config["agent"]["plan"]["permission"][find], "allow");
+        assert!(config["agent"]["plan"]["permission"].get(run).is_none());
+        assert_eq!(config["agent"]["build"]["permission"][run], "allow");
+    }
+}
+
 #[cfg(feature = "opencode")]
 #[test]
 fn settings_preview_lists_all_opt_in_actions() {
