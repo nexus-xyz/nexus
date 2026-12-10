@@ -109,9 +109,16 @@ Where step 3 stands for the chat:
   builds its views with the same `cx`.
 - `OpenChat`'s methods notify the entries when they change, and the transcript view observes them.
 - The chat's list follows the entries in the transcript view's draw (`Workspace::sync_chat_list`), not in the main area's.
-- A streamed token notifies the entries, not the main area. GPUI still draws a notified view's parents, so the main
-  area draws with the transcript.
-- Next: make the main area's own draw cheap, so a token costs the transcript's draw and little more.
+- A streamed token notifies neither the entries nor the main area when it only adds text to the answer.
+  The answer's text view parses the text in the background and notifies when it lands.
+  The transcript view observes the streaming answer's text view, so one token draws one frame, not two.
+  GPUI still draws a notified view's parents, so the main area draws with the transcript.
+- Measure with `frame_cost_streaming` (`gateway_chat/tests/frame_cost.rs`).
+- The chat's composer draws cached at the height it last measured, on a frame where it did not change
+  (`composer_cache.rs`). A frame where it changed draws it as before, so its height follows its content.
+- In the chat's dock, a view of its own paints the composer's looping marks (`composer_marks.rs`): the activity pill's
+  breathing dot and Stop's turning arc. Their ticks draw that view, not the composer.
+- Next: cut what else the main area draws around the transcript.
 
 Where moving methods out of `workspace/mod.rs` stands:
 
@@ -135,20 +142,41 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
 1. `nexus-desktop-ui` (`crates/nexus-desktop-ui`): done. No app state.
    It reads and writes its saved choices through the `Saved` trait (`saved.rs`), which `main` installs.
    `main.rs` names it `crate::ui`, so the app's paths did not change.
-2. `nexus-desktop-services`: `src/services` (the config, the OS integrations, the wrappers over `nexus-client`).
-   Before it moves, it must stop importing `code_run`, `gateway`, `machines`, `notify`, `setup` and
-   `touch_id` from the app's top level: each either moves into `services` or gets called through a trait the app
-   implements.
-3. `nexus-desktop-models`: `src/models` and the models that leave `Workspace` (`ChatList`, `ChatHead`,
-   `ChatEntries`, `PlanProbe`, ...).
-   Before it moves, it must stop importing `backend`, `code`, `code_run`, `gateway` and `project_groups`.
-   A model's data types go with it. For example `ChatEntries` holds `transcript::Entry`, so `Entry` moves out of
-   `workspace/transcript.rs` first.
+   `motion` (the shared animations every feature folder draws with) joined it later, with the two things it took
+   from the app: `quiet_ink` and the crew `Mark`, both now in `palette.rs`.
+2. `nexus-desktop-services` (`crates/nexus-desktop-services`): done. No views.
+   `main.rs` names it `crate::services` and re-exports its modules at their old paths (`crate::paths`, ...).
+   It reads the app's version from `apps/desktop/Cargo.toml` in its `build.rs`, since the release bumps that file.
+   Its stand-ins for tests (folders, settings, keychain, vault) are behind its `test-support` feature, which the app
+   turns on in its dev-dependencies: `cfg(test)` is set only for a crate's own tests.
+3. `nexus-desktop-models` (`crates/nexus-desktop-models`): done for `src/models`. No views; it uses only `services`.
+   `main.rs` names it `crate::models`. The Code session data (`CodeProject`, `CodeSession`, `Status`) and
+   `PlainProject` moved with it, and `code.rs` and `project_groups.rs` re-export them.
+   What the models took from the app now comes in as arguments: the agents' `PATH` getter for cloning, and the
+   account's ids for the projects mode's key. The few reads only the app's tests use sit behind its `test-support`
+   feature.
+   The models still inside `Workspace` (`ChatList`, `ChatHead`, `ChatEntries`, `PlanProbe`, ...) join it as each one
+   stops using app modules. A model's data types go with it. For example `ChatEntries` holds `transcript::Entry`, so
+   `Entry` moves out of `workspace/transcript.rs` first.
 4. One crate per feature (chat, Code session, pages, side tools), each when its folder has no `impl Workspace` and no
    `crate::workspace` path.
    A feature tells the shell what the person asked through a typed event, as `CodeViewEvent` does
    (`code_view/transcript_view.rs`).
    Today `pages` has 35 files that use `crate::workspace` and `side` has 12.
+   - `nexus-desktop-web` (`crates/nexus-desktop-web`): done, the first one. Web views in CEF and the web host process.
+     `main.rs` names it `crate::web`. Its build script finds CEF's resources with the app's (`build/cef.rs`); the app's
+     keeps the rpath. Its stand-in pages for the app's tests sit behind its `test-support` feature.
+   - `nexus-desktop-agents` (`crates/nexus-desktop-agents`): done. Each session agent's words and controls. `main.rs`
+     names it `crate::agents`. `PageId` went to the models crate first (what only the pages know of a page stays there
+     as `PageExt`), and the agent setup line went to `setup/agent.rs`. Its build script includes `build/held.rs`.
+   - `nexus-desktop-voice` (`crates/nexus-desktop-voice`): done. Voice mode: the call, its microphone and voices, the
+     pane and the end-of-call card. `main.rs` names it `crate::voice`. Ahead of it, the Assistant's pane state
+     (`crate::agent`), the end card (`voice_summary.rs`) and the Code transcript's blocks (`code_blocks.rs`,
+     `subagent_rows.rs`) moved to the models crate, and the note link to the ui crate (`note_link.rs`), all still at
+     their old paths. Its stand-ins for the app's tests (`fakes`) sit behind its `test-support` feature.
+   - `nexus-desktop-chat-bar` (`crates/nexus-desktop-chat-bar`): done. The Mac chat bar. `main.rs` names it
+     `crate::chat_bar`. Ahead of it, `prose`, the code block actions and the avatar moved to the ui crate, and the
+     bar takes the app's windows through `Host`, which `main.rs` installs from `windows::chat_bar_host`.
 5. The binary keeps `main`, the windows, the tray and the thin `Workspace` shell.
 
 How each move ships:
@@ -159,6 +187,8 @@ How each move ships:
 - Run `python3 apps/desktop/scripts/architecture_check.py --split` to see what keeps each folder from its crate.
   Per folder it prints the app modules it imports, its `impl Workspace` files and its `crate::workspace` uses.
   A lower layer does not count. A folder at zero on all three is ready to move.
+  With `ui`, `services` and `models` out, it reports the feature folders (`pages`, `side`, `chat_bar`, `agents`,
+  `voice`, `web`). A feature may use the three base crates, not another feature.
 - Tests that join a feature to `ui` live on the feature's side, as `agents/marks_tests.rs` does for the marks.
 - The import lists above were taken on 2026-12-09 with `grep -rhoE 'crate::[a-z_]+'`, leaving out names that
   `main.rs` re-exports from the same layer.
@@ -167,8 +197,9 @@ What the `ui` crate's move carried, beyond its imports. The next crates meet the
 
 - Translations. `rust_i18n::i18n!` builds one table per crate. The table is in `nexus-desktop-ui` (`i18n.rs`, on
   `apps/desktop/locales/`), and the app reads it through `i18n::tr`. Its test scans the app's `tr(` calls too.
-- Stand-in marks. `build/held.rs` stages the `held!` logos. Both build scripts include it: the `ui` crate's for its
-  `assets.rs`, the app's for `tray.rs` and the `ui` crate's `assets.rs`, so both crates see `cfg(nexus_marks_held)`.
+- Stand-in marks. `build/held.rs` stages the `held!` logos. Three build scripts include it: the `ui` crate's for its
+  `assets.rs`, the app's for `tray.rs` and the `ui` crate's `assets.rs`, and the `agents` crate's for the `ui` crate's
+  `assets.rs`, so each crate sees `cfg(nexus_marks_held)`. A feature crate whose tests check a mark adds the same.
 - Asset paths. The `ui` crate embeds `apps/desktop/assets/` with relative paths. `scripts/file_icons.py` writes the
   table's paths.
 

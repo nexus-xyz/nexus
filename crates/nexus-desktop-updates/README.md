@@ -1,7 +1,7 @@
 # Desktop update coordinator
 
 This crate owns update scheduling and state for Nexus Desktop.
-Nexus for desktop uses it (`apps/desktop/src/services/updates.rs`), on the `desktop/<channel>/latest.json` feed.
+Nexus for desktop uses it (`crates/nexus-desktop-services/src/updates.rs`), on the `desktop/<channel>/latest.json` feed.
 The app reads its update file under its package key, `manifest::package_target()`, such as `darwin-aarch64-dmg` or `darwin-x86_64-dmg`.
 Older Nexus installs read `<os>-<arch>-<installer>`, then `<os>-<arch>`. The feed carries neither.
 The app checks every 30 minutes, plus up to five minutes of jitter.

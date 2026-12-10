@@ -350,6 +350,19 @@ pub async fn serve_as(
                 }
                 Err(error) => return Err(error),
             };
+            // A built-in server on the agent's tools key that Gateway refused its own connector link asks this socket for
+            // it: made here with this host's own key, which never reaches the agent.
+            if let Some(relay) = &relay {
+                let (signed_in, runtime) = (Arc::downgrade(&host), tokio::runtime::Handle::current());
+                relay.make_links_with(Arc::new(move |method, path, body| {
+                    let client = signed_in.upgrade().and_then(|host| host.client()).ok_or_else(|| {
+                        nexus_client::Error::from(nexus_client::Transport::Other(
+                            "This Nexus host is not signed in.".into(),
+                        ))
+                    })?;
+                    runtime.block_on(client.call(method, path, body))
+                }));
+            }
             // A server's agents read `request_secret`'s files here; the app's service's read them where the app is.
             if local.is_none()
                 && let Some(relay) = &relay

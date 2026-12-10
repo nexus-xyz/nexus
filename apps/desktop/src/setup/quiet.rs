@@ -8,16 +8,8 @@ use gpui_kit::*;
 use super::{FixKey, Fixer, SetupLine, Tone};
 use crate::palette::Palette;
 
-/// The link at the end of a note: its label is the action, and ` ›` says it goes somewhere. The caller adds the click.
-pub fn link(id: impl Into<ElementId>, label: &str, palette: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .text_color(palette.foreground)
-        .cursor_pointer()
-        .hover(|style| style.underline())
-        .child(format!("{label} ›"))
-}
+/// The link lives in the ui crate; this path keeps it where it was.
+pub use crate::ui::note_link::link;
 
 /// A line nobody in the app can fix: its icon (info, or a lock for a managed setting) and quiet text, no button.
 pub fn info_line(

@@ -5,14 +5,18 @@
 
 use std::io::{BufRead, BufReader, Read};
 use std::net::SocketAddr;
+use std::path::Path;
 use std::time::Duration;
 
+use base64::Engine as _;
 use serde_json::{Value, json};
+
+use crate::output_media::ARTIFACTS_DIR;
 
 use crate::app_tools::{PULL_WATCH_TOOL_NAMES, SECRET_TOOL_NAME, pull_watch_tool_definitions, secret_tool_definition};
 use crate::mcp_servers::{
-    APP_ADDRESS_VAR, APP_TOKEN_VAR, BROWSER_ADDRESS_VAR, BROWSER_ARG, BROWSER_TOKEN_VAR, BROWSER_WAIT,
-    PULL_REQUEST_TOOLS, REPLY_WAIT, SECRET_TOOLS, SECRET_WAIT,
+    AGENT_LINK_TOOLS, APP_ADDRESS_VAR, APP_LINKS_VAR, APP_TOKEN_VAR, BROWSER_ADDRESS_VAR, BROWSER_ARG,
+    BROWSER_TOKEN_VAR, BROWSER_WAIT, PULL_REQUEST_TOOLS, REPLY_WAIT, SECRET_TOOLS, SECRET_WAIT,
 };
 
 /// The app's socket and the run's credential for it, from the built-in server's environment
@@ -56,8 +60,18 @@ pub fn serve_browser() -> Option<i32> {
         if count as u64 > crate::app_socket::LIMIT || !line.ends_with('\n') {
             return Some(1);
         }
-        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+        let Ok(mut message) = serde_json::from_str::<Value>(&line) else {
             return Some(1);
+        };
+        let save = match screenshot_file(&mut message) {
+            Ok(save) => save,
+            Err(error) => {
+                println!(
+                    "{}",
+                    json!({"jsonrpc":"2.0","id":message["id"],"result":{"content":[{"type":"text","text":json!({"error":error}).to_string()}],"isError":true}})
+                );
+                continue;
+            }
         };
         let reply = crate::app_socket::relay(
             &address,
@@ -68,13 +82,78 @@ pub fn serve_browser() -> Option<i32> {
             continue;
         }
         match reply {
-            Ok(reply) => println!("{}", reply.trim()),
+            Ok(reply) => match (&save, std::env::current_dir()) {
+                (Some(name), Ok(root)) => println!("{}", save_screenshot(reply.trim(), name, &root)),
+                _ => println!("{}", reply.trim()),
+            },
             Err(_) => println!(
                 "{}",
                 json!({"jsonrpc":"2.0","id":message["id"],"error":{"code":-32000,"message":"The session browser is unavailable."}})
             ),
         }
     }
+}
+
+/// `browser_screenshot`'s `filename`, taken out of the call (the app's browser only captures): the PNG's name under
+/// `.nexus/artifacts/`, where the conversation shows an agent's media. A bare name (`login.png`) or that folder's path
+/// (`.nexus/artifacts/login.png`); nothing else, so a call never writes outside the folder. `None` when the call
+/// saves nothing.
+fn screenshot_file(message: &mut Value) -> Result<Option<String>, String> {
+    if message["method"] != "tools/call" || message["params"]["name"] != "browser_screenshot" {
+        return Ok(None);
+    }
+    let Some(filename) = message["params"]["arguments"]
+        .as_object_mut()
+        .and_then(|arguments| arguments.remove("filename"))
+    else {
+        return Ok(None);
+    };
+    let filename = filename.as_str().unwrap_or_default();
+    let filename = filename.strip_prefix("./").unwrap_or(filename);
+    let name = filename
+        .strip_prefix(ARTIFACTS_DIR)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .unwrap_or(filename);
+    let valid = (5..=100).contains(&name.len())
+        && !name.starts_with('.')
+        && name.to_ascii_lowercase().ends_with(".png")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    if !valid {
+        return Err(format!(
+            "filename must be a .png file name of letters, digits, '.', '_' or '-' (such as login.png), saved under {ARTIFACTS_DIR}/."
+        ));
+    }
+    Ok(Some(name.to_string()))
+}
+
+/// The app's answer to a screenshot, with its image saved as `name` under `root`'s `.nexus/artifacts/` and the saved
+/// path added as text, for the agent to link. The image stays in the answer either way; a failed save says why.
+fn save_screenshot(reply: &str, name: &str, root: &Path) -> String {
+    let Ok(mut reply) = serde_json::from_str::<Value>(reply) else {
+        return reply.to_string();
+    };
+    let Some(content) = reply["result"]["content"].as_array_mut() else {
+        return reply.to_string();
+    };
+    let data = content
+        .iter()
+        .find(|item| item["type"] == "image")
+        .and_then(|item| item["data"].as_str())
+        .map(|data| base64::engine::general_purpose::STANDARD.decode(data));
+    let note = match data {
+        Some(Ok(bytes)) => {
+            let dir = root.join(ARTIFACTS_DIR);
+            match std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join(name), bytes)) {
+                Ok(()) => json!({"saved": format!("{ARTIFACTS_DIR}/{name}")}),
+                Err(error) => json!({"error": format!("The screenshot was not saved: {error}")}),
+            }
+        }
+        _ => json!({"error": "The screenshot was not saved: the browser returned no image."}),
+    };
+    content.push(json!({"type":"text","text":note.to_string()}));
+    reply.to_string()
 }
 
 /// One message to the built-in server: the pull request tools' and `request_secret`'s calls go to the app through
@@ -116,6 +195,37 @@ pub fn relay_to_app(address: &SocketAddr, token: &str, message: &Value) -> Value
     };
     let request = json!({"token": token, "tools": tools, "message": message});
     crate::app_socket::relayed(message, crate::app_socket::relay(address, &request, wait))
+}
+
+/// The built-in server's link maker when it runs on the agent's tools key ([`APP_LINKS_VAR`], set with the app's
+/// socket): the socket's owner makes the session's connector link with its own key and answers only the link
+/// (`nexus_client::mcp::SessionLink::made_by_app`). `None` otherwise: the server makes it with its own key, as before.
+pub fn app_link_maker() -> Option<Box<nexus_client::agent_routes::AppLinkMaker>> {
+    std::env::var(APP_LINKS_VAR).ok().filter(|set| set == "1")?;
+    let (address, token) = app_socket_env()?;
+    Some(Box::new(move |label: &str| link_from_app(&address, &token, label)))
+}
+
+/// Asks the app's socket for the session's connector link labelled `label`: its `{ id, token }`, or why not.
+pub fn link_from_app(address: &SocketAddr, token: &str, label: &str) -> nexus_client::Result<Value> {
+    let failed = |text: String| nexus_client::Error::from(nexus_client::Transport::Other(text));
+    let message = json!({"jsonrpc": "2.0", "id": 1, "method": "make", "params": {"label": label}});
+    let request = json!({"token": token, "tools": AGENT_LINK_TOOLS, "message": message});
+    let reply = crate::app_socket::relay(address, &request, REPLY_WAIT).map_err(|error| {
+        failed(format!(
+            "Nexus for desktop made no connector link: {error}. Is the app still open?"
+        ))
+    })?;
+    let reply: Value = serde_json::from_str(reply.trim()).map_err(|error| failed(error.to_string()))?;
+    match reply.get("result") {
+        Some(link) => Ok(link.clone()),
+        None => Err(failed(
+            reply["error"]["message"]
+                .as_str()
+                .unwrap_or("Nexus for desktop made no connector link.")
+                .to_string(),
+        )),
+    }
 }
 
 /// The built-in server's loop (`nexus_client::mcp::serve`'s): one JSON-RPC message a line in, its answer a line out,
@@ -183,6 +293,69 @@ pub fn gemini_schema(schema: &mut Value) {
 mod tests {
     use super::*;
 
+    fn shot(arguments: Value) -> Value {
+        json!({"id":1,"method":"tools/call","params":{"name":"browser_screenshot","arguments":arguments}})
+    }
+
+    #[test]
+    fn a_screenshot_filename_names_a_png_under_the_artifacts_folder_only() {
+        let mut call = shot(json!({"filename":"login.png","tab":"t1"}));
+        assert_eq!(screenshot_file(&mut call), Ok(Some("login.png".into())));
+        // Taken out: the app's browser only captures.
+        assert_eq!(call["params"]["arguments"], json!({"tab":"t1"}));
+        for path in [".nexus/artifacts/flow-1.png", "./.nexus/artifacts/flow-1.png"] {
+            assert_eq!(
+                screenshot_file(&mut shot(json!({"filename":path}))),
+                Ok(Some("flow-1.png".into()))
+            );
+        }
+        assert_eq!(screenshot_file(&mut shot(json!({}))), Ok(None));
+        assert_eq!(
+            screenshot_file(
+                &mut json!({"id":1,"method":"tools/call","params":{"name":"browser_read","arguments":{"filename":"a.png"}}})
+            ),
+            Ok(None)
+        );
+        for bad in [
+            json!("../x.png"),
+            json!("a/b.png"),
+            json!("/tmp/x.png"),
+            json!("C:\\x.png"),
+            json!("x.jpg"),
+            json!(".png"),
+            json!(".hidden.png"),
+            json!(3),
+        ] {
+            assert!(screenshot_file(&mut shot(json!({"filename":bad}))).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_saved_screenshot_is_written_and_named_in_the_answer() {
+        let root = std::env::temp_dir().join(format!("nexus-shot-{}", std::process::id()));
+        let reply = json!({"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"image","data":"iVBORw==","mimeType":"image/png"}]}});
+        let saved: Value =
+            serde_json::from_str(&save_screenshot(&reply.to_string(), "login.png", &root)).expect("json");
+        assert_eq!(
+            std::fs::read(root.join(".nexus/artifacts/login.png")).expect("the file"),
+            [0x89, b'P', b'N', b'G']
+        );
+        assert_eq!(saved["result"]["content"][0]["type"], "image");
+        assert_eq!(
+            saved["result"]["content"][1]["text"],
+            json!({"saved":".nexus/artifacts/login.png"}).to_string()
+        );
+        // No image (the browser refused): the answer says it was not saved.
+        let refused = json!({"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{}"}],"isError":true}});
+        let answer: Value = serde_json::from_str(&save_screenshot(&refused.to_string(), "x.png", &root)).expect("json");
+        assert!(
+            answer["result"]["content"][1]["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("not saved"))
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// `setPersonBudget`'s body as the contract writes it: a nullable string and a nullable number-or-string.
     #[test]
     fn gemini_schemas_take_one_type_per_property() {
@@ -205,5 +378,33 @@ mod tests {
             json!({"type": "integer", "nullable": true})
         );
         assert_eq!(body["name"], json!({"type": "string"}));
+    }
+
+    /// The ask goes with the run's credential and [`AGENT_LINK_TOOLS`], and its answer is the link or the app's reason.
+    #[test]
+    fn a_link_from_the_app_is_the_sockets_answer() {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        let app = std::thread::spawn(move || {
+            for reply in [
+                json!({"jsonrpc": "2.0", "id": 1, "result": {"id": "agl_1", "token": "nxo_1"}}),
+                json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32001, "message": "invalid"}}),
+            ] {
+                let (stream, _) = listener.accept().expect("accept");
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).expect("request");
+                let request: Value = serde_json::from_str(&line).expect("json");
+                assert_eq!(request["token"], "app_tok");
+                assert_eq!(request["tools"], AGENT_LINK_TOOLS);
+                assert_eq!(request["message"]["params"]["label"], "Nexus session in app");
+                writeln!(&stream, "{reply}").expect("reply");
+            }
+        });
+        let link = link_from_app(&address, "app_tok", "Nexus session in app").expect("the link");
+        assert_eq!(link, json!({"id": "agl_1", "token": "nxo_1"}));
+        let refused = link_from_app(&address, "app_tok", "Nexus session in app").expect_err("refused");
+        assert!(refused.to_string().contains("invalid"), "{refused}");
+        app.join().expect("fake app");
     }
 }

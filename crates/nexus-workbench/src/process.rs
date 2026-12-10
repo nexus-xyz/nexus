@@ -55,6 +55,9 @@ fn hide_console(command: &mut std::process::Command) {
     command.creation_flags(CREATE_NO_WINDOW);
 }
 
+mod temp_dir;
+pub(crate) use temp_dir::child_temp_dir;
+
 /// A child gets no window of its own outside Windows.
 #[cfg(not(windows))]
 fn hide_console(_: &mut std::process::Command) {}
