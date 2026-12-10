@@ -395,8 +395,9 @@ impl Workspace {
                             .max_w(px(self.chat_widths().composer))
                             .gap(px(8.))
                             // The composer's strip carries the where line under the box, as on Code's Home: "No
-                            // project" and where it runs (`composer_strip.rs`).
-                            .child(self.composer.element()),
+                            // project" and where it runs (`composer_strip.rs`). A classic box has it under it.
+                            .child(self.composer.element())
+                            .children(self.classic_where_line(true, palette, cx)),
                     )
                     .children(self.render_starters(palette, cx))
                     .when_some(self.notice.clone(), |column, notice| {
