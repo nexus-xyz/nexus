@@ -141,6 +141,8 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
 1. `nexus-desktop-ui` (`crates/nexus-desktop-ui`): done. No app state.
    It reads and writes its saved choices through the `Saved` trait (`saved.rs`), which `main` installs.
    `main.rs` names it `crate::ui`, so the app's paths did not change.
+   `motion` (the shared animations every feature folder draws with) joined it later, with the two things it took
+   from the app: `quiet_ink` and the crew `Mark`, both now in `palette.rs`.
 2. `nexus-desktop-services` (`crates/nexus-desktop-services`): done. No views.
    `main.rs` names it `crate::services` and re-exports its modules at their old paths (`crate::paths`, ...).
    It reads the app's version from `apps/desktop/Cargo.toml` in its `build.rs`, since the release bumps that file.
@@ -160,6 +162,9 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
    A feature tells the shell what the person asked through a typed event, as `CodeViewEvent` does
    (`code_view/transcript_view.rs`).
    Today `pages` has 35 files that use `crate::workspace` and `side` has 12.
+   - `nexus-desktop-web` (`crates/nexus-desktop-web`): done, the first one. Web views in CEF and the web host process.
+     `main.rs` names it `crate::web`. Its build script finds CEF's resources with the app's (`build/cef.rs`); the app's
+     keeps the rpath. Its stand-in pages for the app's tests sit behind its `test-support` feature.
 5. The binary keeps `main`, the windows, the tray and the thin `Workspace` shell.
 
 How each move ships:
