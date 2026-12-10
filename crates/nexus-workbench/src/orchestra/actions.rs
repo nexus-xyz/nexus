@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 
 use super::tools::result;
 use crate::Workbench;
-use crate::app_actions::{self, Action, Notice, Owned, Runs, Tier};
+use crate::app_actions::{self, Action, Owned, Runs, Tier};
 use crate::linked::{OrchCode, OrchError};
 
 pub const FIND: &str = "find_app_action";
@@ -97,8 +97,12 @@ fn run(workbench: &Workbench, caller: &str, args: &Map<String, Value>) -> Result
             _ => return Err(OrchError::new(OrchCode::BadInput, "token is the undo token.")),
         };
         let result = workbench.undo_app_action(token, Some(caller))?;
-        tell(workbench, caller, &title, action, &result, None);
+        workbench.tell_app_action(caller, &title, action, &result, None);
         return Ok(json!({"status": "done", "result": result}));
+    }
+    if action.tier == Tier::Confirm {
+        // The person answers on a card; the agent hears the answer as a message.
+        return workbench.ask_app_action(caller, action, args.clone());
     }
     let outcome = app_actions::run_store(workbench, &Owned::new(workbench), action, args)?;
     if action.tier == Tier::Read || outcome.undo.is_empty() {
@@ -106,18 +110,8 @@ fn run(workbench: &Workbench, caller: &str, args: &Map<String, Value>) -> Result
         return Ok(json!({"status": "done", "result": outcome.result}));
     }
     let token = workbench.keep_app_undo(caller, outcome.undo);
-    tell(workbench, caller, &title, action, &outcome.result, Some(token.clone()));
+    workbench.tell_app_action(caller, &title, action, &outcome.result, Some(token.clone()));
     Ok(json!({"status": "done", "result": outcome.result, "undo": token}))
-}
-
-/// Shows the person what session `caller` (titled `title`) did, with Undo when `undo` is given.
-fn tell(workbench: &Workbench, caller: &str, title: &str, action: &Action, result: &Value, undo: Option<String>) {
-    workbench.emit_app_action(Notice {
-        thread_id: caller.into(),
-        action: action.id.into(),
-        text: format!("“{title}” {}.", app_actions::done_text(action.id, result)),
-        undo,
-    });
 }
 
 /// The policy gate: the caller is in the signed-in organization, and only reads run in Plan mode. Answers the

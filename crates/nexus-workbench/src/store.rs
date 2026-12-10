@@ -1551,6 +1551,7 @@ impl Store {
                 waits_on: vec![],
                 pending_results: 0,
                 start_choices: vec![],
+                action_requests: vec![],
                 // The halt the chips read, from the row (an unknown value reads as "fault").
                 halt: row
                     .get::<_, Option<String>>(30)?
@@ -2299,6 +2300,7 @@ mod tests {
                 waits_on: vec![],
                 pending_results: 0,
                 start_choices: vec![],
+                action_requests: vec![],
                 halt: None,
                 crew_paused: false,
                 crew_tripped: false,
