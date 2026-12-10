@@ -96,6 +96,41 @@ fn a_new_sidebar_starts_with_the_folds_the_last_one_left(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn a_deleted_project_loses_its_kept_fold(cx: &mut TestAppContext) {
+    let _settings = IsolatedAppSettings::new();
+    cx.update(gpui_kit::init);
+    {
+        let (workspace, cx) = window(cx);
+        let sidebar = workspace.read_with(cx, |workspace, _| workspace.sidebar.view.clone());
+        sidebar.update(cx, |sidebar, cx| {
+            sidebar.fold_project("gone", true, cx);
+            sidebar.fold_project("kept", true, cx);
+            sidebar.project_show_all.insert("gone".into());
+            sidebar.forget_projects(&["gone".to_string()], cx);
+            assert!(!sidebar.project_fold_motion.contains_key("gone"));
+        });
+    }
+    let folds = Folds::load();
+    assert!(!folds.projects.contains("gone"), "no kept fold names a deleted project");
+    assert!(!folds.project_show_all.contains("gone"));
+    assert!(folds.projects.contains("kept"), "the other projects keep their folds");
+}
+
+#[gpui_kit::test]
+fn a_project_sprung_open_is_kept_open(cx: &mut TestAppContext) {
+    let _settings = IsolatedAppSettings::new();
+    cx.update(gpui_kit::init);
+    let (workspace, cx) = window(cx);
+    let sidebar = workspace.read_with(cx, |workspace, _| workspace.sidebar.view.clone());
+    sidebar.update(cx, |sidebar, cx| {
+        // A drag that springs a folded project open unfolds it as a click does, and the next start sees it open.
+        sidebar.fold_project("p", true, cx);
+        sidebar.set_project_fold("p", false, cx);
+    });
+    assert!(!Folds::load().projects.contains("p"));
+}
+
+#[gpui_kit::test]
 fn with_nothing_kept_the_sidebar_starts_open_and_unfolded(cx: &mut TestAppContext) {
     let _settings = IsolatedAppSettings::new();
     cx.update(gpui_kit::init);
