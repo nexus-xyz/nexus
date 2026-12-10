@@ -85,6 +85,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     tool_presentation: None,
     mcp_tool_name: Some(opencode_mcp::tool_name),
     mcp_tool_output: Some(opencode_mcp::tool_output),
+    tool_session_failure: None,
     wait_for_tool_kind: false,
     mcp_result_wrapper: Some("execute"),
     own_turn_quiet: Duration::from_secs(30),

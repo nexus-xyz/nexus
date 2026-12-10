@@ -917,3 +917,10 @@ _version: 2
 "New session on {machine}":
   es: "Nueva sesión en {machine}"
   pt-BR: "Nova sessão em {machine}"
+
+"Minimal composer":
+  es: "Compositor mínimo"
+  pt-BR: "Compositor mínimo"
+"One line to type in, with the project, model and usage under it. Off: the classic box with its toolbar.":
+  es: "Una línea para escribir, con el proyecto, el modelo y el uso debajo. Desactivado: el cuadro clásico con su barra de herramientas."
+  pt-BR: "Uma linha para digitar, com o projeto, o modelo e o uso abaixo. Desativado: a caixa clássica com sua barra de ferramentas."

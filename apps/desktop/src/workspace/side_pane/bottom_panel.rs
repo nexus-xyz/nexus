@@ -72,7 +72,7 @@ fn room(window: &Window) -> f32 {
 impl Workspace {
     pub(in crate::workspace) fn bottom_terminal(&self) -> Option<&Entity<TerminalSet>> {
         let (scope, key) = self.side.bottom.shown.as_ref()?;
-        if self.workbench_hidden() || self.side.scope.as_ref() != Some(scope) {
+        if !self.side.bottom_beta || self.workbench_hidden() || self.side.scope.as_ref() != Some(scope) {
             return None;
         }
         self.side.terminals.get(key).map(|(set, _)| set)
@@ -185,7 +185,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<(Entity<TerminalSet>, bool)> {
-        if self.workbench_hidden() {
+        if !self.side.bottom_beta || self.workbench_hidden() {
             return None;
         }
         let scope = self.side_scope(cx);
@@ -246,6 +246,9 @@ impl Workspace {
 
     /// View › Reset Layout: the project's saved layout goes, and the panel is as it starts: hidden, a third high.
     pub(crate) fn on_reset_layout(&mut self, _: &ResetLayout, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.side.bottom_beta {
+            return;
+        }
         let key = self.layout_key();
         if self.side.bottom.layouts.reset(&key) {
             self.save_bottom_layouts(cx);
@@ -299,7 +302,7 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.workbench_hidden() {
+        if !self.side.bottom_beta || self.workbench_hidden() {
             return None;
         }
         let shown = self.bottom_terminal().is_some();

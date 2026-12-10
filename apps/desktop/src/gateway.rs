@@ -3625,15 +3625,7 @@ mod tests {
     }
 }
 
-/// The HTTP method of a [`Gateway::request`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Verb {
-    Get,
-    Post,
-    Put,
-    Patch,
-    Delete,
-}
+pub use crate::services::gateway_call::Verb;
 
 /// The sign-in saved for `gateway`. `npm run measure` signs in with a key from its environment, in memory
 /// (`measure.rs`).
