@@ -18,7 +18,7 @@ use gpui_kit::*;
 
 use super::org_menu::OrgMenu;
 use super::search::{
-    ACTIONS, DEBOUNCE, Entry, Go, PER_GROUP, Row, Target, WORKBENCH, assistant_setting_rows, hint, hit_row, key_text,
+    DEBOUNCE, Entry, Go, PER_GROUP, Row, Target, app_keys, assistant_setting_rows, entries, hint, hit_row, key_text,
     keycaps, opens_web, score, scored, settings_rows, shortcut_rows,
 };
 use super::settings_registry::Visibility;
@@ -348,14 +348,13 @@ impl SearchPalette {
         let keys_of = |entry: &Entry| match entry.go {
             Go::NewChat if entry.title == "New session" && !new_keys.is_empty() => Some(new_keys.clone()),
             Go::ToggleSidebar => Some(toggle_keys.to_string()),
-            Go::Workbench(Command::Toggle) => Some(if cfg!(target_os = "macos") {
-                "⌥ ⌘ \\".to_string()
-            } else {
-                "Ctrl Alt \\".to_string()
-            }),
+            // The catalog names the shortcut; the keys are the person's (`key_bindings`).
+            Go::App(id) => app_keys(id),
             Go::Workbench(Command::Maximize) => Some("Ctrl Shift Enter".to_string()),
             _ => None,
         };
+        let workbench = entries("Workbench");
+        let actions = entries("Actions");
 
         let sessions = if scope.is_none() {
             self.source.sessions.clone()
@@ -395,16 +394,16 @@ impl SearchPalette {
             }
             if scope != Some('/') {
                 // New session and Toggle sidebar; the rest (Workbench, Keyboard shortcuts...) are found by typing.
-                let take = if scope == Some('>') { ACTIONS.len() } else { 2 };
+                let take = if scope == Some('>') { actions.len() } else { 2 };
                 rows.extend(
-                    ACTIONS
+                    actions
                         .iter()
                         .take(take)
                         .map(|entry| entry_row("Actions", entry, keys_of(entry))),
                 );
                 if scope == Some('>') {
                     rows.extend(
-                        WORKBENCH
+                        workbench
                             .iter()
                             .map(|entry| entry_row("Workbench", entry, keys_of(entry))),
                     );
@@ -461,8 +460,8 @@ impl SearchPalette {
                 found.first().map_or(0., |(best, _)| *best),
                 found.into_iter().map(|(_, row)| row).collect(),
             ));
-            groups.push(ranked(ACTIONS, "Actions"));
-            groups.push(ranked(WORKBENCH, "Workbench"));
+            groups.push(ranked(&actions, "Actions"));
+            groups.push(ranked(&workbench, "Workbench"));
             groups.push(scored(command_rows, &query));
             groups.push(scored(code_rows, &query));
             groups.push(scored(new_project_rows, &query));

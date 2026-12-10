@@ -31,7 +31,7 @@ use crate::code;
 use crate::gateway::SearchHit;
 use crate::pages::PageId;
 use crate::palette::Palette;
-use nexus_workbench::scripts;
+use nexus_workbench::{app_actions, scripts};
 
 /// Gateway is asked once typing pauses this long (`DEBOUNCE_MS`).
 pub(super) const DEBOUNCE: Duration = Duration::from_millis(120);
@@ -80,6 +80,8 @@ pub(super) enum Go {
     Shortcuts,
     /// The organizations (the `@` scope).
     Orgs,
+    /// An action of the catalog (`nexus_workbench::app_actions`), by its id, as an agent runs it.
+    App(&'static str),
 }
 
 const PAGES: &[Entry] = &[
@@ -229,15 +231,9 @@ pub(super) const ACTIONS: &[Entry] = &[
     ),
 ];
 
-/// The Workbench's commands, as Cursor's panel commands.
-pub(super) const WORKBENCH: &[Entry] = &[
-    entry(
-        "Toggle workbench",
-        None,
-        "workbench side pane panel show hide",
-        Lucide::PanelRight,
-        Go::Workbench(Command::Toggle),
-    ),
+/// The Workbench's commands, as Cursor's panel commands. Toggle workbench is the catalog's (`side_pane.toggle`):
+/// [`entries`] puts it first.
+const WORKBENCH: &[Entry] = &[
     entry(
         "New terminal",
         None,
@@ -281,6 +277,50 @@ pub(super) const WORKBENCH: &[Entry] = &[
         Go::Workbench(Command::ResetLayout),
     ),
 ];
+
+/// The palette groups the catalog's rows may join, with the rows only the palette has.
+pub(super) const GROUPS: [(&str, &[Entry]); 2] = [("Actions", ACTIONS), ("Workbench", WORKBENCH)];
+
+/// Group `group`'s rows: the catalog's actions that run as they are first (`app_actions::bare`), then the palette's
+/// own. A new catalog action with a palette title shows here with no other change.
+pub(super) fn entries(group: &str) -> Vec<Entry> {
+    let own = GROUPS
+        .iter()
+        .find(|(name, _)| *name == group)
+        .map_or(&[][..], |(_, own)| *own);
+    app_actions::bare()
+        .filter(|(_, ui)| ui.group == group)
+        .map(|(action, ui)| entry(ui.title, None, ui.keywords, app_icon(action.id), Go::App(action.id)))
+        .chain(own.iter().copied())
+        .collect()
+}
+
+/// A catalog action's icon in the palette.
+fn app_icon(id: &str) -> Lucide {
+    match id {
+        "side_pane.toggle" => Lucide::PanelRight,
+        "session.archive" => Lucide::Archive,
+        "session.restore" => Lucide::ArchiveRestore,
+        "session.pin" | "project.pin" => Lucide::Pin,
+        "session.rename" => Lucide::Pencil,
+        "session.snooze" => Lucide::AlarmClock,
+        "session.delete" => Lucide::Trash,
+        _ => Lucide::SquareTerminal,
+    }
+}
+
+/// A catalog action's palette title, else its id.
+pub(super) fn app_title(id: &'static str) -> &'static str {
+    app_actions::action(id)
+        .and_then(|action| action.ui)
+        .map_or(id, |ui| ui.title)
+}
+
+/// The keys of the shortcut that runs catalog action `id`, as the person has them; None when it has none.
+pub(super) fn app_keys(id: &str) -> Option<String> {
+    let shortcut = app_actions::action(id)?.ui?.shortcut?;
+    crate::key_bindings::keystroke(shortcut).map(|keys| crate::shortcut_label::keys(&keys).join(" "))
+}
 
 const fn entry(title: &'static str, sub: Option<&'static str>, keywords: &'static str, icon: Lucide, go: Go) -> Entry {
     Entry {
@@ -507,6 +547,12 @@ impl Workspace {
             keys: None,
             target: Target::Session(action),
         };
+        // A row the catalog has: its title, and the keys of the shortcut that runs it. The window's own flow runs it
+        // (a cloud session ends with its machine; a delete asks in the menu), so the target stays the menu's.
+        let app_row = |icon: Lucide, id: &'static str, action: SessionAction| Row {
+            keys: app_keys(id).map(Into::into),
+            ..row(icon, app_title(id), action)
+        };
         match &self.view {
             View::Code(open) => {
                 let Some(session) = self.session_by_id(&open.id) else {
@@ -518,7 +564,7 @@ impl Workspace {
                         keys: Some(if cfg!(target_os = "macos") { "⌘ F" } else { "Ctrl F" }.into()),
                         ..row(Lucide::Search, "Find in the session", SessionAction::Find)
                     },
-                    row(Lucide::Pencil, "Rename session", SessionAction::Rename),
+                    app_row(Lucide::Pencil, "session.rename", SessionAction::Rename),
                 ];
                 if super::project_files::offered(session.machine.as_deref()) {
                     for (title, key, action) in [
@@ -548,17 +594,13 @@ impl Workspace {
                     rows.push(if session.pinned {
                         row(Lucide::PinOff, "Unpin session", SessionAction::Pin(false))
                     } else {
-                        row(Lucide::Pin, "Pin session to the top", SessionAction::Pin(true))
+                        app_row(Lucide::Pin, "session.pin", SessionAction::Pin(true))
                     });
                 }
                 rows.push(if session.archived {
-                    row(
-                        Lucide::ArchiveRestore,
-                        "Restore session from the archive",
-                        SessionAction::Archive(false),
-                    )
+                    app_row(Lucide::ArchiveRestore, "session.restore", SessionAction::Archive(false))
                 } else {
-                    row(Lucide::Archive, "Archive session", SessionAction::Archive(true))
+                    app_row(Lucide::Archive, "session.archive", SessionAction::Archive(true))
                 });
                 if session.snoozed_until.is_some_and(|until| until > now) {
                     rows.push(row(Lucide::AlarmClockOff, "Unsnooze session", SessionAction::Unsnooze));
@@ -585,7 +627,7 @@ impl Workspace {
                         SessionAction::CopyBranch(branch),
                     ));
                 }
-                rows.push(row(Lucide::Trash, "Delete session…", SessionAction::Delete));
+                rows.push(app_row(Lucide::Trash, "session.delete", SessionAction::Delete));
                 rows
             }
             // "This chat": Share, Find and Copy first, the three the default list shows.
@@ -699,7 +741,7 @@ impl Workspace {
             let (icon, title) = if project.pinned {
                 (Lucide::PinOff, "Unpin project")
             } else {
-                (Lucide::Pin, "Pin project")
+                (Lucide::Pin, app_title("project.pin"))
             };
             rows.push(row(
                 icon,
