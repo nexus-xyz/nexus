@@ -787,7 +787,7 @@ impl WebView {
         // opened ahead opaque, so a clear one never takes one.
         let ready = match (&retained, &opened, startup) {
             (None, None, Some(startup))
-                if browser.is_none() && profile.is_none() && !document && !clear && !cfg!(test) =>
+                if browser.is_none() && profile.is_none() && !document && !clear && !cfg!(any(test, feature = "test-support")) =>
             {
                 client::take_ready(startup)
             }
@@ -974,7 +974,7 @@ impl WebView {
     /// Open the page in its engine, at the size and scale last laid out.
     fn start(&mut self) {
         // Tests drive the view without an engine (`mouse` records what it would send).
-        if cfg!(test) {
+        if cfg!(any(test, feature = "test-support")) {
             return;
         }
         // `NEXUS_WEB_SELFTEST=surface`: stripes instead of a page (`selftest.rs`).

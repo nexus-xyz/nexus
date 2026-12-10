@@ -32,7 +32,7 @@ pub(super) fn placed(placed: Placed) {
 
 /// Prepare after an explicit request, such as entering the artifact list. Repeated intent refreshes its lease.
 pub fn prepare(startup: Startup, window: &Window, cx: &App) {
-    if servo::chosen() || cfg!(test) {
+    if servo::chosen() || cfg!(any(test, feature = "test-support")) {
         return;
     }
     let placed = placement(window, cx);
@@ -52,7 +52,7 @@ pub fn prepare_on_hover_then(
     let placed = placement(window, cx);
     let executor = cx.background_executor().clone();
     super::dwell::after_dwell(hovered, cx, move || {
-        if !servo::chosen() && !cfg!(test) {
+        if !servo::chosen() && !cfg!(any(test, feature = "test-support")) {
             executor
                 .spawn(async move { client::prepare(startup, startup_messages(startup), placed) })
                 .detach();
