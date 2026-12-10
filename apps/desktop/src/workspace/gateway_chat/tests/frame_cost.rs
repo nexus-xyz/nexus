@@ -13,9 +13,22 @@ const TOKENS: usize = 200;
 #[gpui_kit::test]
 #[ignore = "a measurement, not a check"]
 fn frame_cost_streaming_200_tokens(cx: &mut TestAppContext) {
+    streaming(cx, false);
+}
+
+/// The same with motion reduced: the activity pill's dot holds still, so it does not draw the composer on its own
+/// clock, and a token's frame keeps the composer cached (`composer_cache.rs`).
+#[gpui_kit::test]
+#[ignore = "a measurement, not a check"]
+fn frame_cost_streaming_200_tokens_still(cx: &mut TestAppContext) {
+    streaming(cx, true);
+}
+
+fn streaming(cx: &mut TestAppContext, still: bool) {
     let _agents = crate::code_run::fixture_agents(vec![]);
     let probe = Probe::new();
     let (workspace, cx) = fixture(cx, &probe);
+    cx.update(|_, cx| cx.set_reduce_motion(still));
     workspace.update(cx, |workspace, cx| {
         let entries = (1..=HISTORY)
             .map(|id| {
@@ -51,7 +64,8 @@ fn frame_cost_streaming_200_tokens(cx: &mut TestAppContext) {
     frames_us.sort_unstable();
     let total: u128 = frames_us.iter().sum();
     println!(
-        "frame_cost streaming {TOKENS} tokens: {:.1} ms in all, p50 {:.2} ms, p95 {:.2} ms a token; {summary}",
+        "frame_cost streaming {TOKENS} tokens{}: {:.1} ms in all, p50 {:.2} ms, p95 {:.2} ms a token; {summary}",
+        if still { ", motion reduced" } else { "" },
         total as f64 / 1000.0,
         frames_us[TOKENS / 2] as f64 / 1000.0,
         frames_us[TOKENS * 95 / 100] as f64 / 1000.0,
