@@ -431,7 +431,9 @@ impl Workspace {
                         .child(if self.chat_editing() {
                             super::message_editor::quiet(self.composer.element())
                         } else {
-                            self.composer.element()
+                            // Cached on a frame where it did not change: a streamed token draws only the
+                            // transcript and the column around it (`composer_cache.rs`).
+                            self.composer.cached_element()
                         });
                     self.floating_dock(dock, palette, cx)
                 }),
