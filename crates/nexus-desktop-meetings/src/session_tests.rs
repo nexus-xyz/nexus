@@ -250,7 +250,7 @@ async fn a_refused_create_fails_and_opens_no_stream() {
 #[tokio::test(start_paused = true)]
 async fn another_member_capturing_the_event_shows_their_name() {
     let fake = FakeGateway::on();
-    fake.captured_by("evt_1", "Ana");
+    fake.captured_by("evt_1", Some("Ana"));
     let mut create = untitled_create("Daily");
     create.calendar = Some(nexus_client::meetings::CalendarEvent {
         connector: "google-calendar".into(),
@@ -433,4 +433,55 @@ fn a_plan_takes_the_events_title_end_and_the_gateways_limit() {
     let by_hand = Plan::new(None, "Design review", 60, now);
     assert_eq!((by_hand.title(), by_hand.event_ends_in), ("Design review", None));
     assert_eq!(by_hand.create.calendar, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_organization_turning_meetings_off_mid_capture_stops_and_ends_it() {
+    let rig = recording().await;
+    say(&rig, Channel::Mic, 0, "Before the switch.");
+    settle().await;
+    rig.fake.set_policy_off(true);
+    wait(HEARTBEAT_EVERY).await;
+    // Heartbeats and turns are refused (403), the end is not: the meeting ends as stopped, and the streams close.
+    assert!(matches!(
+        state(&rig),
+        State::Ended {
+            ending: Ending::Stopped(StopReason::Stopped),
+            ..
+        }
+    ));
+    assert!(!rig.streams.is_open());
+    assert_eq!(
+        meeting_state(&rig),
+        (MeetingState::Ended, Some(EndReason::Stopped), false)
+    );
+    // The turns post (every 5 s) or the heartbeat (every 30 s) meets the 403 first, whichever comes first.
+    let refused = rig.fake.calls().into_iter().find(|(_, _, status)| *status == 403);
+    assert!(
+        refused.is_some_and(|(_, path, _)| path.ends_with("/turns") || path.ends_with("/heartbeat")),
+        "{:?}",
+        rig.fake.calls()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_members_capture_without_a_name_still_says_someone_takes_notes() {
+    let fake = FakeGateway::on();
+    fake.captured_by("evt_1", None);
+    let mut create = untitled_create("Daily");
+    create.calendar = Some(nexus_client::meetings::CalendarEvent {
+        connector: "google-calendar".into(),
+        event_id: "evt_1".into(),
+        series_key: Some("evt_1".into()),
+        starts_at: None,
+        ends_at: None,
+        meeting_url: None,
+    });
+    let rig = rig_with(fake, Plan { create, ..plan() }).await;
+    assert_eq!(
+        state(&rig),
+        State::Failed {
+            failure: Failure::OtherRecorder(ANOTHER_MEMBER.into())
+        }
+    );
 }

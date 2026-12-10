@@ -9,6 +9,9 @@
 //!
 //! - Show meetings only when [`STATUS`] answers 200 with `enabled: true`. Any other answer means off.
 //! - Every route mounts while the feature is off, and answers 503 `meetings_disabled`.
+//! - Every error is `{"error": {"message", "type", "code"}}`. Branch on `code` ([`MeetingError`]).
+//! - A create answers 201 for a new capture, and 200 with `created: false` when another member captures the event.
+//! - A request body is at most [`MAX_BODY_BYTES`]; a field a body type does not name is refused.
 //! - Post finished turns every [`TURNS_EVERY_SECONDS`], 1 to [`MAX_TURNS_PER_POST`] at a time. A post counts as a
 //!   heartbeat. A turn's `seq` is the client's own number, from 0, across both channels; a resent turn is skipped.
 //! - A meeting with no heartbeat for `heartbeatTimeoutSeconds` ends by itself, marked partial.
@@ -28,6 +31,8 @@ pub const MEETINGS: &str = "/v1/meetings";
 pub const TURNS_EVERY_SECONDS: u64 = 5;
 /// The most turns one post carries.
 pub const MAX_TURNS_PER_POST: usize = 200;
+/// The largest request body the Gateway reads (413 `request_too_large` above it).
+pub const MAX_BODY_BYTES: usize = 1_000_000;
 /// The longest turn text, in characters.
 pub const MAX_TURN_CHARS: usize = 10_000;
 /// The longest title, in characters.
@@ -208,12 +213,12 @@ pub enum EndReason {
     NoHeartbeat,
 }
 
-/// Who records a meeting.
+/// Who records a meeting. The Gateway may not know their name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Recorder {
     pub user_id: String,
-    pub name: String,
+    pub name: Option<String>,
 }
 
 /// A meeting, with the fields a capturing client reads. Gateway sends more; they are ignored.

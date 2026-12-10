@@ -18,6 +18,7 @@ fn answer() -> Value {
                 { "email": "guest@example.org", "response_status": "accepted" },
             ],
             "hangout_link": "https://meet.example/abc",
+            "recurring_event_id": "abc", "ical_uid": "abc@google.com",
         },
         { "id": "holiday", "summary": "Holiday", "start": { "date": "2026-12-10" }, "end": { "date": "2026-12-11" } },
         "not an event",
@@ -44,22 +45,40 @@ fn the_request_asks_for_a_window_around_now() {
 }
 
 #[test]
-fn an_instance_id_names_its_series_and_recurring_event_id_wins() {
-    let event = |id: &str, recurring: Option<&str>| Item {
-        id: id.into(),
-        recurring_event_id: recurring.map(String::from),
+fn a_recurring_instance_is_keyed_by_its_series_id_not_its_event_id() {
+    // As the connector answers an instance: Google names its series in `recurring_event_id`.
+    let google = &read(&json!({ "events": [ {
+        "id": "5qv3k0f1_20261211T150000Z", "summary": "Daily",
+        "start": { "date_time": "2026-12-11T15:00:00Z" }, "end": { "date_time": "2026-12-11T15:15:00Z" },
+        "recurring_event_id": "5qv3k0f1", "ical_uid": "5qv3k0f1@google.com",
+    } ] }))[0];
+    assert_eq!(google.series_key().as_deref(), Some("5qv3k0f1"));
+    assert_eq!(
+        google.create().calendar.expect("the event").series_key.as_deref(),
+        Some("5qv3k0f1")
+    );
+    // Outlook names it in `series_master_id`.
+    let outlook = &read(&json!({ "events": [ {
+        "id": "AAMkAGI2TG93AAA=", "series_master_id": "AAMkAGI2TG92AAA=", "ical_uid": "040000008200E00074C5B7",
+    } ] }))[0];
+    assert_eq!(outlook.series_key().as_deref(), Some("AAMkAGI2TG92AAA="));
+}
+
+#[test]
+fn a_one_off_event_is_its_own_series() {
+    let one_off = Item {
+        id: "evt_once".into(),
         ..Item::default()
     };
-    assert_eq!(event("abc_20261210T150000Z", None).series_key().as_deref(), Some("abc"));
-    assert_eq!(event("abc_20261210", None).series_key().as_deref(), Some("abc"));
-    assert_eq!(event("abc_def", None).series_key(), None);
-    assert_eq!(event("abc", None).series_key(), None);
-    assert_eq!(event("_20261210", None).series_key(), None);
-    assert_eq!(event("abc_20261210T1500Z", None).series_key(), None);
-    assert_eq!(
-        event("abc_20261210T150000Z", Some("series")).series_key().as_deref(),
-        Some("series")
-    );
+    assert_eq!(one_off.series_key().as_deref(), Some("evt_once"));
+    // An instance-looking id is not parsed: only the connector's series id makes a series.
+    let empty_series = Item {
+        id: "abc_20261210T150000Z".into(),
+        recurring_event_id: Some(String::new()),
+        ..Item::default()
+    };
+    assert_eq!(empty_series.series_key().as_deref(), Some("abc_20261210T150000Z"));
+    assert_eq!(Item::default().series_key(), None);
 }
 
 #[test]

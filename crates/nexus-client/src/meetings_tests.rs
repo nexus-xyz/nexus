@@ -74,7 +74,7 @@ fn created_is_a_meeting_plus_whether_this_call_made_it() {
     let created: MeetingCreated = serde_json::from_value(body).expect("reads");
     assert!(!created.created);
     assert!(!created.meeting.mine);
-    assert_eq!(created.meeting.recorder.name, "Ana");
+    assert_eq!(created.meeting.recorder.name.as_deref(), Some("Ana"));
     assert_eq!(created.meeting.state, MeetingState::Recording);
 }
 
@@ -109,4 +109,16 @@ fn a_meeting_token_asks_for_one_channel_of_one_meeting() {
         serde_json::to_value(MeetingVoiceToken::new("mtg_x", Channel::Mic)).expect("writes"),
         json!({ "purpose": "meeting", "channel": "mic", "meetingId": "mtg_x" })
     );
+}
+
+#[test]
+fn a_recorder_without_a_name_still_reads() {
+    let meeting: Meeting = serde_json::from_value(json!({
+        "id": "mtg_0123456789ab", "title": "Daily", "state": "ended", "recorder": { "userId": "usr_x", "name": null },
+        "mine": false, "startedAt": "2026-12-10T15:01:00.000Z", "endedAt": null, "endReason": "no_heartbeat",
+        "partial": true,
+    }))
+    .expect("reads");
+    assert_eq!(meeting.recorder.name, None);
+    assert_eq!(meeting.end_reason, Some(EndReason::NoHeartbeat));
 }

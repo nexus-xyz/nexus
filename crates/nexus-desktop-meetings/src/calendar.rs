@@ -1,9 +1,9 @@
 //! The person's calendar, read through the Gateway's `google-calendar` connector, as far as a capture needs it: the
 //! event that starts now, its series, and the meeting a capture creates for it. Plain rules, no network.
 //!
-//! The connector answers `{ events: [..] }`, each recurring event as its instances. An instance's id is the series'
-//! id, `_`, and its start (`abc_20261210T150000Z`, or `abc_20261210` all day). That prefix is the series key until the
-//! connector sends `recurring_event_id`, which then wins.
+//! The connector answers `{ events: [..] }`, each recurring event as its instances. Each instance names its series:
+//! `recurring_event_id` (Google) or `series_master_id` (Outlook). That id is the series key; a one-off event, which
+//! names none, is its own series, keyed by its event id.
 
 use std::collections::HashSet;
 
@@ -43,6 +43,8 @@ pub struct Item {
     pub hangout_link: Option<String>,
     #[serde(default)]
     pub recurring_event_id: Option<String>,
+    #[serde(default)]
+    pub series_master_id: Option<String>,
 }
 
 /// When an event starts or ends: a time with its offset, or a date for an all-day event.
@@ -95,13 +97,6 @@ fn instant(when: Option<&When>) -> Option<DateTime<Utc>> {
         .map(|time| time.with_timezone(&Utc))
 }
 
-/// Whether `suffix` is the start a recurring instance's id ends with.
-fn instance_start(suffix: &str) -> bool {
-    let (date, time) = suffix.split_once('T').unwrap_or((suffix, ""));
-    let digits = |text: &str, len: usize| text.len() == len && text.bytes().all(|byte| byte.is_ascii_digit());
-    digits(date, 8) && (time.is_empty() || time.strip_suffix('Z').is_some_and(|time| digits(time, 6)))
-}
-
 impl Item {
     pub fn starts(&self) -> Option<DateTime<Utc>> {
         instant(self.start.as_ref())
@@ -116,13 +111,15 @@ impl Item {
         title(self.summary.as_deref().unwrap_or(""))
     }
 
-    /// What every meeting of this event's series shares, or none for a single event.
+    /// What every meeting of this event's series shares: the connector's series id, or the event's own id for a
+    /// one-off event.
     pub fn series_key(&self) -> Option<String> {
-        if let Some(series) = self.recurring_event_id.as_deref().filter(|id| !id.is_empty()) {
-            return Some(series.into());
-        }
-        let (series, suffix) = self.id.rsplit_once('_')?;
-        (!series.is_empty() && instance_start(suffix)).then(|| series.into())
+        [&self.recurring_event_id, &self.series_master_id]
+            .into_iter()
+            .flatten()
+            .find(|series| !series.is_empty())
+            .or(Some(&self.id).filter(|id| !id.is_empty()))
+            .cloned()
     }
 
     fn declined_by(&self, email: &str) -> bool {

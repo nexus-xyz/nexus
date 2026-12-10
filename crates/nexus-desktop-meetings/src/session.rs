@@ -191,6 +191,14 @@ fn gone(error: &ApiError) -> bool {
     error.is(MeetingError::NotRecording) || error.is(MeetingError::NotFound)
 }
 
+/// The organization turned meetings off mid-capture: heartbeats and turns are refused, but the end still works.
+fn policy_off(error: &ApiError) -> bool {
+    error.is(MeetingError::PolicyOff)
+}
+
+/// Who another member's capture names; the Gateway may not know their name.
+pub const ANOTHER_MEMBER: &str = "Another member";
+
 impl Driver {
     fn new(
         api: Arc<dyn MeetingsApi>,
@@ -396,7 +404,8 @@ impl Driver {
                 self.apply(Event::Created(started)).await;
             }
             Done::Created(Ok(created)) => {
-                let failure = Failure::OtherRecorder(created.meeting.recorder.name);
+                let name = created.meeting.recorder.name.unwrap_or_else(|| ANOTHER_MEMBER.into());
+                let failure = Failure::OtherRecorder(name);
                 self.apply(Event::CreateFailed(failure)).await;
             }
             Done::Created(Err(error)) => self.apply(Event::CreateFailed(create_failure(error))).await,
@@ -415,10 +424,15 @@ impl Driver {
                         self.turns.forget();
                         self.apply(Event::NotRecording).await;
                     }
+                    Err(error) if policy_off(&error) => {
+                        self.turns.forget();
+                        self.apply(Event::Stop(StopReason::Stopped)).await;
+                    }
                     Err(error) => log::info!("meeting capture: turns wait for the network ({error:?})"),
                 }
             }
             Done::Beat(Err(error)) if gone(&error) => self.apply(Event::NotRecording).await,
+            Done::Beat(Err(error)) if policy_off(&error) => self.apply(Event::Stop(StopReason::Stopped)).await,
             Done::Beat(_) | Done::Unwanted => {}
         }
     }

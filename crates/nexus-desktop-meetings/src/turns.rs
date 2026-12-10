@@ -2,12 +2,12 @@
 //! takes it, and is gone if the app quits first.
 //!
 //! Each turn gets the next `seq`, from 0, across both channels. A post sends the oldest turns, at most
-//! [`MAX_TURNS_PER_POST`]; only an answered post removes them, so a post lost to the network is sent again, and the
+//! [`MAX_TURNS_PER_POST`] and within the Gateway's body limit; only an answered post removes them, so a post lost to the network is sent again, and the
 //! Gateway skips a turn it already has.
 
 use std::collections::VecDeque;
 
-use nexus_client::meetings::{Channel, MAX_TURN_CHARS, MAX_TURNS_PER_POST, Turn};
+use nexus_client::meetings::{Channel, MAX_BODY_BYTES, MAX_TURN_CHARS, MAX_TURNS_PER_POST, Turn};
 
 /// The longest speaker label the Gateway takes.
 pub const MAX_SPEAKER_CHARS: usize = 32;
@@ -50,9 +50,20 @@ impl Turns {
         self.next_seq += 1;
     }
 
-    /// The oldest turns, for one post. They stay until [`Turns::sent`].
+    /// The oldest turns, for one post: at most [`MAX_TURNS_PER_POST`], and a body within [`MAX_BODY_BYTES`]. They
+    /// stay until [`Turns::sent`].
     pub fn batch(&self) -> Vec<Turn> {
-        self.pending.iter().take(MAX_TURNS_PER_POST).cloned().collect()
+        // `{"turns":[` and `]}`, then each turn and its comma.
+        let mut bytes = 13;
+        let mut batch = Vec::new();
+        for turn in self.pending.iter().take(MAX_TURNS_PER_POST) {
+            bytes += serde_json::to_vec(turn).map_or(MAX_BODY_BYTES, |json| json.len()) + 1;
+            if bytes > MAX_BODY_BYTES && !batch.is_empty() {
+                break;
+            }
+            batch.push(turn.clone());
+        }
+        batch
     }
 
     /// The Gateway took the first `count` turns.
@@ -112,6 +123,24 @@ mod tests {
         assert_eq!(rest[0].seq, MAX_TURNS_PER_POST as u64);
         turns.sent(99);
         assert!(turns.is_empty());
+    }
+
+    #[test]
+    fn a_batch_of_long_turns_stays_within_the_gateways_body_limit() {
+        let mut turns = Turns::default();
+        for _ in 0..MAX_TURNS_PER_POST {
+            turns.push(heard(Channel::System, &"é".repeat(MAX_TURN_CHARS)));
+        }
+        let batch = turns.batch();
+        let body = serde_json::to_vec(&nexus_client::meetings::AppendTurns { turns: batch.clone() }).expect("JSON");
+        assert!(body.len() <= MAX_BODY_BYTES, "{} bytes", body.len());
+        assert!(batch.len() < MAX_TURNS_PER_POST && !batch.is_empty());
+        turns.sent(batch.len());
+        assert_eq!(
+            turns.batch()[0].seq,
+            batch.len() as u64,
+            "the rest goes in the next post"
+        );
     }
 
     #[test]

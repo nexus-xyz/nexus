@@ -1,5 +1,7 @@
-//! What a capture asks of the Gateway, behind a trait: the app's signed-in client in the app ([`Gateway`]), the fake
-//! Gateway in tests (`fake.rs`).
+//! What a capture asks of the Gateway, behind a trait. [`Gateway`] holds every path, body and answer; it sends them
+//! through a [`Transport`]: the app's signed-in client in the app, the fake Gateway in tests (`fake.rs`), which answers
+//! in the Gateway's statuses and error envelope (`{"error": {"message", "type", "code"}}`). So the tests run the same
+//! requests and the same reading of each answer as the app.
 
 use std::sync::Arc;
 
@@ -45,15 +47,55 @@ pub trait MeetingsApi: Send + Sync + 'static {
     fn calendar_events(&self, body: Value) -> Answer<Value>;
 }
 
-/// The Gateway through the app's signed-in client.
+/// The HTTP methods the meeting calls use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Post,
+}
+
+/// Sends one call: a 2xx answer's JSON body (`{}` when empty), or the Gateway's error with its status and `code`.
+pub trait Transport: Send + Sync + 'static {
+    fn send(&self, method: Method, path: String, body: Value)
+    -> BoxFuture<'static, Result<Value, nexus_client::Error>>;
+}
+
+impl Transport for nexus_client::Client {
+    fn send(
+        &self,
+        method: Method,
+        path: String,
+        body: Value,
+    ) -> BoxFuture<'static, Result<Value, nexus_client::Error>> {
+        let client = self.clone();
+        Box::pin(async move {
+            match method {
+                Method::Get => client.get(&path).await,
+                Method::Post => client.post(&path, body).await,
+            }
+        })
+    }
+}
+
+/// The Gateway's meeting routes over a [`Transport`].
 #[derive(Clone)]
 pub struct Gateway {
-    client: nexus_client::Client,
+    transport: Arc<dyn Transport>,
 }
 
 impl Gateway {
+    /// Through the app's signed-in client.
     pub fn shared(client: nexus_client::Client) -> Arc<dyn MeetingsApi> {
-        Arc::new(Gateway { client })
+        Gateway::over(Arc::new(client))
+    }
+
+    pub fn over(transport: Arc<dyn Transport>) -> Arc<dyn MeetingsApi> {
+        Arc::new(Gateway { transport })
+    }
+
+    fn call<T: DeserializeOwned + Send + 'static>(&self, method: Method, path: String, body: Value) -> Answer<T> {
+        let sent = self.transport.send(method, path, body);
+        Box::pin(async move { typed(sent.await) })
     }
 }
 
@@ -79,43 +121,38 @@ fn body(value: impl serde::Serialize) -> Value {
 
 impl MeetingsApi for Gateway {
     fn status(&self) -> Answer<MeetingsStatus> {
-        let client = self.client.clone();
-        Box::pin(async move { typed(client.get(meetings::STATUS).await) })
+        self.call(Method::Get, meetings::STATUS.into(), Value::Null)
     }
 
+    /// 201 with `created: true` for a new capture, 200 with `created: false` when another member captures the event.
     fn create(&self, create: CreateMeeting) -> Answer<MeetingCreated> {
-        let client = self.client.clone();
-        Box::pin(async move { typed(client.post(meetings::MEETINGS, body(create)).await) })
+        self.call(Method::Post, meetings::MEETINGS.into(), body(create))
     }
 
+    /// The route takes no body; `{}` reads as none.
     fn heartbeat(&self, id: &str) -> Answer<MeetingHeartbeat> {
-        let (client, path) = (self.client.clone(), meetings::heartbeat(id));
-        Box::pin(async move { typed(client.post(&path, json!({})).await) })
+        self.call(Method::Post, meetings::heartbeat(id), json!({}))
     }
 
     fn turns(&self, id: &str, turns: Vec<Turn>) -> Answer<TurnsAppended> {
-        let (client, path) = (self.client.clone(), meetings::turns(id));
-        Box::pin(async move { typed(client.post(&path, body(AppendTurns { turns })).await) })
+        self.call(Method::Post, meetings::turns(id), body(AppendTurns { turns }))
     }
 
     fn end(&self, id: &str, reason: StopReason) -> Answer<Meeting> {
-        let (client, path) = (self.client.clone(), meetings::end(id));
-        Box::pin(async move { typed(client.post(&path, body(EndMeeting { reason })).await) })
+        self.call(Method::Post, meetings::end(id), body(EndMeeting { reason }))
     }
 
     fn series(&self, key: &str) -> Answer<SeriesSettings> {
-        let (client, path) = (self.client.clone(), meetings::series(key));
-        Box::pin(async move { typed(client.get(&path).await) })
+        self.call(Method::Get, meetings::series(key), Value::Null)
     }
 
     fn voice_socket(&self, id: &str, channel: Channel) -> Answer<String> {
-        let client = self.client.clone();
         let ask = body(MeetingVoiceToken::new(id, channel));
+        let sent = self
+            .transport
+            .send(Method::Post, nexus_client::chat::VOICE_SOCKET.into(), ask);
         Box::pin(async move {
-            let token = client
-                .post(nexus_client::chat::VOICE_SOCKET, ask)
-                .await
-                .map_err(error)?;
+            let token = sent.await.map_err(error)?;
             token
                 .get("url")
                 .and_then(Value::as_str)
@@ -125,13 +162,9 @@ impl MeetingsApi for Gateway {
     }
 
     fn calendar_events(&self, ask: Value) -> Answer<Value> {
-        let client = self.client.clone();
-        Box::pin(async move {
-            client
-                .post(nexus_client::connectors::GOOGLE_CALENDAR_EVENTS_READ, ask)
-                .await
-                .map_err(error)
-        })
+        let path = nexus_client::connectors::GOOGLE_CALENDAR_EVENTS_READ.into();
+        let sent = self.transport.send(Method::Post, path, ask);
+        Box::pin(async move { sent.await.map_err(error) })
     }
 }
 
