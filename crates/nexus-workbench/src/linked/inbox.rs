@@ -373,7 +373,7 @@ impl Workbench {
     }
 
     /// A delivery no turn took: its messages wait again, and the row that carried them reads as not sent.
-    fn undeliver(&self, thread_id: &str, ids: &[i64]) -> crate::Result<()> {
+    pub(crate) fn undeliver(&self, thread_id: &str, ids: &[i64]) -> crate::Result<()> {
         self.append_atomic(|store| {
             let at = now_ms();
             let mut events = Vec::new();
@@ -401,26 +401,6 @@ impl Workbench {
                 events.push(store.append(thread_id, at, &WbEvent::QueueCancel { seq })?);
             }
             Ok(((), events))
-        })
-    }
-
-    /// A steer carried message `id` to its running recipient as row `seq`: it is delivered.
-    pub(crate) fn inbox_steered(&self, thread_id: &str, id: InboxId, seq: i64) -> crate::Result<()> {
-        self.append_atomic(|store| {
-            if !store.inbox_set_state(id.0, InboxStatus::Pending, InboxStatus::Delivered, None, Some(seq))? {
-                return Ok(((), Vec::new()));
-            }
-            let state = store.append(
-                thread_id,
-                now_ms(),
-                &WbEvent::InboxState {
-                    inbox_id: id.0,
-                    state: InboxStatus::Delivered,
-                    reason: None,
-                    delivered_seq: Some(seq),
-                },
-            )?;
-            Ok(((), vec![state]))
         })
     }
 
