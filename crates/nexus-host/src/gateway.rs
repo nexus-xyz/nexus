@@ -15,7 +15,10 @@ use nexus_client::agents;
 use nexus_client::commit_trailer::{self, Surface};
 use nexus_client::{Client, ClientOptions};
 use nexus_workbench::agent_launch::gateway::{HostSetup, Placement, Start};
-use nexus_workbench::agent_launch::{AutoContext, Catalog, LocalLaunch, admit_local_launch, load_catalog, model_key};
+use nexus_workbench::agent_launch::{
+    AutoContext, Catalog, LocalLaunch, SessionKeyPolicy, admit_local_launch, agent_tools_key_for, load_catalog,
+    model_key,
+};
 use nexus_workbench::api::{AgentInfo, Machine};
 use nexus_workbench::driver::label;
 use nexus_workbench::event::{SessionAgent, Usage, Via};
@@ -716,14 +719,14 @@ impl Host for HeadlessHost {
             }
             // Inside a native session, the agent starts only while this machine holds the session, with its fence in the
             // environment for the Nexus MCP server's connector changes.
-            let fence_env = match &runners {
-                Some(runners) => runners
-                    .fence_for(&client, &request.thread_id)
-                    .await?
-                    .map(|fence| fence.env())
-                    .unwrap_or_default(),
-                None => Vec::new(),
+            let fence = match &runners {
+                Some(runners) => runners.fence_for(&client, &request.thread_id).await?,
+                None => None,
             };
+            // The cloud session the agent runs in, when this host knows it: its tools key names it.
+            let cloud_session = fence.as_ref().map(|fence| fence.session());
+            let fence_env = fence.map(|fence| fence.env()).unwrap_or_default();
+            let cloud = cloud_tools.is_some() || runners.as_ref().is_some_and(|runners| runners.is_cloud_machine());
             if request.agent == SessionAgent::Nexus {
                 // Checked at every start, never from a cache: a `nexus` installed or replaced since counts now.
                 let mut env = agent_env(&shell);
@@ -754,8 +757,14 @@ impl Host for HeadlessHost {
                 env.extend(fence_env.iter().cloned());
                 // On a cloud machine, the project's secrets for the run, asked of Nexus now: none elsewhere.
                 project_secrets_into(&data, agent, &mut env).await?;
-                // The agent's tools key where Gateway offers one; the host's own key otherwise.
-                let tools = nexus_workbench::agent_launch::agent_tools_key(&client, request.agent).await?;
+                // The agent's tools key where Gateway offers one; the host's own key otherwise. On a cloud machine
+                // the agent never runs on the machine's key: no tools key, no launch.
+                let policy = if cloud {
+                    SessionKeyPolicy::CloudMachine
+                } else {
+                    SessionKeyPolicy::Local
+                };
+                let tools = agent_tools_key_for(&client, request.agent, cloud_session.as_deref(), policy).await?;
                 let tools_token = tools.as_deref().unwrap_or(&token);
                 if let Some(secrets) = &history_secrets {
                     secrets.remember(tools.as_deref());
@@ -848,7 +857,6 @@ impl Host for HeadlessHost {
                 auto,
                 prices: &known_prices,
             };
-            let cloud = cloud_tools.is_some() || runners.as_ref().is_some_and(|runners| runners.is_cloud_machine());
             // On a cloud machine, the agent's `nexus` CLI and the built-in tools run on the agent's tools key where Gateway
             // offers one: the machine's own key otherwise. The built-in server still makes the session's connector link
             // with the machine's key, which it reads from the host's credentials (`nexus_client::machine_key`). With the
@@ -856,7 +864,13 @@ impl Host for HeadlessHost {
             // host's socket makes its connector link with this host's key (`app_relay::AppRelay::make_links_with`).
             let app_builtin = offers_tools && app_tools.as_ref().is_some_and(|tools| tools.relay.is_some());
             let tools = if (cloud_tools.is_some() && app_tools.is_none()) || app_builtin {
-                nexus_workbench::agent_launch::agent_tools_key(&client, request.agent).await?
+                agent_tools_key_for(
+                    &client,
+                    request.agent,
+                    cloud_session.as_deref(),
+                    SessionKeyPolicy::Local,
+                )
+                .await?
             } else {
                 None
             };
@@ -1104,6 +1118,10 @@ fn host_binary() -> String {
         _ => path,
     }
 }
+
+#[cfg(test)]
+#[path = "gateway_tools_key_tests.rs"]
+mod tools_key_tests;
 
 #[cfg(test)]
 mod tests {
