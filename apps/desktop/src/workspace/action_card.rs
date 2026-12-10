@@ -1,6 +1,7 @@
 //! An agent's request to run a Confirm-tier app action (delete a session), as a card over the composer of the
 //! session that asked, modelled on the session-start card (`session_start.rs`): Approve runs it, Decline refuses it.
-//! Either answer reaches the agent as a message (`nexus_workbench::app_actions::confirm`).
+//! Either answer reaches the agent as a message (`nexus_workbench::app_actions::confirm`). The workspace follows the
+//! open session's requests and sends the answers (`session_start.rs`, beside the session-start card).
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
@@ -8,8 +9,8 @@ use gpui_kit::*;
 use nexus_workbench::app_actions::ActionRequest;
 use nexus_workbench::session_choice::{ChoiceKey, Preference, shortcut};
 
+use super::Workspace;
 use super::code_dock::{answer_button, card, card_head};
-use super::{View, Workspace};
 use crate::palette::Palette;
 
 pub(super) struct ActionCard {
@@ -26,85 +27,45 @@ impl ActionCard {
             sending: false,
         }
     }
-}
 
-impl Workspace {
-    /// Follows the open session's oldest request: a new one takes the focus, unless a session-start card holds it.
-    pub(super) fn follow_action_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (request, start_first) = self
-            .code_session()
-            .map(|s| {
-                (
-                    s.action_requests.first().map(|r| r.id.clone()),
-                    !s.start_choices.is_empty(),
-                )
-            })
-            .unwrap_or_default();
-        let View::Code(view) = &mut self.view else { return };
-        let card = &mut view.action_card;
-        if card.request == request {
-            return;
+    /// Shows `request`, the open session's oldest: a new one takes the focus when `take_focus`. Answers true when the
+    /// card held the focus and has nothing left to show, so the composer should get it back.
+    pub fn follow(&mut self, request: Option<String>, take_focus: bool, window: &mut Window, cx: &mut App) -> bool {
+        if self.request == request {
+            return false;
         }
-        let restore_focus = request.is_none() && card.focus.contains_focused(window, cx);
-        card.request = request;
-        card.sending = false;
-        if card.request.is_some() && !start_first {
-            card.focus.focus(window, cx);
-        } else if restore_focus {
-            self.focus_composer(window, cx);
+        let restore_focus = request.is_none() && self.focus.contains_focused(window, cx);
+        self.request = request;
+        self.sending = false;
+        if self.request.is_some() && take_focus {
+            self.focus.focus(window, cx);
+        }
+        restore_focus
+    }
+
+    /// Marks an answer as on its way; false when one already is.
+    pub fn send(&mut self) -> bool {
+        !std::mem::replace(&mut self.sending, true)
+    }
+
+    /// The answer to `request` came back: the card takes answers again.
+    pub fn sent(&mut self, request: &str) {
+        if self.request.as_deref() == Some(request) {
+            self.sending = false;
         }
     }
 
-    fn answer_action_request(&mut self, approve: bool, cx: &mut Context<Self>) {
-        let Some(session) = self.code_session() else { return };
-        let Some(request) = session.action_requests.first() else {
-            return;
-        };
-        let id = session.id.clone();
-        let request = request.id.clone();
-        let Some(runs) = self.runs(&id) else { return };
-        let View::Code(view) = &mut self.view else { return };
-        if view.action_card.sending {
-            return;
-        }
-        view.action_card.sending = true;
-        let read = runs.call(
-            "wb_app_action_answer",
-            serde_json::json!({ "threadId": id, "requestId": request, "approve": approve }),
-        );
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = read
-                .await
-                .unwrap_or_else(|_| Err("The answer to the request was lost.".into()));
-            let _ = this.update(cx, |this, cx| {
-                // The request is gone once answered, even when its action failed: say why at the foot.
-                if let Err(problem) = result {
-                    this.show_notice(problem, None, nexus_desktop_core::notice::NOTICE, cx);
-                }
-                let View::Code(view) = &mut this.view else { return };
-                if view.id == id && view.action_card.request.as_deref() == Some(&request) {
-                    view.action_card.sending = false;
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(super) fn render_action_request(
+    pub fn render(
         &self,
-        view: &super::code_view::CodeView,
         request: &ActionRequest,
         count: usize,
         palette: Palette,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workspace>,
     ) -> AnyElement {
-        let state = &view.action_card;
-        let sending = state.sending;
+        let sending = self.sending;
         card(palette)
             .id("action-request-card")
-            .track_focus(&state.focus)
+            .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 let mods = event.keystroke.modifiers;
                 // The session-start card's keys: Esc declines, Ctrl/⌘↵ approves.
@@ -172,6 +133,7 @@ mod tests {
     use super::*;
     use crate::code::CodeProject;
     use crate::code::cloud_children::tests::session;
+    use crate::workspace::View;
     use crate::workspace::code_view::CodeView;
     use crate::workspace::machine_source::MachineSource;
 
