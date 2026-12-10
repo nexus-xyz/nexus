@@ -159,6 +159,7 @@ pub mod stream_snapshot;
 pub mod subagent;
 pub mod sync;
 pub mod terminal;
+pub mod tied_spawn;
 mod title;
 mod tool_images;
 pub mod tool_rows;
@@ -5889,11 +5890,12 @@ impl Workbench {
         launch.spawn.env.insert(run_mark::RUN_VAR.into(), run.to_string());
         let billing = plans::session_poll::SessionPoll::open(agent, self.inner.host.as_ref(), &launch.spawn);
         let started = Instant::now();
+        // Tied: the harness ends with this process, even when it is killed ([`tied_spawn`]).
         let spawned = if live.saved_provider {
-            local_provider::while_allowed(self.inner.host.as_ref(), || process::spawn(&launch.spawn))
+            local_provider::while_allowed(self.inner.host.as_ref(), || tied_spawn::spawn_tied(&launch.spawn))
                 .and_then(|child| child)
         } else {
-            process::spawn(&launch.spawn)
+            tied_spawn::spawn_tied(&launch.spawn)
         };
         let mut child = match spawned {
             Ok(child) => {

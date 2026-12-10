@@ -14,7 +14,13 @@ pub fn with_env(var: &str, wanted: impl Fn(&str) -> bool) -> Vec<u32> {
 /// Whether `pid` still runs with `var=value` in its environment: checked again right before a signal, so a pid the
 /// system gave to another process since [`with_env`] is never signalled.
 pub fn has_env(pid: u32, var: &str, value: &str) -> bool {
-    environ(pid).is_some_and(|environ| value_of(&environ, var).as_deref() == Some(value))
+    env_value(pid, var).as_deref() == Some(value)
+}
+
+/// The value of `var` in the environment `pid` started with. None when it is not set, or the process is gone or
+/// belongs to another user.
+pub fn env_value(pid: u32, var: &str) -> Option<String> {
+    environ(pid).and_then(|environ| value_of(&environ, var))
 }
 
 /// The value of `var` in a block of `NAME=value` entries, each ended by a NUL.

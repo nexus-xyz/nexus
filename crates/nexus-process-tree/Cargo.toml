@@ -10,11 +10,17 @@ repository.workspace = true
 homepage.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Another process's environment (sysctl KERN_PROCARGS2) and the list of processes (proc_listallpids).
+# Another process's environment (sysctl KERN_PROCARGS2), its start time (proc_pidinfo) and the list of processes
+# (proc_listallpids).
+libc = "=0.2.191"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The parent-death signal (prctl PR_SET_PDEATHSIG).
 libc = "=0.2.191"
 
 [lints.rust]
-# Denied, not forbidden: src/macos.rs reads other processes through sysctl and libproc, allowed in that module alone.
+# Denied, not forbidden: src/macos.rs reads other processes through sysctl and libproc, and src/linux.rs sets the
+# parent-death signal between fork and exec; allowed in those modules alone.
 unsafe_code = "deny"
 
 [lints.clippy]
