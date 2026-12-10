@@ -306,8 +306,8 @@ impl AccountGateway {
     /// Voice mode's voice: the Gateway's, while this account is signed in, with the system voice to fall back on.
     pub(crate) fn voice(&self) -> Box<dyn crate::voice::speaker::Speaker> {
         let gateway = self.clone();
-        let say: crate::voice::gateway_voice::Say = std::rc::Rc::new(move |text| {
-            gateway.dispatch(|gate| gate.say(text)).unwrap_or_else(|| {
+        let say: crate::voice::gateway_voice::Say = std::rc::Rc::new(move |ask| {
+            gateway.dispatch(|gate| gate.say(ask)).unwrap_or_else(|| {
                 crate::voice::gateway_voice::Fetching::refused(crate::voice::gateway_voice::Refusal::Failed)
             })
         });
@@ -424,6 +424,18 @@ account_events! {
     fn drop_peer(org: &str);
 }
 
+/// Voice's senses in the app: this account's ears, and the agent API the Assistant asks, both closed once the account
+/// signs out.
+impl crate::voice::pane::Senses for AccountGateway {
+    fn hear(&self) -> crate::voice::Hearing {
+        AccountGateway::hear(self)
+    }
+
+    fn ask(&self, call: crate::agent::Call) -> crate::agent::Stream {
+        self.agent(crate::backend::agent_base(), call)
+    }
+}
+
 #[cfg(test)]
 impl AccountGateway {
     pub(crate) fn fixture(backend: Arc<dyn Backend>) -> Self {
@@ -476,5 +488,27 @@ impl Workspace {
         if let Some(account) = self.account_gateway() {
             account.sign_out();
         }
+    }
+}
+
+#[cfg(test)]
+mod senses_tests {
+    use std::sync::Arc;
+
+    use super::AccountGateway;
+    use crate::voice::pane::Senses;
+    use crate::workspace::navigation::test_backend::BackendProbe;
+
+    #[test]
+    fn voice_asks_the_agent_api_through_the_accounts_backend() {
+        let probe = BackendProbe::new();
+        let gateway = AccountGateway::fixture(Arc::new(probe.clone()));
+        let call = crate::agent::Call::Ask {
+            body: "{\"message\":\"hi\"}".into(),
+        };
+        let _stream = Senses::ask(&gateway, call.clone());
+        let calls = probe.agent_calls.lock().expect("agent calls");
+        assert_eq!(calls.len(), 1, "one call reaches the backend");
+        assert_eq!(calls[0].0, call);
     }
 }

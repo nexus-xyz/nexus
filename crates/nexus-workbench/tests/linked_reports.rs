@@ -520,6 +520,8 @@ async fn an_open_wait_carries_an_owed_turn_and_report_in_order() {
     })
     .await;
     s.workbench.report_to_parent(&c.id, "Plan <changed>").expect("report");
+    // Stopped once its agent runs: a stop while it is still starting races its start.
+    until("the second child runs", || s.workbench.is_live(&running.id)).await;
     s.workbench
         .stop_child(&lead.id, &running.id)
         .expect("stop second child");

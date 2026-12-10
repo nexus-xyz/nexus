@@ -45,6 +45,7 @@ mod files_detach;
 mod fix_terminal;
 mod ide_project;
 pub(super) mod ide_selection;
+mod ide_terminal;
 pub(super) mod navigation;
 mod overview;
 mod server_terminal;
@@ -91,6 +92,23 @@ pub(super) enum Tool {
 enum Tab {
     Tool(Tool),
     SideChat,
+}
+
+impl Tab {
+    /// A native tab has no close button: the pane shows it while its tool has content. Terminal is native while it
+    /// shows the session's commands, and closable while it holds the person's own shells.
+    fn native(self, commands: bool) -> bool {
+        match self {
+            Tab::Tool(Tool::Changes | Tool::Files | Tool::Agents) => true,
+            Tab::Tool(Tool::Terminal) => commands,
+            Tab::Tool(Tool::Browser | Tool::Artifacts) | Tab::SideChat => false,
+        }
+    }
+}
+
+/// Move native tabs left of the closable ones. Each group keeps its creation order.
+fn natives_first(tabs: &mut [Tab], commands: bool) {
+    tabs.sort_by_key(|tab| !tab.native(commands));
 }
 
 impl Tool {
@@ -309,6 +327,10 @@ pub(super) struct SidePane {
     pub maximized: bool,
     pub(super) ide_beta: bool,
     ide: Option<BeforeIde>,
+    /// The bottom panel holds the folder's terminals (`NEXUS_DESKTOP_BOTTOM_PANEL=on`). Off, they are the Workbench's
+    /// Terminal tool, and the IDE has its own terminal panel (`ide_terminal.rs`).
+    pub(super) bottom_beta: bool,
+    ide_terminal: ide_terminal::Panel,
     bottom: bottom_panel::Panel,
     width: f32,
     resize_focus: Option<FocusHandle>,
@@ -416,6 +438,7 @@ impl SidePane {
     pub(super) fn clear_private_terminals(&mut self) {
         self.terminals.clear();
         self.ide = None;
+        self.ide_terminal = Default::default();
         self.bottom.close_all();
         self.project_editor = Default::default();
         self.scope = None;
@@ -466,6 +489,8 @@ impl SidePane {
             maximized: false,
             ide_beta: crate::services::config::ide_beta_enabled(),
             ide: None,
+            bottom_beta: crate::services::config::bottom_panel_enabled(),
+            ide_terminal: Default::default(),
             bottom: bottom_panel::Panel::load(),
             width: crate::paths::side_pane_width().unwrap_or(DEFAULT_WIDTH),
             tool: Tool::Changes,
@@ -482,7 +507,11 @@ impl SidePane {
             files_blocked: false,
             project_editor: Default::default(),
             terminals: HashMap::new(),
+            #[cfg(not(test))]
             terminal_factory: TerminalSet::new,
+            // A real PTY reader can wake GPUI's test scheduler from another thread.
+            #[cfg(test)]
+            terminal_factory: TerminalSet::for_view_test,
             server_shells: server_terminal::machine_shells,
             server_set_factory: TerminalSet::on_server,
             shared: HashMap::new(),
@@ -520,9 +549,10 @@ impl SidePane {
     }
 
     /// Reconcile visibility without sorting existing tabs back into the shortcut order. A tab that joins a strip
-    /// that already has tabs grows in (`tab_motion.rs`).
+    /// that already has tabs grows in (`tab_motion.rs`). Native tabs stay left of the tabs the person can close.
     fn ordered_tabs(&self, available: Vec<Tab>) -> Vec<Tab> {
         let key = self.browser_key();
+        let commands = self.shows_commands();
         let mut scopes = self.tab_order.borrow_mut();
         let tabs = scopes.entry(key.clone()).or_default();
         tabs.retain(|tool| available.contains(tool));
@@ -535,6 +565,7 @@ impl SidePane {
                 tabs.push(tool);
             }
         }
+        natives_first(tabs, commands);
         tabs.clone()
     }
 
@@ -629,9 +660,20 @@ impl SidePane {
     }
 
     /// Whether the terminal tool shows: a session's Commands, or a server's note. A folder's own shells are the bottom
-    /// panel's (`side_pane/bottom_panel.rs`).
+    /// panel's (`side_pane/bottom_panel.rs`) when it is on, else here too.
     fn has_terminal(&self) -> bool {
-        self.shows_commands() || (self.server.is_some() && self.tool == Tool::Terminal)
+        self.shows_commands()
+            || (!self.bottom_beta && self.terminal().is_some())
+            || (self.server.is_some() && self.tool == Tool::Terminal)
+    }
+
+    /// Whether Terminal can take a closed tool's place.
+    fn terminal_fallback(&self) -> bool {
+        if self.bottom_beta {
+            self.has_terminal()
+        } else {
+            self.terminal().is_some()
+        }
     }
 
     /// A page appeared, on any screen: the Workbench opens on its Artifacts tab.
@@ -688,7 +730,7 @@ impl SidePane {
     /// The tab to show when `tool` goes: Changes where there is a folder, else another open tool.
     fn fallback(&self) -> Option<Tool> {
         if self.home.home {
-            return if self.has_terminal() {
+            return if self.terminal_fallback() {
                 Some(Tool::Terminal)
             } else if self.browser().is_some() {
                 Some(Tool::Browser)
@@ -698,7 +740,7 @@ impl SidePane {
         }
         if self.has_folder() {
             Some(Tool::Changes)
-        } else if self.has_terminal() {
+        } else if self.terminal_fallback() {
             Some(Tool::Terminal)
         } else if self.browser().is_some() {
             Some(Tool::Browser)
@@ -1197,6 +1239,12 @@ impl Workspace {
                     }
                     BrowserEvent::Activity(tab) => this.native_browser_activity(&session, tab, cx),
                     BrowserEvent::Permission => cx.notify(),
+                    // An approved purchase's receipt goes in the session's log (`browser/agent/checkout.rs`).
+                    BrowserEvent::Receipt(receipt) => {
+                        if let Some(runs) = this.runs(&session) {
+                            runs.receipt(session.clone(), receipt.clone());
+                        }
+                    }
                 }
             },
         );
@@ -1485,6 +1533,8 @@ impl Workspace {
         }
         // Read even while the tab hides: its label's badge and ring, and `Workspace::crew`, follow the crew.
         self.sync_agents_tool(cx);
+        // The open session's subsession cards read their live children (`subsession_card.rs`).
+        super::subsession_card::poll(self, cx);
         // Side chats follow the screen, except a saved one still waiting for its machine or store.
         if screen || !self.side.side_chat_waiting.is_empty() {
             self.sync_side_chat(window, cx);
@@ -1574,6 +1624,12 @@ impl Workspace {
         if missing {
             match self.side.fallback() {
                 Some(tool) => self.side.tool = tool,
+                // Without the bottom panel, nothing open outside a folder: a terminal, as Ctrl+` would. With no
+                // session, the empty Workbench.
+                None if !self.side.bottom_beta && self.side.open && !home => {
+                    self.side.tool = Tool::Terminal;
+                    self.ensure_terminal(window, cx);
+                }
                 // Nothing open: the empty Workbench lists what it can open. Shells are the bottom panel's.
                 None => {}
             }
@@ -1944,15 +2000,21 @@ impl Workspace {
             return;
         }
         let shown = dir == self.side.terminal_key();
-        let in_ide = self.bottom_terminal().is_some_and(|terminal| terminal == set);
+        let in_bottom = self.bottom_terminal().is_some_and(|terminal| terminal == set);
+        let in_ide = self.ide_terminal().is_some_and(|terminal| terminal == set);
         self.side.terminals.remove(&dir);
         self.side.bottom.close(&dir);
-        if in_ide {
+        self.side.ide_terminal.close(&dir);
+        if in_bottom || in_ide {
             if self.private_terminal_in_workbench() {
                 self.side.open = false;
                 self.side.maximized = false;
             }
-            self.hide_bottom_panel(window, cx);
+            if in_bottom {
+                self.hide_bottom_panel(window, cx);
+            } else {
+                self.hide_ide_terminal(window, cx);
+            }
         }
         // A Code session can show its shared Commands while its separate IDE shell closes.
         if shown && self.side.has_commands() {
@@ -2097,7 +2159,7 @@ impl Workspace {
         // First, so tools for another screen have started over.
         self.sync_side(window, cx);
         // Without a session's Commands, Terminal is the folder's own shells: the bottom panel's.
-        if tool == Tool::Terminal && !self.side.shows_commands() {
+        if self.side.bottom_beta && tool == Tool::Terminal && !self.side.shows_commands() {
             self.open_bottom_panel(false, window, cx);
             return;
         }
@@ -2169,6 +2231,7 @@ impl Workspace {
                 let key = self.side.terminal_key();
                 self.side.terminals.remove(&key);
                 self.side.bottom.close(&key);
+                self.side.ide_terminal.close(&key);
             }
             Tool::Browser => {
                 let key = self.side.browser_key();
@@ -2197,7 +2260,11 @@ impl Workspace {
     /// A new terminal in the folder's set, shown and focused.
     pub(super) fn new_side_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.ide_active() {
-            self.open_bottom_panel(true, window, cx);
+            if self.side.bottom_beta {
+                self.open_bottom_panel(true, window, cx);
+            } else {
+                self.open_ide_terminal(true, window, cx);
+            }
             return;
         }
         self.reveal_manual_workbench();
@@ -2212,7 +2279,7 @@ impl Workspace {
         if self.route_commands_action(window, cx, |commands, cx| commands.open_shell(cx)) {
             return;
         }
-        if !self.side.shows_commands() {
+        if self.side.bottom_beta && !self.side.shows_commands() {
             self.open_bottom_panel(true, window, cx);
             return;
         }
@@ -2262,7 +2329,7 @@ impl Workspace {
         }) {
             return;
         }
-        if !self.side.shows_commands() {
+        if self.side.bottom_beta && !self.side.shows_commands() {
             if let Some((set, fresh)) = self.place_bottom_panel(false, true, window, cx) {
                 set.update(cx, |set, cx| {
                     set.run(command, name, !fresh, cx);
@@ -2329,12 +2396,13 @@ impl Workspace {
     }
 
     /// Whether the Workbench's tool is drawn elsewhere: Files as the IDE's editor, or the folder's shells (a draft's
-    /// Commands) in the bottom panel.
+    /// Commands) in the bottom panel, or the IDE's own terminal panel when the bottom panel is off.
     pub(super) fn ide_places_workbench_tool(&self) -> bool {
         (self.ide_active() && self.side.tool == Tool::Files)
             || (self.private_terminal_in_workbench()
                 && self
                     .bottom_terminal()
+                    .or(self.ide_terminal())
                     .is_some_and(|set| self.side.terminal() == Some(set)))
     }
 
@@ -2459,12 +2527,28 @@ impl Workspace {
         self.toggle_side_pane(window, cx);
     }
 
-    /// Ctrl+`: show or hide the bottom panel, in every layout.
+    /// Ctrl+`: show or hide the bottom panel, in every layout. With the panel off: toggle the IDE terminal, or focus and
+    /// hide the Workbench's terminal in the session layout.
     pub(super) fn on_toggle_terminal(&mut self, _: &ToggleTerminal, window: &mut Window, cx: &mut Context<Self>) {
         if self.workbench_hidden() {
             return;
         }
-        self.toggle_bottom_panel(window, cx);
+        if self.side.bottom_beta {
+            self.toggle_bottom_panel(window, cx);
+            return;
+        }
+        if self.ide_active() {
+            self.toggle_ide_terminal(window, cx);
+            return;
+        }
+        if self.side.tool == Tool::Terminal && self.side_terminal_focused(window, cx) {
+            self.side.open = false;
+            self.side.maximized = false;
+            self.focus_composer(window, cx);
+            cx.notify();
+        } else {
+            self.pick_tool(Tool::Terminal, window, cx);
+        }
     }
 
     pub(super) fn on_new_terminal(&mut self, _: &NewTerminal, window: &mut Window, cx: &mut Context<Self>) {
@@ -3883,6 +3967,44 @@ mod page_tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn native_tabs_that_appear_later_stay_left_of_closable_tabs() {
+        let side = SidePane::new();
+        let changes = Tab::Tool(Tool::Changes);
+        let files = Tab::Tool(Tool::Files);
+        let browser = Tab::Tool(Tool::Browser);
+        let terminal = Tab::Tool(Tool::Terminal);
+        let agents = Tab::Tool(Tool::Agents);
+        side.ordered_tabs(vec![changes, files, browser]);
+        side.ordered_tabs(vec![changes, files, browser, terminal, Tab::SideChat]);
+        assert_eq!(
+            side.ordered_tabs(vec![changes, files, browser, terminal, agents, Tab::SideChat]),
+            [changes, files, agents, browser, terminal, Tab::SideChat]
+        );
+    }
+
+    #[test]
+    fn natives_first_keeps_creation_order_within_each_group() {
+        let mut tabs = vec![
+            Tab::Tool(Tool::Browser),
+            Tab::Tool(Tool::Changes),
+            Tab::Tool(Tool::Terminal),
+            Tab::SideChat,
+            Tab::Tool(Tool::Agents),
+        ];
+        natives_first(&mut tabs, true);
+        assert_eq!(
+            tabs,
+            [
+                Tab::Tool(Tool::Changes),
+                Tab::Tool(Tool::Terminal),
+                Tab::Tool(Tool::Agents),
+                Tab::Tool(Tool::Browser),
+                Tab::SideChat,
+            ]
+        );
     }
 
     #[test]

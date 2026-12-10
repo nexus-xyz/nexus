@@ -347,8 +347,10 @@ The device link and its host read a cached directory (`session_sync/gateway/cach
 It stands 10 minutes, and a device it does not know reads it again.
 While a phone is linked, the directory is read again at least once a minute, and each linked phone is checked again
 against it, so a phone revoked elsewhere is dropped within a minute.
-The mailbox never uses that cache: each read of commands or requests, each key preparation and each presence verifies
-a directory read from Gateway, so a revocation takes effect at the next read.
+The mailbox does not keep that cache 10 minutes: each read of commands or requests, each key preparation and each
+presence verifies a directory read from Gateway at most 5 seconds before. A revocation takes effect within 5 seconds.
+Callers that ask at once share one read, so an active session does not read the device list on every upload.
+Pairing reads it now.
 The organization's settings, which carry the content policy, stand one minute.
 
 `legacy_mailbox` is `Config::legacy_mailbox`; `NEXUS_LEGACY_MAILBOX=0` turns the mailbox loops off.
@@ -389,6 +391,6 @@ its footer (and as `link` in its JSON summary).
 The desktop app's keep-awake worker (`apps/desktop/src/keep_awake.rs`) holds idle sleep while Remote control is on and
 an agent turn runs here, and the whole time Remote control is on when Settings › Keep awake says so (on a laptop, only
 on power). On macOS the app sends the will-sleep notice to the link host through its socket
-(`apps/desktop/src/services/will_sleep.rs`, `local::will_sleep`). Linux and Windows have no will-sleep hook yet, and
+(`crates/nexus-desktop-services/src/will_sleep.rs`, `local::will_sleep`). Linux and Windows have no will-sleep hook yet, and
 `nexus devices serve` neither holds the computer awake nor watches for sleep: its phones learn of a sleep from the
 link's silence.

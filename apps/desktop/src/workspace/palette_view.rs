@@ -18,8 +18,8 @@ use gpui_kit::*;
 
 use super::org_menu::OrgMenu;
 use super::search::{
-    ACTIONS, DEBOUNCE, Entry, Go, PER_GROUP, Row, Target, WORKBENCH, assistant_setting_rows, hint, hit_row, key_text,
-    keycaps, opens_web, score, scored, settings_rows, shortcut_rows,
+    ACTIONS, DEBOUNCE, Entry, Go, PER_GROUP, Row, Target, assistant_setting_rows, hint, hit_row, key_text, keycaps,
+    opens_web, score, scored, settings_rows, shortcut_rows, workbench,
 };
 use super::settings_registry::Visibility;
 use super::side_pane::Command;
@@ -53,7 +53,7 @@ pub(super) struct PaletteSource {
     pub(super) pages: Vec<Entry>,
     /// Unread notifications.
     pub(super) inbox: usize,
-    /// Whether the Assistant is here: Delegate, New errand and its settings.
+    /// Whether the Assistant is here: Delegate and its settings.
     pub(super) assistant: bool,
     /// Whether "Show when I'm online" may be offered.
     pub(super) online_preference: bool,
@@ -310,19 +310,6 @@ impl SearchPalette {
         })
     }
 
-    /// The second row over typed text (A23·e): "New errand “Acme SOW”", with ⇧⌘J.
-    fn new_errand_row(&self) -> Option<Row> {
-        let text = self.hand_off_text()?;
-        Some(Row {
-            group: "Nexus".into(),
-            icon: Lucide::Plus,
-            title: format!("New errand “{text}”").into(),
-            sub: None,
-            keys: Some(super::sidebar::NEW_ERRAND_HINT.into()),
-            target: Target::NewErrand(text),
-        })
-    }
-
     /// The palette's rows, group by group, for the query as typed.
     fn compute_rows(&self) -> Vec<Row> {
         let raw = self.query.trim().to_lowercase();
@@ -366,6 +353,10 @@ impl SearchPalette {
             } else {
                 "Ctrl Alt \\".to_string()
             }),
+            // With the bottom panel on, ⇧⌃` maximizes it instead.
+            Go::Workbench(Command::NewTerminal) if !crate::services::config::bottom_panel_enabled() => {
+                Some("Ctrl Shift `".to_string())
+            }
             Go::Workbench(Command::Maximize) => Some("Ctrl Shift Enter".to_string()),
             _ => None,
         };
@@ -417,7 +408,7 @@ impl SearchPalette {
                 );
                 if scope == Some('>') {
                     rows.extend(
-                        WORKBENCH
+                        workbench()
                             .iter()
                             .map(|entry| entry_row("Workbench", entry, keys_of(entry))),
                     );
@@ -475,7 +466,7 @@ impl SearchPalette {
                 found.into_iter().map(|(_, row)| row).collect(),
             ));
             groups.push(ranked(ACTIONS, "Actions"));
-            groups.push(ranked(WORKBENCH, "Workbench"));
+            groups.push(ranked(workbench(), "Workbench"));
             groups.push(scored(command_rows, &query));
             groups.push(scored(code_rows, &query));
             groups.push(scored(new_project_rows, &query));
@@ -515,8 +506,6 @@ impl SearchPalette {
         groups.sort_by(|a, b| b.0.total_cmp(&a.0));
         // Delegate comes first, whatever else matches: Enter or Cmd+J sends the text to Nexus.
         let mut rows: Vec<Row> = self.hand_off_row().into_iter().collect();
-        // Then New errand with the same text (A23·e), with ⇧⌘J.
-        rows.extend(self.new_errand_row());
         rows.extend(groups.into_iter().flat_map(|(_, rows)| rows));
         rows
     }

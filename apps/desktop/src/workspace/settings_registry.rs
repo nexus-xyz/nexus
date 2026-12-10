@@ -11,6 +11,7 @@
 //! places: each opens its destination at its own section.
 
 use super::SettingsSection;
+use crate::pages::PageExt as _;
 use crate::pages::PageId;
 use crate::pages::assistant_views::Part as AssistantPart;
 
@@ -652,7 +653,7 @@ impl Dest {
                     ),
                     field(
                         "Activity scope",
-                        "Which activities hold the computer awake: turns, background commands, wake-ups, sub-agents, linked sessions and other machines.",
+                        "Which activities hold the computer awake: turns, background commands, wake-ups, sub-agents, subsessions and other machines.",
                         "keep-awake-scope",
                         &["wake-up", "background command", "sub-agent"],
                         page,
@@ -720,6 +721,13 @@ impl Dest {
                         "Show which agent runs each session, as Claude's or Codex's mark.",
                         "agent-logos",
                         &["icon", "claude", "codex", "provider", "harness", "badge"],
+                        S::Appearance,
+                    ),
+                    field(
+                        "Minimal composer",
+                        "One line to type in, with the project, model and usage under it. Off: the classic box with its toolbar.",
+                        "minimal-composer",
+                        &["composer", "classic", "toolbar", "prompt box", "input", "compact"],
                         S::Appearance,
                     ),
                     field(
@@ -1613,6 +1621,7 @@ mod tests {
         "subsessions",
         "commit-co-author",
         "watch-notice-limit",
+        "minimal-composer",
     ];
 
     #[test]

@@ -173,7 +173,7 @@ impl Pass {
         match (self, live) {
             (Pass::NotOffered, _) => std::time::Duration::from_secs(300),
             (Pass::Offered, true) => crate::session_sync::LIVE_BACKSTOP,
-            (Pass::Offered, false) => std::time::Duration::from_secs(10),
+            (Pass::Offered, false) => std::time::Duration::from_secs(20),
         }
     }
 }

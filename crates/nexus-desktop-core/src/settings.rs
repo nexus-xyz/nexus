@@ -226,8 +226,8 @@ pub struct Settings {
     /// (src/pr_watch.rs), by session id, with how many times it was.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pull_request_wakes: BTreeMap<String, AutoWake>,
-    /// The agent API's base URL for the agent pane (src/agent.rs); `NEXUS_AGENTS_API_URL` wins. None: the pane says
-    /// the agent is not available here.
+    /// The agent API's base URL for the agent pane (nexus-desktop-models' agent.rs); `NEXUS_AGENTS_API_URL` wins.
+    /// None: the pane says the agent is not available here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agents_api_url: Option<String>,
     /// How wide the conversation and the composer are (Settings › Appearance; [`crate::chat_width`]). None: the
@@ -263,9 +263,23 @@ pub struct Settings {
     /// (`follow-edits`). Default true ([`Settings::follows_edits`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow_edits: Option<bool>,
+    /// "Show replies" (Settings › Appearance): `paragraph`, `whole` or `word`. None, or a value that does not read, is
+    /// the default, paragraph by paragraph ([`Settings::reply_streaming`]).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_reply_streaming"
+    )]
+    pub reply_streaming: Option<nexus_workbench::reply_stream::ReplyStreaming>,
 }
 
 impl Settings {
+    /// "Show replies": how an agent's reply appears while it writes it. Paragraph by paragraph unless the person
+    /// chose another.
+    pub fn reply_streaming(&self) -> nexus_workbench::reply_stream::ReplyStreaming {
+        self.reply_streaming.unwrap_or_default()
+    }
+
     /// "Follow the agent's edits" (Settings › App): on unless the person turned it off.
     pub fn follows_edits(&self) -> bool {
         self.follow_edits.unwrap_or(true)
@@ -714,6 +728,15 @@ impl Settings {
             own_repos_only,
         })
     }
+}
+
+fn lenient_reply_streaming<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<nexus_workbench::reply_stream::ReplyStreaming>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .and_then(nexus_workbench::reply_stream::ReplyStreaming::parse))
 }
 
 fn lenient_chat_width<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<ChatWidth>, D::Error> {
@@ -1705,5 +1728,27 @@ mod tests {
         assert_eq!(load(&path), settings);
         assert_eq!(load(&dir.join("missing.json")), Settings::default());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn show_replies_reads_leniently_and_defaults_to_paragraphs() {
+        use nexus_workbench::reply_stream::ReplyStreaming;
+        let read = |json: serde_json::Value| serde_json::from_value::<Settings>(json).expect("reads");
+        assert_eq!(read(serde_json::json!({})).reply_streaming(), ReplyStreaming::Paragraph);
+        assert_eq!(
+            read(serde_json::json!({ "replyStreaming": "word" })).reply_streaming(),
+            ReplyStreaming::Word
+        );
+        // An older or unknown value is the default, and the rest of the file still reads.
+        let old = read(serde_json::json!({ "replyStreaming": "token", "org": "acme" }));
+        assert_eq!((old.reply_streaming, old.org.as_deref()), (None, Some("acme")));
+        let whole = Settings {
+            reply_streaming: Some(ReplyStreaming::Whole),
+            ..Settings::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&whole).unwrap_or_default()["replyStreaming"],
+            serde_json::json!("whole")
+        );
     }
 }

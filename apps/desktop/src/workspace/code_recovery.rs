@@ -349,8 +349,11 @@ impl Workspace {
                 }
                 view.commands = commands;
                 view.set(read, cx);
-                // A spoken turn waits for the agent's turn to end (`session_voice.rs`).
-                self.code_state.voice.follow(&view.id, &view.blocks, cx);
+                // A spoken turn hears its answer so far (`session_voice.rs`).
+                let streaming = crate::stream::text(&view.id);
+                self.code_state
+                    .voice
+                    .follow(&view.id, &view.blocks, streaming.as_deref(), cx);
                 self.note_inbox_completion_seen(cx);
             }
             Some(Err(_)) if view.pending.is_some() || cloud_session => {}
@@ -381,6 +384,9 @@ impl Workspace {
             self.notify_code_view(cx);
             // The read also brings the title bar's turn cost, cache clock and commands (`title_bar.rs`).
             self.notify_title(cx);
+            // And what the composer shows from it: messages on queue, the activity, reply chips. It draws cached
+            // otherwise (`code_dock.rs`), so a streamed token still leaves it be.
+            self.composer.view.update(cx, |_, cx| cx.notify());
         }
     }
 }

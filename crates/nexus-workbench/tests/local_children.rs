@@ -265,7 +265,7 @@ async fn a_gateway_without_the_queue_route_is_read_again_only_every_five_minutes
         "a computer Gateway does not know is not a missing route"
     );
     assert_eq!(pass(refused(503, None)).await, Pass::Offered, "an outage polls on");
-    assert_eq!(Pass::Offered.wait(false), std::time::Duration::from_secs(10));
+    assert_eq!(Pass::Offered.wait(false), std::time::Duration::from_secs(20));
     assert_eq!(
         Pass::Offered.wait(true),
         std::time::Duration::from_secs(15),

@@ -106,12 +106,12 @@ The mark names the Codex agent and OpenAI models in direct model slots and in th
 Use of the mark does not mean that OpenAI sponsors or endorses this product."""
 
 [[assets]]
-name = "Material Icon Theme 5.40.0 file and folder icons and their associations (assets/file_icons/, src/file_icons/table.rs)"
+name = "Material Icon Theme 5.40.0 file and folder icons and their associations (assets/file_icons/, crates/nexus-desktop-ui/src/file_icons/table.rs)"
 license = "MIT"
 license_file = "licenses/third-party/material-icon-theme-LICENSE"
 
 [[assets]]
-name = "VS Code's built-in language file names and extensions (src/file_icons/table.rs)"
+name = "VS Code's built-in language file names and extensions (crates/nexus-desktop-ui/src/file_icons/table.rs)"
 license = "MIT"
 license_file = "licenses/third-party/vscode-LICENSE"
 
@@ -135,8 +135,8 @@ license_file = "licenses/third-party/zui-LICENSE-APACHE"
 name = "Zeron motion code"
 license = "MIT"
 source = "https://github.com/zeronsh/zeron (LICENSE at 8fe624f842e3)"
-paths = ["src/workspace/launch_motion.rs", "src/motion.rs", "src/motion/*.rs", "src/workspace/glass.rs",
-         "src/workspace/floating_dock.rs"]
+paths = ["src/workspace/launch_motion.rs", "crates/nexus-desktop-ui/src/motion.rs", "crates/nexus-desktop-ui/src/motion/*.rs",
+         "src/workspace/glass.rs", "src/workspace/floating_dock.rs"]
 license_file = "licenses/third-party/zeron-LICENSE"
 
 [outputs]

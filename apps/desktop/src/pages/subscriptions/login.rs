@@ -35,14 +35,8 @@ const CODE_MINUTES: u64 = 15;
 /// The hosts a sign-in link may point to, and their subdomains.
 const HOSTS: [&str; 3] = ["claude.com", "claude.ai", "auth.openai.com"];
 
-/// How the login reaches the browser. Claude has only the browser.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Mode {
-    /// The login opens the browser, and the vendor calls it back.
-    Browser,
-    /// Codex prints a link and a one-time code to enter there.
-    DeviceCode,
-}
+/// How the login reaches the browser (`crate::agents`, which says it per agent).
+pub(crate) use crate::agents::Mode;
 
 /// What the login said or did.
 #[derive(Clone, Debug, PartialEq)]

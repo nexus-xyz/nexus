@@ -36,6 +36,13 @@ impl Pane {
     }
 }
 
+#[cfg(test)]
+impl Layout {
+    pub fn set_composer(&self, height: f32) {
+        self.composer.set(height);
+    }
+}
+
 /// What one session's dock measures: its composer and its notices. The pane is the workspace's ([`Pane`]).
 #[derive(Default)]
 pub struct Layout {
@@ -49,6 +56,12 @@ impl Layout {
         (pane - self.notices.get() - 28. - (HEADER + 8.) * groups as f32)
             .max(0.)
             .min(pane * 0.5)
+    }
+
+    /// The composer outgrew its limit, so the dock scrolls it. A scroll box clips what it holds, the composer's soft
+    /// shadow included, so the dock is one only then.
+    pub fn primary_scrolls(&self, pane: &Pane, groups: usize) -> bool {
+        self.composer.get() > self.primary_limit(pane, groups)
     }
 
     pub fn budget(&self, pane: &Pane, groups: usize) -> f32 {
