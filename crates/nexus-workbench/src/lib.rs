@@ -5879,6 +5879,9 @@ impl Workbench {
                 return fail(self, UNSAVED.into(), Some(error));
             }
         }
+        if let Some(path) = launch.spawn.env.get("TMPDIR") {
+            live.protocol().agent_temp_dir(launch.spawn.cwd.join(path));
+        }
         launch.spawn.env.insert("NEXUS_SESSION_ID".into(), thread_id.clone());
         let billing = plans::session_poll::SessionPoll::open(agent, self.inner.host.as_ref(), &launch.spawn);
         let started = Instant::now();

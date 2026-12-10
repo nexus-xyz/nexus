@@ -6,6 +6,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -16,6 +17,7 @@ use crate::driver::{Out, Protocol, Say, Start, cap};
 use crate::event::{Effort, Image, PermissionMode, PermissionSuggestion, Usage, WbEvent};
 use crate::mcp_servers::SessionMcp;
 
+mod interrupt;
 mod levels;
 use levels::{DefaultSource, HeldLevel, LevelPick, LevelState, ModelOutcome, field, option};
 
@@ -72,6 +74,8 @@ pub struct Profile {
     pub mcp_tool_name: Option<McpToolName>,
     /// Reads tool results the agent wraps in a vendor-specific envelope.
     pub mcp_tool_output: Option<McpToolOutput>,
+    /// Reports a tool failure that requires stopping the turn.
+    pub tool_session_failure: Option<ToolSessionFailure>,
     /// Delay title-only calls until the agent supplies their kind or arguments.
     pub wait_for_tool_kind: bool,
     /// A wrapper whose MCP name comes from its result. Its approval displays the wrapper and raw input.
@@ -159,6 +163,8 @@ pub struct ThinkingLevels {
 type McpToolName = for<'a> fn(&'a Value, &[String]) -> Option<McpTool<'a>>;
 /// Extracts the MCP result text from the agent's protocol payload.
 type McpToolOutput = for<'a> fn(&'a Value, &'a [Value]) -> Option<&'a str>;
+
+type ToolSessionFailure = fn(&Value, Option<&Path>) -> Option<String>;
 
 pub(crate) fn tool_content_text(entry: &Value) -> Option<&str> {
     if entry["type"] == "content" {
@@ -313,6 +319,8 @@ pub struct Driver {
     /// The agent runs a turn it started itself, as it does when one of its background tasks ends. No `session/prompt`
     /// stands for it, so no answer ends it: a silence does ([`Protocol::quiet`]), or Stop.
     own_turn: bool,
+    tool_failure_reported: bool,
+    agent_temp_dir: Option<PathBuf>,
     /// Tool calls the agent started and has not ended.
     open_calls: HashSet<String>,
     next_rpc: u64,
@@ -376,6 +384,8 @@ impl Driver {
             echo: None,
             prompted: None,
             own_turn: false,
+            tool_failure_reported: false,
+            agent_temp_dir: None,
             open_calls: HashSet::new(),
             next_rpc: 0,
             #[cfg(feature = "grok")]
@@ -745,6 +755,7 @@ impl Driver {
     /// The agent's own turn ends: its last text, then its result.
     fn end_own_turn(&mut self, interrupted: bool) -> Vec<Out> {
         self.own_turn = false;
+        self.tool_failure_reported = false;
         self.open_calls.clear();
         let mut out = self.end_text();
         out.push(Out::Result {
@@ -792,6 +803,7 @@ impl Driver {
         prompt.push(json!({ "type": "text", "text": text.clone() }));
         self.prompted = Some(text);
         self.first_prompt_sent = true;
+        self.tool_failure_reported = false;
         vec![self.request(
             Asked::Prompt,
             "session/prompt",
@@ -820,6 +832,7 @@ impl Driver {
         self.prompted = None;
         // The prompt's answer ends the turn the agent may have run before it too: it streamed into this one.
         self.own_turn = false;
+        self.tool_failure_reported = false;
         out.extend(self.end_text());
         for id in self.open_calls.drain() {
             if let Some(call) = self.calls.get_mut(&id)
@@ -1393,6 +1406,9 @@ impl Driver {
                 parent: None,
             }));
         }
+        if !asked && let Some(raw) = update.get("rawOutput") {
+            self.cancel_on_tool_failure(raw, &mut out);
+        }
         out
     }
 
@@ -1595,6 +1611,10 @@ impl Protocol for Driver {
         self.required_launch_model = true;
     }
 
+    fn agent_temp_dir(&mut self, path: PathBuf) {
+        self.agent_temp_dir = Some(path);
+    }
+
     fn session_mcp(&mut self, mcp: SessionMcp) {
         self.mcp = mcp;
     }
@@ -1682,19 +1702,7 @@ impl Protocol for Driver {
             }
             Say::User { text, images } | Say::Steer { text, images, .. } => self.prompt(text, images),
             Say::Interrupt { request } => {
-                let mut out = Vec::new();
-                if let Some(session) = self.session.clone() {
-                    let cancel =
-                        json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": session } });
-                    out.push(Out::Reply(cancel.to_string()));
-                }
-                for (request_id, asking) in self.asking.drain() {
-                    out.push(Driver::answer(
-                        &asking.rpc,
-                        json!({ "outcome": { "outcome": "cancelled" } }),
-                    ));
-                    out.push(Out::Cancelled { request_id });
-                }
+                let mut out = self.cancel();
                 // A turn the agent started itself has no answer to end it: Stop ends it here.
                 if self.own_turn && !self.running {
                     out.extend(self.end_own_turn(true));
@@ -1883,7 +1891,7 @@ impl Protocol for Driver {
         if !self.own_turn_settled() {
             return Vec::new();
         }
-        self.end_own_turn(false)
+        self.end_own_turn(self.tool_failure_reported)
     }
 }
 
