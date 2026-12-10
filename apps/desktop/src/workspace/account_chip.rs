@@ -22,8 +22,6 @@ use crate::palette::Palette;
 
 /// Wide enough for a long work email beside its plan, and two meters under it.
 const MENU_WIDTH: f32 = 320.;
-/// The plan chip's short account name stops here and truncates, so the model chip keeps its room.
-const NAME_MAX: f32 = 120.;
 
 /// The accounts the chip offers: the agent's signed-in logins, one per email. Of two folders signed in to one
 /// email, the one new sessions start on stays, so the menu always checks a row.
@@ -96,10 +94,10 @@ impl Workspace {
         }
     }
 
-    /// The plan chip at the end of the New session strip, "[ring] ana 36% ⌄": the usage donut and its number, with the
-    /// account new sessions start on. It opens the accounts' menu; Usage details there opens the usage popover. A
-    /// narrow box drops the chevron, then the name (`composer_strip::StripTier`). None while the agent has one
-    /// account here: the plain usage donut stands in.
+    /// The plan chip at the end of the New session strip, "[ring] 36% ⌄": the usage donut and its number. Its tooltip
+    /// names the account new sessions start on. It opens the accounts' menu; Usage details there opens the usage
+    /// popover. A narrow box drops the chevron (`composer_strip::StripTier`). None while the agent has one account
+    /// here: the plain usage donut stands in.
     pub(super) fn render_plan_chip(
         &self,
         usage: Option<UsageParts>,
@@ -129,7 +127,6 @@ impl Workspace {
             ),
         };
         let tip = SharedString::from(tip);
-        let name = super::composer_strip::short_name(&login).to_string();
         let chip = h_flex()
             .id("launch-account")
             .debug_selector(|| "launch-account".into())
@@ -155,9 +152,6 @@ impl Workspace {
                 |this, window, cx| this.toggle_launch_menu(LaunchMenu::Account, window, cx),
             )
             .child(mark)
-            .when(tier.plan_name, |chip| {
-                chip.child(div().min_w_0().max_w(px(NAME_MAX)).truncate().child(name))
-            })
             .children(text)
             .when(tier.plan_chevron, |chip| {
                 chip.child(
