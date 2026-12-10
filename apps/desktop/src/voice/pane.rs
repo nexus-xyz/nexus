@@ -732,7 +732,7 @@ impl Render for VoicePane {
                 .child(problem)
                 .when(denied, |line| {
                     line.child(
-                        crate::setup::quiet::link("voice-open-privacy", "Open System Settings", palette)
+                        crate::ui::note_link::link("voice-open-privacy", "Open System Settings", palette)
                             .debug_selector(|| "voice-open-privacy".into())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if !crate::microphones::open_privacy_settings() {

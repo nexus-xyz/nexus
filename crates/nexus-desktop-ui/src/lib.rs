@@ -11,6 +11,7 @@ pub mod frost;
 pub mod i18n;
 pub mod machine_view;
 pub mod motion;
+pub mod note_link;
 pub mod os_motion;
 pub mod palette;
 pub mod panel_motion;
