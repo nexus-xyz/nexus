@@ -89,7 +89,7 @@ tokio = { version = "=1.53.3", features = ["test-util"] }
 [target.'cfg(unix)'.dependencies]
 # Signals to the agent's whole process group (its MCP servers and shells die with it), and a pseudo-terminal's
 # settings (`pty.rs`).
-nix = { version = "=0.31.3", default-features = false, features = ["signal", "hostname", "term", "user"] }
+nix = { version = "=0.31.3", default-features = false, features = ["signal", "hostname", "term", "user", "fs"] }
 
 [lints.rust]
 unsafe_code = "forbid"

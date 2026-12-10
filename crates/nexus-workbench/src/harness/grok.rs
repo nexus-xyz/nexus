@@ -19,6 +19,9 @@ use crate::mcp_servers::{McpServer, Values, session_servers};
 #[path = "grok_mcp.rs"]
 mod mcp;
 
+#[path = "grok_session_failure.rs"]
+mod session_failure;
+
 #[cfg(all(test, feature = "grok"))]
 #[path = "grok_tests.rs"]
 mod tests;
@@ -116,6 +119,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     tool_presentation: None,
     mcp_tool_name: Some(mcp::tool_name),
     mcp_tool_output: Some(|raw, _| mcp::tool_output(raw)),
+    tool_session_failure: Some(session_failure::notice),
     wait_for_tool_kind: true,
     mcp_result_wrapper: None,
     own_turn_quiet: Duration::from_secs(30),
