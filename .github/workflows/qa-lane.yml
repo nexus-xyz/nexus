@@ -1,5 +1,5 @@
 # The desktop QA lane, for one runner: builds the debug app, starts it with its debug driver
-# (apps/desktop/src/services/debug_driver.rs), reads the window's accessibility tree, dispatches one safe action, reads the
+# (crates/nexus-desktop-services/src/debug_driver.rs), reads the window's accessibility tree, dispatches one safe action, reads the
 # tree again and uploads the answers and the app's log. Unsigned, no secrets. qa-desktop.yml calls it.
 name: qa-lane
 
