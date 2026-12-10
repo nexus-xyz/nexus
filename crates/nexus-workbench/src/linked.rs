@@ -282,6 +282,8 @@ pub enum OrchCode {
     UnknownAction,
     /// The person declined an app action that asked first (a Confirm-tier one).
     Declined,
+    /// A window action found no Nexus window open to run in.
+    UiUnavailable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1721,6 +1723,7 @@ mod tests {
             (OrchCode::NotOwned, "not_owned"),
             (OrchCode::UnknownAction, "unknown_action"),
             (OrchCode::Declined, "declined"),
+            (OrchCode::UiUnavailable, "ui_unavailable"),
         ] {
             assert_eq!(serde_json::to_value(code).ok(), Some(serde_json::json!(wire)));
         }

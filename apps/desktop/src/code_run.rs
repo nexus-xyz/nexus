@@ -2409,6 +2409,14 @@ fn with_saved_owner(
 }
 
 impl Host for GpuiHost {
+    /// This app's own windows (`windows/agent.rs`).
+    fn window(
+        &self,
+        call: nexus_workbench::app_actions::WindowCall,
+    ) -> Result<serde_json::Value, nexus_workbench::linked::OrchError> {
+        crate::windows::agent::run(call)
+    }
+
     fn tool_path(&self) -> String {
         agent_env().remove("PATH").unwrap_or_default()
     }
@@ -3066,6 +3074,26 @@ impl ServiceSink {
                         };
                         crate::app_socket::browser(&browser, &host.data, None, grant, &input["message"], valid)
                     });
+                    let answered = runtime.block_on(remote.call(nexus_desktop_mcp::app_socket::REPLY_CALL, args));
+                    if let Err(error) = answered {
+                        log::warn!("could not answer the background service: {error}");
+                    }
+                });
+            }
+            // An agent's window command, checked by the service: this build's windows run it while it is signed in to
+            // the command's organization.
+            Pushed::Window(relayed) => {
+                let (Some(remote), host) = (self.remote.get().cloned(), self.host.clone()) else {
+                    return;
+                };
+                let runtime = self.runtime.clone();
+                std::thread::spawn(move || {
+                    let answer = if relayed.scope == host.scope() {
+                        crate::windows::agent::run(relayed.call.clone())
+                    } else {
+                        Err(nexus_workbench::app_actions::window::unavailable())
+                    };
+                    let args = relayed.reply(&answer);
                     let answered = runtime.block_on(remote.call(nexus_desktop_mcp::app_socket::REPLY_CALL, args));
                     if let Err(error) = answered {
                         log::warn!("could not answer the background service: {error}");

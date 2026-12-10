@@ -1,12 +1,16 @@
-//! What the app around the window asks of the workspace (`windows.rs`, `tray.rs`): the tray's rows and the menu's state.
+//! What the app around the window asks of the workspace (`windows.rs`, `tray.rs`): the tray's rows, the menu's state,
+//! and an agent's window commands (`windows/agent.rs`).
 //!
 //! Every tray row but Ask Nexus acts on an app window, never on the quick panel: New Chat starts a chat, Settings…
 //! opens Settings › This computer, and Check for Updates… opens it at Desktop updates. A window opened for the row
 //! waits for its sign-in (a recent chat) or its account (the others) and does the row then, in place of its landing.
 
 use gpui_kit::*;
+use nexus_workbench::app_actions::WindowCommand;
+use nexus_workbench::linked::OrchError;
+use serde_json::{Value, json};
 
-use super::{Auth, SettingsSection, Workspace};
+use super::{Auth, SettingsSection, View, Workspace};
 use crate::model::SessionSummary;
 use crate::pages::PageId;
 use crate::tray::{Command, MenuState};
@@ -120,6 +124,27 @@ impl Workspace {
         }
     }
 
+    /// Whether this window shows session `thread`: an agent's window command for it comes here first.
+    pub(crate) fn shows_session(&self, thread: &str) -> bool {
+        matches!(&self.view, View::Code(view) if view.id == thread)
+    }
+
+    /// An agent's window command, which the store's owner already checked (`windows/agent.rs`).
+    pub(crate) fn on_window_command(
+        &mut self,
+        command: &WindowCommand,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Result<Value, OrchError> {
+        match command {
+            WindowCommand::Read => Ok(json!({
+                "view": view_state(&self.view),
+                "side_pane": self.workbench_visible(),
+                "sidebar": self.sidebar.open,
+            })),
+        }
+    }
+
     /// Show who is signed in and the recent chats in the tray's menu.
     pub(super) fn sync_tray(&self, cx: &mut App) {
         let signed_in = matches!(self.auth, Auth::SignedIn);
@@ -133,5 +158,34 @@ impl Workspace {
                 .with_shortcut(shortcut)
                 .with_record(crate::record::available(), record_shortcut),
         );
+    }
+}
+
+/// What the main area shows, as `window.read` tells an agent: `{"kind"}`, with the session's id, the Settings section
+/// (`<page>#<section>`, as a `nexus://settings/` link names it) or the page.
+pub(super) fn view_state(view: &View) -> Value {
+    let kind = |kind: &str| json!({ "kind": kind });
+    match view {
+        View::Chat => kind("chat"),
+        View::Code(view) if view.is_draft() => kind("new_session"),
+        View::Code(view) => json!({"kind": "session", "id": view.id}),
+        View::NewCode => kind("new_session"),
+        View::Library => kind("library"),
+        View::Inbox => kind("inbox"),
+        View::TeamSessions => kind("team_sessions"),
+        View::Docs => kind("docs"),
+        View::Issues => kind("issues"),
+        View::Models => kind("models"),
+        View::Settings(section) => json!({"kind": "settings", "section": settings_address(*section)}),
+        View::Page(page) => json!({"kind": "page", "page": page.web_path()}),
+        View::Pull(_) => kind("pull_request"),
+    }
+}
+
+/// A Settings section's address: its page's slug, then its anchor when it has one (`computer#servers`).
+fn settings_address(section: SettingsSection) -> String {
+    match (section.dest().slug(), section.anchor()) {
+        (page, "") => page.to_string(),
+        (page, anchor) => format!("{page}#{anchor}"),
     }
 }

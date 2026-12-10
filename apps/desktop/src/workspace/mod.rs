@@ -197,6 +197,8 @@ mod notify_allow_tests;
 mod sent_files;
 mod session_picker;
 pub(crate) use new_code::{local_plan_agent, mode_for_agent};
+#[cfg(test)]
+mod agent_window_tests;
 mod artifact_chip_menu;
 mod artifact_list;
 mod artifact_media;

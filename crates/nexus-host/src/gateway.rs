@@ -428,6 +428,19 @@ impl HeadlessHost {
 }
 
 impl Host for HeadlessHost {
+    /// The app's service hands it to the connected app's windows ([`crate::app_relay::AppRelay::window`]). A server
+    /// reaches no window: its app is a client of another computer.
+    fn window(
+        &self,
+        call: nexus_workbench::app_actions::WindowCall,
+    ) -> Result<Value, nexus_workbench::linked::OrchError> {
+        let relay = self.app_tools().and_then(|tools| tools.relay.clone());
+        match relay {
+            Some(relay) if !self.on_server => relay.window(call, &self.scope()),
+            _ => Err(nexus_workbench::app_actions::window::unavailable()),
+        }
+    }
+
     fn tool_path(&self) -> String {
         agent_env(&self.shell).remove("PATH").unwrap_or_default()
     }

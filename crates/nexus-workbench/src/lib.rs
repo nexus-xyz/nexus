@@ -388,6 +388,12 @@ pub trait Host: Send + Sync + 'static {
     }
     /// Records the workbench's tool credential for hosts that redact session output.
     fn remember_app_tool_credential(&self, _agent: SessionAgent, _credential: &str) {}
+    /// Runs an agent's window command ([`app_actions::window`]) in the window that shows the calling session, else in
+    /// the window focused last. Blocking: call it off the async workers. Refused with `ui_unavailable` when no window
+    /// is open; no window opens for it. The default has no windows.
+    fn window(&self, _call: app_actions::WindowCall) -> std::result::Result<serde_json::Value, linked::OrchError> {
+        Err(app_actions::window::unavailable())
+    }
     fn emit(&self, emit: Emit);
 }
 
