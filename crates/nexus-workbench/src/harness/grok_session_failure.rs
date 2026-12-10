@@ -2,8 +2,8 @@ use std::path::Path;
 
 use serde_json::Value;
 
-pub(super) fn notice(raw: &Value, temp_dir: Option<&Path>) -> Option<String> {
-    if !is_bind_error(raw) {
+pub(super) fn notice(raw: &Value, session_id: &str, temp_dir: Option<&Path>) -> Option<String> {
+    if !is_bind_error(raw, session_id) {
         return None;
     }
     let fallback;
@@ -17,13 +17,15 @@ pub(super) fn notice(raw: &Value, temp_dir: Option<&Path>) -> Option<String> {
     Some(format_notice(path, free_space(path)))
 }
 
-fn is_bind_error(raw: &Value) -> bool {
+fn is_bind_error(raw: &Value, session_id: &str) -> bool {
     super::mcp::tool_error_message(raw)
-        .is_some_and(|message| message.trim_end().ends_with("call bind_local_session() first"))
+        .and_then(|message| message.strip_prefix("workspace session not found: "))
+        .and_then(|tail| tail.strip_suffix(" — call bind_local_session() first"))
+        == Some(session_id)
 }
 
 struct FreeSpace {
-    inodes: u128,
+    inodes: Option<u128>,
     bytes: u128,
 }
 
@@ -31,9 +33,14 @@ struct FreeSpace {
 fn free_space(path: &Path) -> Option<FreeSpace> {
     let stats = nix::sys::statvfs::statvfs(path).ok()?;
     Some(FreeSpace {
-        inodes: u128::from(stats.files_available()),
+        inodes: available_inodes(u128::from(stats.files()), u128::from(stats.files_available())),
         bytes: u128::from(stats.blocks_available()) * u128::from(stats.fragment_size()),
     })
+}
+
+#[cfg(any(unix, test))]
+fn available_inodes(total: u128, available: u128) -> Option<u128> {
+    (total != 0).then_some(available)
 }
 
 #[cfg(not(unix))]
@@ -49,7 +56,11 @@ fn format_notice(path: &Path, available: Option<FreeSpace>) -> String {
     );
     if let Some(FreeSpace { inodes, bytes }) = available {
         let space = format_space(bytes);
-        text.push_str(&format!("\n{path}: {inodes} inodes free, {space} free"));
+        text.push_str(&format!("\n{path}: "));
+        if let Some(inodes) = inodes {
+            text.push_str(&format!("{inodes} inodes free, "));
+        }
+        text.push_str(&format!("{space} free"));
     }
     text
 }

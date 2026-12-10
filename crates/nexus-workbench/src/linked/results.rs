@@ -1126,11 +1126,14 @@ impl Workbench {
     fn result_of(&self, view: &View, end: &End) -> crate::Result<SessionResult> {
         let summary = &view.record.summary;
         let status = ResultStatus::of(end.status);
-        let text = match self
-            .reader()
-            .last_text(&summary.id, end.after, end.seq)?
-            .or_else(|| end.error.clone())
-        {
+        let text = if let Some(error) = end.error.as_ref().filter(|_| status == ResultStatus::Failed) {
+            Some(error.clone())
+        } else {
+            self.reader()
+                .last_text(&summary.id, end.after, end.seq)?
+                .or_else(|| end.error.clone())
+        };
+        let text = match text {
             Some(text) => text,
             // An agent that failed before it answered says why in an error line of that turn: an ACP agent with no
             // sign-in does (`acp::Driver::fail`), with no error on the turn's end.

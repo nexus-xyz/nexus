@@ -164,7 +164,7 @@ type McpToolName = for<'a> fn(&'a Value, &[String]) -> Option<McpTool<'a>>;
 /// Extracts the MCP result text from the agent's protocol payload.
 type McpToolOutput = for<'a> fn(&'a Value, &'a [Value]) -> Option<&'a str>;
 
-type ToolSessionFailure = fn(&Value, Option<&Path>) -> Option<String>;
+type ToolSessionFailure = fn(&Value, &str, Option<&Path>) -> Option<String>;
 
 pub(crate) fn tool_content_text(entry: &Value) -> Option<&str> {
     if entry["type"] == "content" {
@@ -319,7 +319,7 @@ pub struct Driver {
     /// The agent runs a turn it started itself, as it does when one of its background tasks ends. No `session/prompt`
     /// stands for it, so no answer ends it: a silence does ([`Protocol::quiet`]), or Stop.
     own_turn: bool,
-    tool_failure_reported: bool,
+    tool_failure: Option<String>,
     agent_temp_dir: Option<PathBuf>,
     /// Tool calls the agent started and has not ended.
     open_calls: HashSet<String>,
@@ -384,7 +384,7 @@ impl Driver {
             echo: None,
             prompted: None,
             own_turn: false,
-            tool_failure_reported: false,
+            tool_failure: None,
             agent_temp_dir: None,
             open_calls: HashSet::new(),
             next_rpc: 0,
@@ -755,7 +755,8 @@ impl Driver {
     /// The agent's own turn ends: its last text, then its result.
     fn end_own_turn(&mut self, interrupted: bool) -> Vec<Out> {
         self.own_turn = false;
-        self.tool_failure_reported = false;
+        let error = self.tool_failure.take();
+        let interrupted = interrupted && error.is_none();
         self.open_calls.clear();
         let mut out = self.end_text();
         out.push(Out::Result {
@@ -764,7 +765,7 @@ impl Driver {
                 .started
                 .take()
                 .map_or(0, |started| started.elapsed().as_millis() as u64),
-            error: None,
+            error,
             interrupted,
             context_window: self.context_window,
         });
@@ -803,7 +804,6 @@ impl Driver {
         prompt.push(json!({ "type": "text", "text": text.clone() }));
         self.prompted = Some(text);
         self.first_prompt_sent = true;
-        self.tool_failure_reported = false;
         vec![self.request(
             Asked::Prompt,
             "session/prompt",
@@ -832,7 +832,8 @@ impl Driver {
         self.prompted = None;
         // The prompt's answer ends the turn the agent may have run before it too: it streamed into this one.
         self.own_turn = false;
-        self.tool_failure_reported = false;
+        let tool_failure = self.tool_failure.take();
+        let interrupted = tool_failure.is_none() && stop == Some("cancelled");
         out.extend(self.end_text());
         for id in self.open_calls.drain() {
             if let Some(call) = self.calls.get_mut(&id)
@@ -861,7 +862,7 @@ impl Driver {
                 parent: None,
             });
         }
-        let error = error.or_else(|| match stop {
+        let error = tool_failure.or(error).or_else(|| match stop {
             Some("refusal") => Some(format!("{} refused to go on with this prompt.", self.profile.name)),
             Some("max_tokens") => Some(format!(
                 "{} stopped: the reply reached its token limit.",
@@ -884,7 +885,7 @@ impl Driver {
                 .take()
                 .map_or(0, |started| started.elapsed().as_millis() as u64),
             error,
-            interrupted: stop == Some("cancelled"),
+            interrupted,
             context_window: self.context_window,
         });
         if !self.waiting.is_empty() {
@@ -1891,7 +1892,7 @@ impl Protocol for Driver {
         if !self.own_turn_settled() {
             return Vec::new();
         }
-        self.end_own_turn(self.tool_failure_reported)
+        self.end_own_turn(false)
     }
 }
 

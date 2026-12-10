@@ -18,16 +18,15 @@ impl Driver {
     }
 
     pub(super) fn cancel_on_tool_failure(&mut self, raw: &Value, out: &mut Vec<Out>) {
-        if self.tool_failure_reported || self.session.is_none() {
+        if self.tool_failure.is_some() {
             return;
         }
-        if let Some(text) = self
-            .profile
-            .tool_session_failure
-            .and_then(|failure| failure(raw, self.agent_temp_dir.as_deref()))
+        if let Some(session_id) = self.session.as_deref()
+            && let Some(failure) = self.profile.tool_session_failure
+            && let Some(text) = failure(raw, session_id, self.agent_temp_dir.as_deref())
         {
             self.own_output();
-            self.tool_failure_reported = true;
+            self.tool_failure = Some(text.clone());
             out.push(Out::Event(WbEvent::Notice { text }));
             out.extend(self.cancel());
         }
