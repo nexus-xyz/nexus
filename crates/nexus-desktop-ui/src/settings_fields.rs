@@ -1,6 +1,6 @@
 //! Per-window settings targets. Native controls register their stable registry anchor with the shell's scroll view.
 
-use crate::pages::ui::CardEdge;
+use crate::card_edge::CardEdge;
 use gpui_kit::{component::v_flex, prelude::*, *};
 use std::{
     cell::RefCell,
@@ -11,7 +11,7 @@ use std::{
 
 /// The search anchor of a control drawn only with the signed-in page context.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct AccountField(pub(crate) &'static str);
+pub struct AccountField(pub &'static str);
 
 #[derive(Clone)]
 pub struct SettingsFields(Rc<RefCell<State>>);
@@ -70,16 +70,16 @@ impl SettingsFields {
         state.intent = Some(anchor);
     }
     /// An explicit exact-field move not yet applied by its deferred layout/focus callback.
-    pub(crate) fn pending_target(&self) -> Option<&'static str> {
+    pub fn pending_target(&self) -> Option<&'static str> {
         self.0.borrow().intent
     }
     /// The row a request still waits to draw (`pending`), unlike `pending_target`'s focus intent.
-    #[cfg(test)]
-    pub(crate) fn requested_target(&self) -> Option<&'static str> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn requested_target(&self) -> Option<&'static str> {
         self.0.borrow().pending
     }
-    #[cfg(test)]
-    pub(crate) fn highlighted_target(&self) -> Option<&'static str> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn highlighted_target(&self) -> Option<&'static str> {
         self.0.borrow().highlighted.map(|(id, _)| id)
     }
     pub fn clear(&self) {
@@ -185,7 +185,7 @@ impl SettingsFields {
             })
             .detach();
         }
-        let palette = crate::pages::palette(cx);
+        let palette = crate::palette::current(cx);
         // The ring draws outside the row, as a shadow, so the row's text keeps the column's x. A 2 px border would
         // push every setting 2 px right of its section head.
         // In a card, the card clips to a rectangle: the ring draws inside the row instead (`ui::card_focusable`).
@@ -277,7 +277,7 @@ impl Shape {
     fn round(self, row: Stateful<Div>) -> Stateful<Div> {
         match self {
             Shape::Row => row.rounded(px(crate::tokens::radius::CONTROL)),
-            Shape::CardRow(edge) => crate::pages::ui::card_edge(row, edge),
+            Shape::CardRow(edge) => crate::card_edge::card_edge(row, edge),
             Shape::Card(radius) => row.rounded(px(radius)),
         }
     }

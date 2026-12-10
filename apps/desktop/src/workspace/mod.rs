@@ -6,6 +6,7 @@
 
 mod account_chip;
 mod account_states;
+mod agent_settings;
 mod agent_setup;
 mod agents_tool;
 mod answer_footer;

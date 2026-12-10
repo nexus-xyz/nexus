@@ -15,9 +15,12 @@
 //! A Confirm-tier action asks the person first, on a card in the calling session ([`confirm`]).
 //!
 //! A window-backed action runs in a Nexus window ([`window`]); with none open it is refused with `ui_unavailable`.
+//!
+//! Agents read and change only the settings on an allowlist ([`settings`]), in a window too.
 
 mod confirm;
 mod owned;
+pub mod settings;
 mod store;
 mod undo;
 pub mod window;
@@ -140,6 +143,13 @@ pub const CATALOG: &[Action] = &[
         runs: Runs::Window(window::read),
     },
     Action {
+        id: "setting.get",
+        summary: "Read a Nexus setting agents may change, such as the theme. No key lists them, with values.",
+        args: settings::get_args,
+        tier: Tier::Read,
+        runs: Runs::Window(settings::get),
+    },
+    Action {
         id: "session.archive",
         summary: "Archive sessions, in any project. The person can restore them.",
         args: store::session_ids_args,
@@ -194,6 +204,41 @@ pub const CATALOG: &[Action] = &[
         args: store::project_ids_args,
         tier: Tier::Reversible,
         runs: Runs::Store(store::project_restore),
+    },
+    Action {
+        id: "project.fold",
+        summary: "Fold projects in the sidebar of the person's Nexus window, or unfold them.",
+        args: window::project_fold_args,
+        tier: Tier::Reversible,
+        runs: Runs::Window(window::project_fold),
+    },
+    Action {
+        id: "session.open",
+        summary: "Open a session in the person's Nexus window.",
+        args: window::session_open_args,
+        tier: Tier::Reversible,
+        runs: Runs::Window(window::session_open),
+    },
+    Action {
+        id: "settings.open",
+        summary: "Open Settings in the person's Nexus window at a page or section (computer#servers).",
+        args: window::settings_open_args,
+        tier: Tier::Reversible,
+        runs: Runs::Window(window::settings_open),
+    },
+    Action {
+        id: "side_pane.toggle",
+        summary: "Show, hide or toggle the side pane (workbench) in the person's Nexus window.",
+        args: window::side_pane_args,
+        tier: Tier::Reversible,
+        runs: Runs::Window(window::side_pane),
+    },
+    Action {
+        id: "setting.set",
+        summary: "Change a Nexus setting from setting.get, as its Settings control does.",
+        args: settings::set_args,
+        tier: Tier::Reversible,
+        runs: Runs::Window(settings::set),
     },
     Action {
         id: "session.delete",
