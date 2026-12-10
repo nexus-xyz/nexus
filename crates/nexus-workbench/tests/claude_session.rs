@@ -6018,19 +6018,71 @@ async fn a_crash_is_reported_even_while_a_leftover_process_holds_the_agents_outp
 #[cfg(unix)]
 #[tokio::test]
 async fn a_crash_is_reported_when_a_process_out_of_the_agents_group_holds_its_output() {
-    // The leftover left the agent's process group, so ending the group misses it: only the drain deadline ends the
-    // read, in about `DRAIN`, not when the leftover ends (30 s).
+    // The leftover left the agent's process group, so ending the group misses it. The crash still shows within about
+    // `DRAIN`, not when the leftover would end by itself (30 s), and the run's mark ends the leftover (`run_mark`).
     let started = std::time::Instant::now();
     let (s, id, pid) = crash_leaving_a_process("detach", "orphan holdout detach").await;
     until_stopped(&s.workbench, &id).await;
     let took = started.elapsed();
     let status = thread(&s.workbench, &id).status;
-    let still = running(pid);
+    let ended = until_gone(pid).await;
     kill_pid(pid);
-    assert!(still, "the detached process {pid} should be out of the stop's reach");
+    assert!(ended, "the detached process {pid} still runs");
     assert_eq!(status, ThreadStatus::Interrupted);
     assert!(took < Duration::from_secs(8), "the crash took {took:?} to show");
     let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// Waits up to 5 s for `pid` to end: the sweep of a run's mark gives a process 2 s after SIGTERM.
+#[cfg(unix)]
+async fn until_gone(pid: i32) -> bool {
+    for _ in 0..200 {
+        if !running(pid) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    false
+}
+
+/// A session whose agent keeps a child running, as an MCP server, out of the agent's process group (`detach`, as
+/// Codex starts one) or session (`session`, as OpenCode does). Stopping the session ends that child too.
+#[cfg(target_os = "linux")]
+async fn a_stop_ends_a_child_out_of_the_agents_reach(name: &str, words: &str) {
+    let s = setup(name);
+    let id = s
+        .workbench
+        .create_thread(new_thread(&s.project, words))
+        .await
+        .map(|t| t.id)
+        .unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
+    let pids = std::fs::read_to_string(s.root.join("repo/keepchild.pids")).unwrap_or_default();
+    let child: i32 = pids
+        .split_whitespace()
+        .nth(1)
+        .and_then(|pid| pid.parse().ok())
+        .unwrap_or_else(|| panic!("fake-claude wrote no keepchild.pids: {pids:?}"));
+    let group = std::fs::read_to_string(format!("/proc/{child}/stat")).unwrap_or_default();
+    assert!(running(child), "the child {child} is not running before the stop");
+    s.workbench.stop(&id).unwrap_or_else(|e| panic!("{e}"));
+    until_stopped(&s.workbench, &id).await;
+    let ended = until_gone(child).await;
+    kill_pid(child);
+    assert!(ended, "the child {child} outlived the session's stop ({group})");
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_stop_ends_a_child_in_a_process_group_of_its_own() {
+    a_stop_ends_a_child_out_of_the_agents_reach("stop-detached", "keepchild detach").await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_stop_ends_a_child_in_a_session_of_its_own() {
+    a_stop_ends_a_child_out_of_the_agents_reach("stop-session", "keepchild session").await;
 }
 
 #[tokio::test]

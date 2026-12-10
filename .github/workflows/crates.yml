@@ -48,6 +48,11 @@ jobs:
       - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
         with:
           tool: cargo-nextest@0.9.146,cargo-deny@0.20.2
+      # CEF's distribution goes outside target/, as in desktop.yml: since nexus-desktop-web is a crate here, this job
+      # builds cef-dll-sys too, and rust-cache deletes the files of a saved target/cef. A run on that cache then failed
+      # with no archive.json.
+      - name: CEF outside target
+        run: echo "CEF_PATH=${{ runner.temp }}/cef" >> "$GITHUB_ENV"
       # Caches ~/.cargo and target/. Saves on main only, so pull requests from forks only read it.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:

@@ -7,9 +7,10 @@
 
 use nexus_client::sessions;
 use nexus_credentials::person_github::TOKEN_HEADER as GITHUB_TOKEN_HEADER;
+use nexus_workbench::event::Effort;
 use serde_json::{Value, json};
 
-use super::gateway::{GatewayCloud, GatewayMachine, error};
+use super::gateway::{GatewayCloud, GatewayMachine, error, start_error};
 use super::{CHANGED, Cloud, MachineView};
 use crate::{Error, Result};
 
@@ -21,6 +22,8 @@ pub struct ProjectStart {
     /// The agent's id (`claude`, `codex`).
     pub agent: String,
     pub model: Option<String>,
+    pub permission_mode: String,
+    pub effort: Option<Effort>,
     /// The first message.
     pub prompt: String,
     pub title: String,
@@ -38,6 +41,8 @@ impl ProjectStart {
             "projectId": self.project,
             "agent": self.agent,
             "model": self.model.as_deref().map(str::trim).filter(|model| !model.is_empty()),
+            "permissionMode": self.permission_mode,
+            "effort": self.effort,
             "prompt": self.prompt,
             "title": (!title.is_empty()).then_some(title),
             "idempotencyKey": self.key,
@@ -59,7 +64,7 @@ impl GatewayCloud {
         }
         sessions::start(self.client(), start.body(), &start.key, &headers)
             .await
-            .map_err(error)
+            .map_err(start_error)
     }
 
     /// Session `id` as Gateway has it now.
@@ -150,6 +155,8 @@ mod tests {
             project: "prj_abcdefabcdef".into(),
             agent: "claude".into(),
             model: Some(" ".into()),
+            permission_mode: "plan".into(),
+            effort: None,
             prompt: "Fix the login".into(),
             title: "Fix the login".into(),
             key: "req-1".into(),
@@ -164,6 +171,8 @@ mod tests {
         assert!(body.get("repo").is_none(), "a project or a repository, never both");
         assert_eq!(body["idempotencyKey"], "req-1");
         assert_eq!(body["payer"], "nexus");
+        assert_eq!(body["permissionMode"], "plan");
+        assert_eq!(body["effort"], Value::Null);
         assert_eq!(body["model"], Value::Null, "a blank model lets the agent pick");
     }
 }

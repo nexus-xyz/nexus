@@ -1,5 +1,8 @@
 mod support;
 
+#[path = "linked_reports/restart.rs"]
+mod restart;
+
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
