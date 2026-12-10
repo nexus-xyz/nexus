@@ -78,8 +78,6 @@ pub(super) struct StripTier {
     pub where_icons: bool,
     /// The plan chip drops its chevron (box under 600px).
     pub plan_chevron: bool,
-    /// The plan chip shows the account's short name (box 520px and up).
-    pub plan_name: bool,
     /// The effort has its own chip after the model (box 520px and up); under that, the model panel holds it.
     pub effort: bool,
     /// The project chip stops at 120px (box under 520px).
@@ -93,18 +91,9 @@ pub(super) fn strip_tier(width: f32) -> StripTier {
     StripTier {
         where_icons: width < 600.,
         plan_chevron: width >= 600.,
-        plan_name: width >= 520.,
         effort: width >= 520.,
         short_project: width < 520.,
         two_rows: width < 360.,
-    }
-}
-
-/// The account's short name on the plan chip: the part of an email before the `@`, else the whole name.
-pub(super) fn short_name(name: &str) -> &str {
-    match name.split_once('@') {
-        Some((local, _)) if !local.is_empty() => local,
-        _ => name,
     }
 }
 
