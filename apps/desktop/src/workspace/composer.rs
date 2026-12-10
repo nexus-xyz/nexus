@@ -248,20 +248,6 @@ pub(super) fn composer_surface() -> Div {
     div().absolute().inset(px(-1.))
 }
 
-pub(super) fn composer_input(textarea: Textarea) -> Div {
-    div()
-        .debug_selector(|| "composer-input".into())
-        .flex()
-        .flex_col()
-        .min_h(px(62.))
-        .px(px(6.))
-        .pt(px(6.))
-        .text_size(px(14.5))
-        .line_height(relative(1.5))
-        // The entire visible writing area must receive the textarea's mouse events.
-        .child(textarea.flex_grow_1())
-}
-
 /// How far the line's buttons sit over its foot: the text area keeps 8px under its last line, so a 28px button 5px up
 /// shares that line's middle.
 pub(super) const LINE_TOOL_LIFT: f32 = 5.;
@@ -286,6 +272,8 @@ pub(super) fn composer_line_input(textarea: Textarea) -> Div {
         .flex_col()
         .flex_1()
         .min_w_0()
+        // The text gives way to the buttons in a narrow box: its own width never pushes them out.
+        .overflow_hidden()
         .text_size(px(14.5))
         .line_height(relative(1.5))
         // The entire visible writing area must receive the textarea's mouse events.
@@ -295,17 +283,6 @@ pub(super) fn composer_line_input(textarea: Textarea) -> Div {
 /// The line's buttons, beside the text's last line.
 pub(super) fn composer_line_tools() -> Div {
     h_flex().flex_none().gap(px(4.)).pb(px(LINE_TOOL_LIFT))
-}
-
-pub(super) fn composer_toolbar() -> Div {
-    h_flex()
-        .debug_selector(|| "composer-toolbar".into())
-        .min_h(px(28.))
-        .pt(px(14.))
-        .pr(px(12.))
-        .pb(px(10.))
-        .pl(px(16.))
-        .gap(px(8.))
 }
 
 /// Attach (`.composer-attach`): a 28px ring with a plus; filled while its menu is open.
@@ -2157,7 +2134,7 @@ mod context_paste_tests {
 
     impl Render for Probe {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            composer_input(Textarea::new(&self.0).appearance(false)).w(px(400.))
+            composer_line_input(Textarea::new(&self.0).appearance(false)).w(px(400.))
         }
     }
 
