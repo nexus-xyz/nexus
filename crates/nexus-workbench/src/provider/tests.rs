@@ -602,7 +602,7 @@ mod launch {
         server.abort();
         let (client, server) = minting((500, json!({}))).await;
         let key = crate::agent_launch::agent_session_key(&client, &launch, "sess_1").await;
-        assert!(key.is_err(), "{key:?}");
+        assert!(key.is_err());
         server.abort();
     }
 
