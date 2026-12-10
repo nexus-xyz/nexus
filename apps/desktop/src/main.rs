@@ -43,7 +43,6 @@ mod record;
 pub(crate) use nexus_desktop_rich_text as rich_text;
 mod selection;
 mod service;
-mod settings_fields;
 // Setup lines (`crates/nexus-desktop-setup`), at their old `crate::setup` path.
 pub(crate) use nexus_desktop_setup as setup;
 mod side;
@@ -77,7 +76,7 @@ pub(crate) use services::touch_id;
 pub(crate) use setup::github_cli;
 pub(crate) use workspace::{key_bindings, project_commands, project_groups};
 #[rustfmt::skip]
-pub(crate) use ui::{appearance, assets, chat_width, file_icons, frost, crew_route, external_link, i18n, machine_view, motion, palette, panel_motion, shortcut_label, snooze, title_bar, tokens, zoom};
+pub(crate) use ui::{appearance, assets, chat_width, file_icons, frost, crew_route, external_link, i18n, machine_view, motion, palette, panel_motion, settings_fields, shortcut_label, snooze, title_bar, tokens, zoom};
 
 use gpui_kit::*;
 

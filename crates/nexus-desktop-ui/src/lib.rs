@@ -3,6 +3,7 @@
 pub mod appearance;
 pub mod assets;
 pub mod buttons;
+pub mod card_edge;
 pub mod chat_width;
 pub mod code_block;
 pub mod crew_route;
@@ -19,6 +20,7 @@ pub mod palette;
 pub mod panel_motion;
 pub mod prose;
 pub mod saved;
+pub mod settings_fields;
 pub mod short_links;
 pub mod shortcut_label;
 pub mod snooze;
