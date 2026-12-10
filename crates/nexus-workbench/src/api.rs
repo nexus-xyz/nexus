@@ -2002,7 +2002,25 @@ impl Api {
         )
         .await
     }
+    /// Makes the session, its start timed step by step into the service's log ([`crate::start_timing`]).
     async fn thread_create_guarded(
+        &self,
+        args: CreateArgs,
+        guard: Option<crate::CreationGuard>,
+        expected_scope: Option<&StartAuthority>,
+    ) -> Result<ThreadSummary> {
+        let timing = crate::start_timing::Timing::new();
+        let created = timing
+            .clone()
+            .scope(self.thread_create_steps(args, guard, expected_scope))
+            .await;
+        if created.is_err() {
+            timing.failed();
+        }
+        created
+    }
+
+    async fn thread_create_steps(
         &self,
         mut args: CreateArgs,
         guard: Option<crate::CreationGuard>,
@@ -2029,6 +2047,7 @@ impl Api {
         let (text, folder) = self
             .prepare_files(id.as_deref().unwrap_or_default(), &args.text, files)
             .await?;
+        crate::start_timing::mark("files");
         let created = self.thread_create_with(args, text, guard, expected_scope).await;
         // A session that never started has no use for them; one that did may be retried with the same id, which
         // saves its files again.
@@ -2064,6 +2083,7 @@ impl Api {
         } else {
             self.mention_context(PathBuf::from(project.path), &args.text).await
         };
+        crate::start_timing::mark("mentions");
         // A review names only the pull request's number: its URL and the branch it targets come from the GitHub CLI.
         let review = match args
             .worktree
@@ -2090,6 +2110,7 @@ impl Api {
             }
             None => None,
         };
+        crate::start_timing::mark("pull request");
         let new = NewThread {
             project_id: args.project_id,
             agent: parse(&args.agent, SessionAgent::parse, "agent")?,
