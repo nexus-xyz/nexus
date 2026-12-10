@@ -246,6 +246,63 @@ pub fn agent_tools_key(answer: Option<&serde_json::Value>) -> Option<String> {
     agent_session_key(Some(answer))
 }
 
+/// The body of an [`AGENT_TOOLS_TOKEN_PATH`] request. `session` is the cloud session (`cs_...`) the agent runs in: the
+/// key then names it. `None` (or an id that is not a cloud session's) asks for a key that names no session.
+pub fn tools_token_body(session: Option<&str>) -> serde_json::Value {
+    match session.filter(|session| crate::sessions::valid_id(session)) {
+        Some(session) => serde_json::json!({ "session": session }),
+        None => serde_json::json!({}),
+    }
+}
+
+/// The cloud session an [`AGENT_TOOLS_TOKEN_PATH`] answer says its key names. `None` when the answer names none: the
+/// request named none, or an older Gateway ignored it.
+pub fn tools_key_session(answer: &serde_json::Value) -> Option<String> {
+    answer
+        .get("session")
+        .and_then(serde_json::Value::as_str)
+        .filter(|session| !session.is_empty())
+        .map(String::from)
+}
+
+/// [`tools_mint_result`] for a request that named `session`. An answer that names another session stops the launch.
+pub fn tools_mint_result_for(
+    session: Option<&str>,
+    answer: Result<serde_json::Value, crate::Error>,
+) -> (Mint, Option<String>) {
+    let named = answer.as_ref().ok().and_then(tools_key_session);
+    if let Some(named) = named.as_deref()
+        && session != Some(named)
+    {
+        return (
+            Mint::Failed("Nexus Gateway answered with a tools key for another session.".into()),
+            None,
+        );
+    }
+    tools_mint_result(answer)
+}
+
+/// [`tools_mint_result_for`] on a cloud machine: Nexus's own agent never runs on the machine's key there. A route that
+/// is not offered, or a refused key, stops the launch, as a refused session key does ([`mint_result_on_cloud_machine`]).
+pub fn tools_mint_result_on_cloud_machine(
+    session: Option<&str>,
+    answer: Result<serde_json::Value, crate::Error>,
+) -> (Mint, Option<String>) {
+    let result = tools_mint_result_for(session, answer);
+    let why = match &result.0 {
+        Mint::MachineScope => "HTTP 403".to_string(),
+        Mint::Refused { status, .. } => format!("HTTP {status}"),
+        Mint::NotOffered => "the route is off".to_string(),
+        Mint::Minted | Mint::NotReached | Mint::Failed(_) => return result,
+    };
+    (
+        Mint::Failed(format!(
+            "Nexus Gateway did not issue the agent's tools key for this cloud machine ({why}). Start a local session or ask your administrator to check tools token access."
+        )),
+        None,
+    )
+}
+
 /// Gateway's answer to [`AGENT_TOOLS_TOKEN_PATH`] read, as [`mint_result`] reads a session key's: the tools key, `None`
 /// when the launch keeps its own key (the route is not offered, or Gateway refused this key with a 4xx), and
 /// [`Mint::Failed`] when the launch stops (a 5xx, a transport failure, or an answer without a tools key).
