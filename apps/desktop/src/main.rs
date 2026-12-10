@@ -210,6 +210,8 @@ fn main() {
     logging::install();
     // The interface keeps its choices (zoom, theme, language, ...) in this app's settings files (`ui/saved.rs`).
     services::ui_saved::install();
+    // Code sessions reach the app's windows and plans through hooks, set before the service path below runs.
+    code_run::app_hooks::install(windows::agent::run, pages::subscriptions::probe_all);
     // Setup finds a package manager for the GitHub CLI on the agents' `PATH`.
     setup::github_cli::set_agent_path(|| code_run::agent_env().remove("PATH").unwrap_or_default());
     // `NEXUS_FROST_PREVIEW=1`: the windows stay opaque over a painted desktop (`ui/frost.rs`).
