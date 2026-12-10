@@ -300,14 +300,25 @@ fn the_composers_marks_tick_without_the_composer(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
     // The new chat's handover moves the composer on the wall clock, and hides the pill for its first part. The caret
-    // blinks on the wall clock too. Let the one end and take the focus from the other. Two ticks then draw the composer
-    // once more and lay it out cached, to keep.
+    // blinks on the wall clock too. Let the one end and take the focus from the other. The composer then draws in its
+    // final state, and the activity pill then opens in width on the wall clock (`motion::reveal_width`), asking for a
+    // frame while it moves. Tick, a little apart, until it stops drawing.
     std::thread::sleep(std::time::Duration::from_secs_f32(
         2. * crate::workspace::launch_motion::END,
     ));
     cx.update(|window, cx| window.blur(cx));
-    tick(cx);
-    tick(cx);
+    let mut settled = false;
+    for _ in 0..60 {
+        let before = drawn::count(Region::Composer);
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        tick(cx);
+        if drawn::count(Region::Composer) == before {
+            settled = true;
+            break;
+        }
+    }
+    let sizing = workspace.read_with(cx, |workspace, _| workspace.composer.sizing.describe());
+    assert!(settled, "the composer settles after the handover ({sizing})");
     let (dot, arc) = workspace.read_with(cx, |workspace, _| {
         (
             workspace.composer.marks.placed(Mark::Dot),
@@ -325,28 +336,13 @@ fn the_composers_marks_tick_without_the_composer(cx: &mut TestAppContext) {
     );
 
     let drawn = drawn::count(Region::Composer);
-    let composer_view = workspace.read_with(cx, |workspace, _| workspace.composer.view.entity_id());
-    gpui_kit::dirty_trace::watch(Some(composer_view));
-    let text = workspace.read_with(cx, |workspace, _| workspace.composer.text.clone());
-    let mut geometry = Vec::new();
     for _ in 0..3 {
         tick(cx);
-        let (input, scroll, focused) = cx.update(|window, cx| {
-            let state = text.read(cx);
-            (state.input_bounds(), state.scroll_offset(), window.focused(cx).is_some())
-        });
-        geometry.push(format!(
-            "input {input:?}, scroll {scroll:?}, focus {focused}, box {:?}",
-            cx.debug_bounds("composer-text")
-        ));
     }
-    let dirtied = gpui_kit::dirty_trace::found();
-    eprintln!("textarea per tick: {geometry:#?}");
-    gpui_kit::dirty_trace::watch(None);
     let sizing = workspace.read_with(cx, |workspace, _| workspace.composer.sizing.describe());
     assert_eq!(
         drawn::count(Region::Composer),
         drawn,
-        "a tick of the marks draws their view, not the composer ({sizing}; dirtied by {dirtied:#?}; textarea per tick {geometry:#?})"
+        "a tick of the marks draws their view, not the composer ({sizing})"
     );
 }
