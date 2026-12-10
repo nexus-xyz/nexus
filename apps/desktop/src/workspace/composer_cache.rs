@@ -26,9 +26,6 @@ const ROUNDING: Pixels = px(1.);
 pub(super) struct Sizing {
     measured: Cell<Option<Pixels>>,
     cached_at: Cell<Option<Pixels>>,
-    /// How each recent frame placed it, for a test's message.
-    #[cfg(test)]
-    trace: std::cell::RefCell<Vec<String>>,
 }
 
 impl Sizing {
@@ -39,10 +36,6 @@ impl Sizing {
     /// Laid out on its own, its height may round a pixel apart from its height in place. Within that, the height it
     /// drew in place stays: taking the other would resize the cached layout, and the two would trade every frame.
     pub(super) fn measured(&self, height: Pixels) -> bool {
-        #[cfg(test)]
-        self.trace
-            .borrow_mut()
-            .push(format!("drew at {height:?} (cached at {:?})", self.cached_at.get()));
         match self.cached_at.take() {
             Some(at) if (at - height).abs() <= ROUNDING => false,
             Some(_) => {
@@ -54,19 +47,6 @@ impl Sizing {
                 false
             }
         }
-    }
-
-    /// The heights it drew at and was cached at, for a test's message.
-    #[cfg(test)]
-    pub(super) fn describe(&self) -> String {
-        let trace = self.trace.borrow();
-        let recent = &trace[trace.len().saturating_sub(8)..];
-        format!(
-            "measured {:?}, cached at {:?}, recent frames: {}",
-            self.measured.get(),
-            self.cached_at.get(),
-            recent.join("; ")
-        )
     }
 
     /// The height to draw it cached at, if it has drawn.
@@ -197,15 +177,8 @@ impl Element for CachedComposer {
     ) -> (LayoutId, AnyElement) {
         // A composer last drawn elsewhere drew its looping marks itself; here it leaves them to their view.
         self.marks.set_overlaid(true);
-        let dirty = window.is_view_dirty(self.view.entity_id());
-        let refreshing = window.is_refreshing();
-        let as_placed = self.marks.drawn_as_placed();
-        let changed = dirty || refreshing || !as_placed;
-        #[cfg(test)]
-        self.sizing.trace.borrow_mut().push(format!(
-            "placed (dirty {dirty}, refreshing {refreshing}, as placed {as_placed}, height {:?})",
-            self.sizing.height()
-        ));
+        let changed =
+            window.is_view_dirty(self.view.entity_id()) || window.is_refreshing() || !self.marks.drawn_as_placed();
         let mut element = match self.sizing.height() {
             Some(height) if !changed => {
                 self.sizing.cached_at.set(Some(height));

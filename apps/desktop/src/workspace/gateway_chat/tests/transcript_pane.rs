@@ -317,8 +317,7 @@ fn the_composers_marks_tick_without_the_composer(cx: &mut TestAppContext) {
             break;
         }
     }
-    let sizing = workspace.read_with(cx, |workspace, _| workspace.composer.sizing.describe());
-    assert!(settled, "the composer settles after the handover ({sizing})");
+    assert!(settled, "the composer settles after the handover");
     let (dot, arc) = workspace.read_with(cx, |workspace, _| {
         (
             workspace.composer.marks.placed(Mark::Dot),
@@ -339,10 +338,9 @@ fn the_composers_marks_tick_without_the_composer(cx: &mut TestAppContext) {
     for _ in 0..3 {
         tick(cx);
     }
-    let sizing = workspace.read_with(cx, |workspace, _| workspace.composer.sizing.describe());
     assert_eq!(
         drawn::count(Region::Composer),
         drawn,
-        "a tick of the marks draws their view, not the composer ({sizing})"
+        "a tick of the marks draws their view, not the composer"
     );
 }

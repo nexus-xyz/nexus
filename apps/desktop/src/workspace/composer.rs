@@ -549,7 +549,7 @@ pub(super) struct ComposerFrame {
     /// The text box. The composer's state hears it; the window reads and sets the text through it.
     pub(super) text: Entity<gpui_kit::component::input::TextareaState>,
     /// The composer's height as it last drew, so the chat can draw it cached (`composer_cache.rs`).
-    pub(super) sizing: Rc<super::composer_cache::Sizing>,
+    sizing: Rc<super::composer_cache::Sizing>,
     /// Its looping marks, which the chat's dock paints in a view of their own (`composer_marks.rs`).
     pub(super) marks: Rc<super::composer_marks::Marks>,
     pub(super) marks_view: Entity<super::composer_marks::MarksView>,
