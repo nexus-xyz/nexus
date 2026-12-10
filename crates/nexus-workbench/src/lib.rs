@@ -159,6 +159,7 @@ pub mod stream_snapshot;
 pub mod subagent;
 pub mod sync;
 pub mod terminal;
+pub mod tied_spawn;
 mod title;
 mod tool_images;
 pub mod tool_rows;
@@ -468,6 +469,9 @@ pub enum Emit {
     Projects(Vec<Project>),
     /// The limits a session's agent reported for its plan (`wb:plan`), so the app shows them during the turn.
     Plan(plan_book::PlanReport),
+    /// An agent changed the app through an action (`wb:app_action`): the window shows a notice that names the session,
+    /// with Undo when the change has one ([`app_actions::Notice`]). Never stored.
+    AppAction(app_actions::Notice),
 }
 
 impl Emit {
@@ -479,6 +483,7 @@ impl Emit {
             Emit::Thread(_) => "wb:thread",
             Emit::Projects(_) => "wb:projects",
             Emit::Plan(_) => "wb:plan",
+            Emit::AppAction(_) => "wb:app_action",
         }
     }
 }
@@ -492,6 +497,7 @@ impl serde::Serialize for Emit {
             Emit::Thread(thread) => thread.serialize(serializer),
             Emit::Projects(projects) => projects.serialize(serializer),
             Emit::Plan(report) => report.serialize(serializer),
+            Emit::AppAction(notice) => notice.serialize(serializer),
         }
     }
 }
@@ -1217,6 +1223,8 @@ struct Inner {
     triggers: tokio::sync::OnceCell<schedules::trigger::Server>,
     terminals: terminal::Terminals,
     session_choices: Mutex<session_choice::Choices>,
+    /// The undo of each recent change an agent made through an app action, by its token ([`app_actions`]).
+    app_undos: Mutex<app_actions::Undos>,
     /// Where hooks come from ([`hooks`]): set only by the app that owns the store.
     hooks: Mutex<Option<Arc<dyn hooks::Source>>>,
     /// Who hears of each thread's first agent action ([`first_action`]).
@@ -2058,6 +2066,7 @@ impl Workbench {
                 triggers: tokio::sync::OnceCell::new(),
                 terminals,
                 session_choices: Mutex::new(session_choice::Choices::default()),
+                app_undos: Mutex::default(),
                 hooks: Mutex::new(None),
                 first_action: Mutex::default(),
                 agy_auto: Mutex::default(),
@@ -5889,11 +5898,12 @@ impl Workbench {
         launch.spawn.env.insert(run_mark::RUN_VAR.into(), run.to_string());
         let billing = plans::session_poll::SessionPoll::open(agent, self.inner.host.as_ref(), &launch.spawn);
         let started = Instant::now();
+        // Tied: the harness ends with this process, even when it is killed ([`tied_spawn`]).
         let spawned = if live.saved_provider {
-            local_provider::while_allowed(self.inner.host.as_ref(), || process::spawn(&launch.spawn))
+            local_provider::while_allowed(self.inner.host.as_ref(), || tied_spawn::spawn_tied(&launch.spawn))
                 .and_then(|child| child)
         } else {
-            process::spawn(&launch.spawn)
+            tied_spawn::spawn_tied(&launch.spawn)
         };
         let mut child = match spawned {
             Ok(child) => {

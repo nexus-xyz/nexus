@@ -848,14 +848,14 @@ impl Host for HeadlessHost {
                 auto,
                 prices: &known_prices,
             };
-            let cloud = cloud_tools.is_some();
+            let cloud = cloud_tools.is_some() || runners.as_ref().is_some_and(|runners| runners.is_cloud_machine());
             // On a cloud machine, the agent's `nexus` CLI and the built-in tools run on the agent's tools key where Gateway
             // offers one: the machine's own key otherwise. The built-in server still makes the session's connector link
             // with the machine's key, which it reads from the host's credentials (`nexus_client::machine_key`). With the
             // app's tools (the app's service, a person's own server), the built-in server runs on it too, and this
             // host's socket makes its connector link with this host's key (`app_relay::AppRelay::make_links_with`).
             let app_builtin = offers_tools && app_tools.as_ref().is_some_and(|tools| tools.relay.is_some());
-            let tools = if (cloud && app_tools.is_none()) || app_builtin {
+            let tools = if (cloud_tools.is_some() && app_tools.is_none()) || app_builtin {
                 nexus_workbench::agent_launch::agent_tools_key(&client, request.agent).await?
             } else {
                 None

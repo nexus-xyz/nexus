@@ -711,7 +711,7 @@ pub async fn open_session(
         .as_str()
         .filter(|access| ["byok", "nexus", "subscription"].contains(access))
         .map(String::from);
-    let agent_token = match agent_session_key(client, request, &session_id).await {
+    let agent_token = match agent_session_key(client, request, &session_id, facts.session_key_policy).await {
         Ok(key) => key,
         Err(error) => {
             // The agent never starts: the session closes, as one that could not start does.
@@ -730,15 +730,21 @@ pub async fn open_session(
     })
 }
 
-/// The key the agent runs on for `session_id`, so it never holds the sign-in's in place of its own: every agent that
-/// takes a key Gateway's session key reaches asks for one. A Gateway that does not offer the route, refuses this key
-/// (a 4xx, such as a cloud machine's 403), or opened no session leaves the launch's own key, as does a key that does
-/// not reach a route the agent calls (OpenCode's chat route, unless the answer says `chatCompletions: true`). A 5xx, a
-/// transport failure or a malformed answer stops the launch ([`agent_routes::mint_result_for`]).
+/// Whether a refused mint can leave the launch on its original key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionKeyPolicy {
+    Local,
+    CloudMachine,
+}
+
+/// Requests a Gateway session key for agents that use one.
+/// A Gateway without the mint route can still use the original launch key.
+/// A refused mint on a cloud machine stops the launch.
 pub async fn agent_session_key(
     client: &Client,
     request: &crate::LaunchRequest,
     session_id: &str,
+    policy: SessionKeyPolicy,
 ) -> Result<AgentKey, String> {
     let route = if request.via == Via::Subscription {
         agents::Route::Subscription
@@ -757,7 +763,10 @@ pub async fn agent_session_key(
     let answer = client
         .post(&agent_routes::agent_session_token(session_id), json!({}))
         .await;
-    let (mint, key) = agent_routes::mint_result_for(coding, answer);
+    let (mint, key) = match policy {
+        SessionKeyPolicy::Local => agent_routes::mint_result_for(coding, answer),
+        SessionKeyPolicy::CloudMachine => agent_routes::mint_result_on_cloud_machine(coding, answer),
+    };
     let agent = label(request.agent);
     if let Some(warning) = mint.warning() {
         eprintln!("nexus-workbench: warning: {agent}: {warning}");
@@ -1066,8 +1075,8 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(dir).expect("remove temporary directory");
     }
 
-    pub(crate) async fn fake_gateway(
-        handler: impl Fn(&str, &str) -> (u16, Value) + Send + Sync + 'static,
+    pub(crate) async fn fake_gateway<R: Into<Option<(u16, Value)>>>(
+        handler: impl Fn(&str, &str) -> R + Send + Sync + 'static,
     ) -> (String, tokio::task::JoinHandle<()>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -1113,7 +1122,9 @@ pub(crate) mod tests {
                         .and_then(|line| line.split_whitespace().nth(1))
                         .unwrap_or("/");
                     let body = String::from_utf8_lossy(&buf[end..buf.len().min(end + content_len)]);
-                    let (status, payload) = handler(path, &body);
+                    let Some((status, payload)) = handler(path, &body).into() else {
+                        return;
+                    };
                     let json = payload.to_string();
                     let resp = format!(
                         "HTTP/1.1 {status} OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{json}",
@@ -1182,7 +1193,10 @@ pub(crate) mod tests {
             HashMap::from([("GROK_AUTH_PATH".into(), "alternate".into())]),
             None,
             None,
-            &crate::provider::SessionFacts { usage_data: false },
+            &crate::provider::SessionFacts {
+                usage_data: false,
+                session_key_policy: SessionKeyPolicy::Local,
+            },
         )
         .await;
         assert!(matches!(refused, Err(message) if message.contains("GROK_AUTH_PATH")));

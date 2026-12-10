@@ -445,6 +445,91 @@ async fn a_turn_outlives_the_app_and_the_service_leaves_nothing_behind() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Waits up to `within` for every pid in `pids` to end.
+async fn all_end(pids: &[i32], within: Duration) -> bool {
+    tokio::time::timeout(within, async {
+        while pids.iter().any(|pid| alive(*pid)) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .is_ok()
+}
+
+/// A service killed with SIGKILL runs no stop. Its agent gets SIGTERM from Linux as its parent dies
+/// (`PR_SET_PDEATHSIG`). A process the agent started in a session of its own (as OpenCode starts an MCP server)
+/// survives that, and the next service ends it as it starts: its run's mark names an owner that no longer runs.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_killed_service_left_running_ends_when_the_next_one_starts() {
+    let root = common::root("svc-kill");
+    let repo = root.join("repo");
+    let _ = std::fs::create_dir_all(&repo);
+    let gateway = Gateway::start().await;
+    let local = service(&root, &gateway.url, Duration::from_secs(600), None);
+    let _stop = StopService(local.clone());
+
+    let (tx, mut heard) = mpsc::unbounded_channel();
+    let app = Remote::start(Arc::new(local.clone()), Arc::new(Channel(tx)), fast());
+    let mut view = View::default();
+    until(&mut heard, &mut view, |v| v.connected() == 1).await;
+    let pid = local.running().unwrap_or_else(|| panic!("no service runs"));
+    let project = call(&app, "wb_project_add", json!({ "path": repo })).await;
+    call(
+        &app,
+        "wb_thread_create",
+        json!({
+            "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
+            "effort": null, "via": "nexus", "text": "slow keepchild session", "images": [], "worktree": null,
+        }),
+    )
+    .await;
+    let pids = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let pids = std::fs::read_to_string(repo.join("keepchild.pids")).unwrap_or_default();
+            let pids: Vec<i32> = pids.split_whitespace().filter_map(|p| p.parse().ok()).collect();
+            if pids.len() == 2 {
+                return pids;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the agent did not start its child"));
+    let (agent, child) = (pids[0], pids[1]);
+    assert!(alive(agent) && alive(child), "{pids:?} should run");
+
+    // The service is killed: no stop runs. The app's relay loses it.
+    app.close();
+    drop(heard);
+    let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), nix::sys::signal::Signal::SIGKILL);
+    assert!(
+        all_end(&[pid], Duration::from_secs(10)).await,
+        "the service {pid} outlived SIGKILL"
+    );
+    assert!(
+        all_end(&[agent], Duration::from_secs(10)).await,
+        "the agent {agent} outlived its killed service"
+    );
+    // The child, in a session of its own, still runs here. That is not asserted: a service that another test starts
+    // meanwhile sweeps the whole machine and may end it first.
+
+    // The app launches again and starts a new service, which ends what the killed one left.
+    let (tx, mut heard) = mpsc::unbounded_channel();
+    let app = Remote::start(Arc::new(local.clone()), Arc::new(Channel(tx)), fast());
+    let mut again = View::default();
+    until(&mut heard, &mut again, |v| v.connected() == 1).await;
+    assert_ne!(local.running(), Some(pid));
+    let swept = all_end(&[child], Duration::from_secs(10)).await;
+    if !swept {
+        let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(child), nix::sys::signal::Signal::SIGKILL);
+    }
+    assert!(swept, "the next service left {child} running");
+    app.close();
+    drop(_stop);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_this_person_with_the_token_gets_in() {
     use std::os::unix::fs::PermissionsExt as _;
