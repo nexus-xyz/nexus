@@ -110,7 +110,7 @@ async fn run_reading(engine: &Engine, name: &str, args: &Map<String, Value>) -> 
     }
 }
 
-/// `send_message`'s `as_session`: the session whose agent runs the command, and its run's grant token. None when the
+/// `send_message`'s `as_session`: the session whose agent runs the command, and its run's send token. None when the
 /// person sends.
 pub fn as_session(args: &Map<String, Value>) -> Result<Option<(String, String)>, String> {
     let Some(value) = args.get("as_session").filter(|value| !value.is_null()) else {
@@ -239,7 +239,7 @@ pub fn definitions(scope: Scope) -> Vec<Value> {
                         "session_id": session_id,
                         "text": {"type": "string", "description": "The message, 1 to 32000 characters."},
                         "as_session": {"type": "object",
-                            "description": "Set by a command a session's agent runs: NEXUS_SESSION_ID and NEXUS_APP_MCP_TOKEN from its environment.",
+                            "description": "Set by a command a session's agent runs: NEXUS_SESSION_ID and NEXUS_SESSION_SEND_TOKEN from its environment.",
                             "properties": {"session_id": {"type": "string"}, "token": {"type": "string"}},
                             "required": ["session_id", "token"],
                             "additionalProperties": false}
