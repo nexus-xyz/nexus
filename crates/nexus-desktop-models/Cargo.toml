@@ -24,7 +24,7 @@ serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 serde = { version = "1", features = ["derive"] }
 futures = "=0.3.34"
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
-uuid = { version = "=1.28.0", features = ["v4"] }
+uuid = { version = "=1.29.3", features = ["v4"] }
 
 [dev-dependencies]
 nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }
