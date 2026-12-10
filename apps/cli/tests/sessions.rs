@@ -207,6 +207,62 @@ fn asks_for_access_once_keeps_the_token_private_and_lists() {
     assert_eq!(seen.calls[1]["args"], json!({"archived": true, "limit": 5}));
 }
 
+/// `nexus app find|do` call the app's `find_app_action` and `do_app_action` over the same access as `nexus sessions`.
+#[test]
+fn app_find_and_do_call_the_apps_action_tools() {
+    let dir = temp("app-actions");
+    let (socket, seen) = fake_app(&dir, false, None);
+    let found = run(&dir, &socket, &["app", "find", "pin", "project"], "");
+    assert_eq!(found.code, 0, "{}", found.err);
+    assert_eq!(found.out, "No app action matches.");
+    let done = run(
+        &dir,
+        &socket,
+        &["app", "do", "session.archive", r#"{"session_ids": ["t_1"]}"#],
+        "",
+    );
+    assert_eq!(done.code, 0, "{}", done.err);
+    let piped = run(
+        &dir,
+        &socket,
+        &["app", "do", "session.pin", "-"],
+        r#"{"session_ids": ["t_1"]}"#,
+    );
+    assert_eq!(piped.code, 0, "{}", piped.err);
+    let bare = run(&dir, &socket, &["app", "do", "side_pane.toggle"], "");
+    assert_eq!(bare.code, 0, "{}", bare.err);
+    for wrong in [
+        &["app", "do"][..],
+        &["app", "do", "session.pin", "[1]"],
+        &["app", "nope"],
+    ] {
+        assert_ne!(run(&dir, &socket, wrong, "").code, 0, "{wrong:?}");
+    }
+    let seen = seen.lock().expect("seen");
+    // One request for access, for all of them.
+    assert_eq!(seen.asked.len(), 1);
+    let calls: Vec<(Value, Value)> = seen
+        .calls
+        .iter()
+        .map(|call| (call["name"].clone(), call["args"].clone()))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            (json!("find_app_action"), json!({"query": "pin project"})),
+            (
+                json!("do_app_action"),
+                json!({"id": "session.archive", "args": {"session_ids": ["t_1"]}})
+            ),
+            (
+                json!("do_app_action"),
+                json!({"id": "session.pin", "args": {"session_ids": ["t_1"]}})
+            ),
+            (json!("do_app_action"), json!({"id": "side_pane.toggle", "args": {}})),
+        ]
+    );
+}
+
 #[test]
 fn asks_again_once_after_a_revoke() {
     let dir = temp("revoke");

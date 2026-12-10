@@ -1643,6 +1643,15 @@ export interface Commands {
     args: { threadId: string; requestId: string; approve: boolean };
     result: { status: "done"; result: unknown } | { status: "declined" };
   };
+  /**
+   * An app action for an outside client the person granted access (`nexus app do`): `client` is its name, which the
+   * person's notice shows. The person's ownership rules apply; a window action goes to the window focused last; an
+   * action that asks the person first is refused. `app.undo` takes any change's token, as the notice's Undo does.
+   */
+  wb_app_action: {
+    args: { client: string; id: string; args?: unknown };
+    result: { status: "done"; result: unknown; undo?: string };
+  };
   wb_approve: {
     /** Claude uses question text and joined labels. Codex uses question IDs and answer arrays. */
     args: { threadId: string; requestId: string; decision: Decision; message: string | null; suggestion: number | null; answers: Record<string, string | string[]> | null };

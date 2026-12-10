@@ -328,6 +328,14 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         return crate::sessions::sessions_command(words, ctx, args, json, style);
     }
 
+    // The Nexus app's actions (`nexus app find|do`), through the same outside access: no sign-in. Not `nexus apps`,
+    // which lists the organization's Vercel apps.
+    if command == "app" {
+        let help = ["help".to_string()];
+        let words = if args.has("help") { &help[..] } else { &rest[..] };
+        return crate::app_actions::app_command(words, ctx, json, style);
+    }
+
     if command == "memory" {
         let help = ["help".to_string()];
         let words = if args.has("help") { &help[..] } else { &rest[..] };
@@ -1522,7 +1530,7 @@ fn auth_help(style: &Style) -> Vec<String> {
 
 /// Commands with a help screen of their own, for `--help` alone or with one argument; `tests/help.rs` runs `--help` on
 /// every command.
-const OWN_HELP: [&str; 31] = [
+const OWN_HELP: [&str; 32] = [
     "auth",
     "team",
     "teams",
@@ -1552,6 +1560,7 @@ const OWN_HELP: [&str; 31] = [
     "memory",
     "sessions",
     "session",
+    "app",
     "completion",
     "update",
 ];

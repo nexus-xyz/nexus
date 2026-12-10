@@ -16,6 +16,7 @@ pub mod agent_share;
 pub mod agent_trust;
 pub mod agents;
 pub mod antigravity_usage;
+pub mod app_actions;
 pub mod apps;
 pub mod args;
 pub mod artifacts;

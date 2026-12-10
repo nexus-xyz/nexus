@@ -209,6 +209,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_session_start_answer",
     "wb_app_action_undo",
     "wb_app_action_answer",
+    "wb_app_action",
     "wb_project_setup_set",
     "wb_project_scripts",
     "wb_project_scripts_set",
@@ -1325,6 +1326,23 @@ impl Api {
                 let wb = self.wb.clone();
                 // Blocking: an approved action may wait on the store or on git.
                 blocking(move || wb.answer_app_action(&a.thread_id, &a.request_id, a.approve)).await
+            }
+            "wb_app_action" => {
+                #[derive(Deserialize)]
+                struct Args {
+                    client: String,
+                    id: String,
+                    #[serde(default)]
+                    args: Value,
+                }
+                let a: Args = args_of(name, args)?;
+                let wb = self.wb.clone();
+                // Blocking: the store, or a wait on the window.
+                blocking(move || {
+                    wb.run_app_action_outside(&a.client, &a.id, &a.args)
+                        .map_err(|error| error.message)
+                })
+                .await
             }
             "wb_approve" => {
                 let a: ApproveArgs = args_of(name, args)?;

@@ -17,6 +17,9 @@ pub const START: &str = "start_session";
 pub const SEND: &str = "send_message";
 pub const STOP: &str = "stop_session";
 pub const NAME: &str = "name_session";
+/// The app action catalog (`nexus_workbench::app_actions`), as agents in Nexus reach it: find an action, then run it.
+pub const FIND: &str = "find_app_action";
+pub const DO: &str = "do_app_action";
 
 /// The most events `show_session` reads back for a session's latest turns.
 const SHOW_EVENTS: usize = 400;
@@ -26,14 +29,55 @@ pub const MAX_TEXT: usize = 32_000;
 /// The most of one turn's text `show_session` returns, in characters.
 const MAX_TURN_TEXT: usize = 8_000;
 
-/// Runs `list_sessions`, `show_session`, `send_message`, `stop_session` and `name_session` on `engine`: the app's
-/// workbench, or the background service while it runs the sessions. None for any other tool: `start_session` is each
-/// app's own.
+/// Runs `list_sessions`, `show_session`, `send_message`, `stop_session`, `name_session` and the app actions on
+/// `engine`: the app's workbench, or the background service while it runs the sessions. None for any other tool:
+/// `start_session` is each app's own.
 pub async fn run(engine: &Engine, name: &str, args: &Map<String, Value>) -> Option<Result<Value, String>> {
-    if ![LIST, SHOW, SEND, STOP, NAME].contains(&name) {
-        return None;
+    match name {
+        FIND => Some(find_actions(args)),
+        DO => Some(do_action(engine, args).await),
+        LIST | SHOW | SEND | STOP | NAME => Some(run_reading(engine, name, args).await),
+        _ => None,
     }
-    Some(run_reading(engine, name, args).await)
+}
+
+/// The key [`super::Outside`] adds to a call's arguments: the granted client's name, which the person's notice of an
+/// app action shows. A client's own value is replaced.
+pub const CLIENT_ARG: &str = "_client";
+
+/// `find_app_action`: the catalog's actions that match `query`, all for none. Each with its id, summary, tier and
+/// args schema.
+pub fn find_actions(args: &Map<String, Value>) -> Result<Value, String> {
+    let query = match args.get("query") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(query)) => Some(query.as_str()),
+        Some(_) => return Err("query must be a string.".into()),
+    };
+    let actions: Vec<Value> = nexus_workbench::app_actions::find(query)
+        .iter()
+        .map(|action| action.describe())
+        .collect();
+    Ok(json!({ "actions": actions }))
+}
+
+/// `do_app_action`: runs the action on the store's owner (`wb_app_action`), for the client [`CLIENT_ARG`] names.
+async fn do_action(engine: &Engine, args: &Map<String, Value>) -> Result<Value, String> {
+    let id = args
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or("id is an action id from find_app_action.")?;
+    let client = args
+        .get(CLIENT_ARG)
+        .and_then(Value::as_str)
+        .unwrap_or("An outside client");
+    let action_args = args.get("args").cloned().unwrap_or(Value::Null);
+    engine
+        .call(
+            "wb_app_action",
+            json!({"client": client, "id": id, "args": action_args}),
+        )
+        .await
 }
 
 async fn run_reading(engine: &Engine, name: &str, args: &Map<String, Value>) -> Result<Value, String> {
@@ -106,7 +150,20 @@ async fn run_reading(engine: &Engine, name: &str, args: &Map<String, Value>) -> 
 
 /// Whether `name` changes something, and so needs a grant that may act.
 pub fn acts(name: &str) -> bool {
-    matches!(name, START | SEND | STOP | NAME)
+    matches!(name, START | SEND | STOP | NAME | DO)
+}
+
+/// Whether a call of `name` with `args` changes something. An app action that only reads (its tier is Read) needs only
+/// a read grant; any other, and an id the catalog does not have, needs act.
+pub fn call_acts(name: &str, args: &Map<String, Value>) -> bool {
+    if name != DO {
+        return acts(name);
+    }
+    let action = args
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(nexus_workbench::app_actions::action);
+    !action.is_some_and(|action| action.tier == nexus_workbench::app_actions::Tier::Read)
 }
 
 /// The session `word` names, among `threads`: its id, else its name in any case (session_name.rs). A name is unique
@@ -174,6 +231,24 @@ pub fn definitions(scope: Scope) -> Vec<Value> {
                 "additionalProperties": false
             },
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        }),
+        json!({
+            "name": FIND,
+            "title": "Find a Nexus app action",
+            "description": "Finds Nexus app actions on the person's sessions, projects and settings. Returns each id, \
+                            summary, tier and args schema. No query lists them all.",
+            "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}, "additionalProperties": false},
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        }),
+        json!({
+            "name": DO,
+            "title": "Run a Nexus app action",
+            "description": "Runs an action find_app_action returned. One of tier read needs only read access. A change \
+                            shows the person an Undo notice that names this client, and returns an undo token for \
+                            app.undo. An action that asks the person first (tier confirm) is refused: do it in Nexus.",
+            "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "args": {"type": "object"}},
+                "required": ["id"], "additionalProperties": false},
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
         }),
     ];
     if scope == Scope::Act {
@@ -424,10 +499,31 @@ mod tests {
             .iter()
             .map(|tool| tool["name"].as_str().unwrap_or_default().to_string())
             .collect();
-        assert_eq!(read, [LIST, SHOW]);
-        assert!(read.iter().all(|name| !acts(name)));
-        assert_eq!(definitions(Scope::Act).len(), 6);
-        assert!(acts(START) && acts(SEND) && acts(STOP) && acts(NAME));
+        assert_eq!(read, [LIST, SHOW, FIND, DO]);
+        assert!(read.iter().filter(|name| *name != DO).all(|name| !acts(name)));
+        assert_eq!(definitions(Scope::Act).len(), 8);
+        assert!(acts(START) && acts(SEND) && acts(STOP) && acts(NAME) && acts(DO));
+    }
+
+    /// `do_app_action` acts unless its action only reads: a read grant may list sessions through it, not archive them.
+    #[test]
+    fn an_app_action_needs_act_unless_it_only_reads() {
+        let args = |value: Value| value.as_object().cloned().unwrap_or_default();
+        assert!(!call_acts(DO, &args(json!({"id": "session.list"}))));
+        assert!(call_acts(DO, &args(json!({"id": "session.archive"}))));
+        assert!(call_acts(DO, &args(json!({"id": "app.undo"}))));
+        assert!(call_acts(DO, &args(json!({"id": "no.such"}))));
+        assert!(call_acts(DO, &Map::new()));
+        assert!(!call_acts(FIND, &Map::new()));
+        assert!(call_acts(SEND, &Map::new()));
+        let found = find_actions(&args(json!({"query": "archive"}))).expect("found");
+        assert_eq!(found["actions"][0]["id"], "session.archive");
+        assert!(find_actions(&args(json!({"query": 1}))).is_err());
+        let all = find_actions(&Map::new()).expect("all");
+        assert_eq!(
+            all["actions"].as_array().map(Vec::len),
+            Some(nexus_workbench::app_actions::find(None).len())
+        );
     }
 
     /// The outside start finds a project by the workbench's lookup: its name too, and an archived one is refused.
