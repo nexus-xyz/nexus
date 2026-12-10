@@ -864,8 +864,8 @@ impl CodeRunner {
             loops.browser.clone(),
         ) {
             Ok(socket) => {
-                // A built-in server on the agent's tools key asks the socket for its connector link: made with this app's
-                // sign-in, which never reaches the agent.
+                // A built-in server on the agent's tools key that Gateway refused its own connector link asks the socket for
+                // it: made with this app's sign-in, which never reaches the agent.
                 let (signed_in, links) = (Arc::downgrade(&host), runtime.clone());
                 socket.make_links_with(Arc::new(move |method, path, body| {
                     let client = signed_in.upgrade().and_then(|host| host.client()).ok_or_else(|| {
