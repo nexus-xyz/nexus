@@ -199,6 +199,23 @@ pub(super) fn row_parts(width: f32) -> RowParts {
     RowParts::at_steps(width < 600., width <= 520., width < 360.)
 }
 
+/// A group's logo stack: one disc per distinct agent among its senders (`None`, an unknown agent, counts as one), in
+/// first-seen order. Returns the `shown` first, and how many more distinct agents the "+N" counts.
+pub(super) fn stack_agents<T: PartialEq + Copy>(
+    agents: impl IntoIterator<Item = Option<T>>,
+    shown: usize,
+) -> (Vec<Option<T>>, usize) {
+    let mut distinct: Vec<Option<T>> = Vec::new();
+    for agent in agents {
+        if !distinct.contains(&agent) {
+            distinct.push(agent);
+        }
+    }
+    let more = distinct.len().saturating_sub(shown);
+    distinct.truncate(shown);
+    (distinct, more)
+}
+
 /// The word a relation shows as its tag, and in the row's label.
 pub(super) fn relation_word(relation: InboxRelation) -> &'static str {
     match relation {

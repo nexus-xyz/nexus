@@ -310,12 +310,20 @@ impl Workspace {
                 )
             })
             .collect();
-        let shown = senders.len().min(stack);
-        let discs = senders
+        // One disc per distinct agent: three messages from one sender draw one logo.
+        let (agents, more) = inbox_rows::stack_agents(senders.iter().map(|(_, agent)| *agent), stack);
+        // The newest message fades its disc in only when its agent is new to the stack.
+        let newest = senders.last().map(|(_, agent)| *agent);
+        let newest_joins = joined
+            && senders.len() > 1
+            && !senders[..senders.len() - 1]
+                .iter()
+                .any(|(_, agent)| Some(*agent) == newest);
+        let last = agents.len();
+        let discs = agents
             .iter()
-            .take(shown)
             .enumerate()
-            .map(|(index, (_, agent))| {
+            .map(|(index, agent)| {
                 let disc = div()
                     .id(SharedString::from(format!("inbox-disc-{key}-{index}")))
                     .flex_none()
@@ -334,7 +342,7 @@ impl Workspace {
                     .children(agent.map(|agent| {
                         super::super::model_menu::maker_mark(super::super::new_code::agent_maker(agent), 12., palette)
                     }));
-                if joined && index + 1 == senders.len() {
+                if newest_joins && more == 0 && index + 1 == last && Some(*agent) == newest {
                     // `fade_in` gives an element that is no longer a `Stateful<Div>`: wrap it in one.
                     div()
                         .id(SharedString::from(format!("inbox-disc-in-{key}-{index}")))
@@ -345,17 +353,18 @@ impl Workspace {
                 }
             })
             .collect();
-        let tip = format!(
-            "From {}",
-            senders
-                .iter()
-                .map(|(title, agent)| match agent {
-                    Some(agent) => format!("{title} ({})", crate::agents::ui(*agent).short_name()),
-                    None => title.clone(),
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
+        // Each sender once, in first-seen order.
+        let mut names: Vec<String> = Vec::new();
+        for (title, agent) in &senders {
+            let name = match agent {
+                Some(agent) => format!("{title} ({})", crate::agents::ui(*agent).short_name()),
+                None => title.clone(),
+            };
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        let tip = format!("From {}", names.join(", "));
         h_flex()
             .id(("inbox-stack", key as u64))
             .flex_none()
@@ -370,13 +379,7 @@ impl Workspace {
                 }
             }))
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .child(disc_stack(
-                &format!("inbox-stack-{key}"),
-                discs,
-                senders.len() - shown,
-                spread,
-                palette,
-            ))
+            .child(disc_stack(&format!("inbox-stack-{key}"), discs, more, spread, palette))
             .into_any_element()
     }
 

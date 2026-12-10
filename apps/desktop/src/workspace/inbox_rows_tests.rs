@@ -21,6 +21,36 @@ fn msg(id: i64, state: InboxStatus, anchor: Option<i64>) -> InboxMessage {
     }
 }
 
+#[test]
+fn three_messages_from_one_agent_draw_one_disc() {
+    let (shown, more) = stack_agents([Some('C'), Some('C'), Some('C')], STACK_SHOWN);
+    assert_eq!(shown, vec![Some('C')]);
+    assert_eq!(more, 0);
+}
+
+#[test]
+fn the_stack_keeps_each_agent_once_in_first_seen_order() {
+    let (shown, more) = stack_agents([Some('X'), Some('C'), Some('X'), None, Some('C'), None], STACK_SHOWN);
+    assert_eq!(
+        shown,
+        vec![Some('X'), Some('C'), None],
+        "an unknown agent is one disc too"
+    );
+    assert_eq!(more, 0);
+}
+
+#[test]
+fn plus_n_counts_only_distinct_agents_past_the_room() {
+    let agents = ['a', 'b', 'a', 'c', 'd', 'e', 'b', 'f'].map(Some);
+    let (shown, more) = stack_agents(agents, STACK_SHOWN);
+    assert_eq!(shown, ['a', 'b', 'c', 'd'].map(Some).to_vec());
+    assert_eq!(more, 2, "e and f");
+    let (shown, more) = stack_agents(agents, 2);
+    assert_eq!(shown.len(), 2);
+    assert_eq!(more, 4);
+    assert_eq!(stack_agents([Some('a'), Some('a')], 2), (vec![Some('a')], 0));
+}
+
 fn block(message: InboxMessage) -> Block {
     Block::Inbox(Box::new(message))
 }
