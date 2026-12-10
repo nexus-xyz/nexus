@@ -204,7 +204,8 @@ impl Workspace {
                                 .children(workbench),
                         )
                     })
-                    .children(self.render_bottom_panel(palette, window, cx)),
+                    .children(self.render_bottom_panel(palette, window, cx))
+                    .children(self.render_ide_terminal(palette, window, cx)),
             )
             .when(self.chat_column.ide_chat_open, |ide| {
                 ide.child(

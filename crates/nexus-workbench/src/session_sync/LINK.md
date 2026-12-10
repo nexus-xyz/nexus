@@ -391,6 +391,6 @@ its footer (and as `link` in its JSON summary).
 The desktop app's keep-awake worker (`apps/desktop/src/keep_awake.rs`) holds idle sleep while Remote control is on and
 an agent turn runs here, and the whole time Remote control is on when Settings › Keep awake says so (on a laptop, only
 on power). On macOS the app sends the will-sleep notice to the link host through its socket
-(`apps/desktop/src/services/will_sleep.rs`, `local::will_sleep`). Linux and Windows have no will-sleep hook yet, and
+(`crates/nexus-desktop-services/src/will_sleep.rs`, `local::will_sleep`). Linux and Windows have no will-sleep hook yet, and
 `nexus devices serve` neither holds the computer awake nor watches for sleep: its phones learn of a sleep from the
 link's silence.

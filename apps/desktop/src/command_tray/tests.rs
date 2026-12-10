@@ -8,6 +8,23 @@ fn tray_budget_tracks_pane_composer_and_competing_groups() {
     assert_eq!(budget(900., 104., 2) * 2. + 8., 300.);
     assert_eq!(budget(480., 104., 0), 0.);
 }
+/// The dock clips the composer's shadow only when the composer outgrew its limit and must scroll.
+#[test]
+fn the_dock_scrolls_only_a_composer_taller_than_its_limit() {
+    let pane = Pane::default();
+    pane.set(700.);
+    let layout = Layout::default();
+    assert!(
+        !layout.primary_scrolls(&pane, 0),
+        "an unmeasured composer does not scroll"
+    );
+    layout.set_composer(130.);
+    assert!(!layout.primary_scrolls(&pane, 0), "a resting composer fits");
+    layout.set_composer(350.);
+    assert!(!layout.primary_scrolls(&pane, 0), "a composer at its limit fits");
+    layout.set_composer(351.);
+    assert!(layout.primary_scrolls(&pane, 0), "a taller composer scrolls");
+}
 struct Tray {
     limit: f32,
     width: f32,

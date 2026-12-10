@@ -1370,7 +1370,15 @@ impl Workspace {
             .children(self.render_continue_bar(view, palette, cx))
             .children(self.render_waiting_messages(palette, cx))
             .children(self.render_usage_warning(palette, cx))
-            .child(self.composer.element())
+            // Cached on a frame where it did not change, as in the chat's dock (`composer_cache.rs`): the session's
+            // output draws its transcript and not the composer. Its looping marks paint over it from their own view
+            // (`composer_marks.rs`); the box holds both, so the dock's gap stays one.
+            .child(
+                div()
+                    .w_full()
+                    .child(self.composer.cached_element())
+                    .child(self.composer.marks_element()),
+            )
             .into_any_element()
     }
 
@@ -1601,15 +1609,16 @@ impl Workspace {
                 )
                 .into_any_element()
         });
-        // A hairline under the rows parts them from the text. A long queue scrolls (about five rows show), as chat's.
+        // In a classic box a hairline under the rows parts them from the text; in the minimal composer's tray nothing
+        // is under them. A long queue scrolls (about five rows show), as chat's.
+        let classic = !crate::paths::minimal_composer();
         Some(
             v_flex()
                 .id("code-on-queue")
                 .mx(px(12.))
                 .pt(px(8.))
                 .pb(px(4.))
-                .border_b_1()
-                .border_color(palette.border)
+                .when(classic, |rows| rows.border_b_1().border_color(palette.border))
                 .child(
                     v_flex()
                         .id("code-on-queue-rows")

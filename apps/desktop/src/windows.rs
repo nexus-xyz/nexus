@@ -687,6 +687,21 @@ pub fn gateway(cx: &App) -> Arc<dyn Backend> {
     cx.global::<Shell>().gateway.clone()
 }
 
+/// What the Mac chat bar takes from the windows (`chat_bar::Host`), handed to it once at start.
+pub fn chat_bar_host() -> crate::chat_bar::Host {
+    crate::chat_bar::Host {
+        running,
+        agent: |cx| Arc::new(crate::backend::AgentApi(gateway(cx))),
+        conversation: assistant_conversation,
+        open_answer: |conversation, cx| match conversation {
+            Some(conversation) => with_workspace(cx, move |workspace, window, cx| {
+                workspace.open_chat_bar_answer(conversation, window, cx)
+            }),
+            None => run(Command::Open, cx),
+        },
+    }
+}
+
 /// The conversation of the Assistant's thread in the app window focused last, when it has one.
 pub fn assistant_conversation(cx: &App) -> Option<String> {
     front(cx)?.workspace.read(cx).assistant_conversation(cx)

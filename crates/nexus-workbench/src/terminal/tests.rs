@@ -138,6 +138,15 @@ fn terminal_session_id_replaces_the_apps_value_after_filtering() {
     assert!(!env.contains_key("NEXUS_API_KEY"));
 }
 
+/// A terminal command (`keep_running` included) never carries a run's mark, even when the app itself was started
+/// inside an agent run: no harness's stop or sweep reaches it (`run_mark`).
+#[test]
+fn a_terminal_command_never_carries_a_runs_mark() {
+    let app = [(crate::run_mark::RUN_VAR.to_string(), "outer.run".to_string())];
+    let env = process::session_environment(app, true, true, "t_current");
+    assert!(!env.contains_key(crate::run_mark::RUN_VAR), "{env:?}");
+}
+
 #[test]
 fn an_evicted_execution_is_not_run_again_on_retry() {
     let terminals = Terminals::default();

@@ -18,8 +18,8 @@ use gpui_kit::*;
 
 use super::org_menu::OrgMenu;
 use super::search::{
-    ACTIONS, DEBOUNCE, Entry, Go, PER_GROUP, Row, Target, WORKBENCH, assistant_setting_rows, hint, hit_row, key_text,
-    keycaps, opens_web, score, scored, settings_rows, shortcut_rows,
+    ACTIONS, DEBOUNCE, Entry, Go, PER_GROUP, Row, Target, assistant_setting_rows, hint, hit_row, key_text, keycaps,
+    opens_web, score, scored, settings_rows, shortcut_rows, workbench,
 };
 use super::settings_registry::Visibility;
 use super::side_pane::Command;
@@ -353,6 +353,10 @@ impl SearchPalette {
             } else {
                 "Ctrl Alt \\".to_string()
             }),
+            // With the bottom panel on, ⇧⌃` maximizes it instead.
+            Go::Workbench(Command::NewTerminal) if !crate::services::config::bottom_panel_enabled() => {
+                Some("Ctrl Shift `".to_string())
+            }
             Go::Workbench(Command::Maximize) => Some("Ctrl Shift Enter".to_string()),
             _ => None,
         };
@@ -404,7 +408,7 @@ impl SearchPalette {
                 );
                 if scope == Some('>') {
                     rows.extend(
-                        WORKBENCH
+                        workbench()
                             .iter()
                             .map(|entry| entry_row("Workbench", entry, keys_of(entry))),
                     );
@@ -462,7 +466,7 @@ impl SearchPalette {
                 found.into_iter().map(|(_, row)| row).collect(),
             ));
             groups.push(ranked(ACTIONS, "Actions"));
-            groups.push(ranked(WORKBENCH, "Workbench"));
+            groups.push(ranked(workbench(), "Workbench"));
             groups.push(scored(command_rows, &query));
             groups.push(scored(code_rows, &query));
             groups.push(scored(new_project_rows, &query));
