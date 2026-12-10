@@ -138,23 +138,16 @@ fn a_streamed_token_tells_the_answer_and_not_the_entries_or_the_main_area(cx: &m
     let _agents = crate::code_run::fixture_agents(vec![]);
     let probe = Probe::new();
     let (workspace, cx) = fixture(cx, &probe);
+    // Held still, the new chat's handover, the caret and the composer's looping marks draw nothing on the wall clock:
+    // the frames below are the tokens' alone (`the_composers_marks_tick_without_the_composer` covers the marks).
+    cx.update(|_, cx| cx.set_reduce_motion(true));
     let a = ask(&workspace, cx, &probe, "Question");
     named(&probe, &a, "a");
     delta(&probe, &a, "An");
     cx.run_until_parked();
-    // The new chat's handover moves the composer into place on the wall clock: the tokens below come after it.
-    std::thread::sleep(std::time::Duration::from_secs_f32(
-        crate::workspace::launch_motion::END + 0.05,
-    ));
-    // The caret's blink draws the composer on its own clock (`a_caret_blink_draws_the_composer_and_not_the_transcript`):
-    // with the focus away from the text, the frames below are the tokens' alone.
-    cx.update(|window, cx| window.blur(cx));
-    // The blur draws the composer once more. The first frame it draws cached then lays it out once, to keep; the
-    // tokens after it reuse that.
-    for token in [" answer", " is"] {
-        delta(&probe, &a, token);
-        cx.run_until_parked();
-    }
+    // The first frame the composer draws cached lays it out once, to keep; the tokens after it reuse that.
+    delta(&probe, &a, " answer");
+    cx.run_until_parked();
     let (center, entries) = workspace.read_with(cx, |workspace, _| {
         (
             workspace.panes.clone().expect("panes"),
@@ -197,19 +190,6 @@ fn a_streamed_token_tells_the_answer_and_not_the_entries_or_the_main_area(cx: &m
         composer,
         "the composer did not change: it keeps its cached layout and paint"
     );
-    let (dot, arc) = workspace.read_with(cx, |workspace, _| {
-        use crate::workspace::composer_marks::Mark;
-        (
-            workspace.composer.marks.placed(Mark::Dot),
-            workspace.composer.marks.placed(Mark::Arc),
-        )
-    });
-    let composer = cx.debug_bounds("composer-stack").expect("the composer");
-    assert!(
-        dot.is_some_and(|dot| composer.contains(&dot.center())),
-        "the breathing dot is painted by its own view, over the composer"
-    );
-    assert!(arc.is_some(), "and so is Stop's turning arc");
     let shown = workspace.read_with(cx, |workspace, cx| {
         workspace
             .open_chat
@@ -217,7 +197,7 @@ fn a_streamed_token_tells_the_answer_and_not_the_entries_or_the_main_area(cx: &m
             .last()
             .map(|entry| entry.streamed.clone())
     });
-    assert_eq!(shown.as_deref(), Some("An answer is here"));
+    assert_eq!(shown.as_deref(), Some("An answer here"));
 }
 
 /// A token that changes more than the answer's text still tells the entries: the first text after a web search ends
@@ -299,4 +279,57 @@ fn the_cached_composer_draws_when_the_workspace_or_its_text_changes(cx: &mut Tes
         "typed text draws the composer"
     );
     assert!(height(cx) > one_line, "the composer grows with its text");
+}
+
+/// While a chat answers, the activity pill's dot breathes and Stop's arc turns. In the chat's dock their own view paints
+/// them over the composer's places, so a tick draws that view and the composer keeps its cached layout and paint.
+#[gpui_kit::test]
+fn the_composers_marks_tick_without_the_composer(cx: &mut TestAppContext) {
+    use crate::workspace::composer_marks::Mark;
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (workspace, cx) = fixture(cx, &probe);
+    let a = ask(&workspace, cx, &probe, "Question");
+    named(&probe, &a, "a");
+    delta(&probe, &a, "An");
+    cx.run_until_parked();
+    let (dot, arc) = workspace.read_with(cx, |workspace, _| {
+        (
+            workspace.composer.marks.placed(Mark::Dot),
+            workspace.composer.marks.placed(Mark::Arc),
+        )
+    });
+    let composer = cx.debug_bounds("composer-stack").expect("the composer");
+    assert!(
+        dot.is_some_and(|dot| composer.contains(&dot.center())),
+        "the breathing dot is left to its own view, over the composer"
+    );
+    assert!(
+        arc.is_some_and(|arc| composer.contains(&arc.center())),
+        "and so is Stop's turning arc"
+    );
+
+    // Each tick told only the marks' view: the composer draws for none of them.
+    let marks = workspace.read_with(cx, |workspace, _| workspace.composer.marks_view.clone());
+    let tick = |cx: &mut gpui_kit::VisualTestContext| {
+        marks.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    };
+    // The new chat's handover moves the composer on the wall clock, and the caret blinks on it: let the one end and
+    // take the focus from the other. Two ticks then draw the composer once more and lay it out cached, to keep.
+    std::thread::sleep(std::time::Duration::from_secs_f32(
+        2. * crate::workspace::launch_motion::END,
+    ));
+    cx.update(|window, cx| window.blur(cx));
+    tick(cx);
+    tick(cx);
+    let drawn = drawn::count(Region::Composer);
+    for _ in 0..3 {
+        tick(cx);
+    }
+    assert_eq!(
+        drawn::count(Region::Composer),
+        drawn,
+        "a tick of the marks draws their view, not the composer"
+    );
 }
