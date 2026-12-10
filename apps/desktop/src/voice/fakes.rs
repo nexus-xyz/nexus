@@ -100,8 +100,8 @@ pub fn relayed_pane<T: 'static>(
 }
 
 /// The person's message at event `seq`, in a transcript.
-pub fn user(seq: i64, text: &str) -> crate::code::Block {
-    crate::code::Block::User {
+pub fn user(seq: i64, text: &str) -> crate::models::code_blocks::Block {
+    crate::models::code_blocks::Block::User {
         seq,
         at: 0,
         text: text.into(),
@@ -113,8 +113,8 @@ pub fn user(seq: i64, text: &str) -> crate::code::Block {
 }
 
 /// A turn's end at event `seq`.
-pub fn turn(seq: i64, status: nexus_workbench::event::TurnStatus) -> crate::code::Block {
-    crate::code::Block::Turn {
+pub fn turn(seq: i64, status: nexus_workbench::event::TurnStatus) -> crate::models::code_blocks::Block {
+    crate::models::code_blocks::Block::Turn {
         seq,
         at: 0,
         status,
@@ -128,18 +128,18 @@ pub fn turn(seq: i64, status: nexus_workbench::event::TurnStatus) -> crate::code
 }
 
 /// A tool call whose output holds words the voice must never say.
-pub fn tool(name: &str) -> crate::code::Block {
-    crate::code::Block::Tool {
+pub fn tool(name: &str) -> crate::models::code_blocks::Block {
+    crate::models::code_blocks::Block::Tool {
         call_id: format!("call-{name}"),
         name: name.into(),
         summary: "cargo test".into(),
         error: None,
         edit: None,
         images: Vec::new(),
-        call: Box::new(crate::code::ToolCall {
+        call: Box::new(crate::models::code_blocks::ToolCall {
             id: format!("call-{name}"),
             input: serde_json::json!({ "command": "cargo test" }),
-            output: Some(crate::code::ToolOutput {
+            output: Some(crate::models::code_blocks::ToolOutput {
                 text: "test result: FAILED. 3 passed; 1 failed.".into(),
                 ..Default::default()
             }),
@@ -148,8 +148,12 @@ pub fn tool(name: &str) -> crate::code::Block {
 }
 
 /// An approval card, unanswered unless `answer` is given.
-pub fn approval(id: &str, summary: &str, answer: Option<nexus_workbench::event::Decision>) -> crate::code::Block {
-    crate::code::Block::Approval {
+pub fn approval(
+    id: &str,
+    summary: &str,
+    answer: Option<nexus_workbench::event::Decision>,
+) -> crate::models::code_blocks::Block {
+    crate::models::code_blocks::Block::Approval {
         request_id: id.into(),
         tool: "Bash".into(),
         summary: summary.into(),

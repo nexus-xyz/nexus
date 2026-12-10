@@ -5884,6 +5884,7 @@ dependencies = [
  "nexus-client",
  "nexus-desktop-core",
  "nexus-desktop-services",
+ "nexus-desktop-ui",
  "nexus-workbench",
  "serde",
  "serde_json",
