@@ -47,8 +47,8 @@ impl Workspace {
         if self.route_commands_action(window, cx, move |commands, cx| commands.run(command, name, cx)) {
             return FixTerminal::Elsewhere;
         }
-        // A folder's own shells are the bottom panel's; a draft's stay its Commands tab.
-        let set = if self.side.shows_commands() {
+        // A folder's own shells are the bottom panel's when it is on; a draft's stay its Commands tab.
+        let set = if !self.side.bottom_beta || self.side.shows_commands() {
             let Some(set) = self.ensure_shell_set(window, cx) else {
                 return FixTerminal::Refused;
             };

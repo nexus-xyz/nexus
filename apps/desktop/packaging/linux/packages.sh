@@ -9,8 +9,9 @@
 #   nexus-desktop-<ver>-linux-x86_64.AppImage     any x86_64 distribution with FUSE
 #
 # The .deb and .rpm install the app in /opt/nexus-desktop, with /usr/bin/nexus-desktop-gpui, a menu entry and the
-# nexus:// handler. They leave out install.sh, so the app's own updater stays off (src/services/updates/install.rs: `packaged`
-# needs install.sh beside the binary). Install updates manually until a package repository exists.
+# nexus:// handler. They leave out install.sh, so the app's own updater stays off
+# (crates/nexus-desktop-services/src/updates/install.rs: `packaged` needs install.sh beside the binary). Install updates
+# manually until a package repository exists.
 # The AppImage also leaves out install.sh because its files are read-only.
 #
 # Needs nfpm and appimagetool on PATH. A release build installs both at pinned versions.
