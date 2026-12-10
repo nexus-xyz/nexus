@@ -25,6 +25,21 @@ pub(crate) fn pids() -> Vec<u32> {
         .collect()
 }
 
+/// Microseconds since the epoch when `pid` started (`proc_pidinfo(PROC_PIDTBSDINFO)`).
+pub(crate) fn start_time(pid: u32) -> Option<u64> {
+    let pid = c_int::try_from(pid).ok()?;
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
+    // SAFETY: `info` holds `size` bytes, and the call writes at most that many.
+    let written = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size) };
+    if written != size {
+        return None;
+    }
+    // SAFETY: the call filled the whole struct; a zeroed `proc_bsdinfo` is valid too.
+    let info = unsafe { info.assume_init() };
+    Some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+}
+
 pub(crate) fn environ(pid: u32) -> Option<Vec<u8>> {
     let pid = c_int::try_from(pid).ok()?;
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];

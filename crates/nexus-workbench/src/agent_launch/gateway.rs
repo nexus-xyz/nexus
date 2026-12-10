@@ -11,7 +11,7 @@ use nexus_client::agent_routes::AgentKey;
 use nexus_client::agent_setup::codex_web_search;
 use nexus_client::agents::{LaunchOptions, Route};
 
-use super::{AutoContext, Catalog, OpenedSession, launch, load_catalog, open_session};
+use super::{AutoContext, Catalog, OpenedSession, SessionKeyPolicy, launch, load_catalog, open_session};
 use crate::event::{SessionAttribution, Via};
 use crate::mcp_servers::SessionMcp;
 use crate::process::Spawn;
@@ -68,6 +68,12 @@ impl Start<'_> {
         } else {
             Route::Gateway
         };
+        let session_key_policy = match &placement {
+            Placement::Cloud { .. } => SessionKeyPolicy::CloudMachine,
+            Placement::Desktop { .. } | Placement::Headless { .. } | Placement::CliServe { .. } => {
+                SessionKeyPolicy::Local
+            }
+        };
         let (configure, usage_data, check_web_search, opencode_catalog) = match placement {
             Placement::Desktop { usage_data, configure } => (configure, usage_data, true, true),
             // The cloud host has no usage-data consent setting.
@@ -89,7 +95,10 @@ impl Start<'_> {
             self.launch_env,
             self.launch_home,
             self.auto,
-            &SessionFacts { usage_data },
+            &SessionFacts {
+                usage_data,
+                session_key_policy,
+            },
         )
         .await?;
         let HostSetup {
