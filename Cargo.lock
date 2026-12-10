@@ -5841,6 +5841,7 @@ dependencies = [
  "nexus-desktop-mcp",
  "nexus-desktop-models",
  "nexus-desktop-record",
+ "nexus-desktop-rich-text",
  "nexus-desktop-services",
  "nexus-desktop-ui",
  "nexus-desktop-updates",
@@ -5931,6 +5932,18 @@ dependencies = [
  "objc2-speech",
  "png 0.18.1",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "nexus-desktop-rich-text"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "gpui-kit",
+ "gpui-pre",
+ "nexus-desktop-ui",
+ "nexus-desktop-web",
  "serde_json",
 ]
 
