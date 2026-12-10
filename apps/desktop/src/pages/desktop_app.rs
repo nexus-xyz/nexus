@@ -56,7 +56,17 @@ fn page(ctx: DeviceCtx, panel: bool, cx: &mut App) -> Entity<DesktopAppPage> {
             recording: None,
             listening: Slot::Panel,
             channel_menu: false,
+            _changed: None,
         };
+        // A choice saved elsewhere (an agent's `setting.set`, the Keep awake page) shows here at once.
+        page._changed = Some(
+            cx.observe_global::<crate::desktop_settings::Changed>(|this: &mut DesktopAppPage, cx| {
+                if this.loaded && this.saving.is_none() {
+                    this.settings = cx.global::<crate::desktop_settings::Changed>().settings.clone();
+                    cx.notify();
+                }
+            }),
+        );
         page.load(cx);
         page.watch_updates(cx);
         page
@@ -217,6 +227,8 @@ struct DesktopAppPage {
     listening: Slot,
     /// The update channel's menu is open.
     channel_menu: bool,
+    /// Follows `desktop_settings::Changed` while the page is open.
+    _changed: Option<Subscription>,
 }
 
 impl Drop for DesktopAppPage {
