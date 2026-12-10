@@ -150,6 +150,27 @@ mod tests {
     }
 
     #[test]
+    fn uses_the_local_plan_profiles_when_opening_acp_sessions() {
+        let agy_home = PathBuf::from("/synthetic/plan-tier-test/agy");
+        let grok_home = PathBuf::from("/synthetic/plan-tier-test/grok");
+        let env = HashMap::from([
+            ("HOME".to_string(), agy_home.to_string_lossy().into_owned()),
+            ("GROK_HOME".to_string(), grok_home.to_string_lossy().into_owned()),
+        ]);
+        let mut cases = vec![(SessionAgent::Antigravity, agy_home, "Google AI", "unknown")];
+        if let Some(agent) = SessionAgent::parse("grok") {
+            cases.push((agent, grok_home, "SuperGrok", "supergrok"));
+        }
+        for (agent, profile, raw, expected) in cases {
+            remember(agent, Some(&profile), Some(raw));
+            let mut body = json!({});
+            add_to(&mut body, agent, launch_folder(agent, None, &env).as_deref());
+            assert_eq!(body["plan"], expected);
+            forget(agent, Some(&profile));
+        }
+    }
+
+    #[test]
     fn a_session_carries_the_tier_of_its_own_login_only() {
         // A folder of this test's own, so the process-wide memory is not shared with another test.
         let own = PathBuf::from("/synthetic/plan-tier-test/own");

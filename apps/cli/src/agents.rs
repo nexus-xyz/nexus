@@ -1383,6 +1383,7 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
             match ended.as_ref().and_then(|e| e.get("usage")).filter(|u| !u.is_null()) {
                 _ if unknown => "usage unknown".into(),
                 Some(usage) => usage_line(style, usage),
+                None if matches!(agent, Agent::Opencode | Agent::Grok) => DESKTOP_USAGE_NOTE.into(),
                 None => "no usage reported yet".into(),
             }
         } else {
@@ -1730,6 +1731,8 @@ pub fn not_checked_line(agent_label: &str) -> String {
     format!("Sign-in not checked: {agent_label} runs on the account it is signed in to.")
 }
 
+const DESKTOP_USAGE_NOTE: &str = "usage is available in Nexus Desktop sessions";
+
 /// The line before the agent starts: where its calls go, who pays, and where the route came from.
 fn launch_line(
     style: &Style,
@@ -1752,7 +1755,7 @@ fn launch_line(
         let usage = match agent {
             Agent::Claude | Agent::Codex => format!("{} reports their usage", agent.entry().identity.name),
             Agent::Antigravity => format!("usage reported when {command} exits"),
-            Agent::Opencode | Agent::Grok => "usage is reported from Nexus sessions".to_string(),
+            Agent::Opencode | Agent::Grok => DESKTOP_USAGE_NOTE.to_string(),
         };
         return format!(
             "{} Nexus Gateway {} session {session_id} {} {command} on your {} subscription{}{from} {} model calls go straight to {} (not metered or checked by Gateway; {usage})",

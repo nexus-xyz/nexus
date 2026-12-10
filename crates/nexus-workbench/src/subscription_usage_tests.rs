@@ -73,13 +73,25 @@ async fn cli_run_and_workbench_resume_post_disjoint_antigravity_calls() {
         .await
         .expect("end");
 
+    let resumed_cli = Before::take(Some(dir.clone()), Some(AGY_ID), false);
+    add_call(&db, 7, 11, 12);
+    let antigravity_usage::Usage::Known(cli) = resumed_cli.read(Some(AGY_ID)) else {
+        panic!("resumed CLI must see its calls")
+    };
+    let cli_body = body(cli.iter().map(|row| antigravity_record(AGY_ID, row, None)));
+    client
+        .post(&session_usage("cli-resume"), cli_body)
+        .await
+        .expect("resumed CLI report");
+
     let seen = received.lock().expect("requests");
     assert_eq!(
         seen.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(),
         [
             session_usage("cli"),
             session_usage("desktop"),
-            "/v1/agents/sessions/desktop/end".into()
+            "/v1/agents/sessions/desktop/end".into(),
+            session_usage("cli-resume")
         ]
     );
     let cli = log_records(&seen[0].1);
@@ -87,13 +99,14 @@ async fn cli_run_and_workbench_resume_post_disjoint_antigravity_calls() {
     let ids: Vec<_> = cli
         .iter()
         .chain(desktop)
+        .chain(log_records(&seen[3].1))
         .map(|record| {
             attribute(record, "request_id")["stringValue"]
                 .as_str()
                 .expect("request id")
         })
         .collect();
-    assert_eq!(ids, [0, 2, 5].map(|idx| format!("antigravity:{AGY_ID}:{idx}")));
+    assert_eq!(ids, [0, 2, 5, 7].map(|idx| format!("antigravity:{AGY_ID}:{idx}")));
     assert_eq!(attribute(&desktop[0], "model")["stringValue"], "gemini");
     assert_eq!(
         attribute(&desktop[0], "event.timestamp")["stringValue"],
@@ -111,7 +124,12 @@ async fn cli_run_and_workbench_resume_post_disjoint_antigravity_calls() {
 #[cfg(feature = "opencode")]
 #[tokio::test]
 async fn only_subscription_turns_post_and_unsupported_stops_the_run() {
-    for (status, expected) in [(200, 2), (409, 1)] {
+    for (status, code, expected) in [
+        (200, "", 2),
+        (409, "usage_unsupported", 1),
+        (404, "not_found", 1),
+        (405, "", 1),
+    ] {
         let received = Arc::new(Mutex::new(Vec::new()));
         let captured = received.clone();
         let (url, server) = fake_gateway(move |path, request| {
@@ -120,7 +138,7 @@ async fn only_subscription_turns_post_and_unsupported_stops_the_run() {
                 .lock()
                 .expect("requests")
                 .push(serde_json::from_str::<Value>(request).expect("request JSON"));
-            (status, json!({"error": {"code": "usage_unsupported"}}))
+            (status, json!({"error": {"code": code}}))
         })
         .await;
         let client = Client::new(ClientOptions::new(&url));

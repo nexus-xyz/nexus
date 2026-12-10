@@ -1,6 +1,6 @@
 //! What each coding agent can do, computed from the code that does it: its entry (`nexus_agents`), its launch on
 //! this machine (`LocalAgentT`, through `agent_launch`) and this CLI's usage readers. No value here is declared per
-//! agent. It lives in this crate because the conversation-file reader (`antigravity_usage`) is this crate's.
+//! agent. The usage reporting field describes the standalone CLI launchers.
 //!
 //! `kit/fixtures/agent-capabilities.json` holds these values with the entry's facts that kit's `AGENT_CATALOG`
 //! copies. A test here writes it, and `kit/src/agent-capabilities.test.ts` holds the catalog to it.

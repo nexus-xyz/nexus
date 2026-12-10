@@ -91,7 +91,8 @@ In `nexus-workbench`:
 
 5. For ACP usage on a subscription, report counts from the agent's turn through the workbench.
    Reuse native call ids when another client reports the same conversation.
-   Keep preexisting calls out of a resumed run's report.
+   Exclude preexisting calls from a resumed run's report.
+   Gateway deduplicates calls within each session.
 
 #### Nexus tools
 

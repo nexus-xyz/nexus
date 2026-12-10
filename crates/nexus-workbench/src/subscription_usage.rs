@@ -212,10 +212,22 @@ impl Reporter {
     /// An older Gateway refuses usage for this agent for the entire run.
     async fn post(&self, body: Value) -> bool {
         let sent = tokio::time::timeout(DEADLINE, self.client.post(&self.path, body)).await;
-        !matches!(
-            sent,
-            Ok(Err(ClientError::Core(core))) if core.status == 409 && core.code.as_deref() == Some("usage_unsupported")
-        )
+        match sent {
+            Ok(Ok(_)) => true,
+            Ok(Err(error)) if error.is_not_offered() => false,
+            Ok(Err(ClientError::Core(core)))
+                if core.status == 409 && core.code.as_deref() == Some("usage_unsupported") =>
+            {
+                false
+            }
+            _ => {
+                eprintln!(
+                    "nexus-workbench: {} subscription usage did not reach Gateway",
+                    self.agent.as_str()
+                );
+                true
+            }
+        }
     }
 }
 
