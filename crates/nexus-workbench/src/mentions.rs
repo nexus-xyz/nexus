@@ -508,6 +508,7 @@ mod tests {
             waits_on: vec![],
             pending_results: 0,
             start_choices: vec![],
+            action_requests: vec![],
             halt: None,
             crew_paused: false,
             crew_tripped: false,
