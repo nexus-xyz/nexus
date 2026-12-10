@@ -162,16 +162,16 @@ pub fn mint_result(answer: Result<serde_json::Value, crate::Error>) -> (Mint, Ag
 /// The key names no session and reaches only the tool routes Gateway lists: pages, design systems, connector reads,
 /// who it is, the organization's settings, and model calls on no session. A connector change still goes as the
 /// session's agent link, made by the key that makes it today.
-pub const AGENT_TOOLS_TOKEN: &str = "/v1/agents/tools-token";
+pub const AGENT_TOOLS_TOKEN_PATH: &str = "/v1/agents/tools-token";
 
-/// The key in an [`AGENT_TOOLS_TOKEN`] answer, when Gateway says it carries the tools grant (`tools: true`). `None`
+/// The key in an [`AGENT_TOOLS_TOKEN_PATH`] answer, when Gateway says it carries the tools grant (`tools: true`). `None`
 /// for any other answer.
 pub fn agent_tools_key(answer: Option<&serde_json::Value>) -> Option<String> {
     let answer = answer.filter(|answer| answer.get("tools") == Some(&serde_json::Value::Bool(true)))?;
     agent_session_key(Some(answer))
 }
 
-/// Gateway's answer to [`AGENT_TOOLS_TOKEN`] read, as [`mint_result`] reads a session key's: the tools key, `None`
+/// Gateway's answer to [`AGENT_TOOLS_TOKEN_PATH`] read, as [`mint_result`] reads a session key's: the tools key, `None`
 /// when the launch keeps its own key (the route is not offered, or Gateway refused this key with a 4xx), and
 /// [`Mint::Failed`] when the launch stops (a 5xx, a transport failure, or an answer without a tools key).
 pub fn tools_mint_result(answer: Result<serde_json::Value, crate::Error>) -> (Mint, Option<String>) {
