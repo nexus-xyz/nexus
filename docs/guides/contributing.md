@@ -74,7 +74,7 @@ The full list is "Render rules" in [apps/desktop/AGENTS.md](../../apps/desktop/A
 - Compute when data changes, keep the result and read it in `render`.
 - Use `uniform_list` or `list` for a list that can pass about 50 rows.
 - Give fast-changing state, such as a streamed answer or a timer, its own small view.
-- Cap a looping animation at 30 fps. The `motion::` helpers do this, and `apps/desktop/src/motion/loops_capped.rs` tests it.
+- Cap a looping animation at 30 fps. The `motion::` helpers do this, and `crates/nexus-desktop-ui/src/motion/loops_capped.rs` tests it.
 - Nothing moves while the app is idle. Poll only while the result is on screen.
 
 `apps/desktop/scripts/architecture_check.py` blocks growth of the counts that cause these problems.
