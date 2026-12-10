@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use super::project_store::{AutoLink, ProjectSummary, auto_links, offline, parse_list, parse_project, rename_error};
 use super::projects_mode::{ProjectsEvent, ProjectsMode};
-use crate::code::CodeProject;
+use crate::models::code_sessions::CodeProject;
 use crate::services::gateway_call::DetailedRequest;
 use crate::services::gateway_call::Verb;
 

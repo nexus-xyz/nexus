@@ -1,8 +1,10 @@
 //! State without a view, one owner per domain (`ARCHITECTURE.md`). A model is a GPUI `Entity` that changes only
 //! through its own methods. Models never reach into `workspace`, `features`, `pages` or `side`.
 
+pub(crate) mod code_sessions;
 pub(crate) mod gateway_projects;
 pub(crate) mod local_clone;
+pub(crate) mod plain_project;
 pub(crate) mod project_create;
 pub(crate) mod project_import;
 pub(crate) mod project_part_writes;
