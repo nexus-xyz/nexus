@@ -179,17 +179,23 @@ impl SideChat {
         dock
     }
 
-    /// The composer with its tray over it, as the session's (`composer_tray`): the stacked replies and the queued
-    /// messages, so the box keeps its one line. The tray's foot meets the box's top edge.
+    /// The composer with its tray over it, as the session's (`composer_tray`): the queued messages, already sent and
+    /// waiting for the turn. The stacked replies belong to the message being written, so they stay in the box
+    /// (`message_composer.rs`). A classic composer (Settings › Appearance › Minimal composer off) has no tray: the
+    /// queue sits over the box.
     fn with_tray(&self, composer: AnyElement, p: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let replies = self.render_reply_chips(p, cx);
+        if !crate::paths::minimal_composer() {
+            return v_flex()
+                .w_full()
+                .children(self.render_queued(p, cx))
+                .child(composer)
+                .into_any_element();
+        }
         let queued = self
             .render_queued(p, cx)
             .map(|queued| div().w_full().pt(px(8.)).px(px(8.)).child(queued).into_any_element());
-        let shown = replies.is_some() || queued.is_some();
-        let tray = crate::workspace::composer::composer_tray(false, p)
-            .children(replies)
-            .children(queued);
+        let shown = queued.is_some();
+        let tray = crate::workspace::composer::composer_tray(false, p).children(queued);
         v_flex()
             .w_full()
             .child(crate::motion::reveal(
