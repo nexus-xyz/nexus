@@ -191,6 +191,12 @@ completion, or formatting where supported. Nexus can use `rust-analyzer`, `clang
 
 Use **AI** in the editor to opt in to inline suggestions through a compatible ChatGPT plan in Codex.
 
+## Bottom panel beta
+
+Start Nexus with `NEXUS_DESKTOP_BOTTOM_PANEL=on` to put the terminals in a full-width panel under the session.
+Ctrl+\` shows or hides the panel, and Ctrl+Shift+\` maximizes it. View › Reset Layout restores its layout.
+Without the flag, the terminals stay in the Workbench's Terminal tool, and the IDE keeps its own terminal panel.
+
 ## Run it
 
 Install the toolchain once:
