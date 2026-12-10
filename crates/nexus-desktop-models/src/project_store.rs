@@ -254,7 +254,7 @@ fn snapshots_file() -> Option<std::path::PathBuf> {
 }
 
 fn snapshots_allowed() -> bool {
-    cfg!(test) || nexus_desktop_services::managed::policy().allow_local_cache
+    cfg!(any(test, feature = "test-support")) || nexus_desktop_services::managed::policy().allow_local_cache
 }
 
 static SNAPSHOTS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
