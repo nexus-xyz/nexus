@@ -358,6 +358,13 @@ pub struct Stream {
     pub _stop: Option<Box<dyn Send>>,
 }
 
+/// What a view needs to ask the agent API: one call, one stream back. The app answers it through its backend, at the
+/// base URL the settings name (`backend::AgentApi`); a view's test answers it with a fake. So a view that only asks
+/// does not need the whole backend.
+pub trait Asks {
+    fn ask(&self, call: Call) -> Stream;
+}
+
 /// One entry of the conversation.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Entry {
