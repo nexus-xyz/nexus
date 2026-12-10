@@ -381,6 +381,12 @@ impl Palette {
     }
 }
 
+/// The colors the window draws with now. The workspace sets it on every frame; a page reads it with `pages::palette`.
+/// Here, beside the palette, so views outside `pages` (the web view's notes) read it without reaching into pages.
+pub struct Theme(pub Palette);
+
+impl gpui_kit::Global for Theme {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
