@@ -5,6 +5,7 @@ use super::*;
 const CONTRACT: &str = include_str!("../contract/mcp-contract.json");
 
 /// The `GET` operation with this id: its path and its query parameters' names, in the contract's order.
+/// The embedded contract covers MCP operations.
 fn contract_read(operation: &str) -> (String, Vec<String>) {
     let contract: Value = serde_json::from_str(CONTRACT).expect("mcp-contract.json");
     let (path, op) = contract["paths"]
