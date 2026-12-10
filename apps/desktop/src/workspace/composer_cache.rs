@@ -5,9 +5,15 @@
 //! A cached view's size cannot follow its content: GPUI lays it out from a fixed style, before it draws. So the
 //! composer measures its own height each time it draws (`Sizing`), and `CachedComposer` draws it:
 //! - cached at that height on a frame where the composer did not change (a token, the title, the sidebar);
-//! - as a plain child on a frame where it, or a view inside it, changed (a key, a caret blink, an animation, a change
-//!   to the Workspace, which it observes), or where the window draws every view again (a resize), or before it was
-//!   ever measured. Its height then follows its content in the same frame, as before.
+//! - laid out on its own on a frame where it, or a view inside it, changed (a key, a caret blink, an animation, a
+//!   change to the Workspace, which it observes), or where the window draws every view again (a resize). Its height
+//!   then follows its content in the same frame, as before;
+//! - as a plain child before it ever drew, when its width is not known yet.
+//!
+//! A changed frame lays the composer out on its own, at the width it last drew at, as GPUI lays out a cached view. GPUI
+//! snaps each box to device pixels from where it lies in the window. Laid out in place, the composer's parts snap from
+//! its unsnapped corner; laid out on its own, from its snapped one. At a fractional display scale the two can put a
+//! centered icon (the "+", the mic) a pixel apart, and it shook as changed and cached frames took turns.
 //!
 //! Only the main area's width can change under a cached composer with nothing in it told (a pane that opens without
 //! a Workspace change). If its text wraps to a new height then, the composer asks for one more frame to fit it.
@@ -21,11 +27,13 @@ use gpui_kit::*;
 /// How far apart the composer's height may round between its own layout and its place, and still count as the same.
 const ROUNDING: Pixels = px(1.);
 
-/// The composer's height as it last drew, and the height it was laid out at when it drew cached.
+/// The composer's height as it last drew, the height it was laid out at when it drew cached, and the width of its
+/// place as it last drew.
 #[derive(Default)]
 pub(super) struct Sizing {
     measured: Cell<Option<Pixels>>,
     cached_at: Cell<Option<Pixels>>,
+    width: Cell<Option<Pixels>>,
 }
 
 impl Sizing {
@@ -156,8 +164,27 @@ impl IntoElement for CachedComposer {
     }
 }
 
+/// How a cached composer laid its view out this frame.
+pub(super) enum Laid {
+    /// In its place: cached at a fixed height, or a plain child before it ever drew.
+    InPlace(AnyElement),
+    /// On its own, at the width it last drew at: its size then.
+    Alone(AnyElement, Size<Pixels>),
+}
+
+/// Lays the composer's view out on its own at `width`, as GPUI lays out a cached view, and gives its size.
+fn lay_out_alone(view: &AnyView, width: Pixels, window: &mut Window, cx: &mut App) -> (AnyElement, Size<Pixels>) {
+    let mut element = view.clone().into_any_element();
+    let laid = element.layout_as_root(
+        size(AvailableSpace::Definite(width), AvailableSpace::MaxContent),
+        window,
+        cx,
+    );
+    (element, laid)
+}
+
 impl Element for CachedComposer {
-    type RequestLayoutState = AnyElement;
+    type RequestLayoutState = Laid;
     type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> {
@@ -174,34 +201,59 @@ impl Element for CachedComposer {
         _: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
-    ) -> (LayoutId, AnyElement) {
+    ) -> (LayoutId, Laid) {
         // A composer last drawn elsewhere drew its looping marks itself; here it leaves them to their view.
         self.marks.set_overlaid(true);
         let changed =
             window.is_view_dirty(self.view.entity_id()) || window.is_refreshing() || !self.marks.drawn_as_placed();
-        let mut element = match self.sizing.height() {
-            Some(height) if !changed => {
+        match (self.sizing.height(), self.sizing.width.get()) {
+            (Some(height), _) if !changed => {
                 self.sizing.cached_at.set(Some(height));
-                self.view.clone().cached(cached_style(height)).into_any_element()
+                let mut element = self.view.clone().cached(cached_style(height)).into_any_element();
+                (element.request_layout(window, cx), Laid::InPlace(element))
+            }
+            // Changed: laid out on its own, so its parts snap to the pixels a cached frame snaps them to.
+            (_, Some(width)) => {
+                self.sizing.cached_at.set(None);
+                let (element, laid) = lay_out_alone(&self.view, width, window, cx);
+                let mut style = Style::default();
+                style.refine(&cached_style(laid.height));
+                (window.request_layout(style, None, cx), Laid::Alone(element, laid))
             }
             _ => {
                 self.sizing.cached_at.set(None);
-                self.view.clone().into_any_element()
+                let mut element = self.view.clone().into_any_element();
+                (element.request_layout(window, cx), Laid::InPlace(element))
             }
-        };
-        (element.request_layout(window, cx), element)
+        }
     }
 
     fn prepaint(
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        element: &mut AnyElement,
+        bounds: Bounds<Pixels>,
+        laid: &mut Laid,
         window: &mut Window,
         cx: &mut App,
     ) {
-        element.prepaint(window, cx);
+        self.sizing.width.set(Some(bounds.size.width));
+        match laid {
+            Laid::InPlace(element) => {
+                element.prepaint(window, cx);
+            }
+            Laid::Alone(element, size) => {
+                if size.width != bounds.size.width {
+                    // Its place changed width with nothing in it told (a pane opened): lay it out again at the new
+                    // width. If its text wrapped to a new height, it asks for one more frame to fit, as when cached.
+                    self.sizing.cached_at.set(Some(bounds.size.height));
+                    let (fresh, fit) = lay_out_alone(&self.view, bounds.size.width, window, cx);
+                    *element = fresh;
+                    *size = fit;
+                }
+                element.prepaint_at(bounds.origin, window, cx);
+            }
+        }
     }
 
     fn paint(
@@ -209,12 +261,14 @@ impl Element for CachedComposer {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
-        element: &mut AnyElement,
+        laid: &mut Laid,
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
     ) {
-        element.paint(window, cx);
+        match laid {
+            Laid::InPlace(element) | Laid::Alone(element, _) => element.paint(window, cx),
+        }
     }
 }
 

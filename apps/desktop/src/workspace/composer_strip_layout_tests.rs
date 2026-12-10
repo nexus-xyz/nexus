@@ -123,6 +123,72 @@ fn set_up_home(workspace: &mut Workspace) {
     workspace.plan_probe.set_reading(Some(Ok(vec![own, other])));
 }
 
+/// Draw the Home composer `width` wide, enough frames to measure the box, set the tier and fit the where line.
+fn draw_at(host: &Entity<Host>, width: f32, cx: &mut VisualTestContext) {
+    host.update(cx, |host, cx| {
+        host.width = px(width);
+        cx.notify();
+    });
+    for _ in 0..4 {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    }
+}
+
+/// A crowded strip drops the machine's name before the project truncates; a wide one keeps it, and neither flickers.
+#[gpui_kit::test]
+fn a_crowded_strip_drops_the_machine_name_first(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    crate::paths::set_minimal_composer_in_memory(true);
+    let (host, cx) = home(cx);
+    let machine = |cx: &mut VisualTestContext| bounds(cx, "launch-local-machine").size.width;
+    // Above the 600px tier, which makes the machine an icon anyway, yet too narrow for the long project and email.
+    draw_at(&host, 640., cx);
+    assert!(machine(cx) <= px(28.5), "crowded: the machine is its icon alone");
+    draw_at(&host, 640., cx);
+    assert!(machine(cx) <= px(28.5), "it stays an icon from frame to frame");
+    draw_at(&host, 1600., cx);
+    assert!(machine(cx) > px(28.5), "wide: the machine is named again");
+    draw_at(&host, 1600., cx);
+    assert!(machine(cx) > px(28.5), "it stays named from frame to frame");
+}
+
+/// Under 600px with a short project the room decides, not the width: the section keeps its name while it fits.
+#[gpui_kit::test]
+fn a_strip_with_room_keeps_the_section_named(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    crate::paths::set_minimal_composer_in_memory(true);
+    let (host, cx) = home(cx);
+    let workspace = host.read_with(cx, |host, _| host.workspace.clone());
+    workspace.update(cx, |workspace, _| {
+        // A folder with no git, as the report's: no workspace chip.
+        workspace.projects[0].name = "Nexus".into();
+        workspace.projects[0].branch = None;
+        // One short account, as the report's strip had.
+        let mut own = login(None, "me@example.com", 6.);
+        own.active = true;
+        workspace.plan_probe.set_reading(Some(Ok(vec![own])));
+    });
+    let widths = |cx: &mut VisualTestContext| {
+        (
+            bounds(cx, "launch-section").size.width,
+            bounds(cx, "launch-local-machine").size.width,
+        )
+    };
+    // Room for one more name: the section keeps its own, the machine is its icon.
+    draw_at(&host, 590., cx);
+    let (section, machine) = widths(cx);
+    assert!(section > px(28.5), "the section is named ({section:?})");
+    assert!(machine <= px(28.5), "the machine's name went first ({machine:?})");
+    // Room for both: both are named.
+    draw_at(&host, 760., cx);
+    let (section, machine) = widths(cx);
+    assert!(
+        section > px(28.5) && machine > px(28.5),
+        "both named ({section:?}, {machine:?})"
+    );
+}
+
 #[gpui_kit::test]
 fn the_halves_never_overlap(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());

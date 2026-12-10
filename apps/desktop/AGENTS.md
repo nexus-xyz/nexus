@@ -149,6 +149,34 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   `palette.menu` or `palette.pop` through `FloatingGround::floating_ground` (`floating_scroll_ground` when it
   scrolls). A strip that covers scrolling content takes `frost::cover`. Never call `.bg(..)` on a floating box. Test
   it on a frosted palette: `debug_bounds("floating-glass")` finds the glass, as in `workspace/glass.rs`.
+- Flex shrinks every child at once. `flex_shrink` factors share the missing room in proportion, so all chips in a
+  row truncate together. GPUI has no shrink order and no container queries. `render` runs before layout, so a view
+  cannot read its own width. To shed items in order, see [When a row runs out of room](#when-a-row-runs-out-of-room).
+
+## When a row runs out of room
+
+A row of chips, a toolbar or a header loses room when the window narrows or a pane opens.
+Decide what the row gives up, and in which order, before you build it.
+`workspace/where_fit.rs` is the reference: the composer's where line sheds the machine's name, then the section's,
+and only then truncates the project.
+
+1. Rank the items by how much the person needs them in this place. Write the order in code, as an enum or a step
+   type such as `where_fit::Step`, and test it.
+2. Shed the lowest rank first, one step at a time. Truncate the most needed text last.
+3. Shed in parts before you remove an item. A name becomes its icon, then the icon moves to an overflow menu.
+4. Drop words, never a capability. An icon keeps its tooltip. An item that leaves the row stays in a menu or panel.
+5. Decide by the room the row has, not by the window's width. A pane or the sidebar changes the row's width with no
+   window resize. A width breakpoint sheds too early for short names and too late for long ones.
+6. Change the layout when shedding is not enough. Below a width, stack the row into two rows or move a group into a
+   menu, as `composer_strip::StripTier::two_rows` does. Take that width from the row's box, not the window.
+7. Keep the items in place. An item that sheds keeps its position, so the eye finds it where it was.
+8. Bring an item back only when its full width plus a slack is free (`where_fit::SLACK`). Without the slack, a row at
+   the edge flickers between two steps.
+
+To measure in GPUI, put a `canvas` layer in the row's flexible spacer. It reads its bounds in prepaint.
+Shape each name that may go with `window.text_system().shape_line(..)` to know what it costs.
+Compute the next step in a plain function with unit tests (`where_fit::next`).
+When the step changes, `cx.defer` a `notify`. The new step draws one frame later, which the slack hides.
 
 ## Check your work
 
