@@ -204,14 +204,16 @@ pub fn session_link_of(answer: &serde_json::Value) -> Option<(String, String)> {
 }
 
 /// Asks the app for the session's link labelled with this text, and answers `POST /v1/agent-links`'s `{ id, token }`:
-/// the app makes it with its own key, which this server never holds (`mcp::SessionLink::made_by_app`).
+/// the app makes it with its own key, which this server never holds, when Gateway refuses the tools key the link
+/// (`mcp::SessionLink::made_by_app`).
 pub type AppLinkMaker = dyn Fn(&str) -> crate::Result<serde_json::Value> + Send + Sync;
 
 /// `POST`: the agent's tools key: what Nexus's own agent, the built-in `nexus` MCP server and a cloud machine's `nexus`
 /// CLI run on, in place of the launch's own key. Gateway answers `{ "token", "expiresAt", "tools": true, "routes" }`.
 /// The key names no session and reaches only the tool routes Gateway lists: pages, design systems, connector reads,
-/// who it is, the organization's settings, and model calls on no session. A connector change still goes as the
-/// session's agent link, made by the key that makes it today.
+/// who it is, the organization's settings, and model calls on no session. A connector change goes as the session's
+/// agent link, which the key makes itself: Gateway lets it make only that link (`connectors.use`, a session link) and
+/// end only the links it made.
 pub const AGENT_TOOLS_TOKEN_PATH: &str = "/v1/agents/tools-token";
 
 /// The key in an [`AGENT_TOOLS_TOKEN_PATH`] answer, when Gateway says it carries the tools grant (`tools: true`). `None`
