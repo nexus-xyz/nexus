@@ -1824,12 +1824,7 @@ pub fn age(updated_at_ms: i64, now_ms: i64) -> String {
     }
 }
 
-pub fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis() as i64)
-        .unwrap_or(0)
-}
+pub use crate::services::clock::now_ms;
 
 /// Claude Code's own "Default (recommended)" entry: the picker's "Default" row already stands for it.
 pub fn is_default_entry(model: &nexus_workbench::agent_models::Model) -> bool {

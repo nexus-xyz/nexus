@@ -20,6 +20,7 @@ pub mod canon_preview;
 pub mod catalog;
 pub mod channel;
 pub mod client_notices;
+pub mod clock;
 pub mod computer_name;
 pub mod config;
 pub mod connectivity;
@@ -30,6 +31,7 @@ pub mod dictation;
 pub mod docs;
 pub mod feedback;
 pub mod frame_prefetch;
+pub mod gateway_call;
 pub mod gateway_identity;
 #[cfg(any(test, feature = "test-support"))]
 pub mod guest;
