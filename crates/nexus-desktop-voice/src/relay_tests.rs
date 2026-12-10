@@ -1,8 +1,8 @@
 use nexus_workbench::event::{Decision, TurnStatus};
 
 use super::*;
-use crate::voice::fakes::{approval, tool, turn, user};
-use crate::voice::stream::{AnswerStream, BRIEF_CHARS, Said};
+use crate::fakes::{approval, tool, turn, user};
+use crate::stream::{AnswerStream, BRIEF_CHARS, Said};
 
 /// A turn followed read after read, through the same cut the call uses.
 struct Follow {

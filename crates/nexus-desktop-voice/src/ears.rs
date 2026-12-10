@@ -19,7 +19,7 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
-use crate::dictation::{DictationEvent, Problem};
+use nexus_desktop_services::dictation::{DictationEvent, Problem};
 
 /// Drops in a row, with no message between them, before the ears give up. Gateway allows three tokens a minute.
 pub const MAX_DROPS: u32 = 2;
@@ -197,7 +197,7 @@ pub fn hear(runtime: &tokio::runtime::Handle, token: Token) -> Hearing {
             }
         });
         let thread = std::thread::Builder::new().name("nexus-voice".into()).spawn(move || {
-            let choice = crate::paths::dictation_microphone();
+            let choice = nexus_desktop_services::paths::dictation_microphone();
             super::microphone::capture(choice, audio_tx, opened_tx, running, emit)
         });
         if thread.is_err() {

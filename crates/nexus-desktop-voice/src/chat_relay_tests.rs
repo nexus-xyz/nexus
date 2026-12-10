@@ -1,5 +1,5 @@
 use super::*;
-use crate::voice::stream::AnswerStream;
+use crate::stream::AnswerStream;
 
 fn asked(text: &str) -> Line<'_> {
     Line {

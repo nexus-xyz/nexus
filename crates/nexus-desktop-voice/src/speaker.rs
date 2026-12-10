@@ -43,6 +43,8 @@ pub trait Speaker {
 pub const BUILT: bool = cfg!(target_os = "macos");
 
 /// The system's voice.
+// Elsewhere `SystemVoice` is a unit struct; on macOS it has fields, so one `default()` serves both.
+#[allow(clippy::default_constructed_unit_structs)]
 pub fn system() -> Box<dyn Speaker> {
     Box::new(SystemVoice::default())
 }
@@ -180,7 +182,9 @@ fn best_installed_voice() -> Option<String> {
     best_voice(&(default.to_string(), locale(&default)), &voices)
 }
 
-/// A voice's quality from its identifier: premium 2, enhanced 1, compact and the older ones 0.
+/// A voice's quality from its identifier: premium 2, enhanced 1, compact and the older ones 0. Only the Mac picks a
+/// voice; elsewhere the tests read it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn quality(identifier: &str) -> u8 {
     let identifier = identifier.to_ascii_lowercase();
     if identifier.contains("premium") {
@@ -195,6 +199,7 @@ fn quality(identifier: &str) -> u8 {
 /// The voice to use instead of `default` (`(identifier, locale)`), or `None` to keep it: the best premium or enhanced
 /// English voice, in the default's own English when it has one (`en_US`, else any `en`). A default that is already
 /// premium or enhanced is the person's choice, and stays.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn best_voice(default: &(String, String), voices: &[(String, String)]) -> Option<String> {
     if quality(&default.0) > 0 {
         return None;

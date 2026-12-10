@@ -24,7 +24,8 @@ mod ask;
 pub mod call;
 pub mod chat_relay;
 pub mod ears;
-#[cfg(test)]
+/// Stand-ins for the app's tests too: `cfg(test)` is set only for this crate's own tests.
+#[cfg(any(test, feature = "test-support"))]
 pub mod fakes;
 pub mod gateway_voice;
 mod latency;

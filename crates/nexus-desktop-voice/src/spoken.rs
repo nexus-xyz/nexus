@@ -4,7 +4,7 @@
 use markdown::mdast::Node;
 use nexus_desktop_core::agent::Message;
 
-use super::call::{VoiceRecord, VoiceReply, VoiceTurn, Who};
+use super::call::{VoiceRecord, VoiceReply, Who};
 pub use nexus_desktop_models::voice_summary::VoiceSummary;
 
 /// The inline text of `nodes`: a link by its label, an image by its alt text, code and maths as written.
@@ -281,6 +281,7 @@ pub(crate) use tests::{answer, write};
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::call::VoiceTurn;
     use nexus_desktop_core::agent::Write;
 
     pub(crate) fn answer(text: &str) -> Message {

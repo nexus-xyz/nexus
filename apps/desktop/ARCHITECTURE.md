@@ -169,9 +169,12 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
    - `nexus-desktop-agents` (`crates/nexus-desktop-agents`): done. Each session agent's words and controls. `main.rs`
      names it `crate::agents`. `PageId` went to the models crate first (what only the pages know of a page stays there
      as `PageExt`), and the agent setup line went to `setup/agent.rs`. Its build script includes `build/held.rs`.
-   - Ahead of `chat_bar` and `voice`: the Assistant's pane state (`crate::agent`, no GPUI) and the voice call's
-     end card (`voice_summary.rs`) moved to the models crate, both still at their old paths. What is left for them
-     is the `Backend` they ask through (next: a narrow trait for the agent call, as `voice::Senses` already is).
+   - `nexus-desktop-voice` (`crates/nexus-desktop-voice`): done. Voice mode: the call, its microphone and voices, the
+     pane and the end-of-call card. `main.rs` names it `crate::voice`. Ahead of it, the Assistant's pane state
+     (`crate::agent`), the end card (`voice_summary.rs`) and the Code transcript's blocks (`code_blocks.rs`,
+     `subagent_rows.rs`) moved to the models crate, and the note link to the ui crate (`note_link.rs`), all still at
+     their old paths. Its stand-ins for the app's tests (`fakes`) sit behind its `test-support` feature.
+   - Next, `chat_bar`: it still uses `pages::agent::avatar` and `workspace::prose`.
 5. The binary keeps `main`, the windows, the tray and the thin `Workspace` shell.
 
 How each move ships:

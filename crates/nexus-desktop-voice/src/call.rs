@@ -18,7 +18,7 @@
 
 use nexus_desktop_core::agent::Message;
 
-use crate::dictation::Problem;
+use nexus_desktop_services::dictation::Problem;
 
 use super::reveal::{current_word, said_through, word_count};
 use super::spoken::{continuation, is_echo, repeats, spoken_extras};

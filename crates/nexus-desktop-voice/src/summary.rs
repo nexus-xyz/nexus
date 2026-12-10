@@ -8,7 +8,7 @@ use gpui_kit::*;
 
 use super::call::Who;
 use super::spoken::VoiceSummary;
-use crate::palette::Palette;
+use nexus_desktop_ui::palette::Palette;
 
 /// The lead line over the list.
 pub fn lead(summary: &VoiceSummary) -> &'static str {
