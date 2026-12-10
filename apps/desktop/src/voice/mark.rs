@@ -244,7 +244,7 @@ impl VoiceMark {
 
 impl Render for VoiceMark {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::pages::palette(cx);
+        let palette = crate::palette::current(cx);
         let room = SIZE * RING_ROOM;
         let inset = (room - SIZE) / 2.;
         let frame = self.frame;
@@ -327,7 +327,7 @@ mod tests {
     fn mark(cx: &mut TestAppContext) -> (Entity<VoiceMark>, Rc<Cell<usize>>, &mut VisualTestContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
-            cx.set_global(crate::pages::Theme(crate::palette::Palette::for_choice(
+            cx.set_global(crate::palette::Theme(crate::palette::Palette::for_choice(
                 crate::palette::ThemeChoice::Dark,
                 gpui_kit::WindowAppearance::Dark,
             )));

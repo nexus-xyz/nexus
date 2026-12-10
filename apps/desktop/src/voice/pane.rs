@@ -705,7 +705,7 @@ pub(crate) fn cut_above(text: Bounds<Pixels>, room_top: Pixels) -> bool {
 
 impl Render for VoicePane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::pages::palette(cx);
+        let palette = crate::palette::current(cx);
         let state = self.call.state();
         let label = |text: &'static str| div().text_size(px(11.)).text_color(palette.faint).child(text);
         let link = |id: &'static str, text: &'static str| {

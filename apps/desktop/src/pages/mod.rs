@@ -10,7 +10,6 @@ use gpui_kit::*;
 use serde_json::Value;
 
 pub use crate::gateway::Verb;
-use crate::palette::Palette;
 
 pub mod ui;
 
@@ -410,9 +409,7 @@ pub fn build(id: PageId, ctx: Ctx, window: &mut Window, cx: &mut App) -> Option<
 
 pub use crate::palette::Theme;
 
-pub fn palette(cx: &App) -> Palette {
-    cx.global::<Theme>().0
-}
+pub use crate::palette::current as palette;
 
 /// A value a page reads from Gateway.
 #[derive(Debug, Clone)]
