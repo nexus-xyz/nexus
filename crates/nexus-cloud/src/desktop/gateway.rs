@@ -1,7 +1,8 @@
 //! Cloud machines through Gateway: Nexus
-//! holds the provider account, so the app never sees a provider key. Every call goes to Gateway's
-//! `/v1/cloud/machines` with the person's Nexus sign-in (`nexus_client::Client`: the token from the keychain, the
-//! organization it belongs to, an `Idempotency-Key` on every write), and Gateway calls boat.
+//! holds the provider account, so the app never sees a provider key. A session's start goes to Gateway's
+//! `/v1/sessions`; a machine's calls go to `/v1/cloud/machines` with the person's Nexus sign-in (`nexus_client::Client`:
+//! the token from the keychain, the organization it belongs to, an `Idempotency-Key` on every write), and Gateway calls
+//! boat.
 //!
 //! [`GatewayCloud`] is `nexus_cloud::Provider` for the cloud link (wake, wait, register this device's SSH key, pin the
 //! host key), plus what only Gateway has: the person's machines ([`GatewayCloud::list`]). Gateway makes a machine only
@@ -25,7 +26,7 @@ use super::history::{HistoryPage, Page};
 pub struct GatewayMachine {
     pub id: String,
     pub name: String,
-    /// The desktop session it is for (`t_<request id>`); None on a machine made before sessions had their own.
+    /// The session it is for (Gateway's `cs_…`); None on a machine made before sessions had their own.
     pub session_id: Option<String>,
     /// The session's title, for the other devices' sidebars.
     pub title: Option<String>,

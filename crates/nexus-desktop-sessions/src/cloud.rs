@@ -220,8 +220,9 @@ pub fn run_of(repo: &str) -> project_start::ProjectRun {
     }
 }
 
-/// Sends the messages that waited for session `id`, in order, each answered before the next: the host queues them
-/// behind the running turn. A failed one goes back first, and the start fails with why; Try again sends it then.
+/// Sends the messages that waited for session `id`, in order, each answered before the next: the host puts each into
+/// the running turn at the agent's next step. A failed one goes back first, and the start fails with why; Try again
+/// sends it then.
 /// Only an error that proves the message did not arrive puts it back. A lost answer does not: the host may have the
 /// message, and sending it again would send it twice, so the error says to look in the session.
 async fn send_waiting(machines: &Machines, machine: &str, id: &str, waiting: &Waiting) -> Result<(), String> {

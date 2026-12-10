@@ -43,7 +43,7 @@ flowchart LR
 - **Code sessions on a server.** `nexus-remote` installs `nexus-host` over SSH and talks to it over a WebSocket.
   The host runs the same `nexus-workbench` with no window (`crates/nexus-host/src/lib.rs`).
   A cloud machine's host is reached through Gateway instead (`crates/nexus-remote/src/relay.rs`).
-  `nexus-cloud` creates, wakes and sleeps cloud machines.
+  Gateway makes a machine for a session's start; `nexus-cloud` wakes and sleeps it.
 - **Web pages.** The desktop app draws pages with CEF in a separate process.
   That process is the same binary, started with `--nexus-web-host` (`apps/desktop/src/web/protocol.rs`).
   Commands and events cross as JSON lines, and frames cross through shared memory.
