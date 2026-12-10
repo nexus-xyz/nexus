@@ -208,6 +208,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_session_start_preference_set",
     "wb_session_start_answer",
     "wb_app_action_undo",
+    "wb_app_action_answer",
     "wb_project_setup_set",
     "wb_project_scripts",
     "wb_project_scripts_set",
@@ -1312,6 +1313,19 @@ impl Api {
                 let wb = self.wb.clone();
                 blocking(move || wb.undo_app_action(&a.token, None).map_err(|error| error.message)).await
             }
+            "wb_app_action_answer" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Args {
+                    thread_id: String,
+                    request_id: String,
+                    approve: bool,
+                }
+                let a: Args = args_of(name, args)?;
+                let wb = self.wb.clone();
+                // Blocking: an approved action may wait on the store or on git.
+                blocking(move || wb.answer_app_action(&a.thread_id, &a.request_id, a.approve)).await
+            }
             "wb_approve" => {
                 let a: ApproveArgs = args_of(name, args)?;
                 json(
@@ -2365,23 +2379,9 @@ impl Api {
     }
 
     async fn thread_delete_with_options(&self, thread_id: &str, discard_uncommitted: bool) -> Result<Option<String>> {
-        let mut left = self
-            .wb
-            .delete_thread_with_options(thread_id, discard_uncommitted)
-            .await?;
-        let id = thread_id.to_string();
-        let attached = match self.attachments_root() {
-            Ok(root) => blocking(move || attachments::remove(&root, &id)).await,
-            Err(error) => Err(error),
-        };
-        if let Err(error) = attached {
-            left.push(format!("Its attached files are still there ({error})."));
-        }
-        if left.is_empty() {
-            return Ok(None);
-        }
-        eprintln!("nexus-workbench: {thread_id}: {}", left.join(" "));
-        Ok(Some(format!("The session is deleted. {}", left.join(" "))))
+        self.wb
+            .delete_thread_and_attachments(thread_id, discard_uncommitted, self.attachments_root())
+            .await
     }
 
     /// Forks a session from the turn that ended at event `turn` (None: the latest).

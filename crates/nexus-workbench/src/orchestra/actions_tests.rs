@@ -190,10 +190,162 @@ async fn the_person_sees_a_notice_naming_the_session_and_undoes_it() {
             undo: Some(token.clone()),
         }]
     );
+    // The session that acted keeps a record of it; the sessions it touched don't.
+    assert_eq!(
+        bench.notices("lead"),
+        ["App action session.pin: pinned 2 sessions (other, plan)."]
+    );
+    assert!(bench.notices("other").is_empty());
     let undone = bench.workbench.undo_app_action(&token, None).expect("undone");
     assert_eq!(undone["undone"][0]["id"], "session.pin");
     assert!(!bench.workbench.record("other").expect("a session").summary.pinned);
     assert!(bench.workbench.undo_app_action(&token, None).is_err());
+}
+
+impl Bench {
+    /// The person's answer to `request` of `caller`, on a blocking thread as the app's command runs it.
+    async fn answer(&self, caller: &str, request: &str, approve: bool) -> crate::Result<Value> {
+        let (workbench, caller, request) = (self.workbench.clone(), caller.to_string(), request.to_string());
+        tokio::task::spawn_blocking(move || workbench.answer_app_action(&caller, &request, approve))
+            .await
+            .expect("answered")
+    }
+
+    fn requests(&self, id: &str) -> Vec<crate::app_actions::ActionRequest> {
+        self.workbench.app_action_requests(id)
+    }
+
+    /// The notice rows in session `id`'s log.
+    fn notices(&self, id: &str) -> Vec<String> {
+        self.workbench
+            .store()
+            .events_after(id, 0)
+            .expect("events")
+            .into_iter()
+            .filter_map(|row| match row.event {
+                crate::event::WbEvent::Notice { text } => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delete_waits_for_the_person_and_approve_deletes_it() {
+    let bench = bench();
+    let (failed, answer) = bench
+        .call(
+            "lead",
+            DO,
+            json!({"id": "session.delete", "args": {"session_id": "other"}}),
+        )
+        .await;
+    assert!(!failed, "{answer}");
+    assert_eq!(answer["status"], "pending");
+    let request = answer["request"].as_str().expect("a request id").to_string();
+    let card = bench.requests("lead");
+    assert_eq!(card.len(), 1);
+    assert_eq!(card[0].id, request);
+    assert_eq!(card[0].action, "session.delete");
+    assert_eq!(card[0].question, "Delete “other”?");
+    assert!(bench.workbench.record("other").is_ok(), "nothing is deleted yet");
+    let done = bench.answer("lead", &request, true).await.expect("approved");
+    assert_eq!(done["status"], "done");
+    assert_eq!(done["result"]["deleted"], "other");
+    assert!(bench.workbench.record("other").is_err(), "deleted");
+    assert!(bench.requests("lead").is_empty());
+    // The agent's answer, in its transcript since no agent runs here; the person's notice names the session.
+    assert!(
+        bench
+            .notices("lead")
+            .iter()
+            .any(|text| text.contains(&request) && text.contains("\"done\"")),
+        "{:?}",
+        bench.notices("lead")
+    );
+    let notices = bench.host.notices.lock().expect("notices").clone();
+    assert_eq!(notices.last().map(|n| n.text.as_str()), Some("“lead” deleted “other”."));
+    assert!(notices.last().is_some_and(|n| n.undo.is_none()));
+    // Answered once only.
+    assert!(bench.answer("lead", &request, true).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn decline_refuses_with_declined_and_keeps_the_session() {
+    let bench = bench();
+    let (_, answer) = bench
+        .call(
+            "lead",
+            DO,
+            json!({"id": "session.delete", "args": {"session_id": "other"}}),
+        )
+        .await;
+    let request = answer["request"].as_str().expect("a request id").to_string();
+    // Another session can't answer it, and the person answers only the session that asked.
+    assert!(bench.answer("other", &request, true).await.is_err());
+    let declined = bench.answer("lead", &request, false).await.expect("declined");
+    assert_eq!(declined, json!({"status": "declined"}));
+    assert!(bench.workbench.record("other").is_ok());
+    assert!(
+        bench
+            .notices("lead")
+            .iter()
+            .any(|text| text.contains(&request) && text.contains("\"declined\"")),
+        "{:?}",
+        bench.notices("lead")
+    );
+}
+
+#[tokio::test]
+async fn a_session_can_t_ask_to_delete_itself_or_what_is_not_the_persons_and_asks_are_capped() {
+    let bench = bench();
+    for (target, code) in [("lead", "bad_input"), ("foreign", "not_owned"), ("nope", "bad_input")] {
+        let (failed, answer) = bench
+            .call(
+                "lead",
+                DO,
+                json!({"id": "session.delete", "args": {"session_id": target}}),
+            )
+            .await;
+        assert!(failed, "{target}");
+        assert_eq!(answer["code"], code, "{target}");
+    }
+    assert!(bench.requests("lead").is_empty());
+    // Plan mode refuses it before any card.
+    let (failed, answer) = bench
+        .call(
+            "plan",
+            DO,
+            json!({"id": "session.delete", "args": {"session_id": "other"}}),
+        )
+        .await;
+    assert!(failed);
+    assert_eq!(answer["code"], "plan_mode");
+    for _ in 0..crate::app_actions::MAX_WAITING {
+        let (failed, _) = bench
+            .call(
+                "lead",
+                DO,
+                json!({"id": "session.delete", "args": {"session_id": "other"}}),
+            )
+            .await;
+        assert!(!failed);
+    }
+    let (failed, answer) = bench
+        .call(
+            "lead",
+            DO,
+            json!({"id": "session.delete", "args": {"session_id": "other"}}),
+        )
+        .await;
+    assert!(failed);
+    assert_eq!(answer["code"], "bad_input");
+    assert_eq!(bench.requests("lead").len(), crate::app_actions::MAX_WAITING);
+    // The summary carries them, and the session waits for approval.
+    let mut summary = bench.workbench.record("lead").expect("a session").summary;
+    bench.workbench.fill_live_fields(&mut summary);
+    assert_eq!(summary.action_requests.len(), crate::app_actions::MAX_WAITING);
+    assert_eq!(summary.status, crate::event::ThreadStatus::Approval);
 }
 
 #[tokio::test]
@@ -211,6 +363,10 @@ async fn a_read_or_a_change_that_changed_nothing_has_no_undo_and_no_notice() {
     assert_eq!(restored["result"], json!({"restored": []}));
     assert!(restored.get("undo").is_none());
     assert!(bench.host.notices.lock().expect("notices").is_empty());
+    assert!(
+        bench.notices("lead").is_empty(),
+        "nothing changed, so nothing to record"
+    );
 }
 
 #[tokio::test]

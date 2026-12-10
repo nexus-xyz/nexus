@@ -24,7 +24,8 @@ pub(crate) use nexus_desktop_command_tray as command_tray;
 mod editor_choice;
 mod gateway;
 mod inbox;
-mod keep_awake;
+// The keep-awake worker (`crates/nexus-desktop-keep-awake`), at its old `crate::keep_awake` path.
+pub(crate) use nexus_desktop_keep_awake as keep_awake;
 mod limit_stop;
 mod machines;
 mod notify;
@@ -381,7 +382,7 @@ fn main() {
         chat_bar::install(windows::chat_bar_host(), cx);
         // The global shortcuts and the login item (`prefs.rs`).
         prefs::start(cx);
-        keep_awake::start(cx);
+        keep_awake::start(cx, || machines::get().holds());
         // The OS will-sleep notice: the device link says goodbye to its phones.
         services::will_sleep::start();
         #[cfg(target_os = "macos")]

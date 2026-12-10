@@ -413,6 +413,7 @@ mod tests {
             source: None,
             crew: Default::default(),
             start_choices: Vec::new(),
+            action_requests: Vec::new(),
             id: id.into(),
             title: id.into(),
             name: None,

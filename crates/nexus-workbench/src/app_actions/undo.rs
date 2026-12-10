@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Owned, Step, action, run_store};
+use super::{Action, Owned, Step, action, run_store};
 use crate::Workbench;
 use crate::linked::{OrchCode, OrchError};
 
@@ -89,8 +89,26 @@ pub fn done_text(id: &str, result: &Value) -> String {
         "project.pin" => format!("unpinned {}", some(count("changed"), "project")),
         "project.archive" => format!("archived {}", some(count("archived"), "project")),
         "project.restore" => format!("restored {}", some(count("restored"), "project")),
+        "session.delete" => format!("deleted “{}”", result["title"].as_str().unwrap_or_default()),
         UNDO => "undid an earlier change".to_string(),
         id => format!("ran {id}"),
+    }
+}
+
+/// The row an app action leaves in the transcript of the session that ran it: "App action session.archive: archived
+/// 2 sessions (a, b)." The ids name what it touched, since titles change.
+pub fn audit_text(id: &str, result: &Value) -> String {
+    let touched: Vec<&str> = ["archived", "restored", "changed"]
+        .iter()
+        .filter_map(|key| result[*key].as_array())
+        .flatten()
+        .filter_map(Value::as_str)
+        .chain(result["deleted"].as_str())
+        .collect();
+    let what = done_text(id, result);
+    match touched.is_empty() {
+        true => format!("App action {id}: {what}."),
+        false => format!("App action {id}: {what} ({}).", touched.join(", ")),
     }
 }
 
@@ -109,9 +127,26 @@ impl Workbench {
         self.inner.app_undos.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Shows the windows what an agent did ([`Notice`]).
-    pub(crate) fn emit_app_action(&self, notice: Notice) {
-        self.inner.host.emit(crate::Emit::AppAction(notice));
+    /// Shows the person what session `caller` (titled `title`) did with `action`, with Undo when `undo` is given, and
+    /// records it in that session's transcript: the notice goes, the record stays.
+    pub(crate) fn tell_app_action(
+        &self,
+        caller: &str,
+        title: &str,
+        action: &Action,
+        result: &Value,
+        undo: Option<String>,
+    ) {
+        let text = audit_text(action.id, result);
+        if let Err(error) = self.append(caller, crate::event::WbEvent::Notice { text }) {
+            eprintln!("nexus-workbench: {caller}: {error}");
+        }
+        self.inner.host.emit(crate::Emit::AppAction(Notice {
+            thread_id: caller.into(),
+            action: action.id.into(),
+            text: format!("“{title}” {}.", done_text(action.id, result)),
+            undo,
+        }));
     }
 
     /// Keeps `steps`, which undo a change session `caller` made, and answers their token.
