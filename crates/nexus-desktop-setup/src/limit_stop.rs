@@ -7,39 +7,39 @@ use gpui_kit::App;
 use gpui_kit::assets::IconName as Lucide;
 use serde_json::Value;
 
-use crate::pages::PageId;
-use crate::setup::{BillingBlock, Fix, FixKey, SetupLine, Tone};
+use crate::{BillingBlock, Fix, FixKey, SetupLine, Tone};
+use nexus_desktop_models::page_id::PageId;
 
 /// Who may raise a budget or a limit, and who may change billing.
-pub(crate) const BUDGETS: &str = "budgets.manage";
-pub(crate) const BILLING: &str = "org.billing";
+pub const BUDGETS: &str = "budgets.manage";
+pub const BILLING: &str = "org.billing";
 
 /// The rows of Usage › Limits a fix opens on (`SettingsFields` anchors).
-pub(crate) const ORG_ROW: &str = "limit-org";
-pub(crate) const TEAM_ROW: &str = "limit-team";
-pub(crate) const PERSON_ROW: &str = "limit-person";
+pub const ORG_ROW: &str = "limit-org";
+pub const TEAM_ROW: &str = "limit-team";
+pub const PERSON_ROW: &str = "limit-person";
 /// The card's monthly usage limit, which Billing pays (`billing_usage_limit.rs`).
-pub(crate) const USAGE_ROW: &str = "limit-usage";
+pub const USAGE_ROW: &str = "limit-usage";
 
 /// Completed when a budget or a limit was saved in Usage › Limits: what waited on it (a held send, a refused chat
 /// answer) goes on.
-pub(crate) const RAISED: &str = "limit:raised";
+pub const RAISED: &str = "limit:raised";
 
 /// Whether `anchor` is one of Usage › Limits' rows: the page opens its Limits tab for it.
-pub(crate) fn is_limit_row(anchor: &str) -> bool {
+pub fn is_limit_row(anchor: &str) -> bool {
     [ORG_ROW, TEAM_ROW, PERSON_ROW, USAGE_ROW].contains(&anchor)
 }
 
 /// The budget's level, as Gateway's 402 `budget_exceeded` names it in `details.level`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Level {
+pub enum Level {
     Organization,
     Team,
     Person,
 }
 
 impl Level {
-    pub(crate) fn wire(level: &str) -> Option<Level> {
+    pub fn wire(level: &str) -> Option<Level> {
         match level {
             "organization" => Some(Level::Organization),
             "team" => Some(Level::Team),
@@ -49,7 +49,7 @@ impl Level {
     }
 
     /// The row of Usage › Limits that sets it.
-    pub(crate) fn row(self) -> &'static str {
+    pub fn row(self) -> &'static str {
         match self {
             Level::Organization => ORG_ROW,
             Level::Team => TEAM_ROW,
@@ -69,7 +69,7 @@ impl Level {
 
 /// What stopped the call.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Stop {
+pub enum Stop {
     /// A budget: `used_up` when nothing is left (else the call may cost more than what is left), and the day calls
     /// resume ("Dec 1") when Gateway said it.
     Budget {
@@ -96,7 +96,7 @@ const NOT_COVERED: &str = " doesn't cover this call.";
 const RESUME: &str = " Calls resume ";
 
 /// The day calls resume, from an RFC 3339 time, as the person's calendar says it: "Dec 1".
-pub(crate) fn resume_day(at: &str) -> Option<String> {
+pub fn resume_day(at: &str) -> Option<String> {
     chrono::DateTime::parse_from_rfc3339(at)
         .ok()
         .map(|at| at.with_timezone(&chrono::Local).format("%b %-d").to_string())
@@ -104,7 +104,7 @@ pub(crate) fn resume_day(at: &str) -> Option<String> {
 
 /// A refused chat answer's words for Gateway's 402 `budget_exceeded`, from its `details`; `None` for a level this build
 /// does not know (a product budget), which keeps Gateway's words.
-pub(crate) fn budget_refusal(details: Option<&Value>) -> Option<String> {
+pub fn budget_refusal(details: Option<&Value>) -> Option<String> {
     let details = details?;
     let level = Level::wire(details.get("level")?.as_str()?)?;
     let left = details
@@ -121,7 +121,7 @@ pub(crate) fn budget_refusal(details: Option<&Value>) -> Option<String> {
 }
 
 /// The stop a refused chat answer's words name (`pay_notice::refusal`); `None` for any other refusal.
-pub(crate) fn stop_of(refusal: &str) -> Option<Stop> {
+pub fn stop_of(refusal: &str) -> Option<Stop> {
     for level in [Level::Organization, Level::Team, Level::Person] {
         if let Some(rest) = refusal.strip_prefix(level.subject()) {
             let resumes = rest
@@ -159,7 +159,7 @@ pub(crate) fn stop_of(refusal: &str) -> Option<Stop> {
 }
 
 /// A setup line's words and fixes for a stop, before the window adds what it does around them.
-pub(crate) struct Words {
+pub struct Words {
     pub what: String,
     pub why: Option<String>,
     pub tone: Tone,
@@ -180,7 +180,7 @@ fn account(org: &str) -> &str {
 }
 
 /// The words of `stop` for organization `org`.
-pub(crate) fn words(stop: &Stop, org: &str) -> Words {
+pub fn words(stop: &Stop, org: &str) -> Words {
     let org = account(org);
     let keeps = Some("Your own keys keep working.".to_string());
     let open_billing = |label: &'static str| Some((label, Fix::open(PageId::Billing).needs(BILLING)));
@@ -289,7 +289,7 @@ pub(crate) fn words(stop: &Stop, org: &str) -> Words {
 
 /// The setup line of `stop`: `other` first (another payer the person has, "Use Max plan"), then the stop's fix, which
 /// `wrap` may turn into a step of the window's (to wait for the raise). Who may not fix it sees Ask, naming who can.
-pub(crate) fn line(
+pub fn line(
     key: impl Into<FixKey>,
     stop: &Stop,
     org: &str,
@@ -318,13 +318,13 @@ pub(crate) fn line(
 }
 
 /// A budget or a limit was saved: what waits on [`RAISED`] goes on, in the window the person saved it in.
-pub(crate) fn raised(cx: &mut App) {
+pub fn raised(cx: &mut App) {
     cx.defer(|cx| {
         let Some(window) = cx.active_window() else {
             return;
         };
         let key: FixKey = RAISED.into();
-        if let Err(error) = window.update(cx, |_, window, cx| crate::setup::done(&key, window, cx)) {
+        if let Err(error) = window.update(cx, |_, window, cx| crate::done(&key, window, cx)) {
             eprintln!("nexus-desktop-gpui: limit raised: {error}");
         }
     });
