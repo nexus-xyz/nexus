@@ -60,6 +60,11 @@ They then never edit the person's checkout.
 | `list` | Every sandbox, running or stopped |
 | `down NAME [--purge]` | Stop it; `--purge` also deletes its folder and its copy of the sign-in |
 
+A session started over outside access does not come to the front of the window. To show one, use a build with the
+app actions (#949 to #991, merged or included) and open it:
+`call NAME do_app_action '{"id":"session.open","args":{"session_id":"t_..."}}'`. `find_app_action` lists the
+others, such as `window.read` and `side_pane.toggle`.
+
 Outside access is pre-approved for the `nexus CLI` client. No Allow prompt appears, and the person's own CLI token
 is never touched. `start_session` answers the session id. `show_session` gives its latest turns and status, so poll
 it rather than wait on a screenshot.
@@ -80,8 +85,9 @@ Screenshots for the person go in `.nexus/artifacts/` of the project: `nexus-sand
 
 - Many agents can use one sandbox at once. `call`, `exec`, `shot` and `tree` need no lock. `up`, `down` and
   `restart` take the sandbox's lock, so two never overlap. Agree on who runs `restart` and `down`.
-- Separate sandboxes share nothing but the person's accounts. Run as many as memory allows: each is one app,
-  about 300 to 500 MB.
+- Separate sandboxes share nothing but the person's accounts. Each costs memory: the app and KWin take about
+  500 MB, and each MCP server the app starts adds about 140 MB. One sandbox measured 2.2 GB RSS on 2026-12-10.
+  Run a few, not dozens, and `down` each one when done.
 - `view` shows any sandbox to the person. Their mouse and keyboard work in it, and only in it.
 
 ## Limits
@@ -89,6 +95,7 @@ Screenshots for the person go in `.nexus/artifacts/` of the project: `nexus-sand
 - Linux with KWin 6 (`kwin_wayland`) and `dbus-run-session` only. `shot` needs `spectacle`.
 - No synthetic pointer or keys yet. Drive the app through outside access, app actions and the debug driver. Use
   `view` when a step needs a click.
-- A sandbox is a new device for the account. Its sessions do not sync to the person's other devices.
+- A sandbox is a new device for the account. Whether its sessions sync to the person's other devices is not
+  checked yet.
 - Sandboxes live in `~/.local/share/nexus-sandboxes` (`NEXUS_SANDBOX_HOME` moves them). Run `down --purge` for each
   sandbox you no longer need.

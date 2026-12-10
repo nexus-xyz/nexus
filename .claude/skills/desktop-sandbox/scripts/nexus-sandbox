@@ -224,7 +224,21 @@ def stop(profile):
         pass
     meta["pid"] = None
     profile.save_meta(meta)
+    unmount_portal(profile)
     return True
+
+
+def unmount_portal(profile):
+    """The document portal mounts a FUSE folder in the sandbox's runtime folder. Once the portal is gone, the mount
+    stays and blocks deleting the sandbox, so take it down (lazily: it may already be broken)."""
+    folder = profile.path("run", "doc")
+    if not os.path.lexists(folder):
+        return
+    for tool in ("fusermount3", "fusermount"):
+        if shutil.which(tool):
+            subprocess.run([tool, "-u", "-z", folder], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           check=False)
+            return
 
 
 def existing(name):
@@ -283,9 +297,23 @@ def cmd_down(args):
     profile = existing(args.name)
     with locked(profile):
         stopped = stop(profile)
+        unmount_portal(profile)
     if args.purge:
-        shutil.rmtree(profile.dir)
+        purge(profile)
     print(f"{args.name}: {'stopped' if stopped else 'was not running'}{', deleted' if args.purge else ''}")
+
+
+def purge(profile):
+    """Deletes the sandbox's folder. The portal's mount comes down a moment after its process ends, so retry."""
+    for _ in range(10):
+        unmount_portal(profile)
+        try:
+            shutil.rmtree(profile.dir)
+            return
+        except OSError:
+            time.sleep(0.5)
+    raise Fail(f"could not delete {profile.dir}: a mount in run/ stays busy. Run `fusermount3 -uz "
+               f"{profile.path('run', 'doc')}`, then delete the folder.")
 
 
 def cmd_restart(args, window=None):
