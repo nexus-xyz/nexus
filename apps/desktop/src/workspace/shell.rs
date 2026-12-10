@@ -47,6 +47,9 @@ impl TrayPlace {
             | Command::TogglePanel
             | Command::Record
             | Command::RecordCancel
+            | Command::TakeNotes
+            | Command::StopNotes
+            | Command::MeetingNotice
             | Command::Quit => None,
         }
     }

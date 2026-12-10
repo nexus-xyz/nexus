@@ -46,6 +46,7 @@ nexus-desktop-models = { path = "../../crates/nexus-desktop-models" }
 nexus-desktop-agents = { path = "../../crates/nexus-desktop-agents" }
 # Voice mode (`src/voice` before step 4 item 4): the call, its microphone and voices, the pane.
 nexus-desktop-voice = { path = "../../crates/nexus-desktop-voice" }
+nexus-desktop-meetings = { path = "../../crates/nexus-desktop-meetings" }
 # The Mac chat bar (`src/chat_bar` before step 4 item 4).
 nexus-desktop-chat-bar = { path = "../../crates/nexus-desktop-chat-bar" }
 # The command tray (`src/command_tray` before step 4).

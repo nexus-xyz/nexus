@@ -43,6 +43,8 @@ pub struct MenuState {
     pub record_shortcut: Option<String>,
     /// A recording runs: the menu is Finish and Cancel. [`sync`] reads it from `record.rs`.
     pub recording: bool,
+    /// Meeting capture's rows (`meetings/`): none while the Gateway has meetings off. [`sync`] reads it.
+    pub meetings: crate::meetings::Row,
     /// A verified update is ready: Restart to Update takes Check for Updates…'s place. [`sync`] reads it from
     /// `services/updates.rs`.
     pub update_ready: bool,
@@ -68,6 +70,7 @@ impl MenuState {
             record: false,
             record_shortcut: None,
             recording: false,
+            meetings: crate::meetings::Row::Hidden,
             update_ready: false,
         }
     }
@@ -114,6 +117,12 @@ pub enum Command {
     Record,
     /// Cancel Recording: stop it and keep nothing.
     RecordCancel,
+    /// Take Notes: capture the meeting under way (`meetings/`).
+    TakeNotes,
+    /// Stop Taking Notes: stop the capture, or cancel its countdown.
+    StopNotes,
+    /// About Taking Notes…: the notice, to read again.
+    MeetingNotice,
     Quit,
 }
 
@@ -155,6 +164,7 @@ fn rows(state: &MenuState) -> Vec<Row> {
         rows.push(item("panel", "Ask Nexus", state.shortcut.as_deref()));
         rows.push(item("new", "New Chat", Some("CmdOrCtrl+N")));
         rows.extend(record);
+        rows.extend(meeting_rows(state.meetings));
         if !state.recent.is_empty() {
             rows.push(Row::Separator);
             rows.push(Row::Item {
@@ -186,6 +196,18 @@ fn rows(state: &MenuState) -> Vec<Row> {
     rows
 }
 
+/// Meeting capture's rows: Take Notes and the notice, or Stop Taking Notes while a capture runs.
+fn meeting_rows(row: crate::meetings::Row) -> Vec<Row> {
+    match row {
+        crate::meetings::Row::Hidden => Vec::new(),
+        crate::meetings::Row::Ready => vec![
+            item("notes", "Take Notes", None),
+            item("notes-notice", "About Taking Notes…", None),
+        ],
+        crate::meetings::Row::Capturing => vec![item("notes-stop", "Stop Taking Notes", None)],
+    }
+}
+
 /// The command for the menu row `id`, on the menu `state` drew.
 fn command_of(id: &str, state: &MenuState) -> Option<Command> {
     match id {
@@ -198,6 +220,9 @@ fn command_of(id: &str, state: &MenuState) -> Option<Command> {
         "feedback" => Some(Command::Feedback),
         "updates" => Some(Command::CheckForUpdates),
         "update-restart" => Some(Command::RestartToUpdate),
+        "notes" => Some(Command::TakeNotes),
+        "notes-stop" => Some(Command::StopNotes),
+        "notes-notice" => Some(Command::MeetingNotice),
         "record" | "record-finish" => Some(Command::Record),
         "record-cancel" => Some(Command::RecordCancel),
         "quit" => Some(Command::Quit),
@@ -401,6 +426,7 @@ pub fn is_up(cx: &App) -> bool {
 /// update is ready, from `services/updates.rs`.
 pub fn sync(cx: &mut App, mut state: MenuState) {
     state.recording = crate::record::is_recording(cx);
+    state.meetings = crate::meetings::row(cx);
     state.update_ready = crate::updates::offered().is_some();
     // Held for the first frame: the item is made with this menu.
     if cx.has_global::<Held>() {
@@ -663,6 +689,32 @@ mod tests {
             command_of("panel-toggle", &MenuState::default()),
             Some(Command::TogglePanel)
         );
+    }
+
+    #[test]
+    fn meeting_rows_show_only_when_the_gateway_has_meetings_on() {
+        let signed_in = MenuState::new(true, &[]);
+        assert!(!ids(&signed_in).iter().any(|id| id.starts_with("notes")));
+        let ready = MenuState {
+            meetings: crate::meetings::Row::Ready,
+            ..signed_in.clone()
+        };
+        let shown = ids(&ready);
+        assert_eq!(&shown[..4], ["panel", "new", "notes", "notes-notice"]);
+        assert_eq!(command_of("notes", &ready), Some(Command::TakeNotes));
+        assert_eq!(command_of("notes-notice", &ready), Some(Command::MeetingNotice));
+        let capturing = MenuState {
+            meetings: crate::meetings::Row::Capturing,
+            ..signed_in.clone()
+        };
+        assert_eq!(&ids(&capturing)[..3], ["panel", "new", "notes-stop"]);
+        assert_eq!(command_of("notes-stop", &capturing), Some(Command::StopNotes));
+        // Signed out: no meeting rows, whatever the last account said.
+        let signed_out = MenuState {
+            meetings: crate::meetings::Row::Ready,
+            ..MenuState::new(false, &[])
+        };
+        assert!(!ids(&signed_out).iter().any(|id| id.starts_with("notes")));
     }
 
     #[test]

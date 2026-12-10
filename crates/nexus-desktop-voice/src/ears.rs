@@ -7,6 +7,9 @@
 //! Unlike dictation, a call outlives one socket. A token's session lasts five minutes, so when AssemblyAI ends it
 //! (`Termination`) the ears open a new one with a new token, and the microphone stays open. A socket that drops is
 //! opened again too; after `MAX_DROPS` drops in a row with nothing heard, the connection counts as lost.
+//!
+//! That rotation is [`stream`], shared with meeting capture, which runs it once per audio stream with its own token
+//! and reads each message itself.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -98,6 +101,31 @@ fn read(text: &str) -> Said {
     }
 }
 
+/// Whether one speech service message ends the session.
+fn is_termination(text: &str) -> bool {
+    serde_json::from_str::<Value>(text)
+        .ok()
+        .is_some_and(|message| message.get("type").and_then(Value::as_str) == Some("Termination"))
+}
+
+/// What a speech socket hands its listener.
+#[derive(Debug, PartialEq)]
+pub enum Wire<'a> {
+    /// A new socket opened: its turns count from zero again.
+    Opened,
+    /// One message from the speech service, as sent.
+    Text(&'a str),
+}
+
+/// How [`stream`] ended.
+#[derive(Debug, PartialEq)]
+pub enum Streamed {
+    /// Stopped, the audio ended, or the listener stopped listening.
+    Stopped,
+    /// The connection broke and did not come back, or no new token came.
+    Lost,
+}
+
 /// How one socket ended.
 enum Ended {
     /// The call closed the ears.
@@ -108,9 +136,11 @@ enum Ended {
     Dropped { heard: bool },
 }
 
-type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+/// One speech socket.
+pub type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-async fn connect(token: &Token) -> Result<Socket, Problem> {
+/// A new token's socket.
+pub async fn connect(token: &Token) -> Result<Socket, Problem> {
     let url = token().await?;
     let (socket, _) = tokio_tungstenite::connect_async(url.as_str())
         .await
@@ -118,17 +148,18 @@ async fn connect(token: &Token) -> Result<Socket, Problem> {
     Ok(socket)
 }
 
-/// One socket's life: audio out, turns in.
+/// One socket's life: audio out, messages to `listen`. `listen` answers false when it no longer listens.
 async fn session(
     socket: Socket,
     audio: &mut mpsc::UnboundedReceiver<Vec<i16>>,
     stop: &mut oneshot::Receiver<()>,
-    out: &UnboundedSender<Heard>,
+    listen: &mut (dyn FnMut(Wire<'_>) -> bool + Send),
 ) -> Ended {
     let (mut sink, mut incoming) = socket.split();
-    // Each socket counts its turns from zero: a formatted turn is passed on once.
-    let mut last = -1;
     let mut heard = false;
+    if !listen(Wire::Opened) {
+        return Ended::Stopped;
+    }
     loop {
         tokio::select! {
             _ = &mut *stop => return Ended::Stopped,
@@ -143,29 +174,62 @@ async fn session(
             message = incoming.next() => match message {
                 Some(Ok(WsMessage::Text(text))) => {
                     heard = true;
-                    match read(&text) {
-                        Said::Termination => return Ended::Terminated,
-                        Said::Turn { order, said } => {
-                            let order = if order < 0 { last + 1 } else { order };
-                            if order > last {
-                                last = order;
-                                if !said.is_empty() {
-                                    send(out, Heard::Turn(said));
-                                }
-                            }
-                        }
-                        Said::Words(words) => send(out, Heard::Words(words)),
-                        Said::Other => {}
+                    if is_termination(&text) {
+                        return Ended::Terminated;
+                    }
+                    if !listen(Wire::Text(&text)) {
+                        return Ended::Stopped;
                     }
                 }
                 Some(Ok(_)) => {}
                 _ => return Ended::Dropped { heard },
             },
         }
-        if out.is_closed() {
-            return Ended::Stopped;
-        }
     }
+}
+
+/// Stream `audio` through `socket`, then through a new token's socket each time a session ends or drops, until `stop`
+/// fires, the audio ends or `listen` stops listening. After [`MAX_DROPS`] drops in a row with nothing heard, or when
+/// no new token comes, the connection is [`Streamed::Lost`]. Audio heard while no socket was open is dropped.
+pub async fn stream(
+    token: &Token,
+    mut socket: Socket,
+    audio: &mut mpsc::UnboundedReceiver<Vec<i16>>,
+    stop: &mut oneshot::Receiver<()>,
+    listen: &mut (dyn FnMut(Wire<'_>) -> bool + Send),
+) -> Streamed {
+    let mut drops = 0;
+    loop {
+        drops = match session(socket, audio, stop, listen).await {
+            Ended::Stopped => return Streamed::Stopped,
+            Ended::Terminated | Ended::Dropped { heard: true } => 0,
+            Ended::Dropped { heard: false } => drops + 1,
+        };
+        if drops > MAX_DROPS {
+            return Streamed::Lost;
+        }
+        socket = tokio::select! {
+            _ = &mut *stop => return Streamed::Stopped,
+            next = connect(token) => match next {
+                Ok(socket) => socket,
+                Err(_) => return Streamed::Lost,
+            },
+        };
+        // What the microphone heard while the socket was down is old now.
+        while audio.try_recv().is_ok() {}
+    }
+}
+
+/// Read the call's microphone (`microphone.rs`) until `running` goes false: mono 16 kHz chunks to `audio`, its level
+/// through `emit`. Blocks: run it on a thread of its own.
+pub fn microphone(
+    audio: mpsc::UnboundedSender<Vec<i16>>,
+    opened: oneshot::Sender<Result<(), Problem>>,
+    running: Arc<AtomicBool>,
+    emit: Arc<dyn Fn(DictationEvent) + Send + Sync>,
+) {
+    let choice = nexus_desktop_services::paths::dictation_microphone();
+    super::microphone::capture(choice, audio, opened, running, emit)
 }
 
 /// What closes the ears when the call drops them: the socket's loop and the microphone's thread.
@@ -196,10 +260,9 @@ pub fn hear(runtime: &tokio::runtime::Handle, token: Token) -> Hearing {
                 send(&levels, Heard::Level(value));
             }
         });
-        let thread = std::thread::Builder::new().name("nexus-voice".into()).spawn(move || {
-            let choice = nexus_desktop_services::paths::dictation_microphone();
-            super::microphone::capture(choice, audio_tx, opened_tx, running, emit)
-        });
+        let thread = std::thread::Builder::new()
+            .name("nexus-voice".into())
+            .spawn(move || self::microphone(audio_tx, opened_tx, running, emit));
         if thread.is_err() {
             return send(&out, Heard::Failed(Problem::Failed));
         }
@@ -209,30 +272,34 @@ pub fn hear(runtime: &tokio::runtime::Handle, token: Token) -> Hearing {
             Ok(Err(problem)) => return send(&out, Heard::Failed(problem)),
             Err(_) => return send(&out, Heard::Failed(Problem::Failed)),
         }
-        let mut socket = match first {
+        let socket = match first {
             Ok(socket) => socket,
             Err(problem) => return send(&out, Heard::Failed(problem)),
         };
         send(&out, Heard::Opened);
-        let mut drops = 0;
-        loop {
-            drops = match session(socket, &mut audio, &mut stop, &out).await {
-                Ended::Stopped => return,
-                Ended::Terminated | Ended::Dropped { heard: true } => 0,
-                Ended::Dropped { heard: false } => drops + 1,
-            };
-            if drops > MAX_DROPS {
-                return send(&out, Heard::Lost);
-            }
-            socket = tokio::select! {
-                _ = &mut stop => return,
-                next = connect(&token) => match next {
-                    Ok(socket) => socket,
-                    Err(_) => return send(&out, Heard::Lost),
+        // Each socket counts its turns from zero: a formatted turn is passed on once.
+        let mut last = -1;
+        let mut listen = |wire: Wire<'_>| {
+            match wire {
+                Wire::Opened => last = -1,
+                Wire::Text(text) => match read(text) {
+                    Said::Turn { order, said } => {
+                        let order = if order < 0 { last + 1 } else { order };
+                        if order > last {
+                            last = order;
+                            if !said.is_empty() {
+                                send(&out, Heard::Turn(said));
+                            }
+                        }
+                    }
+                    Said::Words(words) => send(&out, Heard::Words(words)),
+                    Said::Termination | Said::Other => {}
                 },
-            };
-            // What the microphone heard while the socket was down is old now.
-            while audio.try_recv().is_ok() {}
+            }
+            !out.is_closed()
+        };
+        if stream(&token, socket, &mut audio, &mut stop, &mut listen).await == Streamed::Lost {
+            send(&out, Heard::Lost);
         }
     });
     Hearing {
@@ -268,6 +335,15 @@ mod tests {
         assert_eq!(read(r#"{"type":"Termination"}"#), Said::Termination);
         assert_eq!(read(r#"{"type":"Begin"}"#), Said::Other);
         assert_eq!(read("not json"), Said::Other);
+    }
+
+    #[test]
+    fn only_a_termination_ends_a_session() {
+        assert!(is_termination(
+            r#"{"type":"Termination","audio_duration_seconds":3600}"#
+        ));
+        assert!(!is_termination(r#"{"type":"Turn","transcript":"Termination"}"#));
+        assert!(!is_termination("Termination"));
     }
 
     #[test]

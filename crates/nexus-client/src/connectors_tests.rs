@@ -9,6 +9,10 @@ fn paths_name_each_route_once_and_encode_segments() {
     assert_eq!(connect("jira"), "/v1/connections/jira");
     assert_eq!(oauth("microsoft todo"), "/v1/connections/microsoft%20todo/oauth");
     assert_eq!(LINEAR_ISSUES_READ, "/v1/connectors/linear/issues/read");
+    assert_eq!(
+        GOOGLE_CALENDAR_EVENTS_READ,
+        "/v1/connectors/google-calendar/events/read"
+    );
     assert_eq!(disconnect("jira", "a/1", false), "/v1/connections/jira/a%2F1");
     assert_eq!(disconnect("jira", "a1", true), "/v1/connections/jira/a1?scope=org");
     assert_eq!(availability("jira"), "/v1/policies/connectors/jira");

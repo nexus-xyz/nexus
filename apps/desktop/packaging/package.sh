@@ -176,8 +176,10 @@ PLIST
       echo "  <key>LSUIElement</key><string>1</string>"
     else
       echo "  <key>CFBundleIconFile</key><string>icon.icns</string>"
-      # Dictation, and the screen recordings for agents (src/record.rs): the reasons macOS shows in its permission prompts.
+      # Dictation, meeting capture (src/meetings/) and the screen recordings for agents (src/record.rs): the reasons
+      # macOS shows in its permission prompts.
       echo "  <key>NSMicrophoneUsageDescription</key><string>Nexus uses the microphone for dictation and for voice mode in the Assistant, and records your voice with the screen when you record something for an agent (⌥⇧S). The recording stays on this Mac.</string>"
+      echo "  <key>NSAudioCaptureUsageDescription</key><string>When you take notes in a meeting, Nexus transcribes the call's audio as text, next to your microphone. No audio is kept.</string>"
       echo "  <key>NSSpeechRecognitionUsageDescription</key><string>Nexus transcribes what you say in a screen recording on this Mac, so an agent can read it. Your voice is not sent anywhere.</string>"
       # The Assistant's text cards (crates/nexus-desktop-services/src/contacts.rs): Nexus finds the person you asked it to text.
       echo "  <key>NSContactsUsageDescription</key><string>Nexus finds the person you ask it to text in your contacts, and opens Messages with your text. Your contacts stay on this Mac.</string>"

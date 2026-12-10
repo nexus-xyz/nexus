@@ -107,6 +107,10 @@ pub struct Settings {
     /// false: no socket listens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outside_access: Option<bool>,
+    /// The person read the meeting notice (tell the other participants that Nexus takes notes), so a capture no
+    /// longer shows it first, unless a meeting has invitees outside the organization. Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meeting_notice_seen: Option<bool>,
     /// Read conversations created outside Nexus for Computer > History. Default false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_session_history: Option<bool>,
