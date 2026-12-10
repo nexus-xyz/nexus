@@ -76,7 +76,7 @@ impl ProjectsMode {
         self.scope.as_deref()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn probing(&self) -> bool {
         self.probe.is_some()
     }
@@ -201,7 +201,7 @@ pub fn unavailable_line(org: &str) -> String {
 }
 
 fn file() -> Option<PathBuf> {
-    crate::paths::own_data_dir().map(|dir| dir.join("projects-mode.json"))
+    nexus_desktop_services::paths::own_data_dir().map(|dir| dir.join("projects-mode.json"))
 }
 
 /// The mode saved for `scope`, if any. A missing or unreadable file is none.
@@ -237,7 +237,7 @@ pub(crate) fn save_at(file: &Path, scope: &str, mode: Mode) -> Result<(), String
 }
 
 fn accounts_file() -> Option<PathBuf> {
-    crate::paths::own_data_dir().map(|dir| dir.join("projects-accounts.json"))
+    nexus_desktop_services::paths::own_data_dir().map(|dir| dir.join("projects-accounts.json"))
 }
 
 /// The account a sign-in was last read in, by the Gateway and the sign-in's marker (a hash of its token, never the

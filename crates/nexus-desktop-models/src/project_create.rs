@@ -6,7 +6,7 @@
 use serde_json::{Value, json};
 
 use crate::project_store::{ProjectSummary, offline};
-use crate::services::gateway_call::Verb;
+use nexus_desktop_services::gateway_call::Verb;
 
 /// Who a new project belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

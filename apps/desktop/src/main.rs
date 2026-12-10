@@ -51,7 +51,8 @@ pub(crate) use nexus_desktop_web as web;
 mod windows;
 mod workspace;
 
-mod models;
+// State without a view (`crates/nexus-desktop-models`), at its old path.
+pub(crate) use nexus_desktop_models as models;
 // The config, the OS integrations and the Gateway wrappers (`crates/nexus-desktop-services`), at their old paths.
 pub(crate) use nexus_desktop_services as services;
 // Widgets, tokens and appearance (`crates/nexus-desktop-ui`), at their old `crate::ui` paths.

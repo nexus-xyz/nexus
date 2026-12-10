@@ -13,7 +13,7 @@ use super::project_parts::{Page, Which};
 use super::project_parts_parse::MemberRow;
 use super::project_store::offline;
 use super::projects_mode::ProjectsMode;
-use crate::services::gateway_call::Verb;
+use nexus_desktop_services::gateway_call::Verb;
 
 /// A pick of the last Add that did not save, with the key it keeps for Retry.
 #[derive(Clone, Debug)]

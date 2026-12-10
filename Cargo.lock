@@ -5801,6 +5801,7 @@ dependencies = [
  "nexus-credentials",
  "nexus-desktop-core",
  "nexus-desktop-mcp",
+ "nexus-desktop-models",
  "nexus-desktop-record",
  "nexus-desktop-services",
  "nexus-desktop-ui",
@@ -5856,6 +5857,23 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "nexus-desktop-models"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "futures",
+ "gpui-kit",
+ "nexus-client",
+ "nexus-desktop-core",
+ "nexus-desktop-services",
+ "nexus-workbench",
+ "serde",
+ "serde_json",
+ "tempfile",
  "uuid",
 ]
 

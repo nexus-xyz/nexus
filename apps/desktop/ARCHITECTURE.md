@@ -148,11 +148,15 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
    It reads the app's version from `apps/desktop/Cargo.toml` in its `build.rs`, since the release bumps that file.
    Its stand-ins for tests (folders, settings, keychain, vault) are behind its `test-support` feature, which the app
    turns on in its dev-dependencies: `cfg(test)` is set only for a crate's own tests.
-3. `nexus-desktop-models`: `src/models` and the models that leave `Workspace` (`ChatList`, `ChatHead`,
-   `ChatEntries`, `PlanProbe`, ...).
-   Before it moves, it must stop importing `backend`, `code`, `code_run`, `gateway` and `project_groups`.
-   A model's data types go with it. For example `ChatEntries` holds `transcript::Entry`, so `Entry` moves out of
-   `workspace/transcript.rs` first.
+3. `nexus-desktop-models` (`crates/nexus-desktop-models`): done for `src/models`. No views; it uses only `services`.
+   `main.rs` names it `crate::models`. The Code session data (`CodeProject`, `CodeSession`, `Status`) and
+   `PlainProject` moved with it, and `code.rs` and `project_groups.rs` re-export them.
+   What the models took from the app now comes in as arguments: the agents' `PATH` getter for cloning, and the
+   account's ids for the projects mode's key. The few reads only the app's tests use sit behind its `test-support`
+   feature.
+   The models still inside `Workspace` (`ChatList`, `ChatHead`, `ChatEntries`, `PlanProbe`, ...) join it as each one
+   stops using app modules. A model's data types go with it. For example `ChatEntries` holds `transcript::Entry`, so
+   `Entry` moves out of `workspace/transcript.rs` first.
 4. One crate per feature (chat, Code session, pages, side tools), each when its folder has no `impl Workspace` and no
    `crate::workspace` path.
    A feature tells the shell what the person asked through a typed event, as `CodeViewEvent` does
@@ -171,6 +175,8 @@ How each move ships:
 - Run `python3 apps/desktop/scripts/architecture_check.py --split` to see what keeps each folder from its crate.
   Per folder it prints the app modules it imports, its `impl Workspace` files and its `crate::workspace` uses.
   A lower layer does not count. A folder at zero on all three is ready to move.
+  With `ui`, `services` and `models` out, it reports the feature folders (`pages`, `side`, `chat_bar`, `agents`,
+  `voice`, `web`). A feature may use the three base crates, not another feature.
 - Tests that join a feature to `ui` live on the feature's side, as `agents/marks_tests.rs` does for the marks.
 - The import lists above were taken on 2026-12-09 with `grep -rhoE 'crate::[a-z_]+'`, leaving out names that
   `main.rs` re-exports from the same layer.
