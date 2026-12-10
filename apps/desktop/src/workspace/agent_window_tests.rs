@@ -1,4 +1,5 @@
-//! An agent's window commands (`dispatch.rs`, `windows/agent.rs`): which window takes one, and what `window.read` tells.
+//! An agent's window commands (`dispatch.rs`, `windows/agent.rs`): which window takes one, what `window.read` tells,
+//! and what each change answers.
 
 use nexus_workbench::app_actions::WindowCommand;
 use serde_json::json;
@@ -72,6 +73,162 @@ fn window_read_tells_the_open_session_the_side_pane_and_the_sidebar(cx: &mut Tes
         assert_eq!(read["view"], json!({"kind": "session", "id": "s1"}));
         assert_eq!(read["sidebar"], shown);
         assert_eq!(read["side_pane"], workspace.workbench_visible());
+    });
+}
+
+fn project(id: &str, machine: Option<&str>) -> crate::code::CodeProject {
+    crate::code::CodeProject {
+        id: id.into(),
+        name: id.into(),
+        branch: None,
+        pinned: false,
+        remotes: vec!["git@github.com:acme/app.git".into()],
+        sessions: Vec::new(),
+        machine: machine.map(str::to_string),
+        added_at: 0,
+        empty_workspace: false,
+    }
+}
+
+/// An agent folds a store project; the sidebar folds the repository's group by its lead, as a click on the group's
+/// head does, and the answer names the ids whose fold changed (the undo unfolds those).
+#[gpui_kit::test]
+fn a_fold_goes_to_the_projects_group_and_answers_what_changed(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (workspace, cx) = fixture(cx, &probe);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.projects = vec![project("here", None), project("there", Some("server"))];
+        let fold = |folded: bool| WindowCommand::FoldProjects {
+            project_ids: vec!["there".into()],
+            folded,
+        };
+        let answer = workspace.on_window_command(&fold(true), window, cx).expect("folded");
+        assert_eq!(answer, json!({"changed": ["there"], "folded": true}));
+        assert!(
+            workspace.sidebar.state(cx).folded_projects.contains("here"),
+            "the lead folds"
+        );
+        let again = workspace.on_window_command(&fold(true), window, cx).expect("folded");
+        assert_eq!(again, json!({"changed": [], "folded": true}), "already folded");
+        let undone = workspace.on_window_command(&fold(false), window, cx).expect("unfolded");
+        assert_eq!(undone["changed"], json!(["there"]));
+        assert!(workspace.sidebar.state(cx).folded_projects.is_empty());
+    });
+}
+
+/// Opening a session or Settings goes through the palette's own targets; an unknown Settings page names the pages.
+#[gpui_kit::test]
+fn open_session_and_settings_move_the_view_and_the_side_pane_says_what_changed(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (workspace, cx) = fixture(cx, &probe);
+    workspace.update_in(cx, |workspace, window, cx| {
+        let opened = workspace
+            .on_window_command(
+                &WindowCommand::OpenSession {
+                    session_id: "s2".into(),
+                },
+                window,
+                cx,
+            )
+            .expect("opened");
+        assert_eq!(opened["view"], json!({"kind": "session", "id": "s2"}));
+        assert_eq!(opened["changed"], true);
+        assert!(workspace.shows_session("s2"));
+
+        let settings = workspace
+            .on_window_command(
+                &WindowCommand::OpenSettings {
+                    section: "computer".into(),
+                },
+                window,
+                cx,
+            )
+            .expect("opened");
+        assert_eq!(settings["view"]["kind"], "settings");
+        let unknown = workspace
+            .on_window_command(
+                &WindowCommand::OpenSettings {
+                    section: "nowhere".into(),
+                },
+                window,
+                cx,
+            )
+            .expect_err("refused");
+        assert_eq!(unknown.code, nexus_workbench::linked::OrchCode::BadInput);
+        assert!(unknown.message.contains("computer"), "{}", unknown.message);
+
+        let shown = workspace.workbench_visible();
+        let same = workspace
+            .on_window_command(&WindowCommand::SidePane { open: Some(shown) }, window, cx)
+            .expect("as it was");
+        assert_eq!(same, json!({"open": shown, "changed": false}));
+    });
+}
+
+/// An agent reads and sets the theme with the Settings page's own getter and setter: the window's theme changes and
+/// is saved, and the answer says what it was, for the undo. A key off the list does not exist; a value managed policy
+/// holds is refused.
+#[gpui_kit::test]
+fn an_agent_reads_and_sets_a_setting_as_its_settings_control_does(cx: &mut TestAppContext) {
+    use nexus_desktop_core::policy::{Value as Pref, key};
+    use nexus_workbench::linked::OrchCode;
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (workspace, cx) = fixture(cx, &probe);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.theme = super::ThemeChoice::System;
+        let read = workspace
+            .on_window_command(
+                &WindowCommand::ReadSettings {
+                    keys: vec!["theme".into()],
+                },
+                window,
+                cx,
+            )
+            .expect("read");
+        assert_eq!(read["settings"][0]["key"], "theme");
+        assert_eq!(read["settings"][0]["value"], "system");
+        assert_eq!(read["settings"][0]["values"], json!(["system", "light", "dark"]));
+
+        let set = |value: &str| WindowCommand::SetSetting {
+            key: "theme".into(),
+            value: json!(value),
+        };
+        let changed = workspace.on_window_command(&set("dark"), window, cx).expect("set");
+        assert_eq!(
+            changed,
+            json!({"key": "theme", "value": "dark", "was": "system", "changed": true})
+        );
+        assert_eq!(workspace.theme, super::ThemeChoice::Dark);
+        assert_eq!(super::settings_view::saved_theme(), super::ThemeChoice::Dark, "kept");
+        let same = workspace.on_window_command(&set("dark"), window, cx).expect("set");
+        assert_eq!(same["changed"], false);
+
+        let unknown = workspace
+            .on_window_command(
+                &WindowCommand::SetSetting {
+                    key: "hooks".into(),
+                    value: json!([]),
+                },
+                window,
+                cx,
+            )
+            .expect_err("refused");
+        assert_eq!(unknown.code, OrchCode::BadInput);
+        let wrong = workspace
+            .on_window_command(&set("blue"), window, cx)
+            .expect_err("refused");
+        assert_eq!(wrong.code, OrchCode::BadInput);
+
+        let forced = crate::managed::tests::policy_of(&[(key::LAUNCH_AT_LOGIN, Pref::Bool(true))], None);
+        let locked = super::agent_settings::set(workspace, "open-at-login", &json!(false), &forced, window, cx)
+            .expect_err("refused");
+        assert_eq!(locked.code, OrchCode::PolicyLocked);
+        let read = super::agent_settings::read(workspace, &["open-at-login".into()], &forced, cx).expect("read");
+        assert_eq!(read["settings"][0]["locked"], true);
     });
 }
 

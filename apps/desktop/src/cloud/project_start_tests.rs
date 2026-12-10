@@ -30,6 +30,7 @@ fn start(via: Via) -> CloudStart {
         waiting: Waiting::default(),
         cloning: Default::default(),
         project: Some(ProjectRun::new("prj_abcdefabcdef", "Checkout")),
+        memory: None,
     }
 }
 

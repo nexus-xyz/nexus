@@ -97,7 +97,10 @@ fn cloud_host(url: &str, dir: &Path) -> Arc<HeadlessHost> {
         true,
         LocalProvidersOptIn::Disabled,
     ));
-    host.set_cloud_tools(dir.join("fake-nexus-host"));
+    host.set_cloud_tools(crate::cloud_tools::CloudHost {
+        program: dir.join("fake-nexus-host"),
+        memory_copy: dir.join("memory"),
+    });
     let runners = crate::session_runner::SessionRunners::new("nexus-host:cm_1".into()).on_cloud_machine("cm_1".into());
     host.set_session_runners(Arc::new(runners));
     host

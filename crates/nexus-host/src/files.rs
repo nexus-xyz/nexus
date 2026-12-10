@@ -76,6 +76,12 @@ impl Paths {
         self.dir.join(PAIRED)
     }
 
+    /// On a cloud machine only: the read-only copy of the person's notes the app sent with a new session
+    /// (`host_memory`, `nexus_agent_memory::Store::install_copy`).
+    pub fn memory_copy(&self) -> PathBuf {
+        self.dir.join(MEMORY_COPY)
+    }
+
     /// On a cloud machine only: where its own setup at boot stands (nexus-workbench `cloud_setup`).
     pub fn setup(&self) -> PathBuf {
         self.dir.join("setup.json")
@@ -188,6 +194,9 @@ pub(crate) fn make_private(path: &Path) {
 
 /// [`Paths::paired`]'s name in the host's folder.
 pub const PAIRED: &str = "paired.json";
+
+/// [`Paths::memory_copy`]'s name in the host's folder.
+pub const MEMORY_COPY: &str = "memory-copy";
 
 /// Writes `path` readable by its person only, whatever mode it had.
 pub(crate) fn save_private(path: &Path, text: &str) -> Result<()> {

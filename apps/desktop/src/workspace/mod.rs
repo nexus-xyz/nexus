@@ -6,6 +6,7 @@
 
 mod account_chip;
 mod account_states;
+mod agent_settings;
 mod agent_setup;
 mod agents_tool;
 mod answer_footer;
@@ -38,6 +39,7 @@ mod cloud_default;
 #[cfg(test)]
 #[path = "cloud_default_view_tests.rs"]
 mod cloud_default_view_tests;
+mod cloud_memory;
 mod cloud_view;
 pub(crate) use crate::ui::code_block;
 mod code_dock;
