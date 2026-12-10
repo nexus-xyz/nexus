@@ -1,6 +1,6 @@
-//! The tray's rows in an app window (`shell.rs`): where each one lands, and a window that is still signing in.
+//! The tray's rows in an app window (`dispatch.rs`): where each one lands, and a window that is still signing in.
+use super::dispatch::TrayPlace;
 use super::gateway_chat::tests::{Probe, account, fixture};
-use super::shell::TrayPlace;
 use super::{SettingsSection, View, Workspace};
 use crate::gateway::Event;
 use crate::model::SessionSummary;

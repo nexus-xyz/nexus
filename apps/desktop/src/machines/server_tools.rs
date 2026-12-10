@@ -159,6 +159,21 @@ impl Machines {
                     }
                 });
             }
+            // A server's sessions reach no window here (its host sends none): refuse what comes anyway.
+            Pushed::Window(relayed) => {
+                let Some(tools) = self.server_tools.lock().ok().and_then(|held| held.tools.clone()) else {
+                    return true;
+                };
+                std::thread::spawn(move || {
+                    let args = relayed.reply(&Err(nexus_workbench::app_actions::window::unavailable()));
+                    let answered = tools
+                        .runtime
+                        .block_on(remote.call(nexus_desktop_mcp::app_socket::REPLY_CALL, args));
+                    if let Err(error) = answered {
+                        eprintln!("nexus-desktop-gpui: could not answer a server's window command: {error}");
+                    }
+                });
+            }
             Pushed::RunEnded(run) => {
                 if let Ok(mut held) = self.server_tools.lock() {
                     if let Some(tools) = &held.tools {
