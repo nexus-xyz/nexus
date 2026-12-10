@@ -21,7 +21,7 @@ path = "src/helper.rs"
 [features]
 # Offer Grok on the person's subscription.
 default = ["grok"]
-grok = ["nexus-workbench/grok"]
+grok = ["nexus-workbench/grok", "nexus-desktop-agents/grok"]
 
 [dependencies]
 nexus-credentials.workspace = true
@@ -40,6 +40,10 @@ nexus-desktop-core = { path = "../../crates/nexus-desktop-core" }
 # Widgets, tokens, appearance and view helpers, with no app state (`crate::ui`).
 nexus-desktop-ui = { path = "../../crates/nexus-desktop-ui" }
 nexus-desktop-services = { path = "../../crates/nexus-desktop-services" }
+# State without a view (`src/models` before step 4 item 3).
+nexus-desktop-models = { path = "../../crates/nexus-desktop-models" }
+# Each session agent's own words and controls (`src/agents` before step 4 item 4).
+nexus-desktop-agents = { path = "../../crates/nexus-desktop-agents" }
 # Web views in CEF, and the web host process this binary also runs (`crates/nexus-desktop-web`).
 nexus-desktop-web = { path = "../../crates/nexus-desktop-web" }
 # The MCP list's checks and the values a save keeps (`mcp::check`, `mcp::merge`).
@@ -154,6 +158,10 @@ tempfile = "=3.27.0"
 nexus-desktop-ui = { path = "../../crates/nexus-desktop-ui", features = ["test-support"] }
 # Stand-in folders, settings and OS calls in the app's tests, as in the crate's own (`paths.rs`).
 nexus-desktop-services = { path = "../../crates/nexus-desktop-services", features = ["test-support"] }
+# The models' test-only reads, for the app's tests.
+nexus-desktop-models = { path = "../../crates/nexus-desktop-models", features = ["test-support"] }
+# `agents::grok_for_test`, for the app's tests.
+nexus-desktop-agents = { path = "../../crates/nexus-desktop-agents", features = ["test-support"] }
 # The web views' stand-in pages, for the app's tests.
 nexus-desktop-web = { path = "../../crates/nexus-desktop-web", features = ["test-support"] }
 # GPUI's test platform (`TestAppContext`): a window with no display, for the tests that click.

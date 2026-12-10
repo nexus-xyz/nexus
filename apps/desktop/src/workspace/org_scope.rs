@@ -388,7 +388,12 @@ impl Workspace {
     /// The account was read: projects on or off for its organization (`models/projects_mode.rs`). Another account or
     /// organization draws its saved mode and list at once, then probes once.
     pub(super) fn projects_account_read(&mut self, account: &Account, cx: &mut Context<Self>) {
-        let scope = projects_mode::scope(self.gateway.url(), account);
+        let scope = projects_mode::scope(
+            self.gateway.url(),
+            account.person_id.as_deref(),
+            account.user_id.as_deref(),
+            &account.org,
+        );
         // This sign-in's account, for an offline start whose account read fails (`projects_signed_in`).
         if let (Some(scope), Some(marker)) = (scope.as_deref(), self.gateway.marker())
             && let Err(error) = projects_mode::remember(self.gateway.url(), &marker, scope)

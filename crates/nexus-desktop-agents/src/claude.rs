@@ -1,18 +1,18 @@
 use nexus_desktop_core::settings::Settings;
 
+use super::Mode;
 use super::{AgentUi, ServerSetup};
-use crate::pages::subscriptions::login::Mode;
 
-/// OpenAI's Codex.
-pub(super) struct Codex;
+/// Claude Code.
+pub(super) struct Claude;
 
-impl AgentUi for Codex {
+impl AgentUi for Claude {
     fn brand_slug(&self) -> &'static str {
-        "openai"
+        "anthropic"
     }
 
     fn settings_anchor(&self) -> &'static str {
-        "agent-codex"
+        "agent-claude"
     }
 
     fn plan_usage_section_title(&self) -> Option<&'static str> {
@@ -36,11 +36,11 @@ impl AgentUi for Codex {
     }
 
     fn short_name(&self) -> &'static str {
-        "Codex"
+        "Claude"
     }
 
     fn interrupt_title(&self) -> &'static str {
-        "Stop this turn (Esc). Codex may stop its sub-agents too."
+        "Stop this turn (Esc). The sub-agents it started may stop too."
     }
 
     fn plan_usage_help(&self) -> Option<&'static str> {
@@ -48,70 +48,67 @@ impl AgentUi for Codex {
     }
 
     fn sign_in_hint(&self) -> &'static str {
-        "Sign in with ChatGPT, not an API key."
+        "Choose your Claude account, not Console."
     }
 
-    /// Its terminal sign-in asks how to sign in, so the card says which to pick.
     fn hint_in_terminal(&self) -> bool {
-        true
+        false
     }
 
-    /// Codex names only the tier (`plus`), shown as `ChatGPT Plus`.
+    /// Claude Code names its plans (`Claude Team`).
     fn plan_name(&self, plan: Option<&str>) -> String {
-        match plan.filter(|tier| !tier.is_empty()) {
-            Some(tier) => format!("ChatGPT {}", crate::pages::subscriptions::tier_name(tier)),
-            None => "ChatGPT".into(),
-        }
+        plan.map_or_else(|| "Claude".into(), String::from)
     }
 
     fn chosen_account(&self, settings: &Settings) -> Option<String> {
-        settings.codex_account.clone()
+        settings.claude_account.clone()
     }
 
     fn choose_account(&self, settings: &mut Settings, account: Option<String>) -> Result<(), String> {
-        settings.codex_account = account;
+        settings.claude_account = account;
         Ok(())
     }
 
-    /// Off unless Settings turned it on.
+    /// On unless Settings turned it off.
     fn switches_accounts(&self, settings: &Settings) -> bool {
-        settings.rotate_codex_accounts.unwrap_or(false)
+        settings.rotate_accounts.unwrap_or(true)
     }
 
     fn set_switches_accounts(&self, settings: &mut Settings, on: bool) {
-        settings.rotate_codex_accounts = Some(on);
+        settings.rotate_accounts = Some(on);
     }
 
     fn sign_out_args(&self) -> Option<&'static [&'static str]> {
-        Some(&["logout"])
+        Some(&["auth", "logout"])
     }
 
     fn banks_resets(&self) -> bool {
-        true
+        false
     }
 
-    fn login_args(&self, _email: Option<&str>, mode: Mode) -> Result<Vec<String>, String> {
-        Ok(match mode {
-            Mode::Browser => vec!["login".into()],
-            Mode::DeviceCode => vec!["login".into(), "--device-auth".into()],
-        })
+    /// `--claudeai` signs in to the plan, not Console. A known email is filled in.
+    fn login_args(&self, email: Option<&str>, _mode: Mode) -> Result<Vec<String>, String> {
+        let mut args: Vec<String> = ["auth", "login", "--claudeai"].map(String::from).into();
+        if let Some(email) = email.filter(|email| !email.is_empty()) {
+            args.extend(["--email".into(), email.into()]);
+        }
+        Ok(args)
     }
 
     fn device_code(&self) -> bool {
-        true
+        false
     }
 
     fn pastes_code(&self) -> bool {
-        false
-    }
-
-    /// Codex reads a ChatGPT login with no plan tier as signed in; it has nothing to pay with.
-    fn plan_needs_tier(&self) -> bool {
         true
     }
 
-    fn extra_account_starts(&self) -> bool {
+    fn plan_needs_tier(&self) -> bool {
         false
+    }
+
+    fn extra_account_starts(&self) -> bool {
+        true
     }
 
     fn windows_plan_note(&self) -> Option<&'static str> {
@@ -123,11 +120,11 @@ impl AgentUi for Codex {
     }
 
     fn server_setup(&self, ssh: &str) -> Option<ServerSetup> {
-        let commands = crate::machine_view::server_commands(ssh);
+        let commands = nexus_desktop_ui::machine_view::server_commands(ssh);
         Some(ServerSetup {
-            install: commands.codex_install,
-            login: commands.codex_login,
-            how: "To use your ChatGPT plan there, run this and follow its link:",
+            install: commands.claude_install,
+            login: commands.claude_login,
+            how: "To use your Claude plan there, run this, then type /login and follow its link:",
         })
     }
 }

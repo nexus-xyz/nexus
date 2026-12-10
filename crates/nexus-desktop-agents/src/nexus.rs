@@ -1,65 +1,62 @@
 use nexus_desktop_core::settings::Settings;
 
+use super::Mode;
 use super::{AgentUi, ServerSetup};
-use crate::pages::subscriptions::login::Mode;
 
-mod usage;
+/// Nexus's own agent: it runs on the organization's Gateway budget, with no plan and no sign-in of its own.
+pub(super) struct Nexus;
 
-/// Grok's `grok`: it runs on this computer only, with its own sign-in.
-pub(super) struct Grok;
-
-impl AgentUi for Grok {
+impl AgentUi for Nexus {
     fn brand_slug(&self) -> &'static str {
-        "grok"
+        "nexus"
     }
 
     fn settings_anchor(&self) -> &'static str {
-        "agent-grok"
+        "agent-nexus"
     }
 
     fn plan_usage_section_title(&self) -> Option<&'static str> {
-        Some("Grok plan usage")
+        None
     }
 
     fn plan_usage_starts_open(&self) -> bool {
-        true
+        false
     }
 
     fn plan_sign_in_note(&self) -> Option<&'static str> {
-        Some(self.sign_in_hint())
+        None
     }
 
     fn plan_usage_details(
         &self,
-        plan: &nexus_workbench::plans::PlanUsage,
-        now: i64,
+        _plan: &nexus_workbench::plans::PlanUsage,
+        _now: i64,
     ) -> Option<super::PlanUsageDetails> {
-        usage::details(self, plan, now)
+        None
     }
 
     fn short_name(&self) -> &'static str {
-        "Grok"
+        "Nexus"
     }
 
     fn interrupt_title(&self) -> &'static str {
         "Stop this turn (Esc). The sub-agents it started may stop too."
     }
 
-    /// Where to check usage when the log has no supported limit.
     fn plan_usage_help(&self) -> Option<&'static str> {
-        Some("Run `grok` in a terminal, then type `/usage` to see it.")
+        None
     }
 
     fn sign_in_hint(&self) -> &'static str {
-        "Run `grok login` in your terminal."
+        "Sign in to Nexus."
     }
 
     fn hint_in_terminal(&self) -> bool {
-        true
+        false
     }
 
-    fn plan_name(&self, plan: Option<&str>) -> String {
-        plan.map_or_else(|| "Grok".into(), String::from)
+    fn plan_name(&self, _plan: Option<&str>) -> String {
+        "Nexus".into()
     }
 
     fn chosen_account(&self, _settings: &Settings) -> Option<String> {
@@ -67,10 +64,10 @@ impl AgentUi for Grok {
     }
 
     fn choose_account(&self, _settings: &mut Settings, _account: Option<String>) -> Result<(), String> {
-        Err("Grok uses its own sign-in.".into())
+        Err("Nexus runs on your organization's budget, not a plan account.".into())
     }
 
-    /// It has no extra accounts; the setting it reads is the shared one.
+    /// It has no plan accounts; the setting it reads is the shared one.
     fn switches_accounts(&self, settings: &Settings) -> bool {
         settings.rotate_accounts.unwrap_or(true)
     }
@@ -88,7 +85,7 @@ impl AgentUi for Grok {
     }
 
     fn login_args(&self, _email: Option<&str>, _mode: Mode) -> Result<Vec<String>, String> {
-        Err("Run `grok login` in your terminal.".into())
+        Err("Nexus cannot sign in nexus.".into())
     }
 
     fn device_code(&self) -> bool {
@@ -112,12 +109,10 @@ impl AgentUi for Grok {
     }
 
     fn signs_in_itself(&self, _api_key: bool, _name: &str, _plan: &str) -> Option<(String, String)> {
-        Some((
-            "Sign in to Grok".into(),
-            "Run `grok login` in your terminal, then start a session.".into(),
-        ))
+        None
     }
 
+    /// A server installs the nexus CLI from the Servers page's own steps, not as an agent.
     fn server_setup(&self, _ssh: &str) -> Option<ServerSetup> {
         None
     }
