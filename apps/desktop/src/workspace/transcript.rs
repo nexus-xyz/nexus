@@ -434,7 +434,9 @@ impl Workspace {
                             // Cached on a frame where it did not change: a streamed token draws only the
                             // transcript and the column around it (`composer_cache.rs`).
                             self.composer.cached_element()
-                        });
+                        })
+                        // The composer's breathing dot and turning arc, painted over it (`composer_marks.rs`).
+                        .child(self.composer.marks_element());
                     self.floating_dock(dock, palette, cx)
                 }),
         )

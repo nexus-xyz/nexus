@@ -116,8 +116,9 @@ Where step 3 stands for the chat:
 - Measure with `frame_cost_streaming` (`gateway_chat/tests/frame_cost.rs`).
 - The chat's composer draws cached at the height it last measured, on a frame where it did not change
   (`composer_cache.rs`). A frame where it changed draws it as before, so its height follows its content.
-- The activity pill's breathing dot still draws the composer on its own clock, up to 30 times a second.
-- Next: keep the composer's looping marks from drawing the whole composer, and cut what else the main area draws.
+- In the chat's dock, a view of its own paints the composer's looping marks (`composer_marks.rs`): the activity pill's
+  breathing dot and Stop's turning arc. Their ticks draw that view, not the composer.
+- Next: cut what else the main area draws around the transcript.
 
 Where moving methods out of `workspace/mod.rs` stands:
 

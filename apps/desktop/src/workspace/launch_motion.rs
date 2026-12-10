@@ -20,7 +20,7 @@ const T: f32 = 0.420;
 const WORKING_FROM: f32 = 0.300;
 const WORKING: f32 = 0.500;
 /// The last piece (the working line) is in place by then.
-const END: f32 = WORKING_FROM + WORKING;
+pub(super) const END: f32 = WORKING_FROM + WORKING;
 /// How far the home's content lifts while it leaves, the first message rises and the working line rises.
 const LIFT: f32 = 4.;
 const MESSAGE_RISE: f32 = 8.;
