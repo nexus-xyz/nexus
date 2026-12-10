@@ -72,7 +72,9 @@ pub fn reach(event: &CodeEvent) -> Reach {
         | CodeEvent::Streamed
         | CodeEvent::TurnEnded(_) => Reach::Every,
         CodeEvent::ProjectAdded { .. } | CodeEvent::ProjectAddFailed { .. } => Reach::Origin,
-        CodeEvent::Created { .. }
+        // An agent's notice: the window that shows its session, else the one focused last.
+        CodeEvent::AppAction(_)
+        | CodeEvent::Created { .. }
         | CodeEvent::StartFailed { .. }
         | CodeEvent::Cloned(_)
         | CodeEvent::Failed(_)

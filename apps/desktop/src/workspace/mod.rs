@@ -369,6 +369,7 @@ mod usage_prompt;
 mod usage_warning;
 mod watched_row;
 mod web_sources;
+mod where_fit;
 mod working_times;
 
 use crate::workspace::overlay::{Overlay, OverlaySlot};
