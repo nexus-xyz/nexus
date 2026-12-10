@@ -4,9 +4,6 @@ mod corner;
 mod math;
 #[cfg(test)]
 mod view_tests;
-use crate::motion;
-use crate::palette::Palette;
-use crate::web::{WebEvent, WebView};
 use base64::Engine as _;
 use corner::{Action, Place};
 use gpui_kit::component::text::{MarkdownExtensions, MarkdownNode, TextViewState, TextViewStyle, markdown_ast};
@@ -14,6 +11,9 @@ use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use motion::TweenExt as _;
+use nexus_desktop_ui::motion;
+use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_web::{WebEvent, WebView};
 use std::{
     collections::{HashMap, VecDeque},
     sync::OnceLock,
@@ -209,7 +209,7 @@ impl RichBlock {
         let web = cx.new(|cx| {
             WebView::clear_with_startup(
                 &url,
-                crate::web::Startup {
+                nexus_desktop_web::Startup {
                     source: "",
                     binding: None,
                 },
@@ -225,7 +225,7 @@ impl RichBlock {
                     && let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded)
                     && let Ok(link) = String::from_utf8(bytes)
                 {
-                    crate::external_link::open(&link, cx);
+                    nexus_desktop_ui::external_link::open(&link, cx);
                 }
                 if let Some((height, failed)) = status(title) {
                     this.height = height;
@@ -406,7 +406,7 @@ impl RichBlock {
                     .bg(palette.sidebar)
                     .debug_selector(|| "rich-code".into())
                     .child(
-                        crate::external_link::text_view(&self.fallback)
+                        nexus_desktop_ui::external_link::text_view(&self.fallback)
                             .selectable(true)
                             .style(TextViewStyle::default().code_block(plain)),
                     )
@@ -436,7 +436,7 @@ impl RichBlock {
 }
 /// The colors the transcript draws with now; the block's own theme before the window set them.
 fn palette(cx: &App, dark: bool) -> Palette {
-    cx.try_global::<crate::pages::Theme>()
+    cx.try_global::<nexus_desktop_ui::palette::Theme>()
         .map(|theme| theme.0)
         .unwrap_or_else(|| Palette::solid_for(dark))
 }

@@ -165,6 +165,8 @@ pub enum CodeEvent {
     Streamed,
     /// Session `thread_id`'s turn ended: a Keep updated share of it is shared again (`session_share.rs`).
     TurnEnded(String),
+    /// An agent changed the app through an app action: a notice names its session, with Undo (`archive.rs`).
+    AppAction(nexus_workbench::app_actions::Notice),
 }
 
 /// A new session, as the form under the Code view fills it.
@@ -2225,7 +2227,7 @@ impl GpuiHost {
                 crate::pr_watch::saw_links(thread);
             }
             Emit::Plan(report) => crate::plan_book::reported(report),
-            Emit::Delta(_) | Emit::Projects(_) => {}
+            Emit::Delta(_) | Emit::Projects(_) | Emit::AppAction(_) => {}
         }
     }
 }
@@ -2557,7 +2559,8 @@ impl Host for GpuiHost {
         let owner_sign_in = self.sign_in.clone();
         let owner_scope = self.scope.clone();
         let local_providers_opt_in = self.local_providers_opt_in.clone();
-        Box::pin(async move {
+        let agent_kind = request.agent;
+        let launched = async move {
             if let Some(reason) = request.agent.local_launch_refusal() {
                 return Err(reason);
             }
@@ -2852,6 +2855,15 @@ impl Host for GpuiHost {
                 },
             };
             start.run(placement, |_, _| {}).await
+        };
+        Box::pin(async move {
+            let mut launch = launched.await?;
+            // With the switch on, a coding agent's `nexus` does not use the person's CLI sign-in.
+            if nexus_desktop_core::agent_cli_config::enabled() {
+                let dir = crate::paths::own_data_dir().map(|dir| dir.join("agent-cli"));
+                nexus_desktop_core::agent_cli_config::apply(&mut launch.spawn.env, agent_kind, dir.as_deref());
+            }
+            Ok(launch)
         })
     }
 
@@ -2927,6 +2939,11 @@ impl Host for GpuiHost {
             }
             // The store did not change; the open views show the plan book's news on their next tick.
             Emit::Plan(_) => return,
+            // The change itself comes as its own summaries; this is only the notice.
+            Emit::AppAction(notice) => {
+                let _ = self.events().unbounded_send(CodeEvent::AppAction(notice.clone()));
+                return;
+            }
             _ => {}
         }
         let _ = self.events().unbounded_send(CodeEvent::Changed);
@@ -3132,6 +3149,7 @@ impl nexus_remote::machine::Sink for ServiceSink {
                 .map(|thread| Emit::Thread(Box::new(thread))),
             "wb:delta" => serde_json::from_value(push.payload.clone()).ok().map(Emit::Delta),
             "wb:plan" => serde_json::from_value(push.payload.clone()).ok().map(Emit::Plan),
+            "wb:app_action" => serde_json::from_value(push.payload.clone()).ok().map(Emit::AppAction),
             _ => None,
         };
         match emit {
