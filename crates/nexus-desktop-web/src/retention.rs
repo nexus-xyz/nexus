@@ -2,7 +2,7 @@
 use super::{Engine, SharedRef, Startup, WebView, client::HostPage, protocol};
 use gpui_kit::{Context, Task, Window};
 
-pub(crate) struct RetainedPage {
+pub struct RetainedPage {
     pub(super) page: HostPage,
     pub(super) shared: SharedRef,
     pub(super) next_call: u64,
@@ -13,13 +13,13 @@ pub(crate) struct RetainedPage {
     document: bool,
 }
 impl WebView {
-    pub(crate) fn can_transfer(&self) -> bool {
+    pub fn can_transfer(&self) -> bool {
         matches!(self.engine, Some(Engine::Cef(_)))
     }
-    pub(crate) fn cef_selected() -> bool {
+    pub fn cef_selected() -> bool {
         !super::servo::chosen()
     }
-    pub(crate) fn retain(&mut self) -> Option<RetainedPage> {
+    pub fn retain(&mut self) -> Option<RetainedPage> {
         if !matches!(self.engine, Some(Engine::Cef(_))) {
             return None;
         }
@@ -60,7 +60,7 @@ impl WebView {
             document: self.document,
         })
     }
-    pub(crate) fn restore(saved: RetainedPage, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn restore(saved: RetainedPage, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let url = saved
             .shared
             .lock()
@@ -88,28 +88,28 @@ impl WebView {
     }
 }
 
-#[cfg(test)]
-pub(crate) struct PageProbe {
+#[cfg(any(test, feature = "test-support"))]
+pub struct PageProbe {
     pages: super::client::Pages,
     shared: SharedRef,
     id: u32,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl PageProbe {
-    pub(crate) fn alive(&self) -> bool {
+    pub fn alive(&self) -> bool {
         self.pages.lock().unwrap().contains_key(&self.id)
     }
-    pub(crate) fn parked(&self) -> bool {
+    pub fn parked(&self) -> bool {
         self.shared.lock().unwrap().parked
     }
-    pub(crate) fn address(&self, url: &str) {
+    pub fn address(&self, url: &str) {
         let mut shared = self.shared.lock().unwrap();
         shared.address = Some(url.into());
         shared.changed();
     }
 }
-#[cfg(test)]
-pub(crate) fn fixture_page(id: u32) -> (RetainedPage, PageProbe) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn fixture_page(id: u32) -> (RetainedPage, PageProbe) {
     let shared: SharedRef = Default::default();
     let (page, pages) = super::client::fixture_page(id, shared.clone());
     (
@@ -130,7 +130,7 @@ pub(crate) fn fixture_page(id: u32) -> (RetainedPage, PageProbe) {
 #[cfg(test)]
 mod tests {
     use super::fixture_page;
-    use crate::web::{Engine, WebView};
+    use crate::{Engine, WebView};
     use gpui_kit::TestAppContext;
 
     #[gpui_kit::test]

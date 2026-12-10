@@ -145,7 +145,7 @@ pub(super) fn edit(modifiers: u32, code: i32) -> Option<Edit> {
 #[cfg(test)]
 mod tests {
     use super::{Edit, appkit, edit};
-    use crate::web::keys::{COMMAND, CONTROL, SHIFT};
+    use crate::keys::{COMMAND, CONTROL, SHIFT};
     use gpui_kit::Keystroke;
 
     fn stroke(text: &'static str, typed: Option<&str>) -> Keystroke {

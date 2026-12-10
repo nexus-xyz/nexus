@@ -38,7 +38,7 @@ fn file_in(folder: &Path, key: &str) -> PathBuf {
 }
 
 fn folder() -> PathBuf {
-    crate::paths::cache_dir().join("page-snapshots")
+    nexus_desktop_services::paths::cache_dir().join("page-snapshots")
 }
 
 /// Remove every picture: they show one sign-in's pages, and the next one must not find them. Runs in the background.

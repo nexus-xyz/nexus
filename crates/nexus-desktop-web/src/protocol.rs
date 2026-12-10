@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// The host process is this binary, started with this argument.
-pub(crate) const HOST_ARG: &str = "--nexus-web-host";
+pub const HOST_ARG: &str = "--nexus-web-host";
 
 /// A website profile (`nexus_browser::profile::Profile`): its folder under the engine's cache (`browser-<id>`), and
 /// whether it is saved there; one that is not lives in memory.
@@ -27,14 +27,14 @@ impl From<nexus_browser::profile::Profile> for WebProfile {
 }
 
 /// The frame rates CEF takes (`windowless_frame_rate`), frames a second.
-pub(crate) const FRAME_RATES: std::ops::RangeInclusive<i32> = 1..=240;
+pub const FRAME_RATES: std::ops::RangeInclusive<i32> = 1..=240;
 
 /// Popups' ids start here: the host names them, and the app's own ids count up from 1, never this far.
-pub(crate) const POPUP_IDS: u32 = 1 << 30;
+pub const POPUP_IDS: u32 = 1 << 30;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
-pub(crate) enum Command {
+pub enum Command {
     /// Open a page, `width` by `height` logical pixels at `scale`. Ids are the app's, never reused while it runs.
     Open {
         id: u32,
@@ -62,7 +62,7 @@ pub(crate) enum Command {
         /// and it never leaves its first address.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         document: bool,
-        /// The address a page hands its result over by (guest chat's challenge page, `crate::guest`): a main-frame
+        /// The address a page hands its result over by (guest chat's challenge page, the app's `guest`): a main-frame
         /// navigation to it, with any fragment, is cancelled and reported as [`Event::Handoff`]. None on other pages.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         handoff: Option<String>,
@@ -151,7 +151,7 @@ pub(crate) enum Command {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum MouseAction {
+pub enum MouseAction {
     Move,
     Leave,
     Down { button: Button, clicks: i32 },
@@ -160,7 +160,7 @@ pub(crate) enum MouseAction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Button {
+pub enum Button {
     Left,
     Middle,
     Right,
@@ -169,7 +169,7 @@ pub(crate) enum Button {
 /// One of Chromium's key events: `RawDown` with the key's Windows virtual-key code, a `Char` per UTF-16 unit typed,
 /// then `Up` (`keys.rs`).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub(crate) struct KeyInput {
+pub struct KeyInput {
     pub kind: KeyKind,
     pub modifiers: u32,
     pub code: i32,
@@ -181,7 +181,7 @@ pub(crate) struct KeyInput {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum KeyKind {
+pub enum KeyKind {
     RawDown,
     Char,
     Up,
@@ -190,7 +190,7 @@ pub(crate) enum KeyKind {
 /// A step of a system file drag over the page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum FileDragStep {
+pub enum FileDragStep {
     /// The files came over the page.
     Enter {
         paths: Vec<String>,
@@ -203,7 +203,7 @@ pub(crate) enum FileDragStep {
 /// The cursor a page asks for: CSS's cursors that the app's windows can show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Cursor {
+pub enum Cursor {
     #[default]
     Arrow,
     Hand,
@@ -232,7 +232,7 @@ pub(crate) enum Cursor {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
-pub(crate) enum Event {
+pub enum Event {
     /// CEF started, or could not (`ok: false`, and the host exits).
     Ready {
         ok: bool,

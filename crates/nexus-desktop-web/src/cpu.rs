@@ -18,7 +18,7 @@ use std::io;
 use memmap2::{Mmap, MmapMut, MmapOptions};
 
 /// A rect of device pixels: x, y, width, height.
-pub(crate) type Rect = [u32; 4];
+pub type Rect = [u32; 4];
 
 /// The most rects a frame names; more become the one rect around them all.
 const MAX_RECTS: usize = 8;
