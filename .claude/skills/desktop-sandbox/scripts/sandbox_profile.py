@@ -20,6 +20,7 @@ import os
 import re
 import secrets
 import shutil
+import sqlite3
 import time
 import uuid
 
@@ -257,3 +258,28 @@ def prepare(profile, source, sign_in=True):
 
 def saved_token(profile):
     return ((read_json(profile.path("cli", "desktop-access.json")) or {}).get("tokens") or {}).get(CLI_CLIENT)
+
+
+def trust_project(profile, project_id, now=None):
+    """Trusts a project in the sandbox's store, as the person's "Trust project" does. Sessions need it to message
+    each other or start subsessions there. The app reads trust from the store on each check, so it applies at once."""
+    store = profile.path("data", APP_ID, "workbench.sqlite3")
+    if not os.path.exists(store):
+        raise Fail(f"no store at {store}: the app has not started in this sandbox.")
+    stamp = int((now or time.time()) * 1000)
+    with sqlite3.connect(store, timeout=10) as db:
+        db.execute("create table if not exists project_claude_trust (project_id text primary key, "
+                   "trusted integer not null, answered_at integer not null)")
+        db.execute("insert into project_claude_trust (project_id, trusted, answered_at) values (?, 1, ?) "
+                   "on conflict (project_id) do update set trusted = 1, answered_at = excluded.answered_at",
+                   (project_id, stamp))
+
+
+def marks(profile):
+    """What the environment of every process the sandbox started holds: its own runtime and data folders."""
+    return {f"XDG_RUNTIME_DIR={profile.path('run')}".encode(), f"XDG_DATA_HOME={profile.path('data')}".encode()}
+
+
+def started_by(environ, profile_marks):
+    """Whether a process's environment (`/proc/<pid>/environ`) shows the sandbox started it."""
+    return any(entry in profile_marks for entry in environ.split(b"\0"))

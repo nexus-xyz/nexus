@@ -28,6 +28,8 @@ nexus-sandbox up demo --window                                # in a window the 
 - To test your branch, build it (`cargo build --locked --profile fast -p nexus-desktop-gpui`) and pass `--app`.
   For `tree` and `action`, build without `--profile`: only debug builds have the debug driver.
 - `--project` needs a build with the `add_project` outside tool (#1031). Without it, add the project in a window.
+- `--project` and `project` also trust the project in the sandbox's store. Without trust, sessions there cannot
+  message each other or start subsessions (`project_untrusted`). Pass `--untrusted` to test that refusal.
 
 ## What a sandbox takes from the person
 
@@ -40,7 +42,9 @@ It writes none of the person's files. HOME stays the person's, so agents find th
 `--no-sign-in` starts signed out and imports nothing.
 
 Sessions in a sandbox run on the person's plan accounts and Gateway budget. Start them with `"worktree": true`.
-They then never edit the person's checkout.
+They then never edit the person's checkout. Their worktrees and `nexus/...` branches are in the person's real
+repositories and `~/nexus-worktrees`, and `down --purge` keeps them. Remove the ones your test made with
+`git worktree remove` and `git branch -D`.
 
 ## Drive it
 
@@ -58,7 +62,7 @@ They then never edit the person's checkout.
 | `restart NAME` | Stop and start again with the same store: test what survives a restart |
 | `view NAME` / `hide NAME` | Restart in a window on the person's desktop, or headless again |
 | `list` | Every sandbox, running or stopped |
-| `down NAME [--purge]` | Stop it; `--purge` also deletes its folder and its copy of the sign-in |
+| `down NAME [--purge]` | Stop it, with every agent and MCP server it started; `--purge` also deletes its folder and its copy of the sign-in |
 
 A session started over outside access does not come to the front of the window. To show one, use a build with the
 app actions (#949 to #991, merged or included) and open it:
@@ -95,6 +99,8 @@ Screenshots for the person go in `.nexus/artifacts/` of the project: `nexus-sand
 - Linux with KWin 6 (`kwin_wayland`) and `dbus-run-session` only. `shot` needs `spectacle`.
 - No synthetic pointer or keys yet. Drive the app through outside access, app actions and the debug driver. Use
   `view` when a step needs a click.
+- No app action opens or closes a transcript fold (a message group, a tool row). On a fast build, test fold expand,
+  scroll and row open in `view`. On a debug build, `action NAME --list` may show a GPUI action that does it.
 - A sandbox is a new device for the account. Whether its sessions sync to the person's other devices is not
   checked yet.
 - Sandboxes live in `~/.local/share/nexus-sandboxes` (`NEXUS_SANDBOX_HOME` moves them). Run `down --purge` for each

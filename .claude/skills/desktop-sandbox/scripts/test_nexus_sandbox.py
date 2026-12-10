@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import sqlite3
 import stat
 import sys
 import tempfile
@@ -12,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import sandbox_client  # noqa: E402
 from sandbox_profile import (APP_ID, CLI_CLIENT, OWN_ID, Fail, Profile, Source, check_name, grant_cli,  # noqa: E402
-                             prepare, read_json, saved_token)
+                             marks, prepare, read_json, saved_token, started_by, trust_project)
 
 
 def write(path, value):
@@ -112,6 +113,32 @@ class ProfileTests(unittest.TestCase):
         env = self.profile.cli_env()
         self.assertEqual(env["NEXUS_DESKTOP_SOCKET"], self.profile.path("run", APP_ID, "sessions.sock"))
         self.assertEqual(env["NEXUS_CONFIG"], self.profile.path("cli", "config.json"))
+
+    def test_a_project_is_trusted_in_the_sandbox_store_only(self):
+        with self.assertRaises(Fail):
+            trust_project(self.profile, "p_1")
+        store = self.profile.path("data", APP_ID, "workbench.sqlite3")
+        os.makedirs(os.path.dirname(store))
+        with sqlite3.connect(store) as db:
+            db.execute("create table project_claude_trust (project_id text primary key, trusted integer not null, "
+                       "answered_at integer not null)")
+            db.execute("insert into project_claude_trust values ('p_1', 0, 1)")
+        trust_project(self.profile, "p_1", now=2)
+        trust_project(self.profile, "p_2", now=3)
+        with sqlite3.connect(store) as db:
+            rows = db.execute("select * from project_claude_trust order by project_id").fetchall()
+        self.assertEqual(rows, [("p_1", 1, 2000), ("p_2", 1, 3000)])
+
+    def test_only_processes_with_the_sandbox_folders_are_its_own(self):
+        profile_marks = marks(self.profile)
+        own = f"HOME=/h\0XDG_RUNTIME_DIR={self.profile.path('run')}\0".encode()
+        data_only = f"XDG_DATA_HOME={self.profile.path('data')}".encode()
+        other = Profile("demo-2", base=os.path.dirname(self.profile.dir))
+        self.assertTrue(started_by(own, profile_marks))
+        self.assertTrue(started_by(data_only, profile_marks))
+        self.assertFalse(started_by(f"XDG_RUNTIME_DIR={other.path('run')}".encode(), profile_marks))
+        self.assertFalse(started_by(f"PWD={self.profile.dir}".encode(), profile_marks))
+        self.assertFalse(started_by(b"XDG_RUNTIME_DIR=/run/user/1000", profile_marks))
 
 
 class ClientTests(unittest.TestCase):

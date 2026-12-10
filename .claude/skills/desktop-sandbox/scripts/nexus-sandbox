@@ -18,7 +18,8 @@ if sys.version_info < (3, 9):
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import sandbox_client as client  # noqa: E402
-from sandbox_profile import Fail, Profile, Source, prepare, root, saved_token  # noqa: E402
+from sandbox_profile import (Fail, Profile, Source, marks, prepare, root, saved_token, started_by,  # noqa: E402
+                             trust_project)
 
 DEV_BUILD = os.path.expanduser("~/.local/share/nexus-desktop-gpui-dev/current/nexus-desktop-gpui")
 UP_WAIT = 90
@@ -36,6 +37,7 @@ def main():
     up.add_argument("--size", default="1440x900", help="screen size, WIDTHxHEIGHT (default 1440x900)")
     up.add_argument("--project", action="append", default=[], help="add this folder as a project (repeatable)")
     up.add_argument("--no-sign-in", action="store_true", help="start signed out: import nothing from the person")
+    up.add_argument("--untrusted", action="store_true", help="do not trust the projects --project adds")
 
     for name, text in (("down", "stop a sandbox"), ("restart", "stop and start again, as it was"),
                        ("view", "restart in a window on the person's desktop"),
@@ -62,6 +64,7 @@ def main():
     project = commands.add_parser("project", help="add a folder as a project")
     project.add_argument("name")
     project.add_argument("path")
+    project.add_argument("--untrusted", action="store_true", help="do not trust the project")
 
     shot = commands.add_parser("shot", help="screenshot the sandbox's screen")
     shot.add_argument("name")
@@ -210,22 +213,61 @@ def start(profile, meta):
 
 
 def stop(profile):
+    """Ends the sandbox: its process group, then every process it started outside the group."""
     meta = profile.meta()
-    if not alive(meta):
-        return False
-    group = os.getpgid(meta["pid"])
-    os.killpg(group, signal.SIGTERM)
-    deadline = time.monotonic() + DOWN_WAIT
-    while time.monotonic() < deadline and alive(meta):
-        time.sleep(0.2)
-    try:
-        os.killpg(group, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    meta["pid"] = None
-    profile.save_meta(meta)
+    was = alive(meta)
+    if was:
+        group = os.getpgid(meta["pid"])
+        os.killpg(group, signal.SIGTERM)
+        deadline = time.monotonic() + DOWN_WAIT
+        while time.monotonic() < deadline and alive(meta):
+            time.sleep(0.2)
+        try:
+            os.killpg(group, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        meta["pid"] = None
+        profile.save_meta(meta)
+    end_strays(profile)
     unmount_portal(profile)
-    return True
+    return was
+
+
+def strays(profile):
+    """The processes the sandbox started that left its process group. Agents run in sessions of their own, and so do
+    the MCP servers they start. Each still carries the sandbox's folders in its environment."""
+    profile_marks = marks(profile)
+    found = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit() or int(entry) == os.getpid():
+            continue
+        try:
+            with open(f"/proc/{entry}/environ", "rb") as file:
+                environ = file.read()
+        except OSError:
+            continue
+        if started_by(environ, profile_marks):
+            found.append(int(entry))
+    return found
+
+
+def end_strays(profile):
+    """Ends the strays: SIGTERM, then SIGKILL for any left after DOWN_WAIT."""
+    for sig, wait in ((signal.SIGTERM, DOWN_WAIT), (signal.SIGKILL, 2)):
+        pids = strays(profile)
+        if not pids:
+            return
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline and strays(profile):
+            time.sleep(0.2)
+    left = strays(profile)
+    if left:
+        raise Fail(f"these processes of the sandbox did not end: {', '.join(map(str, left))}")
 
 
 def unmount_portal(profile):
@@ -274,23 +316,28 @@ def cmd_up(args):
         summary = prepare(profile, Source(), sign_in=not args.no_sign_in)
         meta = {"name": args.name, "app": app, "window": args.window, "size": args.size}
         start(profile, meta)
-    added = [add_project(profile, path) for path in args.project]
+    added = [add_project(profile, path, trust=not args.untrusted) for path in args.project]
     report = {"sandbox": args.name, "app": app, "mode": "window" if args.window else "headless",
               "signedIn": summary["signedIn"], "accounts": summary["accounts"], "projects": added,
               "folder": profile.dir, "env": profile.cli_env()}
     print(json.dumps(report, indent=2))
 
 
-def add_project(profile, path):
+def add_project(profile, path, trust=True):
+    """Adds the folder as a project and, unless asked not to, trusts it: sessions there then message each other and
+    start subsessions without the person's "Trust project"."""
     folder = os.path.abspath(os.path.expanduser(path))
     token = saved_token(profile)
     try:
-        return client.tool(profile.socket(), token, "add_project", {"path": folder})["project"]
+        project = client.tool(profile.socket(), token, "add_project", {"path": folder})["project"]
     except Fail as error:
         if "unknown tool" in str(error).lower():
             raise Fail("this build has no add_project tool. Use a build with nexus-xyz/nexus#1031, or add the "
                        "project in a window (nexus-sandbox view).") from error
         raise
+    if trust:
+        trust_project(profile, project["id"])
+    return dict(project, trusted=trust)
 
 
 def cmd_down(args):
@@ -370,7 +417,7 @@ def cmd_call(args):
 
 
 def cmd_project(args):
-    print(json.dumps(add_project(running(args.name), args.path), indent=2))
+    print(json.dumps(add_project(running(args.name), args.path, trust=not args.untrusted), indent=2))
 
 
 def cmd_shot(args):
