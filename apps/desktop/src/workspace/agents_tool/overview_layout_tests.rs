@@ -131,12 +131,30 @@ fn the_facts_sit_in_a_dock_pinned_under_the_agents(cx: &mut TestAppContext) {
         (dock.bottom() - pane.height).abs() < px(2.),
         "the dock {dock:?} ends at the pane's bottom {pane:?}"
     );
-    for fact in ["Context usage", "Environment", "Session"] {
+    for fact in ["Context", "Environment", "Session"] {
         let head = cx
             .debug_bounds(selector(format!("agent-fact-{fact}")))
             .unwrap_or_else(|| panic!("{fact} has a head"));
         assert_eq!(head.size.height, px(28.), "{fact}'s head is one 28 px row");
     }
+}
+
+#[gpui_kit::test]
+fn the_open_context_splits_what_fills_it(cx: &mut TestAppContext) {
+    let (workspace, cx) = overview(Vec::new(), cx);
+    workspace.update(cx, |workspace, cx| {
+        workspace.side.agents.as_mut().unwrap().summary = Some(summary());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("context-split").is_none(), "folded, the split hides");
+    let head = cx.debug_bounds("agent-fact-Context").expect("the Context head");
+    cx.simulate_click(head.center(), Modifiers::none());
+    cx.run_until_parked();
+    let split = cx
+        .debug_bounds("context-split")
+        .expect("open, the bar splits the tokens used");
+    assert_eq!(split.size.height, px(6.));
 }
 
 #[gpui_kit::test]

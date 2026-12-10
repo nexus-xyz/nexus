@@ -2,8 +2,10 @@
 //! Rows open activity and controls inside the panel; the conversation remains visible.
 #[path = "agent_view.rs"]
 mod agent_view;
+mod context_fold;
 mod detail;
 mod environment;
+mod fact_parts;
 mod facts;
 
 mod crew_status;

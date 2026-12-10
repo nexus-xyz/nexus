@@ -15,7 +15,8 @@ const DETAILS_INSET: f32 = 30.;
 impl Workspace {
     /// The facts dock, once the session's summary is read.
     pub(super) fn render_agent_facts(&self, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use crate::ui::format::{compact_caps, usd_rounded_cents};
+        use super::{context_fold, fact_parts};
+        use crate::ui::format::{compact_caps, share_percent, usd_rounded_cents};
         use crate::workspace::code_title::code_meter::permissions;
         let state = self.side.agents.as_ref()?;
         let summary = state.summary.as_ref()?;
@@ -38,52 +39,80 @@ impl Workspace {
             .zip(summary.context_window)
             .filter(|(_, size)| *size > 0)
         {
-            let share = (used as f64 / capacity as f64).clamp(0., 1.) as f32;
+            // How full in the head (the gauge) and the headline; what fills it in the bar and its legend.
+            let full = context_fold::fullness(used, capacity);
+            let percent = (full * 100.).round() as i64;
+            let tone = if context_fold::near_full(full) {
+                p.warning
+            } else {
+                p.muted
+            };
             let mut lines: Vec<AnyElement> = vec![
-                format!("{} / {} tokens", compact_caps(used), compact_caps(capacity)).into_any_element(),
-                div()
-                    .w_full()
-                    .h(px(4.))
-                    .rounded_full()
-                    .bg(p.border)
-                    .child(div().w(relative(share)).h_full().rounded_full().bg(p.strong))
-                    .into_any_element(),
+                fact_parts::headline(
+                    compact_caps(used),
+                    format!("of {} tokens", compact_caps(capacity)),
+                    Some((format!("{percent}% full"), tone)),
+                    p,
+                )
+                .into_any_element(),
             ];
             if let View::Code(view) = &self.view
                 && view.id == state.id
                 && view.loaded
             {
+                let slices = context_fold::slices(view.context_estimate.parts(used));
+                let color = |hue| match hue {
+                    context_fold::Hue::Overhead => p.faint,
+                    context_fold::Hue::Route(n) => Palette::route(n),
+                };
+                let bar: Vec<_> = slices.iter().map(|slice| (slice.share, color(slice.hue))).collect();
+                lines.push(fact_parts::split_bar("context-split", &bar, p).into_any_element());
                 lines.push(
-                    div()
-                        .text_color(p.faint)
-                        .child(if view.more {
+                    v_flex()
+                        .w_full()
+                        .children(slices.into_iter().map(|slice| {
+                            fact_parts::legend_row(
+                                color(slice.hue),
+                                slice.label,
+                                compact_caps(slice.tokens),
+                                share_percent(slice.share.into()),
+                                p,
+                            )
+                        }))
+                        .into_any_element(),
+                );
+                lines.push(
+                    fact_parts::hint(
+                        if view.more {
                             "Estimated from loaded history. Load older messages for more detail."
                         } else if view.context_estimate.since_compaction {
                             "Estimated since the last compaction or clear."
                         } else {
                             "Estimated from this session's messages and tool calls."
-                        })
-                        .into_any_element(),
+                        },
+                        p,
+                    )
+                    .into_any_element(),
                 );
-                for part in view.context_estimate.parts(used) {
-                    lines.push(
-                        h_flex()
-                            .justify_between()
-                            .gap_2()
-                            .child(div().flex_1().child(part.label))
-                            .child(compact_caps(part.tokens))
-                            .into_any_element(),
-                    );
-                }
             }
-            body = body.child(self.agent_fact(
-                "Context usage",
-                format!("{}% full", (share * 100.).round() as u32),
-                None,
-                lines,
-                p,
-                cx,
-            ));
+            let summary = h_flex()
+                .gap_2()
+                .child(crate::workspace::new_code::usage_donut(
+                    Some(percent),
+                    context_fold::near_full(full),
+                    p,
+                ))
+                .child(
+                    div()
+                        .font_features(super::rows::tabular())
+                        .text_color(if context_fold::near_full(full) {
+                            p.warning
+                        } else {
+                            p.faint
+                        })
+                        .child(format!("{percent}%")),
+                );
+            body = body.child(self.agent_fact("Context", summary.into_any_element(), None, lines, p, cx));
         }
         let project = self.projects.iter().find(|project| project.id == summary.project_id);
         let remote = crate::machines::get().machine_of(&state.id);
@@ -149,6 +178,7 @@ impl Workspace {
                     .into_any_element(),
             );
         }
+        let name = div().truncate().child(name).into_any_element();
         body = body.child(self.agent_fact("Environment", name, None, lines, p, cx));
         let lines: Vec<AnyElement> = vec![
             format!("Model · {}", summary.model.as_deref().unwrap_or("Organization default")).into_any_element(),
@@ -178,19 +208,24 @@ impl Workspace {
                 .on_click(cx.listener(|this, _, window, cx| this.show_connection(window, cx)))
                 .into_any_element(),
         ];
-        body = body.child(self.agent_fact(
-            "Session",
-            format!(
-                "{} · {}",
-                crew_fold::agent_name(summary.agent),
-                usd_rounded_cents(summary.cost_usd)
+        body = body.child(
+            self.agent_fact(
+                "Session",
+                div()
+                    .truncate()
+                    .child(format!(
+                        "{} · {}",
+                        crew_fold::agent_name(summary.agent),
+                        usd_rounded_cents(summary.cost_usd)
+                    ))
+                    .into_any_element(),
+                // The cost's split by who spent it, under the one place the total shows.
+                self.cost_bar(summary.cost_usd, p),
+                lines,
+                p,
+                cx,
             ),
-            // The cost's split by who spent it, under the one place the total shows.
-            self.cost_bar(summary.cost_usd, p),
-            lines,
-            p,
-            cx,
-        ));
+        );
         Some(body.into_any_element())
     }
 
@@ -200,7 +235,7 @@ impl Workspace {
     fn agent_fact(
         &self,
         label: &'static str,
-        value: String,
+        value: AnyElement,
         under: Option<AnyElement>,
         lines: Vec<AnyElement>,
         p: Palette,
@@ -233,7 +268,7 @@ impl Workspace {
     fn agent_fact_heading(
         &self,
         label: &'static str,
-        value: String,
+        value: AnyElement,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -273,11 +308,12 @@ impl Workspace {
                     .child(label),
             )
             .child(
-                div()
+                h_flex()
                     .flex_1()
                     .min_w(px(0.))
-                    .truncate()
-                    .text_right()
+                    .justify_end()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
                     .text_size(px(12.))
                     .text_color(p.faint)
                     .child(value),
