@@ -1683,7 +1683,10 @@ async fn claude_code_fork_of_unbound_antigravity_session_stays_local() {
     // copies. An unbound Antigravity session has no such record, so its Claude Code fork stays on this computer.
     // Binding the fork to the signed-in identity instead would upload copied history that no owner record vouches for.
     let f = Fixture::new();
+    *f.host.0.lock().expect("host") = None;
     forkable(&f, "agy", SessionAgent::Antigravity);
+    *f.host.0.lock().expect("host") = Some(f.backend.clone());
+    assert!(f.wb.store().sync_target("agy").expect("source target").is_none());
     let to_claude = crate::ForkSubscription {
         agent: SessionAgent::Claude,
         account: None,
@@ -1718,7 +1721,7 @@ async fn an_old_gateway_pauses_acp_sync_until_restart_without_losing_history() {
 
     f.event("agy", "second");
     assert!(f.wb.sync_sessions_once().await.failures.is_empty());
-    assert_eq!(f.backend.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(f.backend.attempts().len(), 1);
 
     let wb = f.reopen();
     let target = wb.store().sync_target("agy").expect("target").expect("bound");

@@ -282,7 +282,6 @@ impl Workbench {
                 return report;
             }
         };
-        targets.retain(|target| target.deleted || !coordinator.unsupported_agents.contains(&target.sync_id));
         let now = Instant::now();
         if coordinator.approver_wait.is_some_and(|due| due > now) {
             report.failures.push((String::new(), FailureKind::ApproverUnconfirmed));
@@ -333,6 +332,7 @@ impl Workbench {
             }
             coordinator.next_keys = Some(now + KEY_REFRESH_INTERVAL);
         }
+        targets.retain(|target| target.deleted || !coordinator.unsupported_agents.contains(&target.sync_id));
         {
             let active: HashSet<_> = targets.iter().map(|target| target.sync_id.as_str()).collect();
             coordinator.retry.retain(|sync_id, _| active.contains(sync_id.as_str()));

@@ -55,7 +55,7 @@ fn post_within(
 ) -> bool {
     let started = Instant::now();
     let path = nexus_client::agent_routes::session_usage(session_id);
-    let bodies: Vec<Value> = records
+    let bodies: Vec<_> = records
         .chunks(BATCH)
         .map(|batch| {
             body(

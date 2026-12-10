@@ -108,6 +108,7 @@ async fn cli_run_and_workbench_resume_post_disjoint_antigravity_calls() {
     std::fs::remove_dir_all(dir).expect("remove database");
 }
 
+#[cfg(feature = "opencode")]
 #[tokio::test]
 async fn only_subscription_turns_post_and_unsupported_stops_the_run() {
     for (status, expected) in [(200, 2), (409, 1)] {

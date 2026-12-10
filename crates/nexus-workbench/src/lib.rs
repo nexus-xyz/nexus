@@ -7179,6 +7179,16 @@ impl Workbench {
             .and(resend.as_ref())
             .filter(|resend| resend.is_idle_result())
             .map(|resend| resend.seq());
+        // Read agy's last rows before the next run can resume this conversation.
+        if let Some(run) = subscription_usage {
+            {
+                let state = live.state();
+                if let Some(id) = state.connection.native_id.as_deref() {
+                    run.turn_ended(id, state.connection.model.as_deref(), now_ms());
+                }
+            }
+            run.finish().await;
+        }
         if self.live(thread_id).is_some_and(|current| Arc::ptr_eq(&current, live)) {
             if retry_result.is_none()
                 && let Some(seq) = failed_result
@@ -7190,15 +7200,6 @@ impl Workbench {
             }
             let offer_after_idle = live.state().stop == Some(StopReason::Idle);
             self.run_ended(thread_id, live, retry_result, offer_after_idle);
-        }
-        if let Some(run) = subscription_usage {
-            {
-                let state = live.state();
-                if let Some(id) = state.connection.native_id.as_deref() {
-                    run.turn_ended(id, state.connection.model.as_deref(), now_ms());
-                }
-            }
-            run.finish().await;
         }
         if let Some(session) = nexus_session {
             if let Err(error) = self.store().close_session(&session) {

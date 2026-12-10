@@ -141,6 +141,7 @@ mod tests {
     #[test]
     fn maps_acp_plans_without_sending_raw_names() {
         assert_eq!(tier(SessionAgent::Antigravity, "Google AI"), Some("unknown"));
+        #[cfg(feature = "opencode")]
         assert_eq!(tier(SessionAgent::Opencode, "pro"), None);
         #[cfg(feature = "grok")]
         for (raw, expected) in [("Free", "free"), ("SuperGrok", "supergrok"), ("Other Tier", "unknown")] {
