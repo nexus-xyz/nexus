@@ -11,7 +11,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::{Outcome, Targets};
+use super::store::{bad, flag, ids, ids_schema, text};
+use super::{Outcome, Step, Targets};
 use crate::Workbench;
 use crate::linked::{OrchCode, OrchError};
 
@@ -25,6 +26,16 @@ pub const WAIT: Duration = Duration::from_secs(10);
 pub enum WindowCommand {
     /// Answer what the window shows. Changes nothing.
     Read,
+    /// Fold projects in the sidebar (`folded`), or unfold them, as a click on each project's head does. The window
+    /// answers `{"changed": [ids], "folded"}`: the ids whose fold changed.
+    FoldProjects { project_ids: Vec<String>, folded: bool },
+    /// Open a session in the window, as its row does. Answers `{"view": …, "changed"}`.
+    OpenSession { session_id: String },
+    /// Open Settings at `section`: a page's slug, then `#` and a section or field anchor (`computer#servers`).
+    /// Answers `{"view": …, "changed"}`; an unknown section is refused with `bad_input`.
+    OpenSettings { section: String },
+    /// Show (`Some(true)`) or hide the side pane, or toggle it (`None`). Answers `{"open", "changed"}`.
+    SidePane { open: Option<bool> },
 }
 
 /// A window command for session `caller`: the window that shows it takes the command.
@@ -76,6 +87,93 @@ pub(super) fn read(_: &dyn Targets, _: &Map<String, Value>) -> Result<WindowComm
     Ok(WindowCommand::Read)
 }
 
+pub(super) fn project_fold_args() -> Value {
+    json!({"type": "object", "properties": {
+        "project_ids": ids_schema("Project ids, from project.list."),
+        "folded": {"type": "boolean", "description": "False unfolds. Default true."},
+    }, "required": ["project_ids"], "additionalProperties": false})
+}
+
+/// `project.fold`: each project is one the caller may touch, found before the window changes.
+pub(super) fn project_fold(targets: &dyn Targets, args: &Map<String, Value>) -> Result<WindowCommand, OrchError> {
+    let folded = flag(args, "folded", true)?;
+    let project_ids = ids(args, "project_ids")?
+        .iter()
+        .map(|id| targets.project(id).map(|project| project.id))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(WindowCommand::FoldProjects { project_ids, folded })
+}
+
+pub(super) fn session_open_args() -> Value {
+    json!({"type": "object", "properties": {"session_id": {"type": "string"}}, "required": ["session_id"],
+        "additionalProperties": false})
+}
+
+/// `session.open`: a session the caller may touch.
+pub(super) fn session_open(targets: &dyn Targets, args: &Map<String, Value>) -> Result<WindowCommand, OrchError> {
+    let id = text(args, "session_id")?.ok_or_else(|| bad("session_id is required."))?;
+    let record = targets.session(id)?;
+    Ok(WindowCommand::OpenSession {
+        session_id: record.summary.id,
+    })
+}
+
+pub(super) fn settings_open_args() -> Value {
+    json!({"type": "object", "properties": {"section": {"type": "string",
+        "description": "A Settings page's slug, optionally #section (computer, computer#servers, keyboard)."}},
+        "required": ["section"], "additionalProperties": false})
+}
+
+/// `settings.open`: the window knows the pages, so it refuses an unknown one.
+pub(super) fn settings_open(_: &dyn Targets, args: &Map<String, Value>) -> Result<WindowCommand, OrchError> {
+    let section = text(args, "section")?
+        .map(|section| section.trim().trim_start_matches("/settings").trim_matches('/'))
+        .filter(|section| !section.is_empty())
+        .ok_or_else(|| bad("section is a Settings page, such as computer or computer#servers."))?;
+    Ok(WindowCommand::OpenSettings {
+        section: section.to_string(),
+    })
+}
+
+pub(super) fn side_pane_args() -> Value {
+    json!({"type": "object", "properties": {"open": {"type": "boolean",
+        "description": "True shows the side pane, false hides it. Omitted toggles it."}},
+        "additionalProperties": false})
+}
+
+/// `side_pane.toggle`.
+pub(super) fn side_pane(_: &dyn Targets, args: &Map<String, Value>) -> Result<WindowCommand, OrchError> {
+    let open = match args.get("open") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(open)) => Some(*open),
+        Some(_) => return Err(bad("open is true or false.")),
+    };
+    Ok(WindowCommand::SidePane { open })
+}
+
+/// The steps that undo what the window did for `command`, from its answer. A fold unfolds what it folded and a side
+/// pane goes back as it was. Opening a session or Settings has none: the window's Back returns, and the agent
+/// changed nothing of the person's.
+fn undo_of(command: &WindowCommand, result: &Value) -> Vec<Step> {
+    match command {
+        WindowCommand::FoldProjects { folded, .. } => match result["changed"].as_array() {
+            Some(changed) if !changed.is_empty() => vec![Step {
+                id: "project.fold",
+                args: json!({"project_ids": changed, "folded": !folded}),
+            }],
+            _ => Vec::new(),
+        },
+        WindowCommand::SidePane { .. } if result["changed"] == true => match result["open"].as_bool() {
+            Some(open) => vec![Step {
+                id: "side_pane.toggle",
+                args: json!({ "open": !open }),
+            }],
+            None => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
 /// Runs window action `run` for session `caller` with `args`: the targets are checked here, then the window runs the
 /// command. Blocking: the window may take up to [`WAIT`].
 pub fn run_window(
@@ -88,12 +186,10 @@ pub fn run_window(
     let command = run(targets, args)?;
     let result = workbench.inner.host.window(WindowCall {
         caller: caller.to_string(),
-        command,
+        command: command.clone(),
     })?;
-    Ok(Outcome {
-        result,
-        undo: Vec::new(),
-    })
+    let undo = undo_of(&command, &result);
+    Ok(Outcome { result, undo })
 }
 
 #[cfg(test)]

@@ -17,8 +17,9 @@ pub const DO: &str = "do_app_action";
 pub const NAMES: [&str; 2] = [FIND, DO];
 
 /// The toolset's line in the server's `instructions`.
-pub const INSTRUCTIONS: &str = "To change the Nexus app for the person (archive, pin, rename or snooze sessions; pin \
-    or archive projects), find the action with find_app_action, then run it with do_app_action.";
+pub const INSTRUCTIONS: &str = "To change the Nexus app for the person (archive, pin, rename, snooze or open sessions; \
+    pin, archive or fold projects; open Settings), find the action with find_app_action, then run it with \
+    do_app_action.";
 
 pub(crate) fn definitions() -> Vec<Value> {
     vec![

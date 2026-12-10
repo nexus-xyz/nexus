@@ -457,6 +457,13 @@ impl Server {
                     Err(error) => Answer::Error(error),
                 },
             },
+            nexus_workbench::provision::MEMORY_CALL => Reply {
+                id: request.id,
+                answer: match self.memory_copy(request.args).await {
+                    Ok(report) => Answer::Ok(report),
+                    Err(error) => Answer::Error(error),
+                },
+            },
             "host_folder" => Reply {
                 id: request.id,
                 answer: match self.folder(&request.args) {
@@ -516,6 +523,26 @@ impl Server {
             .map_err(|e| format!("The machine setup stopped: {e}"))??;
         // The person's credentials are in place now: the repository's `.agents/resume` runs (nothing before the setup is ready).
         self.api.resume_cloud();
+        Ok(report)
+    }
+
+    /// `host_memory`: the read-only copy of the person's notes that the app sends with a new cloud session
+    /// (`nexus_agent_memory::Store::install_copy`). A cloud machine only: the app's own service reads the person's store,
+    /// and a person's own server keeps no copy.
+    async fn memory_copy(&self, args: Value) -> Result<Value, String> {
+        let places = self
+            .provision
+            .as_ref()
+            .filter(|places| places.root.join("cloud.json").exists())
+            .ok_or("Only a cloud machine keeps a copy of your notes.")?;
+        let copy = serde_json::from_value::<nexus_agent_memory::CloudNotes>(args)
+            .map_err(|e| format!("Not a copy of shared notes: {e}."))?;
+        let store = nexus_agent_memory::Store::new(places.root.join(crate::files::MEMORY_COPY));
+        let report = json!({ "notes": copy.notes.len(), "leftOut": copy.left_out });
+        tokio::task::spawn_blocking(move || store.install_copy(&copy))
+            .await
+            .map_err(|e| format!("Keeping the notes stopped: {e}"))?
+            .map_err(|e| format!("Could not keep the notes: {e}"))?;
         Ok(report)
     }
 

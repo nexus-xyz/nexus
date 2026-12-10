@@ -36,6 +36,7 @@ fn entries_follow_scope_and_fit_the_prompt_budget() {
         repository: Some(a.clone()),
         source: Source::Person,
         sharing: Sharing::Shared,
+        copy: false,
     };
     let listed = session.call("recall", &serde_json::json!({})).unwrap();
     let rows = listed.as_array().unwrap();
@@ -332,6 +333,7 @@ fn tools_remember_recall_and_forget_a_session_fact() {
             session: "example-session".into(),
         },
         sharing: Sharing::Shared,
+        copy: false,
     };
     let empty = serde_json::json!({});
     let refusal = session
@@ -416,6 +418,7 @@ fn recall_query_returns_full_notes_then_summaries_in_newest_order() {
         repository: Some(repository),
         source: Source::Person,
         sharing: Sharing::Shared,
+        copy: false,
     };
     let result = session
         .call("recall", &serde_json::json!({"query": "deployment"}))

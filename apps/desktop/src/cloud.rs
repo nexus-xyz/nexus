@@ -165,6 +165,9 @@ pub struct CloudStart {
     /// A start from a Gateway project (`project_start.rs`): Gateway starts it with every repository of the project.
     /// None: a start from `repo` alone, as before.
     pub project: Option<project_start::ProjectRun>,
+    /// The read-only copy of this computer's notes that the session gets ([`send_memory`]), read as the start begins
+    /// (`workspace/cloud_memory.rs`). None: no note goes, as while shared memory or the project's Memory is off.
+    pub memory: Option<nexus_agent_memory::CloudNotes>,
 }
 
 impl CloudStart {
@@ -366,6 +369,7 @@ pub async fn start_session(
         clock.step("retry", cloud.retry(&machine))?;
     }
     clock.step("running", running(machines, &machine, failed, &start.waiting).await)?;
+    send_memory(cloud, &machine, start).await;
     let new = &start.new;
     if let Some(previous) = machines.thread(&machine, &id) {
         if matches!(previous.status, ThreadStatus::Error | ThreadStatus::Interrupted) {
@@ -492,6 +496,22 @@ const LOST: &str = "The machine's answer was lost.";
 /// A call on machine `machine`, awaited.
 async fn answer(machines: &Machines, machine: &str, call: &str, args: Value) -> Result<Value, String> {
     machines.call(machine, call, args).await.map_err(|_| LOST.to_string())?
+}
+
+/// Sends `start`'s machine the read-only copy of this computer's notes (`host_memory`), once it is connected and before
+/// the session takes its first message. It goes through Gateway's relay as the connect's `host_provision` does, not as
+/// a `wb_*` call ([`Machines::call`] takes only those), so only a cloud machine gets it. A machine that can't keep it
+/// (an older host) leaves the session without notes, and the start goes on.
+async fn send_memory(cloud: &Cloud, machine: &str, start: &CloudStart) {
+    let Some(copy) = start.memory.as_ref() else {
+        return;
+    };
+    if let Err(error) = cloud
+        .call(machine, nexus_workbench::provision::MEMORY_CALL, json!(copy))
+        .await
+    {
+        eprintln!("nexus-desktop: the cloud session's notes did not reach its machine: {error}");
+    }
 }
 
 /// Whether a call's error says its answer was lost on the way, not that the call failed: the host may still be doing
