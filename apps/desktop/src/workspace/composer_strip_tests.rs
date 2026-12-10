@@ -62,3 +62,31 @@ fn a_start_leaves_the_strip_its_home_showed() {
     assert_eq!(leaving_kind(StripKind::Chat, false), StripKind::NewChat);
     assert_eq!(leaving_kind(StripKind::Session, true), StripKind::Home { plain: true });
 }
+
+#[test]
+fn a_wide_box_names_every_chip() {
+    let tier = strip_tier(760.);
+    assert!(!tier.where_icons && tier.plan_chevron && tier.effort);
+    assert!(!tier.short_project && !tier.two_rows);
+    assert_eq!(strip_tier(600.), tier);
+}
+
+#[test]
+fn a_medium_box_keeps_icons_for_section_and_machine() {
+    let tier = strip_tier(560.);
+    assert!(tier.where_icons && !tier.plan_chevron);
+    assert!(tier.effort && !tier.short_project);
+}
+
+#[test]
+fn a_narrow_box_moves_the_effort_into_the_panel() {
+    let tier = strip_tier(480.);
+    assert!(!tier.effort && tier.short_project);
+    assert!(!tier.two_rows);
+}
+
+#[test]
+fn a_panel_box_takes_two_rows() {
+    assert!(strip_tier(340.).two_rows);
+    assert!(!strip_tier(360.).two_rows);
+}

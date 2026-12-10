@@ -196,6 +196,16 @@ impl OpenChat {
         })
     }
 
+    /// Change entries in place, and tell the transcript only when `change` says so. A change it does not tell must
+    /// reach the screen another way, as a streamed answer's text view does (`transcript/view.rs`).
+    pub(super) fn edit_entries_telling(&self, cx: &mut App, change: impl FnOnce(&mut [Entry], &mut App) -> bool) {
+        self.entries.update(cx, |entries, cx| {
+            if change(&mut entries.entries, cx) {
+                cx.notify();
+            }
+        })
+    }
+
     /// A new entry id, never given before in this window.
     pub(super) fn next_id(&self, cx: &mut App) -> usize {
         self.entries.update(cx, |entries, _| entries.next_id())

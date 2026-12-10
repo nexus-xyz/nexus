@@ -226,8 +226,8 @@ pub struct Settings {
     /// (src/pr_watch.rs), by session id, with how many times it was.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pull_request_wakes: BTreeMap<String, AutoWake>,
-    /// The agent API's base URL for the agent pane (src/agent.rs); `NEXUS_AGENTS_API_URL` wins. None: the pane says
-    /// the agent is not available here.
+    /// The agent API's base URL for the agent pane (nexus-desktop-models' agent.rs); `NEXUS_AGENTS_API_URL` wins.
+    /// None: the pane says the agent is not available here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agents_api_url: Option<String>,
     /// How wide the conversation and the composer are (Settings › Appearance; [`crate::chat_width`]). None: the

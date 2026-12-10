@@ -39,7 +39,7 @@ mod cloud_default;
 #[path = "cloud_default_view_tests.rs"]
 mod cloud_default_view_tests;
 mod cloud_view;
-pub(crate) mod code_block;
+pub(crate) use crate::ui::code_block;
 mod code_dock;
 mod code_find;
 mod code_folds;
@@ -116,7 +116,9 @@ mod code_view;
 pub(crate) mod commands_detach;
 mod compare_card;
 mod composer;
+mod composer_cache;
 mod composer_indent;
+mod composer_marks;
 mod composer_strip;
 #[cfg(test)]
 mod composer_switch_tests;
@@ -419,8 +421,8 @@ actions!(workspace, [SwitchAccount]);
 pub use page_panel::TogglePageCommentMode;
 pub(crate) use side_pane::ide_selection::AddSelectionToChat;
 pub use side_pane::{
-    MaximizeTerminal, ResetLayout, SideTool1, SideTool2, SideTool3, SideTool4, SideTool5, SideTool6, SideTool7,
-    ToggleChatBrowser, ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal,
+    MaximizeTerminal, NewTerminal, ResetLayout, SideTool1, SideTool2, SideTool3, SideTool4, SideTool5, SideTool6,
+    SideTool7, ToggleChatBrowser, ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal,
 };
 pub use stash::StashPrompt;
 
@@ -844,7 +846,7 @@ impl Workspace {
         let library_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search titles and people"));
         let projects_mode = cx.new(|_| crate::models::projects_mode::ProjectsMode::default());
         let org = cx.new(|_| org_scope::OrgScope::default());
-        let composer = composer::ComposerFrame::new(cx.weak_entity(), composer, model_search.clone(), window, cx);
+        let composer = composer::ComposerFrame::new(&cx.entity(), composer, model_search.clone(), window, cx);
         let mut subscriptions = vec![
             // What the composer asks for: send, stop, a model (`composer.rs`).
             cx.subscribe_in(&composer.model, window, |this, _, event, window, cx| {
@@ -3026,6 +3028,7 @@ impl Workspace {
                         })
                         .children(self.render_ide_toggle(palette, cx))
                         .children(self.render_bottom_panel_toggle(palette, cx))
+                        .children(self.render_ide_terminal_toggle(palette, cx))
                         .children(self.render_ide_chat_toggle(palette, cx))
                         .children(
                             (!self.workbench_hidden())

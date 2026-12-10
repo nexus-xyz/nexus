@@ -873,7 +873,7 @@ impl AgentsPage {
         }
         // Every agent's section is a place a setup line opens ("Coding agents ›"). Claude's and Codex's anchors are
         // `CLAUDE_ROUTING` and `CODEX_ROUTING`.
-        let anchor = SessionAgent::parse(&entry.agent).map(crate::agents::setup::anchor);
+        let anchor = SessionAgent::parse(&entry.agent).map(crate::setup::agent::anchor);
         match anchor {
             Some(anchor) => self.ctx.settings_fields.field(anchor, section, None, cx),
             None => section,

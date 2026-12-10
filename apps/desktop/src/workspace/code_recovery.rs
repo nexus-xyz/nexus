@@ -384,6 +384,9 @@ impl Workspace {
             self.notify_code_view(cx);
             // The read also brings the title bar's turn cost, cache clock and commands (`title_bar.rs`).
             self.notify_title(cx);
+            // And what the composer shows from it: messages on queue, the activity, reply chips. It draws cached
+            // otherwise (`code_dock.rs`), so a streamed token still leaves it be.
+            self.composer.view.update(cx, |_, cx| cx.notify());
         }
     }
 }

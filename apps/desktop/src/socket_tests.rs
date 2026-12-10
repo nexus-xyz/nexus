@@ -150,6 +150,38 @@ fn a_pull_request_call_reaches_the_watch_and_a_bad_credential_is_refused() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A built-in server on the agent's tools key asks the socket for its connector link: this app makes it with its own
+/// sign-in (here a stand-in) and answers only the link; the run's end deletes it.
+#[test]
+fn a_runs_connector_link_is_made_with_the_apps_own_sign_in() {
+    let (runner, dir, scope) = runner("links", Settings::default());
+    let socket = app_socket(&runner, &scope);
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    socket.make_links_with({
+        let seen = seen.clone();
+        Arc::new(move |method, path, _| {
+            seen.lock().expect("seen").push(format!("{method} {path}"));
+            Ok(json!({"id": "agl_1", "token": "nxo_link"}))
+        })
+    });
+    let (address, token) = socket.grant(SESSION, &scope, RUN, PERSON).expect("a credential");
+    let link =
+        nexus_workbench::mcp_bridge::link_from_app(&address, &token, "Nexus for desktop session").expect("the link");
+    assert_eq!(link, json!({"id": "agl_1", "token": "nxo_link"}));
+    // Another sign-in's credential makes none.
+    let (_, other) = socket.grant(SESSION, &scope, RUN, "person-two").expect("a credential");
+    assert!(nexus_workbench::mcp_bridge::link_from_app(&address, &other, "x").is_err());
+    socket.end_run(RUN);
+    assert!(wait_for(|| seen.lock().expect("seen").len() == 2));
+    assert_eq!(
+        *seen.lock().expect("seen"),
+        ["POST /v1/agent-links", "DELETE /v1/agent-links/agl_1"]
+    );
+    socket.close();
+    drop(runner);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Asks for a secret over the socket on a thread of its own; the card shows once it waits.
 fn ask_secret(runner: &CodeRunner, socket: &AppSocket, scope: &str) -> std::thread::JoinHandle<Value> {
     let (address, token) = socket.grant(SESSION, scope, RUN, PERSON).expect("a credential");

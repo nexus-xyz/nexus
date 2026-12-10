@@ -1,6 +1,6 @@
 //! The Assistant's rules, for every desktop shell: the person's own agent, the one
 //! `@nexus` is in Slack, through the agent API. Nexus
-//! GPUI draws it natively (`desktop-gpui/src/agent.rs`).
+//! GPUI draws it natively (`crates/nexus-desktop-models/src/agent.rs`).
 //!
 //! The agent API is its own service, not Gateway. Its base URL is `NEXUS_AGENTS_API_URL`, else the `agentsApiUrl`
 //! setting. Without one, the shells hide the Assistant. With `NEXUS_AGENT_VIA_GATEWAY=on` the calls go through

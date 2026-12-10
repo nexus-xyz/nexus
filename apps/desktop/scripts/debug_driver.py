@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sends commands to a debug build's driver (NEXUS_DEBUG_DRIVER=<port>, src/services/debug_driver.rs) and saves the answers.
+"""Sends commands to a debug build's driver (NEXUS_DEBUG_DRIVER=<port>, crates/nexus-desktop-services/src/debug_driver.rs) and saves the answers.
 
     debug_driver.py --port 47811 --out answers.jsonl '{"cmd":"tree"}' '{"cmd":"action","name":"nexus::ZoomReset"}'
 
