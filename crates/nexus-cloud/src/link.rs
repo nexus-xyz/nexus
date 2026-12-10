@@ -410,7 +410,11 @@ if [ -n "$2" ]; then git config --global user.email "$2" 2>/dev/null && echo "gi
 # is the host's own, which asks Gateway for a short-lived token for each push. Without a push grant there is no such
 # route, and `gh` signs in as below.
 helper=""; [ "${6:-}" = helper ] && grep -q '"push"[[:space:]]*:[[:space:]]*{' "$root/cloud.json" 2>/dev/null && helper=yes
-if [ -z "$helper" ] && [ -f "$root/gh-credential" ]; then rm -f "$root/gh-credential"; fi
+if [ -z "$helper" ]; then
+  for marker in gh-credential gh-credential-pending; do
+    if [ -f "$root/$marker" ]; then rm -f "$root/$marker"; fi
+  done
+fi
 if [ -n "$helper" ]; then
   export GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
   if [ -n "$github" ] && command -v gh >/dev/null 2>&1 && [ "$(gh auth token --hostname github.com 2>/dev/null)" = "$github" ]; then
@@ -432,11 +436,15 @@ if [ -n "$helper" ]; then
   if [ -n "$hb" ] && [ -x "$hb" ]; then
     if NEXUS_HOST_DIR="$root" "$hb" install-gh-wrapper >/dev/null 2>&1; then
       echo "ghCredential=set"
+    elif touch "$root/gh-credential-pending"; then
+      echo "ghCredential=later"
     else
       echo "ghCredential=failed"
     fi
-  else
+  elif touch "$root/gh-credential-pending"; then
     echo "ghCredential=later"
+  else
+    echo "ghCredential=failed"
   fi
   echo "github=helper"
 # The person's GitHub token from the app's keychain: `gh` signs in with it (from standard input, never the command

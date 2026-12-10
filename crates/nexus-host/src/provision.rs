@@ -111,9 +111,13 @@ pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String
     }
 
     let use_helper = provision.git_credential && has_push_grant(places);
-    let marker = places.root.join(crate::git_push::GH_MARKER);
-    if !use_helper && marker.exists() {
-        let _ = std::fs::remove_file(&marker);
+    if !use_helper {
+        for name in [crate::git_push::GH_MARKER, crate::git_push::GH_PENDING] {
+            let path = places.root.join(name);
+            if path.is_file() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
     }
     if let Some(github) = &provision.github {
         let line = |value: &Option<String>| {

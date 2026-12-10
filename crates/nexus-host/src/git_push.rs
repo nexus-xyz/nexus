@@ -47,6 +47,8 @@ pub const TOKEN_KEY: &str = "GH_TOKEN";
 pub const OTHER_TOKEN_KEY: &str = "GITHUB_TOKEN";
 /// Enables on-demand GitHub CLI credentials after cloud provisioning.
 pub const GH_MARKER: &str = "gh-credential";
+/// Requests wrapper installation when SSH provisioning runs before the host binary is available.
+pub(crate) const GH_PENDING: &str = "gh-credential-pending";
 /// Where GitHub answers the person's own profile for a token.
 const USER_URL: &str = "https://api.github.com/user";
 /// How long that answer may take.
@@ -382,6 +384,12 @@ pub async fn begin(paths: Paths) {
     };
     if file.push.is_none() {
         return;
+    }
+    if paths.dir.join(GH_PENDING).is_file() {
+        let home = nexus_client::config::home_dir(&|name| std::env::var(name).ok());
+        if let Err(error) = install_gh(&paths, &home) {
+            eprintln!("nexus-host: could not install the GitHub CLI wrapper: {error}");
+        }
     }
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,

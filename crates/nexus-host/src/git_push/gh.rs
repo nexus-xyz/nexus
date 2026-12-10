@@ -2,7 +2,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use super::GH_MARKER;
+use super::{GH_MARKER, GH_PENDING};
 use crate::files::Paths;
 
 const SHIM: &str = include_str!("gh-wrapper.sh");
@@ -13,7 +13,9 @@ pub fn install(paths: &Paths, home: &Path) -> Result<(), String> {
         let _ = fs::remove_file(paths.dir.join(GH_MARKER));
         return Err(error);
     }
-    enable(paths)
+    enable(paths)?;
+    let _ = fs::remove_file(paths.dir.join(GH_PENDING));
+    Ok(())
 }
 
 fn install_shim(paths: &Paths, home: &Path) -> Result<(), String> {

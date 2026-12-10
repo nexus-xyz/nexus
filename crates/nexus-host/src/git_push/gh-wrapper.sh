@@ -2,7 +2,21 @@
 # Managed by nexus-host.
 set +x
 root="${NEXUS_HOST_DIR:-$HOME/.nexus/host}"
-IFS= read -r gh < "$root/gh-binary" || exit 1
+if ! { IFS= read -r gh < "$root/gh-binary"; } 2>/dev/null || [ ! -x "$gh" ]; then
+  self="$(readlink -f "$0")"
+  gh="$(
+    IFS=:
+    set -f
+    for dir in $PATH; do
+      candidate="$dir/gh"
+      if [ -x "$candidate" ] && [ "$(readlink -f "$candidate")" != "$self" ]; then
+        printf '%s' "$candidate"
+        break
+      fi
+    done
+  )"
+  if [ -z "$gh" ]; then echo "GitHub CLI is unavailable" >&2; exit 127; fi
+fi
 
 # The provisioning probes and interactive account management use the actual gh config.
 case "${1-} ${2-}" in
