@@ -1858,7 +1858,7 @@ impl WebView {
     /// In the app's palette, as every other note: a white box in the dark theme reads as a flash.
     fn render_problem(&self, problem: SharedString, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx
-            .try_global::<crate::pages::Theme>()
+            .try_global::<crate::palette::Theme>()
             .map(|theme| theme.0)
             .unwrap_or_else(|| {
                 crate::palette::Palette::for_choice(crate::palette::ThemeChoice::Light, WindowAppearance::Light)

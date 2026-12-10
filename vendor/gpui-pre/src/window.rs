@@ -2705,6 +2705,13 @@ impl Window {
         self.refreshing
     }
 
+    /// Nexus: whether `view` draws again this frame because it, or a view inside it, changed. Read it while drawing; a
+    /// parent uses it to draw a child cached only on a frame where the child did not change (the composer, whose
+    /// height follows its content).
+    pub fn is_view_dirty(&self, view: EntityId) -> bool {
+        self.dirty_views.contains(&view)
+    }
+
     /// Mark the window as dirty, scheduling it to be redrawn on the next frame.
     pub fn refresh(&mut self) {
         if self.invalidator.not_drawing() {

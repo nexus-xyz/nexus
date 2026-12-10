@@ -608,10 +608,7 @@ pub fn build(id: PageId, ctx: Ctx, window: &mut Window, cx: &mut App) -> Option<
     id.builder().build(id, ctx.device.clone(), Some(ctx), window, cx)
 }
 
-/// The colors the window draws with now. The workspace sets it on every frame; a page reads it with [`palette`].
-pub struct Theme(pub Palette);
-
-impl Global for Theme {}
+pub use crate::palette::Theme;
 
 pub fn palette(cx: &App) -> Palette {
     cx.global::<Theme>().0
