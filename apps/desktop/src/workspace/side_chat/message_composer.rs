@@ -1,5 +1,6 @@
-//! The session composer, scoped to the side thread: Attach and its menu, the model and effort chips with their
-//! menus, then Stop, Queue and Send (`composer.rs`, `code_dock.rs`).
+//! The session composer, scoped to the side thread, with the session's one line (`composer.rs`): Attach, the text,
+//! then dictation, Stop, Queue and Send. The model, effort and mode chips with their menus sit in a strip under the
+//! box (`code_dock.rs`).
 use super::composer::Section;
 use super::*;
 use crate::i18n::tr;
@@ -8,13 +9,13 @@ use crate::palette::Palette;
 use crate::workspace::MenuTrigger;
 use crate::workspace::code_dock::{self, EFFORTS, menu_box, menu_layer};
 use crate::workspace::composer::{
-    attach_ring, composer_frame, composer_input, composer_shell, composer_toolbar, queue_pill, send_circle, stop_ring,
-    toolbar_slot,
+    LINE_TOOL_LIFT, attach_ring, composer_frame, composer_line, composer_line_input, composer_line_tools,
+    composer_shell, queue_pill, send_circle, stop_ring, toolbar_slot,
 };
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::h_flex;
 use gpui_kit::component::input::{Enter, IndentInline, MoveDown, MoveUp, Textarea};
 use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use std::rc::Rc;
 
@@ -368,29 +369,39 @@ impl SideChat {
                         .into_any_element()
                 }),
             ))
-            .child(composer_input(crate::workspace::Workspace::pill_textarea(
-                Textarea::new(&self.input)
-                    .appearance(false)
-                    .bordered(false)
-                    .on_paste(paste),
-                self.workspace.clone().unwrap_or_else(WeakEntity::new_invalid),
-            )))
+            // One line, as the session's: Attach, the text, then the buttons that act on it.
             .child(
-                composer_toolbar()
-                    .w_full()
-                    .gap(px(3.))
-                    .child(self.render_attach(p, cx))
-                    .child(self.render_chips(p, cx))
-                    .child(div().flex_1())
-                    // The session composer's mic, before Stop (`dictation.rs`).
-                    .children(self.render_dictation(p, cx))
-                    // Voice mode, before Stop and Send, as the session composer's (`voice.rs`).
-                    .children(self.render_voice_button(p, cx))
-                    // As the session's: Stop slides in as Send slides out (`toolbar_slot`), and once there is a
-                    // message, Queue (after the turn) and Send (into it now) stand beside Stop.
-                    .child(toolbar_slot("side-stop-slot", busy, stop))
-                    .child(toolbar_slot("side-queue-slot", busy && enabled, queue))
-                    .child(toolbar_slot("side-send-slot", !busy || enabled, send)),
+                composer_line()
+                    .child(
+                        div()
+                            .flex_none()
+                            .pb(px(LINE_TOOL_LIFT))
+                            .child(self.render_attach(p, cx)),
+                    )
+                    .child(composer_line_input(crate::workspace::Workspace::pill_textarea(
+                        Textarea::new(&self.input)
+                            .appearance(false)
+                            .bordered(false)
+                            .on_paste(paste),
+                        self.workspace.clone().unwrap_or_else(WeakEntity::new_invalid),
+                    )))
+                    .child(
+                        composer_line_tools()
+                            // The session composer's mic, before Stop (`dictation.rs`).
+                            .children(self.render_dictation(p, cx))
+                            // Voice mode, before Stop and Send, as the session composer's (`voice.rs`).
+                            .children(self.render_voice_button(p, cx))
+                            // As the session's: Stop slides in as Send slides out (`toolbar_slot`), and once there
+                            // is a message, Queue (after the turn) and Send (into it now) stand beside Stop. At rest,
+                            // Send comes once there is something to send.
+                            .child(toolbar_slot("side-stop-slot", busy, stop))
+                            .child(toolbar_slot("side-queue-slot", busy && enabled, queue))
+                            .child(toolbar_slot(
+                                "side-send-slot",
+                                send_shown(busy, has_text, enabled),
+                                send,
+                            )),
+                    ),
             )
             // While files are dragged over the window, the drop's outline, as the session composer's.
             .when(self.file_drag, |shell| {
@@ -401,7 +412,7 @@ impl SideChat {
                 ))
             });
         let menus = self.render_menus(window, p, cx);
-        composer_frame(shell, focused || self.file_drag, p)
+        let frame = composer_frame(shell, focused || self.file_drag, p)
             // Up, Down, Enter and Tab go to the "/" or "@" menu while one is open, before the text takes them, as the
             // session composer's. Esc closes it (`render.rs`).
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
@@ -424,7 +435,27 @@ impl SideChat {
                     cx.stop_propagation();
                 }
             }))
-            .children(menus)
-            .into_any_element()
+            .children(menus);
+        // Under the box, as the session's strip (`composer_strip.rs`): the model, effort and mode chips.
+        let strip = h_flex()
+            .debug_selector(|| "side-composer-strip".into())
+            .w_full()
+            .min_h(px(28.))
+            .pt(px(6.))
+            .px(px(4.))
+            .gap(px(2.))
+            .flex_wrap()
+            .child(self.render_chips(p, cx));
+        v_flex().w_full().child(frame).child(strip).into_any_element()
     }
 }
+
+/// Whether the side chat's Send shows. At rest it comes once there is something to send, as the session's
+/// (`composer_strip::send_shown`). While a turn runs it is "Send now", and shows once it can send.
+fn send_shown(busy: bool, has_text: bool, enabled: bool) -> bool {
+    if busy { enabled } else { has_text }
+}
+
+#[cfg(test)]
+#[path = "message_composer_tests.rs"]
+mod tests;

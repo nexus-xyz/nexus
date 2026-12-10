@@ -9,6 +9,7 @@ mod authority;
 mod backend;
 mod closed;
 mod first_token;
+mod frame_cost;
 mod frame_demand;
 mod incremental;
 mod receipts;
