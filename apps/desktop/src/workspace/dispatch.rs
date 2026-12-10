@@ -8,13 +8,14 @@
 
 use gpui_kit::*;
 use nexus_workbench::app_actions::WindowCommand;
-use nexus_workbench::linked::OrchError;
+use nexus_workbench::linked::{OrchCode, OrchError};
 use serde_json::{Value, json};
 
 use super::chat_menu::ChatMenu;
 use super::org_menu::Org;
 use super::search::{Entry, Go};
 use super::session_menu::{MenuPage, SessionMenu};
+use super::side_pane::Command as WorkbenchCommand;
 use super::slash;
 use super::{Auth, SettingsSection, View, Workspace};
 use crate::gateway::SearchHit;
@@ -115,6 +116,10 @@ pub(super) enum Target {
     /// Settings › Worktrees, where the project's commands are edited.
     EditCommands,
     CopyPromptLink,
+    /// Fold (true) or unfold a project in the sidebar, by its group's lead id, as a click on its head does.
+    FoldProject(String, bool),
+    /// A Workbench command (`side_pane.rs`), as the palette's Workbench rows and their shortcuts run it.
+    Workbench(WorkbenchCommand),
 }
 
 /// What the open session's menu offers (`session_menu.rs`, `chat_menu.rs`); each runs the menu's own function.
@@ -352,6 +357,10 @@ impl Workspace {
             Target::SettingOnWeb(path) => self.open_in_browser(&path, cx),
             Target::HandOff(text) => self.hand_off(text, window, cx),
             Target::AssistantView(id) => self.open_assistant(id, window, cx),
+            Target::FoldProject(lead, folded) => self
+                .sidebar
+                .edit(cx, |sidebar, cx| sidebar.fold_project(&lead, folded, cx)),
+            Target::Workbench(command) => self.run_workbench(command, window, cx),
             Target::Entry(entry) => match entry.go {
                 Go::NewChat => self.start_new_session(window, cx),
                 Go::ToggleSidebar => self.toggle_sidebar(cx),
@@ -415,12 +424,13 @@ impl Workspace {
         matches!(&self.view, View::Code(view) if view.id == thread)
     }
 
-    /// An agent's window command, which the store's owner already checked (`windows/agent.rs`).
+    /// An agent's window command, which the store's owner already checked (`windows/agent.rs`). Each change runs
+    /// through [`Workspace::dispatch`], as the palette's row or the person's click would, and answers what changed.
     pub(crate) fn on_window_command(
         &mut self,
         command: &WindowCommand,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Result<Value, OrchError> {
         match command {
             WindowCommand::Read => Ok(json!({
@@ -428,6 +438,90 @@ impl Workspace {
                 "side_pane": self.workbench_visible(),
                 "sidebar": self.sidebar.open,
             })),
+            WindowCommand::FoldProjects { project_ids, folded } => {
+                // The sidebar folds a repository's group by its lead; the agent names store projects.
+                let leads: Vec<(String, String)> = {
+                    let groups = super::repo_groups::group_projects(&self.projects);
+                    project_ids
+                        .iter()
+                        .map(|id| {
+                            let lead = groups
+                                .iter()
+                                .find(|group| group.members.iter().any(|member| &member.id == id))
+                                .map_or_else(|| id.clone(), |group| group.lead.id.clone());
+                            (id.clone(), lead)
+                        })
+                        .collect()
+                };
+                let mut changed = Vec::new();
+                let mut done: Vec<&str> = Vec::new();
+                for (id, lead) in &leads {
+                    if done.contains(&lead.as_str()) {
+                        continue;
+                    }
+                    done.push(lead);
+                    let before = self.sidebar.state(cx).folded_projects.contains(lead);
+                    self.dispatch(Target::FoldProject(lead.clone(), *folded), window, cx);
+                    if self.sidebar.state(cx).folded_projects.contains(lead) != before {
+                        changed.push(id.clone());
+                    }
+                }
+                Ok(json!({ "changed": changed, "folded": folded }))
+            }
+            WindowCommand::OpenSession { session_id } => {
+                let before = view_state(&self.view);
+                self.dispatch(Target::Code(session_id.clone()), window, cx);
+                if !self.shows_session(session_id) {
+                    return Err(OrchError::new(
+                        OrchCode::Failed,
+                        "The Nexus window did not open that session.",
+                    ));
+                }
+                let view = view_state(&self.view);
+                Ok(json!({ "changed": view != before, "view": view }))
+            }
+            WindowCommand::OpenSettings { section } => {
+                let path = format!("/settings/{section}");
+                let target = if let Some((found, anchor)) = super::settings_registry::resolve_field(&path) {
+                    Target::SettingField(found, anchor)
+                } else if let Some(found) = self.resolve_settings_section(&path) {
+                    Target::Setting(found)
+                } else {
+                    let pages: Vec<&str> = super::settings_registry::Dest::ALL
+                        .into_iter()
+                        .map(|dest| dest.slug())
+                        .collect();
+                    return Err(OrchError::new(
+                        OrchCode::BadInput,
+                        format!("No Settings page is {section}. The pages: {}.", pages.join(", ")),
+                    ));
+                };
+                let before = view_state(&self.view);
+                self.dispatch(target, window, cx);
+                let view = view_state(&self.view);
+                if view["kind"] != "settings" {
+                    return Err(OrchError::new(
+                        OrchCode::Failed,
+                        "The Nexus window did not open Settings.",
+                    ));
+                }
+                Ok(json!({ "changed": view != before, "view": view }))
+            }
+            WindowCommand::SidePane { open } => {
+                let was = self.workbench_visible();
+                let want = open.unwrap_or(!was);
+                if want != was {
+                    self.dispatch(Target::Workbench(WorkbenchCommand::Toggle), window, cx);
+                }
+                let now = self.workbench_visible();
+                if now != want {
+                    return Err(OrchError::new(
+                        OrchCode::Failed,
+                        "The side pane can't show here: open a session first.",
+                    ));
+                }
+                Ok(json!({ "open": now, "changed": now != was }))
+            }
         }
     }
 
