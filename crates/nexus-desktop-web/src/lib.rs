@@ -21,7 +21,6 @@
 //! memory file on macOS and Windows (GPU frames are Linux only), a `<select>`'s open list is drawn on CPU frames only,
 //! no context menu, no input method (composed text), and the page's `window.nexus` bridge is not wired yet.
 
-
 // Moved from the app as they were, under the shared crates' stricter clippy (`-D warnings` in the crates job). The
 // style lints below are the app's, left for follow-ups so this move stays a move.
 #![allow(
