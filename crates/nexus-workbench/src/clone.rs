@@ -1200,28 +1200,12 @@ const SETUP_RUN_VAR: &str = "NEXUS_SETUP_RUN";
 /// Ends every process still carrying the mark of setup run `id` in its environment, wherever its session or group is.
 /// Limit: a child that drops the mark (`env -u`, `env -i`) escapes this. A cloud machine's setup runs as its own user
 /// ([`crate::setup_user`]), whose processes all end however they left.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn end_marked(id: &str) {
-    use nix::sys::signal::{Signal, kill};
-    use nix::unistd::Pid;
-    let needle = format!("{SETUP_RUN_VAR}={id}");
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<i32>().ok()) else {
-            continue;
-        };
-        let Ok(environ) = std::fs::read(entry.path().join("environ")) else {
-            continue;
-        };
-        if environ.split(|b| *b == 0).any(|var| var == needle.as_bytes()) {
-            let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
-        }
-    }
+    crate::run_mark::end_marked(SETUP_RUN_VAR, id, None);
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 fn end_marked(_id: &str) {}
 
 /// The repository config keys a clone, git itself or a usual setup writes, and that name no program for git to run and

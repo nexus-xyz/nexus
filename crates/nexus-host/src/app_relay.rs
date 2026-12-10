@@ -14,8 +14,9 @@
 //! They get the session's browser server too (`nexus_browser`), on the same socket with a credential of its own. Its
 //! calls carry no `tools`; the app runs them on the session's browser tabs, with the rules of its own agents.
 //!
-//! A built-in server on the agent's tools key asks the socket for its connector link ([`AGENT_LINK_TOOLS`]). The service
-//! makes it with its own key and answers only the link, without the app ([`AppRelay::make_links_with`]).
+//! A built-in server on the agent's tools key makes its own connector link, and asks the socket for it
+//! ([`AGENT_LINK_TOOLS`]) only when Gateway refuses the tools key that link. The service then makes it with its own key
+//! and answers only the link, without the app ([`AppRelay::make_links_with`]).
 //!
 //! A credential works only while the service is signed in to the same organization as the same person, as on the
 //! app's own socket. When a run ends, the app hears it ([`RUN_ENDED_EVENT`]) and closes the run's card and files.
@@ -171,8 +172,8 @@ impl AppRelay {
         lock(&self.grants).end_run(run);
     }
 
-    /// Makes the runs' connector links with `send`, the service's own key: a built-in server on the agent's tools key
-    /// makes none itself ([`mcp_servers::with_app_links`]).
+    /// Makes the runs' connector links with `send`, the service's own key, for a built-in server on the agent's tools key
+    /// that Gateway refused the link ([`mcp_servers::with_app_links`]).
     pub fn make_links_with(&self, send: LinkSend) {
         self.links.make_with(send);
     }
@@ -413,7 +414,8 @@ impl AppTools {
             }
             let credential = relay.grant(thread, scope, run, &sign_in);
             mcp_servers::with_app_tools(&mut server, &mut own, &address, &credential);
-            // On the agent's tools key, the socket makes its connector link with the service's key.
+            // On the agent's tools key, the server makes its own connector link; when Gateway refuses the tools key that,
+            // the socket makes it with the service's key.
             if tools_key.is_some() {
                 mcp_servers::with_app_links(&mut server, &mut own);
             }
