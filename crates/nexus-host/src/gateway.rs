@@ -741,8 +741,14 @@ impl Host for HeadlessHost {
                 env.extend(fence_env.iter().cloned());
                 // On a cloud machine, the project's secrets for the run, asked of Nexus now: none elsewhere.
                 project_secrets_into(&data, agent, &mut env).await?;
+                // The agent's tools key where Gateway offers one; the host's own key otherwise.
+                let tools = nexus_workbench::agent_launch::agent_tools_key(&client, request.agent).await?;
+                let tools_token = tools.as_deref().unwrap_or(&token);
+                if let Some(secrets) = &history_secrets {
+                    secrets.remember(tools.as_deref());
+                }
                 // The `nexus` its own shell commands run, signed in as the agent is.
-                files.nexus_cli(&gateway, &token, &mut env);
+                files.nexus_cli(&gateway, tools_token, &mut env);
                 if let Some(secrets) = &history_secrets {
                     secrets.remember_agent_env(&env);
                 }
@@ -758,7 +764,7 @@ impl Host for HeadlessHost {
                         &nexus_runtime::install_there(&gateway),
                     ));
                 };
-                return nexus_workbench::nexus::launch(&request, program.to_path_buf(), env, &gateway, &token);
+                return nexus_workbench::nexus::launch(&request, program.to_path_buf(), env, &gateway, tools_token);
             }
             let Some(client_agent) = request.agent.coding() else {
                 return Err(format!("{agent} cannot start here."));
@@ -830,6 +836,21 @@ impl Host for HeadlessHost {
                 prices: &known_prices,
             };
             let cloud = cloud_tools.is_some();
+            // On a cloud machine, the agent's `nexus` CLI and the built-in tools run on the agent's tools key where Gateway
+            // offers one: the machine's own key otherwise. The built-in server still makes the session's connector link
+            // with the machine's key, which it reads from the host's credentials (`nexus_client::machine_key`). With the
+            // app's tools (the app's service, a person's own server), the built-in server runs on it too, and this
+            // host's socket makes its connector link with this host's key (`app_relay::AppRelay::make_links_with`).
+            let app_builtin = offers_tools && app_tools.as_ref().is_some_and(|tools| tools.relay.is_some());
+            let tools = if (cloud && app_tools.is_none()) || app_builtin {
+                nexus_workbench::agent_launch::agent_tools_key(&client, request.agent).await?
+            } else {
+                None
+            };
+            if let Some(secrets) = &history_secrets {
+                secrets.remember(tools.as_deref());
+            }
+            let (tools_key, tools_token) = (tools.as_deref(), tools.as_deref().unwrap_or(&token));
             let (request, gateway, token, data, history_secrets) = (
                 &request,
                 gateway.as_str(),
@@ -864,7 +885,7 @@ impl Host for HeadlessHost {
                 );
                 // On a cloud machine, the project's secrets for the run, after the person's own files: theirs win.
                 project_secrets_into(data, agent, &mut env).await?;
-                files.nexus_cli(gateway, token, &mut env);
+                files.nexus_cli(gateway, tools_token, &mut env);
                 // The desktop app's service: the built-in Nexus server and Settings' servers, as the app's own agents get them.
                 let mut app_names = Vec::new();
                 let mut session_mcp = nexus_workbench::mcp_servers::SessionMcp::default();
@@ -876,6 +897,7 @@ impl Host for HeadlessHost {
                         &session_id,
                         gateway,
                         token,
+                        tools_key,
                         request.memory_sharing,
                         &fence_env,
                     );
@@ -890,7 +912,7 @@ impl Host for HeadlessHost {
                         &host.program,
                         data,
                         gateway,
-                        token,
+                        tools_token,
                         &files.mcp_names(),
                         &fence_env,
                         |servers| {
@@ -1450,6 +1472,7 @@ mod tests {
             "run",
             "https://example.invalid",
             "fake-mcp-token",
+            None,
             Default::default(),
             &[],
         );

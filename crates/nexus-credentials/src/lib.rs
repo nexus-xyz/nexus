@@ -4,6 +4,7 @@ use std::time::Duration;
 
 pub mod agent_link;
 pub mod agent_session;
+pub mod agent_tools;
 pub mod github_setup;
 pub mod host_socket;
 pub mod loopback_grant;
@@ -21,6 +22,7 @@ pub enum Provider {
 pub enum Kind {
     MachineKey,
     AgentSession,
+    AgentTools,
     GithubSetup,
     PersonGithub,
     PlanSignIn(Provider),
@@ -31,9 +33,10 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::MachineKey,
         Self::AgentSession,
+        Self::AgentTools,
         Self::GithubSetup,
         Self::PersonGithub,
         Self::PlanSignIn(Provider::Anthropic),
@@ -51,6 +54,7 @@ impl Kind {
         match self {
             Self::MachineKey => "machine-key",
             Self::AgentSession => "agent-session",
+            Self::AgentTools => "agent-tools",
             Self::GithubSetup => "github-setup",
             Self::PersonGithub => "person-github",
             Self::PlanSignIn(Provider::Anthropic) => "plan-sign-in-anthropic",
@@ -65,6 +69,7 @@ impl Kind {
         match self {
             Self::MachineKey => &machine_key::MachineKey,
             Self::AgentSession => &agent_session::AgentSession,
+            Self::AgentTools => &agent_tools::AgentTools,
             Self::GithubSetup => &github_setup::GithubSetup,
             Self::PersonGithub => &person_github::PersonGithub,
             Self::PlanSignIn(Provider::Anthropic) => &plan_sign_in::Anthropic,
@@ -111,7 +116,8 @@ pub enum LaunchToken {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ModelToken {
     Launch(LaunchToken),
-    /// Codex uses the machine key as a fallback. Nexus's own cloud agent always uses it.
+    /// Codex uses the machine key as a fallback. Nexus's own cloud agent uses it when Gateway mints no tools token
+    /// ([`agent_tools`]).
     MachineFallbackOrNexus,
 }
 

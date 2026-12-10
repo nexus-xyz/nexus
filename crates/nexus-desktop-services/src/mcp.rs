@@ -93,7 +93,10 @@ pub fn serve() -> Option<i32> {
         Some(folder) => format!("Nexus for desktop session in {folder}"),
         None => "Nexus for desktop session".to_string(),
     };
-    let session = nexus_client::mcp::SessionLink::new(Some(token.clone()), label);
+    // On the agent's tools key, which makes no link, the app's socket makes it with the app's own key and answers only
+    // the link (`app_socket.rs`, or the background service's `app_relay`).
+    let session = nexus_client::mcp::SessionLink::new(Some(token.clone()), label)
+        .made_by_app(nexus_workbench::mcp_bridge::app_link_maker());
     let unfenced = |method: nexus_client::Method, path: &str, headers: Vec<(String, String)>, body: Option<Value>| {
         // The tool's own headers ride on the call, not on the link's own request.
         let with_headers = |api_key: Option<String>, method: nexus_client::Method, path: &str, body: Option<Value>| {

@@ -372,8 +372,8 @@ fn listed_description(tool: &Tool, services: Option<&[(String, Option<bool>)]>) 
     }
 }
 
-/// How long a session's agent link lives at most, should its server end without unlinking it.
-pub const SESSION_LINK_HOURS: u64 = nexus_credentials::agent_link::MAX_HOURS;
+/// A session's agent link: `agent_routes`' (always built), which an app's socket makes for its built-in server too.
+pub use crate::agent_routes::{AppLinkMaker, SESSION_LINK_HOURS, session_link_body, session_link_of};
 
 /// Whether a call goes as the session's agent link rather than as the person: a connector change,
 /// `POST /v1/connectors/{name}/{operation}`. Its read twin (`…/read`) has one more segment, and the tool's path
@@ -382,28 +382,6 @@ pub const SESSION_LINK_HOURS: u64 = nexus_credentials::agent_link::MAX_HOURS;
 /// server's `runsAsAgent` is the same.
 pub fn runs_as_agent(method: &Method, path: &str) -> bool {
     crate::fence::is_connector_write(method, path)
-}
-
-/// `POST /v1/agent-links`'s body for a session's agent link labelled `label`: `connectors.use` only, since whether it
-/// may write is its person's setting and the organization's allowlist, never the link's grant. A session link
-/// is deleted when it ends, and lives at most [`SESSION_LINK_HOURS`].
-pub fn session_link_body(label: &str) -> Value {
-    let expires = std::time::SystemTime::now() + std::time::Duration::from_secs(SESSION_LINK_HOURS * 3600);
-    json!({
-        "agent": "nexus-mcp",
-        "label": label,
-        "grant": ["connectors.use"],
-        "expiresAt": crate::local_sessions::iso(expires),
-        "session": true,
-    })
-}
-
-/// The id and token in `POST /v1/agent-links`'s answer.
-pub fn session_link_of(answer: &Value) -> Option<(String, String)> {
-    Some((
-        answer["id"].as_str()?.to_string(),
-        answer["token"].as_str()?.to_string(),
-    ))
 }
 
 /// A call to Gateway: method, path and JSON body, with this key.
@@ -421,6 +399,8 @@ pub struct SessionLink {
     key: Option<String>,
     /// The key that makes and deletes the link, when not `key`: a cloud machine's own token.
     maker: Option<String>,
+    /// The app that makes the link, when this server runs on the agent's tools key, which makes no link.
+    app: Option<Box<AppLinkMaker>>,
     label: String,
     /// The link: `(id, token)`.
     made: Mutex<Option<(String, String)>>,
@@ -431,6 +411,7 @@ impl SessionLink {
         SessionLink {
             key,
             maker: None,
+            app: None,
             label,
             made: Mutex::new(None),
         }
@@ -440,6 +421,14 @@ impl SessionLink {
     /// then records the machine's key as its parent. Every other call still goes with the person's own key.
     pub fn made_with(mut self, maker: Option<String>) -> SessionLink {
         self.maker = maker;
+        self
+    }
+
+    /// Asks `app` for the link when there is one (`nexus_workbench::mcp_bridge::app_link_maker`): this server then
+    /// runs on the agent's tools key, and the app makes the link with its own key and answers only the link. The app
+    /// deletes it when the run ends, so [`SessionLink::end`] only forgets it.
+    pub fn made_by_app(mut self, app: Option<Box<AppLinkMaker>>) -> SessionLink {
+        self.app = app;
         self
     }
 
@@ -466,8 +455,15 @@ impl SessionLink {
         if let Some((_, token)) = made.as_ref() {
             return Ok(Some(token.clone()));
         }
-        let body = session_link_body(&self.label);
-        let answer = send(self.maker(), Method::POST, "/v1/agent-links", Some(body))?;
+        let answer = match &self.app {
+            Some(app) => app(&self.label)?,
+            None => send(
+                self.maker(),
+                Method::POST,
+                "/v1/agent-links",
+                Some(session_link_body(&self.label)),
+            )?,
+        };
         let (id, token) = session_link_of(&answer).ok_or_else(|| {
             crate::Error::from(crate::Transport::Other(
                 "Gateway made no agent link for this session".into(),
@@ -488,10 +484,13 @@ impl SessionLink {
         ours
     }
 
-    /// Deletes the link, once, with the key that made it: the lock is held until the request is done.
+    /// Deletes the link, once, with the key that made it: the lock is held until the request is done. A link the app
+    /// made is only forgotten: the app deletes it when the run ends.
     pub fn end(&self, send: &Send<'_>) {
         let mut made = self.made();
-        if let Some((id, _)) = made.take() {
+        if let Some((id, _)) = made.take()
+            && self.app.is_none()
+        {
             let _ = send(self.maker(), Method::DELETE, &format!("/v1/agent-links/{id}"), None);
         }
     }
@@ -2119,6 +2118,49 @@ mod session_tests {
             .call(&mine_link, &send, Method::POST, CHANGE, None)
             .expect("write");
         assert_eq!(mine.borrow()[0].0.as_deref(), Some("nx_person"));
+    }
+
+    /// On the agent's tools key the app makes the link: no call of the link's own goes to Gateway with this server's
+    /// key, the link's token writes, a refused one is asked for again, and the end leaves the delete to the app.
+    #[test]
+    fn on_the_tools_key_the_app_makes_the_link() {
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let app: Box<AppLinkMaker> = {
+            let asked = asked.clone();
+            Box::new(move |label: &str| {
+                let mut asked = asked.lock().expect("asked");
+                asked.push(label.to_string());
+                Ok(json!({ "id": format!("agl_{}", asked.len()), "token": format!("nxo_{}", asked.len()) }))
+            })
+        };
+        let linked = Seen::default();
+        let link = gateway(&linked, |_, _, _| Ok(json!({})));
+        let seen = Seen::default();
+        let send = gateway(&seen, |key, _, _| match key {
+            Some("nxo_1") => Err(refusal(401)),
+            _ => Ok(json!({})),
+        });
+        let session =
+            SessionLink::new(Some("nxa_tools".into()), "Nexus for desktop session".into()).made_by_app(Some(app));
+        session
+            .call(&link, &send, Method::GET, "/v1/connectors/linear", None)
+            .expect("read");
+        session.call(&link, &send, Method::POST, CHANGE, None).expect("write");
+        session.end(&link);
+        assert!(linked.borrow().is_empty(), "{:?}", linked.borrow());
+        assert_eq!(
+            *asked.lock().expect("asked"),
+            ["Nexus for desktop session", "Nexus for desktop session"]
+        );
+        let keys: Vec<Option<String>> = seen.borrow().iter().map(|(key, _, _)| key.clone()).collect();
+        assert_eq!(
+            keys,
+            [
+                Some("nxa_tools".to_string()),
+                Some("nxo_1".to_string()),
+                Some("nxo_2".to_string())
+            ]
+        );
     }
 
     #[test]
