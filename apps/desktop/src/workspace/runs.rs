@@ -913,6 +913,8 @@ impl Workspace {
         self.update_code_blocker();
         self.refresh_code_overview(cx);
         self.read_code_transcript(cx);
+        // A session's voice call away from its view reads its session itself (`session_voice_away.rs`).
+        super::session_voice::away::refresh(self, cx);
         if self.stream_changed(cx) {
             cx.notify();
         }
