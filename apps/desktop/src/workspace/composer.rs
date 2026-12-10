@@ -1021,13 +1021,13 @@ impl Workspace {
                                 cx.weak_entity(),
                             ))
                             .id("composer-text")
-                                .when_some(
-                                    match &self.view {
-                                        View::Code(_) => Some((self.code_pane.height() * 0.25).clamp(38., 240.)),
-                                        _ => None,
-                                    },
-                                    |area, height| area.max_h(px(height)).overflow_y_scroll(),
-                                ),
+                            .when_some(
+                                match &self.view {
+                                    View::Code(_) => Some((self.code_pane.height() * 0.25).clamp(38., 240.)),
+                                    _ => None,
+                                },
+                                |area, height| area.max_h(px(height)).overflow_y_scroll(),
+                            ),
                         )
                         .child(
                             composer_line_tools()
