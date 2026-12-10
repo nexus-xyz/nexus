@@ -68,8 +68,8 @@ It lists each scope the token will hold.
 A third-party client has its own limits, on top of the person's and the organization's.
 
 - Registered forks default to 300 requests per minute per organization and 6,000 per minute across organizations.
-  They can have four requests in flight per person.
-- Unregistered clients default to 120 requests per minute per organization and two in flight per person.
+  They can have eight requests in flight per person.
+- Unregistered clients default to 120 requests per minute per organization and four in flight per person.
   They have no global rate limit.
 
 - Over the client's rate limit, the Gateway answers 429 `rate_limited`.
