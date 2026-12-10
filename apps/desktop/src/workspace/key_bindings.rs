@@ -332,7 +332,12 @@ pub fn fixed_keys() -> Vec<(String, Key)> {
         ("Stash the draft".to_string(), Key::mod_key("s")),
         ("Show or hide the chat browser".to_string(), Key::mod_key("b").shift()),
         (
-            "Maximize the terminal".to_string(),
+            if crate::services::config::bottom_panel_enabled() {
+                "Maximize the terminal"
+            } else {
+                "New terminal"
+            }
+            .to_string(),
             Key::at("`", "Backquote").shift().ctrl(),
         ),
         ("Comment on the open page".to_string(), Key::at("c", "KeyC").alt()),

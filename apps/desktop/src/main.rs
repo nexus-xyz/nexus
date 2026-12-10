@@ -77,8 +77,8 @@ pub(crate) use ui::{appearance, assets, chat_width, file_icons, frost, crew_rout
 use gpui_kit::*;
 
 use crate::workspace::{
-    AskAboutNexus, FindChat, MaximizeTerminal, NewConversation, OpenAssistant, OpenSettings, ResetLayout, StashPrompt,
-    SwitchAccount, ToggleChatBrowser, TogglePageCommentMode, ToggleSidebar,
+    AskAboutNexus, FindChat, MaximizeTerminal, NewConversation, NewTerminal, OpenAssistant, OpenSettings, ResetLayout,
+    StashPrompt, SwitchAccount, ToggleChatBrowser, TogglePageCommentMode, ToggleSidebar,
 };
 #[cfg(test)]
 use crate::workspace::{GoBack, GoForward, ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal};
@@ -133,9 +133,6 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
             gpui_kit::component::input::ShowCompletions,
             Some("FileView"),
         ),
-        // ⇧⌃` maximizes the bottom panel. Shift+` is ~ on most layouts, and some platforms report the shifted key.
-        KeyBinding::new(shortcut_label::MAXIMIZE_TERMINAL, MaximizeTerminal, Some("Workspace")),
-        KeyBinding::new("ctrl-~", MaximizeTerminal, Some("Workspace")),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-shift-b"
@@ -181,8 +178,25 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
             KeyBinding::new(shortcut!("shift-?"), AskAboutNexus, Some("Workspace")),
         ]);
     }
+    bindings.extend(terminal_bindings(services::config::bottom_panel_enabled()));
     bindings.extend(key_bindings::bindings(&key_bindings::current()));
     bindings
+}
+
+/// ⇧⌃`: maximize the bottom panel when it is on, else a new terminal. Shift+` is ~ on most layouts, and some platforms
+/// report the shifted key.
+fn terminal_bindings(bottom_panel: bool) -> [KeyBinding; 2] {
+    if bottom_panel {
+        [
+            KeyBinding::new(shortcut_label::MAXIMIZE_TERMINAL, MaximizeTerminal, Some("Workspace")),
+            KeyBinding::new("ctrl-~", MaximizeTerminal, Some("Workspace")),
+        ]
+    } else {
+        [
+            KeyBinding::new(shortcut_label::NEW_TERMINAL, NewTerminal, Some("Workspace")),
+            KeyBinding::new("ctrl-~", NewTerminal, Some("Workspace")),
+        ]
+    }
 }
 
 fn main() {
@@ -319,18 +333,21 @@ fn main() {
         cx.on_action(|_: &Quit, cx| cx.quit());
         // macOS keeps Check for Updates… in the application menu, New Window in File, Reset Layout in View and Send
         // Feedback… in Help; Windows and Linux have no app menu: updates stay in the tray and Settings, and Reset
-        // Layout in the palette.
+        // Layout in the palette. Reset Layout is the bottom panel's, so it shows only when that panel is on.
         if cfg!(target_os = "macos") {
-            cx.set_menus([
+            let mut menus = vec![
                 Menu::new("Nexus").items([
                     MenuItem::action("Check for Updates…", windows::CheckForUpdates),
                     MenuItem::separator(),
                     MenuItem::action("Quit Nexus", Quit),
                 ]),
                 Menu::new("File").items([MenuItem::action("New Window", windows::NewWindow)]),
-                Menu::new("View").items([MenuItem::action("Reset Layout", ResetLayout)]),
-                Menu::new("Help").items([MenuItem::action("Send Feedback…", windows::SendFeedback)]),
-            ]);
+            ];
+            if services::config::bottom_panel_enabled() {
+                menus.push(Menu::new("View").items([MenuItem::action("Reset Layout", ResetLayout)]));
+            }
+            menus.push(Menu::new("Help").items([MenuItem::action("Send Feedback…", windows::SendFeedback)]));
+            cx.set_menus(menus);
         }
         // Text size and reduce motion (Settings › Appearance), before the first window draws.
         zoom::start(cx);
@@ -501,8 +518,9 @@ mod tests {
             assert!(found.partial_eq(expected), "{keys} runs {}", found.name());
         };
         is("ctrl-`", &ToggleTerminal);
-        is(shortcut_label::MAXIMIZE_TERMINAL, &MaximizeTerminal);
-        is("ctrl-~", &MaximizeTerminal);
+        // The bottom panel is off by default: ⇧⌃` is New terminal.
+        is(shortcut_label::NEW_TERMINAL, &NewTerminal);
+        is("ctrl-~", &NewTerminal);
         is(shortcut_label::MAXIMIZE_WORKBENCH, &ToggleMaximizeWorkbench);
         is(
             if cfg!(target_os = "macos") {
@@ -531,6 +549,23 @@ mod tests {
         // The keys the Back and Forward hints show.
         is(GO_BACK, &GoBack);
         is(GO_FORWARD, &GoForward);
+    }
+
+    /// With the bottom panel on, ⇧⌃` maximizes it instead of opening a new terminal.
+    #[test]
+    fn shift_ctrl_backtick_maximizes_the_bottom_panel_when_it_is_on() {
+        for (bottom_panel, expected) in [
+            (false, &NewTerminal as &dyn Action),
+            (true, &MaximizeTerminal as &dyn Action),
+        ] {
+            let keymap = Keymap::new(terminal_bindings(bottom_panel).into());
+            let stack = [KeyContext::parse("Workspace").unwrap()];
+            for keys in [shortcut_label::MAXIMIZE_TERMINAL, "ctrl-~"] {
+                let (bindings, _) = keymap.bindings_for_input(&[Keystroke::parse(keys).unwrap()], &stack);
+                let found = bindings.first().expect("bound").action().boxed_clone();
+                assert!(found.partial_eq(expected), "{keys} runs {}", found.name());
+            }
+        }
     }
 
     /// With the canon's keys on: Ask about Nexus, and a second key for a new window on a Mac. Cmd+/ stays the Nexus
