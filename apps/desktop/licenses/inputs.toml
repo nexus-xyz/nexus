@@ -135,8 +135,8 @@ license_file = "licenses/third-party/zui-LICENSE-APACHE"
 name = "Zeron motion code"
 license = "MIT"
 source = "https://github.com/zeronsh/zeron (LICENSE at 8fe624f842e3)"
-paths = ["src/workspace/launch_motion.rs", "src/motion.rs", "src/motion/*.rs", "src/workspace/glass.rs",
-         "src/workspace/floating_dock.rs"]
+paths = ["src/workspace/launch_motion.rs", "crates/nexus-desktop-ui/src/motion.rs", "crates/nexus-desktop-ui/src/motion/*.rs",
+         "src/workspace/glass.rs", "src/workspace/floating_dock.rs"]
 license_file = "licenses/third-party/zeron-LICENSE"
 
 [outputs]

@@ -5783,7 +5783,6 @@ dependencies = [
  "alacritty_terminal",
  "alsa",
  "anyhow",
- "ash",
  "auto-launch",
  "base64 0.22.1",
  "block2 0.6.2",
@@ -5798,8 +5797,6 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-apple",
  "gpui-pre-linux",
- "gpui-pre-wgpu",
- "gpui-pre-windows",
  "gtk",
  "hayro",
  "image",
@@ -5810,7 +5807,6 @@ dependencies = [
  "log",
  "lsp-types",
  "markdown",
- "memmap2",
  "nexus-agent-memory",
  "nexus-browser",
  "nexus-client",
@@ -5824,6 +5820,7 @@ dependencies = [
  "nexus-desktop-services",
  "nexus-desktop-ui",
  "nexus-desktop-updates",
+ "nexus-desktop-web",
  "nexus-host",
  "nexus-providers",
  "nexus-pull-requests",
@@ -5835,8 +5832,6 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-audio-toolbox",
  "objc2-core-audio-types",
- "objc2-core-foundation",
- "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-local-authentication",
  "objc2-quartz-core 0.3.2",
@@ -5861,7 +5856,6 @@ dependencies = [
  "unicode-normalization",
  "url",
  "uuid",
- "windows 0.62.2",
  "x11rb",
 ]
 
@@ -6001,6 +5995,40 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "nexus-desktop-web"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ash",
+ "base64 0.22.1",
+ "cef",
+ "futures",
+ "gpui-kit",
+ "gpui-pre",
+ "gpui-pre-apple",
+ "gpui-pre-wgpu",
+ "gpui-pre-windows",
+ "image",
+ "libc",
+ "log",
+ "memmap2",
+ "nexus-browser",
+ "nexus-desktop-services",
+ "nexus-desktop-ui",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-video",
+ "objc2-foundation 0.3.2",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "smallvec",
+ "url",
+ "windows 0.62.2",
 ]
 
 [[package]]
