@@ -959,7 +959,7 @@ mod tests {
         }
     }
 
-    struct NoToken;
+    pub(super) struct NoToken;
 
     impl TokenSource for NoToken {
         fn token(&self) -> BoxFuture<'static, Result<String, TokenError>> {
@@ -967,7 +967,7 @@ mod tests {
         }
     }
 
-    fn dir(name: &str) -> PathBuf {
+    pub(super) fn dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("wb-cloud-setup-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
@@ -1499,7 +1499,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    fn sibling(repo: &str, checkout: Checkout, auth: Result<GithubAuth, String>) -> SiblingAuth {
+    pub(super) fn sibling(repo: &str, checkout: Checkout, auth: Result<GithubAuth, String>) -> SiblingAuth {
         SiblingAuth {
             repo: repo.into(),
             checkout,
