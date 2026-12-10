@@ -6015,9 +6015,11 @@ dependencies = [
 name = "nexus-desktop-setup"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "gpui-kit",
  "gpui-pre",
  "log",
+ "nexus-client",
  "nexus-desktop-agents",
  "nexus-desktop-core",
  "nexus-desktop-models",
