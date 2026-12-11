@@ -317,20 +317,31 @@ pub(crate) fn acp_mode_id(mode: PermissionMode, auto_offered: Option<bool>) -> &
     }
 }
 
-/// agy 1.5.15 joins the server and tool with single underscores. Prefer the longest matching server name so
-/// `nexus_browser` wins over `nexus`. None for any other tool, including servers the agent configured itself.
+/// Normalize calls to servers passed by Nexus. agy 1.5.29 wraps the server, tool and arguments in `rawInput`.
+/// For agy 1.5.15's underscore-separated names, prefer the longest matching server name.
 fn mcp_tool_name<'a>(update: &'a Value, servers: &[String]) -> Option<crate::acp::McpTool<'a>> {
     let name = update.get("name")?.as_str()?;
-    let rest = name.strip_prefix("mcp_")?;
-    servers
-        .iter()
-        .filter_map(|server| Some((server, rest.strip_prefix(server.as_str())?.strip_prefix('_')?)))
-        .filter(|(_, tool)| !tool.is_empty())
-        .max_by_key(|(server, _)| server.len())
-        .map(|(server, tool)| crate::acp::McpTool {
-            name: format!("mcp__{server}__{tool}"),
-            input: None,
-        })
+    let (server, tool, input) = if name == "call_mcp_tool" {
+        let raw = update.get("rawInput")?;
+        let server = raw.get("ServerName")?.as_str()?;
+        let tool = raw.get("ToolName")?.as_str().filter(|tool| !tool.is_empty())?;
+        if !servers.iter().any(|passed| passed == server) {
+            return None;
+        }
+        (server, tool, raw.get("Arguments").map(Cow::Borrowed))
+    } else {
+        let rest = name.strip_prefix("mcp_")?;
+        let (server, tool) = servers
+            .iter()
+            .filter_map(|server| Some((server, rest.strip_prefix(server.as_str())?.strip_prefix('_')?)))
+            .filter(|(_, tool)| !tool.is_empty())
+            .max_by_key(|(server, _)| server.len())?;
+        (server.as_str(), tool, None)
+    };
+    Some(crate::acp::McpTool {
+        name: format!("mcp__{server}__{tool}"),
+        input,
+    })
 }
 
 impl Harness for Antigravity {

@@ -1214,18 +1214,18 @@ impl Driver {
         format!("{name} is not signed in ({error}). {sign_in_help}, then send again.")
     }
 
-    /// Shell calls use the command, and MCP calls use their qualified name and arguments.
+    /// MCP calls can have kind `execute`. Use their qualified name and arguments before checking the kind.
     fn shown_as(call: &Call, profile: &Profile) -> (String, Value) {
+        if let Some(name) = &call.mcp_name {
+            let input = call.mcp_input.as_ref().unwrap_or(&call.raw_input);
+            return (name.clone(), input.clone());
+        }
         if call.kind == "execute" {
             let command = ["command", "Command", "CommandLine"]
                 .iter()
                 .find_map(|key| call.raw_input.get(*key).and_then(Value::as_str))
                 .unwrap_or(&call.title);
             return ("Bash".into(), json!({ "command": command }));
-        }
-        if let Some(name) = &call.mcp_name {
-            let input = call.mcp_input.as_ref().unwrap_or(&call.raw_input);
-            return (name.clone(), input.clone());
         }
         let diff = call
             .content

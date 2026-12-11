@@ -40,3 +40,107 @@ fn antigravity_checks_the_live_version_without_an_http_advertisement() {
         assert!(!append.contains("terminal_"));
     }
 }
+
+#[test]
+fn antigravity_normalizes_both_mcp_call_formats_for_passed_servers() {
+    let normalize = ACP_PROFILE.mcp_tool_name.expect("Antigravity's MCP tool names");
+    let servers = ["nexus".into(), "nexus_app".into()];
+    let arguments = json!({"prompt": "Fixture child"});
+    let mut call = json!({
+        "name": "call_mcp_tool",
+        "rawInput": {"ServerName": "nexus_app", "ToolName": "start_session", "Arguments": arguments},
+    });
+
+    let tool = normalize(&call, &servers).expect("a passed server");
+    assert_eq!(tool.name, "mcp__nexus_app__start_session");
+    assert_eq!(tool.input.as_deref(), Some(&arguments));
+
+    let legacy = json!({"name": "mcp_nexus_app_start_session", "rawInput": arguments});
+    let tool = normalize(&legacy, &servers).expect("a passed server");
+    assert_eq!(tool.name, "mcp__nexus_app__start_session");
+    assert!(tool.input.is_none());
+
+    call["rawInput"]["ServerName"] = json!("nexus_app_private");
+    assert!(normalize(&call, &servers).is_none());
+}
+
+#[test]
+fn antigravity_replays_recorded_mcp_approvals_and_tool_rows() {
+    let mut driver = antigravity(&Start {
+        mode: PermissionMode::BypassPermissions,
+        ..start()
+    });
+    driver.session_mcp(SessionMcp {
+        servers: vec![json!({"name": crate::orchestra::SERVER, "type": "http"})],
+        ..SessionMcp::default()
+    });
+    let mut out = driver.open();
+    let mut prompts = ["Start the fixture session.", "Wait for the fixture session."].into_iter();
+    for line in include_str!("../../../tests/fixtures/agy-1.5.29-acp-mcp.jsonl").lines() {
+        let read = driver.read(line);
+        for item in &read {
+            match item {
+                Out::Init { .. } | Out::Result { .. } => {
+                    if let Some(text) = prompts.next() {
+                        out.extend(driver.say(Say::User {
+                            text: text.into(),
+                            images: Vec::new(),
+                        }));
+                    }
+                }
+                Out::Event(WbEvent::Approval { request_id, .. }) => {
+                    assert!(sent(&read).is_empty());
+                    out.extend(driver.say(Say::Allow {
+                        request_id: request_id.clone(),
+                        input: json!({}),
+                        answers: None,
+                        remember: None,
+                    }));
+                }
+                _ => {}
+            }
+        }
+        out.extend(read);
+    }
+
+    let expected = [
+        ("mcp__nexus_app__start_session", json!({"prompt": "Fixture child"})),
+        (
+            "mcp__nexus_app__wait_sessions",
+            json!({"session_ids": ["stub-session"]}),
+        ),
+    ];
+    let rows: Vec<_> = out
+        .iter()
+        .filter_map(|item| match item {
+            Out::Event(WbEvent::Tool { name, input, .. }) => Some((name.as_str(), input.clone())),
+            _ => None,
+        })
+        .collect();
+    let approvals: Vec<_> = out
+        .iter()
+        .filter_map(|item| match item {
+            Out::Event(WbEvent::Approval { tool, input, .. }) => Some((tool.as_str(), input.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rows, expected);
+    assert_eq!(approvals, expected);
+    let replies = sent(&out);
+    assert_eq!(
+        replies
+            .iter()
+            .filter(|message| message["method"] == "session/prompt")
+            .count(),
+        2
+    );
+    let decisions: Vec<_> = replies
+        .iter()
+        .filter(|message| message["id"].is_string())
+        .map(|message| (&message["id"], &message["result"]["outcome"]["optionId"]))
+        .collect();
+    assert_eq!(
+        decisions,
+        [(&json!("1"), &json!("allow")), (&json!("2"), &json!("allow"))]
+    );
+}
