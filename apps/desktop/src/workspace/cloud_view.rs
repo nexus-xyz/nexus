@@ -337,11 +337,21 @@ impl Workspace {
         }
     }
 
-    /// The steps the new cloud session still needs, for its agent; empty once the setup is done or not read yet.
+    /// The steps the new cloud session still needs, for its agent and its start (who pays, and whether it has a
+    /// repository); empty once the setup is done or not read yet.
     fn cloud_missing(&self) -> Vec<Check> {
         match &self.cloud_ui.account {
             Some(Ok(account)) => {
-                words::missing(self.code_form.agent, account.claude.connected, account.github.connected)
+                let start = words::Start {
+                    via: self.code_form.effective_via(),
+                    repository: !self.code_form.plain,
+                };
+                words::missing(
+                    self.code_form.agent,
+                    start,
+                    account.claude.connected,
+                    account.github.connected,
+                )
             }
             _ => Vec::new(),
         }
@@ -440,10 +450,13 @@ impl Workspace {
                             .flex_1()
                             .gap(px(2.))
                             .child(title_line("Finish setting up Cloud first", palette))
-                            .child(note_line(
-                                format!("Still to do: {}. You do this once, on this computer.", names.join(", ")),
-                                palette,
-                            )),
+                            .child(
+                                note_line(
+                                    format!("Still to do: {}. You do this once, on this computer.", names.join(", ")),
+                                    palette,
+                                )
+                                .debug_selector(|| format!("cloud-setup-steps-{}", names.join("-"))),
+                            ),
                     ),
             )
             .child(

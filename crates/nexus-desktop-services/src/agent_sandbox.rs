@@ -13,9 +13,7 @@
 //!
 //! The launch's probes (version, login, plan) still run on the plain command: they run no agent turn.
 
-#[cfg(unix)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use nexus_desktop_core::agent_sandbox::{self as policy, Os, Plan};
@@ -92,9 +90,49 @@ pub fn wrap(spawn: &Spawn, agent: SessionAgent) -> Option<Spawn> {
     if agent == SessionAgent::Claude
         && let Some(home) = home()
     {
-        policy::with_claude_denies(&mut spawn.args, &plan, &home);
+        // macOS cannot start Claude Code's own Seatbelt sandbox inside this one: with it on, Claude Code keeps only its
+        // own, which then holds the same closed folders.
+        let own_sandbox = Os::this() == Os::Mac && policy::claude_sandbox_on(&claude_settings(&spawn, &home));
+        policy::with_claude_denies(&mut spawn.args, &plan, &home, own_sandbox);
+        if own_sandbox {
+            static OWN: OnceLock<()> = OnceLock::new();
+            log_once(&OWN, || {
+                "agent sandbox: Claude Code keeps its own sandbox here, with the closed folders denied".to_string()
+            });
+            return Some(spawn);
+        }
     }
     Some(sandboxed(spawn, &plan))
+}
+
+/// Claude Code's settings layers for `spawn`, from lowest to highest precedence: user (`CLAUDE_CONFIG_DIR` or
+/// `~/.claude`), the project's shared and local files, the launch's inline `--settings`, and managed settings.
+fn claude_settings(spawn: &Spawn, home: &Path) -> Vec<Option<serde_json::Value>> {
+    let read = |path: PathBuf| {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+    };
+    let user = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".claude"));
+    let inline = spawn
+        .args
+        .iter()
+        .position(|arg| arg == "--settings")
+        .and_then(|at| spawn.args.get(at + 1))
+        .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok());
+    let project = spawn.cwd.join(".claude");
+    vec![
+        read(user.join("settings.json")),
+        read(project.join("settings.json")),
+        read(project.join("settings.local.json")),
+        inline,
+        read(PathBuf::from(
+            "/Library/Application Support/ClaudeCode/managed-settings.json",
+        )),
+    ]
 }
 
 #[cfg(target_os = "macos")]
