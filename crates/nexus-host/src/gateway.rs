@@ -117,6 +117,31 @@ impl TokenClient {
         }
         held.client.clone()
     }
+
+    /// Whether the credentials file holds another token than the one this client last used. A pure read, for a
+    /// caller that waits after a refusal and must not miss a wake ([`refused_wait`]).
+    pub(crate) fn token_changed(&self) -> bool {
+        let held = self.held.read().unwrap_or_else(|error| error.into_inner());
+        self.credentials
+            .as_deref()
+            .is_some_and(|path| crate::files::changed_credentials(path, &held.token).is_some())
+    }
+}
+
+/// How often a refused wait looks at the credentials file for a wake's fresh token.
+const TOKEN_LOOK: Duration = Duration::from_secs(1);
+
+/// Waits `wait` after a refusal, or less when `changed` turns true: a wake writes a fresh token and revokes the old,
+/// so the long recheck ends at once and the next call carries the fresh token.
+pub(crate) async fn refused_wait(wait: Duration, changed: impl Fn() -> bool) {
+    let deadline = Instant::now() + wait;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if changed() || left.is_zero() {
+            return;
+        }
+        tokio::time::sleep(left.min(TOKEN_LOOK)).await;
+    }
 }
 
 /// On a cloud machine, adds the project's secrets for the run to an agent's environment ([`crate::project_secrets`]):
@@ -486,7 +511,15 @@ impl HeadlessHost {
     }
 
     pub fn client(&self) -> Option<Client> {
+        // A wake writes a fresh token: read it before every call, so no call waits for the heartbeat.
+        self.reload_credentials();
         self.current().client
+    }
+
+    /// The token this host signs in with now (the tests read a reload's effect).
+    #[cfg(test)]
+    pub(crate) fn token(&self) -> Option<String> {
+        self.current().token
     }
 
     /// The scope of the sessions this host runs: its Gateway and organization, as the desktop app scopes them.
@@ -527,22 +560,39 @@ impl HeadlessHost {
 
     /// Signs in again when the credentials file holds another token, and returns true when it did. Gateway rewrites
     /// that file with a fresh token when a cloud machine wakes, and this process keeps its memory (and its first
-    /// sign-in) across a wake. A file that is gone or unchanged leaves the sign-in as it is.
+    /// sign-in) across a wake. Only a server follows the file (never the app's own service). A file that is gone or
+    /// unchanged leaves the sign-in as it is.
+    ///
+    /// A fresh token replaces the token alone: the Gateway and the organization's scope stay as they were, because a
+    /// wake changes the token and never the organization. A host that started with no token has no scope to keep, so
+    /// it takes the file's Gateway and organization too.
     pub fn reload_credentials(&self) -> bool {
+        if !self.on_server {
+            return false;
+        }
         let path = self.credentials.read().ok().and_then(|path| path.clone());
         let Some(path) = path else { return false };
         let current = self.current();
-        let Some(token) = current.token.as_deref() else {
-            return false;
-        };
+        let token = current.token.as_deref().unwrap_or_default();
         let Some(fresh) = crate::files::changed_credentials(&path, token) else {
             return false;
         };
         if let Some(secrets) = &self.history_secrets {
             secrets.remember([fresh.token.as_str()]);
         }
-        let scope = SessionScope::from(format!("{}|{}", fresh.gateway, fresh.org.clone().unwrap_or_default()));
-        let next = SignIn::new(&fresh.gateway, Some(fresh.token), scope);
+        let next = if current.token.is_some() {
+            SignIn {
+                client: Some(Client::new(client_options(&current.gateway, Some(fresh.token.clone())))),
+                token: Some(fresh.token),
+                ..current
+            }
+        } else {
+            SignIn::new(
+                &fresh.gateway,
+                Some(fresh.token),
+                SessionScope::from(format!("{}|{}", fresh.gateway, fresh.org.unwrap_or_default())),
+            )
+        };
         let Ok(mut sign_in) = self.sign_in.write() else {
             return false;
         };
@@ -731,6 +781,8 @@ impl Host for HeadlessHost {
     }
 
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
+        // A wake writes a fresh token: this launch uses it at once, not on the next heartbeat.
+        self.reload_credentials();
         let sign_in = self.current();
         let data = self.data.clone();
         let known_prices = self.prices.clone();
@@ -1228,9 +1280,22 @@ impl Machine for HeadlessMachine {
         Box::pin(async move {
             match client {
                 Some(client) => subscription_answer(client.get(nexus_client::team::ORG_SETTINGS).await),
-                None => Ok(false),
+                None => Err(format!(
+                    "This machine is not signed in to Nexus, so it can't check whether your organization allows \
+                     subscription plans. Sign it in from Remote servers in the Nexus app's settings, or run `{} \
+                     login` on it.",
+                    host_binary()
+                )),
             }
         })
+    }
+}
+
+/// "Try again in N seconds", in the singular for one.
+fn try_again_in(seconds: u64) -> String {
+    match seconds {
+        1 => "Try again in 1 second.".into(),
+        _ => format!("Try again in {seconds} seconds."),
     }
 }
 
@@ -1249,8 +1314,8 @@ fn subscription_answer(answer: Result<serde_json::Value, nexus_client::Error>) -
             }),
         Err(nexus_client::Error::Core(core)) if core.status == 429 => Err(match core.interval {
             Some(seconds) if seconds > 0.0 => format!(
-                "Nexus Gateway's rate limit refused the subscription check. Try again in {} seconds.",
-                seconds.ceil() as u64
+                "Nexus Gateway's rate limit refused the subscription check. {}",
+                try_again_in(seconds.ceil() as u64)
             ),
             _ => "Nexus Gateway's rate limit refused the subscription check. Try again shortly.".into(),
         }),
@@ -1303,6 +1368,39 @@ mod tests {
         );
         let waited = subscription_answer(refused(429, Some(12.0))).expect_err("a 429 is not the policy");
         assert!(waited.ends_with("Try again in 12 seconds."), "{waited}");
+    }
+
+    #[test]
+    fn a_one_second_wait_reads_in_the_singular() {
+        let waited = subscription_answer(refused(429, Some(1.0))).expect_err("a 429 is not the policy");
+        assert_eq!(
+            waited,
+            "Nexus Gateway's rate limit refused the subscription check. Try again in 1 second."
+        );
+        let rounded = subscription_answer(refused(429, Some(0.4))).expect_err("a 429 is not the policy");
+        assert!(rounded.ends_with("Try again in 1 second."), "{rounded}");
+    }
+
+    #[tokio::test]
+    async fn a_signed_out_host_says_to_sign_in_and_not_that_plans_are_off() {
+        let machine = HeadlessMachine {
+            home: std::env::temp_dir(),
+            host: Arc::new(HeadlessHost::new(
+                None,
+                std::env::temp_dir(),
+                Hub::new(),
+                Shell::sh(),
+                true,
+                LocalProvidersOptIn::Disabled,
+            )),
+        };
+        let error = machine
+            .subscriptions_check()
+            .await
+            .expect_err("no sign-in is not the policy");
+        assert!(error.starts_with("This machine is not signed in to Nexus"), "{error}");
+        assert!(error.contains("login"), "{error}");
+        assert!(!error.contains("turned off"), "{error}");
     }
 
     #[test]
@@ -1687,15 +1785,15 @@ mod tests {
         const FRESH: &str = "nx_fresh_machine_token";
         let dir = tempfile::tempdir().expect("host folder");
         let path = dir.path().join(nexus_credentials::machine_key::CREDENTIALS_FILE);
-        let saved = |token: &str| crate::files::Credentials {
+        let saved = |token: &str, org: Option<&str>| crate::files::Credentials {
             gateway: "https://gateway.invalid".into(),
             token: token.into(),
-            org: Some("acme".into()),
+            org: org.map(String::from),
             label: "box".into(),
         };
-        saved(OLD).save(&path).expect("credentials");
+        saved(OLD, Some("acme")).save(&path).expect("credentials");
         let host = HeadlessHost::new(
-            Some(&saved(OLD)),
+            Some(&saved(OLD, Some("acme"))),
             dir.path().to_path_buf(),
             Hub::new(),
             Shell::sh(),
@@ -1706,7 +1804,8 @@ mod tests {
         assert!(!host.reload_credentials(), "nothing changed");
         assert_eq!(host.current().token.as_deref(), Some(OLD));
 
-        saved(FRESH).save(&path).expect("credentials");
+        // A wake writes the token, and no organization: the scope must not change with it.
+        saved(FRESH, None).save(&path).expect("credentials");
         assert!(host.reload_credentials());
         assert_eq!(host.current().token.as_deref(), Some(FRESH));
         assert_eq!(host.current().gateway, "https://gateway.invalid");
@@ -1716,6 +1815,146 @@ mod tests {
             "the fresh token is redacted like the first one"
         );
         assert!(!host.reload_credentials(), "the same token again");
+    }
+
+    /// A host that starts with no token takes the file's token, Gateway and organization. It is a server feature only:
+    /// the app's own service has no sign-in of its own to follow.
+    #[test]
+    fn a_host_with_no_token_adopts_the_credentials_file_on_a_server_only() {
+        const FRESH: &str = "nx_fresh_machine_token";
+        let dir = tempfile::tempdir().expect("host folder");
+        let path = dir.path().join(nexus_credentials::machine_key::CREDENTIALS_FILE);
+        let saved = crate::files::Credentials {
+            gateway: "https://gateway.invalid".into(),
+            token: FRESH.into(),
+            org: Some("acme".into()),
+            label: "box".into(),
+        };
+        saved.save(&path).expect("credentials");
+        for (on_server, expected) in [(true, true), (false, false)] {
+            let host = HeadlessHost::new(
+                None,
+                dir.path().to_path_buf(),
+                Hub::new(),
+                Shell::sh(),
+                on_server,
+                LocalProvidersOptIn::Disabled,
+            );
+            host.follow_credentials(path.clone());
+            assert_eq!(host.reload_credentials(), expected, "on_server={on_server}");
+            if expected {
+                assert_eq!(host.current().token.as_deref(), Some(FRESH));
+                assert_eq!(host.scope(), "https://gateway.invalid|acme");
+                assert!(host.history_secrets().expect("secrets").hides(FRESH));
+            } else {
+                assert_eq!(host.current().token, None);
+            }
+        }
+    }
+
+    /// A launch reads the credentials file first: a wake's fresh token is the one its Gateway calls carry, not the
+    /// one the heartbeat read up to a minute ago.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_launch_uses_the_token_the_credentials_file_holds() {
+        use std::sync::Mutex as StdMutex;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        const OLD: &str = "nx_old_machine_token";
+        const FRESH: &str = "nx_fresh_machine_token";
+        nexus_client::install_tls();
+        let dir = tempfile::tempdir().expect("host folder");
+        let path = dir.path().join(nexus_credentials::machine_key::CREDENTIALS_FILE);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("address"));
+        let saved = |token: &str| crate::files::Credentials {
+            gateway: url.clone(),
+            token: token.into(),
+            org: Some("acme".into()),
+            label: "box".into(),
+        };
+        saved(OLD).save(&path).expect("credentials");
+        let auths = Arc::new(StdMutex::new(Vec::new()));
+        let recorded = auths.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut header_end = None;
+                let mut length = 0usize;
+                while let Ok(n) = stream.read(&mut chunk).await {
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if header_end.is_none()
+                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                        for line in String::from_utf8_lossy(&buf[..pos]).lines() {
+                            if let Some((name, value)) = line.split_once(':')
+                                && name.eq_ignore_ascii_case("content-length")
+                            {
+                                length = value.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end
+                        && buf.len() >= end + length
+                    {
+                        break;
+                    }
+                }
+                let Some(end) = header_end else { return };
+                let head = String::from_utf8_lossy(&buf[..end]).to_string();
+                recorded
+                    .lock()
+                    .expect("auths")
+                    .push(crate::test_http::authorization(&head));
+                let body = json!({ "id": "ses_1" }).to_string();
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes()).await;
+            }
+        });
+        let program = dir.path().join("claude");
+        nexus_workbench::process::write_fake_script(&program, "#!/bin/sh\nexit 0\n");
+        let host = HeadlessHost::new(
+            Some(&saved(OLD)),
+            dir.path().to_path_buf(),
+            Hub::new(),
+            Shell::sh(),
+            true,
+            LocalProvidersOptIn::Disabled,
+        );
+        host.follow_credentials(path.clone());
+        host.program_override.set(program).expect("program fixture");
+        saved(FRESH).save(&path).expect("credentials");
+        let request = LaunchRequest {
+            thread_id: "t".into(),
+            agent: SessionAgent::Claude,
+            cwd: dir.path().to_path_buf(),
+            model: Some("claude-opus-5-5".into()),
+            via: Via::Nexus,
+            required_payer: None,
+            provider: None,
+            account_dir: None,
+            args: vec!["--model".into(), "claude-opus-5-5".into()],
+            scope: format!("{url}|acme").into(),
+            prompt_counts: None,
+            memory_sharing: nexus_agent_memory::Sharing::Off,
+        };
+        // The fake Gateway answers what a launch needs, or refuses: the requests it saw are the point.
+        let _ = host.launch(request).await;
+        server.abort();
+        let auths = auths.lock().expect("auths").clone();
+        assert!(!auths.is_empty(), "the launch asked Gateway");
+        assert!(auths.iter().all(|auth| auth == &format!("Bearer {FRESH}")), "{auths:?}");
     }
 
     #[test]

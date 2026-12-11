@@ -39,6 +39,9 @@ pub enum Vault {
     File(std::path::PathBuf),
     /// Linux with [`LINUX_KEYRING_FLAG`] on: the Secret Service, with the file for what it cannot keep ([`Keyring`]).
     Keyring(std::sync::Arc<Keyring>),
+    /// Windows with the agent sandbox on: a sealed file that restricted processes cannot read
+    /// (`crate::sealed_vault`).
+    Sealed(std::sync::Arc<crate::sealed_vault::SealedVault>),
     Memory(std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>),
 }
 
@@ -86,6 +89,7 @@ impl Vault {
         match self {
             Vault::File(path) => Ok(read_file(path)?.remove(gateway)),
             Vault::Keyring(keyring) => keyring.try_get(gateway),
+            Vault::Sealed(sealed) => sealed.try_get(gateway),
             Vault::Os => match Entry::new(&service(), gateway).and_then(|entry| entry.get_password()) {
                 Ok(token) => Ok(Some(token)),
                 Err(Error::NoEntry) => Ok(None),
@@ -115,6 +119,7 @@ impl Vault {
                 map.insert(gateway.to_string(), token.to_string());
             }),
             Vault::Keyring(keyring) => keyring.set(gateway, token),
+            Vault::Sealed(sealed) => sealed.set(gateway, token),
             Vault::Os => Entry::new(&service(), gateway)
                 .and_then(|entry| entry.set_password(token))
                 .map_err(|error| format!("The keychain did not save the sign-in: {error}")),
@@ -137,6 +142,7 @@ impl Vault {
                 map.remove(gateway);
             }),
             Vault::Keyring(keyring) => keyring.delete(gateway),
+            Vault::Sealed(sealed) => sealed.delete(gateway),
             Vault::Os => match Entry::new(&service(), gateway).and_then(|entry| entry.delete_credential()) {
                 Ok(()) | Err(Error::NoEntry) => Ok(()),
                 Err(error) => Err(format!("The keychain did not delete the sign-in: {error}")),

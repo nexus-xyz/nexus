@@ -152,7 +152,7 @@ pub fn selectable_note(id: impl Into<ElementId>, text: impl Into<SharedString>, 
     div()
         .text_size(px(13.))
         .text_color(palette.faint)
-        .child(crate::workspace::message_text::MessageText::new(id, text.into()))
+        .child(crate::ui::message_text::MessageText::new(id, text.into()))
 }
 
 /// An error line.
