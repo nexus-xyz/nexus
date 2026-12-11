@@ -784,8 +784,46 @@ pub async fn agent_session_key(
 /// failure or a malformed answer stops the launch, as for the session key ([`agent_session_key`]), so a Gateway that
 /// offers the tools key never sees the tools run on the full key by accident.
 pub async fn agent_tools_key(client: &Client, agent: SessionAgent) -> Result<Option<String>, String> {
-    let answer = client.post(agent_routes::AGENT_TOOLS_TOKEN_PATH, json!({})).await;
-    let (mint, key) = agent_routes::tools_mint_result(answer);
+    agent_tools_key_for(client, agent, None, SessionKeyPolicy::Local).await
+}
+
+/// [`agent_tools_key`] for an agent that runs in cloud session `session` (`cs_...`), when the host knows it: the key
+/// then names it. An older Gateway answers without the session: the key names none, and the launch goes on. With
+/// [`SessionKeyPolicy::CloudMachine`], a route that is not offered or a refused key stops the launch, so the agent
+/// never runs on the machine's key ([`agent_routes::tools_mint_result_on_cloud_machine`]).
+pub async fn agent_tools_key_for(
+    client: &Client,
+    agent: SessionAgent,
+    session: Option<&str>,
+    policy: SessionKeyPolicy,
+) -> Result<Option<String>, String> {
+    let body = agent_routes::tools_token_body(session);
+    let sent = body.get("session").and_then(Value::as_str).map(String::from);
+    if let Some(dropped) = session.filter(|_| sent.is_none()) {
+        eprintln!(
+            "nexus-workbench: warning: {}: {dropped:?} is not a cloud session id; the tools key names no session",
+            label(agent)
+        );
+    } else if sent.is_none() && policy == SessionKeyPolicy::CloudMachine {
+        eprintln!(
+            "nexus-workbench: {}: this host knows no cloud session; the tools key names no session",
+            label(agent)
+        );
+    }
+    let session = sent.as_deref();
+    let answer = client.post(agent_routes::AGENT_TOOLS_TOKEN_PATH, body).await;
+    if let (Some(session), Ok(answer)) = (session, &answer)
+        && agent_routes::tools_key_session(answer).is_none()
+    {
+        eprintln!(
+            "nexus-workbench: {}: Nexus Gateway did not name session {session} in the tools key; the key names no session",
+            label(agent)
+        );
+    }
+    let (mint, key) = match policy {
+        SessionKeyPolicy::Local => agent_routes::tools_mint_result_for(session, answer),
+        SessionKeyPolicy::CloudMachine => agent_routes::tools_mint_result_on_cloud_machine(session, answer),
+    };
     let agent = label(agent);
     if let Some(warning) = agent_routes::tools_warning(&mint) {
         eprintln!("nexus-workbench: warning: {agent}: {warning}");
@@ -842,6 +880,10 @@ pub async fn launch(
         },
     )
 }
+
+#[cfg(all(test, unix))]
+#[path = "agent_launch/tools_key_tests.rs"]
+mod tools_key_tests;
 
 #[cfg(all(test, unix))]
 pub(crate) mod tests {

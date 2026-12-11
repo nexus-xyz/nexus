@@ -57,8 +57,9 @@ impl Workspace {
             .min_w(px(0.))
             .overflow_y_scroll()
             .track_scroll(&state.overview_scroll)
-            .p_4()
-            .gap_3()
+            .px_2()
+            .py_2()
+            .gap_2()
             .text_size(px(13.))
             .text_color(p.foreground);
         if let Some(error) = &state.error {
@@ -82,13 +83,35 @@ impl Workspace {
                 )
                 .into_any_element();
         };
-        // Most urgent first: who waits on you, the agents, their background commands, then the pull request and side
-        // chats. The lead's row always shows, so the tab is never empty. The session's facts follow in the dock.
+        // What waits on the person stays pinned on top, whatever the list below scrolls to: the agents that ask, and a
+        // pull request that needs a fix. Then one fold per kind, most urgent first: the agents, their commands, the
+        // pull requests, the side chats. The lead's row always shows, so the tab is never empty. The session's facts
+        // follow in the dock.
+        let needs: Vec<AnyElement> = self
+            .render_needs_cards(crew, p, cx)
+            .into_iter()
+            .chain(self.render_pull_fix(p, cx))
+            .collect();
+        let zone = (!needs.is_empty()).then(|| {
+            v_flex()
+                .id("needs-you-zone")
+                .flex_none()
+                .max_h(relative(0.4))
+                .overflow_y_scroll()
+                .px_2()
+                .pt_2()
+                .gap_2()
+                .text_size(px(13.))
+                .text_color(p.foreground)
+                .children(needs)
+        });
         let focused = state.focus.is_focused(window);
-        body = self.render_crew_list(body, crew, state, p, width, focused, cx);
+        body = body.child(self.render_agents_section(crew, state, p, width, focused, cx));
+        body = body.children(self.render_commands_section(crew, state, p, width, cx));
         body = body.children(self.render_pull_section(p, cx));
         body = body.child(self.render_side_chats(state, p, cx));
-        tool.child(body)
+        tool.children(zone)
+            .child(body)
             .children(self.render_agent_facts(p, cx))
             .into_any_element()
     }

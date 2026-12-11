@@ -1271,6 +1271,10 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             json!({ "threadId": t, "requestId": "r", "choice": "here", "remember": false }),
         ),
         ("wb_app_action_undo", json!({ "token": "u_gone" })),
+        (
+            "wb_app_action_answer",
+            json!({ "threadId": t, "requestId": "r", "approve": false }),
+        ),
         ("wb_project_setup_set", json!({ "projectId": p, "script": null })),
         ("wb_project_scripts", json!({ "projectId": p })),
         (
@@ -1426,6 +1430,14 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         (
             "wb_link_pull_request",
             json!({ "threadId": t, "url": "https://github.com/example/repo/pull/7" }),
+        ),
+        (
+            "wb_attach_pull_requests",
+            json!({ "threadId": t, "urls": ["https://github.com/example/repo/pull/8"] }),
+        ),
+        (
+            "wb_detach_pull_requests",
+            json!({ "threadId": t, "urls": ["https://github.com/example/repo/pull/8"] }),
         ),
         (
             "wb_voice_call",

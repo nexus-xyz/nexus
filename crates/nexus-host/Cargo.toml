@@ -27,7 +27,7 @@ nexus-credentials.workspace = true
 # `mcp`: the built-in `nexus` server a server's agents get (`src/mcp.rs`).
 nexus-client = { path = "../nexus-client", features = ["mcp"] }
 nexus-agent-memory = { path = "../nexus-agent-memory" }
-nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
+nexus-workbench = { path = "../nexus-workbench", features = ["opencode", "memory-mcp"] }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 # Which calls are the person using the machine (`activity::background`), shared with the desktop app's cloud machines.
 nexus-remote = { path = "../nexus-remote" }

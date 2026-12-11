@@ -2406,7 +2406,7 @@ impl Workspace {
                     .is_some_and(|set| self.side.terminal() == Some(set)))
     }
 
-    fn workbench_visible(&self) -> bool {
+    pub(super) fn workbench_visible(&self) -> bool {
         self.side.open && !self.ide_places_workbench_tool()
     }
 

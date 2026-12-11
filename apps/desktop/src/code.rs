@@ -26,7 +26,7 @@ pub use subagents::{
     AgentEnd, AgentRow, Mark, NARROW_BELOW, group_split, group_summary, more_line, policy_of, span_label,
 };
 
-use crate::side::browser::auto_preview::{self, Signal};
+use crate::services::auto_preview::{self, Signal};
 
 /// How many events the transcript reads at a time: the latest ones as a session opens, then a page more each time the
 /// reader scrolls near its top (the Nexus app's `wb_thread_page` pages, `store.ts`'s `loadOlder`).
@@ -1220,7 +1220,7 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
 
 /// The transcript's one line where a session's mode changed, in the words its picker used: "Mode: Manual".
 pub(crate) fn mode_marker(agent: SessionAgent, mode: PermissionMode) -> String {
-    format!("Mode: {}", crate::workspace::mode_words(agent, mode).0)
+    format!("Mode: {}", crate::agents::modes::mode_words(agent, mode).0)
 }
 
 /// Moves the person's message `seq` to the end of the transcript's top level, where the next block will follow it.

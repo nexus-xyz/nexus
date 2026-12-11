@@ -34,8 +34,8 @@ flowchart LR
   kit --> gateway
 ```
 
-- **Desktop to Gateway.** Views call a `Backend` (`apps/desktop/src/backend.rs`).
-  `apps/desktop/src/gateway.rs` runs each call through `nexus-client` on its own tokio runtime.
+- **Desktop to Gateway.** Views call a `Backend` (`crates/nexus-desktop-gateway/src/backend.rs`).
+  `crates/nexus-desktop-gateway/src/lib.rs` runs each call through `nexus-client` on its own tokio runtime.
   The answer comes back to the UI as an event on a channel, because GPUI runs its own executor.
 - **Code sessions on this computer.** `apps/desktop/src/code_run.rs` runs agents through `nexus-workbench`.
   Only one process owns the session store at a time, through a lock file.
