@@ -117,6 +117,16 @@ impl Waiting {
         self.with(|queue| queue.messages.drain(..).collect())
     }
 
+    /// Gateway ended the session and another one may start: a message typed from now on waits for it, as the first
+    /// session's did ([`super::project_start::ProjectRun::next_session`]).
+    pub fn reopen(&self) {
+        self.with(|queue| {
+            if queue.state == State::Sent {
+                queue.state = State::Open;
+            }
+        });
+    }
+
     /// The session was ended: what waits is dropped, and nothing more is sent.
     pub fn end(&self) {
         self.with(|queue| {

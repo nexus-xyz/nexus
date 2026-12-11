@@ -7,7 +7,7 @@ use nexus_workbench::event::{Effort, SessionAgent, Via};
 
 use super::*;
 use crate::attachments::{Attachment, Draft};
-use crate::cloud::waiting::Waiting;
+use crate::cloud::waiting::{Message, Push, Waiting};
 use crate::code_run::NewSession;
 
 fn start(via: Via) -> CloudStart {
@@ -242,6 +242,60 @@ async fn an_ended_session_fails_the_start_and_try_again_starts_a_new_one() {
         "req-1-1",
         "a new key: the ended session is not answered again"
     );
+}
+
+/// Gateway ended the session a start reached: Try again starts another, and that one takes what the person types
+/// meanwhile. The ended session's thread, Gateway's session and its machine go with it, so nothing goes to a thread
+/// that is gone.
+#[tokio::test]
+async fn a_replaced_session_leaves_its_thread_and_the_messages_go_to_the_new_one() {
+    let start = start(Via::Nexus);
+    let run = run_of(&start);
+    // Session 1: Gateway answered, its machine ran, the host named its thread, and the start sent its messages.
+    run.with(|state| {
+        state.session = Some("cs_1".into());
+        state.machine = Some("cm_1".into());
+        state.thread = Some("t_1".into());
+    });
+    assert!(matches!(start.waiting.push(message("Fix the login")), Push::Queued));
+    assert!(start.waiting.next().is_some());
+    assert!(start.waiting.next().is_none(), "everything the person typed went");
+
+    // Gateway ended it: the start fails, and Try again asks for a new session.
+    let answers = script(vec![Ok(session(State::Failed, None, Some("setup failed")))]);
+    let read = || {
+        let next = answers.borrow_mut().pop_front();
+        async move { next.unwrap_or_else(|| Err(Error::NotFound)) }
+    };
+    assert!(thread_of(&start, &run, QUICK, read).await.is_err());
+    assert_eq!(
+        (run.thread(), run.session(), run.machine()),
+        (None, None, None),
+        "the new session is not the ended one"
+    );
+
+    // The person types while the new session starts: it waits for the new thread, and that one gets it.
+    assert!(
+        matches!(start.waiting.push(message("Go on")), Push::Queued),
+        "nothing goes to the thread that is gone"
+    );
+    let answers = script(vec![Ok(session(State::Running, Some("t_2"), None))]);
+    let read = || {
+        let next = answers.borrow_mut().pop_front();
+        async move { next.unwrap_or_else(|| Err(Error::NotFound)) }
+    };
+    assert_eq!(thread_of(&start, &run, QUICK, read).await, Ok("t_2".into()));
+    let sent: Vec<Message> = std::iter::from_fn(|| start.waiting.next()).collect();
+    assert_eq!(sent.len(), 1, "the new session gets the message typed while it started");
+    assert_eq!(sent[0].text, "Go on");
+}
+
+/// A message the person typed into a start.
+fn message(text: &str) -> Message {
+    Message {
+        text: text.into(),
+        ..Message::default()
+    }
 }
 
 #[tokio::test]

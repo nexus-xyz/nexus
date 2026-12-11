@@ -130,10 +130,18 @@ impl ProjectRun {
         self.with(|state| state.refused.take())
     }
 
-    /// Gateway ended the session: Try again starts a new one, and that one gets the start's files again.
-    fn next_session(&self) {
+    /// Gateway ended the session: Try again starts a new one, and that one gets the start's files again. What the
+    /// ended one made goes with it (its thread, Gateway's session and its machine), so a message typed while the new
+    /// one starts waits for its thread instead of going to the one that is gone.
+    fn next_session(&self, waiting: &Waiting) {
         self.attempt.fetch_add(1, Ordering::SeqCst);
-        self.with(|state| state.files = None);
+        self.with(|state| {
+            state.session = None;
+            state.machine = None;
+            state.thread = None;
+            state.files = None;
+        });
+        waiting.reopen();
     }
 
     /// The start's files as its first message, queued once for this session: Try again sends them only if they did
@@ -221,7 +229,7 @@ pub async fn start(
     run.with(|state| state.session = Some(session.clone()));
     if started.session.ended() {
         clock.failed("ended", None);
-        run.next_session();
+        run.next_session(&start.waiting);
         return Err(ended_line(started.session.error));
     }
     let machine = match started.machine {
@@ -249,6 +257,9 @@ pub async fn start(
         )?,
     };
     run.with(|state| state.thread = Some(thread.clone()));
+    // The machine keeps the thread id too: a session opened by it is still found while the machine sleeps, before its
+    // threads are read.
+    cloud.remember_thread(&machine, &thread);
     let files = run.files(&start.new.attachments);
     let sent = async {
         send_first(machines, &machine, &thread, &files).await?;
@@ -320,7 +331,7 @@ where
                 return Ok(thread);
             }
             if session.ended() {
-                run.next_session();
+                run.next_session(&start.waiting);
                 return Err(ended_line(session.error));
             }
         }

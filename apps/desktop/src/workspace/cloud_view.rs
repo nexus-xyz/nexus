@@ -923,7 +923,7 @@ impl Workspace {
         };
         self.cloud_machines
             .iter()
-            .find(|machine| machine.info.session_id.as_deref() == Some(session.as_str()))
+            .find(|machine| machine.holds_session(&session))
             .cloned()
     }
 
@@ -933,11 +933,12 @@ impl Workspace {
             .is_some_and(|machine| words::machine_line(&machine, now_ms()).is_some())
     }
 
-    /// The cloud machine session `session` runs on.
+    /// The cloud machine session `session` runs on: Gateway's session id (`cs_…`) or the session on the machine
+    /// (`t_…`), so a sleeping machine's session is found before its threads are read.
     pub(super) fn cloud_machine_of_session(&self, session: &str) -> Option<&CloudView> {
         self.cloud_machines
             .iter()
-            .find(|machine| machine.info.session_id.as_deref() == Some(session))
+            .find(|machine| machine.holds_session(session))
     }
 
     /// Whether the open session's cloud machine sleeps (or is going to sleep).
@@ -1226,7 +1227,7 @@ impl Workspace {
     pub(super) fn cloud_machine_for(&self, session: &str) -> Option<String> {
         self.cloud_machines
             .iter()
-            .find(|machine| machine.info.session_id.as_deref() == Some(session))
+            .find(|machine| machine.holds_session(session))
             .map(|machine| machine.id.clone())
     }
 
@@ -1548,6 +1549,7 @@ mod tests {
                 queued_until: None,
                 stop_reason: None,
                 repo: None,
+                thread_id: None,
             },
             status,
             progress: error.map(|error| CloudProgress {

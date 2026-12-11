@@ -208,6 +208,9 @@ pub struct CloudInfo {
     /// The repository its session clones, when this device started it ([`CloudSetting::repo`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
+    /// The session on its machine (`t_…`), once this device's start learned it ([`CloudSetting::thread_id`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
 }
 
 impl From<&CloudSetting> for CloudInfo {
@@ -223,6 +226,7 @@ impl From<&CloudSetting> for CloudInfo {
             queued_until: setting.queued_until,
             stop_reason: setting.stop_reason.clone(),
             repo: setting.repo.clone(),
+            thread_id: setting.thread_id.clone(),
         }
     }
 }
@@ -1002,6 +1006,24 @@ impl Cloud {
     pub fn view(&self, machine: MachineSetting) -> MachineView {
         let _ = self.inner.owner();
         self.inner.view(machine)
+    }
+
+    /// Keeps session `thread`, the session on cloud machine `machine`, with the machine's setting
+    /// ([`CloudSetting::thread_id`]): Gateway names it in its sessions, not in its machine list, and the app finds the
+    /// machine by it while the machine sleeps and its threads are not read. `cloud:state` says the machine changed.
+    pub fn remember_thread(&self, machine: &str, thread: &str) {
+        let inner = &self.inner;
+        let thread = thread.trim();
+        if thread.is_empty() {
+            return;
+        }
+        let after = inner.update_cloud(machine, |cloud| cloud.thread_id = Some(thread.to_string()));
+        if let Some(cloud) = after {
+            inner.env.emit(
+                "cloud:state",
+                json!({ "machine": machine, "cloud": CloudInfo::from(&cloud) }),
+            );
+        }
     }
 
     // ---- The person's machines, from Gateway ----
@@ -2073,6 +2095,8 @@ impl Inner {
                 session_id: machine.session_id.clone(),
                 title: machine.title.clone(),
                 repo: repo.clone(),
+                // Gateway's machine list names no thread: a start that learns one keeps it (`Cloud::remember_thread`).
+                thread_id: None,
                 queued_until: machine.queued_until.filter(|_| state == CloudState::Queued),
                 stop_reason: machine.stop_reason.clone(),
                 sleeping_since: machine.sleeping_since.filter(|_| state == CloudState::Sleeping),

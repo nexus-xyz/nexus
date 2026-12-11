@@ -455,6 +455,52 @@ async fn a_sleeping_machine_wakes_for_a_call_the_person_makes() {
     assert!(matches!(awake.status, Status::Connected { .. }));
 }
 
+/// After a restart the machine sleeps and its threads are not read: the session on it (`t_…`) still finds its cloud
+/// machine, so its Code view shows the session by its machine and typing wakes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sleeping_machines_session_is_found_by_its_thread_id_from_a_fresh_list() {
+    let dir = Scratch::new("thread-id");
+    let (_boat, gateway) = rig().await;
+    let (machines, env, cloud, _host) = device(dir.path(), &gateway, LAPTOP);
+    let settings = {
+        let env = env.clone();
+        move || env.settings()
+    };
+    let plan = start(SESSION_2);
+    let thread = project_start::start(&machines, &cloud, &settings, &plan)
+        .await
+        .expect("started");
+    let session = plan.run.session().expect("Gateway's session");
+    let id = only(&machines).id;
+
+    // Asleep: its relay is held, and nothing reads its threads.
+    cloud.sleep(&id).await.expect("asleep");
+    for _ in 0..100 {
+        cloud.refresh().await;
+        if only(&machines).info.state == CloudState::Sleeping {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // The app starts again: a fresh list reads what settings.json kept and Gateway's machines.
+    let restarted = crate::machines::tests::machines(&Fake::new(PROTOCOL));
+    restarted.sync(&env.settings());
+    let listed = only(&restarted);
+    assert_eq!(
+        listed.info.state,
+        CloudState::Sleeping,
+        "asleep, as settings.json kept it"
+    );
+    assert!(!listed.read, "its threads were not read");
+    assert_eq!(restarted.machine_of(&session).as_deref(), Some(id.as_str()));
+    assert_eq!(
+        restarted.machine_of(&thread).as_deref(),
+        Some(id.as_str()),
+        "the session on the machine finds it too, before its threads are read"
+    );
+}
+
 /// Gateway refuses a wake on a plan's limit (429 `cloud_trial_limit`) in the background: the session's start line says
 /// why in the same words as a refused start, with Try again, and the relay stops asking.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -897,6 +943,7 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
         queued_until: None,
         stop_reason: None,
         repo: None,
+        thread_id: None,
     };
     let label = |info: &CloudInfo, status: &Status| words::cloud_view(info, status, now()).label;
     assert_eq!(label(&info(CloudState::Creating), &Status::Closed), "Creating…");
