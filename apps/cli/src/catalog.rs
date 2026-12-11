@@ -1089,6 +1089,10 @@ pub fn help_groups() -> Vec<HelpGroup> {
                 "Code sessions in Nexus for desktop, from scripts and other agents (turn on Outside access in the app)",
             ),
             (
+                "app [find|do]",
+                "The Nexus app's actions, as agents in Nexus run them: archive, pin, rename or snooze sessions, fold projects, change settings",
+            ),
+            (
                 "mcp",
                 "Nexus as tools for any MCP agent, under your sign-in; owners and admins manage the organization: claude mcp add nexus -- nexus mcp",
             ),
@@ -3107,6 +3111,23 @@ pub fn command_catalog(version: &str) -> Value {
                 "nexus sessions show <id>",
                 "nexus sessions wait <id>",
                 "nexus sessions mcp --name \"Claude Code\"",
+            ],
+        )
+    }));
+    commands.push(command(Literal {
+        after: vec![(
+            "subcommands",
+            subcommands(merge_rows("app", crate::app_actions::APP_COMMANDS)),
+        )],
+        ..lit(
+            "app",
+            "nexus app [find|do] [--json]",
+            "Find and run the Nexus app's actions from a script, as agents in Nexus do: archive, pin, rename or snooze sessions, pin or fold projects, open or change settings. Through Outside access, like nexus sessions: find needs read access, do needs act unless the action only reads. A change shows an Undo notice in the app that names the nexus CLI.",
+            &[
+                "nexus app find archive",
+                "nexus app do session.archive '{\"session_ids\": [\"t_1\"]}'",
+                "nexus app do side_pane.toggle",
+                "nexus app do app.undo '{\"token\": \"u_…\"}'",
             ],
         )
     }));

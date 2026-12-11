@@ -5,6 +5,11 @@
 //! tool result, or a result message's `Read` or completed turn. What is on its way lives here, in memory, so a restart
 //! leaves every unread result pending. Also `message_child`, `stop_child` and `list_children`, which the app's tools
 //! call.
+//!
+//! Each batch that goes out is also a `result` note in the parent's inbox ([`notes`]): delivered when it goes, read when
+//! the parent read it, cancelled when its way is cut.
+
+mod notes;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, MutexGuard};
@@ -843,15 +848,20 @@ pub(crate) struct PersonBatch {
 impl PersonBatch {
     /// The person's row is logged as `row`: a `Read` of it, or its turn ending complete, confirms the batch.
     pub(crate) fn logged(&self, row: i64) {
-        let mut links = self.workbench.links();
-        for key in &self.keys {
-            if let Some(carried) = links.carried.get_mut(key)
-                && carried.parent == self.parent
-                && carried.way == Way::Message(0)
-            {
-                carried.way = Way::Message(row);
+        {
+            let mut links = self.workbench.links();
+            for key in &self.keys {
+                if let Some(carried) = links.carried.get_mut(key)
+                    && carried.parent == self.parent
+                    && carried.way == Way::Message(0)
+                {
+                    carried.way = Way::Message(row);
+                }
             }
         }
+        let Sender::Session { thread_id, title } = &self.from;
+        self.workbench
+            .note_results(&self.parent, &Way::Message(row), (thread_id, title), &self.text);
     }
 
     pub(crate) fn keep(mut self) {
@@ -862,16 +872,19 @@ impl PersonBatch {
 impl Drop for PersonBatch {
     fn drop(&mut self) {
         if !self.kept {
-            let mut links = self.workbench.links();
-            for key in &self.keys {
-                if links
-                    .carried
-                    .get(key)
-                    .is_some_and(|carried| carried.parent == self.parent && matches!(carried.way, Way::Message(_)))
-                {
-                    links.carried.remove(key);
+            {
+                let mut links = self.workbench.links();
+                for key in &self.keys {
+                    if links
+                        .carried
+                        .get(key)
+                        .is_some_and(|carried| carried.parent == self.parent && matches!(carried.way, Way::Message(_)))
+                    {
+                        links.carried.remove(key);
+                    }
                 }
             }
+            self.workbench.settle_result_notes(&self.parent);
         }
     }
 }
@@ -905,6 +918,12 @@ impl ResultTurn {
         )?;
         self.row = row.seq;
         self.workbench.set_message_row(&self.parent, &self.taken, self.row);
+        self.workbench.note_results(
+            &self.parent,
+            &Way::Message(self.row),
+            (&first.session_id, &first.title),
+            &text,
+        );
         Ok(Say::User { text, images: vec![] })
     }
 }
@@ -920,17 +939,20 @@ impl Drop for ResultTurn {
             {
                 eprintln!("nexus-workbench: {}: {error}", self.parent);
             }
-            let mut links = self.workbench.links();
-            for result in &self.taken {
-                let key = result.key();
-                if links
-                    .carried
-                    .get(&key)
-                    .is_some_and(|carried| carried.parent == self.parent && carried.way == Way::Message(self.row))
-                {
-                    links.carried.remove(&key);
+            {
+                let mut links = self.workbench.links();
+                for result in &self.taken {
+                    let key = result.key();
+                    if links
+                        .carried
+                        .get(&key)
+                        .is_some_and(|carried| carried.parent == self.parent && carried.way == Way::Message(self.row))
+                    {
+                        links.carried.remove(&key);
+                    }
                 }
             }
+            self.workbench.settle_result_notes(&self.parent);
         }
         if self.begun && self.pauses {
             self.workbench.show_result_resume_pause(&self.root);
@@ -1629,6 +1651,9 @@ impl Workbench {
             }
             read
         };
+        if !read.is_empty() {
+            self.read_result_note(parent_id, way);
+        }
         for child in &read {
             self.emit_summary(child);
         }
@@ -1658,6 +1683,7 @@ impl Workbench {
             notify.notify_one();
         }
         if cut {
+            self.settle_result_notes(parent_id);
             self.emit_summary(parent_id);
         }
     }
@@ -1677,20 +1703,24 @@ impl Workbench {
             slot.notify
         };
         notify.notify_one();
+        self.settle_result_notes(parent_id);
         self.emit_summary(parent_id);
     }
 
     /// Ends the wait `id` of `parent_id` if it is still its wait, and puts what it carried back.
     fn close_slot(&self, parent_id: &str, id: u64) {
-        let mut links = self.links();
-        let Some(slot) = links.slots.get(parent_id).filter(|slot| slot.id == id) else {
-            return;
-        };
-        let receipt = Way::Wait(slot.receipt.clone());
-        links.slots.remove(parent_id);
-        links
-            .carried
-            .retain(|_, carried| carried.parent != parent_id || carried.way != receipt);
+        {
+            let mut links = self.links();
+            let Some(slot) = links.slots.get(parent_id).filter(|slot| slot.id == id) else {
+                return;
+            };
+            let receipt = Way::Wait(slot.receipt.clone());
+            links.slots.remove(parent_id);
+            links
+                .carried
+                .retain(|_, carried| carried.parent != parent_id || carried.way != receipt);
+        }
+        self.settle_result_notes(parent_id);
     }
 
     // Hooks: what the session's log and run tell the ways.
@@ -2090,6 +2120,8 @@ impl Workbench {
             );
             (id, notify)
         };
+        // A wait this one replaced put back what it carried.
+        self.settle_result_notes(parent_id);
         let mut guard = WaitGuard {
             workbench: self.clone(),
             parent: parent_id.into(),
@@ -2235,9 +2267,18 @@ impl Workbench {
                 return Ok(Check::Wait);
             }
         }
-        Ok(Check::Due(
-            self.links().answer(parent_id, id, running, blocked, timed_out),
-        ))
+        let answer = self.links().answer(parent_id, id, running, blocked, timed_out);
+        if let Some(first) = answer.results.first()
+            && !answer.superseded
+        {
+            self.note_results(
+                parent_id,
+                &Way::Wait(answer.receipt.clone()),
+                (&first.session_id, &first.title),
+                &batch_text(&answer.results),
+            );
+        }
+        Ok(Check::Due(answer))
     }
 
     /// Sends a direct child a message from its parent (`message_session`), through its inbox (`linked::inbox`): an
@@ -2250,6 +2291,18 @@ impl Workbench {
     /// active children at the limit when waking an idle child (`children_limit`); archived child at work, empty or
     /// overlong text, or forged header (`bad_input`); a full inbox (`inbox_full`).
     pub async fn message_child(&self, parent_id: &str, child_id: &str, text: &str) -> Result<SentMessage, OrchError> {
+        self.message_child_keyed(parent_id, child_id, text, None).await
+    }
+
+    /// [`Workbench::message_child`] with the sender's optional `key` (`inbox_send`): a key already used for this
+    /// child answers with that message, sending and counting nothing ([`SentMessage::repeat`]).
+    pub(crate) async fn message_child_keyed(
+        &self,
+        parent_id: &str,
+        child_id: &str,
+        text: &str,
+        key: Option<&str>,
+    ) -> Result<SentMessage, OrchError> {
         let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
             return refuse(
                 OrchCode::OrgMismatch,
@@ -2257,6 +2310,10 @@ impl Workbench {
             );
         };
         let child = self.direct_child(parent_id, child_id)?;
+        // A retry is answered before the checks: the first send passed them.
+        if let Some(row) = self.inbox_repeat(parent_id, child_id, key)? {
+            return Ok(SentMessage::repeat(&row));
+        }
         if !self.in_scope(&child.scope) {
             return refuse(
                 OrchCode::OrgMismatch,
@@ -2330,6 +2387,10 @@ impl Workbench {
                 );
             }
         };
+        // A second send with the same key may have waited on this gate for the first one.
+        if let Some(row) = self.inbox_repeat(parent_id, child_id, key)? {
+            return Ok(SentMessage::repeat(&row));
+        }
         let check_children_limit = || -> Result<(), OrchError> {
             if let Some(max) = self.config().orchestration.max_live_children {
                 let children = self.store().children(parent_id)?;
@@ -2377,7 +2438,7 @@ impl Workbench {
                 child_id,
                 InboxRelation::Parent,
                 text,
-                true,
+                super::inbox::Taken { counted: true, key },
             );
             let id = match id {
                 Ok(id) => id,
@@ -2392,6 +2453,7 @@ impl Workbench {
                     return Ok(SentMessage {
                         message_id: Some(id.0),
                         status: MessageStatus::Steered,
+                        repeat: None,
                     });
                 }
                 // Its turn ended or it began to stop meanwhile: the steer gave the turn back. The message waits in
@@ -2428,7 +2490,7 @@ impl Workbench {
             self.change(child_id, |record| record.summary.archived = false)?;
         }
         let child = self.reader().thread(child_id)?.unwrap_or(child);
-        let accepted = match self.inbox_send(&parent, &child, text, &roots).await {
+        let accepted = match self.inbox_send(&parent, &child, text, &roots, key).await {
             Ok(accepted) => accepted,
             Err(error) => {
                 if unarchived && let Err(failed) = self.change(child_id, |record| record.summary.archived = true) {

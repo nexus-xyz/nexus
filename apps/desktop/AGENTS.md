@@ -92,7 +92,7 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 - Split a file when a new part appears, not by line count.
   Move a large inline `mod tests` to a sibling `*_tests.rs` file.
 - Reuse `motion::` helpers before you write an animation.
-- Reuse `MenuTrigger::menu_trigger` (`workspace/code_dock.rs`) for a menu trigger.
+- Reuse `MenuTrigger::menu_trigger` (`crates/nexus-desktop-ui/src/menu.rs`) for a menu trigger.
 - Search `crates/nexus-desktop-ui/src/format.rs` before you add a formatter (money, token counts, sizes, durations, ages). Each variant there says where it is used; do not add a near copy.
 - Name a Gateway path once, as a fn in `crates/nexus-client`. Do not write a new `"/v1/` literal in the app.
 - Read a `NEXUS_*` setting in one place. Add an accessor in `crates/nexus-desktop-services/src/config.rs`.
@@ -150,7 +150,7 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   these fills shows that text, sharp. A box that floats over the window (a modal, its bar, a popover, a toast) takes
   `palette.menu` or `palette.pop` through `FloatingGround::floating_ground` (`floating_scroll_ground` when it
   scrolls). A strip that covers scrolling content takes `frost::cover`. Never call `.bg(..)` on a floating box. Test
-  it on a frosted palette: `debug_bounds("floating-glass")` finds the glass, as in `workspace/glass.rs`.
+  it on a frosted palette: `debug_bounds("floating-glass")` finds the glass, as in `crates/nexus-desktop-ui/src/glass.rs`.
 - Flex shrinks every child at once. `flex_shrink` factors share the missing room in proportion, so all chips in a
   row truncate together. GPUI has no shrink order and no container queries. `render` runs before layout, so a view
   cannot read its own width. To shed items in order, see [When a row runs out of room](#when-a-row-runs-out-of-room).

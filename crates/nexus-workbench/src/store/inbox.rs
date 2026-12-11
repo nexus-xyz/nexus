@@ -3,6 +3,9 @@
 //!
 //! Reads that decide a write run on the store's own connection, inside [`Store::atomically`], so the decision and the
 //! write see the same rows.
+//!
+//! Every read here is of messages (`kind = 'message'`). The table's other rows, results and subscriptions, are
+//! `inbox_notes.rs`'s.
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -31,8 +34,8 @@ create index if not exists inbox_pending on inbox (thread_id, state, id);
 create index if not exists inbox_expiry on inbox (state, expires_at);
 ";
 
-const COLUMNS: &str = "id, thread_id, sender_id, sender_title, relation, body, idem_key, state, reason, created_at, \
-                       expires_at, delivered_seq, counted";
+pub(super) const COLUMNS: &str = "id, thread_id, sender_id, sender_title, relation, body, idem_key, state, reason, \
+                                  created_at, expires_at, delivered_seq, counted, detail";
 
 /// One inbox message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +56,8 @@ pub(crate) struct InboxRow {
     pub delivered_seq: Option<i64>,
     /// It holds an automatic turn, given back when it is cancelled or expires.
     pub counted: bool,
+    /// What a note keeps beside its body (`inbox_notes.rs`). None for a message.
+    pub detail: Option<String>,
 }
 
 /// A message to put in a recipient's inbox.
@@ -62,12 +67,14 @@ pub(crate) struct NewInbox<'a> {
     pub sender_title: &'a str,
     pub relation: InboxRelation,
     pub body: &'a str,
+    /// The sender's key: a second send with it finds this message ([`Reader::inbox_keyed`]).
+    pub idem_key: Option<&'a str>,
     pub created_at: i64,
     pub expires_at: i64,
     pub counted: bool,
 }
 
-fn read_row(row: &Row<'_>) -> rusqlite::Result<InboxRow> {
+pub(super) fn read_row(row: &Row<'_>) -> rusqlite::Result<InboxRow> {
     let relation: String = row.get(4)?;
     let state: String = row.get(7)?;
     Ok(InboxRow {
@@ -85,22 +92,26 @@ fn read_row(row: &Row<'_>) -> rusqlite::Result<InboxRow> {
         expires_at: row.get(10)?,
         delivered_seq: row.get(11)?,
         counted: row.get(12)?,
+        detail: row.get(13)?,
     })
 }
 
 fn row(db: &Connection, id: i64) -> Result<Option<InboxRow>> {
-    db.prepare_cached(&format!("select {COLUMNS} from inbox where id = ?1"))
-        .map_err(sql)?
-        .query_row([id], read_row)
-        .optional()
-        .map_err(sql)
+    db.prepare_cached(&format!(
+        "select {COLUMNS} from inbox where id = ?1 and kind = 'message'"
+    ))
+    .map_err(sql)?
+    .query_row([id], read_row)
+    .optional()
+    .map_err(sql)
 }
 
 fn pending(db: &Connection, thread_id: &str, limit: usize) -> Result<Vec<InboxRow>> {
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
     let mut statement = db
         .prepare_cached(&format!(
-            "select {COLUMNS} from inbox where thread_id = ?1 and state = 'pending' order by id limit ?2"
+            "select {COLUMNS} from inbox where thread_id = ?1 and state = 'pending' and kind = 'message' order by id \
+             limit ?2"
         ))
         .map_err(sql)?;
     let rows = statement.query_map(params![thread_id, limit], read_row).map_err(sql)?;
@@ -110,7 +121,7 @@ fn pending(db: &Connection, thread_id: &str, limit: usize) -> Result<Vec<InboxRo
 fn expired(db: &Connection, now: i64) -> Result<Vec<InboxRow>> {
     let mut statement = db
         .prepare_cached(&format!(
-            "select {COLUMNS} from inbox where state = 'pending' and expires_at <= ?1 order by id"
+            "select {COLUMNS} from inbox where state = 'pending' and expires_at <= ?1 and kind = 'message' order by id"
         ))
         .map_err(sql)?;
     let rows = statement.query_map([now], read_row).map_err(sql)?;
@@ -126,10 +137,23 @@ impl Reader {
     pub(crate) fn inbox_recipients(&self) -> Result<Vec<String>> {
         self.with(|db| {
             let mut statement = db
-                .prepare_cached("select distinct thread_id from inbox where state = 'pending'")
+                .prepare_cached("select distinct thread_id from inbox where state = 'pending' and kind = 'message'")
                 .map_err(sql)?;
             let rows = statement.query_map([], |row| row.get(0)).map_err(sql)?;
             rows.collect::<std::result::Result<Vec<_>, _>>().map_err(sql)
+        })
+    }
+
+    /// The message `sender_id` sent `thread_id` with key `key`, in any state.
+    pub(crate) fn inbox_keyed(&self, sender_id: &str, thread_id: &str, key: &str) -> Result<Option<InboxRow>> {
+        self.with(|db| {
+            db.prepare_cached(&format!(
+                "select {COLUMNS} from inbox where sender_id = ?1 and thread_id = ?2 and idem_key = ?3 and kind = 'message'"
+            ))
+            .map_err(sql)?
+            .query_row(params![sender_id, thread_id, key], read_row)
+            .optional()
+            .map_err(sql)
         })
     }
 
@@ -167,8 +191,8 @@ impl Store {
     pub(crate) fn inbox_insert(&self, new: &NewInbox<'_>) -> Result<i64> {
         self.db
             .prepare_cached(
-                "insert into inbox (thread_id, sender_id, sender_title, relation, body, state, created_at, expires_at, \
-                 counted) values (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7, ?8) returning id",
+                "insert into inbox (thread_id, sender_id, sender_title, relation, body, idem_key, state, created_at, \
+                 expires_at, counted) values (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8, ?9) returning id",
             )
             .map_err(sql)?
             .query_row(
@@ -178,6 +202,7 @@ impl Store {
                     new.sender_title,
                     new.relation.as_str(),
                     new.body,
+                    new.idem_key,
                     new.created_at,
                     new.expires_at,
                     new.counted
@@ -200,7 +225,8 @@ impl Store {
     pub(crate) fn inbox_pending_counts(&self, sender_id: &str, thread_id: &str) -> Result<(usize, usize)> {
         self.db
             .prepare_cached(
-                "select coalesce(sum(sender_id = ?1), 0), count(*) from inbox where thread_id = ?2 and state = 'pending'",
+                "select coalesce(sum(sender_id = ?1), 0), count(*) from inbox where thread_id = ?2 and state = 'pending' \
+                 and kind = 'message'",
             )
             .map_err(sql)?
             .query_row(params![sender_id, thread_id], |row| {
@@ -261,10 +287,45 @@ mod tests {
             sender_title: "Sender",
             relation: InboxRelation::Peer,
             body,
+            idem_key: None,
             created_at: 1,
             expires_at: 100,
             counted: true,
         }
+    }
+
+    #[test]
+    fn a_key_names_one_message_per_sender_and_target() {
+        let store = Store::in_memory().expect("store");
+        let keyed = NewInbox {
+            idem_key: Some("k1"),
+            ..new("t_a", "t_b", "Hi")
+        };
+        let id = store.inbox_insert(&keyed).expect("insert");
+        // The same key again is refused by the table; the sender finds the first one instead.
+        assert!(store.inbox_insert(&keyed).is_err());
+        let found = store
+            .reader()
+            .inbox_keyed("t_a", "t_b", "k1")
+            .expect("read")
+            .expect("row");
+        assert_eq!((found.id, found.idem_key.as_deref()), (id, Some("k1")));
+        // Another sender, another target, or no key: each is its own message.
+        store
+            .inbox_insert(&NewInbox {
+                idem_key: Some("k1"),
+                ..new("t_c", "t_b", "Hi")
+            })
+            .expect("another sender");
+        store
+            .inbox_insert(&NewInbox {
+                idem_key: Some("k1"),
+                ..new("t_a", "t_d", "Hi")
+            })
+            .expect("another target");
+        store.inbox_insert(&new("t_a", "t_b", "Hi")).expect("no key");
+        store.inbox_insert(&new("t_a", "t_b", "Hi")).expect("no key again");
+        assert!(store.reader().inbox_keyed("t_a", "t_b", "k2").expect("read").is_none());
     }
 
     #[test]

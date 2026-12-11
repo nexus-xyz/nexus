@@ -4116,6 +4116,49 @@
       ]
     },
     {
+      "name": "app",
+      "usage": "nexus app [find|do] [--json]",
+      "description": "Find and run the Nexus app's actions from a script, as agents in Nexus do: archive, pin, rename or snooze sessions, pin or fold projects, open or change settings. Through Outside access, like nexus sessions: find needs read access, do needs act unless the action only reads. A change shows an Undo notice in the app that names the nexus CLI.",
+      "examples": [
+        "nexus app find archive",
+        "nexus app do session.archive '{\"session_ids\": [\"t_1\"]}'",
+        "nexus app do side_pane.toggle",
+        "nexus app do app.undo '{\"token\": \"u_…\"}'"
+      ],
+      "subcommands": [
+        {
+          "name": "app find",
+          "usage": "nexus app find [<query>] [--json]",
+          "description": "The app actions that match the query, all for none: id, tier (read, reversible or confirm) and what it does",
+          "flags": [
+            {
+              "name": "--json",
+              "description": "Print only JSON on stdout"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "app do",
+          "usage": "nexus app do <id> [<json-args>] [--json]",
+          "description": "Run an action with its arguments, a JSON object (- reads stdin). A change shows an Undo notice in Nexus and prints its undo token; an action of tier confirm asks the person first, so do it in Nexus",
+          "flags": [
+            {
+              "name": "--json",
+              "description": "Print only JSON on stdout"
+            }
+          ],
+          "examples": []
+        }
+      ],
+      "flags": [
+        {
+          "name": "--json",
+          "description": "Print only JSON on stdout"
+        }
+      ]
+    },
+    {
       "name": "devices",
       "usage": "nexus devices [list|pair|revoke|org-key|control|trust|serve|phone|folders] [--json]",
       "description": "Your devices for end-to-end encrypted session sync. Signing in makes this computer trusted when Gateway trusts every device you sign in on; otherwise pair it. Then its nexus claude and nexus codex sessions show in Nexus UI. Revoke a device here. With serve, your phone starts sessions on this computer without the desktop app",

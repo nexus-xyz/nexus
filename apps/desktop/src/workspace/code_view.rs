@@ -1716,6 +1716,11 @@ impl Workspace {
             }) => column
                 .pt(px(if first { 28. } else { 14. }))
                 .child(self.render_session_message(ix, *seq, *at, text, from, (media.take(), *images), palette, cx)),
+            // Another session's message in the agent inbox, alone or in its group (`agent_messages.rs`).
+            Some(Block::Inbox(_)) => match self.render_agent_message_slot(ix, palette, cx) {
+                Some(group) => column.pt(px(if first { 28. } else { 14. })).child(group),
+                None => return div().id(row_id).w_full().into_any_element(),
+            },
             Some(Block::Thinking(text, ms)) => {
                 let key = super::code_folds::stable_key(&view.starts, ix);
                 let open = view.thoughts_open.contains(&key);
@@ -1843,7 +1848,15 @@ impl Workspace {
             None if view.focus.is_some() => column.pb(px(32.)),
             None => match self.render_code_tail(view, palette, cx) {
                 // The dock reserves its own space below the list.
-                Some(tail) => column.pt(top).pb(px(32.)).child(tail),
+                // Under a pinned group the foot fade's height, so it never dims it (`agent_messages.rs`).
+                Some(tail) => column
+                    .pt(top)
+                    .pb(px(if super::inbox_rows::has_pinned(&view.blocks) {
+                        super::foot_fade::HEIGHT
+                    } else {
+                        32.
+                    }))
+                    .child(tail),
                 None => column.pb(px(32.)),
             },
         };
@@ -3114,6 +3127,14 @@ impl Workspace {
                 self.render_crew_waiting(working.is_some(), approval, palette, cx)
                     .or(working),
             );
+            // Other sessions' messages still waiting: the tail's last part, 8 px under the working line.
+            let after = !tail.is_empty();
+            tail.extend(self.render_pinned_agent_messages(view, palette, cx).map(|group| {
+                div()
+                    .when(after, |group| group.mt(px(-6.)))
+                    .child(group)
+                    .into_any_element()
+            }));
             let failed = view.pending.as_ref().and_then(|pending| pending.failed.clone());
             // A missing Nexus sign-in is setup, not a failure: its line with Sign in (`nexus_sign_in.rs`).
             // Drawn each frame, so it leaves with its motion once the sign-in starts the session again.
@@ -3430,7 +3451,7 @@ pub(super) fn minimap_rows(blocks: &[Block]) -> Vec<Row> {
                 answering = false;
             }
             Block::Tool { name, .. } if hidden_tool(name) => {}
-            Block::Setup(_) | Block::Queued { .. } | Block::Plan(_) => {}
+            Block::Setup(_) | Block::Queued { .. } | Block::Plan(_) | Block::Inbox(_) => {}
             _ => {
                 if !answering {
                     rows.push(Row { item, user: false });
@@ -4030,6 +4051,8 @@ pub(super) fn render_block(
         Block::Setup(_) | Block::Queued { .. } | Block::Plan(_) | Block::Turn { .. } | Block::Page { .. } => {
             div().into_any_element()
         }
+        // The window draws an inbox message with its group (`agent_messages.rs`).
+        Block::Inbox(_) => div().into_any_element(),
         // A sub-agent's row and its end have their own drawing (`Workspace::render_agent`, `render_agent_end`).
         Block::Agent(_) | Block::AgentEnd(_) => div().into_any_element(),
         Block::Inside { block, .. } => render_block(ix, block, text, run, list, palette, link, files),

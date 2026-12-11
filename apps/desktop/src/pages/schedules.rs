@@ -842,15 +842,17 @@ impl SchedulesSection {
                 )
                 .on_click(Self::edit(cx, |draft, at| draft.set_agent(AGENTS[at]), at))
             }));
-        let modes = row().child(ui::label("Mode", palette).w(px(64.))).children(
-            crate::workspace::MODES.iter().enumerate().map(|(at, (mode, text, _))| {
-                ui::chip(id(&["mode", mode.as_str()]), *text, draft.mode == *mode, palette).on_click(Self::edit(
-                    cx,
-                    |draft, at| draft.mode = crate::workspace::MODES[at].0,
-                    at,
-                ))
-            }),
-        );
+        let modes =
+            row().child(ui::label("Mode", palette).w(px(64.))).children(
+                crate::agents::modes::MODES
+                    .iter()
+                    .enumerate()
+                    .map(|(at, (mode, text, _))| {
+                        ui::chip(id(&["mode", mode.as_str()]), *text, draft.mode == *mode, palette).on_click(
+                            Self::edit(cx, |draft, at| draft.mode = crate::agents::modes::MODES[at].0, at),
+                        )
+                    }),
+            );
         let vias = [(Via::Nexus, "Through Nexus"), (Via::Subscription, "My subscription")];
         let via = (self.account.is_none() || self.plans || draft.via == Via::Subscription).then(|| {
             row()

@@ -713,6 +713,84 @@ async fn settings_read_and_change_in_the_window_and_undo_restores_the_old_value(
     assert_eq!(bench.host.notices.lock().expect("notices").len(), notices);
 }
 
+/// An outside client (`nexus app do`) runs the catalog with no session: the person's ownership rules hold, the notice
+/// names the client and no transcript gets a row, a window action goes to the window focused last (caller ""), and an
+/// action that asks the person first is refused.
+#[tokio::test]
+async fn an_outside_client_acts_with_no_session_and_its_notice_names_it() {
+    let bench = bench();
+    let wb = &bench.workbench;
+    let pinned = wb
+        .run_app_action_outside("nexus CLI", "session.pin", &json!({"session_ids": ["other"]}))
+        .expect("pinned");
+    let token = pinned["undo"].as_str().expect("an undo token").to_string();
+    assert!(wb.record("other").expect("a session").summary.pinned);
+    let notices = bench.host.notices.lock().expect("notices").clone();
+    assert_eq!(
+        notices,
+        [crate::app_actions::Notice {
+            thread_id: String::new(),
+            action: "session.pin".into(),
+            text: "The nexus CLI pinned 1 session.".into(),
+            undo: Some(token.clone()),
+        }]
+    );
+    for id in ["lead", "other"] {
+        assert!(bench.notices(id).is_empty(), "{id}");
+    }
+    // A session can't take the client's undo; the client can.
+    let (failed, _) = bench
+        .call("lead", DO, json!({"id": "app.undo", "args": {"token": token}}))
+        .await;
+    assert!(failed);
+    let undone = wb
+        .run_app_action_outside("nexus CLI", "app.undo", &json!({"token": token}))
+        .expect("undone");
+    assert_eq!(undone["result"]["undone"][0]["id"], "session.pin");
+    assert!(!wb.record("other").expect("a session").summary.pinned);
+
+    let code = |id: &str, args: Value| {
+        wb.run_app_action_outside("script", id, &args)
+            .expect_err("refused")
+            .code
+    };
+    use crate::linked::OrchCode;
+    assert_eq!(
+        code("session.archive", json!({"session_ids": ["foreign"]})),
+        OrchCode::NotOwned
+    );
+    assert_eq!(
+        code("session.delete", json!({"session_id": "other"})),
+        OrchCode::BadInput
+    );
+    assert_eq!(code("nope", Value::Null), OrchCode::UnknownAction);
+    assert_eq!(code("side_pane.toggle", json!({})), OrchCode::UiUnavailable);
+    assert!(wb.record("other").is_ok());
+
+    bench.host.window_open.store(true, std::sync::atomic::Ordering::SeqCst);
+    let shown = wb
+        .run_app_action_outside("script", "side_pane.toggle", &json!({}))
+        .expect("toggled");
+    assert!(shown["undo"].is_string());
+    assert_eq!(bench.host.windows.lock().expect("windows")[0].caller, "");
+    let last = bench
+        .host
+        .notices
+        .lock()
+        .expect("notices")
+        .last()
+        .cloned()
+        .expect("a notice");
+    assert_eq!(last.text, "“script” showed the side pane.");
+    // A read changes nothing: no undo, no notice.
+    let count = bench.host.notices.lock().expect("notices").len();
+    let listed = wb
+        .run_app_action_outside("script", "session.list", &json!({}))
+        .expect("listed");
+    assert!(listed.get("undo").is_none());
+    assert_eq!(bench.host.notices.lock().expect("notices").len(), count);
+}
+
 /// The toolset's context budget: at most 300 tokens a session (P0 measured about 4 bytes a token for both agents),
 /// whatever the catalog holds. The instructions line also fits the ~250 characters Codex shows its model.
 #[test]
