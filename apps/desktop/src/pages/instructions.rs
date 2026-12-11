@@ -52,7 +52,8 @@ impl Saved {
 /// A Gateway refusal in the person's words.
 pub(crate) fn problem(error: nexus_client::Error) -> String {
     match &error {
-        nexus_client::Error::Core(core) if core.status == 404 => {
+        // A Gateway without the routes answers as an unknown path: 404, or 405 where a wider route takes the path.
+        nexus_client::Error::Core(core) if matches!(core.status, 404 | 405) => {
             "Your Nexus account does not keep instructions yet. Ask your administrator to turn them on.".into()
         }
         nexus_client::Error::Core(core) => match core.code.as_deref() {
@@ -221,8 +222,28 @@ impl Render for InstructionsPage {
 
 #[cfg(test)]
 mod tests {
-    use super::Saved;
+    use super::{Saved, problem};
     use serde_json::json;
+
+    fn refused(status: u16, code: Option<&str>) -> nexus_client::Error {
+        nexus_client::Error::Core(Box::new(nexus_client::CoreError {
+            status,
+            code: code.map(String::from),
+            message: "Gateway's words".into(),
+            interval: None,
+            details: None,
+        }))
+    }
+
+    #[test]
+    fn a_gateway_without_instructions_says_so_and_a_stale_save_asks_to_reload() {
+        for status in [404, 405] {
+            assert!(problem(refused(status, None)).starts_with("Your Nexus account does not keep instructions"));
+        }
+        assert!(problem(refused(412, Some("precondition_failed"))).starts_with("They changed elsewhere"));
+        assert!(problem(refused(413, Some("instructions_too_long"))).starts_with("Instructions are at most 64 KiB"));
+        assert_eq!(problem(refused(500, None)), "Gateway's words");
+    }
 
     #[test]
     fn saved_reads_text_and_version() {

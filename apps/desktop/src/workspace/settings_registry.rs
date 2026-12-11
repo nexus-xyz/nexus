@@ -1631,7 +1631,6 @@ mod tests {
         "commit-co-author",
         "watch-notice-limit",
         "minimal-composer",
-        "instructions",
     ];
 
     #[test]
