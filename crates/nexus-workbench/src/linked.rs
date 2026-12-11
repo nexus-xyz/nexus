@@ -1333,7 +1333,7 @@ impl Workbench {
         record.summary.status.busy()
             || self.live(&record.summary.id).is_some_and(|live| {
                 let state = live.state();
-                !state.done && (!state.turns.is_empty() || !state.pending.is_empty() || state.book.agents_running())
+                !state.done && (!state.turns.is_empty() || !state.pending.is_empty() || state.agents_running())
             })
     }
 

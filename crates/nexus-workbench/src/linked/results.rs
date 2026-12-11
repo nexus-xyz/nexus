@@ -1016,7 +1016,7 @@ impl Workbench {
                 let owed = state.owed > 0 && state.owed_since.elapsed() < OWED_GRACE;
                 Snapshot {
                     idle: !state.done && state.turns.is_empty() && state.unsent.is_empty(),
-                    held: state.book.agents_running() || owed,
+                    held: state.agents_running() || owed,
                     approval: !state.pending.is_empty(),
                 }
             })
@@ -1779,7 +1779,7 @@ impl Workbench {
         }
         let settled = {
             let state = live.state();
-            state.turns.is_empty() && !state.book.agents_running()
+            state.turns.is_empty() && !state.agents_running()
         };
         if settled {
             self.cut_ways(thread_id);
@@ -1800,7 +1800,7 @@ impl Workbench {
                 state.owed += 1;
                 state.owed_since = Instant::now();
             }
-            state.turns.is_empty() && !state.book.agents_running()
+            state.turns.is_empty() && !state.agents_running()
         };
         if settled {
             self.cut_ways(thread_id);
@@ -2109,7 +2109,7 @@ impl Workbench {
         };
         let working = self.live(parent_id).is_some_and(|live| {
             let state = live.state();
-            !state.done && state.stop.is_none() && (!state.turns.is_empty() || state.book.agents_running())
+            !state.done && state.stop.is_none() && (!state.turns.is_empty() || state.agents_running())
         });
         if !working {
             return refuse(
