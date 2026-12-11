@@ -7,7 +7,7 @@ use support::watch::{Endpoint, first_endpoint, mcp_call, record_launches};
 use support::*;
 
 fn setup_interrupt(name: &str) -> Setup {
-    let s = setup_all_agents(
+    let s = setup(
         name,
         Limits {
             max_auto_turns: Some(6),
