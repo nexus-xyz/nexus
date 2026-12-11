@@ -288,7 +288,7 @@ async fn a_running_opencode_child_takes_its_inbox_message_after_its_turn() {
 
 #[cfg(any(feature = "grok", feature = "opencode"))]
 async fn queued_acp_message(agent: SessionAgent, name: &str) {
-    let s = setup_all_agents(name, bounded());
+    let s = setup(name, bounded());
     let parent = root(&s, new_root(&s.project, "Lead")).await;
     let child = s
         .workbench
