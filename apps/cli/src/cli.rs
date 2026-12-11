@@ -657,6 +657,18 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         }
         return Ok(0);
     }
+    // Bots: hidden unless NEXUS_BOTS is on, the switch the Gateway serves them behind.
+    if command == "bots" && crate::bots::enabled(ctx) && (rest0 == Some("help") || args.has("help")) {
+        if json {
+            return Ok(print(
+                &json!({ "usage": "nexus bots <command>", "commands": crate::bots::bot_command_names() }),
+            ));
+        }
+        for line in crate::bots::bots_help(style) {
+            out(line);
+        }
+        return Ok(0);
+    }
     if command == "slack"
         && (rest0 == Some("help") || rest.get(1).map(String::as_str) == Some("help") || args.has("help"))
     {
@@ -786,6 +798,8 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         "jobs" => return jobs::jobs_command(&rest, &cmd),
         // Routines (W4.1): your routines, such as a morning brief, on a schedule.
         "routines" => return routines::routines_command(&rest, &cmd),
+        // Bots: agents that stick around, Nexus first; hidden unless NEXUS_BOTS is on.
+        "bots" if crate::bots::enabled(ctx) => return crate::bots::bots_command(&rest, &cmd),
         // Nexus Apps: a folder deployed to Vercel on Nexus's team; off unless the Gateway turns it on.
         "apps" => return apps::apps_command(&rest, &cmd),
         // Notifications: your inbox, as Nexus UI's notifications page shows it.

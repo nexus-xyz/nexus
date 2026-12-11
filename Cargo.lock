@@ -5945,6 +5945,7 @@ dependencies = [
  "chrono",
  "futures",
  "gpui-kit",
+ "gpui-pre",
  "nexus-client",
  "nexus-desktop-core",
  "nexus-desktop-services",

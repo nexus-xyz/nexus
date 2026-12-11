@@ -9,6 +9,7 @@
 //! all of them ([`Gateway::window`]).
 
 pub mod backend;
+mod bot_mention;
 #[cfg(test)]
 mod busy_model_tests;
 #[cfg(test)]
@@ -2339,6 +2340,13 @@ impl Gateway {
             chat_message_body(&mut body, &choices);
             let answered = async {
                 chat_authority(&auth, expected)?;
+                // An @-mention of a bot goes to that bot's session, and its run card is the answer (`bot_mention`).
+                if crate::services::config::bots_enabled()
+                    && let Some((name, text)) = bot_mention::parse(&prompt)
+                    && let Some(card) = bot_round_trip(&client, &gateway, &auth, expected, turn, name, text).await?
+                {
+                    return Ok((card, None, Vec::new()));
+                }
                 let id = match session {
                     Some(id) => {
                         // Web search is the session's: the choice changed it since the last question.
@@ -2476,6 +2484,60 @@ impl Gateway {
         });
         self.side.register(turn, task.abort_handle(), &epoch, expected);
     }
+}
+
+/// The @-mention's round trip (`bot_mention`): the bot `name` names, its session (opened on first use), the message,
+/// then the run's card read again until the run settles or [`bot_mention::WAIT`] passes. The card shows at once and
+/// is the answer at the end. None when `name` is no bot this person sees, so the prompt goes to the chat as it is.
+async fn bot_round_trip(
+    client: &Client,
+    gateway: &Gateway,
+    auth: &Arc<AtomicU64>,
+    expected: u64,
+    turn: u64,
+    name: &str,
+    text: &str,
+) -> Result<Option<String>, nexus_client::Error> {
+    use nexus_client::bot_sessions;
+    let bots = nexus_client::bots::read_list(&client.get(nexus_client::bots::BOTS).await?);
+    let Some(bot) = bot_mention::find(&bots, name) else {
+        return Ok(None);
+    };
+    chat_authority(auth, expected)?;
+    // A Nexus has many sessions: the one opened last is the chat's; any other bot answers its one session.
+    let listed = bot_sessions::read_sessions(&client.get(&bot_sessions::sessions(&bot.id)).await?);
+    let session = match listed.into_iter().next() {
+        Some(session) => session,
+        None => bot_sessions::read_session(&client.post(&bot_sessions::sessions(&bot.id), json!({})).await?)
+            .ok_or_else(|| nexus_client::error::Transport::Other("The bot's session did not open.".into()))?,
+    };
+    chat_authority(auth, expected)?;
+    let sent = client
+        .post(
+            &bot_sessions::messages(&bot.id, &session.id),
+            bot_sessions::message_body(text),
+        )
+        .await?;
+    let mut card = bot_sessions::read_card(&sent)
+        .ok_or_else(|| nexus_client::error::Transport::Other("The bot's run card did not read.".into()))?;
+    gateway.send_read(
+        auth,
+        expected,
+        Event::Delta {
+            turn,
+            text: bot_mention::card_markdown(&bot.name, &card),
+        },
+    );
+    let started = std::time::Instant::now();
+    while !bot_mention::settled(card.run.status) && started.elapsed() < bot_mention::WAIT {
+        tokio::time::sleep(bot_mention::POLL).await;
+        chat_authority(auth, expected)?;
+        let detail = bot_sessions::read_detail(&client.get(&bot_sessions::session(&bot.id, &session.id)).await?);
+        if let Some(fresh) = detail.runs.into_iter().find(|fresh| fresh.run.id == card.run.id) {
+            card = fresh;
+        }
+    }
+    Ok(Some(bot_mention::card_markdown(&bot.name, &card)))
 }
 
 /// The client's credential was captured with this epoch before any chat write began.

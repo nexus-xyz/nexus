@@ -576,6 +576,10 @@ impl Host for HeadlessHost {
                     .unwrap_or(false)
         })
     }
+    /// Gateway with this host's sign-in, for the bot tools: none while signed out.
+    fn bots_gateway(&self) -> Option<nexus_client::Client> {
+        self.client()
+    }
     /// Gateway's session routes with this host's sign-in, read at each call: none while signed out.
     fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
         let sessions = nexus_workbench::linked::cloud::GatewaySessions::new(self.client()?);

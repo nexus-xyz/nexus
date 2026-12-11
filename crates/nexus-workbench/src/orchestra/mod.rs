@@ -10,6 +10,7 @@ pub mod actions;
 pub mod grant;
 pub mod http;
 pub(crate) use http::{CREW_INSTRUCTIONS, REPORT_INSTRUCTIONS, TERMINAL_INSTRUCTIONS};
+pub mod bots;
 mod list_projects;
 pub mod tools;
 
@@ -81,10 +82,21 @@ pub fn allowed_tools() -> Vec<String> {
         .collect()
 }
 
+/// The bot tool names as the agent knows them, for Claude Code's `--allowedTools`: all but [`bots::ASKS`].
+fn allowed_bot_tools() -> impl Iterator<Item = String> {
+    bots::NAMES
+        .iter()
+        .filter(|name| !bots::ASKS.contains(name))
+        .map(|name| format!("mcp__{SERVER}__{name}"))
+}
+
 /// Codex's approval of each of [`tools::ASKS`]: the person decides each call.
-fn codex_asks() -> String {
+/// With the bot tools, [`bots::ASKS`] too.
+fn codex_asks(bots: bool) -> String {
+    let bot_asks: &[&str] = if bots { &bots::ASKS } else { &[] };
     let tools: Vec<_> = tools::ASKS
         .iter()
+        .chain(bot_asks)
         .map(|name| format!("{name}={{approval_mode=\"prompt\"}}"))
         .collect();
     format!("tools={{{}}}", tools.join(","))
@@ -138,6 +150,9 @@ pub(crate) fn definitions(
     if toolsets.app {
         listed.extend(actions::definitions());
     }
+    if toolsets.bots {
+        listed.extend(bots::definitions());
+    }
     listed
 }
 
@@ -181,6 +196,9 @@ fn inject_tools(spawn: &mut Spawn, tools: AppTools, grant: &Grant, port: u16) ->
             if grant.toolsets.app {
                 allowed.extend(actions::NAMES.iter().map(|name| format!("mcp__{SERVER}__{name}")));
             }
+            if grant.toolsets.bots {
+                allowed.extend(allowed_bot_tools());
+            }
             spawn.args.push(format!("--allowedTools={}", allowed.join(",")));
             if grant.toolsets.terminal && disallow_native_shell {
                 // Exclusion, unlike pre-approval, removes the provider's native execution path.
@@ -203,7 +221,7 @@ fn inject_tools(spawn: &mut Spawn, tools: AppTools, grant: &Grant, port: u16) ->
                  startup_timeout_sec=10,default_tools_approval_mode=\"approve\",{}}}",
                 Value::from(url),
                 Value::from(TOKEN_VAR),
-                codex_asks(),
+                codex_asks(grant.toolsets.bots),
             );
             let at = spawn
                 .args
@@ -387,9 +405,11 @@ impl Workbench {
             // The session the person talks to acts on the app, while its orchestration is on; a subsession reports
             // to it instead.
             app: summary.orchestration && summary.parent_thread_id.is_none() && grants_app_actions(&tools),
+            // Only an agent that asks the person per call gets them: create_bot always asks first.
+            bots: self.config().bots && grants_app_actions(&tools) && self.inner.host.bots_gateway().is_some(),
             ..Toolsets::default()
         });
-        if !toolsets.crew && !toolsets.report && !toolsets.terminal && !toolsets.app {
+        if !toolsets.crew && !toolsets.report && !toolsets.terminal && !toolsets.app && !toolsets.bots {
             return;
         }
         let notice = |text: String| {
@@ -529,6 +549,32 @@ mod tests {
             | tools::SCHEDULES => false,
             _ => panic!("{name}: say whether it writes what outlasts the crew"),
         }
+    }
+
+    #[test]
+    fn create_bot_always_asks_the_person_and_the_bot_tools_need_their_toolset() {
+        let mut grant = grant();
+        grant.toolsets = Toolsets {
+            bots: true,
+            ..Toolsets::default()
+        };
+        let mut claude = spawn(&["-p"], &[]);
+        inject(&mut claude, SessionAgent::Claude, &grant, 1);
+        let allowed = claude
+            .args
+            .iter()
+            .find_map(|arg| arg.strip_prefix("--allowedTools="))
+            .expect("Claude Code's allowance");
+        assert!(allowed.split(',').any(|each| each == "mcp__nexus_app__list_bots"));
+        assert!(!allowed.contains("create_bot"), "{allowed}");
+        let mut codex = spawn(&["app-server"], &[]);
+        inject(&mut codex, SessionAgent::Codex, &grant, 1);
+        assert!(codex.args[1].contains("create_bot={approval_mode=\"prompt\"}"));
+        let listed = definitions(grant.toolsets, false, crate::linked::SubsessionAgents::all());
+        let names: Vec<_> = listed.iter().filter_map(|tool| tool["name"].as_str()).collect();
+        assert_eq!(names, bots::NAMES);
+        let off = definitions(Toolsets::default(), false, crate::linked::SubsessionAgents::all());
+        assert!(off.is_empty());
     }
 
     #[test]
