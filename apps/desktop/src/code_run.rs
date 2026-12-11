@@ -2439,6 +2439,10 @@ impl Host for GpuiHost {
         with_saved_owner(&self.sign_in, &self.scope, action)
     }
 
+    /// Gateway with the app's active sign-in, for the bot tools: none while signed out.
+    fn bots_gateway(&self) -> Option<nexus_client::Client> {
+        self.client()
+    }
     /// Gateway's session routes with the app's active sign-in, read at each call: none while signed out, or while the
     /// source is for another Gateway.
     fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
