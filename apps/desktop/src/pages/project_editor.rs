@@ -21,7 +21,7 @@ use super::project_host::{ProjectHost, Reply};
 use super::{palette, ui};
 use crate::agents::modes::MODES as PERMISSION_MODES;
 use crate::palette::Palette;
-use crate::project_commands::key_label;
+use nexus_desktop_sessions::project_commands::key_label;
 
 /// What the editor opens with, read from the store.
 #[derive(Debug, Clone, PartialEq)]
@@ -339,7 +339,7 @@ impl ProjectEditor {
             Part::Scripts,
             answer,
             |this, saved, cx| {
-                crate::project_commands::saved(&this.saved.id, saved.clone(), cx);
+                nexus_desktop_sessions::project_commands::saved(&this.saved.id, saved.clone(), cx);
                 this.saved.scripts = saved;
                 this.recording = None;
                 this.key_note = None;
