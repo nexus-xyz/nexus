@@ -11,6 +11,7 @@ pub mod external_link;
 pub mod file_icons;
 pub mod format;
 pub mod frost;
+pub mod glass;
 pub mod i18n;
 pub mod machine_view;
 pub mod motion;

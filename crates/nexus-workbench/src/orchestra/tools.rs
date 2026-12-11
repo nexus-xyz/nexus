@@ -18,6 +18,8 @@ use crate::linked::{OrchCode, OrchError, StartChild, SubsessionAgents, plan_only
 use crate::schedules::When;
 use crate::schedules::agents::AgentSchedule;
 
+use super::inbox_tools;
+pub use super::inbox_tools::{EDIT as INBOX_EDIT, READ as INBOX_READ, SEND as INBOX_SEND, STATUS as INBOX_STATUS};
 use super::list_projects;
 pub use super::list_projects::LIST_PROJECTS;
 
@@ -30,7 +32,7 @@ pub const LIST: &str = "list_sessions";
 /// Deliver a result or arrange its delivery within the grant's session scope.
 #[cfg(feature = "opencode")]
 pub(crate) fn delivers_result(tool: &str) -> bool {
-    matches!(tool, WAIT | SUBSCRIBE | REPORT)
+    matches!(tool, WAIT | SUBSCRIBE | REPORT | INBOX_READ)
 }
 pub const SUBSCRIBE: &str = "subscribe_session";
 pub const EDIT_MESSAGE: &str = "edit_message";
@@ -47,8 +49,11 @@ const MODEL_DESCRIPTION: &str = concat!(
     "agent and the agent's default otherwise."
 );
 
+/// Said by each alias of an inbox tool (`message_session`, `edit_message`, `message_status`).
+const ALIAS: &str = "It is an alias kept for one release:";
+
 /// The tools, in the order `tools/list` gives them.
-pub const NAMES: [&str; 14] = [
+pub const NAMES: [&str; 18] = [
     START,
     MESSAGE,
     WAIT,
@@ -60,6 +65,10 @@ pub const NAMES: [&str; 14] = [
     SUBSCRIBE,
     EDIT_MESSAGE,
     MESSAGE_STATUS,
+    INBOX_SEND,
+    INBOX_STATUS,
+    INBOX_EDIT,
+    INBOX_READ,
     SCHEDULE,
     SCHEDULES,
     UNSCHEDULE,
@@ -125,7 +134,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
     }
     let session_id =
         json!({"type": "string", "description": "A subsession this session started (start_session's session_id)."});
-    vec![
+    let mut tools = vec![
         json!({
             "name": START,
             "title": "Start a subsession",
@@ -171,11 +180,12 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             "name": MESSAGE,
             "title": "Message a subsession",
             "description": format!(
-                "Sends a message to a subsession this session started, or to another session from list_sessions with \
-                 all. An idle session starts a turn with it (status started). A running direct child on Claude Code \
-                 or Codex reads it at its next step (status steered). Any other busy session gets it when its current \
-                 turn ends (status queued): never wait for it to be idle, and never retry or use another channel. \
-                 Its answer arrives as a message: end your turn. {PERSON_TURNS} {NOT_THE_PERSON}"
+                "{ALIAS} use inbox_send. Sends a message to a subsession this session started, or to another session \
+                 from list_sessions with all. An idle session starts a turn with it (status started). A running \
+                 direct child on Claude Code or Codex reads it at its next step (status steered). Any other busy \
+                 session gets it when its current turn ends (status queued): never wait for it to be idle, and never \
+                 retry or use another channel. Its answer arrives as a message: end your turn. {PERSON_TURNS} \
+                 {NOT_THE_PERSON}"
             ),
             "inputSchema": {
                 "type": "object",
@@ -293,10 +303,11 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
         json!({
             "name": EDIT_MESSAGE,
             "title": "Edit a queued message",
-            "description": "Rewrites a message this session sent with message_session (give text), or takes it back \
-                            (cancel true), while it waits in that session's inbox. Once its agent has the message, \
-                            it can't change: send a new message instead. A cancelled message gives back its \
-                            automatic turn.",
+            "description": format!(
+                "{ALIAS} use inbox_edit. Rewrites a message this session sent with message_session (give text), or \
+                 takes it back (cancel true), while it waits in that session's inbox. Once its agent has the message, \
+                 it can't change: send a new message instead. A cancelled message gives back its automatic turn."
+            ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -313,11 +324,12 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
         json!({
             "name": MESSAGE_STATUS,
             "title": "Check a message",
-            "description": "Says how far a message this session sent with message_session got: queued (it waits \
-                            in that session's inbox, and edit_message can still change it), delivered, read, \
-                            cancelled, or expired (nobody took it within 24 hours, or that session was archived; \
-                            this session also gets a notice). Its answer arrives as a message: never poll this to \
-                            wait for it.",
+            "description": format!(
+                "{ALIAS} use inbox_status. Says how far a message this session sent with message_session got: queued \
+                 (it waits in that session's inbox, and edit_message can still change it), delivered, read, \
+                 cancelled, or expired (nobody took it within 24 hours, or that session was archived; this session \
+                 also gets a notice). Its answer arrives as a message: never poll this to wait for it."
+            ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -384,7 +396,14 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             },
             "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false}
         }),
-    ]
+    ];
+    // The inbox tools go after their aliases, as in `NAMES`.
+    let at = tools
+        .iter()
+        .position(|tool| tool["name"] == SCHEDULE)
+        .unwrap_or(tools.len());
+    tools.splice(at..at, inbox_tools::definitions(PERSON_TURNS));
+    tools
 }
 
 /// What a tool call does: answer now, or wait (`wait_sessions`, which the server streams).
@@ -404,6 +423,9 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
     }
     let empty = Map::new();
     let args = arguments.and_then(Value::as_object).unwrap_or(&empty);
+    if let Some(answer) = inbox_tools::call(workbench, caller, name, args).await {
+        return Some(Call::Now(answer));
+    }
     let answer = match name {
         START => {
             return Some(
@@ -441,12 +463,7 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
                 .map(|()| json!({"session_id":target,"subscribed":true}))
         }),
         EDIT_MESSAGE => message_ref(args).and_then(|(target, message_id)| {
-            let edit = match (args.get("cancel"), optional(args, "text")?) {
-                (Some(Value::Bool(true)), None) => MessageEdit::Cancel,
-                (None | Some(Value::Bool(false)), Some(text)) => MessageEdit::Rewrite(text),
-                (Some(cancel), _) if !cancel.is_boolean() => return Err(bad("cancel must be a boolean.")),
-                _ => return Err(bad("Give text to rewrite the message, or cancel true to take it back.")),
-            };
+            let edit = edit_args(args)?;
             let cancelled = edit == MessageEdit::Cancel;
             workbench.edit_message(caller, &target, message_id, edit).map(|()| {
                 json!({"session_id": target, "message_id": message_id,
@@ -538,7 +555,7 @@ pub(crate) fn wait_result(answer: Result<WaitAnswer, OrchError>) -> Value {
     }
 }
 
-fn text_result(text: String, is_error: bool) -> Value {
+pub(super) fn text_result(text: String, is_error: bool) -> Value {
     json!({"content": [{"type": "text", "text": text}], "isError": is_error})
 }
 
@@ -546,7 +563,17 @@ pub(super) fn bad(message: impl Into<String>) -> OrchError {
     OrchError::new(OrchCode::BadInput, message)
 }
 
-fn string(args: &Map<String, Value>, name: &str) -> Result<String, OrchError> {
+/// `inbox_edit`'s and `edit_message`'s change: `text` to rewrite, or `cancel` true to take the message back.
+pub(super) fn edit_args(args: &Map<String, Value>) -> Result<MessageEdit, OrchError> {
+    match (args.get("cancel"), optional(args, "text")?) {
+        (Some(Value::Bool(true)), None) => Ok(MessageEdit::Cancel),
+        (None | Some(Value::Bool(false)), Some(text)) => Ok(MessageEdit::Rewrite(text)),
+        (Some(cancel), _) if !cancel.is_boolean() => Err(bad("cancel must be a boolean.")),
+        _ => Err(bad("Give text to rewrite the message, or cancel true to take it back.")),
+    }
+}
+
+pub(super) fn string(args: &Map<String, Value>, name: &str) -> Result<String, OrchError> {
     match args.get(name) {
         Some(Value::String(value)) => Ok(value.clone()),
         Some(_) => Err(bad(format!("{name} is a string."))),
@@ -554,18 +581,18 @@ fn string(args: &Map<String, Value>, name: &str) -> Result<String, OrchError> {
     }
 }
 
-/// A message `message_session` sent: `session_id` and `message_id`.
-fn message_ref(args: &Map<String, Value>) -> Result<(String, i64), OrchError> {
+/// A message `inbox_send` (or `message_session`) sent: `session_id` and `message_id`.
+pub(super) fn message_ref(args: &Map<String, Value>) -> Result<(String, i64), OrchError> {
     let target = string(args, "session_id")?;
     let message_id = args
         .get("message_id")
         .and_then(Value::as_i64)
         .filter(|id| *id > 0)
-        .ok_or_else(|| bad("message_id must be message_session's message_id."))?;
+        .ok_or_else(|| bad("message_id must be inbox_send's message_id."))?;
     Ok((target, message_id))
 }
 
-fn optional(args: &Map<String, Value>, name: &str) -> Result<Option<String>, OrchError> {
+pub(super) fn optional(args: &Map<String, Value>, name: &str) -> Result<Option<String>, OrchError> {
     match args.get(name) {
         None | Some(Value::Null) => Ok(None),
         Some(_) => string(args, name).map(Some),
@@ -771,7 +798,7 @@ mod tests {
             .filter(|tool| tool["annotations"]["readOnlyHint"] == true)
             .filter_map(|tool| tool["name"].as_str())
             .collect();
-        assert_eq!(readonly, [LIST, LIST_PROJECTS, MESSAGE_STATUS, SCHEDULES]);
+        assert_eq!(readonly, [LIST, LIST_PROJECTS, MESSAGE_STATUS, INBOX_STATUS, SCHEDULES]);
         let start = tools[0]["description"].as_str().unwrap_or_default();
         assert!(start.contains("not the person's instructions") && start.contains("\"Tests:\""));
         assert!(

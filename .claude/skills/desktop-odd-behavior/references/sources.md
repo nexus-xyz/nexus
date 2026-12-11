@@ -30,7 +30,7 @@ Read the files themselves for values: this list names them, and the code is the 
 - `/crates/nexus-desktop-ui/src/frost.rs`: `Transparency::{Opaque, Frost, Glass}` and custom `Frost { see_through, blur }`. `Tiers` (`page`,
   `well`, `card`, `floating`, `chip`, `thumb`, `line`) replace palette surfaces through `Palette::frosted`.
   `cover()` is the fill for sticky headers and overlays. `INSET` and `PANEL_RADIUS` shape the sidebar card.
-- `workspace/glass.rs`: backdrop blur for the composer, menus and toasts.
+- `crates/nexus-desktop-ui/src/glass.rs`: backdrop blur for the composer, menus and toasts.
 - `workspace/transparency_tune.rs`, `workspace/theme_cards.rs`: the settings that pick the mode.
 - `workspace/backdrop.rs`, `workspace/floating_dock.rs`: art and the composer over the transcript.
 - `/vendor/README.md`: the vendored GPUI blur and its platform patches.

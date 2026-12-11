@@ -14,8 +14,8 @@ use serde::Serialize;
 
 use super::results::{FORGED, RESULTS_HEADER, SessionResult};
 use super::{Halt, MAX_PROMPT, OrchCode, OrchError, refuse};
-use crate::event::{Sender, SessionAgent, ThreadStatus};
-use crate::store::ThreadRecord;
+use crate::event::{InboxStatus, Sender, SessionAgent, ThreadStatus};
+use crate::store::{InboxRow, ThreadRecord};
 use crate::{SendContext, Workbench};
 
 /// The subscriptions, in memory: they end with the app.
@@ -43,6 +43,10 @@ pub enum MessageStatus {
 pub struct SentMessage {
     pub message_id: Option<i64>,
     pub status: MessageStatus,
+    /// A retry with a key already used: the first message's state now. Nothing was sent again, and no turn counted.
+    /// None for a new message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<InboxStatus>,
 }
 
 impl SentMessage {
@@ -54,6 +58,29 @@ impl SentMessage {
             } else {
                 MessageStatus::Queued
             },
+            repeat: None,
+        }
+    }
+
+    /// The answer to a retry that found message `row`.
+    pub(crate) fn repeat(row: &InboxRow) -> Self {
+        SentMessage {
+            message_id: Some(row.id),
+            status: if row.state == InboxStatus::Pending {
+                MessageStatus::Queued
+            } else {
+                MessageStatus::Started
+            },
+            repeat: Some(row.state),
+        }
+    }
+
+    /// The state `inbox_send` names: the first message's state on a retry, else `pending` or `delivered`.
+    pub fn inbox_state(&self) -> InboxStatus {
+        match (self.repeat, self.status) {
+            (Some(state), _) => state,
+            (None, MessageStatus::Queued) => InboxStatus::Pending,
+            (None, MessageStatus::Started | MessageStatus::Steered) => InboxStatus::Delivered,
         }
     }
 }
@@ -93,19 +120,38 @@ impl Workbench {
     /// Refused, besides the caller's own checks (`org_mismatch`, `off`, `plan_mode`, `halted`): the caller itself, an
     /// unknown or archived session, or bad text (`bad_input`); a halted target (`halted`); either tree paused
     /// (`paused`); a full inbox (`inbox_full`).
+    ///
+    /// The `message_session` tool, an alias of `inbox_send` for one release: [`Workbench::send_to_session`] with no
+    /// key.
     pub async fn message_session(
         &self,
         caller_id: &str,
         target_id: &str,
         text: &str,
     ) -> Result<SentMessage, OrchError> {
+        self.send_to_session(caller_id, target_id, text, None).await
+    }
+
+    /// `inbox_send`: [`Workbench::message_session`], with the sender's optional `key`. A send with a key this sender
+    /// already used for this target sends nothing and counts no turn: it answers with that message's id and state
+    /// ([`SentMessage::repeat`]).
+    pub async fn send_to_session(
+        &self,
+        caller_id: &str,
+        target_id: &str,
+        text: &str,
+        key: Option<&str>,
+    ) -> Result<SentMessage, OrchError> {
         if self.direct_child(caller_id, target_id).is_ok() {
-            return self.message_child(caller_id, target_id, text).await;
+            return self.message_child_keyed(caller_id, target_id, text, key).await;
         }
         let gate = self.creation_gate(&super::halts::message_gate(target_id));
         let _gate = gate.lock().await;
         let caller = self.orchestrating_parent(caller_id)?;
         let target = self.other_session(&caller, target_id)?;
+        if let Some(row) = self.inbox_repeat(caller_id, target_id, key)? {
+            return Ok(SentMessage::repeat(&row));
+        }
         let mut chain = vec![caller.clone()];
         chain.extend(self.ancestors(&caller)?);
         if self.mode_ceiling(&chain) == Some(crate::PermissionMode::Plan) {
@@ -143,7 +189,7 @@ impl Workbench {
         }
         // The message waits in the target's inbox until it is idle: at once when it is idle now (`linked::inbox`).
         let roots = self.count_turn(&[&caller, &target])?;
-        let accepted = self.inbox_send(&caller, &target, text, &roots).await?;
+        let accepted = self.inbox_send(&caller, &target, text, &roots, key).await?;
         self.show_pauses(&roots);
         Ok(SentMessage::of(accepted))
     }
@@ -384,7 +430,14 @@ impl Workbench {
         if target_id == caller.summary.id {
             return refuse(OrchCode::NotYourSession, "Choose another session.");
         }
-        let target = self.reader().thread(target_id)?.filter(|record| {
+        let target = self.reader().thread(target_id)?;
+        if target
+            .as_ref()
+            .is_some_and(|record| record.summary.side_chat && record.scope == caller.scope)
+        {
+            return refuse(OrchCode::BadInput, super::inbox::SIDE_CHAT_TARGET);
+        }
+        let target = target.filter(|record| {
             record.scope == caller.scope
                 && self.in_scope(&record.scope)
                 && record.summary.orchestration

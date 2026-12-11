@@ -1114,6 +1114,10 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                 "mcp__nexus_app__subscribe_session",
                 "mcp__nexus_app__edit_message",
                 "mcp__nexus_app__message_status",
+                "mcp__nexus_app__inbox_send",
+                "mcp__nexus_app__inbox_status",
+                "mcp__nexus_app__inbox_edit",
+                "mcp__nexus_app__inbox_read",
                 "mcp__nexus_app__list_schedules",
             ]
         );

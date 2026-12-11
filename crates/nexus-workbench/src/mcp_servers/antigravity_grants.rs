@@ -94,6 +94,7 @@ mod tests {
             "mcp(nexus/spend)",
             "mcp(nexus/usage)",
             "mcp(nexus_app/find_app_action)",
+            "mcp(nexus_app/inbox_status)",
             "mcp(nexus_app/list_projects)",
             "mcp(nexus_app/list_schedules)",
             "mcp(nexus_app/list_sessions)",

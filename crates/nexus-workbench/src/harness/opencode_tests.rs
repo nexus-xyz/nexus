@@ -48,6 +48,8 @@ fn each_modes_serialized_rules_put_specific_allows_after_the_server_wildcards() 
                     "nexus_app_list_projects",
                     "nexus_app_subscribe_session",
                     "nexus_app_message_status",
+                    "nexus_app_inbox_status",
+                    "nexus_app_inbox_read",
                     "nexus_app_list_schedules",
                     "nexus_app_report_to_parent",
                 ] {
@@ -173,6 +175,8 @@ fn settings_preview_lists_all_opt_in_actions() {
             "nexus_app_list_projects",
             "nexus_app_subscribe_session",
             "nexus_app_message_status",
+            "nexus_app_inbox_status",
+            "nexus_app_inbox_read",
             "nexus_app_list_schedules",
             "nexus_app_report_to_parent",
             "nexus_app_terminal_read",

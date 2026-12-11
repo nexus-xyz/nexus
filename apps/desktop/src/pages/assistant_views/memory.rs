@@ -9,7 +9,7 @@
 
 mod import;
 
-use crate::workspace::glass::FloatingGround;
+use crate::ui::glass::FloatingGround;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;

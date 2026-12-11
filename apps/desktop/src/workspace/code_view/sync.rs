@@ -27,6 +27,8 @@ pub(super) enum BlockKey {
     AgentEnd(String),
     /// Synthetic trailing plan summary (`starts` entry is `i64::MAX`).
     Plan,
+    /// An agent inbox message, stable by its inbox id as it moves from the pinned end to where it was delivered.
+    Inbox(i64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -116,6 +118,7 @@ pub(super) fn block_key(block: &Block, seq: i64) -> BlockKey {
             kind: BlockKind::Queued,
         },
         Block::Plan(_) => BlockKey::Plan,
+        Block::Inbox(message) => BlockKey::Inbox(message.inbox_id),
         Block::Inside { .. } => unreachable!("Block::inner unwraps Block::Inside"),
     }
 }
@@ -150,6 +153,7 @@ pub(super) fn row_element_id(block: Option<&Block>, seq: Option<i64>, ix: usize)
         Block::Notice(_) => ("code-row-notice", seq),
         Block::Voice(_) => ("code-row-voice", seq),
         Block::Queued { .. } => ("code-row-queued", seq),
+        Block::Inbox(message) => ("code-row-inbox", message.inbox_id as u64),
         Block::Setup(_)
         | Block::AgentEnd(_)
         | Block::Page { .. }

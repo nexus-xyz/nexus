@@ -2250,6 +2250,18 @@ impl Workbench {
     /// active children at the limit when waking an idle child (`children_limit`); archived child at work, empty or
     /// overlong text, or forged header (`bad_input`); a full inbox (`inbox_full`).
     pub async fn message_child(&self, parent_id: &str, child_id: &str, text: &str) -> Result<SentMessage, OrchError> {
+        self.message_child_keyed(parent_id, child_id, text, None).await
+    }
+
+    /// [`Workbench::message_child`] with the sender's optional `key` (`inbox_send`): a key already used for this
+    /// child answers with that message, sending and counting nothing ([`SentMessage::repeat`]).
+    pub(crate) async fn message_child_keyed(
+        &self,
+        parent_id: &str,
+        child_id: &str,
+        text: &str,
+        key: Option<&str>,
+    ) -> Result<SentMessage, OrchError> {
         let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
             return refuse(
                 OrchCode::OrgMismatch,
@@ -2257,6 +2269,10 @@ impl Workbench {
             );
         };
         let child = self.direct_child(parent_id, child_id)?;
+        // A retry is answered before the checks: the first send passed them.
+        if let Some(row) = self.inbox_repeat(parent_id, child_id, key)? {
+            return Ok(SentMessage::repeat(&row));
+        }
         if !self.in_scope(&child.scope) {
             return refuse(
                 OrchCode::OrgMismatch,
@@ -2330,6 +2346,10 @@ impl Workbench {
                 );
             }
         };
+        // A second send with the same key may have waited on this gate for the first one.
+        if let Some(row) = self.inbox_repeat(parent_id, child_id, key)? {
+            return Ok(SentMessage::repeat(&row));
+        }
         let check_children_limit = || -> Result<(), OrchError> {
             if let Some(max) = self.config().orchestration.max_live_children {
                 let children = self.store().children(parent_id)?;
@@ -2377,7 +2397,7 @@ impl Workbench {
                 child_id,
                 InboxRelation::Parent,
                 text,
-                true,
+                super::inbox::Taken { counted: true, key },
             );
             let id = match id {
                 Ok(id) => id,
@@ -2392,6 +2412,7 @@ impl Workbench {
                     return Ok(SentMessage {
                         message_id: Some(id.0),
                         status: MessageStatus::Steered,
+                        repeat: None,
                     });
                 }
                 // Its turn ended or it began to stop meanwhile: the steer gave the turn back. The message waits in
@@ -2428,7 +2449,7 @@ impl Workbench {
             self.change(child_id, |record| record.summary.archived = false)?;
         }
         let child = self.reader().thread(child_id)?.unwrap_or(child);
-        let accepted = match self.inbox_send(&parent, &child, text, &roots).await {
+        let accepted = match self.inbox_send(&parent, &child, text, &roots, key).await {
             Ok(accepted) => accepted,
             Err(error) => {
                 if unarchived && let Err(failed) = self.change(child_id, |record| record.summary.archived = true) {
