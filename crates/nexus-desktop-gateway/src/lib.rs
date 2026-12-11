@@ -2488,7 +2488,8 @@ impl Gateway {
 
 /// The @-mention's round trip (`bot_mention`): the bot `name` names, its session (opened on first use), the message,
 /// then the run's card read again until the run settles or [`bot_mention::WAIT`] passes. The card shows at once and
-/// is the answer at the end. None when `name` is no bot this person sees, so the prompt goes to the chat as it is.
+/// is the answer at the end. None when `name` is no bot this person sees, or the bot list does not read (Bots off for
+/// the organization, or a network error), so the prompt goes to the chat as it is.
 async fn bot_round_trip(
     client: &Client,
     gateway: &Gateway,
@@ -2499,7 +2500,10 @@ async fn bot_round_trip(
     text: &str,
 ) -> Result<Option<String>, nexus_client::Error> {
     use nexus_client::bot_sessions;
-    let bots = nexus_client::bots::read_list(&client.get(nexus_client::bots::BOTS).await?);
+    let Ok(listed) = client.get(nexus_client::bots::BOTS).await else {
+        return Ok(None);
+    };
+    let bots = nexus_client::bots::read_list(&listed);
     let Some(bot) = bot_mention::find(&bots, name) else {
         return Ok(None);
     };

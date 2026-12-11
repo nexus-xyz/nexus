@@ -222,7 +222,7 @@ pub fn choose(asked: &Asked, remembered: &Value, git: bool, access: Option<&Agen
     let remembered_mode = remembered["agentModes"][agent.as_str()]
         .as_str()
         .and_then(PermissionMode::parse);
-    let saved = crate::workspace::mode_for_agent(agent, remembered_mode.or(base_mode));
+    let saved = crate::agents::modes::mode_for_agent(agent, remembered_mode.or(base_mode));
     let saved = match base_mode {
         Some(base) => saved.lower(base),
         // Keep the original ceiling for a saved agent-specific mode when there is no shared pick.
@@ -230,7 +230,7 @@ pub fn choose(asked: &Asked, remembered: &Value, git: bool, access: Option<&Agen
         None => saved,
     };
     let ceiling = asked.mode.unwrap_or(saved).lower(saved);
-    let mode = crate::workspace::mode_for_agent(agent, Some(ceiling)).lower(ceiling);
+    let mode = crate::agents::modes::mode_for_agent(agent, Some(ceiling)).lower(ceiling);
     let worktree = asked.worktree.unwrap_or(remembered["workspace"] == "worktree") && git;
     Choice {
         agent,
@@ -239,7 +239,7 @@ pub fn choose(asked: &Asked, remembered: &Value, git: bool, access: Option<&Agen
         worktree,
         via: match access {
             Some(access) => access.default_via(agent),
-            None if local_plans && crate::workspace::local_plan_agent(agent) => Via::Subscription,
+            None if local_plans && crate::agents::modes::local_plan_agent(agent) => Via::Subscription,
             None => Via::Nexus,
         },
     }
