@@ -181,7 +181,7 @@ mod measure_send;
 mod menu_side;
 mod message_actions;
 mod message_editor;
-pub(crate) mod message_text;
+pub(crate) use crate::ui::message_text;
 mod message_versions;
 mod mic;
 mod mic_actions;
