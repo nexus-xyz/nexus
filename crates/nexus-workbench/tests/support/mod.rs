@@ -267,7 +267,7 @@ pub fn setup(name: &str, limits: Limits) -> Setup {
     setup_with(name, limits, true, |config| config)
 }
 
-/// [`setup`] with every agent on for subsessions, Antigravity too: it is off by default ([`SubsessionAgents`]).
+/// [`setup`] with every agent explicitly on for subsessions.
 pub fn setup_all_agents(name: &str, limits: Limits) -> Setup {
     setup_with(name, limits, true, |config| Config {
         subsession_agents: SubsessionAgents::all(),
