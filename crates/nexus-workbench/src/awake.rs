@@ -158,7 +158,7 @@ impl Workbench {
                 let listed = holds
                     .iter()
                     .any(|hold| hold.thread == id && hold.activity == Activity::Subagent);
-                if (state.owed > 0 || state.book.agents_running()) && !listed {
+                if (state.owed > 0 || state.agents_running()) && !listed {
                     holds.push(Hold::new(&id, Activity::Subagent));
                 }
             }

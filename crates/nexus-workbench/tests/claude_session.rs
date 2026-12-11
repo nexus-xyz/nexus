@@ -3582,6 +3582,30 @@ async fn a_queued_message_can_be_taken_back_or_rewritten_before_the_agent_reads_
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// A rewrite made in the composer can add images: they join the message's own, so words alone may go.
+#[tokio::test]
+async fn a_queued_rewrite_that_adds_an_image_may_have_no_words() {
+    let s = setup("queue-edit-adding");
+    let (id, seqs) = busy_with_queue(&s, &["first recall"]).await;
+    assert!(s.workbench.queue_edit(&id, seqs[0], "  ").is_err());
+    let image = nexus_workbench::event::Image {
+        media_type: "image/png".into(),
+        data: "iVBORw0KGgo=".into(),
+        name: Some("shot.png".into()),
+    };
+    s.workbench
+        .queue_edit_adding(&id, seqs[0], "  ", vec![image])
+        .unwrap_or_else(|e| panic!("{e}"));
+    let events = s.workbench.events(&id, 0).unwrap_or_default();
+    assert!(events.iter().any(|e| e.event
+        == WbEvent::QueueEdit {
+            seq: seqs[0],
+            text: "".into()
+        }));
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 #[tokio::test]
 async fn a_queued_message_moved_in_the_queue_reaches_the_agent_in_its_new_order() {
     let s = setup("queue-move");
