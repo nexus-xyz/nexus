@@ -31,6 +31,19 @@ pub use grant::{Grant, Toolsets};
 /// The server's name in the agents' configs, and in their tool names (`mcp__nexus_app__start_session`). Settings
 /// refuses a server of its own under it.
 pub const SERVER: &str = "nexus_app";
+
+/// The app tool's bare name in session logs. Older logs can omit the server.
+pub(crate) fn logged_app_tool(name: &str) -> Option<&str> {
+    if let Some(qualified) = name.strip_prefix("mcp__") {
+        let (server, tool) = qualified.split_once("__")?;
+        (server == SERVER).then_some(tool)
+    } else if let Some((server, tool)) = name.split_once(['.', '/']) {
+        (server == SERVER).then_some(tool)
+    } else {
+        Some(name)
+    }
+}
+
 /// The variable that carries the run's token to the agent. Never in its arguments.
 pub const TOKEN_VAR: &str = nexus_credentials::loopback_grant::ORCHESTRA_ENV;
 /// The variable that carries the run's send token ([`Grant::send_token`]): in the agent's environment and in each
