@@ -32,6 +32,7 @@ mod panel;
 mod path_notices;
 pub(crate) use nexus_desktop_sessions::pr_watch;
 // The global shortcuts and the login item (`crates/nexus-desktop-services/src/prefs.rs`).
+pub(crate) use nexus_desktop_sessions::pull_badge;
 pub(crate) use nexus_desktop_sessions::pull_page;
 pub(crate) use services::prefs;
 mod record;
@@ -210,6 +211,8 @@ fn main() {
     code_run::app_hooks::install(windows::agent::run, pages::subscriptions::probe_all);
     // Code sessions drop the browser permission requests of ended runs through this hook (`side/browser/agent.rs`).
     side::browser::agent::install_prune();
+    // Settings pages label account links with the Settings navigation's resolver (`workspace/settings_registry.rs`).
+    pages::install_settings_resolver(workspace::settings_path_is_native);
     // Setup finds a package manager for the GitHub CLI on the agents' `PATH`.
     setup::github_cli::set_agent_path(|| code_run::agent_env().remove("PATH").unwrap_or_default());
     // `NEXUS_FROST_PREVIEW=1`: the windows stay opaque over a painted desktop (`ui/frost.rs`).

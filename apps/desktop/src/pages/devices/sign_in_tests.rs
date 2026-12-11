@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use super::{Registration, register};
 use crate::gateway::Verb;
-use crate::workspace::gateway_access::AccountGateway;
+use crate::gateway::account::AccountGateway;
 use gpui_kit::TestAppContext;
 use nexus_client::e2e::{self, DeviceKey};
 use serde_json::{Value, json};

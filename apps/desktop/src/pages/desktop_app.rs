@@ -1191,7 +1191,7 @@ impl Render for DesktopAppPage {
                             "app-recordings",
                             "Screen recordings",
                             true,
-                            crate::record::folder(),
+                            crate::paths::data_dir().map(|dir| nexus_desktop_record::folder(&dir)),
                             palette,
                             cx,
                         )

@@ -13,6 +13,7 @@ pub mod code_run;
 pub mod machines;
 pub mod outside;
 pub mod pr_watch;
+pub mod pull_badge;
 pub mod pull_page;
 pub mod service;
 
