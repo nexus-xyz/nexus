@@ -149,7 +149,7 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   these fills shows that text, sharp. A box that floats over the window (a modal, its bar, a popover, a toast) takes
   `palette.menu` or `palette.pop` through `FloatingGround::floating_ground` (`floating_scroll_ground` when it
   scrolls). A strip that covers scrolling content takes `frost::cover`. Never call `.bg(..)` on a floating box. Test
-  it on a frosted palette: `debug_bounds("floating-glass")` finds the glass, as in `workspace/glass.rs`.
+  it on a frosted palette: `debug_bounds("floating-glass")` finds the glass, as in `crates/nexus-desktop-ui/src/glass.rs`.
 - Flex shrinks every child at once. `flex_shrink` factors share the missing room in proportion, so all chips in a
   row truncate together. GPUI has no shrink order and no container queries. `render` runs before layout, so a view
   cannot read its own width. To shed items in order, see [When a row runs out of room](#when-a-row-runs-out-of-room).

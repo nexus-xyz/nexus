@@ -6,7 +6,7 @@
 //! (`AgentPage::new`'s keystroke hook). Enter still sends when no menu is open. Each read is quiet: while the agent API
 //! has no route for it, or on any failure, the chip is not drawn and `@` lists nothing. The chat still sends.
 
-use crate::workspace::glass::FloatingGround;
+use crate::ui::glass::FloatingGround;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;

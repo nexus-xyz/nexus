@@ -5,7 +5,7 @@
 //!
 //! Use it on a `ui::row` that has `.relative()`, `.group(group)` and a hover fill of `palette.hover`.
 
-use crate::workspace::glass::FloatingGround;
+use crate::ui::glass::FloatingGround;
 use crate::workspace::menu_item_hover;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
