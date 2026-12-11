@@ -30,15 +30,13 @@ use std::time::Duration;
 
 use nexus_workbench::app_actions::{WindowCall, window};
 use nexus_workbench::app_socket::{
-    self, CALL_EVENT, Checked, Grant, Grants, Launchables, RUN_ENDED_EVENT, Relayed, WINDOW_EVENT,
-    WindowRelayed, read_request, relayed,
+    self, CALL_EVENT, Checked, Grant, Grants, Launchables, RUN_ENDED_EVENT, Relayed, WINDOW_EVENT, WindowRelayed,
+    read_request, relayed,
 };
 use nexus_workbench::app_tools::SECRET_TTL;
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::linked::OrchError;
-use nexus_workbench::mcp_servers::{
-    self, BROWSER, BROWSER_WAIT, Handed, REPLY_WAIT, SECRET_TOOLS, SECRET_WAIT,
-};
+use nexus_workbench::mcp_servers::{self, BROWSER, BROWSER_WAIT, Handed, REPLY_WAIT, SECRET_TOOLS, SECRET_WAIT};
 use nexus_workbench::secret_files;
 use serde_json::{Value, json};
 

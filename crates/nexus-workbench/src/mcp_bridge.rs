@@ -15,8 +15,8 @@ use crate::output_media::ARTIFACTS_DIR;
 
 use crate::app_tools::{PULL_WATCH_TOOL_NAMES, SECRET_TOOL_NAME, pull_watch_tool_definitions, secret_tool_definition};
 use crate::mcp_servers::{
-    APP_ADDRESS_VAR, APP_TOKEN_VAR, BROWSER_ADDRESS_VAR, BROWSER_ARG,
-    BROWSER_TOKEN_VAR, BROWSER_WAIT, PULL_REQUEST_TOOLS, REPLY_WAIT, SECRET_TOOLS, SECRET_WAIT,
+    APP_ADDRESS_VAR, APP_TOKEN_VAR, BROWSER_ADDRESS_VAR, BROWSER_ARG, BROWSER_TOKEN_VAR, BROWSER_WAIT,
+    PULL_REQUEST_TOOLS, REPLY_WAIT, SECRET_TOOLS, SECRET_WAIT,
 };
 
 /// The app's socket and the run's credential for it, from the built-in server's environment

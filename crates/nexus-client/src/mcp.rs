@@ -2160,7 +2160,10 @@ mod session_tests {
         let refused = session
             .call(&link, &send, Method::POST, CHANGE, None)
             .expect_err("refused");
-        assert!(matches!(refused, crate::Error::Core(ref error) if error.status == 403), "{refused:?}");
+        assert!(
+            matches!(refused, crate::Error::Core(ref error) if error.status == 403),
+            "{refused:?}"
+        );
         assert!(session.call(&link, &send, Method::POST, CHANGE, None).is_err());
         session.end(&link);
         assert_eq!(linked.borrow().len(), 2, "each change asks Gateway; nothing is deleted");

@@ -634,9 +634,7 @@ async fn launched(record: &Path) -> Value {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn its_agents_reach_the_apps_tools_through_it() {
     use nexus_workbench::app_socket::{self, CALL_EVENT, REPLY_CALL, Relayed};
-    use nexus_workbench::mcp_servers::{
-        APP_ADDRESS_VAR, APP_TOKEN_VAR, PULL_REQUEST_TOOLS, REPLY_WAIT, TOKEN_VAR,
-    };
+    use nexus_workbench::mcp_servers::{APP_ADDRESS_VAR, APP_TOKEN_VAR, PULL_REQUEST_TOOLS, REPLY_WAIT, TOKEN_VAR};
 
     let root = common::root("svc-tools");
     let repo = root.join("repo");
@@ -704,7 +702,10 @@ async fn its_agents_reach_the_apps_tools_through_it() {
     // Gateway offers the agent's tools key: the built-in server runs on it, never on the app's sign-in, and makes its
     // own connector link with it.
     assert_eq!(launched["result"]["env"][TOKEN_VAR], "nxa_tools", "{launched}");
-    assert!(launched["result"]["env"].get("NEXUS_MCP_APP_LINKS").is_none(), "{launched}");
+    assert!(
+        launched["result"]["env"].get("NEXUS_MCP_APP_LINKS").is_none(),
+        "{launched}"
+    );
     assert!(!launched.to_string().contains(APP_TOKEN), "{launched}");
 
     // The built-in server relays a pull request tool's call: the service passes it to the app, and the app's answer
