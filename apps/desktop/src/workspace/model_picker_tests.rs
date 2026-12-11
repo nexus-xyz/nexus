@@ -52,6 +52,68 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
     (workspace, cx)
 }
 
+#[gpui_kit::test]
+fn the_gateway_picker_uses_the_serving_providers_key(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        let model = "openai/gpt-5";
+        workspace.models_page.models = Some(crate::catalog::parse(&json!({"data": [
+            {"id": model, "owned_by": "openai", "provider": "relay", "status": "supported"}
+        ]})));
+        let provider = |policy, caller_key| {
+            crate::catalog::parse_providers(&json!({"data": [
+                {"id": "relay", "name": "Relay", "funding_policy": policy, "caller_key": caller_key}
+            ]}))
+        };
+        let row = LaunchRow {
+            agent: SessionAgent::Nexus,
+            model: Some(model.into()),
+        };
+        workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
+        workspace.prepare_model_search(window, cx);
+        workspace.browse_all_models(cx);
+        workspace.composer.edit(cx, |composer, _| {
+            composer.picker.provider_access.providers = provider(Some("scoped_key_only"), "none");
+        });
+        assert!(workspace.launch_rows(cx).contains(&row));
+        let requirement = workspace.model_key_requirement(model, cx).expect("key requirement");
+        assert_eq!(requirement.1.label(requirement.0), "Relay key required");
+        workspace.pick_model_row(row.clone(), window, cx);
+        assert!(workspace.model.is_none());
+        workspace.model = workspace.models.first().cloned();
+        assert!(!workspace.check_chat_model_key(cx));
+        assert!(
+            workspace
+                .composer
+                .state(cx)
+                .note
+                .as_ref()
+                .unwrap()
+                .starts_with("Relay key required.")
+        );
+        workspace.model = None;
+
+        for (policy, caller_key) in [
+            (None, "none"),
+            (Some("own_key_or_nexus"), "none"),
+            (Some("scoped_key_only"), "usable"),
+        ] {
+            workspace.composer.edit(cx, |composer, _| {
+                composer.picker.provider_access.providers = provider(policy, caller_key);
+            });
+            workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
+            workspace.browse_all_models(cx);
+            workspace.pick_model_row(row.clone(), window, cx);
+            assert_eq!(workspace.model.as_ref().map(|choice| choice.id.as_str()), Some(model));
+            assert!(workspace.check_chat_model_key(cx));
+            workspace.model = None;
+        }
+    });
+}
+
 fn chat_model(id: &str, maker: &str, usable: bool, off: bool) -> ModelChoice {
     ModelChoice {
         id: id.into(),
@@ -829,9 +891,9 @@ fn reasoning_for_an_unpicked_row_shows_what_picking_it_keeps(cx: &mut TestAppCon
             Some(Effort::Low)
         );
         assert_eq!(workspace.launch_row_effort(&row(SessionAgent::Codex, "plain")), None);
-        assert!(workspace.select_launch_row(row(SessionAgent::Codex, "narrow")));
+        assert!(workspace.select_launch_row(row(SessionAgent::Codex, "narrow"), cx));
         assert_eq!(workspace.code_form.effort, Some(Effort::Low));
-        assert!(workspace.select_launch_row(row(SessionAgent::Codex, "plain")));
+        assert!(workspace.select_launch_row(row(SessionAgent::Codex, "plain"), cx));
         assert_eq!(workspace.code_form.effort, None);
         assert_eq!(
             workspace.code_form.saved_pair(SessionAgent::Codex),

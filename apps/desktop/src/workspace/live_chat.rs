@@ -554,6 +554,9 @@ impl Workspace {
             cx.notify();
             return;
         }
+        if !self.check_chat_model_key(cx) {
+            return;
+        }
         // A used-up budget holds the message: its line says why, and it sends once the budget is raised.
         if self.hold_for_limit(cx) {
             cx.notify();
@@ -598,6 +601,9 @@ impl Workspace {
         attachments: crate::attachments::Draft,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self.check_chat_model_key(cx) {
+            return false;
+        }
         let Some(turn) = self.next_gateway_turn(cx) else {
             return false;
         };
@@ -685,6 +691,9 @@ impl Workspace {
             return;
         }
         if !self.ensure_gateway_execution(cx) {
+            return;
+        }
+        if !self.check_chat_model_key(cx) {
             return;
         }
         let asked = &self.open_chat.entries(cx)[self.open_chat.entries(cx).len() - 2];

@@ -55,7 +55,7 @@ fn a_new_session_pick_supersedes_an_open_sessions_waiting_reply(cx: &mut TestApp
         set_org(workspace, cx);
         workspace.update_session(Some(Some("plain".into())), None, None, cx);
         new_form(workspace);
-        assert!(workspace.select_launch_row(row("narrow")));
+        assert!(workspace.select_launch_row(row("narrow"), cx));
     });
     let saved = defaults();
     assert_eq!(saved["models"]["codex"]["model"], "narrow");

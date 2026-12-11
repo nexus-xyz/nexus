@@ -1856,6 +1856,7 @@ impl Workspace {
             }
             Event::Opened(Ok(chat)) if self.open_chat.head(cx).is(&chat.id) => {
                 self.chat_opened(&chat);
+                self.refresh_provider_access(cx);
                 self.moved(&chat);
                 self.open_chat.edit_head(cx, |head| head.set_archived(chat.archived));
                 // Back to a chat whose messages are as they were: its built entries again, not a new build.

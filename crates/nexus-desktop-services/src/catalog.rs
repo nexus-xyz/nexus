@@ -1,7 +1,11 @@
 //! The Models catalog (Nexus UI's `catalog.tsx`): every model of `GET /v1/models?status=all`,
 //! not only the chat ones the model menu lists, with its prices and context window.
 
+pub mod key_access;
+
 use serde_json::Value;
+
+use self::key_access::KeyAccess;
 
 use crate::model::{maker_name, provider_of, text};
 
@@ -12,8 +16,8 @@ pub struct CatalogModel {
     pub name: String,
     /// Its maker (`owned_by`).
     pub maker: String,
-    /// Who serves it (`provider`, else its maker): the Providers tab groups by it.
-    pub provider: String,
+    /// The serving provider reported by Gateway.
+    pub provider: Option<String>,
     /// Supported; the others are coming soon.
     pub supported: bool,
     /// Whether the person may use it under the organization's policies.
@@ -39,9 +43,7 @@ impl CatalogModel {
             .filter(|maker| !maker.is_empty())
             .or_else(|| provider_of(&id))
             .unwrap_or_else(|| id.to_lowercase());
-        let provider = text(model, "provider")
-            .filter(|provider| !provider.is_empty())
-            .unwrap_or_else(|| maker.clone());
+        let provider = text(model, "provider").filter(|provider| !provider.is_empty());
         let supported = model.get("status").and_then(Value::as_str) == Some("supported");
         let pricing = model.get("pricing");
         let price = |name: &str| pricing.and_then(|pricing| pricing.get(name)).and_then(Value::as_f64);
@@ -107,6 +109,7 @@ pub struct CatalogProvider {
     pub api_host: Option<String>,
     /// Gateway calls it only for typed decisions (`serving: "decisions"`).
     pub decisions: bool,
+    pub key_access: KeyAccess,
 }
 
 /// What a provider charges beyond a model's input and output price, where the model states none of its own.
@@ -140,6 +143,7 @@ impl CatalogProvider {
             rates: provider.get("rates").and_then(ProviderRates::from_json),
             api_host: text(provider, "apiHost").filter(|host| !host.is_empty()),
             decisions: provider.get("serving").and_then(Value::as_str) == Some("decisions"),
+            key_access: KeyAccess::from_json(provider),
         })
     }
 }

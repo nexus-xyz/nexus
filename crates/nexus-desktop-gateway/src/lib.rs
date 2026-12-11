@@ -2163,6 +2163,20 @@ impl Gateway {
         });
     }
 
+    /// Provider keys are scoped by team and can change independently of the catalog.
+    pub fn provider_access(
+        &self,
+        team: Option<String>,
+    ) -> impl std::future::Future<Output = Result<Value, String>> + 'static {
+        let client = self.client();
+        let task = self.inner.runtime.spawn(async move {
+            nexus_client::providers::list(&client, team)
+                .await
+                .map_err(|error| error.to_string())
+        });
+        async move { task.await.map_err(|error| error.to_string())? }
+    }
+
     /// The providers Gateway calls, with their rates, for the Models view's Providers tab.
     pub fn list_providers(&self) {
         self.read_event(nexus_client::providers::PROVIDERS, |answer, _| {

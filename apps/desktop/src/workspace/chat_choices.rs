@@ -145,6 +145,7 @@ impl Workspace {
             self.choices.home_team = Some(slug.clone());
         }
         self.choices.team = Some(slug);
+        self.refresh_provider_access(cx);
         self.overlay.close_team_menu();
         self.capture_gateway_choices(cx);
         cx.notify();

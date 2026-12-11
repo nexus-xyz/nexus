@@ -3093,13 +3093,13 @@ impl Workspace {
             .collect()
     }
 
-    fn can_pick_launch_row(&self, row: &LaunchRow) -> bool {
+    fn can_pick_launch_row(&self, row: &LaunchRow, cx: &App) -> bool {
         super::code_picker::can_pick(
             &self.launch_picker_catalog(),
             self.launch_picker_ready(),
             self.nexus_session_agent(),
             row,
-        )
+        ) && self.row_key_requirement(row, self.launch_row_source(row), cx).is_none()
     }
 
     /// The open session's agent when it is Nexus's own (no coding agent): its picker lists only that agent's models.
@@ -3237,7 +3237,7 @@ impl Workspace {
 
     /// Pick a row: its agent (with what was last picked for it), then its model, and close the menu.
     pub(super) fn pick_launch_row(&mut self, row: LaunchRow, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.select_launch_row(row) {
+        if !self.select_launch_row(row, cx) {
             return;
         }
         self.refresh_auto_route(cx);
@@ -3250,8 +3250,8 @@ impl Workspace {
 
     /// Make a row the new session's model, its agent with what was last picked for it, and keep the panel open.
     /// Whether the row could be picked.
-    fn select_launch_row(&mut self, row: LaunchRow) -> bool {
-        if !self.can_pick_launch_row(&row) {
+    fn select_launch_row(&mut self, row: LaunchRow, cx: &App) -> bool {
+        if !self.can_pick_launch_row(&row, cx) {
             return false;
         }
         // A row of OpenCode's Gateway set runs on the organization's budget, one of its own providers on its plan: the
@@ -3276,9 +3276,9 @@ impl Workspace {
             .unwrap_or_else(|| super::code_picker::Source::of(row.agent))
     }
 
-    fn select_launch_options_row(&mut self, row: LaunchRow) {
+    fn select_launch_options_row(&mut self, row: LaunchRow, cx: &App) {
         if self.code_form.server_models().is_none() || self.code_form.agent != row.agent {
-            self.select_launch_row(row);
+            self.select_launch_row(row, cx);
         }
     }
 
@@ -3312,7 +3312,7 @@ impl Workspace {
     pub(super) fn pick_model_row(&mut self, row: LaunchRow, window: &mut Window, cx: &mut Context<Self>) {
         let open =
             self.overlay.launch_menu() == Some(LaunchMenu::Model) || self.dock_menu_is(super::code_dock::Menu::Model);
-        if !open || !self.can_pick_launch_row(&row) || !self.launch_rows(cx).contains(&row) {
+        if !open || !self.can_pick_launch_row(&row, cx) || !self.launch_rows(cx).contains(&row) {
             return;
         }
         if matches!(self.view, View::Chat) {
@@ -3334,6 +3334,12 @@ impl Workspace {
 
     /// Open the model menu's search empty and focused, with the cursor on the picked row.
     pub(super) fn prepare_model_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chat_picker()
+            || self.opencode_on_gateway(SessionAgent::Opencode)
+            || self.opencode_sets() == super::opencode_rows::RowSets::Both
+        {
+            self.refresh_provider_access(cx);
+        }
         if matches!(self.view, View::Code(_)) {
             self.refresh_picker_harness(cx);
         }
@@ -3490,6 +3496,9 @@ impl Workspace {
             .size_full()
         };
         let at_missing = self.missing_at_cursor(rows, &missing, cx);
+        let current = picker.cursor;
+        let row = launch.panel.rows.get(current);
+        let key_required = row.and_then(|row| self.row_key_requirement(row, *launch.sources.get(current)?, cx));
         let enter = match at_missing {
             Some(super::missing_agents::MissingRow::Fold(_)) if self.code_form.missing_open => "↵ close",
             Some(super::missing_agents::MissingRow::Fold(_)) => "↵ open",
@@ -3506,7 +3515,7 @@ impl Workspace {
             .text_size(px(11.))
             .text_color(palette.faint)
             .child("↑↓ move")
-            .child(enter)
+            .when(key_required.is_none(), |keys| keys.child(enter))
             .when(session.is_none(), |keys| {
                 keys.child(if cfg!(target_os = "macos") {
                     "⌘↵ pin"
@@ -3515,10 +3524,19 @@ impl Workspace {
                 })
             })
             .child("esc close");
-        let detail = match launch.panel.rows.get(self.composer.state(cx).picker.cursor) {
-            Some(row) if plain => Some(self.render_gateway_detail(row.clone(), palette, cx)),
-            Some(row) => Some(self.render_model_detail(row.clone(), session.is_some(), palette, cx)),
-            None => at_missing.map(|row| self.render_missing_detail(row, palette, cx)),
+        let detail = match (row, key_required) {
+            (Some(row), Some((provider, requirement))) => Some(
+                v_flex()
+                    .p(px(14.))
+                    .gap(px(6.))
+                    .text_size(px(13.))
+                    .child(self.row_name(row))
+                    .child(div().text_color(palette.muted).child(requirement.label(provider)))
+                    .child(div().text_color(palette.muted).child(requirement.reason())),
+            ),
+            (Some(row), None) if plain => Some(self.render_gateway_detail(row.clone(), palette, cx)),
+            (Some(row), None) => Some(self.render_model_detail(row.clone(), session.is_some(), palette, cx)),
+            (None, _) => at_missing.map(|row| self.render_missing_detail(row, palette, cx)),
         };
 
         v_flex()
@@ -3761,6 +3779,41 @@ impl Workspace {
             .names
             .name(row)
             .map_or_else(|| row.model.clone().unwrap_or_default(), str::to_owned);
+        if let Some((provider, requirement)) = self.row_key_requirement(row, source, cx) {
+            let label = requirement.label(provider);
+            let description = requirement.reason();
+            let tip: SharedString = format!("{label}. {description}").into();
+            return v_flex()
+                .id(("launch-row", ix))
+                .debug_selector(move || format!("launch-row-{ix}"))
+                .role(Role::Label)
+                .aria_label(format!("{name}. {label}"))
+                .aria_description(description)
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                    if this.composer.state(cx).picker.cursor != ix {
+                        this.composer.edit(cx, |composer, _| composer.picker.cursor = ix);
+                        cx.notify();
+                    }
+                }))
+                .flex_none()
+                .w_full()
+                .px(px(8.))
+                .py(px(4.))
+                .gap(px(2.))
+                .rounded(px(7.))
+                .text_size(px(13.))
+                .text_color(palette.muted)
+                .when(cursor, |item| item.bg(palette.menu_hover))
+                .child(
+                    h_flex()
+                        .gap(px(8.))
+                        .when_some(maker, |item, maker| item.child(maker_mark(&maker, 13., palette)))
+                        .child(div().flex_1().min_w_0().truncate().child(name)),
+                )
+                .child(div().pl(px(21.)).text_size(px(11.5)).child(label))
+                .into_any_element();
+        }
         let tip = SharedString::from(match &runs_by {
             Some(agent) => format!("{name} · {agent}"),
             None => name.clone(),
@@ -3922,7 +3975,7 @@ impl Workspace {
                         .map(|control| super::first_connection::focusable_connection_control(control, palette.strong))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if (this.code_form.provider.as_ref() != Some(&id) || this.failed_provider_draft().is_some())
-                                && this.select_launch_row(row.clone())
+                                && this.select_launch_row(row.clone(), cx)
                             {
                                 this.clear_failed_provider_draft();
                                 this.code_form.pick_local_provider(id.clone());
@@ -3970,7 +4023,7 @@ impl Workspace {
                     )
                     .map(|control| super::first_connection::focusable_connection_control(control, palette.strong))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.select_launch_row(row.clone()) {
+                        if this.select_launch_row(row.clone(), cx) {
                             this.clear_failed_provider_draft();
                             this.code_form.pick_plan(row.agent);
                         }
@@ -4009,7 +4062,7 @@ impl Workspace {
                             let (model, effort, mode) = this.panel_session_update(&row, PanelPick::Effort(effort));
                             this.update_session_from_panel(model, effort, mode, cx);
                         } else {
-                            this.select_launch_options_row(row.clone());
+                            this.select_launch_options_row(row.clone(), cx);
                             this.code_form.effort = effort;
                             if this.code_form.server_models().is_none() {
                                 this.code_form.remember_model();
@@ -4122,7 +4175,7 @@ impl Workspace {
             let (model, effort, mode) = self.panel_session_update(&row, PanelPick::Mode(mode));
             self.update_session_from_panel(model, effort, mode, cx);
         } else {
-            self.select_launch_options_row(row);
+            self.select_launch_options_row(row, cx);
             self.code_form.mode = mode;
             self.code_form.remember_mode();
             cx.notify();

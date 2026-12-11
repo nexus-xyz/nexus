@@ -310,6 +310,9 @@ pub trait Backend: Send + Sync {
     fn load_pays(&self);
     /// `Providers`.
     fn list_providers(&self);
+    fn provider_access(&self, _team: Option<String>) -> Request {
+        Box::pin(async { Err("Provider access is unavailable.".into()) })
+    }
     /// `Suggested`.
     fn suggest(&self, session: String);
     /// Send `prompt`, with `attachments`, as turn `turn`, with the composer's `choices` (mode, team, web search):
@@ -550,6 +553,9 @@ impl Backend for Gateway {
     }
     fn list_providers(&self) {
         Gateway::list_providers(self)
+    }
+    fn provider_access(&self, team: Option<String>) -> Request {
+        Box::pin(Gateway::provider_access(self, team))
     }
     fn suggest(&self, session: String) {
         Gateway::suggest(self, session)

@@ -9,6 +9,7 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 
 use super::{Ctx, Load, Verb, fetch, palette, ui};
+use crate::catalog::key_access::KeyAccess;
 use crate::palette::Palette;
 
 /// Whether the settings nav opens this page here (true) or in the browser.
@@ -57,6 +58,7 @@ struct Provider {
     active: bool,
     /// Whether an organization may bring its own key.
     byok: bool,
+    key_access: KeyAccess,
     models: u64,
     /// `none`, `valid` or `rejected`; absent without a key.
     key: Option<String>,
@@ -100,6 +102,7 @@ struct Row {
     models: u64,
     enabled: Option<bool>,
     key: KeyCell,
+    key_access: KeyAccess,
 }
 
 fn parse_providers(value: &Value) -> Vec<Provider> {
@@ -114,6 +117,7 @@ fn parse_providers(value: &Value) -> Vec<Provider> {
                         name: entry.get("name").and_then(Value::as_str).unwrap_or(&id).to_string(),
                         active: ui::text(entry, "status") == "active",
                         byok: entry.get("byok").and_then(Value::as_bool).unwrap_or(false),
+                        key_access: KeyAccess::from_json(entry),
                         models: entry.get("models").and_then(Value::as_u64).unwrap_or(0),
                         key: entry.get("key").and_then(Value::as_str).map(String::from),
                         enabled: entry.get("enabled").and_then(Value::as_bool),
@@ -161,6 +165,7 @@ fn rows(providers: &[Provider], keys: &[StoredKey]) -> Vec<Row> {
                 models: provider.models,
                 enabled: provider.enabled,
                 key: key_cell(provider, own),
+                key_access: provider.key_access,
             }
         })
         .collect()
@@ -580,9 +585,18 @@ impl ProvidersPage {
             })
         };
         let cell = h_flex().gap(px(8.)).min_w(px(0.)).text_size(px(13.));
-        match &row.key {
+        let controls = match &row.key {
+            KeyCell::Nexus if row.key_access == KeyAccess::Usable => {
+                cell.child(ui::note("Key available", palette)).into_any_element()
+            }
+            KeyCell::Nexus if row.key_access.requirement().is_some() => cell.into_any_element(),
             KeyCell::Nexus => cell.child(ui::note("Nexus pays", palette)).into_any_element(),
-            KeyCell::Add => cell.child(action(ADD_KEY, cx)).into_any_element(),
+            KeyCell::Add => cell
+                .when(row.key_access == KeyAccess::Usable, |cell| {
+                    cell.child(ui::note("Key available", palette))
+                })
+                .child(action(ADD_KEY, cx))
+                .into_any_element(),
             KeyCell::Own(last4) => cell
                 .child(div().text_color(palette.foreground).child("Your key"))
                 .children(dots(last4))
@@ -612,6 +626,17 @@ impl ProvidersPage {
                 )
                 .child(action("Replace", cx))
                 .into_any_element(),
+        };
+        if let Some(requirement) = row.key_access.requirement() {
+            v_flex()
+                .gap(px(4.))
+                .min_w_0()
+                .child(ui::label(requirement.label(&row.name), palette))
+                .child(ui::note(requirement.reason(), palette))
+                .child(controls)
+                .into_any_element()
+        } else {
+            controls
         }
     }
 
@@ -673,7 +698,12 @@ impl ProvidersPage {
                             .pt(px(4.))
                             .child(ui::note(
                                 if confirming {
-                                    "Remove it? Nexus pays for this provider's calls after."
+                                    match row.key_access {
+                                        KeyAccess::Legacy => "Remove it? Nexus pays for this provider's calls after.",
+                                        KeyAccess::Usable | KeyAccess::Required(_) => {
+                                            "Remove it? Calls need a usable provider key."
+                                        }
+                                    }
                                 } else {
                                     "Or remove the stored key."
                                 },
@@ -776,7 +806,12 @@ impl Render for ProvidersPage {
         let switches_live =
             !role_locked && toggles_off.is_none() && matches!(self.rule, Load::Ready(_)) && self.toggling.is_none();
 
-        let mut column = column.child(ui::note(HELP, palette).mb(px(12.)));
+        let help = if rows.iter().any(|row| row.key_access != KeyAccess::Legacy) {
+            "Some providers require your own key. Where Nexus can pay, it uses your key first if one is available."
+        } else {
+            HELP
+        };
+        let mut column = column.child(ui::note(help, palette).mb(px(12.)));
         if role_locked {
             column = column.child(div().mb(px(12.)).child(self.role_line(POLICY_PERMISSION, palette, cx)));
         }
@@ -905,6 +940,43 @@ mod tests {
         assert_eq!(rows[2].key, KeyCell::Nexus);
         assert!(!rows[2].active);
         assert_eq!(rows[3].key, KeyCell::Disabled(Some("1234".into()), None));
+    }
+
+    #[test]
+    fn credits_funding_keeps_the_legacy_key_cells() {
+        let base = json!({"data": [
+            {"id": "paid", "byok": false},
+            {"id": "new", "byok": true, "key": "none"},
+            {"id": "saved", "byok": true, "key": "valid"},
+            {"id": "refused", "byok": true, "key": "rejected"},
+            {"id": "disabled", "byok": true, "key": "none"}
+        ]});
+        let stored = parse_keys(&json!({"providers": [{"provider": "disabled", "state": "disabled"}]}));
+        let mut updated = base.clone();
+        for provider in updated["data"].as_array_mut().unwrap() {
+            provider["funding_policy"] = json!("own_key_or_nexus");
+            provider["caller_key"] = json!("rejected");
+        }
+        assert_eq!(
+            rows(&parse_providers(&base), &stored),
+            rows(&parse_providers(&updated), &stored)
+        );
+    }
+
+    #[test]
+    fn a_required_key_has_a_reason_and_keeps_the_key_action() {
+        let providers = parse_providers(&json!({"data": [{
+            "id": "relay", "name": "Relay", "byok": true, "key": "rejected",
+            "funding_policy": "organization_key_only", "caller_key": "rejected"
+        }]}));
+        let rows = rows(&providers, &[]);
+        let requirement = rows[0].key_access.requirement().expect("key requirement");
+        assert_eq!(requirement.label(&rows[0].name), "Relay key required");
+        assert_eq!(
+            requirement.reason(),
+            "This provider needs an organization key. The provider rejected the key."
+        );
+        assert_eq!(rows[0].key, KeyCell::Rejected(None));
     }
 
     #[test]

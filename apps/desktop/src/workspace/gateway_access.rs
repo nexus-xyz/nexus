@@ -238,6 +238,11 @@ impl AccountGateway {
         })
     }
 
+    pub(super) fn provider_access(&self, team: Option<String>) -> Request {
+        self.dispatch(|gate| gate.provider_access(team))
+            .unwrap_or_else(account_changed)
+    }
+
     pub(crate) fn query(&self, path: String) -> Query {
         self.dispatch(|gate| gate.query(path))
             .unwrap_or_else(|| account_changed().into())

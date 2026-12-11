@@ -287,7 +287,7 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.composer
                             .edit(cx, |composer, _| composer.picker.who_pays_open = None);
-                        this.select_launch_row(row.clone());
+                        this.select_launch_row(row.clone(), cx);
                         match pick {
                             Some(Via::Subscription) => this.code_form.pick_plan(row.agent),
                             via => {

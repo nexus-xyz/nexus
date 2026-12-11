@@ -81,6 +81,9 @@ impl Workspace {
 
     /// Pick a Gateway row for the open chat: the model of its next message.
     pub(super) fn pick_chat_row(&mut self, row: LaunchRow, window: &mut Window, cx: &mut Context<Self>) {
+        if self.row_key_requirement(&row, Source::Gateway, cx).is_some() {
+            return;
+        }
         let model = row.model.as_deref().and_then(|id| pickable(&self.models, id)).cloned();
         if row.agent != SessionAgent::Nexus || (row.model.is_some() && model.is_none()) {
             return;

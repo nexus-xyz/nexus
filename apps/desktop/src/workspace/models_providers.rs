@@ -107,6 +107,15 @@ const PROFILES: &[(&str, Profile)] = &[
         },
     ),
     (
+        "xai",
+        Profile {
+            about: "xAI builds the Grok models and serves them at api.x.ai.",
+            founded: None,
+            hq: None,
+            site: Some("https://x.ai"),
+        },
+    ),
+    (
         "typesafe",
         Profile {
             about: "Serves typed decisions (POST /v1/decisions) through its model Jev, on Nexus's own key for every \
@@ -165,7 +174,7 @@ const FOOTER: &str =
 pub(super) fn served<'a>(models: &'a [CatalogModel], provider: &str) -> Vec<&'a CatalogModel> {
     models
         .iter()
-        .filter(|model| model.supported && model.provider == provider)
+        .filter(|model| model.supported && model.provider.as_deref().unwrap_or(&model.maker) == provider)
         .collect()
 }
 

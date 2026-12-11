@@ -219,6 +219,8 @@ impl Workspace {
         // Each scope's parked artifact, and what is still asked for, are the old organization's.
         self.side.artifacts.clear();
         self.models_page.providers = None;
+        self.composer
+            .edit(cx, |composer, _| composer.picker.provider_access = Default::default());
     }
 
     /// The window follows its organization's model: it redraws with it, and routes `Left` to the parts that are their
