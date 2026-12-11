@@ -1702,7 +1702,7 @@ impl Render for FileView {
                                 .py(px(INSET))
                                 .text_size(px(14.))
                                 .line_height(px(22.))
-                                .child(crate::workspace::prose(
+                                .child(crate::ui::prose::prose(
                                     crate::external_link::text_view(view)
                                         .selectable(true)
                                         .on_link_click(self.link_opener(cx)),
