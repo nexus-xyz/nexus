@@ -15,6 +15,7 @@ mod bot_mention;
 mod busy_model_tests;
 #[cfg(test)]
 mod chat_authority_tests;
+pub mod identity;
 mod queries;
 #[cfg(test)]
 mod revoked_tests;

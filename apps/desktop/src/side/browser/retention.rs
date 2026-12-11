@@ -32,7 +32,7 @@ impl Browser {
         &self,
     ) -> Option<(
         super::agent::LocalOrigin,
-        crate::windows::retention::Identity,
+        crate::gateway::identity::Identity,
         super::agent::Guard,
     )> {
         if !matches!(self.place, Some(super::Place::Local)) {
