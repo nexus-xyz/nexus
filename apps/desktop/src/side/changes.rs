@@ -46,7 +46,7 @@ use super::git_identity::IdentityForm;
 use super::{INSET, Place, empty_state, error_note, field_fill};
 use crate::code::SessionFolder;
 use crate::palette::Palette;
-use crate::workspace::find_bar::{Bar, find_bar, mark_colors, step};
+use crate::ui::find_bar::{Bar, find_bar, mark_colors, step};
 
 actions!(changes, [FindInChanges]);
 
