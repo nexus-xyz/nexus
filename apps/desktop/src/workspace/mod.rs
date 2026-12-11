@@ -253,6 +253,9 @@ mod person_subsession;
 mod picker_navigation;
 mod place_links;
 mod plans_off;
+mod project_clone_here;
+#[cfg(test)]
+mod project_clone_here_tests;
 mod project_delete;
 mod project_files;
 mod project_list;
@@ -3369,6 +3372,7 @@ impl Render for Workspace {
             .children(self.render_project_dialog())
             .children(self.groups.new_project.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.groups.import_sheet.as_ref().map(|(sheet, _)| sheet.clone()))
+            .children(project_clone_here::CloneHere::render(self))
             .children(gateway_project_delete::GatewayDelete::render(self, palette, window, cx))
             .children(self.render_missing_dialog(palette, cx))
             .children(self.render_chat_share(cx))

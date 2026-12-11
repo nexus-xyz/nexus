@@ -83,6 +83,16 @@ impl<'a> GatewayGroups<'a> {
             .map(|owner| owner.id.clone())
     }
 
+    /// Whether `member` of Gateway project `id`'s group is the project's own copy: a folder the person put in it (its
+    /// set-up dialog, or Import), or a machine started for it. A folder that joined only because it has one of the
+    /// project's repositories is another clone: the group shows its sessions, but the "+" never starts there.
+    pub(super) fn own_copy(&self, member: &CodeProject, id: &str) -> bool {
+        match member.machine.as_deref() {
+            None => self.groups.gateway_link(&member.id) == Some(id),
+            Some(machine) => self.groups.gateway_machine(machine) == Some(id),
+        }
+    }
+
     /// The Gateway project of this computer's project `local`, or Gateway project `gateway`, for New session's cloud
     /// default (`cloud_default.rs`). None when it is not a shown Gateway project.
     pub(super) fn in_project(&self, local: Option<&str>, gateway: Option<&str>) -> Option<InProject> {
@@ -325,15 +335,5 @@ impl<'a> GatewayGroups<'a> {
                 self.owner(project).as_deref() == Some(id)
                     || self.left_owner(project).is_some_and(|left| left.project.id == id)
             })
-    }
-
-    /// The local folders linked into a Gateway group, with their folder for the group's first quiet rows.
-    pub(super) fn linked_folders(&self, group: &RepoGroup<'_, &CodeSession>) -> Vec<(String, gpui_kit::SharedString)> {
-        group
-            .members
-            .iter()
-            .filter(|member| member.machine.is_none())
-            .filter_map(|member| Some((member.id.clone(), self.mode.folder(&member.id)?)))
-            .collect()
     }
 }
