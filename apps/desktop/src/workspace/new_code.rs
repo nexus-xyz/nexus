@@ -2650,7 +2650,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The model chip's words: the model the new session launches on, else the one Default runs ("Opus 5.5 · Default"),
+    /// The model chip's words: the model the new session launches on, else the one Default runs ("Opus 5.5"),
     /// else the agent while its models are read.
     pub(super) fn launch_chip_model(&self) -> String {
         let form = &self.code_form;
@@ -3235,7 +3235,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A row's name: the model's, or for the agent's own default the model it runs ("Opus 5.5 · Default").
+    /// A row's name: the model's, or for the agent's own default the model it runs ("Opus 5.5").
     fn row_name(&self, row: &LaunchRow) -> String {
         let names = RowNames::read(&[(row.agent, self.agent_catalog(row.agent))], self.chat_picker());
         names
@@ -3909,6 +3909,14 @@ impl Workspace {
                 head.child(self.pin_button(row.clone(), palette, cx))
             });
         let mut pane = v_flex().p(px(14.)).gap(px(12.)).child(head);
+        if row.model.is_none() {
+            pane = pane.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(palette.muted)
+                    .child(format!("Uses {}'s configured model.", label(row.agent))),
+            );
+        }
 
         if !in_session && self.is_local() {
             let choices = form

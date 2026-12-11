@@ -21,6 +21,7 @@ mod view;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
 
+use super::gateway_project_delete::GatewayDelete;
 use super::project_settings_here::Here;
 use crate::models::project_create::{Candidate, MemberPick, MemberRole};
 use crate::models::project_parts::Which;
@@ -383,7 +384,7 @@ impl ProjectPage {
         if let Some(id) = self.gateway_id().map(str::to_string) {
             let _ = self
                 .host
-                .update(cx, |workspace, cx| workspace.ask_delete_gateway_project(&id, cx));
+                .update(cx, |workspace, cx| GatewayDelete::ask(workspace, &id, cx));
         }
     }
 

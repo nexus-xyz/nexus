@@ -3,6 +3,7 @@
 //! relayed through `machine_call`. What a server's command reports comes back to the window as the runner's events do, so a new
 //! session opens and a failure shows the same way.
 
+use crate::workspace::gateway_access::AccountApp;
 use std::{path::PathBuf, rc::Rc};
 
 use futures::channel::mpsc::UnboundedSender;

@@ -1383,9 +1383,12 @@ impl Workspace {
                 // The project's cloud status chip (`projects_mode.rs`); nothing while projects are off.
                 .children(projects_mode::status_slot(self.project_link(&project.id, cx), palette))
                 // A folder whose Gateway project was deleted says so here (`gateway_project_delete.rs`).
-                .when_some((!gateway).then(|| self.left_tag(project, cx)).flatten(), |row, text| {
-                    row.child(super::gateway_rows::left_tag(text, palette))
-                })
+                .when_some(
+                    (!gateway)
+                        .then(|| super::gateway_project_delete::GatewayDelete::tag(self, project, cx))
+                        .flatten(),
+                    |row, text| row.child(super::gateway_rows::left_tag(text, palette)),
+                )
                 // Status and count keep their place in the row while the actions make room on their right.
                 .when_some(hidden_state, |row, state| {
                     row.child(status_mark(&format!("project-{}", project.id), state, palette))

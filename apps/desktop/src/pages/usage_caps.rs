@@ -234,7 +234,7 @@ pub(super) fn shown(reads: &[Read], now: i64) -> (Vec<Cap>, Vec<String>) {
 }
 
 /// Every team's cap read (`teamCaps`): the teams, then their caps, four at a time. Fails when every read fails.
-pub(super) async fn read_all(gateway: crate::workspace::gateway_access::AccountGateway) -> Result<Vec<Read>, String> {
+pub(super) async fn read_all(gateway: crate::gateway::account::AccountGateway) -> Result<Vec<Read>, String> {
     let teams = gateway.query(nexus_client::org_teams::TEAMS.into()).await?;
     let teams: Vec<(String, String)> = teams
         .get("teams")
