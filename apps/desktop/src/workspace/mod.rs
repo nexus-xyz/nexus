@@ -100,10 +100,10 @@ mod returns;
 mod setup_fix;
 mod share_ui;
 mod warm_chat;
+/// The permission modes with their names, for Settings › Projects' defaults.
+pub(crate) use crate::agents::modes::MODES as PERMISSION_MODES;
 /// Build the new session's background before the first window (`backdrop.rs`).
 pub(crate) use backdrop::prewarm as prewarm_backdrop;
-/// The permission modes with their names, for Settings › Projects' defaults.
-pub(crate) use code_dock::MODES as PERMISSION_MODES;
 pub(crate) use code_dock::MenuTrigger;
 pub(crate) use code_dock::menu_item_hover;
 pub(crate) use show_replies::start as start_show_replies;
@@ -142,7 +142,7 @@ pub(crate) use drafts::flush as flush_composer_drafts;
 mod agent_switch;
 mod base_pick;
 mod code_picker;
-pub(crate) use code_picker::takes_auto;
+pub(crate) use crate::agents::modes::takes_auto;
 mod attached_files;
 mod docs_view;
 mod feedback_dialog;
@@ -200,7 +200,7 @@ mod no_key;
 mod notify_allow_tests;
 mod sent_files;
 mod session_picker;
-pub(crate) use new_code::{local_plan_agent, mode_for_agent};
+pub(crate) use crate::agents::modes::{local_plan_agent, mode_for_agent};
 #[cfg(test)]
 mod agent_window_tests;
 mod artifact_chip_menu;
@@ -392,6 +392,10 @@ use gpui_kit::component::{Icon, Theme, ThemeMode, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+/// The permission modes with their names, for the schedules form in Settings.
+pub(crate) use crate::agents::modes::MODES;
+/// A mode's name as the composer's picker says it, for the transcript's mode marker (`code::mode_marker`).
+pub(crate) use crate::agents::modes::mode_words;
 use crate::backend::Backend;
 use crate::code::{CodeProject, CodeStore};
 use crate::code_run::{CodeEvent, CodeRunner};
@@ -399,10 +403,6 @@ use crate::gateway::Event;
 use crate::model::{ModelChoice, SessionSummary};
 use crate::owner::Owner;
 use crate::palette::{Palette, ThemeChoice};
-/// The permission modes with their names, for the schedules form in Settings.
-pub(crate) use code_dock::MODES;
-/// A mode's name as the composer's picker says it, for the transcript's mode marker (`code::mode_marker`).
-pub(crate) use code_dock::mode_words;
 pub(crate) use code_dock::{menu_box, menu_label, menu_row};
 use code_view::CodeView;
 use mic::MicState;

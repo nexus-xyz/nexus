@@ -8,6 +8,7 @@
 //! workspace: nothing is cloned. Each pick is remembered per organization, as the Nexus app's `session-defaults.ts`
 //! does, in this build's own settings file.
 
+use crate::agents::modes::{MODES, local_plan_agent, mode_for_agent};
 use crate::workspace::MenuTrigger;
 use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
@@ -25,7 +26,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::code_dock::{EFFORTS, MODES, effort, menu_box, menu_label, menu_row, permission_copy};
+use super::code_dock::{EFFORTS, effort, menu_box, menu_label, menu_row, permission_copy};
 use super::menu_side::Side;
 use super::model_menu::{bottom_fade, harness_mark, maker_mark, provider_model_maker};
 use super::place_links::{LinkNote, MissingRepo};
@@ -3066,7 +3067,8 @@ impl Workspace {
 
     /// The catalogs `agent` lists under the picker, one per group.
     fn picker_catalogs(&self, agent: SessionAgent) -> Vec<super::code_picker::Catalog<SessionAgent>> {
-        use super::code_picker::{Catalog, Model, takes_auto, with_auto};
+        use super::code_picker::{Catalog, Model, with_auto};
+        use crate::agents::modes::takes_auto;
         let installed = self.picker_agent_installed(agent);
         let auto = self.session_pick().is_none() && self.account_gateway().is_some() && takes_auto(agent);
         self.agent_groups(agent)
@@ -3289,7 +3291,7 @@ impl Workspace {
             && self.harness_machine().is_none()
             && SessionAgent::ALL
                 .into_iter()
-                .filter(|agent| super::code_picker::takes_auto(*agent) && self.picker_agent_installed(*agent))
+                .filter(|agent| crate::agents::modes::takes_auto(*agent) && self.picker_agent_installed(*agent))
                 .count()
                 >= 2
     }
@@ -4078,7 +4080,7 @@ impl Workspace {
             .iter()
             .filter(|(each, ..)| behavior.offered_modes().contains(each))
             .map(|&(each, ..)| {
-                let (name, _) = super::code_dock::mode_words(mode_agent, each);
+                let (name, _) = crate::agents::modes::mode_words(mode_agent, each);
                 let hint = super::code_dock::mode_restart_hint(mode_agent, started, each)
                     .map_or_else(|| SharedString::from(name), SharedString::from);
                 let on = mode == each;
@@ -4097,7 +4099,7 @@ impl Workspace {
                     cx.listener(move |this, _, _, cx| this.pick_panel_mode(row.clone(), each, cx))
                 })
             });
-        let (mode_name, mode_hint) = super::code_dock::mode_words(mode_agent, mode);
+        let (mode_name, mode_hint) = crate::agents::modes::mode_words(mode_agent, mode);
         pane.child(
             v_flex()
                 .gap(px(6.))
@@ -4413,17 +4415,6 @@ impl Workspace {
 fn mode_preference_agent(agent: SessionAgent) -> Option<SessionAgent> {
     let offered = nexus_workbench::harness::harness(agent).offered_modes();
     EVERY_MODE.iter().any(|mode| !offered.contains(mode)).then_some(agent)
-}
-
-pub(crate) fn mode_for_agent(agent: SessionAgent, picked: Option<PermissionMode>) -> PermissionMode {
-    let behavior = nexus_workbench::harness::harness(agent);
-    picked
-        .filter(|mode| behavior.offered_modes().contains(mode))
-        .unwrap_or_else(|| behavior.default_mode())
-}
-
-pub(crate) fn local_plan_agent(agent: SessionAgent) -> bool {
-    nexus_workbench::harness::harness(agent).offers_local_plan()
 }
 
 pub(super) fn plan_only(agent: SessionAgent) -> bool {
