@@ -566,8 +566,10 @@ pub struct Config {
     pub wake_timing: wake::Timing,
     /// This host offers command PTYs through the session's authenticated app tools.
     pub terminal: bool,
-    /// The bot tools ([`orchestra::bots`]): `NEXUS_BOTS`, off by default, the switch Gateway serves bots behind.
-    pub bots: bool,
+    /// The bot tools ([`orchestra::bots`]): Some(on) forces them on or off (`NEXUS_BOTS` on or off); None, unset,
+    /// offers them when Gateway serves bots (the account's `features.bots`, which Gateway sends only with its own
+    /// `NEXUS_BOTS` on).
+    pub bots: Option<bool>,
     /// How many watched commands can wake one session between messages from the person.
     pub watch_notice_limit: WatchNoticeLimit,
     /// Enables signed pairing invitations and native desktop-to-desktop control.
@@ -619,7 +621,7 @@ impl Default for Config {
             orchestra_timing: orchestra::Timing::default(),
             wake_timing: wake::Timing::default(),
             terminal: false,
-            bots: orchestra::bots::enabled_by_env(),
+            bots: orchestra::bots::switch_by_env(),
             watch_notice_limit: WatchNoticeLimit::default(),
             remote_pairing_preview: computer::remote_pairing_preview(),
             trigger_port: None,
