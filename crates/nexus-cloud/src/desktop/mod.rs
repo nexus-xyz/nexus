@@ -19,11 +19,11 @@
 //!   Settings keep only when each was saved, a hint or the GitHub login, and the sign-in they belong to. A
 //!   sign-out or another sign-in forgets them, hints included ([`Inner::claim`]), so its machines, Settings and
 //!   repository list never get them. Each is saved, read and written onto a machine for one sign-in, under its check.
-//! - **One machine per session**. [`Cloud::create`] asks Gateway for the machine of a new session
-//!   (`t_<request id>`, its title) and saves it at once, then in the background waits for it (through Gateway's queue
-//!   when Nexus has no room yet) and starts the relay (`nexus_remote::machine::Remote`) over [`MachineLink`]. Each
-//!   connect wakes it only when someone acted ([`Cloud::wake`], a message sent there; never a read): a machine
-//!   Gateway put to sleep is found asleep, and its relay is held (`Remote::hold`), not retried. When Gateway brings
+//! - **One machine per session**. A cloud start goes through Gateway's sessions (`POST /v1/sessions`): Gateway makes
+//!   the session's machine (`cs_<hash>`, its title), and this saves it and starts the relay
+//!   (`nexus_remote::machine::Remote`) over [`MachineLink`]. Each connect wakes it only when someone acted
+//!   ([`Cloud::wake`], a message sent there; never a read): a machine Gateway put to sleep is found asleep, and its
+//!   relay is held (`Remote::hold`), not retried. When Gateway brings
 //!   one back by itself (a restart on a bigger size), its relay resumes. `cloud:progress` reports each step, `cloud:state` the
 //!   provider's state (asked every 30 seconds and after every action).
 //! - **Setup on every connect** ([`crate::link::provision`]): the Claude token in `agent.env` (a device with
@@ -112,6 +112,8 @@ pub const GITHUB_NOT_CONNECTED: &str = "Connect GitHub in Settings › Cloud to 
 
 /// How long after a machine is ready its host has to come online at Gateway before the app reaches it over SSH.
 pub const HOST_ONLINE_WAIT: Duration = Duration::from_secs(30);
+/// Why nothing creates a machine on its own: Gateway makes one for a session only.
+pub(crate) const MACHINE_ONLY_FOR_A_SESSION: &str = "Gateway makes a machine only for a session.";
 const SIGN_IN: &str = "Sign in to Nexus to use your cloud machine.";
 /// An answer or a step for a sign-in the person left.
 const CHANGED: &str = "The Nexus sign-in changed, so this cloud machine is closed here.";
@@ -206,6 +208,9 @@ pub struct CloudInfo {
     /// The repository its session clones, when this device started it ([`CloudSetting::repo`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
+    /// The session on its machine (`t_…`), once this device's start learned it ([`CloudSetting::thread_id`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
 }
 
 impl From<&CloudSetting> for CloudInfo {
@@ -221,6 +226,7 @@ impl From<&CloudSetting> for CloudInfo {
             queued_until: setting.queued_until,
             stop_reason: setting.stop_reason.clone(),
             repo: setting.repo.clone(),
+            thread_id: setting.thread_id.clone(),
         }
     }
 }
@@ -1002,6 +1008,24 @@ impl Cloud {
         self.inner.view(machine)
     }
 
+    /// Keeps session `thread`, the session on cloud machine `machine`, with the machine's setting
+    /// ([`CloudSetting::thread_id`]): Gateway names it in its sessions, not in its machine list, and the app finds the
+    /// machine by it while the machine sleeps and its threads are not read. `cloud:state` says the machine changed.
+    pub fn remember_thread(&self, machine: &str, thread: &str) {
+        let inner = &self.inner;
+        let thread = thread.trim();
+        if thread.is_empty() {
+            return;
+        }
+        let after = inner.update_cloud(machine, |cloud| cloud.thread_id = Some(thread.to_string()));
+        if let Some(cloud) = after {
+            inner.env.emit(
+                "cloud:state",
+                json!({ "machine": machine, "cloud": CloudInfo::from(&cloud) }),
+            );
+        }
+    }
+
     // ---- The person's machines, from Gateway ----
 
     /// Asks Gateway for the person's machines now, and makes this device's list match: see [`Inner::sync`].
@@ -1090,54 +1114,6 @@ impl Cloud {
     }
 
     // ---- The lifecycle ----
-
-    /// Asks Gateway for the machine of new session `session_id` (`t_<request id>`), saves it and returns it at once; it
-    /// starts in the background (`cloud:progress`). Asked again for the same session, Gateway answers the same machine.
-    pub async fn create(&self, session_id: &str, title: &str) -> Result<MachineView, CloudError> {
-        self.create_for(session_id, title, None).await
-    }
-
-    /// The same, for a session that clones `repo`: Gateway may start its machine from a saved copy of it.
-    /// A refusal keeps Gateway's code, so the app can say why.
-    pub async fn create_for(
-        &self,
-        session_id: &str,
-        title: &str,
-        repo: Option<&str>,
-    ) -> Result<MachineView, CloudError> {
-        let inner = &self.inner;
-        let owner = inner.owner().map_err(CloudError::Other)?;
-        let session_id = session_id.trim();
-        // The desktop's own session id (`t_`), not Gateway's (`cs_`): it goes in a machine's path.
-        if !session_id.starts_with("t_") || !gateway::valid_machine_id(session_id) {
-            return Err(CloudError::Other(format!("{session_id:?} is not a session id.")));
-        }
-        // A sync waits, so it never forgets the machine between Gateway's answer and the save.
-        let _sync = inner.sync_lock.lock().await;
-        // Asked after the wait: a sign-in that changed meanwhile asks Gateway for nothing.
-        let gateway = inner.provider(owner).map_err(CloudError::Other)?;
-        // The person's own GitHub sign-in for the machines: Gateway gives the saved copy only to a person GitHub lets
-        // read the repository, and asks GitHub that with it. Without one, the machine clones as before.
-        let github = repo
-            .and_then(|_| inner.secrets(owner).ok())
-            .and_then(|secrets| secrets.github);
-        let made = gateway
-            .create_machine(session_id, title, repo, github.as_deref())
-            .await
-            .inspect_err(|error| inner.refused(owner, error))?;
-        // An answer for a sign-in the person left saves nothing.
-        inner
-            .while_owner(owner, || {
-                inner.set_unavailable(None);
-                let machine = inner.add(&made, repo).map_err(CloudError::Other)?;
-                let live = inner.live_of(&machine.id);
-                if !live.creating() && live.remote().is_none() {
-                    inner.spawn_bring_up(owner, &machine.id, &live);
-                }
-                Ok(inner.view(machine))
-            })
-            .ok_or_else(|| CloudError::Other(CHANGED.into()))?
-    }
 
     /// Picks up a failed create or wake where it stopped.
     pub fn retry(&self, id: &str) -> Result<(), String> {
@@ -2119,6 +2095,8 @@ impl Inner {
                 session_id: machine.session_id.clone(),
                 title: machine.title.clone(),
                 repo: repo.clone(),
+                // Gateway's machine list names no thread: a start that learns one keeps it (`Cloud::remember_thread`).
+                thread_id: None,
                 queued_until: machine.queued_until.filter(|_| state == CloudState::Queued),
                 stop_reason: machine.stop_reason.clone(),
                 sleeping_since: machine.sleeping_since.filter(|_| state == CloudState::Sleeping),
@@ -2956,24 +2934,14 @@ impl Owned {
         self.gateway()?.list().await
     }
 
-    async fn create_machine(
-        &self,
-        session_id: &str,
-        title: &str,
-        repo: Option<&str>,
-        github: Option<&str>,
-    ) -> Result<GatewayMachine, CloudError> {
-        self.gateway()?.create_machine(session_id, title, repo, github).await
-    }
-
     async fn machine(&self, id: &str) -> Result<GatewayMachine, CloudError> {
         self.gateway()?.machine(id).await
     }
 }
 
 impl Provider for Owned {
-    fn create(&self, spec: crate::Spec) -> BoxFuture<'_, crate::Result<String>> {
-        Box::pin(async move { self.gateway()?.create(spec).await })
+    fn create(&self, _spec: crate::Spec) -> BoxFuture<'_, crate::Result<String>> {
+        Box::pin(async { Err(CloudError::Other(MACHINE_ONLY_FOR_A_SESSION.into())) })
     }
 
     fn get<'a>(&'a self, id: &'a str) -> BoxFuture<'a, crate::Result<Machine>> {

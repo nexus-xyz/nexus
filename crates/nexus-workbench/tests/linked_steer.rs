@@ -1,9 +1,12 @@
 //! Mid-turn steers from a parent session to a running direct child through `message_session`.
 //!
-//! Only direct children whose agent supports `steers_mid_turn` (Claude Code or Codex) accept a steer mid-turn.
+//! Only direct children whose agent supports `steers_mid_turn` accept a steer mid-turn.
 //! Every other target in a turn, or starting or stopping, gets the message in its inbox, delivered at its next idle
 //! point (`linked::inbox`).
 
+#[cfg(feature = "opencode")]
+#[path = "linked_steer/acp.rs"]
+mod acp;
 mod support;
 
 use nexus_workbench::event::{PermissionMode, Sender, SessionAgent, StoredEvent, TurnStatus, WbEvent};
@@ -270,6 +273,91 @@ async fn non_steering_children_and_running_peers_get_the_message_in_their_inbox(
     s.workbench.interrupt(&agy.id).expect("interrupt agy");
     s.workbench.interrupt(&nexus.id).expect("interrupt nexus");
     s.workbench.interrupt(&peer.id).expect("interrupt peer");
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[cfg(feature = "grok")]
+#[tokio::test]
+async fn a_running_grok_child_takes_its_inbox_message_after_its_turn() {
+    queued_acp_message(SessionAgent::Grok, "grok").await;
+}
+
+#[cfg(feature = "opencode")]
+#[tokio::test]
+async fn a_running_opencode_child_without_steering_takes_its_inbox_message_after_its_turn() {
+    queued_acp_message(SessionAgent::Opencode, "opencode").await;
+}
+
+#[cfg(any(feature = "grok", feature = "opencode"))]
+async fn queued_acp_message(agent: SessionAgent, name: &str) {
+    let s = setup(name, bounded());
+    s.host
+        .extra
+        .lock()
+        .expect("fixture environment")
+        .insert("FAKE_OPENCODE_NO_STEERING".into(), "1".into());
+    let parent = root(&s, new_root(&s.project, "Lead")).await;
+    let child = s
+        .workbench
+        .start_child(
+            &parent.id,
+            StartChild {
+                permission_mode: Some(PermissionMode::Default),
+                ..child(agent, "run ls")
+            },
+        )
+        .await
+        .expect("start ACP child");
+    let ask = approval(&s.workbench, &child.id).await;
+
+    let message = "Check the new branch";
+    let sent = s
+        .workbench
+        .message_session(&parent.id, &child.id, message)
+        .await
+        .expect("queue the message");
+    assert_eq!(sent.status, MessageStatus::Queued);
+    let message_id = sent.message_id.expect("inbox message id");
+    let events = s.workbench.events(&child.id, 0).expect("child events");
+    assert!(turn_ends(&events).is_empty());
+    assert_eq!(
+        users(&events),
+        [(
+            "run ls".into(),
+            Some(Sender::Session {
+                thread_id: parent.id.clone(),
+                title: parent.title.clone(),
+            }),
+        )]
+    );
+
+    s.workbench
+        .approve(
+            &child.id,
+            &ask,
+            nexus_workbench::event::Decision::Allow,
+            None,
+            None,
+            None,
+        )
+        .expect("let the first turn finish");
+    let events = answered(&s.workbench, &child.id, message).await;
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed, TurnStatus::Completed]);
+    let first_end = events
+        .iter()
+        .position(|row| matches!(row.event, WbEvent::TurnEnd { .. }))
+        .expect("first turn ended");
+    assert!(events[first_end + 1..].iter().any(|row| matches!(
+        &row.event,
+        WbEvent::User { text, from: Some(Sender::Session { thread_id, .. }), inbox_ids, .. }
+            if text.contains(message) && thread_id == &parent.id && inbox_ids == &[message_id]
+    )));
+    assert!(events[first_end + 1..].iter().any(|row| matches!(
+        &row.event,
+        WbEvent::Text { text, .. } if text.starts_with("You said: Messages from other sessions.")
+    )));
+
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

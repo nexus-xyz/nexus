@@ -66,7 +66,7 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   `OrgScopeEvent` (`Changed`, `Left`).
 - `src/workspace/overlay.rs`: the one `Option<Overlay>` for menus and dialogs.
 - `src/workspace/org_scope.rs`: the organization shown, and what resets when it changes (`leave_org`).
-- `src/pages/`: native Settings and account pages.
+- `crates/nexus-desktop-pages` (`crate::pages` in the app): native Settings and account pages.
 - `src/side/`: the side pane tools (browser, terminals, files, changes).
 - `src/web/`: the embedded browser (CEF).
 - `crates/nexus-desktop-services` (the crate `crate::services` names): code with no views. Config, HTTP, keychain, OS integrations.
@@ -78,6 +78,8 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   The app installs the store behind it (`services/ui_saved.rs`).
 - `crates/nexus-desktop-gateway` (`crate::gateway` and `crate::backend` in the app): Gateway calls and the events
   they send back.
+  `AccountGateway` (`account.rs`) is the signed-in account's handle. The app makes it in `workspace/gateway_access.rs`,
+  which also holds `AccountApp`, its calls that need app code.
 - `crates/nexus-client`: the typed Gateway client. Every `/v1/` path is named here.
 - `crates/nexus-desktop-sessions`: Code sessions (`code.rs`, `code_run.rs`, `machines.rs`, `cloud.rs` and more).
   `main.rs` re-exports each module at its old path (`crate::code`, `crate::code_run`, ...).

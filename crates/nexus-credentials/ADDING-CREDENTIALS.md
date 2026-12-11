@@ -36,9 +36,12 @@ A person can set `GH_TOKEN` or `GITHUB_TOKEN` in `agent.env` by hand. Desktop wr
 Desktop keeps the person's Gateway sign-in under the keychain service `xyz.nexus.desktop`, one entry per Gateway URL.
 On Linux it stays in the owner-only `vault.json`, unless `NEXUS_DESKTOP_LINUX_KEYRING` is on.
 Then it moves to the Secret Service, and the file is used only when no Secret Service answers.
+A locked keyring shows its unlock dialog; if the person leaves it locked, the sign-in is not saved to the file.
 A local agent gets the sign-in only when Gateway gives it no session token or agent tools token.
 With `NEXUS_DESKTOP_AGENT_EMPTY_CLI_CONFIG` on, a local coding agent's `NEXUS_CONFIG` points at an empty config.
 Then `nexus` run by the agent does not use the key that `nexus auth login` saved.
+`NEXUS_HOST_AGENT_EMPTY_CLI_CONFIG` does the same for agents that `nexus devices serve` or `nexus-host` on a person's own server starts.
+A cloud machine's agents already get a config that holds only the session's own key.
 With `NEXUS_DESKTOP_AGENT_SANDBOX` on, a local coding agent runs in a read sandbox.
 It cannot read `~/.nexus`, except `~/.nexus/pages`.
 On Linux it also cannot read Desktop's config folder. With the Secret Service in use, it cannot reach the session bus either.

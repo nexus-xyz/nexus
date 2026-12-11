@@ -266,6 +266,11 @@ pub enum Say {
         images: Vec<Image>,
         person: bool,
     },
+    /// A linked session's message or inbox nudge. Its refusal leaves the message in the inbox.
+    LinkedSteer {
+        seq: i64,
+        text: String,
+    },
     Interrupt {
         request: String,
     },
@@ -317,6 +322,23 @@ pub enum Say {
     },
 }
 
+/// Who supplied the input that must run in a reserved turn.
+#[derive(Debug, Clone, PartialEq)]
+pub enum QueuedTurn {
+    Person,
+    Notice(String),
+}
+
+impl QueuedTurn {
+    pub(crate) fn steer(person: bool, text: &str) -> Self {
+        if person {
+            Self::Person
+        } else {
+            Self::Notice(text.into())
+        }
+    }
+}
+
 /// What one line of the agent's output means for the session.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Out {
@@ -350,9 +372,12 @@ pub enum Out {
         usage: Usage,
         parent: Option<String>,
     },
-    /// A refused steer will run as another turn. Reserve its place before the active turn ends. `person`: the steer's
-    /// own (`Say::Steer`), so a notice's turn is never the person's.
-    TurnQueued { person: bool },
+    /// The input needs its own turn. Reserve it before the active turn ends.
+    TurnQueued(QueuedTurn),
+    /// The agent's admission decision for a linked steer. A read receipt can come later.
+    LinkedSteer { seq: i64, taken: bool },
+    /// The provider injected a notice into the running prompt.
+    NoticeInjected { text: String },
     /// The turn ended. `total_cost_usd` counts every turn of this process so far, when the agent reports it.
     Result {
         total_cost_usd: Option<f64>,
@@ -450,7 +475,10 @@ pub trait Protocol: Send {
     fn plan_version(&self) -> Option<&str> {
         None
     }
-    /// How long the agent may say nothing before [`Protocol::quiet`] runs. None: its silence means nothing now.
+    /// The live protocol's steering capability when it negotiates or selects one.
+    fn live_steering(&self) -> Option<bool> {
+        None
+    }
     fn quiet_after(&self) -> Option<std::time::Duration> {
         None
     }

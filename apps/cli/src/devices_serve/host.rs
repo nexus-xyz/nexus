@@ -19,7 +19,7 @@ use nexus_workbench::event::{SessionAgent, Usage};
 #[cfg(test)]
 use nexus_workbench::process::Spawn;
 use nexus_workbench::session_sync::{Backend, GatewayBackend};
-use nexus_workbench::{Emit, Host, Launch, LaunchRequest, ProcessEnd, accounts, nexus_runtime};
+use nexus_workbench::{Emit, Host, Launch, LaunchRequest, ProcessEnd, accounts, agent_cli_config, nexus_runtime};
 use serde_json::json;
 
 /// The agents' environment: this process's, with the `PATH` the person's login shell gives, so a service started at
@@ -75,6 +75,8 @@ pub struct ServeHost {
     /// False while the desktop app answers the phone on this computer.
     serving: AtomicBool,
     starts: Starts,
+    /// The agents' own empty CLI config, in `data`, with [`agent_cli_config::HOST_FLAG`] on.
+    empty_cli_config: bool,
 }
 
 impl ServeHost {
@@ -97,7 +99,15 @@ impl ServeHost {
             prices: Arc::default(),
             serving: AtomicBool::new(true),
             starts: Starts::Gateway,
+            empty_cli_config: agent_cli_config::host_enabled(),
         }
+    }
+
+    /// Gives the agents their own empty CLI config, or not, whatever [`agent_cli_config::HOST_FLAG`] says.
+    #[cfg(test)]
+    pub fn with_empty_cli_config(mut self, on: bool) -> ServeHost {
+        self.empty_cli_config = on;
+        self
     }
 
     /// Starts `program` as it is, with no Gateway session: what tests run.
@@ -208,7 +218,9 @@ impl Host for ServeHost {
         let prices = self.prices.clone();
         let starts = self.starts.clone();
         let program = self.find(request.agent, &request.cwd);
-        Box::pin(async move {
+        let empty_cli_config = self.empty_cli_config.then(|| self.data.join(agent_cli_config::DIR));
+        let agent_kind = request.agent;
+        let launched = async move {
             let agent = label(request.agent);
             if request.provider.is_some() {
                 return Err(nexus_workbench::provider::saved_provider_refusal(true));
@@ -299,6 +311,21 @@ impl Host for ServeHost {
                 },
             };
             start.run(placement, |_, _| {}).await
+        };
+        Box::pin(async move {
+            let mut launch = launched.await?;
+            // With the switch on, an agent's `nexus` does not use the CLI sign-in this service runs on; Nexus's own
+            // agent takes its conversation along, a file copy, so off the async workers.
+            if let Some(dir) = empty_cli_config {
+                launch = tokio::task::spawn_blocking(move || {
+                    let spawn = &mut launch.spawn;
+                    agent_cli_config::apply(&mut spawn.env, &spawn.args, agent_kind, Some(&dir));
+                    launch
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+            }
+            Ok(launch)
         })
     }
 
@@ -382,6 +409,12 @@ impl Machine for ServeMachine {
                 .await
                 .unwrap_or(false)
         })
+    }
+
+    /// A rate limit or a failed read is an error with its reason, never plans turned off.
+    fn subscriptions_check(&self) -> BoxFuture<'static, Result<bool, String>> {
+        let client = self.host.client.clone();
+        Box::pin(async move { nexus_client::agent_setup::subscriptions_allowed(&client).await })
     }
 
     #[cfg(test)]

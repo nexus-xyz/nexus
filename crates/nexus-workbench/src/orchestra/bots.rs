@@ -1,6 +1,7 @@
 //! The bot tools: `list_bots`, `create_bot`, `message_bot` and `start_worker`, over Gateway's `/v1/bots`, and
 //! `get_bots_policy` and `set_bots_policy`, over its `/v1/policies/bots`, with the app's sign-in
-//! ([`crate::Host::bots_gateway`]). Behind `NEXUS_BOTS` ([`crate::Config::bots`]), off by default.
+//! ([`crate::Host::bots_gateway`]). Offered when Gateway serves bots (`features.bots` in the person's account, [`served`]), or
+//! when `NEXUS_BOTS` forces them on or off ([`crate::Config::bots`]).
 //!
 //! A bot is an agent that sticks around: a name, a job, its memory and what wakes it. Bots are flat. A new bot belongs
 //! to the person or the company, never to the bot that asked for it, and the person approves every `create_bot` call
@@ -46,10 +47,22 @@ const TRUST_LEVELS: [&str; 4] = ["never", "ask_first", "replies", "trusted"];
 /// A bot's open workers unless its owner set another limit, as Gateway's default.
 const DEFAULT_MAX_WORKERS: u64 = 2;
 
-/// Whether the switch is on: `on`, `1` or `true`.
-pub fn enabled_by_env() -> bool {
-    std::env::var("NEXUS_BOTS")
-        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "on" | "1" | "true"))
+/// What `NEXUS_BOTS` says ([`nexus_client::bots::switch`]): Some(on) forces the bot tools on or off, None (unset)
+/// follows Gateway ([`served`]).
+pub fn switch_by_env() -> Option<bool> {
+    nexus_client::bots::switch(std::env::var(nexus_client::bots::SWITCH).ok().as_deref())
+}
+
+/// How long a session's start waits for the person's account before it reads bots as off.
+const ACCOUNT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether Gateway serves bots, by the person's account with the app's sign-in (`GET /v1/tenants/me`, whose
+/// `features` are whoami's, [`nexus_client::bots::served`]). Not whoami, which session sync asks. No answer in time, or
+/// an error: no.
+pub(crate) async fn served(gateway: &nexus_client::Client) -> bool {
+    tokio::time::timeout(ACCOUNT_TIMEOUT, gateway.get(nexus_client::account::TENANT))
+        .await
+        .is_ok_and(|answer| answer.is_ok_and(|me| nexus_client::bots::served(&me)))
 }
 
 pub(crate) fn definitions() -> Vec<Value> {
@@ -663,6 +676,33 @@ mod tests {
                 .contains("not available yet")
         );
         assert!(call_with(None, None, "start_session", None).await.is_none());
+        server.abort();
+    }
+
+    // NEXUS_BOTS unset: the bot tools follow Gateway, on only when the account says `features.bots: true`.
+    #[tokio::test]
+    async fn unset_the_tools_follow_the_gateway() {
+        for (features, wanted) in [
+            (json!({"wiki": false, "apps": false, "bots": true}), true),
+            // Gateway leaves `bots` out with bots off, as an older Gateway does.
+            (json!({"wiki": false, "apps": false}), false),
+        ] {
+            let me = json!({"tenant": {"id": "ten_1"}, "features": features});
+            let (url, server) = crate::agent_launch::tests::fake_gateway(move |path, _| match path {
+                "/v1/tenants/me" => (200, me.clone()),
+                _ => (404, json!({"error": {"code": "not_found", "message": "No"}})),
+            })
+            .await;
+            let client = nexus_client::Client::new(nexus_client::ClientOptions::new(&url));
+            assert_eq!(served(&client).await, wanted, "{features}");
+            server.abort();
+        }
+        let (url, server) = crate::agent_launch::tests::fake_gateway(|_, _| {
+            (500, json!({"error": {"code": "internal", "message": "No"}}))
+        })
+        .await;
+        let client = nexus_client::Client::new(nexus_client::ClientOptions::new(&url));
+        assert!(!served(&client).await, "an error reads as off");
         server.abort();
     }
 

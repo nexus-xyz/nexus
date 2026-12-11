@@ -333,6 +333,29 @@ impl SideChat {
                     )
                 })),
         );
+        // A queued message rewritten here: Save takes the place of Stop, Queue and Send, so the box has one primary, as
+        // the session's (`queued_edit.rs`).
+        let rewriting = self.rewrite.is_some();
+        let saving = self.rewrite.as_ref().is_some_and(|edit| edit.saving);
+        let save_enabled =
+            crate::workspace::queued_edit::can_save(&self.input.read(cx).value(), self.draft.all().count(), 0, saving);
+        let mut save = Some(crate::workspace::queued_edit::save_pill(
+            "side-queued-save",
+            save_enabled,
+            saving,
+            p,
+            cx.listener(|this, _, window, cx| this.save_rewrite(window, cx)),
+        ));
+        let head = crate::workspace::queued_edit::edit_head(
+            "side-queued-edit",
+            !minimal,
+            p,
+            cx.listener(|this, _, window, cx| {
+                if this.rewrite.as_ref().is_some_and(|edit| !edit.saving) {
+                    this.end_rewrite(false, window, cx);
+                }
+            }),
+        );
         let focused = self.input.focus_handle(cx).contains_focused(window, cx);
         // The sent message's files stay over the composer while they go up, as the session's (`render_uploading`).
         let uploading = self.uploading.as_ref().filter(|draft| !draft.is_empty());
@@ -341,6 +364,12 @@ impl SideChat {
         let shell = self
             .composer_keys(composer_shell(false, p), cx)
             .debug_selector(|| "side-chat-composer".into())
+            // The head of a rewrite: what the box holds and how to leave it. It opens and closes in height.
+            .child(motion::reveal(
+                "side-queued-edit-reveal",
+                rewriting,
+                rewriting.then_some(head),
+            ))
             // Stacked replies at the composer's top: they are part of the message being written (`replies_view.rs`).
             .children(self.render_reply_chips(p, cx))
             // The attachments open and close in height, as the session composer's.
@@ -401,9 +430,18 @@ impl SideChat {
                             .child(div().flex_1())
                             .children(self.render_dictation(p, cx))
                             .children(self.render_voice_button(p, cx))
-                            .child(toolbar_slot("side-stop-slot", busy, taken(&mut stop)))
-                            .child(toolbar_slot("side-queue-slot", busy && enabled, taken(&mut queue)))
-                            .child(toolbar_slot("side-send-slot", !busy || enabled, taken(&mut send))),
+                            .child(toolbar_slot("side-stop-slot", busy && !rewriting, taken(&mut stop)))
+                            .child(toolbar_slot(
+                                "side-queue-slot",
+                                busy && enabled && !rewriting,
+                                taken(&mut queue),
+                            ))
+                            .child(toolbar_slot(
+                                "side-send-slot",
+                                (!busy || enabled) && !rewriting,
+                                taken(&mut send),
+                            ))
+                            .child(toolbar_slot("side-save-slot", rewriting, taken_any(&mut save))),
                     )
             })
             // One line, as the session's: Attach, the text, then the buttons that act on it.
@@ -432,13 +470,18 @@ impl SideChat {
                                 // As the session's: Stop slides in as Send slides out (`toolbar_slot`), and once there
                                 // is a message, Queue (after the turn) and Send (into it now) stand beside Stop. At rest,
                                 // Send comes once there is something to send.
-                                .child(toolbar_slot("side-stop-slot", busy, taken(&mut stop)))
-                                .child(toolbar_slot("side-queue-slot", busy && enabled, taken(&mut queue)))
+                                .child(toolbar_slot("side-stop-slot", busy && !rewriting, taken(&mut stop)))
+                                .child(toolbar_slot(
+                                    "side-queue-slot",
+                                    busy && enabled && !rewriting,
+                                    taken(&mut queue),
+                                ))
                                 .child(toolbar_slot(
                                     "side-send-slot",
-                                    send_shown(busy, has_text, enabled),
+                                    send_shown(busy, has_text, enabled) && !rewriting,
                                     taken(&mut send),
-                                )),
+                                ))
+                                .child(toolbar_slot("side-save-slot", rewriting, taken_any(&mut save))),
                         ),
                 )
             })
@@ -497,6 +540,11 @@ fn taken(button: &mut Option<Stateful<Div>>) -> AnyElement {
     button
         .take()
         .map_or_else(|| div().into_any_element(), IntoElement::into_any_element)
+}
+
+/// The Save pill, which only one of the minimal line or the classic toolbar draws.
+fn taken_any(element: &mut Option<AnyElement>) -> AnyElement {
+    element.take().unwrap_or_else(|| div().into_any_element())
 }
 
 /// Whether the side chat's Send shows. At rest it comes once there is something to send, as the session's

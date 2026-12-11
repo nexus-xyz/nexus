@@ -26,7 +26,7 @@ use nexus_workbench::nexus_runtime;
 use nexus_workbench::process::{self, Shell};
 use nexus_workbench::provider::LocalProvidersOptIn;
 use nexus_workbench::session_scope::SessionScope;
-use nexus_workbench::{Emit, Host, Launch, LaunchRequest, ProcessEnd, accounts};
+use nexus_workbench::{Emit, Host, Launch, LaunchRequest, ProcessEnd, accounts, agent_cli_config};
 use serde_json::{Value, json};
 
 use crate::agent_files::AgentFiles;
@@ -310,6 +310,10 @@ pub struct HeadlessHost {
     on_server: bool,
     local_providers_opt_in: LocalProvidersOptIn,
     program_override: OnceLock<PathBuf>,
+    /// The agents' own empty CLI config, in `data`: on a server with [`agent_cli_config::HOST_FLAG`] on, on the app's
+    /// service with the app's [`agent_cli_config::FLAG`]. Never on a cloud machine, whose agents' `NEXUS_CONFIG`
+    /// already names a config of the session's own ([`AgentFiles::nexus_cli`]).
+    empty_cli_config: bool,
 }
 
 /// One Gateway sign-in.
@@ -425,7 +429,19 @@ impl HeadlessHost {
             on_server,
             local_providers_opt_in,
             program_override: OnceLock::new(),
+            empty_cli_config: if on_server {
+                agent_cli_config::host_enabled()
+            } else {
+                agent_cli_config::enabled()
+            },
         }
+    }
+
+    /// Gives the agents their own empty CLI config, or not, whatever the switches say.
+    #[cfg(test)]
+    pub(crate) fn with_empty_cli_config(mut self, on: bool) -> HeadlessHost {
+        self.empty_cli_config = on;
+        self
     }
 
     pub(crate) fn history_inputs(&self) -> Option<(Arc<AgentFiles>, HistorySecrets)> {
@@ -808,7 +824,10 @@ impl Host for HeadlessHost {
         let program_override = self.program_override.get().cloned();
         let owner_sign_in = self.sign_in.clone();
         let local_providers_opt_in = self.local_providers_opt_in.clone();
-        Box::pin(async move {
+        let cloud_machine = cloud_tools.is_some() || runners.as_ref().is_some_and(|runners| runners.is_cloud_machine());
+        let empty_cli_config = (self.empty_cli_config && !cloud_machine).then(|| self.data.join(agent_cli_config::DIR));
+        let agent_kind = request.agent;
+        let launched = async move {
             let local = sign_in.local_launch(&request, on_server, &local_providers_opt_in);
             let SignIn {
                 client,
@@ -1042,8 +1061,8 @@ impl Host for HeadlessHost {
             // On a cloud machine, the agent's `nexus` CLI and the built-in tools run on the agent's tools key where Gateway
             // offers one: the machine's own key otherwise. The built-in server still makes the session's connector link
             // with the machine's key, which it reads from the host's credentials (`nexus_client::machine_key`). With the
-            // app's tools (the app's service, a person's own server), the built-in server runs on it too, and this
-            // host's socket makes its connector link with this host's key (`app_relay::AppRelay::make_links_with`).
+            // app's tools (the app's service, a person's own server), the built-in server runs on it too, and the tools
+            // key makes its own connector link.
             let app_builtin = offers_tools && app_tools.as_ref().is_some_and(|tools| tools.relay.is_some());
             let tools = if (cloud_tools.is_some() && app_tools.is_none()) || app_builtin {
                 agent_tools_key_for(
@@ -1183,6 +1202,21 @@ impl Host for HeadlessHost {
                     }
                 })
                 .await
+        };
+        Box::pin(async move {
+            let mut launch = launched.await?;
+            // With the switch on, an agent's `nexus` does not use a sign-in saved on this computer; Nexus's own agent
+            // takes its conversation along, a file copy, so off the async workers.
+            if let Some(dir) = empty_cli_config {
+                launch = tokio::task::spawn_blocking(move || {
+                    let spawn = &mut launch.spawn;
+                    agent_cli_config::apply(&mut spawn.env, &spawn.args, agent_kind, Some(&dir));
+                    launch
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+            }
+            Ok(launch)
         })
     }
 
@@ -1359,6 +1393,10 @@ fn host_binary() -> String {
 #[cfg(test)]
 #[path = "gateway_tools_key_tests.rs"]
 mod tools_key_tests;
+
+#[cfg(test)]
+#[path = "gateway_cli_config_tests.rs"]
+mod cli_config_tests;
 
 #[cfg(test)]
 mod tests {

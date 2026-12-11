@@ -451,6 +451,60 @@ async fn f7_failed_start_ends_the_wait() {
     }
 }
 
+#[tokio::test]
+async fn linked_results_do_not_repeat_after_a_steered_parent_restarts() {
+    let limits = Limits {
+        max_depth: Some(2),
+        ..bounded()
+    };
+    let s = setup("steered-parent-results-restart", limits);
+    s.host
+        .extra
+        .lock()
+        .expect("fixture environment")
+        .insert("FAKE_CLAUDE_NO_RESULT_BATCH_ECHO".into(), "1".into());
+    let lead = root(&s, new_root(&s.project, "Coordinate the fix")).await;
+    let parent = start(&s, &lead.id, SessionAgent::Claude, "Parent", "slow Check the plan").await;
+    wait_for(&s.workbench, &parent.id, |events| {
+        events.iter().any(|event| matches!(&event.event, WbEvent::Text { .. }))
+    })
+    .await;
+    let steer = s
+        .workbench
+        .message_session(&lead.id, &parent.id, "Continue with the next step")
+        .await
+        .expect("steer parent");
+    assert_eq!(steer.status, nexus_workbench::MessageStatus::Steered);
+    wait_for(&s.workbench, &parent.id, |events| {
+        turn_ends(events) == [TurnStatus::Completed]
+    })
+    .await;
+
+    let child = start(&s, &parent.id, SessionAgent::Claude, "Builder", "Build it").await;
+    let events = wait_for(&s.workbench, &parent.id, |events| {
+        turn_ends(events) == [TurnStatus::Completed; 2]
+    })
+    .await;
+    let batch = events
+        .iter()
+        .find(|e| matches!(&e.event, WbEvent::User { text, .. } if text.starts_with(RESULTS_HEADER)))
+        .expect("results batch");
+    assert!(
+        !reads(&events).contains(&batch.seq),
+        "only the completed turn confirms the batch"
+    );
+    s.workbench.shutdown().await;
+
+    let workbench = reopen(&s, limits);
+    assert!(
+        !has_result(&workbench, &parent.id, &child.id),
+        "the completed batch must stay read after restart"
+    );
+    assert_eq!(thread(&workbench, &parent.id).pending_results, 0);
+    workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// Nexus closes after a wait carried a result its agent never read. At the next
 /// launch the result is pending again, with nothing on its way, and goes with the person's next message.
 #[tokio::test]

@@ -30,7 +30,7 @@ One struct that owns everything causes four kinds of bugs.
 
 Some code already follows the target shape.
 
-- `src/pages/` and `src/side/` hold self-contained views. They never add fields to `Workspace`.
+- `crates/nexus-desktop-pages/` and `src/side/` hold self-contained views. They never add fields to `Workspace`.
 - `src/workspace/overlay.rs` keeps the open menu or dialog in one `Option<Overlay>`.
   Esc closes every overlay through one path.
 
@@ -198,6 +198,11 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
      `machines`, `cloud`, `outside`, `pr_watch`, `pull_page`, `app_socket`, `service` and `code_media`. They import
      each other, so they move as one crate. `main.rs` re-exports each at its old path. The app reaches back only
      through function hooks it sets at start (`code_run::app_hooks`). It builds `NEXUS_HOST_VERSION` itself.
+   - `nexus-desktop-pages` (`crates/nexus-desktop-pages`): done. Settings, Overview, Usage and the pull request
+     page. `main.rs` names it `crate::pages`. Its own `agent`, `agents`, `cloud`, `keep_awake`, `mcp` and `ui` modules
+     shadow the app's names for those crates, so it names them in full. Settings › Privacy reads the Settings
+     navigation's resolver through a hook the app sets at start (`pages::install_settings_resolver`). Test helpers the
+     app's tests use sit behind its `test-support` feature.
 5. The binary keeps `main`, the windows, the tray and the thin `Workspace` shell.
 
 How each move ships:
