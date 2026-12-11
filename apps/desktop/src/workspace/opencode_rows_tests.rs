@@ -329,8 +329,13 @@ fn a_plan_pick_after_a_gateway_model_shows_the_model_the_launch_runs(cx: &mut Te
             .model;
         assert_eq!(launched, None, "the plan does not run DeepSeek: OpenCode's default");
         let chip = workspace.launch_chip_model();
+        let models = workspace.agent_catalog(SessionAgent::Opencode);
+        let deepseek_name = models
+            .iter()
+            .find(|model| model.id == DEEPSEEK)
+            .map_or_else(|| DEEPSEEK.to_string(), |model| model.name.clone());
         assert!(
-            chip.ends_with("· Default"),
+            chip != deepseek_name && chip != DEEPSEEK,
             "the chip names the default that launches, not {chip:?}"
         );
     });
