@@ -855,6 +855,7 @@ impl Store {
              end;",
         )
         .map_err(sql)?;
+        db.execute_batch(linked_reports::WATCH_TURNS_INDEX).map_err(sql)?;
         db.execute_batch(NAME_INDEX).map_err(sql)?;
         // Older workbenches could archive an idle-reaped session without clearing its mark.
         db.execute(
@@ -2847,6 +2848,50 @@ mod tests {
                 "session messages fall back to the full event log: {plan}"
             );
         }
+        for query in [
+            linked_reports::ARMED_PARENTS_WITH_RESULTS,
+            linked_reports::WATCH_CHAIN_AFTER,
+            linked_reports::UNREAD_WATCH_ENDS,
+        ] {
+            let plan = plan(query)?;
+            assert!(
+                plan.contains("SEARCH n USING COVERING INDEX events_watch_turns"),
+                "watch turns fall back to the full event log: {plan}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn armed_parent_discovery_finds_a_completed_watch_after_a_receipt() -> Result<()> {
+        let store = Store::in_memory()?;
+        store.insert_thread(&record("parent", "scope"))?;
+        let mut child = record("child", "scope");
+        child.summary.parent_thread_id = Some("parent".into());
+        child.delivered_seq = 1;
+        store.insert_thread(&child)?;
+        assert!(store.arm_result_resume("parent")?);
+        let reader = store.reader();
+        let end = |id: &str| WbEvent::TurnEnd {
+            turn_id: id.into(),
+            status: crate::event::TurnStatus::Completed,
+            cost_usd: None,
+            duration_ms: 0,
+            error: None,
+            cursor: None,
+        };
+        store.append("child", 1, &end("first"))?;
+        store.append(
+            "child",
+            2,
+            &WbEvent::WatchTurn {
+                turn_id: "watch".into(),
+                chain_after: 0,
+            },
+        )?;
+        assert!(reader.armed_parents_with_results("scope")?.is_empty());
+        store.append("child", 3, &end("watch"))?;
+        assert_eq!(reader.armed_parents_with_results("scope")?, ["parent"]);
         Ok(())
     }
 

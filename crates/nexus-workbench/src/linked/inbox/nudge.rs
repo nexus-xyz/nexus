@@ -39,6 +39,7 @@ impl Workbench {
             if state.done
                 || state.stop.is_some()
                 || state.paused
+                || state.steered_notices.holds()
                 || state.turns.is_empty()
                 || state.blocks_linked_steer()
             {

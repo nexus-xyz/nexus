@@ -45,6 +45,7 @@ pub mod error;
 pub mod exports;
 pub mod host_redaction;
 pub mod images;
+pub mod instructions;
 pub mod jobs;
 pub mod json;
 pub mod local_review;
