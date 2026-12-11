@@ -9,7 +9,25 @@ pub(crate) struct LinkedReport {
     pub text: String,
 }
 
-pub(super) const ARMED_PARENTS_WITH_RESULTS: &str = "select p.id from threads p
+macro_rules! watch_turn {
+    ($body:literal) => {
+        concat!(
+            "case when json_valid(",
+            $body,
+            ") then json_extract(",
+            $body,
+            ", '$.kind') = 'watchTurn' end"
+        )
+    };
+}
+
+pub(super) const WATCH_TURNS_INDEX: &str = concat!(
+    "create index if not exists events_watch_turns on events (thread_id, seq, body) where ",
+    watch_turn!("body"),
+);
+
+pub(super) const ARMED_PARENTS_WITH_RESULTS: &str = concat!(
+    "select p.id from threads p
 where p.scope = ?1 and p.idle_reaped = 1 and p.archived = 0 and p.halt is null
   and exists (
     select 1 from threads c where c.parent_thread_id = p.id and (
@@ -22,9 +40,14 @@ where p.scope = ?1 and p.idle_reaped = 1 and p.archived = 0 and p.halt is null
             select 1 from events m
             where m.thread_id = c.id and m.seq > c.delivered_seq
               and case when json_valid(m.body) then
-                  json_extract(m.body, '$.kind') = 'watchTurn'
-                  or (json_extract(m.body, '$.kind') = 'user' and json_extract(m.body, '$.from.kind') = 'session')
+                  json_extract(m.body, '$.kind') = 'user' and json_extract(m.body, '$.from.kind') = 'session'
               end
+          )
+          or exists (
+            select 1 from events n
+            where n.thread_id = c.id and n.seq > c.delivered_seq and ",
+    watch_turn!("n.body"),
+    "
           ))
         and exists (
           select 1 from events e where e.thread_id = c.id and e.seq > c.delivered_seq
@@ -32,7 +55,25 @@ where p.scope = ?1 and p.idle_reaped = 1 and p.archived = 0 and p.halt is null
         )
       )
     )
-  )";
+  )"
+);
+
+pub(super) const IS_WATCH_TURN: &str = concat!(
+    "select exists (
+        select 1 from events n join events e on e.thread_id = n.thread_id and e.seq = ?3
+        where n.thread_id = ?1 and n.seq > ?2 and n.seq < ?3
+          and ",
+    watch_turn!("n.body"),
+    "
+          and case when json_valid(n.body) and json_valid(e.body) then
+              json_extract(n.body, '$.turnId') = json_extract(e.body, '$.turnId')
+          end
+          and not exists (
+              select 1 from events r where r.thread_id = n.thread_id and r.seq > ?2 and r.seq < ?3
+                and case when json_valid(r.body) then json_extract(r.body, '$.kind') end in ('revert', 'rewind')
+          )
+    )",
+);
 
 pub(super) const HAS_PARENT_MESSAGE: &str = "with recursive parents(id, until) as (
     values (?2, 9223372036854775807)
@@ -96,23 +137,10 @@ impl Reader {
 
     pub(crate) fn is_watch_turn(&self, child: &str, after: i64, end: i64) -> Result<bool> {
         self.with(|db| {
-            db.prepare_cached(
-                "select exists (
-                    select 1 from events m join events e on e.thread_id = m.thread_id and e.seq = ?3
-                    where m.thread_id = ?1 and m.seq > ?2 and m.seq < ?3
-                      and case when json_valid(m.body) and json_valid(e.body) then
-                          json_extract(m.body, '$.kind') = 'watchTurn'
-                          and json_extract(m.body, '$.turnId') = json_extract(e.body, '$.turnId')
-                      end
-                      and not exists (
-                          select 1 from events r where r.thread_id = m.thread_id and r.seq > ?2 and r.seq < ?3
-                            and case when json_valid(r.body) then json_extract(r.body, '$.kind') end in ('revert', 'rewind')
-                      )
-                )",
-            )
-            .map_err(sql)?
-            .query_row(params![child, after, end], |row| row.get(0))
-            .map_err(sql)
+            db.prepare_cached(IS_WATCH_TURN)
+                .map_err(sql)?
+                .query_row(params![child, after, end], |row| row.get(0))
+                .map_err(sql)
         })
     }
 

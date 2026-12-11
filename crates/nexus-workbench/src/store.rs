@@ -855,6 +855,7 @@ impl Store {
              end;",
         )
         .map_err(sql)?;
+        db.execute_batch(linked_reports::WATCH_TURNS_INDEX).map_err(sql)?;
         db.execute_batch(NAME_INDEX).map_err(sql)?;
         // Older workbenches could archive an idle-reaped session without clearing its mark.
         db.execute(
@@ -2845,6 +2846,16 @@ mod tests {
             assert!(
                 plan.contains("SEARCH m USING COVERING INDEX events_session_messages"),
                 "session messages fall back to the full event log: {plan}"
+            );
+        }
+        for query in [
+            linked_reports::ARMED_PARENTS_WITH_RESULTS,
+            linked_reports::IS_WATCH_TURN,
+        ] {
+            let plan = plan(query)?;
+            assert!(
+                plan.contains("SEARCH n USING COVERING INDEX events_watch_turns"),
+                "watch turns fall back to the full event log: {plan}"
             );
         }
         Ok(())
