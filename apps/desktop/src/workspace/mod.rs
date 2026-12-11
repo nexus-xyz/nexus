@@ -3364,7 +3364,7 @@ impl Render for Workspace {
             .children(self.groups.new_project.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.groups.import_sheet.as_ref().map(|(sheet, _)| sheet.clone()))
             .children(self.render_gateway_delete(palette, window, cx))
-            .children(self.render_clone_here())
+            .children(project_clone_here::CloneHere::render(self))
             .children(self.render_missing_dialog(palette, cx))
             .children(self.render_chat_share(cx))
             .children(self.render_library_dialog(cx))

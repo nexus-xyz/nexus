@@ -287,7 +287,7 @@ impl Here {
         let name = mode.name_of(&project);
         let here = Here::of(workspace, row, Some(id), cx);
         match here.folder {
-            None => workspace.open_clone_here(&project, name, None, window, cx),
+            None => super::project_clone_here::CloneHere::open(workspace, &project, name, None, window, cx),
             Some(folder) => {
                 let missing: Vec<String> = here
                     .repos
@@ -295,7 +295,9 @@ impl Here {
                     .filter(|repo| !repo.cloned)
                     .map(|repo| repo.full_name.clone())
                     .collect();
-                workspace.open_clone_missing(&project, name, folder, &missing, window, cx);
+                super::project_clone_here::CloneHere::open_missing(
+                    workspace, &project, name, folder, &missing, window, cx,
+                );
             }
         }
     }

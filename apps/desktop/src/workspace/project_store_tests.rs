@@ -480,7 +480,7 @@ fn a_clone_that_only_shares_a_repository_is_not_the_project_s_copy(cx: &mut Test
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.groups.clone_here = None;
         workspace.groups.link_next_added = Some("web".into());
-        workspace.link_cloned_here("l-made", cx);
+        crate::workspace::project_clone_here::CloneHere::link(workspace, "l-made", cx);
         workspace.projects.push(folder("l-made", None, false));
         cx.notify();
     });

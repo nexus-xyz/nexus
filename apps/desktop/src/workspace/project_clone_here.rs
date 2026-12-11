@@ -360,15 +360,15 @@ pub(super) struct CloneHere {
     _events: Subscription,
 }
 
-impl Workspace {
+impl CloneHere {
     /// A Gateway project's "+" with no folder of its own here: ask to set it up (design C1).
-    pub(super) fn open_clone_here(
-        &mut self,
+    pub(super) fn open(
+        workspace: &mut Workspace,
         project: &crate::models::project_store::ProjectSummary,
         name: String,
         cloud_repo: Option<crate::cloud::CloudRepo>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workspace>,
     ) {
         let repos = project
             .repos
@@ -377,18 +377,18 @@ impl Workspace {
             .collect();
         let id = project.id.clone();
         let dialog = cx.new(|cx| CloneHereDialog::new(id, name, repos, cx));
-        self.show_clone_here(dialog, cloud_repo, false, window, cx);
+        CloneHere::show(workspace, dialog, cloud_repo, false, window, cx);
     }
 
     /// Clone `missing` (`owner/name`) of Gateway project `project` into its folder here, `folder`.
-    pub(super) fn open_clone_missing(
-        &mut self,
+    pub(super) fn open_missing(
+        workspace: &mut Workspace,
         project: &crate::models::project_store::ProjectSummary,
         name: String,
         folder: PathBuf,
         missing: &[String],
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workspace>,
     ) {
         let repos = project
             .repos
@@ -403,16 +403,16 @@ impl Workspace {
             dialog.fill_in = true;
             dialog
         });
-        self.show_clone_here(dialog, None, true, window, cx);
+        CloneHere::show(workspace, dialog, None, true, window, cx);
     }
 
-    fn show_clone_here(
-        &mut self,
+    fn show(
+        workspace: &mut Workspace,
         dialog: Entity<CloneHereDialog>,
         cloud_repo: Option<crate::cloud::CloudRepo>,
         fill_in: bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workspace>,
     ) {
         let events = cx.subscribe_in(&dialog, window, |this, dialog, event: &CloneHereEvent, window, cx| {
             match event {
@@ -425,11 +425,11 @@ impl Workspace {
                 CloneHereEvent::Ready(_) if this.groups.clone_here.as_ref().is_some_and(|here| here.fill_in) => {
                     this.groups.clone_here = None;
                 }
-                CloneHereEvent::Ready(folder) => this.add_cloned_here(dialog, folder, cx),
+                CloneHereEvent::Ready(folder) => CloneHere::add_cloned(this, dialog, folder, cx),
             }
             cx.notify();
         });
-        self.groups.clone_here = Some(CloneHere {
+        workspace.groups.clone_here = Some(CloneHere {
             dialog,
             cloud_repo,
             fill_in,
@@ -439,12 +439,17 @@ impl Workspace {
     }
 
     /// The repositories are in `folder`: it becomes a Code project, put in the Gateway project once the runner says
-    /// its id (`link_cloned_here`), and New session opens in it.
-    fn add_cloned_here(&mut self, dialog: &Entity<CloneHereDialog>, folder: &std::path::Path, cx: &mut Context<Self>) {
-        let refused: Option<SharedString> = if !self.project_scope_ready(cx) {
+    /// its id (`CloneHere::link`), and New session opens in it.
+    fn add_cloned(
+        workspace: &mut Workspace,
+        dialog: &Entity<CloneHereDialog>,
+        folder: &std::path::Path,
+        cx: &mut Context<Workspace>,
+    ) {
+        let refused: Option<SharedString> = if !workspace.project_scope_ready(cx) {
             Some("Wait for the workspace to open, then try again.".into())
-        } else if self.runner.is_none() {
-            Some(self.read_only_note())
+        } else if workspace.runner.is_none() {
+            Some(workspace.read_only_note())
         } else {
             None
         };
@@ -453,26 +458,28 @@ impl Workspace {
             return;
         }
         let project = dialog.read(cx).project_id.clone();
-        if let Some(runner) = &self.runner {
+        if let Some(runner) = &workspace.runner {
             runner.add_project(folder.to_path_buf(), Some(cx.entity_id()));
         }
-        self.groups.link_next_added = Some(project);
-        self.groups.clone_here = None;
+        workspace.groups.link_next_added = Some(project);
+        workspace.groups.clone_here = None;
     }
 
     /// A project added here: when it is the folder a set-up dialog made, it is that Gateway project's copy.
-    pub(super) fn link_cloned_here(&mut self, local: &str, cx: &mut Context<Self>) {
-        let Some(project) = self.groups.link_next_added.take() else {
+    pub(super) fn link(workspace: &mut Workspace, local: &str, cx: &mut Context<Workspace>) {
+        let Some(project) = workspace.groups.link_next_added.take() else {
             return;
         };
         // One copy per project here: a folder Change… replaced leaves the project.
-        self.groups.groups.replace_gateway_link(local, &project);
-        self.save_groups();
-        self.link_project_folders(cx);
+        workspace.groups.groups.replace_gateway_link(local, &project);
+        workspace.save_groups();
+        workspace.link_project_folders(cx);
     }
 
-    pub(super) fn render_clone_here(&self) -> Option<AnyElement> {
-        self.groups
+    /// The open dialog, drawn over the window.
+    pub(super) fn render(workspace: &Workspace) -> Option<AnyElement> {
+        workspace
+            .groups
             .clone_here
             .as_ref()
             .map(|here| here.dialog.clone().into_any_element())
