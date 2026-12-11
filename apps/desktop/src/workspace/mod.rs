@@ -250,7 +250,6 @@ mod picker_navigation;
 mod place_links;
 mod plans_off;
 mod project_clone_here;
-mod project_settings_here;
 #[cfg(test)]
 mod project_clone_here_tests;
 mod project_delete;
@@ -260,6 +259,7 @@ mod project_match;
 mod project_memory_menu;
 mod project_menu;
 mod project_menu_github;
+mod project_settings_here;
 mod project_trust_menu;
 mod prompt_history;
 mod pull_card;

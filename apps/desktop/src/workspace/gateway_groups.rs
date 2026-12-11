@@ -328,9 +328,12 @@ impl<'a> GatewayGroups<'a> {
 
     /// Whether a folder here was in Gateway project `id`, listed or left.
     pub(super) fn has_folder_here(&self, id: &str) -> bool {
-        self.projects.iter().filter(|project| project.machine.is_none()).any(|project| {
-            self.owner(project).as_deref() == Some(id)
-                || self.left_owner(project).is_some_and(|left| left.project.id == id)
-        })
+        self.projects
+            .iter()
+            .filter(|project| project.machine.is_none())
+            .any(|project| {
+                self.owner(project).as_deref() == Some(id)
+                    || self.left_owner(project).is_some_and(|left| left.project.id == id)
+            })
     }
 }

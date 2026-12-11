@@ -34,7 +34,8 @@ pub fn addable<'a>(linked: &'a [LinkedRepo], project: &ProjectSummary) -> Vec<&'
         .iter()
         .filter(|repo| {
             !project.repos.iter().any(|has| {
-                has.repo_key.as_deref() == Some(repo.key.as_str()) || has.full_name.eq_ignore_ascii_case(&repo.full_name)
+                has.repo_key.as_deref() == Some(repo.key.as_str())
+                    || has.full_name.eq_ignore_ascii_case(&repo.full_name)
             })
         })
         .collect()
@@ -70,7 +71,14 @@ impl ProjectsMode {
     /// Put linked repository `repo` in project `id` (`project`, its name, for the lines).
     pub fn add_repo(&mut self, id: &str, project: &str, repo: &LinkedRepo, cx: &mut Context<Self>) {
         let path = nexus_client::projects::repo(id, &repo.key);
-        self.change_repo(id, project, Verb::Put, path, RepoChange::Adding(repo.full_name.clone()), cx);
+        self.change_repo(
+            id,
+            project,
+            Verb::Put,
+            path,
+            RepoChange::Adding(repo.full_name.clone()),
+            cx,
+        );
     }
 
     /// Take `repo` out of project `id`.
@@ -79,7 +87,14 @@ impl ProjectsMode {
             return;
         };
         let path = nexus_client::projects::repo(id, key);
-        self.change_repo(id, project, Verb::Delete, path, RepoChange::Removing(repo.full_name.clone()), cx);
+        self.change_repo(
+            id,
+            project,
+            Verb::Delete,
+            path,
+            RepoChange::Removing(repo.full_name.clone()),
+            cx,
+        );
     }
 
     fn change_repo(

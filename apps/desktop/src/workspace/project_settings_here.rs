@@ -88,27 +88,29 @@ pub(super) fn repos_in(
         .collect()
 }
 
-impl Workspace {
-    /// The copies here of the page's project: Gateway project `gateway`'s own folder, else local project `row`.
-    fn here_locals(&self, row: &str, gateway: Option<&str>) -> Vec<String> {
-        match gateway {
-            Some(id) => self
-                .projects
-                .iter()
-                .filter(|project| project.machine.is_none())
-                .filter(|project| self.groups.groups.gateway_link(&project.id) == Some(id))
-                .map(|project| project.id.clone())
-                .collect(),
-            None => vec![row.to_string()],
-        }
+/// The copies here of the page's project: Gateway project `gateway`'s own folder, else local project `row`.
+fn locals_of(workspace: &Workspace, row: &str, gateway: Option<&str>) -> Vec<String> {
+    match gateway {
+        Some(id) => workspace
+            .projects
+            .iter()
+            .filter(|project| project.machine.is_none())
+            .filter(|project| workspace.groups.groups.gateway_link(&project.id) == Some(id))
+            .map(|project| project.id.clone())
+            .collect(),
+        None => vec![row.to_string()],
     }
+}
 
+/// The page reads and changes this computer's settings through these. They take the window explicitly: the state
+/// they touch (projects, groups, trust) is the window's.
+impl Here {
     /// This computer's settings for the page's project.
-    pub(super) fn here(&self, row: &str, gateway: Option<&str>, cx: &App) -> Here {
-        let locals = self.here_locals(row, gateway);
+    pub(super) fn of(workspace: &Workspace, row: &str, gateway: Option<&str>, cx: &App) -> Here {
+        let locals = locals_of(workspace, row, gateway);
         let first = locals.first();
-        let folder = first.and_then(|id| self.code.as_ref()?.project_folder(id).ok());
-        let trust = &self.claude_trust;
+        let folder = first.and_then(|id| workspace.code.as_ref()?.project_folder(id).ok());
+        let trust = &workspace.claude_trust;
         let trusted = (!locals.is_empty())
             .then(|| {
                 locals
@@ -129,7 +131,7 @@ impl Workspace {
         };
         match gateway {
             Some(id) => {
-                let mode = self.org_scope.projects_mode.read(cx);
+                let mode = workspace.org_scope.projects_mode.read(cx);
                 let project = mode
                     .gateway_projects()
                     .and_then(|listed| listed.projects.iter().find(|project| project.id == id));
@@ -143,7 +145,7 @@ impl Workspace {
                     })
                     .unwrap_or_default();
                 let folder_key = first
-                    .and_then(|local| self.projects.iter().find(|project| &project.id == local))
+                    .and_then(|local| workspace.projects.iter().find(|project| &project.id == local))
                     .and_then(|project| remotes_key(&project.remotes));
                 here.repos = repos_in(here.folder.as_deref(), folder_key.as_deref(), &repos);
                 let status = mode
@@ -152,14 +154,14 @@ impl Workspace {
                     .or_else(|| project.and_then(|project| project.setup));
                 let blocked = cloud_blocked(mode.offline(), status);
                 here.runs = Some(RunsHere {
-                    cloud: blocked.is_none() && !self.groups.groups.runs_here(id),
+                    cloud: blocked.is_none() && !workspace.groups.groups.runs_here(id),
                     blocked,
                 });
-                here.pinned = self.groups.groups.gateway_pin(id).unwrap_or(false);
-                here.hidden = Some(self.groups.groups.gateway_hidden(id));
+                here.pinned = workspace.groups.groups.gateway_pin(id).unwrap_or(false);
+                here.hidden = Some(workspace.groups.groups.gateway_hidden(id));
             }
             None => {
-                here.pinned = self
+                here.pinned = workspace
                     .projects
                     .iter()
                     .find(|project| project.id == row)
@@ -170,57 +172,75 @@ impl Workspace {
     }
 
     /// Read trust and memory for the page's project, as This computer opens.
-    pub(super) fn read_here(&mut self, row: &str, gateway: Option<&str>, cx: &mut Context<Self>) {
-        for id in self.here_locals(row, gateway) {
-            self.read_project_trust(id.clone(), cx);
-            self.read_project_memory(&id, cx);
+    pub(super) fn read(workspace: &mut Workspace, row: &str, gateway: Option<&str>, cx: &mut Context<Workspace>) {
+        for id in locals_of(workspace, row, gateway) {
+            workspace.read_project_trust(id.clone(), cx);
+            workspace.read_project_memory(&id, cx);
         }
     }
 
-    pub(super) fn set_here_trust(&mut self, row: &str, gateway: Option<&str>, trusted: bool, cx: &mut Context<Self>) {
-        let locals = self.here_locals(row, gateway);
-        if locals.iter().any(|id| self.claude_trust.saving.contains(id)) {
+    pub(super) fn set_trust(
+        workspace: &mut Workspace,
+        row: &str,
+        gateway: Option<&str>,
+        trusted: bool,
+        cx: &mut Context<Workspace>,
+    ) {
+        let locals = locals_of(workspace, row, gateway);
+        if locals.iter().any(|id| workspace.claude_trust.saving.contains(id)) {
             return;
         }
         let targets: Vec<_> = locals
             .iter()
-            .filter_map(|id| self.runs(id).map(|runs| (id.clone(), runs)))
+            .filter_map(|id| workspace.runs(id).map(|runs| (id.clone(), runs)))
             .collect();
         if targets.len() != locals.len() || targets.is_empty() {
-            self.refuse_read_only(cx);
+            workspace.refuse_read_only(cx);
             cx.notify();
             return;
         }
-        self.save_project_trust(targets, trusted, false, cx);
+        workspace.save_project_trust(targets, trusted, false, cx);
         cx.notify();
     }
 
-    pub(super) fn set_here_memory(&mut self, row: &str, gateway: Option<&str>, sharing: Sharing, cx: &mut Context<Self>) {
-        let locals = self.here_locals(row, gateway);
-        self.save_project_memory(&locals, sharing, cx);
+    pub(super) fn set_memory(
+        workspace: &mut Workspace,
+        row: &str,
+        gateway: Option<&str>,
+        sharing: Sharing,
+        cx: &mut Context<Workspace>,
+    ) {
+        let locals = locals_of(workspace, row, gateway);
+        workspace.save_project_memory(&locals, sharing, cx);
     }
 
     /// New sessions of Gateway project `id` run in the cloud (`cloud`) or here.
-    pub(super) fn set_here_runs(&mut self, id: &str, cloud: bool, cx: &mut Context<Self>) {
-        if self.groups.groups.set_runs_here(id, !cloud) {
-            self.save_groups();
+    pub(super) fn set_runs(workspace: &mut Workspace, id: &str, cloud: bool, cx: &mut Context<Workspace>) {
+        if workspace.groups.groups.set_runs_here(id, !cloud) {
+            workspace.save_groups();
         }
         cx.notify();
     }
 
-    pub(super) fn set_here_pinned(&mut self, row: &str, gateway: Option<&str>, pinned: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_pinned(
+        workspace: &mut Workspace,
+        row: &str,
+        gateway: Option<&str>,
+        pinned: bool,
+        cx: &mut Context<Workspace>,
+    ) {
         match gateway {
-            Some(id) => self.pin_gateway_project(id, pinned, cx),
-            None => self.update_project(row.to_string(), Some(pinned), None, cx),
+            Some(id) => workspace.pin_gateway_project(id, pinned, cx),
+            None => workspace.update_project(row.to_string(), Some(pinned), None, cx),
         }
     }
 
     /// Show the folder in the system's file manager.
-    pub(super) fn reveal_here(&self, row: &str, gateway: Option<&str>, cx: &App) {
-        let locals = self.here_locals(row, gateway);
+    pub(super) fn reveal(workspace: &Workspace, row: &str, gateway: Option<&str>, cx: &App) {
+        let locals = locals_of(workspace, row, gateway);
         if let Some(folder) = locals
             .first()
-            .and_then(|id| self.code.as_ref()?.project_folder(id).ok())
+            .and_then(|id| workspace.code.as_ref()?.project_folder(id).ok())
         {
             cx.reveal_path(&folder);
         }
@@ -228,7 +248,7 @@ impl Workspace {
 
     /// Change…: another folder becomes Gateway project `id`'s copy here. Its old folder stays on disk, out of the
     /// project.
-    pub(super) fn change_here_folder(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn change_folder(id: &str, cx: &mut Context<Workspace>) {
         let picked = super::project_dialog::pick_project_folder(cx);
         let id = id.to_string();
         cx.spawn(async move |this, cx| {
@@ -249,8 +269,14 @@ impl Workspace {
     }
 
     /// Set up Gateway project `id` here, or clone the repositories its folder lacks.
-    pub(super) fn clone_here_from_page(&mut self, row: &str, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let mode = self.org_scope.projects_mode.read(cx);
+    pub(super) fn clone_from_page(
+        workspace: &mut Workspace,
+        row: &str,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let mode = workspace.org_scope.projects_mode.read(cx);
         let Some(project) = mode
             .gateway_projects()
             .and_then(|listed| listed.projects.iter().find(|project| project.id == id))
@@ -259,9 +285,9 @@ impl Workspace {
             return;
         };
         let name = mode.name_of(&project);
-        let here = self.here(row, Some(id), cx);
+        let here = Here::of(workspace, row, Some(id), cx);
         match here.folder {
-            None => self.open_clone_here(&project, name, None, window, cx),
+            None => workspace.open_clone_here(&project, name, None, window, cx),
             Some(folder) => {
                 let missing: Vec<String> = here
                     .repos
@@ -269,7 +295,7 @@ impl Workspace {
                     .filter(|repo| !repo.cloned)
                     .map(|repo| repo.full_name.clone())
                     .collect();
-                self.open_clone_missing(&project, name, folder, &missing, window, cx);
+                workspace.open_clone_missing(&project, name, folder, &missing, window, cx);
             }
         }
     }
@@ -302,6 +328,10 @@ mod tests {
         assert_eq!(cloud_blocked(false, Some(SetupStatus::Ok)), None);
         assert!(cloud_blocked(false, None).unwrap().contains("checked setup"));
         assert!(cloud_blocked(false, Some(SetupStatus::Failed)).is_some());
-        assert!(cloud_blocked(true, Some(SetupStatus::Ok)).unwrap().contains("can't be reached"));
+        assert!(
+            cloud_blocked(true, Some(SetupStatus::Ok))
+                .unwrap()
+                .contains("can't be reached")
+        );
     }
 }

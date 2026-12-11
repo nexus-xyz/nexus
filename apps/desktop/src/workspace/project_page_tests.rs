@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::Workspace;
 use super::project_page::{Dialog, ProjectPage, Tab};
+use super::project_settings_here::Here;
 use crate::gateway::Verb;
 use crate::models::project_create::{Candidate, MemberRole, Subject};
 use crate::models::project_parts_parse::{MemberRow, Setup};
@@ -665,7 +666,10 @@ fn the_menu_row_opens_settings_on_general(cx: &mut TestAppContext) {
     ] {
         assert!(drawn(cx, selector), "{selector} draws");
     }
-    assert!(!drawn(cx, "project-general-lock"), "an admin's General has no lock line");
+    assert!(
+        !drawn(cx, "project-general-lock"),
+        "an admin's General has no lock line"
+    );
 }
 
 #[gpui_kit::test]
@@ -685,7 +689,11 @@ fn an_admin_adds_and_removes_a_repository_and_the_list_follows(cx: &mut TestAppC
     write(
         &backend,
         &added,
-        Ok(web_with(&[("github:1", "acme/web"), ("github:5", "acme/shared-ui"), ("github:7", "acme/checkout")])),
+        Ok(web_with(&[
+            ("github:1", "acme/web"),
+            ("github:5", "acme/shared-ui"),
+            ("github:7", "acme/checkout"),
+        ])),
         cx,
     );
     assert!(drawn(cx, "project-repo-2"), "the project's answer is the list now");
@@ -720,9 +728,17 @@ fn a_refused_repository_change_says_why_and_a_403_demotes(cx: &mut TestAppContex
     let web = page.read_with(cx, |page, cx| page.project(cx).unwrap().repos[0].clone());
     page.update(cx, |page, cx| page.remove_repo(web, cx));
     cx.run_until_parked();
-    delete(&backend, &nexus_client::projects::repo("web", "github:1"), refused(403, "forbidden"), cx);
+    delete(
+        &backend,
+        &nexus_client::projects::repo("web", "github:1"),
+        refused(403, "forbidden"),
+        cx,
+    );
     assert!(drawn(cx, "project-repos-refused"));
-    assert!(drawn(cx, "project-general-lock"), "no longer an admin: the lock line, controls off");
+    assert!(
+        drawn(cx, "project-general-lock"),
+        "no longer an admin: the lock line, controls off"
+    );
     assert!(drawn(cx, "project-repo-1"), "nothing left the list");
 }
 
@@ -774,7 +790,11 @@ fn this_computer_shows_the_own_copy_and_its_run_place(cx: &mut TestAppContext) {
         let ids: Vec<String> = workspace.projects.iter().map(|project| project.id.clone()).collect();
         (ids, workspace.groups.groups.gateway_link("mine").map(str::to_string))
     });
-    assert_eq!(projects, (vec!["mine".to_string()], Some("web".to_string())), "projects and link after opening");
+    assert_eq!(
+        projects,
+        (vec!["mine".to_string()], Some("web".to_string())),
+        "projects and link after opening"
+    );
     let here = page.read_with(cx, |page, cx| page.here(cx).unwrap());
     assert_eq!(here.locals, ["mine"], "the linked folder is the project's copy here");
     assert!(drawn(cx, "project-here-runs"));
@@ -787,7 +807,7 @@ fn this_computer_shows_the_own_copy_and_its_run_place(cx: &mut TestAppContext) {
     // Pinning goes to this computer's groups.
     page.update_in(cx, |page, window, cx| {
         page.here_do(window, cx, |workspace, row, gateway, _, cx| {
-            workspace.set_here_pinned(row, gateway, true, cx)
+            Here::set_pinned(workspace, row, gateway, true, cx)
         })
     });
     let pinned = workspace.read_with(cx, |workspace, _| workspace.groups.groups.gateway_pin("web"));

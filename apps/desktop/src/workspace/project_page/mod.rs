@@ -21,6 +21,7 @@ mod view;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
 
+use super::project_settings_here::Here;
 use crate::models::project_create::{Candidate, MemberPick, MemberRole};
 use crate::models::project_parts::Which;
 use crate::models::project_parts_parse::{MemberRow, secret_name_ok};
@@ -296,9 +297,13 @@ impl ProjectPage {
         });
         if tab == Tab::Computer {
             // Later: the page may open on This computer while the window is still making it.
-            let (row, gateway, host) = (self.row.clone(), self.gateway_id().map(str::to_string), self.host.clone());
+            let (row, gateway, host) = (
+                self.row.clone(),
+                self.gateway_id().map(str::to_string),
+                self.host.clone(),
+            );
             cx.spawn(async move |_, cx| {
-                let _ = host.update(cx, |workspace, cx| workspace.read_here(&row, gateway.as_deref(), cx));
+                let _ = host.update(cx, |workspace, cx| Here::read(workspace, &row, gateway.as_deref(), cx));
             })
             .detach();
         }
@@ -320,9 +325,9 @@ impl ProjectPage {
                 if !self.admin(cx) || !self.mode.read(cx).writes_on() {
                     return;
                 }
-                let _ = self
-                    .host
-                    .update(cx, |workspace, cx| workspace.rename_gateway_project(&id, to.clone(), cx));
+                let _ = self.host.update(cx, |workspace, cx| {
+                    workspace.rename_gateway_project(&id, to.clone(), cx)
+                });
             }
             None => {
                 let _ = self
@@ -369,7 +374,8 @@ impl ProjectPage {
             return;
         };
         let project = self.name(cx);
-        self.mode.update(cx, |mode, cx| mode.remove_repo(&id, &project, &repo, cx));
+        self.mode
+            .update(cx, |mode, cx| mode.remove_repo(&id, &project, &repo, cx));
     }
 
     /// Delete project…: the window asks and deletes (`gateway_project_delete.rs`).
@@ -384,9 +390,9 @@ impl ProjectPage {
     // This computer.
 
     /// This computer's settings for the project, from the window.
-    pub(super) fn here(&self, cx: &App) -> Option<super::project_settings_here::Here> {
+    pub(super) fn here(&self, cx: &App) -> Option<Here> {
         let workspace = self.host.upgrade()?;
-        Some(workspace.read(cx).here(&self.row, self.gateway_id(), cx))
+        Some(Here::of(workspace.read(cx), &self.row, self.gateway_id(), cx))
     }
 
     /// Ask the window to change one of This computer's settings.
@@ -394,11 +400,14 @@ impl ProjectPage {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        change: impl FnOnce(&mut super::Workspace, &str, Option<&str>, &mut Window, &mut Context<super::Workspace>) + 'static,
+        change: impl FnOnce(&mut super::Workspace, &str, Option<&str>, &mut Window, &mut Context<super::Workspace>)
+        + 'static,
     ) {
         let (row, gateway) = (self.row.clone(), self.gateway_id().map(str::to_string));
         if let Some(workspace) = self.host.upgrade() {
-            workspace.update(cx, |workspace, cx| change(workspace, &row, gateway.as_deref(), window, cx));
+            workspace.update(cx, |workspace, cx| {
+                change(workspace, &row, gateway.as_deref(), window, cx)
+            });
         }
         cx.notify();
     }

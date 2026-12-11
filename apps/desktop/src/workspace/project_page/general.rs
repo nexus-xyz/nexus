@@ -128,7 +128,12 @@ pub(super) fn icon_button(id: impl Into<SharedString>, icon: Lucide, enabled: bo
 }
 
 impl ProjectPage {
-    pub(super) fn render_general(&mut self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_general(
+        &mut self,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let local = matches!(self.target, Target::Local { .. });
         let admin = local || self.admin(cx);
         let writes_on = local || self.mode.read(cx).writes_on();
@@ -224,21 +229,25 @@ impl ProjectPage {
         let mode = self.mode.read(cx);
         let change = mode.repo_change(&id).cloned();
         let line = mode.repo_line(&id).map(str::to_string);
-        let saved = mode
-            .page(&id)
-            .map(|page| page.writes.bases.clone())
-            .unwrap_or_default();
+        let saved = mode.page(&id).map(|page| page.writes.bases.clone()).unwrap_or_default();
         let can = admin && writes_on && change.is_none();
         let add = admin.then(|| {
             let open = self.menu == Some(Menu::AddRepo);
-            small_button("project-repos-add", Some(Lucide::Plus), "Add repository", false, can, palette)
-                .relative()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .when(can, |button| {
-                    button.on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::AddRepo, cx)))
-                })
-                .when(open, |button| button.child(self.add_repo_menu(&project, palette, cx)))
-                .into_any_element()
+            small_button(
+                "project-repos-add",
+                Some(Lucide::Plus),
+                "Add repository",
+                false,
+                can,
+                palette,
+            )
+            .relative()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(can, |button| {
+                button.on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::AddRepo, cx)))
+            })
+            .when(open, |button| button.child(self.add_repo_menu(&project, palette, cx)))
+            .into_any_element()
         });
         let count = project.repos.len();
         let mut rows: Vec<AnyElement> = project
@@ -283,14 +292,14 @@ impl ProjectPage {
                 if admin {
                     let repo = repo.clone();
                     row = row.child(
-                        icon_button(format!("project-repo-remove-{ix}"), Lucide::X, editable, palette)
-                            .when(editable, |button| {
-                                button.on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.open_dialog(Dialog::RemoveRepo(repo.clone()), cx)
-                                    }),
-                                )
-                            }),
+                        icon_button(format!("project-repo-remove-{ix}"), Lucide::X, editable, palette).when(
+                            editable,
+                            |button| {
+                                button.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_dialog(Dialog::RemoveRepo(repo.clone()), cx)
+                                }))
+                            },
+                        ),
                     );
                 }
                 row.into_any_element()
@@ -298,8 +307,14 @@ impl ProjectPage {
             .collect();
         if let Some(RepoChange::Adding(name)) = &change {
             rows.push(
-                card_row("project-repo-adding", Lucide::LoaderCircle, name.clone(), Some("Adding…".into()), palette)
-                    .into_any_element(),
+                card_row(
+                    "project-repo-adding",
+                    Lucide::LoaderCircle,
+                    name.clone(),
+                    Some("Adding…".into()),
+                    palette,
+                )
+                .into_any_element(),
             );
         }
         let mut body = v_flex();
@@ -344,7 +359,10 @@ impl ProjectPage {
                 let choices = addable(linked, project);
                 if choices.is_empty() {
                     menu = menu.child(menu_note(
-                        format!("Every repository linked to {} is in it. Link more in GitHub settings.", self.org),
+                        format!(
+                            "Every repository linked to {} is in it. Link more in GitHub settings.",
+                            self.org
+                        ),
                         palette,
                     ));
                 }
@@ -382,7 +400,10 @@ impl ProjectPage {
     fn render_belongs(&self, admin: bool, palette: Palette, cx: &mut Context<Self>) -> Div {
         let personal = self.project(cx).is_some_and(|project| project.kind == Kind::Personal);
         let (name, detail) = if personal {
-            ("Only you".to_string(), "A personal project: nobody else sees it.".to_string())
+            (
+                "Only you".to_string(),
+                "A personal project: nobody else sees it.".to_string(),
+            )
         } else {
             let rows = self
                 .gateway_id()

@@ -46,13 +46,19 @@ impl ProjectPage {
             let Some(id) = gateway else {
                 return div();
             };
-            let set_up = primary_small("project-here-set-up", Some(Lucide::Download), "Set up on this computer…", true, palette)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let id = id.clone();
-                    this.here_do(window, cx, move |workspace, row, _, window, cx| {
-                        workspace.clone_here_from_page(row, &id, window, cx)
-                    });
-                }));
+            let set_up = primary_small(
+                "project-here-set-up",
+                Some(Lucide::Download),
+                "Set up on this computer…",
+                true,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let id = id.clone();
+                this.here_do(window, cx, move |workspace, row, _, window, cx| {
+                    Here::clone_from_page(workspace, row, &id, window, cx)
+                });
+            }));
             return section(
                 section_head("Folder", None, None, palette),
                 None,
@@ -70,13 +76,15 @@ impl ProjectPage {
         let reveal = icon_button("project-here-reveal", Lucide::ExternalLink, true, palette)
             .tooltip(|window, cx| Tooltip::new("Show in files").build(window, cx))
             .on_click(cx.listener(|this, _, window, cx| {
-                this.here_do(window, cx, |workspace, row, gateway, _, cx| workspace.reveal_here(row, gateway, cx));
+                this.here_do(window, cx, |workspace, row, gateway, _, cx| {
+                    Here::reveal(workspace, row, gateway, cx)
+                });
             }));
         let change = gateway.clone().map(|id| {
             small_button("project-here-change", None, "Change…", false, true, palette).on_click(cx.listener(
                 move |this, _, window, cx| {
                     let id = id.clone();
-                    this.here_do(window, cx, move |workspace, _, _, _, cx| workspace.change_here_folder(&id, cx));
+                    this.here_do(window, cx, move |_, _, _, _, cx| Here::change_folder(&id, cx));
                 },
             ))
         });
@@ -103,51 +111,62 @@ impl ProjectPage {
             .children(change);
         let mut body = v_flex().child(field);
         if !here.repos.is_empty() {
-            let rows = here
-                .repos
-                .iter()
-                .enumerate()
-                .map(|(ix, repo)| {
-                    let id = SharedString::from(format!("project-here-repo-{ix}"));
-                    if repo.cloned {
-                        let dir = if repo.dir == "." { "this folder".to_string() } else { format!("{}/", repo.dir) };
-                        return card_row(id, Lucide::Check, repo.full_name.clone(), None, palette)
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .font_family(crate::pages::ui::MONO)
-                                    .text_size(px(12.))
-                                    .text_color(palette.faint)
-                                    .child(dir),
-                            )
-                            .into_any_element();
-                    }
-                    let project = self.gateway_id().map(str::to_string).unwrap_or_default();
-                    card_row(
-                        id,
-                        Lucide::Download,
-                        repo.full_name.clone(),
-                        Some("Not cloned here yet".into()),
-                        palette,
-                    )
-                    .child(
-                        small_button(format!("project-here-clone-{ix}"), None, "Clone", false, true, palette)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let project = project.clone();
-                                this.here_do(window, cx, move |workspace, row, _, window, cx| {
-                                    workspace.clone_here_from_page(row, &project, window, cx)
-                                });
-                            })),
-                    )
-                    .into_any_element()
-                })
-                .collect();
+            let rows =
+                here.repos
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, repo)| {
+                        let id = SharedString::from(format!("project-here-repo-{ix}"));
+                        if repo.cloned {
+                            let dir = if repo.dir == "." {
+                                "this folder".to_string()
+                            } else {
+                                format!("{}/", repo.dir)
+                            };
+                            return card_row(id, Lucide::Check, repo.full_name.clone(), None, palette)
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .font_family(crate::pages::ui::MONO)
+                                        .text_size(px(12.))
+                                        .text_color(palette.faint)
+                                        .child(dir),
+                                )
+                                .into_any_element();
+                        }
+                        let project = self.gateway_id().map(str::to_string).unwrap_or_default();
+                        card_row(
+                            id,
+                            Lucide::Download,
+                            repo.full_name.clone(),
+                            Some("Not cloned here yet".into()),
+                            palette,
+                        )
+                        .child(
+                            small_button(format!("project-here-clone-{ix}"), None, "Clone", false, true, palette)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let project = project.clone();
+                                    this.here_do(window, cx, move |workspace, row, _, window, cx| {
+                                        Here::clone_from_page(workspace, row, &project, window, cx)
+                                    });
+                                })),
+                        )
+                        .into_any_element()
+                    })
+                    .collect();
             body = body.child(div().mt(px(8.)).child(list(rows, palette)));
         }
         section(
             section_head(
                 "Folder",
-                Some(if gateway.is_some() { "This project's own copy here" } else { "The project's folder" }.into()),
+                Some(
+                    if gateway.is_some() {
+                        "This project's own copy here"
+                    } else {
+                        "The project's folder"
+                    }
+                    .into(),
+                ),
                 None,
                 palette,
             ),
@@ -157,7 +176,12 @@ impl ProjectPage {
         )
     }
 
-    fn render_runs(&self, runs: super::super::project_settings_here::RunsHere, palette: Palette, cx: &mut Context<Self>) -> Div {
+    fn render_runs(
+        &self,
+        runs: super::super::project_settings_here::RunsHere,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let id = self.gateway_id().unwrap_or_default().to_string();
         let option = |key: &'static str, icon: Lucide, label: &'static str, on: bool, enabled: bool| {
             h_flex()
@@ -178,7 +202,11 @@ impl ProjectPage {
                 })
                 .when(!on, |option| option.text_color(palette.muted))
                 .when(!enabled, |option| option.opacity(0.4))
-                .when(enabled && !on, |option| option.cursor_pointer().hover(|style| style.text_color(palette.foreground)))
+                .when(enabled && !on, |option| {
+                    option
+                        .cursor_pointer()
+                        .hover(|style| style.text_color(palette.foreground))
+                })
                 .child(glyph(icon, if on { palette.foreground } else { palette.icon }).size(px(14.)))
                 .child(label)
         };
@@ -190,26 +218,37 @@ impl ProjectPage {
             .rounded_full()
             .bg(palette.hover)
             .child(
-                option("project-here-runs-here", Lucide::Laptop, "On this computer", !runs.cloud, true).on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        let id = here_id.clone();
-                        this.here_do(window, cx, move |workspace, _, _, _, cx| workspace.set_here_runs(&id, false, cx));
-                    }),
-                ),
+                option(
+                    "project-here-runs-here",
+                    Lucide::Laptop,
+                    "On this computer",
+                    !runs.cloud,
+                    true,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let id = here_id.clone();
+                    this.here_do(window, cx, move |workspace, _, _, _, cx| {
+                        Here::set_runs(workspace, &id, false, cx)
+                    });
+                })),
             )
             .child({
                 let enabled = runs.blocked.is_none();
-                option("project-here-runs-cloud", Lucide::Cloud, "In the cloud", runs.cloud, enabled).when(
+                option(
+                    "project-here-runs-cloud",
+                    Lucide::Cloud,
+                    "In the cloud",
+                    runs.cloud,
                     enabled,
-                    |option| {
-                        option.on_click(cx.listener(move |this, _, window, cx| {
-                            let id = cloud_id.clone();
-                            this.here_do(window, cx, move |workspace, _, _, _, cx| {
-                                workspace.set_here_runs(&id, true, cx)
-                            });
-                        }))
-                    },
                 )
+                .when(enabled, |option| {
+                    option.on_click(cx.listener(move |this, _, window, cx| {
+                        let id = cloud_id.clone();
+                        this.here_do(window, cx, move |workspace, _, _, _, cx| {
+                            Here::set_runs(workspace, &id, true, cx)
+                        });
+                    }))
+                })
             });
         section(
             section_head("New sessions run", None, None, palette),
@@ -237,7 +276,7 @@ impl ProjectPage {
         } else {
             switch.on_click(cx.listener(move |this, _, window, cx| {
                 this.here_do(window, cx, move |workspace, row, gateway, _, cx| {
-                    workspace.set_here_trust(row, gateway, !trusted, cx)
+                    Here::set_trust(workspace, row, gateway, !trusted, cx)
                 });
             }))
         };
@@ -262,11 +301,13 @@ impl ProjectPage {
                 .text_color(if on { palette.foreground } else { palette.muted })
                 .when(memory_locked, |choice| choice.opacity(0.6))
                 .when(!memory_locked && !on, |choice| {
-                    choice.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
-                        this.here_do(window, cx, move |workspace, row, gateway, _, cx| {
-                            workspace.set_here_memory(row, gateway, sharing, cx)
-                        });
-                    }))
+                    choice
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.here_do(window, cx, move |workspace, row, gateway, _, cx| {
+                                Here::set_memory(workspace, row, gateway, sharing, cx)
+                            });
+                        }))
                 })
                 .child(div().pt(px(2.)).child(radio(on, palette)))
                 .child(div().flex_1().min_w(px(0.)).child(format!("{label} · {detail}")))
@@ -301,7 +342,7 @@ impl ProjectPage {
             crate::pages::ui::switch("project-here-pin", pinned, false, palette).on_click(cx.listener(
                 move |this, _, window, cx| {
                     this.here_do(window, cx, move |workspace, row, gateway, _, cx| {
-                        workspace.set_here_pinned(row, gateway, !pinned, cx)
+                        Here::set_pinned(workspace, row, gateway, !pinned, cx)
                     });
                 },
             )),
@@ -330,6 +371,11 @@ impl ProjectPage {
                 .into_any_element(),
             );
         }
-        section(section_head("Sidebar", None, None, palette), None, list(rows, palette), palette)
+        section(
+            section_head("Sidebar", None, None, palette),
+            None,
+            list(rows, palette),
+            palette,
+        )
     }
 }

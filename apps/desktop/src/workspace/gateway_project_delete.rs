@@ -217,8 +217,14 @@ impl Workspace {
         }
         if let Some(Deleting::Refused(why)) = &state {
             body = body.child(
-                line("gateway-delete-error", Lucide::X, palette.status_failed, why.clone(), palette)
-                    .debug_selector(|| "gateway-delete-error".into()),
+                line(
+                    "gateway-delete-error",
+                    Lucide::X,
+                    palette.status_failed,
+                    why.clone(),
+                    palette,
+                )
+                .debug_selector(|| "gateway-delete-error".into()),
             );
         }
         let (label, icon): (&'static str, Option<Lucide>) = match &state {
@@ -230,9 +236,10 @@ impl Workspace {
             .when(!sending, |button| {
                 button.on_click(cx.listener(|this, _, _, cx| this.confirm_gateway_delete(cx)))
             });
-        let cancel = project_button("gateway-delete-cancel", "Cancel", false, !sending, palette).when(!sending, |button| {
-            button.on_click(cx.listener(|this, _, _, cx| this.close_gateway_delete(cx)))
-        });
+        let cancel = project_button("gateway-delete-cancel", "Cancel", false, !sending, palette)
+            .when(!sending, |button| {
+                button.on_click(cx.listener(|this, _, _, cx| this.close_gateway_delete(cx)))
+            });
         let footer = h_flex()
             .px(px(24.))
             .py(px(16.))

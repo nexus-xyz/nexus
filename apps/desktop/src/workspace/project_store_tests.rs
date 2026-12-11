@@ -454,7 +454,10 @@ fn a_clone_that_only_shares_a_repository_is_not_the_project_s_copy(cx: &mut Test
     workspace.read_with(cx, |workspace, cx| {
         let view = workspace.gateway_view(cx).unwrap();
         assert_eq!(view.owner(&workspace.projects[0]).as_deref(), Some("web"));
-        assert!(!view.own_copy(&workspace.projects[0], "web"), "but it isn't Web App's own copy");
+        assert!(
+            !view.own_copy(&workspace.projects[0], "web"),
+            "but it isn't Web App's own copy"
+        );
     });
     // The "+" asks to set the project up, with every repository, not the first one.
     workspace.update_in(cx, |workspace, window, cx| {
@@ -463,7 +466,13 @@ fn a_clone_that_only_shares_a_repository_is_not_the_project_s_copy(cx: &mut Test
     });
     workspace.read_with(cx, |workspace, cx| {
         let here = workspace.groups.clone_here.as_ref().expect("the set-up dialog");
-        let repos: Vec<_> = here.dialog.read(cx).repos.iter().map(|(_, name)| name.clone()).collect();
+        let repos: Vec<_> = here
+            .dialog
+            .read(cx)
+            .repos
+            .iter()
+            .map(|(_, name)| name.clone())
+            .collect();
         assert_eq!(repos, ["acme/web", "acme/web-e2e"]);
     });
     assert!(drawn(cx, "clone-here"));
@@ -643,13 +652,18 @@ fn a_deleted_project_s_folder_moves_to_this_computer_tagged(cx: &mut TestAppCont
     assert!(drawn(cx, "projects-on-this-computer"));
     assert!(drawn(cx, "project-l-pay"), "its folder shows on this computer");
     assert!(drawn(cx, "project-left-tag"));
-    assert_eq!(notice(&workspace, cx).as_deref(), Some("Payments API was deleted from Acme."));
+    assert_eq!(
+        notice(&workspace, cx).as_deref(),
+        Some("Payments API was deleted from Acme.")
+    );
     workspace.read_with(cx, |workspace, cx| {
         let project = &workspace.projects[0];
         assert_eq!(workspace.left_tag(project, cx).as_deref(), Some("Deleted from Acme"));
     });
     // The next read doesn't list it either: nothing more is said.
-    workspace.update_in(cx, |workspace, _, cx| workspace.notices.update(cx, |notices, cx| notices.dismiss(None, cx)));
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.notices.update(cx, |notices, cx| notices.dismiss(None, cx))
+    });
     workspace.update_in(cx, |workspace, _, cx| workspace.projects_refresh(cx));
     answer(&backend, Ok(list(&[("web", "Web App", &["acme/web"])])), cx);
     assert_eq!(notice(&workspace, cx), None);
@@ -668,7 +682,10 @@ fn a_project_deleted_elsewhere_is_said_once_with_its_tag(cx: &mut TestAppContext
     // Web App leaves too, but no folder here was in it: nothing to say about it.
     workspace.update_in(cx, |workspace, _, cx| workspace.projects_refresh(cx));
     answer(&backend, Ok(json!({"data": []})), cx);
-    assert_eq!(notice(&workspace, cx).as_deref(), Some("Payments API is no longer in Acme."));
+    assert_eq!(
+        notice(&workspace, cx).as_deref(),
+        Some("Payments API is no longer in Acme.")
+    );
     assert!(drawn(cx, "project-l-pay"));
     workspace.read_with(cx, |workspace, cx| {
         let project = &workspace.projects[0];
@@ -711,5 +728,8 @@ fn the_notice_says_what_stayed() {
         notice_text("Checkout", "Acme", false, 1),
         "Checkout is no longer in Acme. Your session stays on this computer."
     );
-    assert_eq!(notice_text("Checkout", "Acme", true, 0), "Checkout was deleted from Acme.");
+    assert_eq!(
+        notice_text("Checkout", "Acme", true, 0),
+        "Checkout was deleted from Acme."
+    );
 }

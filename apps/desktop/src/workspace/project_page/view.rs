@@ -204,7 +204,12 @@ impl ProjectPage {
             .child(tab("project-tab-secrets", Lucide::KeyRound, "Secrets", Tab::Secrets))
             // This computer is the person's own, apart from the project's tabs.
             .child(div().flex_1())
-            .child(tab("project-tab-computer", Lucide::Laptop, "This computer", Tab::Computer))
+            .child(tab(
+                "project-tab-computer",
+                Lucide::Laptop,
+                "This computer",
+                Tab::Computer,
+            ))
     }
 }
 

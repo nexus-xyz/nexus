@@ -190,12 +190,14 @@ fn delete_row(offline: bool, can_delete: bool, delete: OnClick, palette: Palette
         None
     };
     match off {
-        Some(why) => super::sidebar::menu_row_with_icon_color("project-delete-gateway", Lucide::Trash, label, palette.icon)
-            .debug_selector(|| "project-delete-gateway-off".into())
-            .opacity(0.4)
-            .cursor_default()
-            .tooltip(move |window, cx| Tooltip::new(tr(why)).build(window, cx))
-            .on_click(|_, _, cx| cx.stop_propagation()),
+        Some(why) => {
+            super::sidebar::menu_row_with_icon_color("project-delete-gateway", Lucide::Trash, label, palette.icon)
+                .debug_selector(|| "project-delete-gateway-off".into())
+                .opacity(0.4)
+                .cursor_default()
+                .tooltip(move |window, cx| Tooltip::new(tr(why)).build(window, cx))
+                .on_click(|_, _, cx| cx.stop_propagation())
+        }
         None => super::sidebar::menu_row_with_icon_color(
             "project-delete-gateway",
             Lucide::Trash,

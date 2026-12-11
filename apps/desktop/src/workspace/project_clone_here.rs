@@ -76,7 +76,9 @@ impl CloneHereDialog {
 
     /// The project's folder: the one chosen, else one named for it in the app's projects folder.
     pub fn folder(&self) -> Option<PathBuf> {
-        self.chosen_folder.clone().or_else(|| default_project_folder(&self.name))
+        self.chosen_folder
+            .clone()
+            .or_else(|| default_project_folder(&self.name))
     }
 
     pub fn cloning(&self) -> bool {
@@ -196,7 +198,11 @@ fn mark(state: Option<&CloneState>, palette: Palette) -> (Lucide, Hsla, Option<S
         Some(CloneState::Running { percent, .. }) => (
             Lucide::LoaderCircle,
             palette.muted,
-            Some(percent.map_or_else(|| "…".to_string(), |percent| format!("{percent}%")).into()),
+            Some(
+                percent
+                    .map_or_else(|| "…".to_string(), |percent| format!("{percent}%"))
+                    .into(),
+            ),
         ),
         Some(CloneState::Done) => (Lucide::Check, palette.foreground, Some("cloned".into())),
         Some(CloneState::Failed(_)) => (Lucide::X, palette.foreground, Some("failed".into())),
@@ -210,11 +216,9 @@ impl Render for CloneHereDialog {
         let busy = self.cloning();
         let started = self.clones.is_some();
         let fixed = started || self.fill_in;
-        let mut body = v_flex().child(
-            div()
-                .text_color(palette.muted)
-                .child("Its repositories are cloned into one folder for this project. Other projects keep their own copies."),
-        );
+        let mut body = v_flex().child(div().text_color(palette.muted).child(
+            "Its repositories are cloned into one folder for this project. Other projects keep their own copies.",
+        ));
         if !self.repos.is_empty() {
             let rows = self.repos.iter().enumerate().map(|(at, (key, full_name))| {
                 let state = self.clones.as_ref().and_then(|clones| clones.state(key));
@@ -229,16 +233,14 @@ impl Render for CloneHereDialog {
                     .child(div().flex_1().min_w(px(0.)).truncate().child(full_name.clone()))
                     .children(word.map(|word| div().text_size(px(12.)).text_color(palette.faint).child(word)))
             });
-            body = body
-                .child(label("Repositories", None, palette))
-                .child(
-                    v_flex()
-                        .debug_selector(|| "clone-here-repos".into())
-                        .rounded(px(12.))
-                        .border_1()
-                        .border_color(palette.border)
-                        .children(rows),
-                );
+            body = body.child(label("Repositories", None, palette)).child(
+                v_flex()
+                    .debug_selector(|| "clone-here-repos".into())
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(palette.border)
+                    .children(rows),
+            );
         }
         let shown: SharedString = self
             .folder()

@@ -61,7 +61,6 @@ impl Cloud {
     }
 }
 
-
 /// What a project row's cloud parts need (`Workspace::project_link`, `org_scope.rs`): how they are drawn, the
 /// chip's setup answer, and what opens the project page on a tab. None for a row with nothing to open: no account in
 /// Local mode, or, in Gateway mode, a folder in no Gateway project.

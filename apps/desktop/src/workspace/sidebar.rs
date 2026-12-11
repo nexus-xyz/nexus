@@ -1132,7 +1132,8 @@ impl Workspace {
             };
             // Its "+" opens on a copy that answers: the lead's, else another's. A Gateway project's "+" takes only its
             // own copy, never a clone that merely shares a repository (`GatewayGroups::own_copy`).
-            let own = super::gateway_groups::gateway_id(&repo.lead.id).and_then(|id| Some((id, self.gateway_view(cx)?)));
+            let own =
+                super::gateway_groups::gateway_id(&repo.lead.id).and_then(|id| Some((id, self.gateway_view(cx)?)));
             let ready = repo
                 .members
                 .iter()
@@ -1382,12 +1383,9 @@ impl Workspace {
                 // The project's cloud status chip (`projects_mode.rs`); nothing while projects are off.
                 .children(projects_mode::status_slot(self.project_link(&project.id, cx), palette))
                 // A folder whose Gateway project was deleted says so here (`gateway_project_delete.rs`).
-                .when_some(
-                    (!gateway)
-                        .then(|| self.left_tag(project, cx))
-                        .flatten(),
-                    |row, text| row.child(super::gateway_rows::left_tag(text, palette)),
-                )
+                .when_some((!gateway).then(|| self.left_tag(project, cx)).flatten(), |row, text| {
+                    row.child(super::gateway_rows::left_tag(text, palette))
+                })
                 // Status and count keep their place in the row while the actions make room on their right.
                 .when_some(hidden_state, |row, state| {
                     row.child(status_mark(&format!("project-{}", project.id), state, palette))
