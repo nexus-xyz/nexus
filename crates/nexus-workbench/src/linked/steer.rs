@@ -136,7 +136,10 @@ impl Workbench {
         let live = self.live(child_id).ok_or(BUSY)?;
         let admit =
             |state: &LiveState| timing == MessageTiming::Normal || !state.turns.front().is_some_and(|turn| turn.person);
-        if !admit(&live.state()) {
+        let Sender::Session {
+            thread_id: sender_id, ..
+        } = &from;
+        if !admit(&live.state()) || self.store().inbox_has_older_pending(child_id, sender_id, inbox_id.0)? {
             return Err(BUSY.into());
         }
         let row = self.log_inbox_delivery(

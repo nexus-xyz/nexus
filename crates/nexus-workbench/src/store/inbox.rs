@@ -242,6 +242,17 @@ impl Store {
         pending(&self.db, thread_id, limit, false)
     }
 
+    pub(crate) fn inbox_has_older_pending(&self, thread_id: &str, sender_id: &str, id: i64) -> Result<bool> {
+        self.db
+            .prepare_cached(
+                "select exists(select 1 from inbox where thread_id = ?1 and sender_id = ?2 and id < ?3 \
+                 and state = 'pending' and kind = 'message')",
+            )
+            .map_err(sql)?
+            .query_row(params![thread_id, sender_id, id], |row| row.get(0))
+            .map_err(sql)
+    }
+
     /// How many messages wait from `sender_id` to `thread_id`, and to `thread_id` from anyone.
     pub(crate) fn inbox_pending_counts(&self, sender_id: &str, thread_id: &str) -> Result<(usize, usize)> {
         self.db

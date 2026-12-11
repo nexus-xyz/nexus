@@ -1,7 +1,7 @@
 mod support;
 
-use nexus_workbench::Limits;
-use nexus_workbench::event::{Decision, SessionAgent, TurnStatus, WbEvent};
+use nexus_workbench::event::{Decision, SessionAgent, ThreadStatus, TurnStatus, WbEvent};
+use nexus_workbench::{Config, Limits, MessageStatus};
 use serde_json::{Value, json};
 use support::watch::{Endpoint, first_endpoint, mcp_call, record_launches};
 use support::*;
@@ -197,10 +197,87 @@ async fn a_parent_interrupt_waits_for_the_persons_turn_to_end() {
     assert!(!error, "{sent}");
     assert_eq!(sent["interrupted"], false);
     assert_eq!(sent["status"], "pending");
+    let follow_up = "Then check the result";
+    let (later, error) = mcp_call(
+        &at,
+        3,
+        "message_session",
+        json!({"session_id": worker.id, "text": follow_up}),
+    )
+    .await;
+    assert!(!error, "{later}");
+    assert_eq!(later["status"], "queued");
+
     trigger_with(&s, "relay", "END");
-    let events = answered(&s.workbench, &worker.id, message).await;
+    let events = answered(&s.workbench, &worker.id, follow_up).await;
+    let delivered: Vec<_> = events
+        .iter()
+        .flat_map(|row| match &row.event {
+            WbEvent::User { inbox_ids, .. } => inbox_ids.as_slice(),
+            _ => &[],
+        })
+        .copied()
+        .collect();
+    assert_eq!(
+        delivered,
+        [
+            sent["message_id"].as_i64().expect("redirect message id"),
+            later["message_id"].as_i64().expect("follow-up message id"),
+        ]
+    );
+    let (carrier, _) = users(&events).pop().expect("inbox delivery");
+    assert!(carrier.find(message).expect("redirect text") < carrier.find(follow_up).expect("follow-up text"));
     assert_eq!(turn_ends(&events), [TurnStatus::Completed; 3]);
     assert_eq!(launches_of(&s, &worker.id).len(), 1);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+#[tokio::test]
+async fn a_parent_message_does_not_nudge_a_paused_inbox_queue() {
+    let s = setup_with("interrupt-paused-nudge", bounded(), true, |config| Config {
+        inbox_nudge: true,
+        ..config
+    });
+    let parent = root(&s, new_root(&s.project, "Lead")).await;
+    let worker = s
+        .workbench
+        .start_child(&parent.id, child(SessionAgent::Claude, "relay"))
+        .await
+        .expect("create child");
+    wait_for(&s.workbench, &worker.id, |events| {
+        events.iter().any(|row| matches!(row.event, WbEvent::Text { .. }))
+    })
+    .await;
+    s.workbench
+        .queue(&worker.id, "Person's next step")
+        .await
+        .expect("queue prompt");
+    let events = s.workbench.events(&worker.id, 0).expect("child events");
+    let seq = events
+        .iter()
+        .find(|row| matches!(&row.event, WbEvent::User { text, .. } if text == "Person's next step"))
+        .expect("queued prompt")
+        .seq;
+    s.workbench.queue_hold(&worker.id, seq, true).expect("hold for editing");
+    trigger_with(&s, "relay", "END");
+    wait_for(&s.workbench, &worker.id, |events| {
+        turn_ends(events) == [TurnStatus::Completed] && thread(&s.workbench, &worker.id).status == ThreadStatus::Idle
+    })
+    .await;
+
+    let sent = s
+        .workbench
+        .message_session(&parent.id, &worker.id, "Context for later")
+        .await
+        .expect("send");
+    assert_eq!(sent.status, MessageStatus::Queued);
+    let events = s.workbench.events(&worker.id, 0).expect("child events");
+    assert!(
+        !users(&events)
+            .iter()
+            .any(|(text, _)| text.contains("waits in your inbox"))
+    );
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }

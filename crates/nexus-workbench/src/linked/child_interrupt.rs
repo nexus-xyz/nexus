@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::{MessageTiming, steer::ChildDelivery};
 use crate::driver::Say;
-use crate::{InterruptSource, Live, LiveState, Turn, TurnPhase, Workbench};
+use crate::{DeferredInterrupt, InterruptSource, Live, LiveState, Turn, TurnPhase, Workbench};
 
 pub(super) fn next_turn(timing: MessageTiming, delivery: &ChildDelivery) -> bool {
     match (timing, delivery) {
@@ -38,7 +38,10 @@ impl ChildTurn {
                 if workbench.message_refusal(thread_id).is_some() {
                     return false;
                 }
-                state.interrupt_after_release = Some(InterruptSource::Child(self.id.clone()));
+                state.interrupt_after_release = Some(DeferredInterrupt {
+                    turn_id: self.id.clone(),
+                    source: InterruptSource::Child,
+                });
                 true
             } else {
                 false
@@ -65,7 +68,11 @@ pub(crate) fn interrupt_released(workbench: &Workbench, thread_id: &str, live: &
         thread_id,
         live,
         |state| {
-            if !matches!(&state.interrupt_after_release, Some(InterruptSource::Child(armed)) if armed == id) {
+            if state
+                .interrupt_after_release
+                .as_ref()
+                .is_none_or(|deferred| deferred.turn_id != id)
+            {
                 return false;
             }
             // A previous prompt can finish while its sender is still draining the line.
@@ -76,8 +83,26 @@ pub(crate) fn interrupt_released(workbench: &Workbench, thread_id: &str, live: &
             {
                 return false;
             }
-            state.interrupt_after_release = None;
-            request_active_interrupt(workbench, thread_id, state, id)
+            let Some(deferred) = state.interrupt_after_release.take() else {
+                return false;
+            };
+            match deferred.source {
+                InterruptSource::Child => request_active_interrupt(workbench, thread_id, state, id),
+                InterruptSource::Person | InterruptSource::Halt | InterruptSource::Spend(_) => {
+                    if state.done || state.stop.is_some() {
+                        return false;
+                    }
+                    let Some(turn) = state
+                        .turns
+                        .front_mut()
+                        .filter(|turn| turn.phase == TurnPhase::Active && deferred.applies_to(turn))
+                    else {
+                        return false;
+                    };
+                    turn.phase = TurnPhase::InterruptRequested;
+                    true
+                }
+            }
         },
         || {},
     );

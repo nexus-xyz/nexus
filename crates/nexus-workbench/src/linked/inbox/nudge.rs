@@ -38,7 +38,12 @@ impl Workbench {
         }
         {
             let state = live.state();
-            if state.done || state.stop.is_some() || state.turns.is_empty() || state.blocks_linked_steer() {
+            if state.done
+                || state.stop.is_some()
+                || state.paused
+                || state.turns.is_empty()
+                || state.blocks_linked_steer()
+            {
                 return;
             }
         }
@@ -71,7 +76,16 @@ impl Workbench {
             images: vec![],
             person: false,
         };
-        let taken = match self.begin_turn(thread_id, &live, true, Some((say, row.seq)), false) {
+        let taken = match self.begin_turn_if(
+            thread_id,
+            &live,
+            true,
+            Some(say),
+            Some(row.seq),
+            false,
+            |state| !state.paused,
+            false,
+        ) {
             Ok(taken) => taken,
             Err(error) => {
                 self.not_taken(thread_id, row.seq, error);

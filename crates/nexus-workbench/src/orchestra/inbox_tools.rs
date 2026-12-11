@@ -20,7 +20,8 @@ const INTERRUPT: &str = "Cancel a direct local child's current turn and deliver 
 const INTERRUPTED_MEANING: &str = "Whether this send sent or armed cancellation of the current turn.";
 pub(super) const INTERRUPTED: &str = "The interrupted field says if this send sent or armed cancellation. \
     For the person's turn or a turn already ending, interrupted is false. \
-    The inbox pump waits for the turn to end. The child can call inbox_read sooner.";
+    If a new linked turn already started, the message can steer it without canceling it. \
+    The inbox pump delivers pending messages when the child is idle. The child can call inbox_read sooner.";
 pub(super) const INTERRUPT_HELP: &str = "Set interrupt to true to cancel a direct local child's current turn. \
     The message starts its next turn. Nexus cancels the approvals asked in that turn.";
 
@@ -282,7 +283,8 @@ mod tests {
             assert!(description.contains("Nexus cancels the approvals asked in that turn."));
             assert!(description.contains(
                 "For the person's turn or a turn already ending, interrupted is false. \
-                 The inbox pump waits for the turn to end. The child can call inbox_read sooner."
+                 If a new linked turn already started, the message can steer it without canceling it. \
+                 The inbox pump delivers pending messages when the child is idle. The child can call inbox_read sooner."
             ));
         }
         assert_eq!(
