@@ -215,6 +215,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_session_start_answer",
     "wb_app_action_undo",
     "wb_app_action_answer",
+    "wb_app_action",
     "wb_project_setup_set",
     "wb_project_scripts",
     "wb_project_scripts_set",
@@ -693,6 +694,17 @@ struct SendArgs {
     /// ignores it, and the message joins the turn.
     #[serde(default)]
     queued: bool,
+}
+
+/// `wb_send_as_session`: `nexus sessions send` run by session `from`'s agent, with its run's send token
+/// ([`Workbench::send_as_session`]).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendAsSessionArgs {
+    pub from: String,
+    pub token: String,
+    pub thread_id: String,
+    pub text: String,
 }
 
 #[derive(Deserialize)]
@@ -1252,6 +1264,7 @@ impl Api {
                         .await,
                 )
             }
+            "wb_send_as_session" => json(self.send_as_session(args_of(name, args)?).await),
             "wb_attachment_chunk" => json(self.attachment_chunk(args_of(name, args)?).await),
             "wb_attachment_cancel" => {
                 #[derive(Deserialize)]
@@ -1333,6 +1346,23 @@ impl Api {
                 let wb = self.wb.clone();
                 // Blocking: an approved action may wait on the store or on git.
                 blocking(move || wb.answer_app_action(&a.thread_id, &a.request_id, a.approve)).await
+            }
+            "wb_app_action" => {
+                #[derive(Deserialize)]
+                struct Args {
+                    client: String,
+                    id: String,
+                    #[serde(default)]
+                    args: Value,
+                }
+                let a: Args = args_of(name, args)?;
+                let wb = self.wb.clone();
+                // Blocking: the store, or a wait on the window.
+                blocking(move || {
+                    wb.run_app_action_outside(&a.client, &a.id, &a.args)
+                        .map_err(|error| error.message)
+                })
+                .await
             }
             "wb_approve" => {
                 let a: ApproveArgs = args_of(name, args)?;
@@ -2537,6 +2567,17 @@ impl Api {
         files: Vec<FileInput>,
     ) -> Result<()> {
         self.send_files_as(thread_id, text, images, files, false).await
+    }
+
+    /// `nexus sessions send` from inside session `from`: the message goes to the target's inbox as that session's
+    /// ([`Workbench::send_as_session`]). Its `message_id` and `status`, as `inbox_send` gives them.
+    pub async fn send_as_session(&self, args: SendAsSessionArgs) -> Result<serde_json::Value> {
+        let sent = self
+            .wb
+            .send_as_session(&args.from, &args.token, &args.thread_id, &args.text, None)
+            .await
+            .map_err(|error| error.message)?;
+        Ok(serde_json::json!({"messageId": sent.message_id, "status": sent.inbox_state()}))
     }
 
     /// [`Api::send_files`], `queued`: the message waits for the running turn to end, editable and cancellable, rather

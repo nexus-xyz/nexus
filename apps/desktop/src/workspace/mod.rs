@@ -52,7 +52,7 @@ mod code_nav;
 mod code_pages;
 mod code_recovery;
 mod code_scrollback;
-pub(crate) mod compaction;
+pub(crate) use crate::setup::compaction;
 mod controlled_from;
 mod diff_fold;
 mod gateway_chat;
@@ -299,6 +299,11 @@ mod session_drag_machine;
 mod session_drop;
 mod session_drop_undo;
 mod session_message;
+// Other sessions' messages in the transcript: their rules (`inbox_rows.rs`) and the senders' logo stack.
+#[cfg(test)]
+mod agent_inbox_tests;
+mod disc_stack;
+mod inbox_rows;
 mod session_order;
 mod session_peek;
 mod session_peek_background;

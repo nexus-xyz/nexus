@@ -1275,6 +1275,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             "wb_app_action_answer",
             json!({ "threadId": t, "requestId": "r", "approve": false }),
         ),
+        ("wb_app_action", json!({ "client": "test", "id": "session.list" })),
         ("wb_project_setup_set", json!({ "projectId": p, "script": null })),
         ("wb_project_scripts", json!({ "projectId": p })),
         (

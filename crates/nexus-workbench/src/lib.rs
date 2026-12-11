@@ -542,6 +542,9 @@ pub struct Config {
     pub attachments: Option<PathBuf>,
     /// The limits on subsessions ([`linked`]): none by default ([`Limits::default`]).
     pub orchestration: Limits,
+    /// A session at work on an agent that takes steers gets a one-line nudge, with no message text, when another
+    /// session's message reaches its inbox (`linked::inbox`). Off by default.
+    pub inbox_nudge: bool,
     /// Whether a new session gets subsessions when its start does not say ([`Subsessions::on`]). The project's
     /// `orchestration` column is not read.
     pub subsessions: bool,
@@ -605,6 +608,7 @@ impl Default for Config {
             accounts: None,
             attachments: None,
             orchestration: Limits::default(),
+            inbox_nudge: false,
             subsessions: Subsessions::default().on,
             subsessions_first_start: Subsessions::default().first_start,
             cross_agent_off: Subsessions::default().cross_agent_off,
