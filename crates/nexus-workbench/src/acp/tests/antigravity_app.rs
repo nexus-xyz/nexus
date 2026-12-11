@@ -7,7 +7,7 @@ fn antigravity_checks_the_live_version_without_an_http_advertisement() {
         driver.session_mcp(SessionMcp {
             servers: vec![json!({"name": crate::orchestra::SERVER, "type": "http"})],
             app_servers: crate::mcp_servers::AppServers {
-                tool_access: crate::orchestra::AppToolAccess::SubsessionsOnly,
+                tool_access: crate::orchestra::AppToolAccess::NoTerminal,
                 session_tools: Some(crate::orchestra::Toolsets {
                     crew: true,
                     report: true,

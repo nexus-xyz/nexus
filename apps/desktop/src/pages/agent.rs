@@ -1295,7 +1295,7 @@ impl Render for AgentPage {
         // A failed compaction, at the end of the thread: what failed, and Try again.
         let compaction = (self.pane.compaction == crate::agent::Compaction::Failed).then(|| {
             let page = cx.entity().downgrade();
-            crate::workspace::compaction::failed_line(
+            crate::setup::compaction::failed_line(
                 None,
                 crate::setup::Fix::act(move |window, cx| {
                     if let Err(error) = page.update(cx, |page, cx| page.compact_again(window, cx)) {

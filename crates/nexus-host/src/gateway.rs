@@ -55,6 +55,70 @@ fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
+/// Gateway's calls with the machine's own token, kept in step with the credentials file. Gateway rewrites that file
+/// with a fresh token when a cloud machine wakes, and the host keeps its memory across a wake, so a token taken once
+/// goes stale. [`TokenClient::client`] reads the file before each call and builds a new client when the token changed.
+/// Each fresh token is remembered for history redaction, as the first one is.
+pub(crate) struct TokenClient {
+    held: RwLock<Held>,
+    /// The Gateway these calls go to: a wake writes a token, not another Gateway.
+    gateway: String,
+    /// The file to follow. None: the token stays as it was (a call no wake can rewrite).
+    credentials: Option<PathBuf>,
+    secrets: Option<HistorySecrets>,
+}
+
+struct Held {
+    client: Client,
+    token: String,
+}
+
+impl TokenClient {
+    /// Calls `gateway` with `token`.
+    pub(crate) fn new(gateway: &str, token: Option<String>) -> TokenClient {
+        let client = Client::new(client_options(gateway, token.clone()));
+        TokenClient {
+            held: RwLock::new(Held {
+                client,
+                token: token.unwrap_or_default(),
+            }),
+            gateway: gateway.to_string(),
+            credentials: None,
+            secrets: None,
+        }
+    }
+
+    /// Follows the token in `credentials` from the next call on.
+    pub(crate) fn following(mut self, credentials: PathBuf) -> TokenClient {
+        self.credentials = Some(credentials);
+        self
+    }
+
+    /// Remembers each fresh token, so a session's history and outputs are redacted with it.
+    pub(crate) fn remembering(mut self, secrets: HistorySecrets) -> TokenClient {
+        self.secrets = Some(secrets);
+        self
+    }
+
+    /// The client for the token the file holds now. A changed token makes a new client; every other call reuses the
+    /// one it has.
+    pub(crate) fn client(&self) -> Client {
+        let mut held = self.held.write().unwrap_or_else(|error| error.into_inner());
+        if let Some(fresh) = self
+            .credentials
+            .as_deref()
+            .and_then(|path| crate::files::changed_credentials(path, &held.token))
+        {
+            if let Some(secrets) = &self.secrets {
+                secrets.remember([fresh.token.as_str()]);
+            }
+            held.client = Client::new(client_options(&self.gateway, Some(fresh.token.clone())));
+            held.token = fresh.token;
+        }
+        held.client.clone()
+    }
+}
+
 /// On a cloud machine, adds the project's secrets for the run to an agent's environment ([`crate::project_secrets`]):
 /// names it has already win. When Nexus cannot give them, the agent does not start, and the reason holds no value.
 /// Elsewhere (no `cloud.json` in `dir`), nothing is asked.
@@ -191,6 +255,9 @@ pub struct HeadlessHost {
     /// The sign-in agents start on. A server's comes from `nexus-host login`; the desktop app's own service is handed
     /// the app's ([`HeadlessHost::sign_in`]) and can be handed another (a sign-in to another organization).
     sign_in: Arc<RwLock<SignIn>>,
+    /// The file this host's sign-in is saved in, when it follows it: a cloud wake writes a fresh token there
+    /// ([`HeadlessHost::reload_credentials`]).
+    credentials: RwLock<Option<PathBuf>>,
     /// The desktop app's service only: session sync with the app's device key ([`crate::local_sync`]).
     local_sync: crate::local_sync::LocalSync,
     /// Where Codex's catalog is written.
@@ -311,6 +378,7 @@ impl HeadlessHost {
                 token,
                 SessionScope::from(format!("{gateway}|{org}")),
             ))),
+            credentials: RwLock::new(None),
             local_sync: Default::default(),
             files: Arc::new(
                 AgentFiles::new(data.clone())
@@ -448,6 +516,38 @@ impl HeadlessHost {
         if let Ok(mut current) = self.sign_in.write() {
             *current = next;
         }
+    }
+
+    /// Follows `path` for this host's own sign-in from now on ([`HeadlessHost::reload_credentials`]).
+    pub fn follow_credentials(&self, path: PathBuf) {
+        if let Ok(mut followed) = self.credentials.write() {
+            *followed = Some(path);
+        }
+    }
+
+    /// Signs in again when the credentials file holds another token, and returns true when it did. Gateway rewrites
+    /// that file with a fresh token when a cloud machine wakes, and this process keeps its memory (and its first
+    /// sign-in) across a wake. A file that is gone or unchanged leaves the sign-in as it is.
+    pub fn reload_credentials(&self) -> bool {
+        let path = self.credentials.read().ok().and_then(|path| path.clone());
+        let Some(path) = path else { return false };
+        let current = self.current();
+        let Some(token) = current.token.as_deref() else {
+            return false;
+        };
+        let Some(fresh) = crate::files::changed_credentials(&path, token) else {
+            return false;
+        };
+        if let Some(secrets) = &self.history_secrets {
+            secrets.remember([fresh.token.as_str()]);
+        }
+        let scope = SessionScope::from(format!("{}|{}", fresh.gateway, fresh.org.clone().unwrap_or_default()));
+        let next = SignIn::new(&fresh.gateway, Some(fresh.token), scope);
+        let Ok(mut sign_in) = self.sign_in.write() else {
+            return false;
+        };
+        *sign_in = next;
+        true
     }
 }
 
@@ -1577,6 +1677,45 @@ mod tests {
         let request = server.await.expect("server").to_lowercase();
         assert!(request.starts_with("post /v1/sessions "), "{request}");
         assert!(request.contains("authorization: bearer nx_test"), "{request}");
+    }
+
+    /// A cloud wake writes a fresh token to the credentials file: the host signs in again with it, so agent launches
+    /// use it, and its history is redacted with it. Without a rewrite the sign-in stays as it was.
+    #[test]
+    fn a_rewritten_credentials_file_signs_the_host_in_again() {
+        const OLD: &str = "nx_old_machine_token";
+        const FRESH: &str = "nx_fresh_machine_token";
+        let dir = tempfile::tempdir().expect("host folder");
+        let path = dir.path().join(nexus_credentials::machine_key::CREDENTIALS_FILE);
+        let saved = |token: &str| crate::files::Credentials {
+            gateway: "https://gateway.invalid".into(),
+            token: token.into(),
+            org: Some("acme".into()),
+            label: "box".into(),
+        };
+        saved(OLD).save(&path).expect("credentials");
+        let host = HeadlessHost::new(
+            Some(&saved(OLD)),
+            dir.path().to_path_buf(),
+            Hub::new(),
+            Shell::sh(),
+            true,
+            LocalProvidersOptIn::Disabled,
+        );
+        host.follow_credentials(path.clone());
+        assert!(!host.reload_credentials(), "nothing changed");
+        assert_eq!(host.current().token.as_deref(), Some(OLD));
+
+        saved(FRESH).save(&path).expect("credentials");
+        assert!(host.reload_credentials());
+        assert_eq!(host.current().token.as_deref(), Some(FRESH));
+        assert_eq!(host.current().gateway, "https://gateway.invalid");
+        assert_eq!(host.scope(), "https://gateway.invalid|acme");
+        assert!(
+            host.history_secrets().expect("secrets").hides(FRESH),
+            "the fresh token is redacted like the first one"
+        );
+        assert!(!host.reload_credentials(), "the same token again");
     }
 
     #[test]

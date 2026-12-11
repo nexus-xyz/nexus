@@ -10,6 +10,24 @@ pub(crate) async fn gateway(
     count: usize,
     response: impl Fn(&str, &str) -> Value + Send + 'static,
 ) -> (String, JoinHandle<Requests>) {
+    let (url, heads) = gateway_heads(count, response).await;
+    let requests = tokio::spawn(async move {
+        heads
+            .await
+            .expect("the stand-in Gateway's requests")
+            .into_iter()
+            .map(|(head, body)| (route_of(&head), body))
+            .collect()
+    });
+    (url, requests)
+}
+
+/// Like [`gateway`], but with each request's first line and headers beside its body: a test reads the caller's
+/// `Authorization` with [`authorization`].
+pub(crate) async fn gateway_heads(
+    count: usize,
+    response: impl Fn(&str, &str) -> Value + Send + 'static,
+) -> (String, JoinHandle<Vec<(String, Vec<u8>)>>) {
     nexus_client::install_tls();
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let url = format!("http://{}", listener.local_addr().expect("address"));
@@ -21,8 +39,8 @@ pub(crate) async fn gateway(
             let mut stream = BufReader::new(stream);
             let mut line = String::new();
             stream.read_line(&mut line).await.expect("request line");
-            let (route, _) = line.rsplit_once(' ').expect("HTTP version");
-            let route = route.to_string();
+            let mut head = line.clone();
+            let route = route_of(&head);
             let mut length = 0;
             loop {
                 line.clear();
@@ -31,6 +49,7 @@ pub(crate) async fn gateway(
                 if line == "\r\n" {
                     break;
                 }
+                head.push_str(&line);
                 if let Some((name, value)) = line.split_once(':')
                     && name.eq_ignore_ascii_case("content-length")
                 {
@@ -45,9 +64,30 @@ pub(crate) async fn gateway(
                 response.len()
             );
             stream.get_mut().write_all(reply.as_bytes()).await.expect("reply");
-            seen.push((route, body));
+            seen.push((head, body));
         }
         seen
     });
     (url, task)
+}
+
+/// The route of a request whose head [`gateway_heads`] captured.
+pub(crate) fn route_of(head: &str) -> String {
+    head.lines()
+        .next()
+        .and_then(|line| line.rsplit_once(' ').map(|(route, _)| route.to_string()))
+        .unwrap_or_default()
+}
+
+/// The `Authorization` header of a request whose head [`gateway_heads`] captured; empty when it has none.
+pub(crate) fn authorization(head: &str) -> String {
+    head.lines()
+        .skip(1)
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("authorization")
+                .then(|| value.trim().to_string())
+        })
+        .unwrap_or_default()
 }

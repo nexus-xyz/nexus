@@ -180,6 +180,11 @@ pub async fn serve_as(
         local.is_none(),
         local_providers_opt_in,
     ));
+    // A cloud wake rewrites this file with a fresh token. The host keeps its memory across a wake, so it follows the
+    // file instead of keeping the token it read at start.
+    if local.is_none() {
+        host.follow_credentials(paths.credentials());
+    }
     let store = Store::open(&paths.store())?;
     let org = credentials.as_ref().and_then(|c| c.org.clone());
     let cloud_file = local
@@ -478,6 +483,7 @@ pub async fn serve_as(
     // A cloud machine's heartbeat. A server without `cloud.json` sends nothing; the app's own service never does.
     let heartbeat = local.is_none().then(|| {
         let server = server.clone();
+        let host = host.clone();
         let sources = cloud::Sources {
             cloud: paths.cloud(),
             credentials: paths.credentials(),
@@ -486,6 +492,9 @@ pub async fn serve_as(
         };
         tokio::spawn(async move {
             loop {
+                // The heartbeat is the cheap clock that notices a wake's fresh token: agent launches use it from the
+                // next start, and the history and outputs uploads read it for each call of their own.
+                host.reload_credentials();
                 cloud::beat(&server, &sources).await;
                 tokio::time::sleep(cloud::HEARTBEAT).await;
             }

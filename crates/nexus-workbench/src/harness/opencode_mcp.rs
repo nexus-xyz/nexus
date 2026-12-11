@@ -86,9 +86,20 @@ pub(super) fn app_allows(toolsets: Toolsets, mode: PermissionMode, allow_reads: 
         .filter_map(move |tool| {
             let name = tool["name"].as_str()?;
             (allow_reads && (tool["annotations"]["readOnlyHint"] == true || orchestra::tools::delivers_result(name))
-                || mode != PermissionMode::Plan && terminal::stages_command_tool(name))
+                || mode != PermissionMode::Plan && terminal::stages_command_tool(name)
+                || app_action_allowed(name, mode))
             .then(|| name.to_owned())
         })
+}
+
+/// The app actions run unasked, as Claude Code and Codex pre-allow them: `do_app_action`'s policy gate decides what
+/// runs, and each change shows the person an Undo notice. `find_app_action` only reads the catalog. In Plan (and in
+/// OpenCode's plan agent) `do_app_action` follows the server's deny, since the gate reads the session's mode, not the
+/// agent's.
+#[cfg(feature = "opencode")]
+fn app_action_allowed(name: &str, mode: PermissionMode) -> bool {
+    use orchestra::actions::{DO, FIND};
+    name == FIND || name == DO && mode != PermissionMode::Plan
 }
 
 pub(super) fn app_server_name(name: &str) -> bool {
