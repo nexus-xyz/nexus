@@ -38,13 +38,18 @@ impl Workbench {
         }
         {
             let state = live.state();
-            if state.done || state.stop.is_some() || state.turns.is_empty() {
+            if state.done
+                || state.stop.is_some()
+                || state.paused
+                || state.turns.is_empty()
+                || state.blocks_linked_steer()
+            {
                 return;
             }
         }
         let count = self
             .store()
-            .inbox_pending(thread_id, super::MAX_PER_TARGET)
+            .inbox_pullable(thread_id, super::MAX_PER_TARGET)
             .map_or(0, |rows| rows.len());
         let Sender::Session { title, .. } = sender;
         if count == 0 {
@@ -71,7 +76,16 @@ impl Workbench {
             images: vec![],
             person: false,
         };
-        let taken = match self.begin_turn(thread_id, &live, true, Some((say, row.seq)), false) {
+        let taken = match self.begin_turn_if(
+            thread_id,
+            &live,
+            true,
+            Some(say),
+            Some(row.seq),
+            false,
+            |state| !state.paused,
+            false,
+        ) {
             Ok(taken) => taken,
             Err(error) => {
                 self.not_taken(thread_id, row.seq, error);

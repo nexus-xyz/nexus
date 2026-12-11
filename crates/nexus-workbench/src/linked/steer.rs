@@ -4,12 +4,12 @@
 //! the agent did not take ([`BUSY`]), gets the message in its inbox, delivered at its next idle point (`linked::inbox`).
 
 use super::inbox::InboxId;
-use super::{OrchCode, OrchError, refuse};
-use crate::Workbench;
+use super::{MessageTiming, OrchCode, OrchError, refuse};
 use crate::driver::Say;
 use crate::event::{Sender, ThreadStatus, WbEvent};
 use crate::harness::harness;
 use crate::store::ThreadRecord;
+use crate::{LiveState, Workbench};
 
 /// A steer the agent did not take: `message_child` leaves the message in the inbox instead.
 pub(crate) const BUSY: &str = "That session is at work and cannot take a message now. Wait for its turn to end, or \
@@ -60,7 +60,11 @@ impl Workbench {
                 return Ok(BusyState::Unavailable);
             }
             if !state.turns.is_empty() || !state.unsent.is_empty() {
-                return Ok(BusyState::ActiveTurn);
+                return Ok(if state.blocks_linked_steer() {
+                    BusyState::Unavailable
+                } else {
+                    BusyState::ActiveTurn
+                });
             }
             return Ok(BusyState::Idle);
         }
@@ -97,7 +101,7 @@ impl Workbench {
         child_id: &str,
         text: &str,
         root: &str,
-        pauses: bool,
+        timing: MessageTiming,
         inbox_id: InboxId,
     ) -> Result<i64, OrchError> {
         let marked = steer_text(&parent.summary.title, &parent.summary.id, text);
@@ -105,7 +109,7 @@ impl Workbench {
             thread_id: parent.summary.id.clone(),
             title: parent.summary.title.clone(),
         };
-        let seq = match self.send_parent_steer(child_id, marked, from, inbox_id) {
+        let seq = match self.send_parent_steer(child_id, marked, from, inbox_id, timing) {
             Ok(seq) => seq,
             Err(error) => {
                 self.give_back_turn(root);
@@ -115,17 +119,29 @@ impl Workbench {
                 return refuse(OrchCode::Busy, BUSY);
             }
         };
-        if pauses {
-            self.show_result_resume_pause(root);
-        }
         Ok(seq)
     }
 
     /// The steer's `User` row seq. The row and its message's change to `delivered` are one transaction
     /// ([`Workbench::log_inbox_delivery`]), so no restart finds a row that names a message still pending. A steer the
     /// agent did not take puts the message back in the inbox and cancels the row, in one transaction too.
-    fn send_parent_steer(&self, child_id: &str, text: String, from: Sender, inbox_id: InboxId) -> crate::Result<i64> {
+    fn send_parent_steer(
+        &self,
+        child_id: &str,
+        text: String,
+        from: Sender,
+        inbox_id: InboxId,
+        timing: MessageTiming,
+    ) -> crate::Result<i64> {
         let live = self.live(child_id).ok_or(BUSY)?;
+        let admit =
+            |state: &LiveState| timing == MessageTiming::Normal || !state.turns.front().is_some_and(|turn| turn.person);
+        let Sender::Session {
+            thread_id: sender_id, ..
+        } = &from;
+        if !admit(&live.state()) || self.store().inbox_has_older_pending(child_id, sender_id, inbox_id.0)? {
+            return Err(BUSY.into());
+        }
         let row = self.log_inbox_delivery(
             child_id,
             WbEvent::User {
@@ -140,7 +156,7 @@ impl Workbench {
             images: vec![],
             person: false,
         };
-        let error = match self.begin_turn(child_id, &live, true, Some((say, row.seq)), false) {
+        let error = match self.begin_turn_if(child_id, &live, true, Some(say), Some(row.seq), false, admit, false) {
             Ok(true) => return Ok(row.seq),
             Ok(false) => BUSY.to_string(),
             Err(error) => error,
@@ -247,7 +263,14 @@ mod tests {
         assert_eq!(wb.list_children("t_parent").expect("list").limits.turns_left, Some(1));
 
         let err = wb
-            .steer_running_child(&parent, "t_child", "Redirect", "t_parent", false, InboxId(1))
+            .steer_running_child(
+                &parent,
+                "t_child",
+                "Redirect",
+                "t_parent",
+                MessageTiming::Normal,
+                InboxId(1),
+            )
             .expect_err("non-live child refuses steer");
         assert_eq!(err.code, OrchCode::Busy);
         assert_eq!(err.message, BUSY);

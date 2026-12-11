@@ -181,15 +181,20 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             "title": "Message a subsession",
             "description": format!(
                 "{ALIAS} use inbox_send. Sends a message to a subsession this session started, or to another session \
-                 from list_sessions with all. An idle session starts a turn with it (status started). A running \
+                 from list_sessions with all. An idle session starts a turn with it (status started). By default a running \
                  direct child on Claude Code or Codex reads it at its next step (status steered). Any other busy \
                  session gets it when its current turn ends (status queued): never wait for it to be idle, and never \
                  retry or use another channel. Its answer arrives as a message: end your turn. {PERSON_TURNS} \
-                 {NOT_THE_PERSON}"
+                 {NOT_THE_PERSON} {} {}",
+                 inbox_tools::INTERRUPT_HELP, inbox_tools::INTERRUPTED
             ),
             "inputSchema": {
                 "type": "object",
-                "properties": {"session_id": {"type": "string"}, "text": {"type": "string", "description": "The message."}},
+                "properties": {
+                    "session_id": {"type": "string"},
+                    "text": {"type": "string", "description": "The message."},
+                    "interrupt": inbox_tools::interrupt_property(),
+                },
                 "required": ["session_id", "text"],
                 "additionalProperties": false
             },
@@ -435,17 +440,6 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
                 },
             );
         }
-        MESSAGE => match (string(args, "session_id"), string(args, "text")) {
-            (Ok(child), Ok(text)) if is_cloud(workbench, caller, &child) => workbench
-                .message_cloud_child(caller, &child, &text)
-                .await
-                .map(|()| json!({"session_id": child, "status": "queued", "location": "cloud"})),
-            (Ok(child), Ok(text)) => workbench
-                .message_session(caller, &child, &text)
-                .await
-                .map(|sent| json!({"session_id": child, "status": sent.status, "message_id": sent.message_id})),
-            (Err(error), _) | (_, Err(error)) => Err(error),
-        },
         REPORT => string(args, "text").and_then(|text| {
             workbench
                 .report_to_parent(caller, &text)

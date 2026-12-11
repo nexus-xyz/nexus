@@ -784,26 +784,52 @@ enum InterruptSource {
     Person,
     Halt,
     Spend(String),
+    Child,
+}
+
+struct DeferredInterrupt {
+    turn_id: String,
+    source: InterruptSource,
+}
+
+impl DeferredInterrupt {
+    fn applies_to(&self, turn: &Turn) -> bool {
+        self.turn_id == turn.id && self.source.applies_to(Some(turn))
+    }
 }
 
 impl InterruptSource {
-    fn interrupt(&self, live: &Live) {
+    fn interrupt(&self, live: &Live, turn_id: &str) {
         let request = live.next_request();
         live.tell_if(Say::Interrupt { request }, |state, _| {
-            self.applies_to(state.turns.front())
+            !state.done
+                && state.stop.is_none()
+                && state.turns.front().is_some_and(|turn| {
+                    turn.id == turn_id && turn.phase != TurnPhase::ResultReady && self.applies_to(Some(turn))
+                })
         });
     }
 
     fn applies_to(&self, turn: Option<&Turn>) -> bool {
         match self {
             Self::Spend(id) => turn.is_some_and(|turn| !turn.person && turn.id == *id),
+            Self::Child => turn.is_some_and(|turn| !turn.person),
             Self::Person | Self::Halt => true,
         }
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TurnPhase {
+    Waiting,
+    Active,
+    InterruptRequested,
+    ResultReady,
+}
+
 struct Turn {
     id: String,
+    phase: TurnPhase,
     started: Instant,
     /// The process stop claimed this turn. A concurrent result is interrupted if the stop wins the state lock.
     /// A result arriving after that still leaves the process stopping.
@@ -953,8 +979,10 @@ struct LiveState {
     /// The message waiting for the checkpoint (`releasing`) was queued behind the turn that just ended: the person's
     /// Interrupt now was meant for that turn, and spares it (`Workbench::stop_turn`).
     release_queued: bool,
-    /// An interrupt came while a message was waiting for the checkpoint: it goes out right after the message.
-    interrupt_after_release: Option<InterruptSource>,
+    /// An interrupt for a turn whose prompt has not gone out. It goes out right after the prompt.
+    interrupt_after_release: Option<DeferredInterrupt>,
+    /// The previous turn's result is being saved. The inbox waits for its TurnEnd row.
+    settling_turn: bool,
     /// Include the cap interrupt in the next model prompt without starting another turn.
     spend_notice_pending: bool,
     /// Messages lined up for the agent, in the order they go out, each with its `User` event's number; the first
@@ -1046,6 +1074,17 @@ impl LiveState {
             && self.turns.is_empty()
             && self.unsent.is_empty()
             && self.pending.is_empty()
+    }
+
+    fn blocks_linked_steer(&self) -> bool {
+        self.settling_turn
+            || self.turns.front().is_some_and(|turn| {
+                matches!(turn.phase, TurnPhase::InterruptRequested | TurnPhase::ResultReady)
+                    || self
+                        .interrupt_after_release
+                        .as_ref()
+                        .is_some_and(|deferred| deferred.applies_to(turn))
+            })
     }
 
     /// The last turn's checkpoint while it is being written. Not one whose task is gone (it panicked) without
@@ -1168,8 +1207,9 @@ impl Live {
             state.said = n;
             n
         };
-        let outs = protocol
-            .say(say)
+        let outs = protocol.say(say);
+        self.mark_result(&outs);
+        let outs = outs
             .into_iter()
             .filter_map(|out| match out {
                 Out::Reply(line) => {
@@ -1180,6 +1220,25 @@ impl Live {
             })
             .collect();
         Some((n, outs))
+    }
+
+    /// Records the result before releasing the protocol lock, so a late cancel cannot reach the next turn.
+    fn mark_result(&self, outs: &[Out]) {
+        if outs.iter().any(|out| matches!(out, Out::Result { .. }))
+            && let Some(turn) = self.state().turns.front_mut()
+        {
+            turn.phase = TurnPhase::ResultReady;
+        }
+    }
+
+    fn read_output(&self, line: Option<&str>) -> Vec<Out> {
+        let mut protocol = self.protocol();
+        let outs = match line {
+            Some(line) => protocol.read(line),
+            None => protocol.quiet(),
+        };
+        self.mark_result(&outs);
+        outs
     }
 
     fn next_request(&self) -> String {
@@ -4839,9 +4898,32 @@ impl Workbench {
         }
     }
 
-    /// Says `say` to the session's agent, and takes in what that means at once.
-    fn say(&self, thread_id: &str, live: &Live, say: Say) -> Result<()> {
-        self.outs(thread_id, live, live.tell(say))
+    /// Sends the line numbered `seq` and handles its output. None when the run stopped before the send.
+    fn say(&self, thread_id: &str, live: &Live, seq: Option<i64>, say: Say) -> Option<Result<()>> {
+        let opens_turn = matches!(say, Say::User { .. } | Say::Compact { .. });
+        let mut started = None;
+        let (_, outs) = live.tell_if(say, |state, _| {
+            if state.done || state.stop.is_some() {
+                return false;
+            }
+            let armed = state.interrupt_after_release.is_some();
+            if let Some(turn) = state.turns.front_mut()
+                && turn.phase == TurnPhase::Waiting
+                && opens_turn
+                && turn.seq == seq
+            {
+                turn.phase = TurnPhase::Active;
+                if armed {
+                    started = Some(turn.id.clone());
+                }
+            }
+            true
+        })?;
+        let result = self.outs(thread_id, live, outs);
+        if let Some(id) = started {
+            linked::child_interrupt::interrupt_released(self, thread_id, live, &id);
+        }
+        Some(result)
     }
 
     fn outs(&self, thread_id: &str, live: &Live, outs: Vec<Out>) -> Result<()> {
@@ -4890,19 +4972,28 @@ impl Workbench {
         person: bool,
     ) -> Result<bool> {
         let (say, seq) = message.unzip();
-        self.begin_turn_if(thread_id, live, user, say, seq, person, false, false)
+        self.begin_turn_if(thread_id, live, user, say, seq, person, |_| true, false)
     }
 
     /// [`Workbench::begin_turn`] for a message that never waits behind another (a linked session's results): false,
     /// recording nothing, unless the run is idle (`LiveState::idle`), checked in the same hold that records the turn.
     fn begin_idle_turn(&self, thread_id: &str, live: &Live, say: Say, seq: i64) -> Result<bool> {
-        self.begin_turn_if(thread_id, live, true, Some(say), Some(seq), false, true, false)
+        self.begin_turn_if(
+            thread_id,
+            live,
+            true,
+            Some(say),
+            Some(seq),
+            false,
+            LiveState::idle,
+            false,
+        )
     }
 
     /// The turn a refused steer runs as (`Out::TurnQueued`), the sender's: the person's, or Nexus's notice
     /// (`Turn::notice`).
     fn reserve_turn(&self, thread_id: &str, live: &Live, person: bool) -> Result<bool> {
-        self.begin_turn_if(thread_id, live, false, None, None, person, false, !person)
+        self.begin_turn_if(thread_id, live, false, None, None, person, |_| true, !person)
     }
 
     /// [`Workbench::begin_turn`], where `say` may have no `User` event (`seq`: none), as a compaction has none.
@@ -4919,7 +5010,7 @@ impl Workbench {
         say: Option<Say>,
         seq: Option<i64>,
         person: bool,
-        idle: bool,
+        admit: impl FnOnce(&LiveState) -> bool,
         notice: bool,
     ) -> Result<bool> {
         let turn_id = format!("turn_{}", short_id());
@@ -4949,7 +5040,7 @@ impl Workbench {
             if self.inner.update_restart.load(std::sync::atomic::Ordering::SeqCst) {
                 return Ok(false);
             }
-            if state.done || (user && state.stop.is_some()) || (idle && !state.idle()) {
+            if state.done || (user && state.stop.is_some()) || !admit(&state) {
                 return Ok(false);
             }
             // A linked session's message or a result to a halted session: refused under the lock Interrupt writes its
@@ -4960,6 +5051,9 @@ impl Workbench {
                 && let Some(refusal) = self.message_refusal(thread_id)
             {
                 return Err(refusal.into());
+            }
+            if !person && matches!(say, Some(Say::Steer { .. })) && state.blocks_linked_steer() {
+                return Ok(false);
             }
             let first = state.turns.is_empty();
             // A paused queue has no turn to steer into: a message joins the queue behind it (`queue_hold.rs`).
@@ -5008,9 +5102,15 @@ impl Workbench {
                         Say::Steer { text, images, .. } => Say::User { text, images },
                         say => say,
                     });
+                    let phase = if say.is_some() {
+                        TurnPhase::Waiting
+                    } else {
+                        TurnPhase::Active
+                    };
                     let (now, held) = if first { (say, None) } else { (None, say) };
                     state.turns.push_back(Turn {
                         id: turn_id.clone(),
+                        phase,
                         started: Instant::now(),
                         stopping: false,
                         held,
@@ -5094,11 +5194,12 @@ impl Workbench {
     fn send_lined_up(&self, thread_id: &str, live: &Live) -> Result<()> {
         let mut result = Ok(());
         loop {
-            let say = {
+            let (seq, say) = {
                 let mut state = live.state();
                 if state.done || state.stop.is_some() {
                     state.releasing = false;
                     state.release_queued = false;
+                    state.interrupt_after_release = None;
                     return result;
                 }
                 if let Some(checkpoint) = state.pending_checkpoint() {
@@ -5118,7 +5219,7 @@ impl Workbench {
                         && !state
                             .interrupt_after_release
                             .as_ref()
-                            .is_some_and(|source| source.applies_to(state.turns.front()))
+                            .is_some_and(|deferred| state.turns.front().is_some_and(|turn| deferred.applies_to(turn)))
                         && !text.trim_start().starts_with('/')
                     {
                         *text = format!("{}\n\n{text}", linked::spend::STOP_NOTICE);
@@ -5126,14 +5227,12 @@ impl Workbench {
                     }
                     state.unread.push_back((seq, text.clone()));
                 }
-                say
+                (seq, say)
             };
-            result = result.and(self.say(thread_id, live, say));
-            // The person stopped the turn while it waited: the agent has it now, so the interrupt can land.
-            let interrupt = live.state().interrupt_after_release.take();
-            if let Some(source) = interrupt {
-                source.interrupt(live);
-            }
+            let Some(sent) = self.say(thread_id, live, seq, say) else {
+                continue;
+            };
+            result = result.and(sent);
             // Taken off only now, so a message lined up meanwhile goes after it rather than first.
             let mut state = live.state();
             state.unsent.pop_front();
@@ -5323,7 +5422,7 @@ impl Workbench {
             person: false,
         };
         // `begin_turn_if` logs the `Notice` row once a turn took it.
-        if !self.begin_turn_if(thread_id, &live, true, Some(say), None, false, false, false)? {
+        if !self.begin_turn_if(thread_id, &live, true, Some(say), None, false, |_| true, false)? {
             return Err("The agent is stopping, so the notice can't reach it.".into());
         }
         Ok(())
@@ -5594,6 +5693,7 @@ impl Workbench {
                 releasing: false,
                 release_queued: false,
                 interrupt_after_release: None,
+                settling_turn: false,
                 spend_notice_pending: linked::spend::notice_pending(&events),
                 unsent: VecDeque::new(),
                 unread: VecDeque::new(),
@@ -6191,7 +6291,7 @@ impl Workbench {
                             break;
                         }
                         let line = String::from_utf8_lossy(&buffer);
-                        let mut outs = live.protocol().read(line.trim_end_matches(['\n', '\r']));
+                        let mut outs = live.read_output(Some(line.trim_end_matches(['\n', '\r'])));
                         if billing.consume(&this.inner.host, &mut outs) {
                             last_line = tokio::time::Instant::now();
                         }
@@ -6204,7 +6304,7 @@ impl Workbench {
                         buffer.clear();
                     }
                     () = tokio::time::sleep_until(last_line + quiet.unwrap_or_default()), if quiet.is_some() => {
-                        let outs = live.protocol().quiet();
+                        let outs = live.read_output(None);
                         for out in outs {
                             if let Err(error) = this.handle(&thread_id, &live, out) {
                                 eprintln!("nexus-workbench: {thread_id}: {error}");
@@ -6707,6 +6807,12 @@ impl Workbench {
                     state.confirmed += turn_cost;
                     state.estimate = 0.0;
                     let turn = state.turns.pop_front();
+                    if let (Some(turn), Some(deferred)) = (&turn, &state.interrupt_after_release)
+                        && deferred.turn_id == turn.id
+                    {
+                        state.interrupt_after_release = None;
+                    }
+                    state.settling_turn = true;
                     let interrupted = interrupted || turn.as_ref().is_some_and(|turn| turn.stopping);
                     if interrupted && state.stop.is_some() {
                         state.cut_short = true;
@@ -6791,17 +6897,17 @@ impl Workbench {
                 // The plan refused the turn at its usage limit, and no message waits to run next: it stops there. Taken:
                 // a refused call says so again in the next turn, so a later failure is not read as this limit.
                 let refused = live.state().refused.take();
-                let limited = match refused {
-                    Some(resets_at) if error.is_some() && !interrupted && next.is_none() => {
-                        Some(self.limit_stop(thread_id, resets_at)?)
-                    }
-                    _ => None,
-                };
                 // The message whose turn this was: a result message's turn that ended complete confirms it.
                 let row = turn.as_ref().and_then(|turn| turn.seq);
                 // Recorded apart from the send below: a failed log write must not leave the next message at the front
                 // of the line, unsent, holding every later one back.
                 let recorded = (|| -> Result<()> {
+                    let limited = match refused {
+                        Some(resets_at) if error.is_some() && !interrupted && next.is_none() => {
+                            Some(self.limit_stop(thread_id, resets_at)?)
+                        }
+                        _ => None,
+                    };
                     for row in held {
                         self.append_from(thread_id, live, row)?;
                     }
@@ -6859,6 +6965,7 @@ impl Workbench {
                     }
                     Ok(())
                 })();
+                live.state().settling_turn = false;
                 // After the status lock: telling the agent can take it again.
                 let sent = if first {
                     self.send_lined_up(thread_id, live)
@@ -7586,7 +7693,7 @@ impl Workbench {
         // to stop has ended. Their message runs, its stream untouched, and its turn lifts the halt as it begins, as it
         // does at the turn's end (`Out::Result`). Any other interrupt, and the person's on a message sent after that turn
         // ended, goes out right after the message (below), so it still stops the turn the message starts.
-        {
+        let turn = {
             let state = live.state();
             // A paused queue has no turn under way to stop (`queue_hold.rs`).
             if state.paused || !source.applies_to(state.turns.front()) {
@@ -7608,24 +7715,41 @@ impl Workbench {
                 }
                 return Ok(());
             }
-        }
+            state.turns.front().map(|turn| turn.id.clone())
+        };
         self.finish_replies(thread_id, &live, |_| true);
         live.partial.lock().unwrap_or_else(|p| p.into_inner()).stop();
         // Its wait ends, and what that carried goes back (linked `interrupt`). A result message's turn settles at
         // its end: a queued message may still carry results in front of it.
         self.cut_wait(thread_id);
-        let (turn, spawned, held) = {
+        let (spawned, held) = {
             let mut state = live.state();
-            if !source.applies_to(state.turns.front()) {
+            let front = state.turns.front();
+            if state.paused || front.map(|turn| &turn.id) != turn.as_ref() || !source.applies_to(front) {
                 return Ok(());
             }
-            let turn = state.turns.front().map(|t| t.id.clone());
-            let held = state.spawned && turn.is_some() && state.releasing;
-            if held && (state.interrupt_after_release.is_none() || matches!(source, InterruptSource::Person)) {
-                state.interrupt_after_release = Some(source.clone());
+            let held = state.spawned
+                && front.is_some_and(|turn| {
+                    turn.phase == TurnPhase::Waiting
+                        || state
+                            .interrupt_after_release
+                            .as_ref()
+                            .is_some_and(|deferred| deferred.turn_id == turn.id)
+                });
+            if let Some(id) = turn.as_ref().filter(|_| held)
+                && (state
+                    .interrupt_after_release
+                    .as_ref()
+                    .is_none_or(|deferred| matches!(deferred.source, InterruptSource::Child))
+                    || matches!(source, InterruptSource::Person))
+            {
+                state.interrupt_after_release = Some(DeferredInterrupt {
+                    turn_id: id.clone(),
+                    source: source.clone(),
+                });
             }
             state.spend_notice_pending |= matches!(source, InterruptSource::Spend(_));
-            (turn, state.spawned, held)
+            (state.spawned, held)
         };
         if matches!(source, InterruptSource::Spend(_))
             && let Err(error) = self.append_from(
@@ -7648,7 +7772,7 @@ impl Workbench {
             return Ok(());
         };
         if !held {
-            source.interrupt(&live);
+            source.interrupt(&live, &turn);
         }
         let this = self.clone();
         let grace = self.config().interrupt_grace;
@@ -8576,6 +8700,9 @@ mod local_run_tests;
 
 #[cfg(test)]
 mod saved_provider_tests;
+
+#[cfg(test)]
+mod test_live;
 
 #[cfg(test)]
 mod tests {

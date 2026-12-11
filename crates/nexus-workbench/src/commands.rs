@@ -56,7 +56,16 @@ impl Workbench {
             text: text.into(),
             images,
         };
-        if !self.begin_turn_if(thread_id, &live, true, Some(say), Some(user.seq), true, true, false)? {
+        if !self.begin_turn_if(
+            thread_id,
+            &live,
+            true,
+            Some(say),
+            Some(user.seq),
+            true,
+            LiveState::idle,
+            false,
+        )? {
             // The process stopped or got busy after the checks above, so the command never ran. Its message leaves the
             // conversation as a taken-back one does; the composer keeps the draft and shows this error.
             // A failed write is logged, not returned: the reason below is the one the person can act on.
@@ -106,7 +115,7 @@ impl Workbench {
             instructions,
         };
         // Lined up with its turn: a message sent from then on goes after it.
-        if !self.begin_turn_if(thread_id, &live, false, Some(say), None, false, true, false)? {
+        if !self.begin_turn_if(thread_id, &live, false, Some(say), None, false, LiveState::idle, false)? {
             live.state().task_asks.remove(&request);
             return Err("The agent is no longer idle.".into());
         }
