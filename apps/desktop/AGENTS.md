@@ -66,7 +66,7 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   `OrgScopeEvent` (`Changed`, `Left`).
 - `src/workspace/overlay.rs`: the one `Option<Overlay>` for menus and dialogs.
 - `src/workspace/org_scope.rs`: the organization shown, and what resets when it changes (`leave_org`).
-- `src/pages/`: native Settings and account pages.
+- `crates/nexus-desktop-pages` (`crate::pages` in the app): native Settings and account pages.
 - `src/side/`: the side pane tools (browser, terminals, files, changes).
 - `src/web/`: the embedded browser (CEF).
 - `crates/nexus-desktop-services` (the crate `crate::services` names): code with no views. Config, HTTP, keychain, OS integrations.

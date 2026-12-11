@@ -325,6 +325,7 @@ fn machine(id: &str, repo: &str, status: nexus_remote::machine::Status) -> crate
             queued_until: None,
             stop_reason: None,
             repo: Some(format!("https://github.com/{repo}")),
+            thread_id: None,
         },
         status,
         progress: None,

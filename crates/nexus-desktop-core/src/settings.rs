@@ -624,6 +624,11 @@ pub struct CloudSetting {
     /// that project before the machine is read. None on another device, and on a machine made before this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
+    /// The session on its machine (`t_…`), once this device's start learned it. Gateway names it in its sessions, not
+    /// in its machine list, so it is kept here: a session opened by its thread id is found while the machine sleeps,
+    /// before its threads are read. None on another device, and on a machine made before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
     /// While queued: when Nexus expects room for it (unix ms).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued_until: Option<i64>,

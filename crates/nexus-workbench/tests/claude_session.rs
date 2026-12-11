@@ -3582,6 +3582,30 @@ async fn a_queued_message_can_be_taken_back_or_rewritten_before_the_agent_reads_
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// A rewrite made in the composer can add images: they join the message's own, so words alone may go.
+#[tokio::test]
+async fn a_queued_rewrite_that_adds_an_image_may_have_no_words() {
+    let s = setup("queue-edit-adding");
+    let (id, seqs) = busy_with_queue(&s, &["first recall"]).await;
+    assert!(s.workbench.queue_edit(&id, seqs[0], "  ").is_err());
+    let image = nexus_workbench::event::Image {
+        media_type: "image/png".into(),
+        data: "iVBORw0KGgo=".into(),
+        name: Some("shot.png".into()),
+    };
+    s.workbench
+        .queue_edit_adding(&id, seqs[0], "  ", vec![image])
+        .unwrap_or_else(|e| panic!("{e}"));
+    let events = s.workbench.events(&id, 0).unwrap_or_default();
+    assert!(events.iter().any(|e| e.event
+        == WbEvent::QueueEdit {
+            seq: seqs[0],
+            text: "".into()
+        }));
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 #[tokio::test]
 async fn a_queued_message_moved_in_the_queue_reaches_the_agent_in_its_new_order() {
     let s = setup("queue-move");
@@ -5386,6 +5410,129 @@ async fn moves_a_session_on_the_plan_to_the_account_with_the_most_left() {
     wait_for(&workbench, &id, |e| turn_ends(e).len() == 4).await;
     assert_eq!(last_launch().and_then(|l| l.account_dir), None);
     assert_eq!(workbench.active_account(), Some(extra.clone()));
+
+    workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn a_pick_moves_a_running_session_at_its_next_turn() {
+    let s = setup("pick");
+    let (accounts, home) = (s.root.join("accounts"), s.root.join("home-claude"));
+    let _ = std::fs::create_dir_all(&home);
+    let extra =
+        nexus_workbench::accounts::add(&accounts, SessionAgent::Claude, &home).unwrap_or_else(|e| panic!("{e}"));
+    let plan = |account: Option<&str>, email: &str, session: f64| PlanUsage {
+        agent: SessionAgent::Claude,
+        account: account.map(String::from),
+        email: Some(email.into()),
+        plan: Some("Claude Max".into()),
+        signed_in: true,
+        active: false,
+        limits: vec![Limit {
+            models: Vec::new(),
+            label: "Session".into(),
+            used_percent: session,
+            resets_at: None,
+        }],
+        resets: None,
+        error: None,
+        google_cloud: false,
+        unavailable: false,
+        source: nexus_workbench::plans::PlanSource::Live,
+        fetched_at: None,
+    };
+    // Both have room: nothing moves by itself.
+    *s.host.plans.lock().unwrap_or_else(|p| p.into_inner()) = vec![
+        plan(None, "work@example.com", 30.0),
+        plan(Some(&extra), "me@example.com", 10.0),
+    ];
+    let config = Config {
+        scope: "gw|org".into(),
+        accounts: Some(accounts.clone()),
+        shell: nexus_workbench::process::Shell::sh(),
+        ..Config::default()
+    };
+    let workbench = Workbench::new(
+        Store::in_memory().unwrap_or_else(|e| panic!("{e}")),
+        s.host.clone(),
+        config,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let project = workbench
+        .add_project(&s.root.join("repo"))
+        .map(|p| p.id)
+        .unwrap_or_default();
+    let account_dir = || {
+        s.host
+            .launches
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .last()
+            .and_then(|launch| launch.account_dir.clone())
+    };
+    let launches = || s.host.launches.lock().unwrap_or_else(|p| p.into_inner()).len();
+    let notices = |events: &[StoredEvent]| -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|e| match &e.event {
+                WbEvent::Notice { text } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let pick = |account: Option<String>| nexus_workbench::ThreadPatch {
+        account: Some(account),
+        ..Default::default()
+    };
+    let id = workbench
+        .create_thread(NewThread {
+            name: None,
+            via: Via::Subscription,
+            provider: None,
+            ..new_thread(&project, "hello")
+        })
+        .await
+        .map(|t| t.id)
+        .unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&workbench, &id, |e| turn_ends(e).len() == 1).await;
+    assert_eq!(account_dir(), None);
+    let started = launches();
+
+    // Picked between turns: saved at once, and the agent runs on until the next message.
+    let summary = workbench
+        .update(&id, pick(Some(extra.clone())))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(summary.account.as_deref(), Some(extra.as_str()));
+    assert!(workbench.is_live(&id));
+    assert_eq!(launches(), started);
+    // The next message resumes the conversation on the pick, and the log says where.
+    workbench.send(&id, "again").await.unwrap_or_else(|e| panic!("{e}"));
+    let events = wait_for(&workbench, &id, |e| turn_ends(e).len() == 2).await;
+    assert_eq!(notices(&events), ["Moved to me@example.com's Claude plan."]);
+    assert_eq!(account_dir(), Some(accounts.join("claude").join(&extra)));
+    assert_eq!(launches(), started + 1);
+    // A pick for one session leaves where new sessions start.
+    assert_eq!(workbench.active_account(), None);
+
+    // Back to Claude Code's own login, the same way.
+    workbench.update(&id, pick(None)).unwrap_or_else(|e| panic!("{e}"));
+    workbench.send(&id, "back").await.unwrap_or_else(|e| panic!("{e}"));
+    let events = wait_for(&workbench, &id, |e| turn_ends(e).len() == 3).await;
+    assert_eq!(
+        notices(&events).last().map(String::as_str),
+        Some("Moved to work@example.com's Claude plan.")
+    );
+    assert_eq!(account_dir(), None);
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed; 3]);
+
+    // An account no longer on this computer is refused, and the session keeps its own.
+    let refused = workbench.update(&id, pick(Some("a_gone".into())));
+    assert_eq!(
+        refused.err().as_deref(),
+        Some("That account is no longer on this computer.")
+    );
+    assert_eq!(thread(&workbench, &id).account, None);
 
     workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
