@@ -53,7 +53,7 @@ impl Driver {
         match origin {
             SteerOrigin::Linked(seq) => vec![Out::LinkedSteer { seq, taken: false }],
             SteerOrigin::Notice => {
-                let mut out = vec![Out::TurnQueued { person: false }];
+                let mut out = vec![Out::TurnQueued(crate::driver::QueuedTurn::Notice(text.clone()))];
                 if self.running || self.own_turn {
                     self.waiting.push((text, Vec::new()));
                 } else {
@@ -76,7 +76,7 @@ impl Driver {
         }
         match origin {
             SteerOrigin::Linked(seq) => vec![Out::LinkedSteer { seq, taken: true }],
-            SteerOrigin::Notice => Vec::new(),
+            SteerOrigin::Notice => vec![Out::NoticeInjected { text }],
         }
     }
 }

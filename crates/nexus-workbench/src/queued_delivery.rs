@@ -51,9 +51,12 @@ pub struct Queue {
     pub sending: Vec<Message>,
     pub delivery: BTreeMap<i64, Delivery>,
     messages: BTreeMap<i64, Message>,
+    unqueued: Option<Message>,
     running: bool,
+    turn_active: bool,
     handoff: bool,
     handed_off: Option<i64>,
+    notice_held: BTreeSet<i64>,
     /// Messages on their way (`sending`) that a turn has started on since they went out. When that turn ends with no
     /// `Read` for them, they leave the composer: the agent had its turn with them.
     started: BTreeSet<i64>,
@@ -83,7 +86,10 @@ impl Queue {
             self.waiting.clear();
             self.sending.clear();
             self.started.clear();
+            self.notice_held.clear();
+            self.unqueued = None;
             self.running = false;
+            self.turn_active = false;
             self.handoff = false;
             self.handed_off = None;
             return;
@@ -99,6 +105,7 @@ impl Queue {
                 | WbEvent::QueueEdit { .. }
                 | WbEvent::QueueMove { .. }
                 | WbEvent::QueueSteer { .. }
+                | WbEvent::QueueNoticeHold { .. }
                 | WbEvent::Read { .. }
         );
         if self.handoff && !change {
@@ -116,23 +123,47 @@ impl Queue {
         }
         match event {
             WbEvent::User { text, images, .. } => {
+                let message = Message {
+                    seq,
+                    text: text.clone(),
+                    images: images.len(),
+                };
                 if self.running {
                     self.waiting.push((seq, text.clone()));
-                    self.messages.insert(
-                        seq,
-                        Message {
-                            seq,
-                            text: text.clone(),
-                            images: images.len(),
-                        },
-                    );
+                    self.messages.insert(seq, message);
                     self.delivery.insert(seq, Delivery::Queued);
                 } else {
+                    self.unqueued = Some(message);
                     self.running = true;
                 }
             }
+            WbEvent::QueueNoticeHold { seq, held: true } => {
+                self.notice_held.insert(*seq);
+                if let Some(message) = self.unqueued.take_if(|message| message.seq == *seq) {
+                    self.messages.insert(*seq, message);
+                }
+                self.sending.retain(|message| message.seq != *seq);
+                self.started.remove(seq);
+                if self.handed_off == Some(*seq) {
+                    self.handed_off = None;
+                    self.handoff = false;
+                }
+                if !self.waiting.iter().any(|(waiting, _)| waiting == seq)
+                    && let Some(message) = self.messages.get(seq)
+                {
+                    let at = self.waiting.partition_point(|(waiting, _)| waiting < seq);
+                    self.waiting.insert(at, (*seq, message.text.clone()));
+                }
+                self.delivery.insert(*seq, Delivery::Queued);
+            }
+            WbEvent::QueueNoticeHold { seq, held: false } => {
+                self.notice_held.remove(seq);
+                self.waiting.retain(|(waiting, _)| waiting != seq);
+                self.send(*seq);
+            }
             WbEvent::TurnStart { .. } => {
                 self.running = true;
+                self.turn_active = true;
                 self.started.extend(self.sending.iter().map(|message| message.seq));
             }
             WbEvent::QueueCancel { seq: id } | WbEvent::QueueSteer { seq: id } => {
@@ -142,6 +173,9 @@ impl Queue {
                         self.send(*id);
                     } else {
                         self.delivery.remove(id);
+                        if self.notice_held.remove(id) && self.waiting.is_empty() && !self.turn_active {
+                            self.running = false;
+                        }
                         self.cancelled.push(*id);
                     }
                 }
@@ -161,6 +195,7 @@ impl Queue {
                 }
             }
             WbEvent::TurnEnd { .. } => {
+                self.turn_active = false;
                 // A turn ran with them and no `Read` came (the turn was stopped, the agent quit, or it never echoes):
                 // they stay Sent, off the composer, instead of waiting there for a read that will not come. A message
                 // sent into this turn after it began stays: the agent may still read it in a turn of its own.
@@ -170,7 +205,7 @@ impl Queue {
                 }
                 if self.waiting.is_empty() {
                     self.running = false;
-                } else {
+                } else if !self.notice_held.contains(&self.waiting[0].0) {
                     let (id, _) = self.waiting.remove(0);
                     self.send(id);
                     self.handed_off = Some(id);

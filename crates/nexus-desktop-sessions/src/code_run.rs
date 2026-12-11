@@ -867,17 +867,6 @@ impl CodeRunner {
             loops.browser.clone(),
         ) {
             Ok(socket) => {
-                // A built-in server on the agent's tools key that Gateway refused its own connector link asks the socket for
-                // it: made with this app's sign-in, which never reaches the agent.
-                let (signed_in, links) = (Arc::downgrade(&host), runtime.clone());
-                socket.make_links_with(Arc::new(move |method, path, body| {
-                    let client = signed_in.upgrade().and_then(|host| host.client()).ok_or_else(|| {
-                        nexus_client::Error::from(nexus_client::Transport::Other(
-                            "Nexus for desktop is not signed in.".into(),
-                        ))
-                    })?;
-                    links.block_on(client.call(method, path, body))
-                }));
                 let socket = Arc::new(socket);
                 let _ = host.app.set(socket.clone());
                 Some(socket)
@@ -2693,8 +2682,8 @@ impl Host for GpuiHost {
                     now_ms: crate::code::now_ms(),
                 }
             });
-            // The built-in server runs on the agent's tools key where Gateway offers one and this app's socket makes its
-            // connector link (`app_socket.rs`): the sign-in otherwise.
+            // The built-in server runs on the agent's tools key where Gateway offers one and this app's socket serves the
+            // run (`app_socket.rs`): the sign-in otherwise. The tools key makes the session's connector link itself.
             let tools = if offers_tools && app.is_some() {
                 nexus_workbench::agent_launch::agent_tools_key(&client, request.agent).await?
             } else {
@@ -2732,7 +2721,7 @@ impl Host for GpuiHost {
                     let mut values = crate::mcp::values(&servers);
                     let mut app_servers = nexus_workbench::mcp_servers::AppServers::default();
                     // Nexus's own tools, unless Settings has a server named nexus: on the agent's tools key while this app's
-                    // socket makes its connector link, under this app's sign-in otherwise.
+                    // socket serves the run, under this app's sign-in otherwise. The tools key makes its own connector link.
                     let sign_in = nexus_workbench::session_choice::sign_in_identity(token);
                     let app_grant = app
                         .as_ref()
@@ -2751,9 +2740,6 @@ impl Host for GpuiHost {
                         // Its pull request tools and `request_secret` reach this run over the app's socket (`app_socket.rs`).
                         if let Some((address, app_token)) = &app_grant {
                             crate::mcp::with_app_tools(&mut server, &mut own, &address.to_string(), app_token);
-                            if on_tools_key.is_some() {
-                                nexus_workbench::mcp_servers::with_app_links(&mut server, &mut own);
-                            }
                         }
                         nexus_workbench::mcp_servers::with_shared_memory(
                             &mut server,
