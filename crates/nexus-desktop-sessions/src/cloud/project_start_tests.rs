@@ -245,8 +245,8 @@ async fn an_ended_session_fails_the_start_and_try_again_starts_a_new_one() {
 }
 
 /// Gateway ended the session a start reached: Try again starts another, and that one takes what the person types
-/// meanwhile. The ended session's thread, Gateway's session and its machine go with it, so nothing goes to a thread
-/// that is gone.
+/// meanwhile. The ended session's thread goes with it, so nothing goes to a thread that is gone. Gateway's session
+/// stays, so an End clicked while the start waited still names this start.
 #[tokio::test]
 async fn a_replaced_session_leaves_its_thread_and_the_messages_go_to_the_new_one() {
     let start = start(Via::Nexus);
@@ -269,9 +269,13 @@ async fn a_replaced_session_leaves_its_thread_and_the_messages_go_to_the_new_one
     };
     assert!(thread_of(&start, &run, QUICK, read).await.is_err());
     assert_eq!(
-        (run.thread(), run.session(), run.machine()),
-        (None, None, None),
-        "the new session is not the ended one"
+        (run.thread(), run.session().as_deref(), run.machine().as_deref()),
+        (None, Some("cs_1"), Some("cm_1")),
+        "the ended thread goes; Gateway's session and machine stay until the new start names its own"
+    );
+    assert!(
+        start.is_session("cs_1"),
+        "an End that named Gateway's session still finds this start"
     );
 
     // The person types while the new session starts: it waits for the new thread, and that one gets it.

@@ -130,14 +130,13 @@ impl ProjectRun {
         self.with(|state| state.refused.take())
     }
 
-    /// Gateway ended the session: Try again starts a new one, and that one gets the start's files again. What the
-    /// ended one made goes with it (its thread, Gateway's session and its machine), so a message typed while the new
-    /// one starts waits for its thread instead of going to the one that is gone.
+    /// Gateway ended the session: Try again starts a new one, and that one gets the start's files again. The ended
+    /// session's thread goes, so a message typed while the new one starts waits for its thread instead of going to the
+    /// one that is gone. Gateway's session and its machine stay until the next start names new ones: End names the
+    /// start by them until then (`CloudStart::is_session`).
     fn next_session(&self, waiting: &Waiting) {
         self.attempt.fetch_add(1, Ordering::SeqCst);
         self.with(|state| {
-            state.session = None;
-            state.machine = None;
             state.thread = None;
             state.files = None;
         });
