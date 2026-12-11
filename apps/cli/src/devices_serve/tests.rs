@@ -33,6 +33,8 @@ struct Fake {
     /// The phones' sealed connection requests, and the decisions this computer published.
     pairings: Mutex<Vec<Value>>,
     decisions: Mutex<Vec<Value>>,
+    /// The status and body of `GET /v1/orgs/settings`.
+    settings: Mutex<(u16, Value)>,
 }
 
 /// A device that `approver` approved, as Gateway lists it under approvals.
@@ -81,7 +83,7 @@ impl Fake {
                 self.decisions.lock().expect("decisions").push(body);
                 (200, json!({ "state": "finished" }))
             }
-            ("GET", ["v1", "orgs", "settings"]) => (200, json!({ "sessionContent": "user" })),
+            ("GET", ["v1", "orgs", "settings"]) => self.settings.lock().expect("settings").clone(),
             ("GET", ["v1", "computers"]) => {
                 let presences: Vec<Value> = self.presences.lock().expect("presences").values().cloned().collect();
                 (200, json!({ "computers": presences }))
@@ -275,6 +277,7 @@ impl World {
             trust: Mutex::new("gateway"),
             pairings: Mutex::default(),
             decisions: Mutex::default(),
+            settings: Mutex::new((200, json!({ "sessionContent": "user" }))),
         });
         let url = serve(fake.clone());
         // The person opted in to Gateway's trust on this computer and turned Phone control on.
@@ -699,6 +702,45 @@ async fn while_the_desktop_app_answers_here_the_service_stays_out_of_the_list() 
         assert_eq!(*world.fake.inbox_reads.lock().expect("reads"), 0);
     })
     .await;
+}
+
+/// The host's subscription check against a Gateway whose organization settings answer `status` and `body`. Each call
+/// gets its own Gateway: a successful settings read is shared for 30 s by every client of one credential on one Gateway
+/// (`nexus-client`'s `shared_read.rs`), so a second answer on the same Gateway would not be read.
+async fn subscriptions_check_against(status: u16, body: Value) -> std::result::Result<bool, String> {
+    use nexus_workbench::api::Machine as _;
+
+    let world = World::new();
+    *world.fake.settings.lock().expect("settings") = (status, body);
+    let machine = ServeMachine {
+        home: world.root.clone(),
+        host: Arc::new(world.host().await),
+    };
+    machine.subscriptions_check().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_or_failed_subscription_check_says_why_and_a_real_no_reads_as_before() {
+    let message = json!({ "error": { "code": "rate_limited", "message": "more than 600 requests a minute" } });
+    for status in [429, 503] {
+        let error = subscriptions_check_against(status, message.clone())
+            .await
+            .expect_err("a refused check is not the policy");
+        assert!(error.contains(&format!("HTTP {status}")), "{error}");
+        assert!(!error.contains("turned off"), "{error}");
+    }
+    // The answer has no setting: the check failed, the organization did not say no.
+    assert!(
+        subscriptions_check_against(200, json!({ "sessionContent": "user" }))
+            .await
+            .is_err()
+    );
+    for allowed in [false, true] {
+        assert_eq!(
+            subscriptions_check_against(200, json!({ "agentSubscriptions": allowed })).await,
+            Ok(allowed)
+        );
+    }
 }
 
 /// Whether `invitation` is signed by `key` over the fields the kit's `phoneInvitationMessage` frames.

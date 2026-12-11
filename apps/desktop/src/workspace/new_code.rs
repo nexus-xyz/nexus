@@ -1424,6 +1424,13 @@ impl Workspace {
             return self.render_plan_chip(usage, palette, cx);
         }
         let UsageParts { mark, text, hint } = usage?;
+        // A pick waits for the session's next turn (`session_accounts.rs`): the gauge still reads the account this turn
+        // runs on, and says where the next one starts.
+        let waiting = if home { None } else { self.waiting_account() };
+        let hint = match &waiting {
+            Some(name) => format!("Moves to {name} at the next turn. {hint}"),
+            None => hint,
+        };
         let open = self.overlay.usage_meter();
         let gauge = h_flex()
             .id("usage-donut")
@@ -1449,6 +1456,12 @@ impl Workspace {
                 |this| this.overlay.usage_meter(),
                 |this, _, cx| this.toggle_usage_meter(cx),
             )
+            .children(waiting.map(|_| {
+                crate::motion::fade_in(
+                    Icon::new(Lucide::Shuffle).size(px(12.)).text_color(palette.muted),
+                    "usage-donut-waiting",
+                )
+            }))
             .child(mark)
             .children(text);
         Some(

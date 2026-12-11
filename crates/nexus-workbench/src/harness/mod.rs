@@ -233,8 +233,8 @@ pub struct SessionFeatures {
     /// The agent's answer to an ask carries no text (ACP): a denial's reason goes to it as the person's own queued
     /// message ([`crate::Workbench::answer`]).
     pub deny_reason_as_message: bool,
-    /// The driver takes a message mid-turn (Claude Code at its next step, Codex as a steer). Only these agents get
-    /// `terminal_run`'s `watch` option, since its exit notice must reach the turn under way.
+    /// The driver can take a message mid-turn. Only these agents get `terminal_run`'s `watch` option,
+    /// since its exit notice must reach the turn under way.
     pub steers_mid_turn: bool,
 }
 
@@ -571,7 +571,14 @@ mod tests {
     #[test]
     fn only_mid_turn_steering_agents_enable_steers_mid_turn() {
         for agent in SessionAgent::ALL {
-            let expected = matches!(agent, SessionAgent::Claude | SessionAgent::Codex);
+            let expected = match agent {
+                SessionAgent::Claude | SessionAgent::Codex => true,
+                #[cfg(feature = "opencode")]
+                SessionAgent::Opencode => true,
+                #[cfg(feature = "grok")]
+                SessionAgent::Grok => false,
+                SessionAgent::Antigravity | SessionAgent::Nexus => false,
+            };
             assert_eq!(harness(agent).session_features().steers_mid_turn, expected, "{agent:?}");
         }
     }

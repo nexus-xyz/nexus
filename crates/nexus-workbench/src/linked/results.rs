@@ -10,6 +10,8 @@
 //! the parent read it, cancelled when its way is cut.
 
 mod notes;
+#[cfg(test)]
+mod owed_tests;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, MutexGuard};
@@ -18,7 +20,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
-use super::messages::{MessageStatus, SentMessage};
+use super::messages::SentMessage;
 use super::{Halt, OrchCode, OrchError, refuse};
 use crate::branch_changes::{BranchChanges, DiffStat, tests_line};
 use crate::driver::Say;
@@ -745,6 +747,14 @@ fn read_in<'a>(kept: &[&'a StoredEvent]) -> Vec<(i64, &'a str)> {
             }
         }
     }
+    // A protocol can acknowledge a linked steer after the next turn starts. A linked carrier never opens a turn.
+    let steered: HashSet<_> = kept
+        .iter()
+        .filter_map(|stored| match stored.event {
+            WbEvent::QueueSteer { seq } => Some(seq),
+            _ => None,
+        })
+        .collect();
     let mut tools: HashMap<&str, &str> = HashMap::new();
     let mut line: VecDeque<i64> = VecDeque::new();
     let mut taking: Option<i64> = None;
@@ -756,15 +766,16 @@ fn read_in<'a>(kept: &[&'a StoredEvent]) -> Vec<(i64, &'a str)> {
     for stored in kept {
         match &stored.event {
             // A batch that rode with the person's message is said with it, in its turn.
+            WbEvent::User { from: Some(_), .. } if steered.contains(&stored.seq) => {}
             WbEvent::User { .. } if !rider.contains_key(&stored.seq) => line.push_back(stored.seq),
             WbEvent::QueueCancel { seq } => {
                 line.retain(|message| message != seq);
                 taken_back.insert(*seq);
             }
+            WbEvent::QueueSteer { seq } => line.retain(|message| message != seq),
             WbEvent::QueueEdit { seq, .. } => {
                 taken_back.insert(*seq);
             }
-            WbEvent::QueueSteer { seq } => line.retain(|message| message != seq),
             WbEvent::QueueMove { seq, before } => {
                 let mut moved: Vec<i64> = line.drain(..).collect();
                 crate::queued_delivery::move_before(&mut moved, *seq, *before, |message| *message);
@@ -1007,7 +1018,7 @@ impl Workbench {
                 let owed = state.owed > 0 && state.owed_since.elapsed() < OWED_GRACE;
                 Snapshot {
                     idle: !state.done && state.turns.is_empty() && state.unsent.is_empty(),
-                    held: state.book.agents_running() || owed,
+                    held: state.agents_running() || owed,
                     approval: !state.pending.is_empty(),
                 }
             })
@@ -1690,11 +1701,22 @@ impl Workbench {
         }
     }
 
+    pub(super) fn wait_id(&self, thread_id: &str) -> Option<u64> {
+        self.links().slots.get(thread_id).map(|slot| slot.id)
+    }
+
     /// The parent's wait ends, open or answered, and what it carried goes back to pending: the person interrupted it.
     /// A result message on its way stays: its `Read` may still come, and the turn's end settles it otherwise.
     pub(crate) fn cut_wait(&self, parent_id: &str) {
+        self.cut_wait_if(parent_id, |_| true);
+    }
+
+    pub(super) fn cut_wait_if(&self, parent_id: &str, matches: impl FnOnce(u64) -> bool) {
         let notify = {
             let mut links = self.links();
+            if !links.slots.get(parent_id).is_some_and(|slot| matches(slot.id)) {
+                return;
+            }
             let Some(slot) = links.slots.remove(parent_id) else {
                 return;
             };
@@ -1709,7 +1731,8 @@ impl Workbench {
         self.emit_summary(parent_id);
     }
 
-    /// Ends the wait `id` of `parent_id` if it is still its wait, and puts what it carried back.
+    /// Ends the wait `id` of `parent_id` if it is still its wait, and puts what it carried back. The parent's summary
+    /// goes out again: the app keeps the last `waits_on` it was sent, and would show the wait for good otherwise.
     fn close_slot(&self, parent_id: &str, id: u64) {
         {
             let mut links = self.links();
@@ -1723,6 +1746,7 @@ impl Workbench {
                 .retain(|_, carried| carried.parent != parent_id || carried.way != receipt);
         }
         self.settle_result_notes(parent_id);
+        self.emit_summary(parent_id);
     }
 
     // Hooks: what the session's log and run tell the ways.
@@ -1757,7 +1781,7 @@ impl Workbench {
         }
         let settled = {
             let state = live.state();
-            state.turns.is_empty() && !state.book.agents_running()
+            state.turns.is_empty() && !state.agents_running()
         };
         if settled {
             self.cut_ways(thread_id);
@@ -1778,16 +1802,57 @@ impl Workbench {
                 state.owed += 1;
                 state.owed_since = Instant::now();
             }
-            state.turns.is_empty() && !state.book.agents_running()
+            state.turns.is_empty() && !state.agents_running()
         };
         if settled {
             self.cut_ways(thread_id);
+        }
+        let owed_since = {
+            let state = live.state();
+            (state.owed > 0 && state.turns.is_empty()).then_some(state.owed_since)
+        };
+        if let Some(since) = owed_since {
+            self.expire_owed_at_grace(thread_id, since);
         }
         // Its own summary shows it no longer runs in the background: no turn or status change would show it.
         self.emit_summary(thread_id);
         self.child_moved(thread_id);
         self.peer_turn_ended(thread_id);
         self.poke_inbox(thread_id);
+    }
+
+    /// Gives up on the turn the session owes once [`OWED_GRACE`] has passed since `since`, unless a later sub-agent's
+    /// end renewed it or a turn paid it. The session and its parent stop showing it at work then, not at the next
+    /// minute's [`Workbench::sweep_links`].
+    fn expire_owed_at_grace(&self, thread_id: &str, since: Instant) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let (this, id) = (self.clone(), thread_id.to_string());
+        runtime.spawn(async move {
+            tokio::time::sleep(OWED_GRACE).await;
+            let Some(live) = this.live(&id) else {
+                return;
+            };
+            let expired = {
+                let mut state = live.state();
+                let expired = state.owed > 0 && state.owed_since == since;
+                if expired {
+                    state.owed = 0;
+                }
+                expired
+            };
+            if expired {
+                this.owed_expired(&id);
+            }
+        });
+    }
+
+    /// The session no longer owes a turn: it no longer runs in the background. Its own summary shows it, and its
+    /// parent's (in `child_moved`).
+    fn owed_expired(&self, thread_id: &str) {
+        self.emit_summary(thread_id);
+        self.child_moved(thread_id);
     }
 
     /// The agent read the message logged as `seq`: the results it carried are confirmed.
@@ -1884,9 +1949,7 @@ impl Workbench {
                 expired
             };
             if expired {
-                // It no longer runs in the background: its own summary shows it, and its parent's (in `child_moved`).
-                self.emit_summary(&id);
-                self.child_moved(&id);
+                self.owed_expired(&id);
             }
             self.offer_results(&id);
         }
@@ -2087,7 +2150,7 @@ impl Workbench {
         };
         let working = self.live(parent_id).is_some_and(|live| {
             let state = live.state();
-            !state.done && state.stop.is_none() && (!state.turns.is_empty() || state.book.agents_running())
+            !state.done && state.stop.is_none() && (!state.turns.is_empty() || state.agents_running())
         });
         if !working {
             return refuse(
@@ -2285,15 +2348,16 @@ impl Workbench {
 
     /// Sends a direct child a message from its parent (`message_session`), through its inbox (`linked::inbox`): an
     /// idle child starts its agent with it at once. Steers a running child mid-turn when its agent supports
-    /// `steers_mid_turn` (Claude Code or Codex). Any other child at work, starting or stopping gets it at its next idle
-    /// point ([`MessageStatus::Queued`]). Counts as one automatic turn in every case.
+    /// `steers_mid_turn`. Any other child at work, starting or stopping gets it at its next idle
+    /// point. Counts as one automatic turn in every case.
     ///
     /// Refused: outside this organization (`org_mismatch`); not a direct child (`not_your_session`); parent
     /// orchestration off (`off`) or in Plan only (`plan_mode`); either halted (`halted`); tree paused (`paused`);
     /// active children at the limit when waking an idle child (`children_limit`); archived child at work, empty or
     /// overlong text, or forged header (`bad_input`); a full inbox (`inbox_full`).
     pub async fn message_child(&self, parent_id: &str, child_id: &str, text: &str) -> Result<SentMessage, OrchError> {
-        self.message_child_keyed(parent_id, child_id, text, None).await
+        self.message_child_keyed(parent_id, child_id, text, None, super::MessageTiming::Normal)
+            .await
     }
 
     /// [`Workbench::message_child`] with the sender's optional `key` (`inbox_send`): a key already used for this
@@ -2304,6 +2368,7 @@ impl Workbench {
         child_id: &str,
         text: &str,
         key: Option<&str>,
+        timing: super::MessageTiming,
     ) -> Result<SentMessage, OrchError> {
         let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
             return refuse(
@@ -2412,12 +2477,18 @@ impl Workbench {
             check_children_limit()?;
         }
         let root = self.root_of(&parent)?;
-        let (delivery, mut pauses) = loop {
+        let (delivery, pauses, interrupt) = loop {
             let mut trees = self.trees();
             if self.paused_in(&trees, &root) {
                 return refuse(OrchCode::Paused, super::PAUSED);
             }
             // A child starting or stopping takes the message from its inbox once it is idle.
+            let interrupt = match timing {
+                super::MessageTiming::Normal => None,
+                super::MessageTiming::Interrupt => {
+                    self.live(child_id).and_then(super::child_interrupt::ChildTurn::capture)
+                }
+            };
             let delivery = self.child_delivery(&child)?;
             if !matches!(delivery, super::steer::ChildDelivery::Idle) && child.summary.archived {
                 return refuse(OrchCode::BadInput, super::steer::ARCHIVED);
@@ -2429,78 +2500,56 @@ impl Workbench {
                 continue;
             }
             trees.entry(root.clone()).or_default().auto_turns += 1;
-            break (delivery, self.paused_in(&trees, &root));
+            break (delivery, self.paused_in(&trees, &root), interrupt);
         };
-        let roots = [root.clone()];
-        if matches!(delivery, super::steer::ChildDelivery::Steer) {
-            // The steer carries the inbox message: delivered once the agent took it, else pending for the pump.
-            let id = self.inbox_accept(
-                &parent.summary.id,
-                &parent.summary.title,
-                child_id,
-                InboxRelation::Parent,
-                text,
-                super::inbox::Taken { counted: true, key },
-            );
-            let id = match id {
-                Ok(id) => id,
-                Err(error) => {
-                    self.give_back_turn(&root);
-                    return Err(error);
-                }
-            };
-            // The steer's row and the message's delivery are one write: see `send_parent_steer`.
-            match self.steer_running_child(&parent, child_id, text, &root, pauses, id) {
-                Ok(_) => {
-                    return Ok(SentMessage {
-                        message_id: Some(id.0),
-                        status: MessageStatus::Steered,
-                        repeat: None,
-                    });
-                }
-                // Its turn ended or it began to stop meanwhile: the steer gave the turn back. The message waits in
-                // the inbox, and holds its turn again.
-                Err(error) if error.code == OrchCode::Busy => {
-                    pauses = {
-                        let mut trees = self.trees();
-                        trees.entry(root.clone()).or_default().auto_turns += 1;
-                        self.paused_in(&trees, &root)
-                    };
-                    let delivered = self.pump_inbox_locked(child_id).await.unwrap_or_default();
-                    if pauses {
-                        self.show_result_resume_pause(&root);
-                    }
-                    return Ok(SentMessage::of(super::inbox::Accepted {
-                        id,
-                        delivered: delivered.contains(&id.0),
-                    }));
-                }
-                Err(error) => {
-                    // Refused (halted): the message is taken back, as its sender is told.
-                    if let Ok(Some(row)) = self.reader().inbox_row(id.0) {
-                        self.inbox_withdraw(&row);
-                    }
-                    return Err(error);
-                }
-            }
-        }
-        // A message that wakes an archived idle child brings it back, as a message from its parent always has. The pump
-        // delivers only to a session that is not archived, so it comes back first, and is archived again when the
-        // inbox refuses the message.
+        // The pump only delivers to unarchived sessions. Restore the archive when the inbox refuses the message.
         let unarchived = child.summary.archived;
-        if unarchived {
-            self.change(child_id, |record| record.summary.archived = false)?;
+        if unarchived && let Err(error) = self.change(child_id, |record| record.summary.archived = false) {
+            self.give_back_turn(&root);
+            return Err(error.into());
         }
-        let child = self.reader().thread(child_id)?.unwrap_or(child);
-        let accepted = match self.inbox_send(&parent, &child, text, &roots, key).await {
-            Ok(accepted) => accepted,
+        let interrupt = interrupt.filter(|_| super::child_interrupt::next_turn(timing, &delivery));
+        let id = match self.inbox_accept(
+            &parent.summary.id,
+            &parent.summary.title,
+            child_id,
+            InboxRelation::Parent,
+            text,
+            super::inbox::Taken {
+                counted: true,
+                key,
+                next_turn_only: interrupt.is_some(),
+            },
+        ) {
+            Ok(id) => id,
             Err(error) => {
+                self.give_back_turn(&root);
                 if unarchived && let Err(failed) = self.change(child_id, |record| record.summary.archived = true) {
                     eprintln!("nexus-workbench: {child_id}: {failed}");
                 }
                 return Err(error);
             }
         };
+        let reserved = interrupt.is_some();
+        let interrupted = interrupt.is_some_and(|turn| turn.interrupt(self, child_id));
+        if reserved
+            && !interrupted
+            && let Err(error) = self.store().inbox_release_next_turn(id.0)
+        {
+            eprintln!("nexus-workbench: {child_id}: could not release inbox reservation: {error}");
+        }
+        let delivery = if timing == super::MessageTiming::Interrupt && !interrupted {
+            self.child_delivery(&child)?
+        } else {
+            delivery
+        };
+        if !interrupted && let super::steer::ChildDelivery::Steer(turn) = delivery {
+            let started = self.start_parent_steer(&parent, child_id, text, timing, id, turn);
+            // The child may call inbox_read before its protocol confirms the steer.
+            drop(_gate);
+            return self.finish_parent_steer(child_id, root, pauses, id, started).await;
+        }
+        let accepted = self.inbox_finish_send(&parent, &child, id, interrupted).await;
         // The message that reached the limit pauses the whole tree: every session in it shows the pause.
         if pauses {
             self.show_result_resume_pause(&root);
@@ -2965,6 +3014,49 @@ mod tests {
         // Taken back while it waited: never read, whatever ends next.
         log.insert(4, at(41, WbEvent::QueueCancel { seq: 4 }));
         assert!(sessions(&log).is_empty());
+    }
+
+    #[test]
+    fn linked_results_replay_skips_the_steered_carrier() {
+        let sender = Some(Sender::Session {
+            thread_id: "t_parent".into(),
+            title: "Parent".into(),
+        });
+        let log = [
+            at(1, user("Original prompt", None)),
+            at(2, turn(None)),
+            at(3, user("Redirect", sender)),
+            at(4, turn(Some(TurnStatus::Completed))),
+            at(5, batch(9)),
+            at(6, turn(None)),
+            at(7, WbEvent::QueueSteer { seq: 3 }),
+            at(8, turn(Some(TurnStatus::Completed))),
+        ];
+        assert_eq!(sessions(&log), [("t_a".to_string(), 9)]);
+    }
+
+    #[test]
+    fn linked_results_replay_preserves_queue_moves_before_a_cancellation() {
+        let log = [
+            at(1, user("Original prompt", None)),
+            at(2, turn(None)),
+            at(3, user("First queued prompt", None)),
+            at(4, user("Second queued prompt", None)),
+            at(5, batch(9)),
+            at(6, user("Prompt carrying results", None)),
+            at(
+                7,
+                WbEvent::QueueMove {
+                    seq: 6,
+                    before: Some(3),
+                },
+            ),
+            at(8, WbEvent::QueueCancel { seq: 3 }),
+            at(9, turn(Some(TurnStatus::Completed))),
+            at(10, turn(None)),
+            at(11, turn(Some(TurnStatus::Completed))),
+        ];
+        assert_eq!(sessions(&log), [("t_a".to_string(), 9)]);
     }
 
     /// A result message no turn took (its row taken back) is not read by the next turn, a slash command's; one whose

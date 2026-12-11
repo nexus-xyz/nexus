@@ -1203,11 +1203,11 @@ impl Workspace {
                 private: false,
                 pushed_at: None,
             });
-            // A project start goes back to its project, as the person had it.
-            if let Some(run) = &start.project {
+            // A start in a project goes back to it, as the person had it.
+            if let Some(project) = start.run.project_id() {
                 self.cloud_ui.project = self
                     .gateway_view(cx)
-                    .and_then(|view| view.in_project(None, Some(&run.id)));
+                    .and_then(|view| view.in_project(None, Some(project)));
                 self.cloud_ui.run_picked = true;
             }
         } else {
@@ -4639,11 +4639,25 @@ pub(super) fn user_bubble(
             }))
             .into_any_element()
     } else if marks.is_empty() {
-        // A sent message's mentions read as the composer drew them: pills with their labels.
+        // A sent message's mentions read as the composer drew them: pills of a glyph and a label.
         let (shown, pills) = super::slash::mention::pills::display(&text);
+        let glyphs = pills
+            .iter()
+            .map(|pill| {
+                (
+                    pill.glyph.clone(),
+                    super::slash::mention::pills::shown_glyph(&pill.mentioned, palette),
+                )
+            })
+            .collect();
+        let ranges = pills.into_iter().map(|pill| pill.range).collect();
         div()
             .min_w(px(0.))
-            .child(super::message_text::MessageText::new("user-text", shown).with_pills(pills, palette.selected))
+            .child(
+                super::message_text::MessageText::new("user-text", shown)
+                    .with_pills(ranges, palette.selected)
+                    .with_pill_glyphs(glyphs),
+            )
             .into_any_element()
     } else {
         div()

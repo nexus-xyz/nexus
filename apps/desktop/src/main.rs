@@ -26,14 +26,15 @@ pub(crate) use nexus_desktop_gateway as gateway;
 pub(crate) use nexus_desktop_keep_awake as keep_awake;
 pub(crate) use nexus_desktop_sessions::machines;
 mod onboarding;
-pub(crate) use nexus_desktop_sessions::outside;
-mod pages;
+// The native pages: Settings, Overview, Usage and the pull request page (`crates/nexus-desktop-pages`).
+pub(crate) use nexus_desktop_pages as pages;
 mod panel;
 mod path_notices;
 pub(crate) use nexus_desktop_sessions::pr_watch;
-mod prefs;
 pub(crate) use nexus_desktop_sessions::pull_badge;
 pub(crate) use nexus_desktop_sessions::pull_page;
+// The global shortcuts and the login item (`crates/nexus-desktop-services/src/prefs.rs`).
+pub(crate) use services::prefs;
 mod record;
 // Rich Markdown in a web view (`crates/nexus-desktop-rich-text`), at its old `crate::rich_text` path.
 pub(crate) use nexus_desktop_rich_text as rich_text;
@@ -58,7 +59,7 @@ pub(crate) use nexus_desktop_services as services;
 pub(crate) use nexus_desktop_ui as ui;
 // Old module paths (`crate::wakeups`, `super::tokens`, ...) keep working through these re-exports.
 #[rustfmt::skip]
-pub(crate) use services::{app_id, artifact_refs, attachments, canon_keys, canon_preview, catalog, channel, computer_name, connectivity, connector_gap, crash, desktop_settings, dictation, docs, feedback, http, keychain, launch, layout_dump, library, links, live_fields, local_providers_opt_in, local_store, logging, managed, mcp, measure, microphones, model, notify, outbox, owner, paths, redact, revoked, settings, single_instance, sounds, stream, ui_thread, update_recovery, updates, vault_device, wakeups, watchdog};
+pub(crate) use services::{app_id, artifact_refs, attachments, canon_keys, canon_preview, catalog, channel, connectivity, connector_gap, crash, desktop_settings, dictation, docs, feedback, http, keychain, launch, layout_dump, library, links, live_fields, local_providers_opt_in, local_store, logging, managed, mcp, measure, microphones, model, notify, outbox, owner, paths, redact, revoked, settings, single_instance, stream, ui_thread, update_recovery, updates, vault_device, wakeups, watchdog};
 pub(crate) use code_run::secret_request;
 #[allow(unused_imports)]
 pub(crate) use models::{agent, inbox, plan_book, project_create, project_import, project_store, projects_mode};
@@ -386,7 +387,7 @@ fn main() {
         // What the Mac chat bar takes from the windows, before the shortcut that opens it.
         chat_bar::install(windows::chat_bar_host(), cx);
         // The global shortcuts and the login item (`prefs.rs`).
-        prefs::start(cx);
+        prefs::start(cx, shortcut_pressed);
         keep_awake::start(cx, || machines::get().holds());
         // Sign-out revokes this computer's notification device first, while the token still works.
         gateway::set_before_sign_out(|url, client| Box::pin(path_notices::sign_out(url, client)));
@@ -667,5 +668,14 @@ mod tests {
                 .any(|line| line == format!("StartupWMClass={}", app_id::DEFAULT))
         );
         assert_eq!(env!("CARGO_BIN_NAME"), app_id::DEFAULT);
+    }
+}
+
+/// A global shortcut's press (`prefs::start`). The Mac chat bar takes the panel's shortcut while it is on (`chat_bar`).
+fn shortcut_pressed(cx: &mut gpui_kit::App, slot: nexus_desktop_core::prefs::Slot) {
+    match slot {
+        nexus_desktop_core::prefs::Slot::Panel if chat_bar::enabled() => chat_bar::toggle(cx),
+        nexus_desktop_core::prefs::Slot::Panel => panel::toggle(cx),
+        nexus_desktop_core::prefs::Slot::Record => record::toggle(cx),
     }
 }

@@ -191,9 +191,25 @@ pub(super) async fn send_edited(runs: Runs, thread: String, text: String, draft:
             .await
             .unwrap_or_else(|_| Err("The edited message's answer was lost.".into()));
     }
-    let files = attachments::sendable_files(
-        &thread,
-        &draft,
+    let files = upload_files(&runs, &thread, &draft).await?;
+    runs.call(
+        "wb_send_files",
+        json!({"threadId": thread, "text": text, "images": images, "files": files}),
+    )
+    .await
+    .unwrap_or_else(|_| Err("The edited message's answer was lost.".into()))
+}
+
+/// A draft's files as session `thread` takes them (`attachments::sendable_files`): a large one is uploaded in pieces
+/// first. Shared by an edited message's send and a queued message's rewrite (`queued_edit.rs`).
+pub(super) async fn upload_files(
+    runs: &Runs,
+    thread: &str,
+    draft: &Draft,
+) -> Result<Vec<nexus_workbench::attachments::FileInput>, String> {
+    attachments::sendable_files(
+        thread,
+        draft,
         |chunk| {
             let read = runs.call(
                 "wb_attachment_chunk",
@@ -214,13 +230,7 @@ pub(super) async fn send_edited(runs: Runs, thread: String, text: String, draft:
             }
         },
     )
-    .await?;
-    runs.call(
-        "wb_send_files",
-        json!({"threadId": thread, "text": text, "images": images, "files": files}),
-    )
     .await
-    .unwrap_or_else(|_| Err("The edited message's answer was lost.".into()))
 }
 
 /// How far the composer fades while a message is edited.

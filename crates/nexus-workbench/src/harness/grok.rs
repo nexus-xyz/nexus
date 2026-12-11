@@ -65,6 +65,7 @@ fn app_discovery(method: &str, params: &Value) -> Option<AppDiscovery> {
 }
 
 pub(crate) const ACP_PROFILE: Profile = Profile {
+    steering: crate::acp::Steering::None,
     name: Cow::Borrowed("Grok"),
     sign_in: None,
     subscription_auth: Some(AUTH),
@@ -175,7 +176,7 @@ impl Harness for Grok {
             cursor_starts_turn: false,
             local_only: true,
             deny_reason_as_message: true,
-            steers_mid_turn: false,
+            steers_mid_turn: ACP_PROFILE.steering.supports_steering(),
         }
     }
 

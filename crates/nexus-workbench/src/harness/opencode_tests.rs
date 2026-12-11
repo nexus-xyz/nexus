@@ -324,3 +324,76 @@ fn the_app_server_uses_a_run_grant_without_embedding_its_token() {
     assert!(entry["headers"][0]["value"] == format!("Bearer {}", grant.token));
     assert!(entry.get("command").is_none());
 }
+
+#[test]
+fn opencode_uses_the_steering_extension_only_when_advertised() {
+    use crate::driver::{Out, Protocol, Say, Start};
+    use serde_json::Value;
+
+    let sent = |outputs: Vec<Out>| {
+        outputs
+            .into_iter()
+            .find_map(|out| match out {
+                Out::Reply(line) => serde_json::from_str::<Value>(&line).ok(),
+                _ => None,
+            })
+            .expect("ACP request")
+    };
+    let start = Start {
+        mode: PermissionMode::Default,
+        model: None,
+        effort: None,
+        fast: false,
+        native_id: "thread",
+        resume: false,
+        fork: false,
+        cwd: "/project",
+        rewind: None,
+        rewind_required: false,
+        instructions: None,
+        prompt: None,
+        name: None,
+    };
+    let steer = || Say::LinkedSteer {
+        seq: 11,
+        text: "Redirect".into(),
+    };
+    let refused = [Out::LinkedSteer { seq: 11, taken: false }];
+    for advertised in [Value::Null, json!(false), json!(true)] {
+        let mut driver = crate::acp::Driver::new(&start, ACP_PROFILE);
+        let request = sent(driver.open());
+        let new = sent(
+            driver.read(
+                &json!({"id":request["id"],"result":{"protocolVersion":1,
+            "_meta":{"steering":{"supported":advertised}}}})
+                .to_string(),
+            ),
+        );
+        driver.read(&json!({"id":new["id"],"result":{"sessionId":"session"}}).to_string());
+        let prompt = sent(driver.say(Say::User {
+            text: "Work".into(),
+            images: Vec::new(),
+        }));
+        if advertised != true {
+            assert_eq!(driver.say(steer()), refused, "{advertised}");
+            continue;
+        }
+        let injection = sent(driver.say(steer()));
+        assert_eq!(injection["method"], "_session/steering");
+        assert_eq!(
+            injection["params"],
+            json!({"sessionId":"session","prompt":[{"type":"text","text":"Redirect"}]})
+        );
+        let ended = driver.read(&json!({"id":prompt["id"],"result":{"stopReason":"end_turn"}}).to_string());
+        assert_eq!(ended.iter().filter(|out| matches!(out, Out::Result { .. })).count(), 1);
+        assert_eq!(
+            driver.read(
+                &json!({"id":injection["id"],"result":{"outcome":"promptRequired",
+            "reason":"noRunningTurn"}})
+                .to_string()
+            ),
+            refused
+        );
+        assert_eq!(driver.say(steer()), refused);
+    }
+}

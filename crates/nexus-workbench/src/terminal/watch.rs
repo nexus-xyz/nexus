@@ -303,11 +303,11 @@ pub(crate) fn unsupported_error() -> String {
         .collect();
     let support_sentence = match supported.as_slice() {
         [] => "No agents support it yet.".to_string(),
-        [only] => format!("Only {only} supports it."),
-        [first @ .., last] => format!("Only {} and {last} support it.", first.join(", ")),
+        [only] => format!("Only {only} can support it."),
+        [first @ .., last] => format!("Only {} and {last} can support it.", first.join(", ")),
     };
     format!(
-        "terminal_watch_unsupported: This agent does not support watch on terminal_run. \
+        "terminal_watch_unsupported: This agent run does not support watch on terminal_run. \
          {support_sentence} Read the command with terminal_read instead."
     )
 }
