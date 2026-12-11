@@ -5391,12 +5391,26 @@ impl Workbench {
 
     /// Rewrites the queued message numbered `seq` before the agent gets it. Its images stay.
     pub fn queue_edit(&self, thread_id: &str, seq: i64, text: &str) -> Result<()> {
-        self.queue_edit_as(thread_id, seq, text, "")
+        self.queue_edit_as(thread_id, seq, text, "", Vec::new())
+    }
+
+    /// [`Workbench::queue_edit`] that also adds `images` to the message's own, as the person attached them while
+    /// rewriting it in the composer.
+    pub fn queue_edit_adding(&self, thread_id: &str, seq: i64, text: &str, images: Vec<Image>) -> Result<()> {
+        self.queue_edit_as(thread_id, seq, text, "", images)
     }
 
     /// [`Workbench::queue_edit`] for another session's message: the agent gets `lead` (who wrote it and how to
-    /// answer) in front of the new text, and the log keeps the text alone, as the first send did.
-    pub(crate) fn queue_edit_as(&self, thread_id: &str, seq: i64, text: &str, lead: &str) -> Result<()> {
+    /// answer) in front of the new text, and the log keeps the text alone, as the first send did. `added` images join
+    /// the message's own.
+    pub(crate) fn queue_edit_as(
+        &self,
+        thread_id: &str,
+        seq: i64,
+        text: &str,
+        lead: &str,
+        added: Vec<Image>,
+    ) -> Result<()> {
         let text = text.trim_end();
         if commands::native_name(text).is_some() {
             return Err("Run slash commands from the composer after the current turn finishes.".into());
@@ -5406,10 +5420,11 @@ impl Workbench {
             let mut state = live.state();
             let at = Self::waiting(&mut state, seq)?;
             if let Some(Say::User { text: said, images }) = &mut state.turns[at].held {
-                if text.trim().is_empty() && images.is_empty() {
+                if text.trim().is_empty() && images.is_empty() && added.is_empty() {
                     return Err("The message is empty. Remove it from the queue instead.".into());
                 }
                 *said = format!("{lead}{text}");
+                images.extend(added);
             }
             // The rewrite is saved: it holds the queue no longer (`queue_hold.rs`).
             state.turns[at].editing = false;
