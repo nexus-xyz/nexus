@@ -5794,6 +5794,7 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
  "winreg 0.56.0",
  "zbus",
  "zeroize",
@@ -5824,7 +5825,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-desktop-gpui"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "alacritty_terminal",
  "alsa",
@@ -6017,6 +6018,7 @@ dependencies = [
  "nexus-desktop-record",
  "nexus-desktop-ui",
  "nexus-desktop-updates",
+ "nexus-process-tree",
  "nexus-resources",
  "nexus-workbench",
  "notify",

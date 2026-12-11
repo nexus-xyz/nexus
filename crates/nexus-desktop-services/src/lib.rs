@@ -12,6 +12,7 @@
     clippy::needless_return
 )]
 
+pub mod agent_sandbox;
 pub mod app_id;
 pub mod artifact_refs;
 pub mod attachments;

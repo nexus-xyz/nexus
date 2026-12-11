@@ -119,6 +119,11 @@ pub trait Remote: Send + Sync {
     /// Reads the credentials file again, so a fresh token joins the redaction set before this round's batch is
     /// built ([`crate::gateway::TokenClient`]). A remote that follows no file does nothing.
     fn refresh(&self) {}
+    /// Whether the credentials file holds another token than the one this remote last used. A remote that follows no
+    /// file answers false, so a refusal waits the whole recheck.
+    fn token_changed(&self) -> bool {
+        false
+    }
 }
 
 /// The machine's log, as the task reads it.
@@ -184,6 +189,10 @@ impl Remote for Gateway {
 
     fn refresh(&self) {
         self.client.client();
+    }
+
+    fn token_changed(&self) -> bool {
+        self.client.token_changed()
     }
 }
 
@@ -496,7 +505,12 @@ async fn run<L: Log, R: Remote>(log: L, remote: R, files: Arc<AgentFiles>, secre
         } else {
             wait(outcome, &mut backoff)
         };
-        tokio::time::sleep(pause).await;
+        if outcome == Outcome::Refused {
+            // A wake writes a fresh token and revokes the old: the long recheck ends at once, with a fresh token.
+            crate::gateway::refused_wait(pause, || pusher.remote.token_changed()).await;
+        } else {
+            tokio::time::sleep(pause).await;
+        }
     }
 }
 
@@ -892,6 +906,106 @@ mod tests {
             .collect();
         assert_eq!(auths, [format!("Bearer {OLD}"), format!("Bearer {FRESH}")]);
         assert!(secrets.hides(FRESH), "the fresh token is redacted");
+    }
+
+    /// A round reads the credentials file before it builds the batch: a wake's fresh token joins the redaction set
+    /// first, so the batch that carries it is redacted with it.
+    #[tokio::test]
+    async fn a_round_reads_the_credentials_file_before_it_builds_a_batch() {
+        const OLD: &str = "nx_old_machine_token";
+        const FRESH: &str = "nx_fresh_machine_token";
+        let folder = tempfile::tempdir().expect("host folder");
+        let path = folder.path().join(nexus_credentials::machine_key::CREDENTIALS_FILE);
+        let secrets = HistorySecrets::default();
+        let saved = |token: &str| Credentials {
+            gateway: "https://gateway.invalid".into(),
+            token: token.into(),
+            org: Some("acme".into()),
+            label: "box".into(),
+        };
+        saved(OLD).save(&path).expect("credentials");
+        let log = Memory::with(&[("a", 1, false)]);
+        log.threads.lock().expect("threads")[0].1[0] = json!({ "token": FRESH }).to_string();
+        let (url, heads) = crate::test_http::gateway_heads(1, |_, _| json!({ "enabled": true, "lastSeq": 1 })).await;
+        let gateway = Gateway {
+            client: crate::gateway::TokenClient::new(&url, Some(OLD.into()))
+                .following(path.clone())
+                .remembering(secrets.clone()),
+            machine_id: "machine".into(),
+        };
+        let mut pusher = Pusher::with_secrets(log, gateway, secrets);
+        pusher.marks = Some(HashMap::new());
+        saved(FRESH).save(&path).expect("credentials");
+
+        assert_eq!(pusher.round().await, Outcome::Done);
+
+        let [(head, body)] = heads
+            .await
+            .expect("Gateway received the request")
+            .try_into()
+            .expect("one request");
+        assert_eq!(crate::test_http::authorization(&head), format!("Bearer {FRESH}"));
+        let sent = String::from_utf8(body).expect("JSON text");
+        assert!(
+            !sent.contains(FRESH),
+            "the batch is redacted with the fresh token: {sent}"
+        );
+    }
+
+    /// A refusal waits the long recheck only while the token stays the same: a wake writes a fresh one, and the next
+    /// call carries it at once.
+    #[tokio::test]
+    async fn a_refusal_waits_only_until_a_fresh_token_is_written() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const OLD: &str = "nx_old_machine_token";
+        const FRESH: &str = "nx_fresh_machine_token";
+        let folder = tempfile::tempdir().expect("host folder");
+        let path = folder.path().join(nexus_credentials::machine_key::CREDENTIALS_FILE);
+        let saved = crate::files::Credentials {
+            gateway: "https://gateway.invalid".into(),
+            token: OLD.into(),
+            org: Some("acme".into()),
+            label: "box".into(),
+        };
+        saved.save(&path).expect("credentials");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let answered = calls.clone();
+        let rewrite = path.clone();
+        let (url, heads) = crate::test_http::gateway_replies_heads(2, move |_, _| {
+            if answered.fetch_add(1, Ordering::SeqCst) == 0 {
+                let fresh = crate::files::Credentials {
+                    token: FRESH.into(),
+                    ..saved.clone()
+                };
+                fresh.save(&rewrite).expect("fresh credentials");
+                (
+                    403,
+                    json!({ "error": { "message": "refused", "code": "unauthorized" } }),
+                )
+            } else {
+                (200, json!({ "enabled": true, "threads": [] }))
+            }
+        })
+        .await;
+        let gateway = Gateway {
+            client: crate::gateway::TokenClient::new(&url, Some(OLD.into()))
+                .following(path)
+                .remembering(HistorySecrets::default()),
+            machine_id: "machine".into(),
+        };
+        let files = Arc::new(AgentFiles::new(folder.path().to_path_buf()));
+        let task = tokio::spawn(run(Memory::with(&[]), gateway, files, HistorySecrets::default()));
+        let seen = tokio::time::timeout(Duration::from_secs(2), heads)
+            .await
+            .expect("a second call within 2 s, not the 10 minute recheck")
+            .expect("Gateway received the requests");
+        task.abort();
+        let auths: Vec<String> = seen
+            .into_iter()
+            .map(|(head, _)| crate::test_http::authorization(&head))
+            .collect();
+        assert_eq!(auths, [format!("Bearer {OLD}"), format!("Bearer {FRESH}")]);
     }
 
     #[test]

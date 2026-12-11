@@ -177,7 +177,7 @@ async fn a_parent_steers_a_running_codex_child_at_its_next_step() {
 /// on the person's queue. Each counts one automatic turn.
 #[tokio::test]
 async fn non_steering_children_and_running_peers_get_the_message_in_their_inbox() {
-    let s = setup_all_agents(
+    let s = setup(
         "steer-busy-targets",
         Limits {
             max_auto_turns: Some(5),

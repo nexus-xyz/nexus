@@ -221,7 +221,7 @@ impl Element for MessageText {
 }
 
 /// Capture before the menu takes focus; its click must copy exactly the original selection.
-pub(super) fn selection_menu(
+pub fn selection_menu(
     menu: gpui_kit::component::menu::PopupMenu,
     window: &mut Window,
     cx: &mut gpui_kit::Context<gpui_kit::component::menu::PopupMenu>,
