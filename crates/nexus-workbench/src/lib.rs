@@ -565,8 +565,8 @@ pub struct Config {
     /// This host offers command PTYs through the session's authenticated app tools.
     pub terminal: bool,
     /// The bot tools ([`orchestra::bots`]): Some(on) forces them on or off (`NEXUS_BOTS` on or off); None, unset,
-    /// offers them when Gateway serves bots (its whoami's `features.bots`, which it sends only with its own `NEXUS_BOTS`
-    /// on).
+    /// offers them when Gateway serves bots (the account's `features.bots`, which Gateway sends only with its own
+    /// `NEXUS_BOTS` on).
     pub bots: Option<bool>,
     /// How many watched commands can wake one session between messages from the person.
     pub watch_notice_limit: WatchNoticeLimit,

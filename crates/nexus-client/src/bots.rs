@@ -41,8 +41,9 @@ pub fn switch(value: Option<&str>) -> Option<bool> {
     }
 }
 
-/// Whether Gateway serves bots, by its whoami answer (`GET /v1/auth/whoami`): `features.bots` is `true`. Gateway sends
-/// it only with bots on; left out (bots off, or a Gateway older than it), no.
+/// Whether Gateway serves bots, by its whoami answer (`GET /v1/auth/whoami`, or `GET /v1/tenants/me`, which has the
+/// same `features`): `features.bots` is `true`. Gateway sends it only with bots on; left out (bots off, or a Gateway
+/// older than it), no.
 pub fn served(whoami: &Value) -> bool {
     whoami.pointer("/features/bots").and_then(Value::as_bool) == Some(true)
 }

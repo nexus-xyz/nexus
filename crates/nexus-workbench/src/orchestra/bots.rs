@@ -1,6 +1,6 @@
 //! The bot tools: `list_bots`, `create_bot`, `message_bot` and `start_worker`, over Gateway's `/v1/bots`, and
 //! `get_bots_policy` and `set_bots_policy`, over its `/v1/policies/bots`, with the app's sign-in
-//! ([`crate::Host::bots_gateway`]). Offered when Gateway serves bots (its whoami's `features.bots`, [`served`]), or
+//! ([`crate::Host::bots_gateway`]). Offered when Gateway serves bots (`features.bots` in the person's account, [`served`]), or
 //! when `NEXUS_BOTS` forces them on or off ([`crate::Config::bots`]).
 //!
 //! A bot is an agent that sticks around: a name, a job, its memory and what wakes it. Bots are flat. A new bot belongs
@@ -53,15 +53,16 @@ pub fn switch_by_env() -> Option<bool> {
     nexus_client::bots::switch(std::env::var(nexus_client::bots::SWITCH).ok().as_deref())
 }
 
-/// How long a session's start waits for Gateway's whoami before it reads bots as off.
-const WHOAMI_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long a session's start waits for the person's account before it reads bots as off.
+const ACCOUNT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Whether Gateway serves bots, by its whoami with the app's sign-in (`features.bots`). No answer in time, or an
-/// error: no.
+/// Whether Gateway serves bots, by the person's account with the app's sign-in (`GET /v1/tenants/me`, whose
+/// `features` are whoami's, [`nexus_client::bots::served`]). Not whoami, which session sync asks. No answer in time, or
+/// an error: no.
 pub(crate) async fn served(gateway: &nexus_client::Client) -> bool {
-    tokio::time::timeout(WHOAMI_TIMEOUT, gateway.get(nexus_client::devices::WHOAMI))
+    tokio::time::timeout(ACCOUNT_TIMEOUT, gateway.get(nexus_client::account::TENANT))
         .await
-        .is_ok_and(|answer| answer.is_ok_and(|whoami| nexus_client::bots::served(&whoami)))
+        .is_ok_and(|answer| answer.is_ok_and(|me| nexus_client::bots::served(&me)))
 }
 
 pub(crate) fn definitions() -> Vec<Value> {
@@ -678,17 +679,17 @@ mod tests {
         server.abort();
     }
 
-    // NEXUS_BOTS unset: the bot tools follow Gateway's whoami, on only when it says `features.bots: true`.
+    // NEXUS_BOTS unset: the bot tools follow Gateway, on only when the account says `features.bots: true`.
     #[tokio::test]
-    async fn unset_the_tools_follow_gateways_whoami() {
+    async fn unset_the_tools_follow_the_gateway() {
         for (features, wanted) in [
             (json!({"wiki": false, "apps": false, "bots": true}), true),
             // Gateway leaves `bots` out with bots off, as an older Gateway does.
             (json!({"wiki": false, "apps": false}), false),
         ] {
-            let whoami = json!({"kind": "person", "tenantId": "ten_1", "features": features});
+            let me = json!({"tenant": {"id": "ten_1"}, "features": features});
             let (url, server) = crate::agent_launch::tests::fake_gateway(move |path, _| match path {
-                "/v1/auth/whoami" => (200, whoami.clone()),
+                "/v1/tenants/me" => (200, me.clone()),
                 _ => (404, json!({"error": {"code": "not_found", "message": "No"}})),
             })
             .await;
