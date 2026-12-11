@@ -8,6 +8,7 @@
 //! Every window shares one client, so one sign-in: a sign-in, a sign-out or an organization switch in one window reaches
 //! all of them ([`Gateway::window`]).
 
+pub mod backend;
 mod bot_mention;
 #[cfg(test)]
 mod busy_model_tests;
@@ -16,7 +17,7 @@ mod chat_authority_tests;
 mod queries;
 #[cfg(test)]
 mod revoked_tests;
-pub(crate) mod team_sessions;
+pub mod team_sessions;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -26,8 +27,37 @@ use nexus_client::device::{self, LoginError};
 use nexus_client::{Client, ClientOptions, config, sse};
 use serde_json::{Value, json};
 
-use crate::dictation::{self, Dictation, DictationEvent, Problem, Socket};
+// The app's names for the base and feature crates, so the moved code keeps its paths.
+use nexus_desktop_models::{agent, inbox, project_store};
+use nexus_desktop_services as services;
+#[rustfmt::skip]
+use nexus_desktop_services::{attachments, catalog, computer_name, desktop_settings, docs, frame_prefetch, keychain, library, logging, managed, measure, model, paths, revoked, settings, warm_cache};
+use nexus_desktop_keep_awake as keep_awake;
+use nexus_desktop_setup::pay_notice;
+use nexus_desktop_voice as voice;
+use nexus_desktop_web as web;
+
+/// Runs before sign-out drops the token, while it still works: the app revokes this computer's notification device
+/// there (`path_notices.rs`). The app sets it once at start.
+pub type BeforeSignOut = for<'a> fn(&'a str, &'a Client) -> futures::future::BoxFuture<'a, ()>;
+
+static BEFORE_SIGN_OUT: std::sync::OnceLock<BeforeSignOut> = std::sync::OnceLock::new();
+
+/// Sets what runs before each sign-out. Later calls are ignored.
+pub fn set_before_sign_out(hook: BeforeSignOut) {
+    if BEFORE_SIGN_OUT.set(hook).is_err() {
+        log::warn!("gateway: the sign-out hook was already set");
+    }
+}
+
+async fn before_sign_out(gateway: &str, client: &Client) {
+    if let Some(hook) = BEFORE_SIGN_OUT.get() {
+        hook(gateway, client).await;
+    }
+}
+
 use crate::model::{AUTO, Message, ModelChoice, PageBlock, SessionSummary, text, title_from};
+use nexus_desktop_services::dictation::{self, Dictation, DictationEvent, Problem, Socket};
 
 // Who this build says it is to Gateway, and the options every call starts from (`services/gateway_identity.rs`).
 pub use crate::services::gateway_identity::{client, client_options};
@@ -384,7 +414,7 @@ static SIGNALS_INNER: Mutex<std::sync::Weak<Inner>> = Mutex::new(std::sync::Weak
 
 /// The signed-in or signed-out client of the Gateway in use now, for a reader that runs apart from the windows
 /// (`services/client_notices.rs`). None before the first Gateway starts.
-pub(crate) fn current_client() -> Option<Client> {
+pub fn current_client() -> Option<Client> {
     let inner = SIGNALS_INNER.lock().ok()?.upgrade()?;
     inner.client.lock().ok().map(|client| client.clone())
 }
@@ -405,7 +435,7 @@ struct Inner {
     restore_pending: Mutex<bool>,
     cache: Arc<crate::warm_cache::WarmCache>,
     cache_epoch: Arc<AtomicU64>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fixture_account: AtomicBool,
     cache_revision: Arc<AtomicU64>,
     chat_read_sequence: AtomicU64,
@@ -504,7 +534,7 @@ async fn voice_socket(client: Client) -> Result<Socket, Problem> {
 pub fn app_gateway_url() -> String {
     let policy = crate::managed::policy();
     crate::managed::locked_gateway(policy)
-        .or_else(|| crate::services::config::gateway_url())
+        .or_else(crate::services::config::gateway_url)
         .or_else(crate::paths::app_gateway_url)
         .unwrap_or_else(|| {
             nexus_desktop_core::settings::gateway_url(&crate::desktop_settings::load(), policy.managed.as_ref())
@@ -527,7 +557,7 @@ impl Gateway {
         log::info!("Gateway {}", crate::logging::shown_url(&url));
         // The usage signals go with the signed-in client of the Gateway in use, after a switch too. Not in
         // the unit tests: their windows start a Gateway each, and the loop would outlive the test binary's last test.
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         runtime.spawn(nexus_desktop_core::signals::run(
             nexus_desktop_core::signals::App::DesktopGpui,
             || {
@@ -537,7 +567,7 @@ impl Gateway {
         ));
         // The open-source app's daily_active: only with `NEXUS_DESKTOP_DAILY_ACTIVE` on, only while usage
         // data is on, only to production, never with the account's token; signed out too.
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         if nexus_desktop_core::daily_active::enabled()
             && let Some(dir) = crate::paths::own_data_dir()
         {
@@ -550,22 +580,22 @@ impl Gateway {
     }
 
     /// An isolated signed-out backend for view tests; no saved settings or keychain is read.
-    #[cfg(test)]
-    pub(crate) fn for_view_test(runtime: tokio::runtime::Handle) -> Gateway {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_view_test(runtime: tokio::runtime::Handle) -> Gateway {
         Self::for_view_test_at(runtime, "https://gateway.example.test")
     }
 
     /// A local fake Gateway for view tests; no saved settings or keychain is read.
-    #[cfg(test)]
-    pub(crate) fn for_view_test_at(runtime: tokio::runtime::Handle, url: &str) -> Gateway {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_view_test_at(runtime: tokio::runtime::Handle, url: &str) -> Gateway {
         let gateway = Self::at(runtime, url).0;
         gateway.inner.fixture_account.store(true, Ordering::SeqCst);
         gateway
     }
 
     /// A loopback view fixture with explicit credentials and its real event receiver. No saved auth is read.
-    #[cfg(test)]
-    pub(crate) fn for_authenticated_view_test_at(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_authenticated_view_test_at(
         runtime: tokio::runtime::Handle,
         url: &str,
         key: &str,
@@ -575,12 +605,38 @@ impl Gateway {
         (gateway, events)
     }
 
+    /// [`Gateway::at`], [`Gateway::set_token`], [`Gateway::preload_with`] and [`Gateway::restore_with`], for the
+    /// app's account context tests (`workspace/gateway_access_tests.rs`).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_at(runtime: tokio::runtime::Handle, url: &str) -> (Gateway, UnboundedReceiver<Event>) {
+        Self::at(runtime, url)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_set_token(&self, token: Option<String>) {
+        self.set_token(token);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_preload_with(
+        &self,
+        deadline: std::time::Duration,
+        saved: impl FnOnce() -> Option<String> + Send + 'static,
+    ) {
+        self.preload_with(deadline, saved);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_restore_with(&self, saved: impl FnOnce() -> Option<String>) {
+        self.restore_with(saved);
+    }
+
     /// A Gateway at `url` on `runtime`, signed out, with its own channel of events. Its clients report a refusal of
     /// this version to the app's latch (`services/revoked.rs`); a unit test's Gateway has a latch of its own.
     fn at(runtime: tokio::runtime::Handle, url: &str) -> (Gateway, UnboundedReceiver<Event>) {
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let revoked = crate::revoked::app().clone();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let revoked = crate::revoked::Latch::new(|_| {});
         Self::at_with(runtime, url, revoked)
     }
@@ -603,7 +659,7 @@ impl Gateway {
             restore_pending: Mutex::new(false),
             cache: Arc::new(crate::warm_cache::WarmCache::new()),
             cache_epoch: Arc::new(AtomicU64::new(0)),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             fixture_account: AtomicBool::new(false),
             cache_revision: Arc::new(AtomicU64::new(0)),
             chat_read_sequence: AtomicU64::new(0),
@@ -648,12 +704,12 @@ impl Gateway {
         )
     }
 
-    pub(crate) fn account_credential(&self) -> Option<crate::backend::AccountCredential> {
+    pub fn account_credential(&self) -> Option<crate::backend::AccountCredential> {
         let client = self.inner.client.lock().expect("client lock");
         if client.options().api_key.is_some() {
             return Some(crate::backend::AccountCredential::SignedIn(self.account_epoch()));
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if self.inner.fixture_account.load(Ordering::SeqCst) {
             return Some(crate::backend::AccountCredential::Fixture);
         }
@@ -1131,8 +1187,8 @@ impl Gateway {
     }
 
     /// [`Gateway::agent`] with the Gateway path on or off, as `NEXUS_AGENT_VIA_GATEWAY` would set it.
-    #[cfg(test)]
-    pub(crate) fn agent_via(&self, via: bool, base: Option<String>, call: crate::agent::Call) -> crate::agent::Stream {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn agent_via(&self, via: bool, base: Option<String>, call: crate::agent::Call) -> crate::agent::Stream {
         self.agent_with(via, base, None, call)
     }
 
@@ -1573,7 +1629,7 @@ impl Gateway {
     }
 
     /// Sessions use the same sign-in as the app. Keychain access is only needed to restore it.
-    pub(crate) fn session_client(&self) -> crate::backend::SessionClient {
+    pub fn session_client(&self) -> crate::backend::SessionClient {
         let inner = self.inner.clone();
         Arc::new(move || {
             let client = inner.client.lock().expect("client lock").clone();
@@ -1621,10 +1677,8 @@ impl Gateway {
             crate::project_store::wipe_snapshots();
         }
         // Page addresses belong to the signed-in organization.
-        if changed {
-            if let Ok(mut frames) = self.inner.frames.lock() {
-                frames.clear();
-            }
+        if changed && let Ok(mut frames) = self.inner.frames.lock() {
+            frames.clear();
         }
     }
 
@@ -1648,7 +1702,7 @@ impl Gateway {
 
     /// A Gateway chosen while Local starts out resolved with no credential. A later window or
     /// preload must not read this Gateway's saved sign-in until the person explicitly signs in.
-    pub(crate) fn resolve_signed_out(&self) {
+    pub fn resolve_signed_out(&self) {
         debug_assert!(
             self.client().options().api_key.is_none(),
             "resolve only a fresh Gateway"
@@ -2011,7 +2065,7 @@ impl Gateway {
             let _write = gateway.inner.credential_writes.lock().await;
             gateway.cancel_all_device_sign_in();
             let client = gateway.client();
-            crate::path_notices::sign_out(&gateway.inner.url, &client).await;
+            crate::before_sign_out(&gateway.inner.url, &client).await;
             crate::keychain::forget_token(&gateway.inner.url);
             gateway.set_token(None);
             gateway.send_all(|| Event::SignedOut);
@@ -2644,7 +2698,7 @@ mod tests {
             .unwrap();
         runtime.block_on(client.get("/v1/tenants/me")).unwrap();
         let request = server.join().unwrap();
-        let version = crate::channel::VERSION.to_ascii_lowercase();
+        let version = nexus_desktop_services::channel::VERSION.to_ascii_lowercase();
         assert!(
             request.contains(&format!("x-nexus-client: desktop/{version}\r\n")),
             "{request}"
@@ -2653,7 +2707,10 @@ mod tests {
             request.contains(&format!("user-agent: nexus-desktop/{version}\r\n")),
             "{request}"
         );
-        assert_eq!(super::client(), format!("desktop/{}", crate::channel::VERSION));
+        assert_eq!(
+            super::client(),
+            format!("desktop/{}", nexus_desktop_services::channel::VERSION)
+        );
     }
 
     /// An organization switch never goes out without a token, and an empty token in its answer is no token,
@@ -3461,14 +3518,11 @@ mod tests {
         assert_eq!(Account::from_json(&json!({})), None);
     }
 
+    /// Each call the fake Gateway saw: its method, path and body.
+    type SeenCalls = std::thread::JoinHandle<Vec<(String, String, serde_json::Value)>>;
+
     /// A fake Gateway on a local port: it answers each call from `answer` and keeps every call's method, path and body.
-    fn fake_gateway(
-        calls: usize,
-        answer: fn(&str, &str) -> (&'static str, String),
-    ) -> (
-        String,
-        std::thread::JoinHandle<Vec<(String, String, serde_json::Value)>>,
-    ) {
+    fn fake_gateway(calls: usize, answer: fn(&str, &str) -> (&'static str, String)) -> (String, SeenCalls) {
         use std::io::{Read as _, Write as _};
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3884,63 +3938,4 @@ fn another_window_cannot_cancel_or_replace_the_device_sign_in() {
         other_active.load(Ordering::SeqCst),
         "a queued failure is still cancellable"
     );
-}
-
-#[cfg(test)]
-#[test]
-fn a_held_account_context_cannot_dispatch_after_replacing_its_credential() {
-    use crate::workspace::gateway_access::AccountGateway;
-
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("count Gateway requests");
-    listener.set_nonblocking(true).expect("set nonblocking");
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime");
-    let (gateway, _) = Gateway::at(
-        runtime.handle().clone(),
-        &format!("http://{}", listener.local_addr().unwrap()),
-    );
-    assert!(gateway.account_credential().is_none());
-    gateway.set_token(Some("first-fixture-token".into()));
-    let held = AccountGateway::fixture(Arc::new(gateway.clone()));
-    assert!(held.current());
-
-    gateway.set_token(None);
-    assert!(gateway.account_credential().is_none());
-    gateway.set_token(Some("first-fixture-token".into()));
-    assert!(
-        !held.current(),
-        "returning to the same token does not revive the handle"
-    );
-    let answer = runtime.block_on(held.request(Verb::Post, "/v1/diagnostics/feedback".into(), None));
-    assert_eq!(answer.unwrap_err(), "The signed-in account changed.");
-    assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
-}
-
-#[cfg(test)]
-#[test]
-fn a_gateway_chosen_while_local_stays_signed_out_in_a_later_window() {
-    use crate::workspace::gateway_access::GatewayAccess;
-
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime");
-    let (first, _) = Gateway::at(runtime.handle().clone(), "http://127.0.0.1:9");
-    let (gateway, _) = GatewayAccess::new(Arc::new(first)).choose_gateway("http://127.0.0.1:10", false);
-    assert_eq!(gateway.saved_sign_in(), Some(false));
-    let (later, mut events) = gateway.window();
-    assert_eq!(later.saved_sign_in(), Some(false));
-    later.restore();
-    assert!(matches!(events.try_recv(), Ok(Event::SignedOut)));
-    assert!(later.marker().is_none());
-
-    let (second, _) = Gateway::at(runtime.handle().clone(), "http://127.0.0.1:11");
-    second.resolve_signed_out();
-    second.preload_with(std::time::Duration::ZERO, || panic!("must not read the keychain"));
-    second.restore_with(|| panic!("must not read the keychain"));
-    assert_eq!(second.saved_sign_in(), Some(false));
-    second.set_token(Some("explicit-sign-in-fixture".into()));
-    assert_eq!(second.saved_sign_in(), Some(true));
 }

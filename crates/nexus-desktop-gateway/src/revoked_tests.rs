@@ -194,7 +194,7 @@ fn every_call_reports_the_refusal_once_and_the_exempt_calls_still_go_out() {
     for path in ["/v1/auth/device", "/v1/auth/logout"] {
         assert!(seen.iter().any(|(seen, _)| seen == path), "{path} not sent: {seen:?}");
     }
-    let client = format!("desktop/{}", crate::channel::VERSION).to_ascii_lowercase();
+    let client = format!("desktop/{}", nexus_desktop_services::channel::VERSION).to_ascii_lowercase();
     assert!(seen.iter().all(|(_, sent)| *sent == client), "{seen:?}");
     assert_eq!(checks.load(Ordering::SeqCst), 1);
 }

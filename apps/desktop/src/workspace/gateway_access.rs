@@ -159,7 +159,6 @@ impl AccountGateway {
     pub(crate) fn current(&self) -> bool {
         match &self.credential {
             AccountCredential::SignedIn(epoch) => epoch.current(),
-            #[cfg(test)]
             AccountCredential::Fixture => true,
         }
     }
@@ -524,3 +523,7 @@ mod senses_tests {
         assert_eq!(calls[0].0, call);
     }
 }
+
+#[cfg(test)]
+#[path = "gateway_access_tests.rs"]
+mod gateway_tests;
