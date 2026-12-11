@@ -635,7 +635,10 @@ fn main() {
                 if text.contains("crash") {
                     std::process::exit(3);
                 }
-                if replays {
+                if replays
+                    && !(sent.starts_with(nexus_workbench::linked::results::RESULTS_HEADER)
+                        && std::env::var_os("FAKE_CLAUDE_NO_RESULT_BATCH_ECHO").is_some())
+                {
                     replay(&sent);
                 }
                 if text.contains("orphan") {

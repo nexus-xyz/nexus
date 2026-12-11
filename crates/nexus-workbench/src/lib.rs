@@ -993,6 +993,7 @@ struct LiveState {
     unread: VecDeque<(i64, String)>,
     /// Follow-ups sent into the active turn without a read receipt yet.
     steering: HashSet<i64>,
+    linked_steers: HashMap<i64, linked::steer::PendingSteer>,
     /// The run's clean-up began (`finish`, or a failed launch): it takes no more messages, and leaves
     /// [`Inner::live`] once it has written its last event. A message sent meanwhile waits for it.
     done: bool,
@@ -4900,9 +4901,16 @@ impl Workbench {
 
     /// Sends the line numbered `seq` and handles its output. None when the run stopped before the send.
     fn say(&self, thread_id: &str, live: &Live, seq: Option<i64>, say: Say) -> Option<Result<()>> {
+        let linked_seq = match &say {
+            Say::LinkedSteer { seq, .. } => Some(*seq),
+            _ => None,
+        };
         let opens_turn = matches!(say, Say::User { .. } | Say::Compact { .. });
         let mut started = None;
-        let (_, outs) = live.tell_if(say, |state, _| {
+        let sent = live.tell_if(say, |state, _| {
+            if let Some(seq) = linked_seq {
+                return state.linked_steer_current(seq) && self.message_refusal(thread_id).is_none();
+            }
             if state.done || state.stop.is_some() {
                 return false;
             }
@@ -4918,7 +4926,12 @@ impl Workbench {
                 }
             }
             true
-        })?;
+        });
+        let outs = match (sent, linked_seq) {
+            (Some((_, outs)), _) => outs,
+            (None, Some(seq)) => vec![Out::LinkedSteer { seq, taken: false }],
+            (None, None) => return None,
+        };
         let result = self.outs(thread_id, live, outs);
         if let Some(id) = started {
             linked::child_interrupt::interrupt_released(self, thread_id, live, &id);
@@ -5060,7 +5073,12 @@ impl Workbench {
             let steerable = !state.paused;
             // The person's queue holds only the person's messages. Another session's waits in the inbox
             // (`linked::inbox`), so no queue control of the person's can send, edit or reorder it.
-            let joins_turn = steerable && matches!(say, Some(Say::Steer { .. }));
+            if let Some(Say::LinkedSteer { seq, .. }) = &say
+                && !state.linked_steer_current(*seq)
+            {
+                return Ok(false);
+            }
+            let joins_turn = steerable && matches!(say, Some(Say::Steer { .. } | Say::LinkedSteer { .. }));
             if !first && !person && seq.is_some() && say.is_some() && !joins_turn {
                 debug_assert!(
                     !matches!(say, Some(Say::User { .. })),
@@ -5078,6 +5096,10 @@ impl Workbench {
                 cleared_halt = self.person_turn_begins(thread_id);
             }
             match (first, person, seq, say) {
+                (_, _, seq, Some(say @ Say::LinkedSteer { .. })) => {
+                    let first_in_line = state.line_up(seq, say);
+                    (false, first_in_line, None)
+                }
                 (false, person, Some(seq), Some(Say::Steer { text, images, .. })) if steerable => {
                     if person {
                         cleared_halt = self.person_turn_begins(thread_id);
@@ -5214,7 +5236,9 @@ impl Workbench {
                     return result;
                 };
                 // Noted before it goes out, so an echo that comes back at once finds it.
-                if let (Some(seq), Say::User { text, .. } | Say::Steer { text, .. }) = (seq, &mut say) {
+                if let (Some(seq), Say::User { text, .. } | Say::Steer { text, .. } | Say::LinkedSteer { text, .. }) =
+                    (seq, &mut say)
+                {
                     if state.spend_notice_pending
                         && !state
                             .interrupt_after_release
@@ -5398,11 +5422,8 @@ impl Workbench {
         sent
     }
 
-    /// Says `text` to the session's running agent as Nexus's own notice, not the person's message. It joins the turn
-    /// under way where the agent takes a message mid-turn (Claude Code at its next step, Codex as a steer); the other
-    /// agents get it when the turn ends. While no turn runs, it starts one. It is logged as a `Notice`, so the session
-    /// shows it as Nexus's. Its turn is never the person's: it clears no halt, and a halted session refuses it, as it
-    /// refuses a linked session's message (`message_refusal`). An agent that is not running is not started for it.
+    /// Sends the running agent a notice from Nexus. It joins the active turn when supported. Otherwise, it starts
+    /// a turn when the agent is idle. A notice appears as Nexus's and obeys the same halt rules as linked messages.
     ///
     /// A notice the run ends before the agent reads it is dropped: `finish` counts only messages with a `User` event.
     /// Its `Notice` row stays. Readers find some notices by their text, so `text` must not match them: a
@@ -5698,6 +5719,7 @@ impl Workbench {
                 unsent: VecDeque::new(),
                 unread: VecDeque::new(),
                 steering: HashSet::new(),
+                linked_steers: HashMap::new(),
                 done: false,
                 cursor: None,
                 capabilities: None,
@@ -6775,6 +6797,9 @@ impl Workbench {
                     self.change(thread_id, |record| due.apply(record))?;
                 }
             }
+            Out::LinkedSteer { seq, taken } => {
+                self.answer_linked_steer(thread_id, live, seq, taken)?;
+            }
             Out::TurnQueued { person } => {
                 self.reserve_turn(thread_id, live, person)?;
             }
@@ -7080,10 +7105,24 @@ impl Workbench {
                 }
             }
             Out::Taken { texts } => {
-                let read = read_back(&mut live.state().unread, &texts);
-                let mut steered = false;
-                for seq in read {
-                    steered |= live.state().steering.remove(&seq);
+                let (read, steered) = {
+                    let mut state = live.state();
+                    let mut steered = false;
+                    let read = read_back(&mut state.unread, &texts)
+                        .into_iter()
+                        .map(|seq| {
+                            let linked = state.linked_steers.contains_key(&seq);
+                            steered |= state.steering.remove(&seq) || linked;
+                            (seq, linked)
+                        })
+                        .collect::<Vec<_>>();
+                    (read, steered)
+                };
+                for (seq, linked) in read {
+                    // A receipt can arrive before the steer request's reply.
+                    if linked {
+                        self.answer_linked_steer(thread_id, live, seq, true)?;
+                    }
                     self.append_from(thread_id, live, WbEvent::Read { seq })?;
                     self.read_logged(thread_id, seq);
                 }
@@ -7193,6 +7232,7 @@ impl Workbench {
             state.done = true;
             // Whoever waits for an answer about a task hears the agent stopped.
             state.task_asks.clear();
+            state.linked_steers.clear();
             let changes = unanswered_changes(&mut state.changes);
             // Messages still in line that no turn stands for ("Send now" ones): the agent never got them either.
             let LiveState {

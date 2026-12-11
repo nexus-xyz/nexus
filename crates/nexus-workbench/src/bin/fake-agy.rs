@@ -89,6 +89,8 @@ fn main() {
     let opencode: Option<Value> = std::env::var("OPENCODE_CONFIG_CONTENT")
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok());
+    let steering = opencode.is_some() && std::env::var_os("FAKE_OPENCODE_NO_STEERING").is_none();
+    let steer_reply = std::env::var("FAKE_ACP_STEER_REPLY").unwrap_or_default();
     if opencode.is_some() {
         modes = vec!["build", "plan", "ask"];
     }
@@ -167,22 +169,29 @@ fn main() {
                     }))),
                 }
             }
-            // agy 1.5.24 takes HTTP MCP servers without advertising mcpCapabilities.
-            Some("initialize") if let Some(version) = &agy_version => {
-                let running = std::env::var_os("NEXUS_SESSION_ID").is_some();
-                let mut initialized = json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true}});
-                if !running || std::env::var_os("FAKE_AGY_NO_LIVE_VERSION").is_none() {
-                    initialized["agentInfo"] = json!({"name":"fake agy","version":version});
+            Some("initialize") => {
+                let mut initialized = if let Some(version) = &agy_version {
+                    // agy 1.5.24 takes HTTP MCP servers without advertising mcpCapabilities.
+                    let running = std::env::var_os("NEXUS_SESSION_ID").is_some();
+                    let mut initialized = json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true}});
+                    if !running || std::env::var_os("FAKE_AGY_NO_LIVE_VERSION").is_none() {
+                        initialized["agentInfo"] = json!({"name":"fake agy","version":version});
+                    }
+                    initialized
+                } else {
+                    json!({
+                        "protocolVersion": 1,
+                        "agentInfo": { "name": "fake agy", "version": "0.0.0-fake" },
+                        "agentCapabilities": {
+                            "mcpCapabilities": { "http": std::env::var_os("FAKE_AGY_NO_HTTP").is_none() }
+                        }
+                    })
+                };
+                if steering {
+                    initialized["_meta"] = json!({"steering":{"supported":true}});
                 }
                 say(answer(initialized));
             }
-            Some("initialize") => say(answer(json!({
-                "protocolVersion": 1,
-                "agentInfo": { "name": "fake agy", "version": "0.0.0-fake" },
-                "agentCapabilities": {
-                    "mcpCapabilities": { "http": std::env::var_os("FAKE_AGY_NO_HTTP").is_none() }
-                }
-            }))),
             Some("session/new" | "session/load" | "authenticate") if signed_out => say(
                 json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": "Authentication required" } }),
             ),
@@ -319,16 +328,32 @@ fn main() {
                 ),
             },
             Some("session/set_config_option") => say(answer(json!({}))),
+            Some("_session/steering") if steering => {
+                let text = prompt_text(params);
+                append("steers", &text);
+                match (waiting.is_some(), steer_reply.as_str()) {
+                    (_, "hold") => {}
+                    (_, "error") => say(json!({
+                        "jsonrpc":"2.0", "id":id, "error":{"code":-32603,"message":"Steer refused"}
+                    })),
+                    (false, _) | (_, "promptRequired") => {
+                        say(answer(json!({"outcome":"promptRequired", "reason":"noRunningTurn"})));
+                    }
+                    (true, _) => {
+                        say(answer(json!({"outcome":"injected"})));
+                        say(update(json!({
+                            "sessionUpdate":"agent_message_chunk",
+                            "content":{"type":"text","text":format!("Steered input: {text}\n")}
+                        })));
+                    }
+                }
+            }
             Some("session/prompt") => {
                 if grok {
                     append("prompts", &params["prompt"].to_string());
                 }
-                let text = params["prompt"]
-                    .as_array()
-                    .and_then(|prompt| prompt.iter().rev().find_map(|block| block["text"].as_str()))
-                    .and_then(|text| text.lines().next())
-                    .unwrap_or_default()
-                    .to_string();
+                let prompt_body = prompt_text(params);
+                let text = prompt_body.lines().next().unwrap_or_default().to_string();
                 if !grok
                     && std::env::var_os("FAKE_AGY_LIST_ON_PROMPT").is_some()
                     && let Some(app) = &app_tools
@@ -494,4 +519,12 @@ fn main() {
             None => {}
         }
     }
+}
+
+fn prompt_text(params: &Value) -> String {
+    params["prompt"]
+        .as_array()
+        .and_then(|parts| parts.iter().rev().find_map(|part| part["text"].as_str()))
+        .unwrap_or_default()
+        .to_string()
 }

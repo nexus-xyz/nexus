@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
-use super::messages::{MessageStatus, SentMessage};
+use super::messages::SentMessage;
 use super::{Halt, OrchCode, OrchError, refuse};
 use crate::branch_changes::{BranchChanges, DiffStat, tests_line};
 use crate::driver::Say;
@@ -2298,8 +2298,8 @@ impl Workbench {
 
     /// Sends a direct child a message from its parent (`message_session`), through its inbox (`linked::inbox`): an
     /// idle child starts its agent with it at once. Steers a running child mid-turn when its agent supports
-    /// `steers_mid_turn` (Claude Code or Codex). Any other child at work, starting or stopping gets it at its next idle
-    /// point ([`MessageStatus::Queued`]). Counts as one automatic turn in every case.
+    /// `steers_mid_turn`. Any other child at work, starting or stopping gets it at its next idle
+    /// point. Counts as one automatic turn in every case.
     ///
     /// Refused: outside this organization (`org_mismatch`); not a direct child (`not_your_session`); parent
     /// orchestration off (`off`) or in Plan only (`plan_mode`); either halted (`halted`); tree paused (`paused`);
@@ -2427,7 +2427,7 @@ impl Workbench {
             check_children_limit()?;
         }
         let root = self.root_of(&parent)?;
-        let (delivery, mut pauses, interrupt) = loop {
+        let (delivery, pauses, interrupt) = loop {
             let mut trees = self.trees();
             if self.paused_in(&trees, &root) {
                 return refuse(OrchCode::Paused, super::PAUSED);
@@ -2493,37 +2493,11 @@ impl Workbench {
         } else {
             delivery
         };
-        if !interrupted && matches!(delivery, super::steer::ChildDelivery::Steer) {
-            // The steer's row and the message's delivery are one write: see `send_parent_steer`.
-            match self.steer_running_child(&parent, child_id, text, &root, timing, id) {
-                Ok(_) => {
-                    if pauses {
-                        self.show_result_resume_pause(&root);
-                    }
-                    return Ok(SentMessage {
-                        message_id: Some(id.0),
-                        status: MessageStatus::Steered,
-                        interrupted: false,
-                        repeat: None,
-                    });
-                }
-                // Its turn ended or it began to stop meanwhile: the steer gave the turn back. The message waits in
-                // the inbox, and holds its turn again.
-                Err(error) if error.code == OrchCode::Busy => {
-                    pauses = {
-                        let mut trees = self.trees();
-                        trees.entry(root.clone()).or_default().auto_turns += 1;
-                        self.paused_in(&trees, &root)
-                    };
-                }
-                Err(error) => {
-                    // Refused (halted): the message is taken back, as its sender is told.
-                    if let Ok(Some(row)) = self.reader().inbox_row(id.0) {
-                        self.inbox_withdraw(&row);
-                    }
-                    return Err(error);
-                }
-            }
+        if !interrupted && let super::steer::ChildDelivery::Steer(turn) = delivery {
+            let started = self.start_parent_steer(&parent, child_id, text, timing, id, turn);
+            // The child may call inbox_read before its protocol confirms the steer.
+            drop(_gate);
+            return self.finish_parent_steer(child_id, root, pauses, id, started).await;
         }
         let accepted = self.inbox_finish_send(&parent, &child, id, interrupted).await;
         // The message that reached the limit pauses the whole tree: every session in it shows the pause.
@@ -2990,6 +2964,25 @@ mod tests {
         // Taken back while it waited: never read, whatever ends next.
         log.insert(4, at(41, WbEvent::QueueCancel { seq: 4 }));
         assert!(sessions(&log).is_empty());
+    }
+
+    #[test]
+    fn linked_results_replay_skips_the_steered_carrier() {
+        let sender = Some(Sender::Session {
+            thread_id: "t_parent".into(),
+            title: "Parent".into(),
+        });
+        let log = [
+            at(1, user("Original prompt", None)),
+            at(2, turn(None)),
+            at(3, user("Redirect", sender)),
+            at(4, WbEvent::QueueSteer { seq: 3 }),
+            at(5, turn(Some(TurnStatus::Completed))),
+            at(6, batch(9)),
+            at(7, turn(None)),
+            at(8, turn(Some(TurnStatus::Completed))),
+        ];
+        assert_eq!(sessions(&log), [("t_a".to_string(), 9)]);
     }
 
     /// A result message no turn took (its row taken back) is not read by the next turn, a slash command's; one whose

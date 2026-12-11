@@ -71,6 +71,7 @@ pub(crate) fn test_live(protocol: impl Protocol + 'static) -> (Arc<Live>, mpsc::
             unsent: VecDeque::new(),
             unread: VecDeque::new(),
             steering: HashSet::new(),
+            linked_steers: HashMap::new(),
             done: false,
             cursor: None,
             capabilities: None,

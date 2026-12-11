@@ -114,7 +114,7 @@ fn pending(db: &Connection, thread_id: &str, limit: usize, include_next_turn: bo
     let mut statement = db
         .prepare_cached(&format!(
             "select {COLUMNS} from inbox where thread_id = ?1 and state = 'pending' and kind = 'message' \
-             and (?3 or detail is not ?4) order by (detail is ?4) desc, id limit ?2"
+             and delivered_seq is null and (?3 or detail is not ?4) order by (detail is ?4) desc, id limit ?2"
         ))
         .map_err(sql)?;
     let rows = statement
@@ -126,7 +126,8 @@ fn pending(db: &Connection, thread_id: &str, limit: usize, include_next_turn: bo
 fn expired(db: &Connection, now: i64) -> Result<Vec<InboxRow>> {
     let mut statement = db
         .prepare_cached(&format!(
-            "select {COLUMNS} from inbox where state = 'pending' and expires_at <= ?1 and kind = 'message' order by id"
+            "select {COLUMNS} from inbox where state = 'pending' and delivered_seq is null and expires_at <= ?1 \
+             and kind = 'message' order by id"
         ))
         .map_err(sql)?;
     let rows = statement.query_map([now], read_row).map_err(sql)?;
@@ -278,18 +279,64 @@ impl Store {
     ) -> Result<bool> {
         let changed = self
             .db
-            .prepare_cached("update inbox set state = ?3, reason = ?4, delivered_seq = ?5 where id = ?1 and state = ?2")
+            .prepare_cached(
+                "update inbox set state = ?3, reason = ?4, delivered_seq = ?5 where id = ?1 and state = ?2 \
+                 and (?2 != 'pending' or delivered_seq is null)",
+            )
             .map_err(sql)?
             .execute(params![id, from.as_str(), to.as_str(), reason, delivered_seq])
             .map_err(sql)?;
         Ok(changed > 0)
     }
 
+    /// Claims a pullable message for a steer. A reservation belongs to the next turn.
+    pub(crate) fn inbox_claim_steer(&self, id: i64, seq: i64) -> Result<bool> {
+        self.db
+            .prepare_cached(
+                "update inbox set delivered_seq = ?2 where id = ?1 and state = 'pending' and kind = 'message' \
+                 and delivered_seq is null and detail is not ?3",
+            )
+            .map_err(sql)?
+            .execute(params![id, seq, NEXT_TURN])
+            .map(|changed| changed > 0)
+            .map_err(sql)
+    }
+
+    /// Releases a pending steer's carrier, or commits its delivery.
+    pub(crate) fn inbox_settle_steer(&self, id: i64, seq: i64, taken: bool) -> Result<()> {
+        let (state, carrier) = if taken {
+            (InboxStatus::Delivered, Some(seq))
+        } else {
+            (InboxStatus::Pending, None)
+        };
+        self.db
+            .prepare_cached(
+                "update inbox set state = ?3, delivered_seq = ?4 where id = ?1 and state = 'pending' \
+                 and delivered_seq = ?2",
+            )
+            .map_err(sql)?
+            .execute(params![id, seq, state.as_str(), carrier])
+            .map_err(sql)?;
+        Ok(())
+    }
+
+    /// Carriers still awaiting admission when the workbench last closed.
+    pub(crate) fn inbox_steer_claims(&self) -> Result<Vec<InboxRow>> {
+        let mut statement = self
+            .db
+            .prepare_cached(&format!(
+                "select {COLUMNS} from inbox where state = 'pending' and delivered_seq is not null and kind = 'message'"
+            ))
+            .map_err(sql)?;
+        let rows = statement.query_map([], read_row).map_err(sql)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(sql)
+    }
+
     /// Rewrites waiting message `id`. False when it no longer waits.
     pub(crate) fn inbox_set_body(&self, id: i64, body: &str) -> Result<bool> {
         let changed = self
             .db
-            .prepare_cached("update inbox set body = ?2 where id = ?1 and state = 'pending'")
+            .prepare_cached("update inbox set body = ?2 where id = ?1 and state = 'pending' and delivered_seq is null")
             .map_err(sql)?
             .execute(params![id, body])
             .map_err(sql)?;
@@ -425,6 +472,30 @@ mod tests {
         assert!(store.inbox_pending("t_b", 10).expect("pending").is_empty());
         assert!(store.inbox_uncount(id).expect("uncount"));
         assert!(!store.inbox_uncount(id).expect("uncount"));
+    }
+
+    #[test]
+    fn a_claimed_steer_stays_pending_and_cannot_be_taken_twice() -> Result<()> {
+        let store = Store::in_memory()?;
+        let id = store.inbox_insert(&new("t_a", "t_b", "Hi"))?;
+        assert!(store.inbox_claim_steer(id, 7)?);
+        assert!(store.inbox_has_older_pending("t_b", "t_a", id + 1)?);
+        assert!(store.inbox_pullable("t_b", 10)?.is_empty());
+        let row = store.inbox_row(id)?.expect("row");
+        assert_eq!((row.state, row.delivered_seq), (InboxStatus::Pending, Some(7)));
+        assert!(store.inbox_pending("t_b", 10)?.is_empty());
+        assert!(!store.inbox_set_body(id, "Rewrite")?);
+        assert!(!store.inbox_set_state(id, InboxStatus::Pending, InboxStatus::Cancelled, None, None)?);
+        assert_eq!(store.inbox_steer_claims()?.len(), 1);
+
+        store.inbox_settle_steer(id, 7, false)?;
+        assert_eq!(store.inbox_pending("t_b", 10)?.len(), 1);
+        assert!(store.inbox_claim_steer(id, 8)?);
+        store.inbox_settle_steer(id, 8, true)?;
+        let row = store.inbox_row(id)?.expect("row");
+        assert_eq!((row.state, row.delivered_seq), (InboxStatus::Delivered, Some(8)));
+        assert!(store.inbox_steer_claims()?.is_empty());
+        Ok(())
     }
 
     #[test]

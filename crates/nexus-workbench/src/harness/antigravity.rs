@@ -218,6 +218,7 @@ fn instructions(servers: &AppServers) -> String {
 }
 
 pub(crate) const ACP_PROFILE: Profile = Profile {
+    steering: crate::acp::Steering::None,
     name: Cow::Borrowed("Antigravity"),
     sign_in: Some(Cow::Borrowed(SIGN_IN)),
     subscription_auth: None,
@@ -401,7 +402,7 @@ impl Harness for Antigravity {
             cursor_starts_turn: false,
             local_only: true,
             deny_reason_as_message: true,
-            steers_mid_turn: false,
+            steers_mid_turn: ACP_PROFILE.steering.supports_steering(),
         }
     }
 

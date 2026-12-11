@@ -1,9 +1,12 @@
 //! Mid-turn steers from a parent session to a running direct child through `message_session`.
 //!
-//! Only direct children whose agent supports `steers_mid_turn` (Claude Code or Codex) accept a steer mid-turn.
+//! Only direct children whose agent supports `steers_mid_turn` accept a steer mid-turn.
 //! Every other target in a turn, or starting or stopping, gets the message in its inbox, delivered at its next idle
 //! point (`linked::inbox`).
 
+#[cfg(feature = "opencode")]
+#[path = "linked_steer/acp.rs"]
+mod acp;
 mod support;
 
 use nexus_workbench::event::{PermissionMode, Sender, SessionAgent, StoredEvent, TurnStatus, WbEvent};
