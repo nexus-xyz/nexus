@@ -159,6 +159,33 @@ pub(super) fn side_pane(_: &dyn Targets, args: &Map<String, Value>) -> Result<Wi
     Ok(WindowCommand::SidePane { open })
 }
 
+/// The lookups of a call that names no session or project: each is refused.
+struct NoTargets;
+
+impl Targets for NoTargets {
+    fn session(&self, _: &str) -> Result<crate::store::ThreadRecord, OrchError> {
+        Err(bad("Name no session here."))
+    }
+    fn sessions(&self) -> Result<Vec<crate::store::ThreadRecord>, OrchError> {
+        Err(bad("Name no session here."))
+    }
+    fn project(&self, _: &str) -> Result<crate::event::Project, OrchError> {
+        Err(bad("Name no project here."))
+    }
+    fn projects(&self) -> Result<Vec<crate::event::Project>, OrchError> {
+        Err(bad("Name no project here."))
+    }
+}
+
+/// The command a window runs for `action` with no arguments, as its own palette row asks it (`super::bare`): the
+/// window is the person's, so no policy gate stands between. None: `action` is not a window action.
+pub fn bare_command(action: &super::Action) -> Option<Result<WindowCommand, OrchError>> {
+    match action.runs {
+        super::Runs::Window(run) => Some(run(&NoTargets, &Map::new())),
+        _ => None,
+    }
+}
+
 /// The steps that undo what the window did for `command`, from its answer. A fold unfolds what it folded and a side
 /// pane goes back as it was. Opening a session or Settings has none: the window's Back returns, and the agent
 /// changed nothing of the person's.

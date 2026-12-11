@@ -7,7 +7,7 @@
 //! waits for its sign-in (a recent chat) or its account (the others) and does the row then, in place of its landing.
 
 use gpui_kit::*;
-use nexus_workbench::app_actions::WindowCommand;
+use nexus_workbench::app_actions::{self, WindowCommand};
 use nexus_workbench::linked::{OrchCode, OrchError};
 use serde_json::{Value, json};
 
@@ -366,6 +366,7 @@ impl Workspace {
                 Go::ToggleSidebar => self.toggle_sidebar(cx),
                 Go::Workbench(command) => self.run_workbench(command, window, cx),
                 Go::Shortcuts | Go::Orgs => {}
+                Go::App(id) => self.run_bare_app_action(id, window, cx),
                 Go::Page("models") => self.open_models(window, cx),
                 Go::Page("settings/preferences") => self.open_settings(SettingsSection::Appearance, window, cx),
                 Go::Page("settings/api-keys") => self.open_settings(SettingsSection::ApiKeys, window, cx),
@@ -416,6 +417,18 @@ impl Workspace {
                     crate::external_link::open(&format!("{}{}", self.gateway.site_url(), hit.url), cx);
                 }
             }
+        }
+    }
+
+    /// A catalog action's own palette row (`app_actions::bare`): the command an agent's call would send, run here
+    /// through [`Workspace::on_window_command`]. A refusal shows as a notice.
+    fn run_bare_app_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(command) = app_actions::action(id).and_then(app_actions::window::bare_command) else {
+            log::warn!("palette: {id} is not a window action");
+            return;
+        };
+        if let Err(error) = command.and_then(|command| self.on_window_command(&command, window, cx)) {
+            self.show_notice(error.message, None, std::time::Duration::from_secs(8), cx);
         }
     }
 
