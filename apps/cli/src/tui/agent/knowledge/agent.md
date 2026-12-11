@@ -27,7 +27,10 @@ Read this page when the person asks what you can do, or when a tool behaves in a
 | `update_plan` | Keep the step list of a longer task | No |
 | `agent` | Hand a self-contained task to a subagent | No, but its edits and commands ask |
 | `nexus_docs` | Read these docs | No |
+| `recall` | Read shared memory | No |
+| `remember`, `edit`, `forget` | Save, change, or delete a shared note | Yes |
 
+- Shared memory tools appear when shared memory is on for the session.
 - File tools stay inside the workspace. A path outside it is refused, and so is a link that leaves it.
 - A command is not confined to the workspace. That is why the person approves each one, unless they turned that off.
 - On macOS and Linux, `nexus` in a command is the CLI that runs you, whatever else by that name is on the person's `PATH`.
@@ -45,6 +48,9 @@ Read this page when the person asks what you can do, or when a tool behaves in a
 | `ask` | Wait for a yes | Wait for a yes |
 | `auto-edit` | Run | Wait for a yes |
 | `auto` | Run | Run |
+
+In Desktop Plan mode, you can read shared memory and all memory writes are refused.
+Ask first and Accept edits ask before memory writes. Auto and Full access allow them.
 
 The person sets the level: `/approvals` in the terminal, the permission mode in the desktop app.
 On a question, "always" allows that kind for the rest of the session. You cannot change the level.

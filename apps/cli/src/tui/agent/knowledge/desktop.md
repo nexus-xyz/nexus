@@ -52,9 +52,10 @@ Your prompt lists the available MCP servers.
 | `nexus_app` | Subsessions and schedules (below) | Every agent and you; Antigravity 1.5.24+ (sandbox: `report_to_parent` only) |
 | `nexus_app` | Terminal | Every agent but Antigravity, and you |
 | `nexus_browser` | The Browser tab: `browser_open`, `browser_read`, `browser_click`, `browser_screenshot` and more | Every agent but you |
-| `nexus` | Publish pages and call connectors. Shared memory on this computer | Every agent but you |
+| `nexus` | Pages, connectors, and shared memory | Other agents |
 | Settings servers | Antigravity, Grok and OpenCode take only local commands. OpenCode skips non-ASCII names | Every agent but you |
 
+- Memory tools are native. See `shared-memory`.
 - OpenCode asks for Nexus reads in Ask first and Accept edits. Allow them in Settings > Agents > OpenCode.
 - Full tool names are `mcp__<server>__<tool>`: `mcp__nexus_app__terminal_run`.
 - `terminal_run` runs a command in the session's Terminal tab, with its own exit status. Use it for a server that keeps running.
