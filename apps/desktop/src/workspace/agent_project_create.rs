@@ -1,7 +1,7 @@
 //! `project.create` for an agent (`WindowCommand::CreateProject`): the window opens New project (`new_project.rs`),
 //! fills in the name, the owner and the repositories, and presses Create, as the person would. The person sees the
 //! project being made, and the save, its refusals and Local mode's clones are the dialog's own. The answer waits until
-//! the project is made: `windows/agent.rs` hands this a [`Reply`] instead of answering at once.
+//! the project is made: `windows/agent.rs` hands the window a [`Reply`] instead of answering at once.
 //!
 //! Setup is optional: a made project is ready, so nothing opens Setup after it.
 //!
@@ -10,29 +10,35 @@
 //!   dialog stays open on its Retry.
 //! - Local mode: "Make it on this computer", into the folder named for the project; answered with the folder once the
 //!   window added it. A clone that fails answers which, and the dialog stays open on its Retry.
+//!
+//! The window opens the dialog and follows it (`Workspace::agent_create_project`, `sidebar_groups.rs`); the steps are
+//! [`AgentCreate`]'s.
 
 use gpui_kit::*;
 use nexus_workbench::linked::{OrchCode, OrchError};
 use serde_json::{Value, json};
 
-use super::Workspace;
 use super::new_project::{Load, NewProjectDialog};
 use crate::models::local_clone::CloneState;
 use crate::models::project_create::{Owner, step_label};
-use crate::models::projects_mode::ProjectsEvent;
+use crate::models::projects_mode::ProjectsMode;
+
+/// What the window answers the agent.
+pub(crate) type Answer = Result<Value, OrchError>;
 
 /// Where the window sends its answer, once.
-pub(crate) type Reply = Box<dyn FnOnce(Result<Value, OrchError>)>;
+pub(crate) type Reply = Box<dyn FnOnce(Answer)>;
 
 /// An agent's create, while it runs.
 pub(super) struct AgentCreate {
     dialog: WeakEntity<NewProjectDialog>,
+    mode: Entity<ProjectsMode>,
     name: String,
     /// The repositories asked for, as `owner/name`.
     repos: Vec<String>,
     /// Create, or Make it on this computer, was pressed.
     pressed: bool,
-    reply: Option<Reply>,
+    reply: Reply,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -44,182 +50,175 @@ fn bad(message: impl Into<String>) -> OrchError {
     OrchError::new(OrchCode::BadInput, message)
 }
 
-impl Workspace {
-    /// Make project `name` with `repos` for an agent, through New project; `reply` gets the answer once it is made.
-    pub(crate) fn agent_create_project(
-        &mut self,
+/// Why the window can't take an agent's create now, before New project opens: it is open already (the person's, or
+/// another agent's), the Gateway is out of reach, or repositories were asked for with nothing to read them through.
+pub(super) fn refusal(busy: bool, offline: bool, repos_unreadable: bool) -> Option<OrchError> {
+    if busy {
+        return Some(failed(
+            "New project is already open in the Nexus window. Ask the person to finish or close it.",
+        ));
+    }
+    if offline {
+        return Some(failed("Nexus is offline. New projects wait until it reconnects."));
+    }
+    repos_unreadable.then(|| failed("Nexus can't read the organization's repositories here. Create it without repos."))
+}
+
+impl AgentCreate {
+    /// Follow `dialog`, just opened for the agent: its name and owner are filled in at once; the repositories once
+    /// listed ([`AgentCreate::step`]).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new(
+        dialog: &Entity<NewProjectDialog>,
         name: String,
         repos: Vec<String>,
         personal: bool,
         reply: Reply,
+        subscriptions: Vec<Subscription>,
         window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.groups.new_project.is_some() || self.groups.agent_create.is_some() {
-            return reply(Err(failed(
-                "New project is already open in the Nexus window. Ask the person to finish or close it.",
-            )));
-        }
-        if self.org_scope.projects_mode.read(cx).mode().gateway() && self.projects_offline(cx) {
-            return reply(Err(failed("Nexus is offline. New projects wait until it reconnects.")));
-        }
-        if !repos.is_empty() && self.projects_gateway().is_none() {
-            return reply(Err(failed(
-                "Nexus can't read the organization's repositories here. Create it without repos.",
-            )));
-        }
-        self.open_new_project(window, cx);
-        let Some(dialog) = self.groups.new_project.as_ref().map(|(dialog, _)| dialog.clone()) else {
-            return reply(Err(failed("The Nexus window could not open New project.")));
-        };
-        dialog.update(cx, |dialog, cx| {
-            dialog.name.update(cx, |state, cx| state.set_value(name.clone(), window, cx));
+        cx: &mut App,
+    ) -> Self {
+        let mode = dialog.update(cx, |dialog, cx| {
+            dialog
+                .name
+                .update(cx, |state, cx| state.set_value(name.clone(), window, cx));
             dialog.set_owner(if personal { Owner::Personal } else { Owner::Company }, cx);
+            dialog.mode.clone()
         });
-        let subscriptions = vec![
-            cx.observe_in(&dialog, window, |this, _, window, cx| this.agent_create_step(window, cx)),
-            cx.observe_in(&self.org_scope.projects_mode, window, |this, _, window, cx| {
-                this.agent_create_step(window, cx)
-            }),
-            cx.subscribe(&self.org_scope.projects_mode, |this, _, event: &ProjectsEvent, cx| {
-                if let ProjectsEvent::Made(id) = event
-                    && this.groups.agent_create.as_ref().is_some_and(|create| create.pressed)
-                {
-                    let result = this.agent_made(json!({ "project_id": id }));
-                    this.agent_create_answer(Ok(result), cx);
-                }
-            }),
-        ];
-        self.groups.agent_create = Some(AgentCreate {
+        Self {
             dialog: dialog.downgrade(),
+            mode,
             name,
             repos,
             pressed: false,
-            reply: Some(reply),
+            reply,
             _subscriptions: subscriptions,
-        });
-        self.agent_create_step(window, cx);
+        }
+    }
+
+    /// Send the answer and stop following the dialog.
+    pub(super) fn answer(self, answer: Answer) {
+        (self.reply)(answer);
     }
 
     /// The answer for a made project: `extra`, with its name and repositories.
-    fn agent_made(&self, mut extra: Value) -> Value {
-        if let Some(create) = &self.groups.agent_create {
-            extra["name"] = json!(create.name);
-            extra["repos"] = json!(create.repos);
-        }
-        extra
+    fn made_answer(&self, mut extra: Value) -> Answer {
+        extra["name"] = json!(self.name);
+        extra["repos"] = json!(self.repos);
+        Ok(extra)
     }
 
-    /// Answer the agent, once, and stop following the dialog.
-    fn agent_create_answer(&mut self, answer: Result<Value, OrchError>, cx: &mut Context<Self>) {
-        if let Some(reply) = self.groups.agent_create.take().and_then(|mut create| create.reply.take()) {
-            reply(answer);
-        }
-        cx.notify();
+    /// Gateway project `id` was made whole (`ProjectsEvent::Made`): the answer, once Create was pressed.
+    pub(super) fn made(&self, id: &str) -> Option<Answer> {
+        self.pressed.then(|| self.made_answer(json!({ "project_id": id })))
     }
 
-    /// Refuse the agent's create before anything was made: the dialog closes, as nothing in it is the person's.
-    fn agent_create_refuse(&mut self, error: OrchError, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(dialog) = self.groups.agent_create.as_ref().and_then(|create| create.dialog.upgrade()) {
-            dialog.update(cx, |dialog, cx| dialog.close(window, cx));
-            self.groups.new_project = None;
-        }
-        self.agent_create_answer(Err(error), cx);
-    }
-
-    /// Move the agent's create on: pick the repositories once listed, press Create, then watch how it ends.
-    pub(super) fn agent_create_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(create) = &self.groups.agent_create else {
-            return;
+    /// Move on: pick the repositories once listed, press Create, then watch how it ends. `open` is whether the window
+    /// still shows the dialog. Some: the call is over, with this answer.
+    pub(super) fn step(&mut self, open: bool, window: &mut Window, cx: &mut App) -> Option<Answer> {
+        let Some(dialog) = self.dialog.upgrade().filter(|_| open) else {
+            return Some(self.gone(cx));
         };
-        let (pressed, repos) = (create.pressed, create.repos.clone());
-        let Some(dialog) = create.dialog.upgrade().filter(|_| self.groups.new_project.is_some()) else {
-            // The dialog went: in Local mode because the window added the folder, else the person closed it.
-            return self.agent_dialog_gone(pressed, cx);
-        };
-        if pressed {
-            return self.agent_create_watch(&dialog, window, cx);
+        if self.pressed {
+            return self.watch(&dialog, window, cx);
         }
+        if let Err(error) = self.pick_repos(&dialog, cx)? {
+            return Some(Err(self.refuse(&dialog, error, window, cx)));
+        }
+        self.pressed = true;
         let local = dialog.read(cx).local(cx);
-        if !repos.is_empty() {
-            let linked = match &dialog.read(cx).linked {
-                Load::Loading => return,
-                Load::Failed(why) => {
-                    let error = failed(format!("The organization's repositories didn't read: {why}"));
-                    return self.agent_create_refuse(error, window, cx);
-                }
-                Load::Ready(linked) => linked.clone(),
-            };
-            for asked in &repos {
-                let Some(repo) = linked.iter().find(|repo| repo.full_name.eq_ignore_ascii_case(asked)) else {
-                    let names: Vec<&str> = linked.iter().map(|repo| repo.full_name.as_str()).collect();
-                    let error = bad(if names.is_empty() {
-                        format!("{asked} is not linked to the organization, which links no repositories yet.")
-                    } else {
-                        format!("{asked} is not linked to the organization. Linked: {}.", names.join(", "))
-                    });
-                    return self.agent_create_refuse(error, window, cx);
-                };
-                dialog.update(cx, |dialog, cx| {
-                    if !dialog.picked_repo(&repo.key) {
-                        dialog.toggle_repo(repo.clone(), cx);
-                    }
-                });
-                if !dialog.read(cx).picked_repo(&repo.key) {
-                    let error = failed(format!("The person's GitHub sign-in can't read {asked}."));
-                    return self.agent_create_refuse(error, window, cx);
-                }
-            }
-        }
-        if let Some(create) = self.groups.agent_create.as_mut() {
-            create.pressed = true;
-        }
         if local {
             if !dialog.read(cx).can_make_here(cx) {
                 let error = failed("Nexus can't make the project's folder on this computer.");
-                return self.agent_create_refuse(error, window, cx);
+                return Some(Err(self.refuse(&dialog, error, window, cx)));
             }
             dialog.update(cx, |dialog, cx| dialog.make_here(cx));
         } else {
             if let Some(why) = dialog.read(cx).blocked(cx) {
-                let why = if why.is_empty() { "New project can't create it now." } else { why };
-                return self.agent_create_refuse(failed(why), window, cx);
+                let why = if why.is_empty() {
+                    "New project can't create it now."
+                } else {
+                    why
+                };
+                return Some(Err(self.refuse(&dialog, failed(why), window, cx)));
             }
             dialog.update(cx, |dialog, cx| dialog.submit(window, cx));
         }
-        // Local mode with no repository adds the folder at once, and the dialog is gone already.
-        self.agent_create_step(window, cx);
+        self.watch(&dialog, window, cx)
+    }
+
+    /// Pick each repository asked for in the dialog. None while the list is read; Some(Err) for one that can't be
+    /// picked.
+    fn pick_repos(&self, dialog: &Entity<NewProjectDialog>, cx: &mut App) -> Option<Result<(), OrchError>> {
+        if self.repos.is_empty() {
+            return Some(Ok(()));
+        }
+        let linked = match &dialog.read(cx).linked {
+            Load::Loading => return None,
+            Load::Failed(why) => {
+                return Some(Err(failed(format!(
+                    "The organization's repositories didn't read: {why}"
+                ))));
+            }
+            Load::Ready(linked) => linked.clone(),
+        };
+        for asked in &self.repos {
+            let Some(repo) = linked.iter().find(|repo| repo.full_name.eq_ignore_ascii_case(asked)) else {
+                let names: Vec<&str> = linked.iter().map(|repo| repo.full_name.as_str()).collect();
+                return Some(Err(bad(if names.is_empty() {
+                    format!("{asked} is not linked to the organization, which links no repositories yet.")
+                } else {
+                    format!(
+                        "{asked} is not linked to the organization. Linked: {}.",
+                        names.join(", ")
+                    )
+                })));
+            };
+            dialog.update(cx, |dialog, cx| {
+                if !dialog.picked_repo(&repo.key) {
+                    dialog.toggle_repo(repo.clone(), cx);
+                }
+            });
+            if !dialog.read(cx).picked_repo(&repo.key) {
+                return Some(Err(failed(format!("The person's GitHub sign-in can't read {asked}."))));
+            }
+        }
+        Some(Ok(()))
+    }
+
+    /// Refuse before anything was made: the dialog closes, as nothing in it is the person's.
+    fn refuse(
+        &self,
+        dialog: &Entity<NewProjectDialog>,
+        error: OrchError,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> OrchError {
+        dialog.update(cx, |dialog, cx| dialog.close(window, cx));
+        error
     }
 
     /// After Create: a refusal, a project made with a step missing, or a clone that failed ends the call here. A
     /// project made whole ends it on `ProjectsEvent::Made`, and a folder added when the dialog goes.
-    fn agent_create_watch(&mut self, dialog: &Entity<NewProjectDialog>, window: &mut Window, cx: &mut Context<Self>) {
-        match agent_ending(dialog.read(cx), cx) {
+    fn watch(&self, dialog: &Entity<NewProjectDialog>, window: &mut Window, cx: &mut App) -> Option<Answer> {
+        match ending(dialog.read(cx), cx)? {
             // Nothing was made: the dialog closes, as on any refusal before Create.
-            Some(Ending::Refused(error)) => self.agent_create_refuse(error, window, cx),
+            Ending::Refused(error) => Some(Err(self.refuse(dialog, error, window, cx))),
             // Something was made, or cloned: the dialog stays on its Retry.
-            Some(Ending::Stuck(error)) => self.agent_create_answer(Err(error), cx),
-            Some(Ending::Partial(result)) => {
-                let result = self.agent_made(result);
-                self.agent_create_answer(Ok(result), cx);
-            }
-            None => {}
+            Ending::Stuck(error) => Some(Err(error)),
+            Ending::Partial(result) => Some(self.made_answer(result)),
         }
     }
 
     /// The dialog went. In Local mode after Make it on this computer, the folder is the project; otherwise the person
-    /// closed it before the project was made.
-    fn agent_dialog_gone(&mut self, pressed: bool, cx: &mut Context<Self>) {
-        let local = !self.org_scope.projects_mode.read(cx).mode().gateway();
-        if pressed && local {
-            let name = self.groups.agent_create.as_ref().map(|create| create.name.clone()).unwrap_or_default();
-            let folder = super::new_project::default_project_folder(&name)
+    /// closed it before the project was made. (A Gateway project made whole answered on `ProjectsEvent::Made` first.)
+    fn gone(&self, cx: &App) -> Answer {
+        if self.pressed && !self.mode.read(cx).mode().gateway() {
+            let folder = super::new_project::default_project_folder(&self.name)
                 .map(|folder| folder.to_string_lossy().into_owned());
-            let result = self.agent_made(json!({ "folder": folder }));
-            return self.agent_create_answer(Ok(result), cx);
+            return self.made_answer(json!({ "folder": folder }));
         }
-        // Gateway mode: `ProjectsEvent::Made` answers first when the project was made whole.
-        self.agent_create_answer(Err(failed("New project was closed before the project was made.")), cx);
+        Err(failed("New project was closed before the project was made."))
     }
 }
 
@@ -235,11 +234,15 @@ enum Ending {
 
 /// What `dialog` and the projects model say of the agent's create after Create; None while it runs, or once made whole
 /// (`ProjectsEvent::Made` answers that).
-fn agent_ending(dialog: &NewProjectDialog, cx: &App) -> Option<Ending> {
+fn ending(dialog: &NewProjectDialog, cx: &App) -> Option<Ending> {
     if let Some(why) = &dialog.folder_error {
         return Some(Ending::Stuck(failed(why.to_string())));
     }
-    if let Some(clones) = dialog.clones.as_ref().filter(|clones| !clones.busy() && !clones.all_done()) {
+    if let Some(clones) = dialog
+        .clones
+        .as_ref()
+        .filter(|clones| !clones.busy() && !clones.all_done())
+    {
         let failed_repos: Vec<String> = clones
             .repos
             .iter()

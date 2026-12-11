@@ -64,9 +64,7 @@ pub(crate) fn run(call: WindowCall) -> Answer {
     if !posted {
         return Err(window::unavailable());
     }
-    answer
-        .recv_timeout(wait)
-        .unwrap_or_else(|_| Err(window::unavailable()))
+    answer.recv_timeout(wait).unwrap_or_else(|_| Err(window::unavailable()))
 }
 
 /// The window's answer to `call`, on the GPUI thread. Most commands answer at once; a project create answers once the

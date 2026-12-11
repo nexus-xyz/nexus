@@ -26,6 +26,7 @@ use crate::code::CodeProject;
 use crate::i18n::tr;
 use crate::model::SessionSummary;
 use crate::models::project_import::Inputs;
+use crate::models::projects_mode::ProjectsEvent;
 use crate::palette::Palette;
 use crate::project_groups::{self, Groups, Home};
 use crate::workspace::MenuTrigger as _;
@@ -539,6 +540,78 @@ impl Workspace {
             cx.notify();
         });
         self.groups.new_project = Some((dialog, subscription));
+        cx.notify();
+    }
+
+    /// An agent's `project.create` (`agent_project_create.rs`): New project opens, filled in for it, and `reply` gets
+    /// the answer once the project is made.
+    pub(crate) fn agent_create_project(
+        &mut self,
+        name: String,
+        repos: Vec<String>,
+        personal: bool,
+        reply: super::AgentReply,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mode = self.org_scope.projects_mode.clone();
+        if let Some(error) = super::agent_project_create::refusal(
+            self.groups.new_project.is_some() || self.groups.agent_create.is_some(),
+            mode.read(cx).mode().gateway() && self.projects_offline(cx),
+            !repos.is_empty() && self.projects_gateway().is_none(),
+        ) {
+            return reply(Err(error));
+        }
+        self.open_new_project(window, cx);
+        let Some(dialog) = self.groups.new_project.as_ref().map(|(dialog, _)| dialog.clone()) else {
+            return reply(Err(nexus_workbench::linked::OrchError::new(
+                nexus_workbench::linked::OrchCode::Failed,
+                "The Nexus window could not open New project.",
+            )));
+        };
+        let subscriptions = vec![
+            cx.observe_in(&dialog, window, |this, _, window, cx| {
+                this.agent_create_step(window, cx)
+            }),
+            cx.observe_in(&mode, window, |this, _, window, cx| this.agent_create_step(window, cx)),
+            cx.subscribe(&mode, |this, _, event: &ProjectsEvent, cx| {
+                if let ProjectsEvent::Made(id) = event
+                    && let Some(answer) = this.groups.agent_create.as_ref().and_then(|create| create.made(id))
+                    && let Some(create) = this.groups.agent_create.take()
+                {
+                    create.answer(answer);
+                    cx.notify();
+                }
+            }),
+        ];
+        let create = super::agent_project_create::AgentCreate::new(
+            &dialog,
+            name,
+            repos,
+            personal,
+            reply,
+            subscriptions,
+            window,
+            cx,
+        );
+        self.groups.agent_create = Some(create);
+        self.agent_create_step(window, cx);
+    }
+
+    /// Move an agent's create on (`AgentCreate::step`), and answer it once it is over.
+    pub(super) fn agent_create_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.groups.new_project.is_some();
+        let Some(answer) = self
+            .groups
+            .agent_create
+            .as_mut()
+            .and_then(|create| create.step(open, window, cx))
+        else {
+            return;
+        };
+        if let Some(create) = self.groups.agent_create.take() {
+            create.answer(answer);
+        }
         cx.notify();
     }
 

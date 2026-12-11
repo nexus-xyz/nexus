@@ -600,7 +600,10 @@ fn the_four_chips_show_and_a_folded_project_keeps_failed(cx: &mut TestAppContext
     ] {
         assert!(drawn(cx, selector), "{selector} draws");
     }
-    assert!(!drawn(cx, "project-status-needs-setup"), "nothing says a project needs setup");
+    assert!(
+        !drawn(cx, "project-status-needs-setup"),
+        "nothing says a project needs setup"
+    );
     workspace.update(cx, |workspace, cx| {
         workspace
             .sidebar
@@ -659,7 +662,10 @@ fn a_project_with_no_setup_shows_no_chip(cx: &mut TestAppContext) {
         current_version: Some(1),
         ..Default::default()
     };
-    assert!(super::projects_mode::has_setup(&saved), "a saved setup not checked yet still shows");
+    assert!(
+        super::projects_mode::has_setup(&saved),
+        "a saved setup not checked yet still shows"
+    );
 }
 
 #[gpui_kit::test]

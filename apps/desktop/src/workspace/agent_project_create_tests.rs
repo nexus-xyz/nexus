@@ -53,7 +53,10 @@ fn is_open(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
 }
 
 fn code(answered: &Answered) -> Option<OrchCode> {
-    answered.borrow().as_ref().and_then(|answer| answer.as_ref().err().map(|error| error.code))
+    answered
+        .borrow()
+        .as_ref()
+        .and_then(|answer| answer.as_ref().err().map(|error| error.code))
 }
 
 #[gpui_kit::test]
@@ -62,7 +65,10 @@ fn an_agent_makes_a_project_with_its_repo_and_no_setup_opens(cx: &mut TestAppCon
     gateway(&workspace, &backend, "agent-create", cx);
     let answered = ask(&workspace, "Checkout", &["ACME/checkout"], cx);
     assert!(is_open(&workspace, cx), "the person sees New project filled in");
-    assert!(answered.borrow().is_none(), "no answer before the repositories are listed");
+    assert!(
+        answered.borrow().is_none(),
+        "no answer before the repositories are listed"
+    );
     lists(&backend, cx);
     let create = write(&backend, PROBE_PATH, made("chk", "Checkout"), cx);
     assert_eq!(create.verb, Verb::Post);
@@ -71,7 +77,9 @@ fn an_agent_makes_a_project_with_its_repo_and_no_setup_opens(cx: &mut TestAppCon
     write(&backend, &repo("chk", "github:7"), Ok(json!({"id": "chk"})), cx);
     assert_eq!(
         answered.borrow().clone(),
-        Some(Ok(json!({"project_id": "chk", "name": "Checkout", "repos": ["ACME/checkout"]})))
+        Some(Ok(
+            json!({"project_id": "chk", "name": "Checkout", "repos": ["ACME/checkout"]})
+        ))
     );
     // Made and ready: the dialog closed, the project is picked in the sidebar, and no page asks for a setup.
     assert!(!is_open(&workspace, cx));
@@ -89,8 +97,15 @@ fn a_repo_the_organization_does_not_link_is_refused_and_nothing_is_sent(cx: &mut
     let answered = ask(&workspace, "Checkout", &["acme/nope"], cx);
     lists(&backend, cx);
     assert_eq!(code(&answered), Some(OrchCode::BadInput));
-    let message = answered.borrow().clone().and_then(Result::err).map(|error| error.message);
-    assert!(message.is_some_and(|message| message.contains("acme/checkout")), "it lists the linked ones");
+    let message = answered
+        .borrow()
+        .clone()
+        .and_then(Result::err)
+        .map(|error| error.message);
+    assert!(
+        message.is_some_and(|message| message.contains("acme/checkout")),
+        "it lists the linked ones"
+    );
     assert!(!is_open(&workspace, cx), "the agent's dialog closes");
     assert!(project_writes(&backend).is_empty());
 }
@@ -124,7 +139,9 @@ fn closing_new_project_before_it_is_made_answers_the_agent(cx: &mut TestAppConte
     let (workspace, backend, cx) = fixture(cx);
     gateway(&workspace, &backend, "agent-closed", cx);
     let answered = ask(&workspace, "Checkout", &["acme/checkout"], cx);
-    let dialog = workspace.read_with(cx, |workspace, _| workspace.groups.new_project.as_ref().unwrap().0.clone());
+    let dialog = workspace.read_with(cx, |workspace, _| {
+        workspace.groups.new_project.as_ref().unwrap().0.clone()
+    });
     dialog.update_in(cx, |dialog, window, cx| dialog.close(window, cx));
     cx.run_until_parked();
     assert_eq!(code(&answered), Some(OrchCode::Failed));
