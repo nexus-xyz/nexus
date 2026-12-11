@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{AppContext as _, Entity, TestAppContext};
 
 use super::project_clone_here::{CloneHereDialog, CloneHereEvent, clone_label};
 use crate::models::local_clone::{CloneState, Cloner};
@@ -28,11 +28,11 @@ fn dialog(
     cx: &mut TestAppContext,
     folder: PathBuf,
     cloner: Cloner,
-) -> (Entity<CloneHereDialog>, Arc<Mutex<Vec<CloneHereEvent>>>, &mut VisualTestContext) {
-    cx.update(gpui_kit::init);
+) -> (Entity<CloneHereDialog>, Arc<Mutex<Vec<CloneHereEvent>>>) {
     let events = Arc::new(Mutex::new(Vec::new()));
     let seen = events.clone();
-    let (dialog, cx) = cx.add_window_view(move |_, cx| {
+    // Only the dialog's model: no window, so nothing draws.
+    let dialog = cx.new(move |cx| {
         let mut dialog = CloneHereDialog::new(
             "chk".into(),
             "Checkout".into(),
@@ -50,7 +50,7 @@ fn dialog(
             .detach();
         dialog
     });
-    (dialog, events, cx)
+    (dialog, events)
 }
 
 fn temp(name: &str) -> PathBuf {
@@ -63,7 +63,7 @@ fn temp(name: &str) -> PathBuf {
 fn every_repository_clones_into_the_one_folder(cx: &mut TestAppContext) {
     let folder = temp("all");
     let cloned = Arc::new(Mutex::new(Vec::new()));
-    let (dialog, events, cx) = dialog(cx, folder.clone(), cloner(Arc::default(), cloned.clone()));
+    let (dialog, events) = dialog(cx, folder.clone(), cloner(Arc::default(), cloned.clone()));
     dialog.update(cx, |dialog, cx| dialog.start(cx));
     cx.run_until_parked();
     assert_eq!(
@@ -83,7 +83,7 @@ fn a_failed_clone_leaves_the_others_and_retry_clones_only_it(cx: &mut TestAppCon
     let folder = temp("retry");
     let fail = Arc::new(Mutex::new(vec!["acme/checkout-api".to_string()]));
     let cloned = Arc::new(Mutex::new(Vec::new()));
-    let (dialog, events, cx) = dialog(cx, folder.clone(), cloner(fail, cloned.clone()));
+    let (dialog, events) = dialog(cx, folder.clone(), cloner(fail, cloned.clone()));
     dialog.update(cx, |dialog, cx| dialog.start(cx));
     cx.run_until_parked();
     dialog.read_with(cx, |dialog, _| {
@@ -103,8 +103,7 @@ fn a_failed_clone_leaves_the_others_and_retry_clones_only_it(cx: &mut TestAppCon
 
 #[gpui_kit::test]
 fn the_folder_is_the_project_s_own_by_default(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let (dialog, cx) = cx.add_window_view(|_, cx| CloneHereDialog::new("chk".into(), "Checkout".into(), Vec::new(), cx));
+    let dialog = cx.new(|cx| CloneHereDialog::new("chk".into(), "Checkout".into(), Vec::new(), cx));
     dialog.read_with(cx, |dialog, _| {
         let folder = dialog.folder().expect("a default folder");
         assert!(folder.ends_with("projects/Checkout"), "{folder:?}");
