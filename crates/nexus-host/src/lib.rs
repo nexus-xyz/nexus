@@ -18,6 +18,7 @@
 //! - [`local`]: the same host as the desktop app's own background service on this computer, so its agents keep
 //!   running when the app quits. [`app_relay`]: its agents' built-in Nexus server and the app's socket.
 
+pub mod agent_context;
 pub mod agent_files;
 pub mod app_relay;
 mod child_gateway;

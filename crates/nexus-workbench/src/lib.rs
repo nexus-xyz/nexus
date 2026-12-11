@@ -348,6 +348,13 @@ pub trait Host: Send + Sync + 'static {
     fn ensure_prices(&self) -> BoxFuture<'static, ()> {
         Box::pin(async {})
     }
+    /// Brings the person's agent context to this machine before an agent starts: the instructions and skills their
+    /// Nexus account holds. A cloud machine's host reads them from Nexus and writes them where the agents read them;
+    /// other hosts have nothing to do. Answers a notice for the session's transcript, such as "Nexus could not be
+    /// reached, so this session uses the copy from …". It never stops the start.
+    fn agent_context(&self, _agent: SessionAgent) -> BoxFuture<'static, Option<String>> {
+        Box::pin(async { None })
+    }
     /// The plans a session on the person's plan can run on: each agent's own login and each extra account, with their
     /// limits ([`plans`]), for [`rotate`]. A host may answer for Claude only. None by default: sessions stay where they
     /// are.
@@ -5824,6 +5831,13 @@ impl Workbench {
         }
         start_timing::mark("account");
         live.state().account_dir = request.account_dir.clone();
+        // The person's instructions and skills from their Nexus account, on the disk before the agent reads it.
+        if let Some(text) = self.inner.host.agent_context(agent).await
+            && let Err(error) = self.append(&thread_id, WbEvent::Notice { text })
+        {
+            eprintln!("nexus-workbench: {thread_id}: {error}");
+        }
+        start_timing::mark("context");
         let mut launch = match self.inner.host.launch(request).await {
             Ok(launch) => launch,
             Err(_) if stopped(&live) => return self.cancel_launch(&thread_id, &live, None, &exited_tx).await,

@@ -185,6 +185,11 @@ fn file(path: &Path, change: Change) -> Result<&'static str, String> {
     }
 }
 
+/// Writes `bytes` to `path` whole, as [`replace`] does: for the host's other files.
+pub(crate) fn replace_file(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+    replace(path, bytes, mode)
+}
+
 /// Writes `bytes` to `path` through a temporary file beside it with `mode`, then renames it over.
 fn replace(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     let part = part_path(path);
@@ -216,6 +221,13 @@ fn part_path(path: &Path) -> PathBuf {
 
 /// The app's block in `<folder>/<name>`, under the folder's lock (`.nexus-md.lock`).
 fn agent_md_in(folder: &Path, name: &str, block: Option<&str>) -> &'static str {
+    marked_block_in(folder, name, block, (BLOCK_BEGIN, BLOCK_END))
+}
+
+/// The block between `marks` (a begin line and an end line) in `<folder>/<name>`, under the folder's lock
+/// (`.nexus-md.lock`): the old one goes, then `block` goes last. None only removes. The rest of the file stays. Answers
+/// `written`, `removed`, `none` or `failed`.
+pub(crate) fn marked_block_in(folder: &Path, name: &str, block: Option<&str>, marks: (&str, &str)) -> &'static str {
     if std::fs::create_dir_all(folder).is_err() {
         return "failed";
     }
@@ -231,11 +243,12 @@ fn agent_md_in(folder: &Path, name: &str, block: Option<&str>) -> &'static str {
     let Ok(_held) = nix::fcntl::Flock::lock(lock, nix::fcntl::FlockArg::LockExclusive) else {
         return "failed";
     };
-    agent_md(&folder.join(name), block)
+    agent_md(&folder.join(name), block, marks)
 }
 
-/// The app's block in the instructions file at `link`: the old one goes, then `block` goes last. None only removes.
-fn agent_md(link: &Path, block: Option<&str>) -> &'static str {
+/// The block between `marks` in the instructions file at `link`: the old one goes, then `block` goes last. None only
+/// removes.
+fn agent_md(link: &Path, block: Option<&str>, (begin, end): (&str, &str)) -> &'static str {
     let symlink = link.symlink_metadata().is_ok_and(|meta| meta.file_type().is_symlink());
     let md = if symlink {
         match std::fs::canonicalize(link) {
@@ -258,17 +271,17 @@ fn agent_md(link: &Path, block: Option<&str>) -> &'static str {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => return "failed",
     };
-    if block.is_none() && !text.as_deref().is_some_and(|text| text.contains(BLOCK_BEGIN)) {
+    if block.is_none() && !text.as_deref().is_some_and(|text| text.contains(begin)) {
         return "none";
     }
-    let mut lines = without_block(text.as_deref().unwrap_or(""), BLOCK_BEGIN, BLOCK_END);
+    let mut lines = without_block(text.as_deref().unwrap_or(""), begin, end);
     if let Some(block) = block {
         if !lines.is_empty() {
             lines.push(String::new());
         }
-        lines.push(BLOCK_BEGIN.into());
+        lines.push(begin.into());
         lines.extend(block.split('\n').map(String::from));
-        lines.push(BLOCK_END.into());
+        lines.push(end.into());
     }
     if lines.is_empty() {
         // Nothing of the person's was left, and no block to add: the file only ever held ours. A symlink's target is
