@@ -36,6 +36,7 @@ fn user(value: &str) -> WbEvent {
         text: value.into(),
         images: vec![],
         from: None,
+        inbox_ids: vec![],
     }
 }
 
