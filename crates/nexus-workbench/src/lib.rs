@@ -7043,6 +7043,9 @@ impl Workbench {
                     state.checkpoint = Some(checkpoint);
                     let (next, first) = match next {
                         Some((turn_id, seq, Some(say), parked)) => {
+                            if parked {
+                                state.owed = 0;
+                            }
                             let first = state.line_up(seq, say);
                             // From here an interrupt waits for the message it would stop (`send_lined_up`). The
                             // person's spares it: it was meant for the turn that just ended (`stop_turn`).

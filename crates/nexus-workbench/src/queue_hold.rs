@@ -74,6 +74,9 @@ impl Workbench {
             let (turn_id, seq, held, person) = (turn.id.clone(), turn.seq, turn.held.take(), turn.person);
             // The person's message begins its turn, as at a turn's end: an Interrupt since it was sent holds no longer.
             let released = seq.filter(|_| turn.parked_for_notice);
+            if released.is_some() {
+                state.owed = 0;
+            }
             let cleared_halt = person && self.person_turn_begins(thread_id);
             let first = held.is_some_and(|say| state.line_up(seq, say));
             (turn_id, first, cleared_halt, released)
