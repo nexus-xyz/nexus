@@ -571,7 +571,8 @@ impl Workspace {
         let mode = self.org_scope.projects_mode.clone();
         let under = self.view_key(cx);
         let row = row.to_string();
-        let page = cx.new(|cx| ProjectPage::new(row, target, tab, org, person, mode, under, window, cx));
+        let host = cx.entity().downgrade();
+        let page = cx.new(|cx| ProjectPage::new(row, target, tab, org, person, mode, under, host, window, cx));
         let subscription = cx.subscribe_in(&page, window, |this, _, event: &PageEvent, window, cx| match event {
             PageEvent::Closed => this.close_project_page(cx),
             PageEvent::Session { row, prompt } => {

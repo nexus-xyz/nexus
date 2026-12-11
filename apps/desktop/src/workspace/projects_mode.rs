@@ -61,34 +61,6 @@ impl Cloud {
     }
 }
 
-/// One of a project's cloud parts in its menu.
-struct Part {
-    id: &'static str,
-    icon: Lucide,
-    label: &'static str,
-    tab: Tab,
-}
-
-const MENU_PARTS: [Part; 3] = [
-    Part {
-        id: "project-members",
-        icon: Lucide::Users,
-        label: "Members",
-        tab: Tab::Members,
-    },
-    Part {
-        id: "project-setup",
-        icon: Lucide::Wrench,
-        label: "Setup",
-        tab: Tab::Setup,
-    },
-    Part {
-        id: "project-secrets",
-        icon: Lucide::KeyRound,
-        label: "Secrets",
-        tab: Tab::Secrets,
-    },
-];
 
 /// What a project row's cloud parts need (`Workspace::project_link`, `org_scope.rs`): how they are drawn, the
 /// chip's setup answer, and what opens the project page on a tab. None for a row with nothing to open: no account in
@@ -103,25 +75,22 @@ pub(super) struct CloudLink {
     pub open: Rc<dyn Fn(Tab, &mut Window, &mut App)>,
 }
 
-/// A project's menu: Members, Setup and Secrets, after a divider. Each opens the project page on its tab, in both
-/// modes: offline the page says what it cannot load, and in Local mode it carries the unavailable line.
+/// A project's menu: "Project settings…" after a divider (design `pag_8x0WthVvlrT8`, board S1). It opens the
+/// project's settings on General, in both modes: offline the page says what it cannot load, and in Local mode it
+/// carries the unavailable line. Members, Setup and Secrets are its tabs.
 pub(super) fn cloud_parts(link: Option<CloudLink>, palette: Palette) -> Option<AnyElement> {
-    let link = link?;
-    let rows = MENU_PARTS.iter().map(|part| {
-        let (open, tab, id) = (link.open.clone(), part.tab, part.id);
-        super::sidebar::menu_row(part.id, part.icon, part.label, palette)
-            .debug_selector(move || id.into())
-            .on_click(move |_, window, cx| {
-                // The click never reaches the row under the menu.
-                cx.stop_propagation();
-                open(tab, window, cx);
-            })
-            .into_any_element()
-    });
+    let open = link?.open;
+    let row = super::sidebar::menu_row("project-settings", Lucide::Settings, "Project settings…", palette)
+        .debug_selector(|| "project-settings".into())
+        .on_click(move |_, window, cx| {
+            // The click never reaches the row under the menu.
+            cx.stop_propagation();
+            open(Tab::General, window, cx);
+        });
     Some(
         v_flex()
             .child(div().my(px(4.)).h(px(1.)).bg(palette.border))
-            .children(rows)
+            .child(row)
             .into_any_element(),
     )
 }

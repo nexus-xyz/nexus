@@ -48,6 +48,8 @@ pub(super) struct CloneHereDialog {
     pub clones: Option<LocalClones>,
     /// What clones a repository: git, or a test's stand-in.
     pub cloner: Cloner,
+    /// It fills in the project's folder here: the folder is fixed and the cloud is no answer.
+    pub fill_in: bool,
     seen: Seen,
     clone_task: Option<Task<()>>,
     opened: Instant,
@@ -65,6 +67,7 @@ impl CloneHereDialog {
             folder_error: None,
             clones: None,
             cloner: git_cloner(|| crate::code_run::agent_env().remove("PATH").unwrap_or_default()),
+            fill_in: false,
             seen: Arc::default(),
             clone_task: None,
             opened: cx.background_executor().now(),
@@ -82,7 +85,7 @@ impl CloneHereDialog {
 
     /// Choose…: the system's folder picker. Not once the clones started.
     pub fn choose_folder(&mut self, cx: &mut Context<Self>) {
-        if self.clones.is_some() {
+        if self.clones.is_some() || self.fill_in {
             return;
         }
         let picked = super::project_dialog::pick_project_folder(cx);
@@ -206,6 +209,7 @@ impl Render for CloneHereDialog {
         let reveal = dialog_reveal(self.opened, cx.background_executor().now());
         let busy = self.cloning();
         let started = self.clones.is_some();
+        let fixed = started || self.fill_in;
         let mut body = v_flex().child(
             div()
                 .text_color(palette.muted)
@@ -253,7 +257,7 @@ impl Render for CloneHereDialog {
                 .border_1()
                 .border_color(palette.border)
                 .bg(palette.background)
-                .when(started, |field| field.opacity(0.6))
+                .when(fixed, |field| field.opacity(0.6))
                 .child(glyph(Lucide::Folder, palette.icon).size(px(14.)))
                 .child(div().flex_1().min_w(px(0.)).truncate().child(shown))
                 .child(
@@ -268,7 +272,7 @@ impl Render for CloneHereDialog {
                         .rounded_full()
                         .bg(palette.selected)
                         .text_size(px(12.5))
-                        .when(!started, |button| {
+                        .when(!fixed, |button| {
                             button
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx)))
@@ -348,6 +352,9 @@ pub(super) struct CloneHere {
     pub dialog: Entity<CloneHereDialog>,
     /// The project's first repository, for Run in the cloud (a cloud session runs one).
     cloud_repo: Option<crate::cloud::CloudRepo>,
+    /// It clones what the project's folder here lacks (Project settings › This computer): the folder is the
+    /// project's already, so Ready only closes it.
+    fill_in: bool,
     _events: Subscription,
 }
 
@@ -368,6 +375,43 @@ impl Workspace {
             .collect();
         let id = project.id.clone();
         let dialog = cx.new(|cx| CloneHereDialog::new(id, name, repos, cx));
+        self.show_clone_here(dialog, cloud_repo, false, window, cx);
+    }
+
+    /// Clone `missing` (`owner/name`) of Gateway project `project` into its folder here, `folder`.
+    pub(super) fn open_clone_missing(
+        &mut self,
+        project: &crate::models::project_store::ProjectSummary,
+        name: String,
+        folder: PathBuf,
+        missing: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let repos = project
+            .repos
+            .iter()
+            .filter(|repo| missing.contains(&repo.full_name))
+            .map(|repo| (repo.key.clone(), repo.full_name.clone()))
+            .collect();
+        let id = project.id.clone();
+        let dialog = cx.new(|cx| {
+            let mut dialog = CloneHereDialog::new(id, name, repos, cx);
+            dialog.chosen_folder = Some(folder);
+            dialog.fill_in = true;
+            dialog
+        });
+        self.show_clone_here(dialog, None, true, window, cx);
+    }
+
+    fn show_clone_here(
+        &mut self,
+        dialog: Entity<CloneHereDialog>,
+        cloud_repo: Option<crate::cloud::CloudRepo>,
+        fill_in: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let events = cx.subscribe_in(&dialog, window, |this, dialog, event: &CloneHereEvent, window, cx| {
             match event {
                 CloneHereEvent::Closed => this.groups.clone_here = None,
@@ -376,6 +420,9 @@ impl Workspace {
                     this.cloud_ui.repo = repo.or(this.cloud_ui.repo.take());
                     this.pick_cloud(window, cx);
                 }
+                CloneHereEvent::Ready(_) if this.groups.clone_here.as_ref().is_some_and(|here| here.fill_in) => {
+                    this.groups.clone_here = None;
+                }
                 CloneHereEvent::Ready(folder) => this.add_cloned_here(dialog, folder, cx),
             }
             cx.notify();
@@ -383,6 +430,7 @@ impl Workspace {
         self.groups.clone_here = Some(CloneHere {
             dialog,
             cloud_repo,
+            fill_in,
             _events: events,
         });
         cx.notify();
@@ -415,7 +463,8 @@ impl Workspace {
         let Some(project) = self.groups.link_next_added.take() else {
             return;
         };
-        self.groups.groups.set_gateway_link(local, &project);
+        // One copy per project here: a folder Change… replaced leaves the project.
+        self.groups.groups.replace_gateway_link(local, &project);
         self.save_groups();
         self.link_project_folders(cx);
     }
@@ -438,11 +487,13 @@ impl CloneHereDialog {
             .border_color(palette.border);
         let Some(clones) = &self.clones else {
             return footer
-                .child(
-                    project_button("clone-here-cloud", "Run in the cloud", false, true, palette)
-                        .gap(px(6.))
-                        .on_click(cx.listener(|this, _, _, cx| this.cloud(cx))),
-                )
+                .when(!self.fill_in, |footer| {
+                    footer.child(
+                        project_button("clone-here-cloud", "Run in the cloud", false, true, palette)
+                            .gap(px(6.))
+                            .on_click(cx.listener(|this, _, _, cx| this.cloud(cx))),
+                    )
+                })
                 .child(div().flex_1())
                 .child(
                     project_button("clone-here-cancel", "Cancel", false, true, palette)
