@@ -11,6 +11,8 @@
 //!
 //! The agent's browser tools reach a tab by its id: [`Browser::tabs`] and [`Browser::page`].
 
+// The run activity pill and its floating window: only the browser and its agent runs drive it.
+pub(crate) mod activity;
 pub mod address;
 pub mod agent;
 pub use nexus_desktop_services::auto_preview;
@@ -339,7 +341,7 @@ impl Browser {
         self._aura_wake = None;
     }
 
-    pub(crate) fn activity_status(&self) -> Option<crate::activity::Status> {
+    pub(crate) fn activity_status(&self) -> Option<crate::side::browser::activity::Status> {
         if self.retired
             || !self.agent_control
             || (!self.agent_paused && !self.tabs.trust_all && !self.tabs.tabs.iter().any(|tab| tab.agent_allowed))
@@ -362,13 +364,13 @@ impl Browser {
             .and_then(|tab| url::Url::parse(&tab.url).ok())
             .and_then(|url| url.host_str().map(str::to_string))
             .unwrap_or_else(|| "Nexus browser".into());
-        Some(crate::activity::Status {
+        Some(crate::side::browser::activity::Status {
             agent: self.agent_name.clone(),
             title: self.title.clone(),
             action: if self.agent_paused {
                 "Browser access paused"
             } else {
-                crate::activity::action_label(tab.and_then(|tab| tab.activity.as_deref()))
+                crate::side::browser::activity::action_label(tab.and_then(|tab| tab.activity.as_deref()))
             }
             .into(),
             site,

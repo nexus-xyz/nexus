@@ -7,7 +7,6 @@
 // Tests write the store as a running session does.
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
-mod activity;
 pub(crate) use nexus_desktop_agents as agents;
 // Voice mode (`crates/nexus-desktop-voice`), at its old `crate::voice` path.
 pub(crate) use nexus_desktop_voice as voice;
