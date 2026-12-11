@@ -6,6 +6,7 @@
 
 mod account_chip;
 mod account_states;
+mod agent_settings;
 mod agent_setup;
 mod agents_tool;
 mod answer_footer;
@@ -38,6 +39,7 @@ mod cloud_default;
 #[cfg(test)]
 #[path = "cloud_default_view_tests.rs"]
 mod cloud_default_view_tests;
+mod cloud_memory;
 mod cloud_view;
 pub(crate) use crate::ui::code_block;
 mod code_dock;
@@ -98,10 +100,10 @@ mod returns;
 mod setup_fix;
 mod share_ui;
 mod warm_chat;
+/// The permission modes with their names, for Settings › Projects' defaults.
+pub(crate) use crate::agents::modes::MODES as PERMISSION_MODES;
 /// Build the new session's background before the first window (`backdrop.rs`).
 pub(crate) use backdrop::prewarm as prewarm_backdrop;
-/// The permission modes with their names, for Settings › Projects' defaults.
-pub(crate) use code_dock::MODES as PERMISSION_MODES;
 pub(crate) use code_dock::MenuTrigger;
 pub(crate) use code_dock::menu_item_hover;
 pub(crate) use show_replies::start as start_show_replies;
@@ -140,7 +142,7 @@ pub(crate) use drafts::flush as flush_composer_drafts;
 mod agent_switch;
 mod base_pick;
 mod code_picker;
-pub(crate) use code_picker::takes_auto;
+pub(crate) use crate::agents::modes::takes_auto;
 mod attached_files;
 mod docs_view;
 mod feedback_dialog;
@@ -198,7 +200,9 @@ mod no_key;
 mod notify_allow_tests;
 mod sent_files;
 mod session_picker;
-pub(crate) use new_code::{local_plan_agent, mode_for_agent};
+pub(crate) use crate::agents::modes::{local_plan_agent, mode_for_agent};
+#[cfg(test)]
+mod agent_window_tests;
 mod artifact_chip_menu;
 mod artifact_list;
 mod artifact_media;
@@ -206,6 +210,9 @@ mod artifact_slots;
 #[cfg(test)]
 mod artifact_slots_tests;
 mod artifact_switcher;
+mod dispatch;
+#[cfg(test)]
+mod dispatch_tests;
 mod notice_host;
 mod open_chat;
 mod opencode_rows;
@@ -266,8 +273,6 @@ mod server_folder;
 mod session_export;
 pub(crate) mod session_keys;
 mod session_menu;
-#[cfg(test)]
-mod shell_tests;
 pub(crate) use session_menu::pull_color;
 #[cfg(test)]
 mod browser_origin_tests;
@@ -283,6 +288,7 @@ mod onboarding;
 mod queue_drag;
 mod queue_hold;
 const REQUIRES_SIGN_IN: &str = "Requires sign-in";
+mod action_card;
 mod chat_voice;
 mod restart_prompt;
 mod revoked_notice;
@@ -313,7 +319,6 @@ mod settings_search;
 mod settings_shell;
 mod settings_view;
 mod setup_row;
-mod shell;
 mod shortcuts_page;
 mod show_replies;
 mod side_chat;
@@ -387,6 +392,10 @@ use gpui_kit::component::{Icon, Theme, ThemeMode, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+/// The permission modes with their names, for the schedules form in Settings.
+pub(crate) use crate::agents::modes::MODES;
+/// A mode's name as the composer's picker says it, for the transcript's mode marker (`code::mode_marker`).
+pub(crate) use crate::agents::modes::mode_words;
 use crate::backend::Backend;
 use crate::code::{CodeProject, CodeStore};
 use crate::code_run::{CodeEvent, CodeRunner};
@@ -394,10 +403,6 @@ use crate::gateway::Event;
 use crate::model::{ModelChoice, SessionSummary};
 use crate::owner::Owner;
 use crate::palette::{Palette, ThemeChoice};
-/// The permission modes with their names, for the schedules form in Settings.
-pub(crate) use code_dock::MODES;
-/// A mode's name as the composer's picker says it, for the transcript's mode marker (`code::mode_marker`).
-pub(crate) use code_dock::mode_words;
 pub(crate) use code_dock::{menu_box, menu_label, menu_row};
 use code_view::CodeView;
 use mic::MicState;
@@ -771,8 +776,8 @@ pub struct Workspace {
     _arrivals: Task<()>,
     /// Prompt links waiting for the account (`links.rs`), oldest first.
     pending_links: Vec<String>,
-    /// A tray row asked of a window still signing in: done once it is ready (`shell.rs`).
-    tray_pending: Option<shell::TrayPlace>,
+    /// A tray row asked of a window still signing in: done once it is ready (`dispatch.rs`).
+    tray_pending: Option<dispatch::TrayPlace>,
     /// The launch's last place, a Code session of this computer, waiting for the store's first read in its scope
     /// (`last_place.rs`).
     last_place_waiting: Option<last_place::Waiting>,
@@ -848,6 +853,8 @@ impl Workspace {
         let library_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search titles and people"));
         let projects_mode = cx.new(|_| crate::models::projects_mode::ProjectsMode::default());
         let org = cx.new(|_| org_scope::OrgScope::default());
+        // The organization's bots, only behind their switch (`models/bots.rs`).
+        let bots = crate::services::config::bots_enabled().then(|| cx.new(|_| crate::models::bots::Bots::default()));
         let composer = composer::ComposerFrame::new(&cx.entity(), composer, model_search.clone(), window, cx);
         let mut subscriptions = vec![
             // What the composer asks for: send, stop, a model (`composer.rs`).
@@ -1176,7 +1183,7 @@ impl Workspace {
             #[cfg(test)]
             account_view_fixture: false,
             view: View::Chat,
-            org_scope: org_scope::OrgWindow::new(org, projects_mode),
+            org_scope: org_scope::OrgWindow::new(org, projects_mode, bots),
             terminal_identity: None,
             title_bar,
             agent: agent_configured(),
@@ -1705,7 +1712,7 @@ impl Workspace {
                             self.open_launch_link(&url, window, cx);
                         }
                     }
-                    // A tray row asked of the window while it signed in (`shell.rs`), in place of its landing.
+                    // A tray row asked of the window while it signed in (`dispatch.rs`), in place of its landing.
                     _ if self.tray_ready(window, cx) => {}
                     // After a sign-in to another Gateway or organization, the window opens on its last place
                     // there (`last_place.rs`), else on New session, which takes the remembered project.
@@ -3376,6 +3383,7 @@ impl Workspace {
             return page;
         }
         self.follow_session_start(window, cx);
+        self.follow_action_request(window, cx);
         self.refresh_code_find(cx);
         self.refresh_code_jump(cx);
         if matches!(self.view, View::NewCode | View::Code(_))

@@ -72,15 +72,7 @@ pub(crate) fn default_label(runs: Option<&str>) -> String {
 /// The model id of the Auto row: Gateway's router picks the model when the session starts, the person's plan first.
 pub(crate) const AUTO: &str = "auto";
 
-/// Whether `agent` takes Auto: Gateway's router picks its model, so it needs a route through Gateway (Claude Code,
-/// Codex). An agent that runs only on its plan, and Nexus's own agent, take none.
-pub(crate) fn takes_auto(agent: nexus_workbench::event::SessionAgent) -> bool {
-    agent
-        .coding()
-        .is_some_and(|coding| coding.entry().billing.gateway.is_some())
-}
-
-/// An agent's rows with Auto first, when `offered`: a new session of an agent that [`takes_auto`]. An open session
+/// An agent's rows with Auto first, when `offered`: a new session of an agent that [`takes_auto`](crate::agents::modes::takes_auto). An open session
 /// keeps its model, so it never offers Auto.
 pub(crate) fn with_auto(offered: bool, models: Vec<Model>) -> Vec<Model> {
     if !offered {

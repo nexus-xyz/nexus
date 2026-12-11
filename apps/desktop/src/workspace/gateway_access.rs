@@ -42,6 +42,18 @@ impl crate::models::gateway_projects::ProjectsGateway for AccountGateway {
     }
 }
 
+/// The bots model's calls (`models/bots.rs`) go through the account's guards. Its paths come from
+/// `nexus_client::bots`.
+impl crate::models::bots::BotsGateway for AccountGateway {
+    fn read(&self, path: String) -> DetailedRequest {
+        self.request_typed(Verb::Get, path, None)
+    }
+
+    fn write_keyed(&self, verb: Verb, path: String, body: Option<Value>, key: String) -> DetailedRequest {
+        AccountGateway::write_keyed(self, verb, path, body, key)
+    }
+}
+
 /// The active backend. A connected URL exists even before the person signs in.
 pub(crate) struct GatewayAccess {
     backend: Arc<dyn Backend>,
@@ -147,7 +159,6 @@ impl AccountGateway {
     pub(crate) fn current(&self) -> bool {
         match &self.credential {
             AccountCredential::SignedIn(epoch) => epoch.current(),
-            #[cfg(test)]
             AccountCredential::Fixture => true,
         }
     }
@@ -512,3 +523,7 @@ mod senses_tests {
         assert_eq!(calls[0].0, call);
     }
 }
+
+#[cfg(test)]
+#[path = "gateway_access_tests.rs"]
+mod gateway_tests;

@@ -5800,6 +5800,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-desktop-gateway"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures",
+ "log",
+ "nexus-client",
+ "nexus-desktop-core",
+ "nexus-desktop-keep-awake",
+ "nexus-desktop-models",
+ "nexus-desktop-services",
+ "nexus-desktop-setup",
+ "nexus-desktop-voice",
+ "nexus-desktop-web",
+ "nexus-remote",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "nexus-desktop-gpui"
 version = "0.15.0"
 dependencies = [
@@ -5809,7 +5832,6 @@ dependencies = [
  "auto-launch",
  "base64 0.22.1",
  "block2 0.6.2",
- "bytes",
  "cef",
  "chrono",
  "cpal",
@@ -5824,7 +5846,6 @@ dependencies = [
  "hayro",
  "image",
  "interprocess",
- "keepawake",
  "keyring",
  "libc",
  "log",
@@ -5838,11 +5859,14 @@ dependencies = [
  "nexus-desktop-chat-bar",
  "nexus-desktop-command-tray",
  "nexus-desktop-core",
+ "nexus-desktop-gateway",
+ "nexus-desktop-keep-awake",
  "nexus-desktop-mcp",
  "nexus-desktop-models",
  "nexus-desktop-record",
  "nexus-desktop-rich-text",
  "nexus-desktop-services",
+ "nexus-desktop-setup",
  "nexus-desktop-ui",
  "nexus-desktop-updates",
  "nexus-desktop-voice",
@@ -5884,6 +5908,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-desktop-keep-awake"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "keepawake",
+ "log",
+ "nexus-desktop-core",
+ "nexus-desktop-services",
+ "nexus-desktop-ui",
+ "nexus-remote",
+ "nexus-workbench",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "nexus-desktop-mcp"
 version = "0.1.0"
 dependencies = [
@@ -5905,6 +5945,7 @@ dependencies = [
  "chrono",
  "futures",
  "gpui-kit",
+ "gpui-pre",
  "nexus-client",
  "nexus-desktop-core",
  "nexus-desktop-services",
@@ -5968,6 +6009,7 @@ dependencies = [
  "keyring",
  "libc",
  "log",
+ "nexus-browser",
  "nexus-client",
  "nexus-desktop-core",
  "nexus-desktop-mcp",
@@ -5993,6 +6035,25 @@ dependencies = [
  "tokio-tungstenite 0.28.0",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "nexus-desktop-setup"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "gpui-kit",
+ "gpui-pre",
+ "log",
+ "nexus-client",
+ "nexus-desktop-agents",
+ "nexus-desktop-core",
+ "nexus-desktop-models",
+ "nexus-desktop-services",
+ "nexus-desktop-ui",
+ "nexus-pull-requests",
+ "nexus-workbench",
+ "serde_json",
 ]
 
 [[package]]

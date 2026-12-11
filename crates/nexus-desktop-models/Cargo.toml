@@ -2,7 +2,7 @@
 # Uses only the services crate below it. Every dependency at the app's versions.
 [package]
 name = "nexus-desktop-models"
-description = "Nexus Desktop's models: projects, Code session data and their stores, with no views."
+description = "Nexus Desktop's models: projects, bots, Code session data and their stores, with no views."
 version = "0.1.0"
 edition = "2024"
 rust-version.workspace = true
@@ -10,6 +10,8 @@ publish = false
 license = "MIT"
 
 [features]
+# Grok on the person's subscription, for `plan_book`'s Grok tests. The app turns it on with its own `grok` feature.
+grok = ["nexus-workbench/grok"]
 # The app's tests read a few model states that only tests need (`ProjectsMode::probing`, ...). `cfg(test)` is set
 # only for this crate's own tests.
 test-support = ["nexus-desktop-services/test-support"]
@@ -28,5 +30,7 @@ chrono = { version = "=0.4.45", default-features = false, features = ["clock", "
 uuid = { version = "=1.28.0", features = ["v4"] }
 
 [dev-dependencies]
+# GPUI's test platform (`TestAppContext`) for the bots model's tests.
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }
 nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }
 tempfile = "=3.27.0"

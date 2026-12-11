@@ -1276,7 +1276,8 @@ impl Workbench {
             (!state.done && state.stop.is_none()).then_some(live.started_mode)
         });
         summary.start_choices = self.pending_session_choices(&summary.id);
-        if !summary.start_choices.is_empty() {
+        summary.action_requests = self.app_action_requests(&summary.id);
+        if !summary.start_choices.is_empty() || !summary.action_requests.is_empty() {
             summary.status = ThreadStatus::Approval;
         }
         summary.at_depth_limit = summary.depth >= self.config().orchestration.depth();

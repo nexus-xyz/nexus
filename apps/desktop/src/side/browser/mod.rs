@@ -13,7 +13,7 @@
 
 pub mod address;
 pub mod agent;
-pub mod auto_preview;
+pub use nexus_desktop_services::auto_preview;
 pub mod cookies;
 mod full;
 pub mod popup;
