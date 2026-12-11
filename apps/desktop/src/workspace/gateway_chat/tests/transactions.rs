@@ -265,3 +265,43 @@ fn actual_send_now_epoch_refusal_discards_private_queue_but_keeps_original_scope
         assert!(state.queues.get("a").is_none());
     });
 }
+
+#[gpui_kit::test]
+fn submit_checks_the_selected_team_before_taking_the_draft(cx: &mut TestAppContext) {
+    use serde_json::json;
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (workspace, cx) = fixture(cx, &probe);
+    let receipt = prepare(&workspace, cx, "kept until the key works");
+    workspace.update_in(cx, |workspace, _, _| {
+        let model = json!({"id":"maker/model", "status":"supported", "allowed":true,
+            "provider":"fixture", "surfaces":["chat"]});
+        workspace.model = crate::model::ModelChoice::from_json(&model);
+        workspace.models_page.models = crate::catalog::CatalogModel::from_json(&model).map(|model| vec![model]);
+        workspace.choices.team = Some("research".into());
+    });
+    let response = |caller_key| {
+        json!({"data": [{"id":"fixture", "name":"Fixture",
+        "funding_policy":"scoped_key_only", "caller_key":caller_key}]})
+    };
+
+    workspace.update_in(cx, |workspace, window, cx| workspace.submit_now(false, window, cx));
+    assert_original(&workspace, cx, &receipt, "kept until the key works");
+    assert!(probe.asks().is_empty());
+    probe.answer_key_check("research", response("none"));
+    cx.run_until_parked();
+    assert!(probe.asks().is_empty());
+    assert_original(&workspace, cx, &receipt, "kept until the key works");
+    workspace.read_with(cx, |workspace, cx| {
+        let composer = workspace.composer.state(cx);
+        assert!(composer.note.as_ref().unwrap().starts_with("Fixture key required."));
+    });
+
+    workspace.update_in(cx, |workspace, window, cx| workspace.submit_now(false, window, cx));
+    probe.answer_key_check("research", response("usable"));
+    cx.run_until_parked();
+    let asks = probe.asks();
+    assert_eq!(asks.len(), 1);
+    assert_eq!(asks[0].prompt, "kept until the key works");
+    assert_eq!(asks[0].choices.team.as_deref(), Some("research"));
+}

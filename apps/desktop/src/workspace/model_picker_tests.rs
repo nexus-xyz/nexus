@@ -80,7 +80,7 @@ fn the_gateway_picker_uses_the_serving_providers_key(cx: &mut TestAppContext) {
         });
         assert!(workspace.launch_rows(cx).contains(&row));
         let requirement = workspace.model_key_requirement(model, cx).expect("key requirement");
-        assert_eq!(requirement.1.label(requirement.0), "Relay key required");
+        assert_eq!(requirement.1.label(&requirement.0.name), "Relay key required");
         workspace.pick_model_row(row.clone(), window, cx);
         assert!(workspace.model.is_none());
         workspace.model = workspace.models.first().cloned();

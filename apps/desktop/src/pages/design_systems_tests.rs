@@ -185,6 +185,7 @@ fn fixture<'a>(
             gateway: crate::workspace::gateway_access::AccountGateway::fixture(backend),
             org: "fixture".into(),
             org_name: "Fixture".into(),
+            provider_keys_changed: std::rc::Rc::new(|_| {}),
             email: "fixture@example.test".into(),
             new_cloud_session: Rc::new(|_, _| {}),
             team: Rc::new(|_| Default::default()),

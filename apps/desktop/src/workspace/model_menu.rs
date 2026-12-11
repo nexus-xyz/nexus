@@ -8,7 +8,8 @@ use super::overlay::OverlaySlot;
 use nexus_workbench::event::SessionAgent;
 
 use super::new_code::agent_maker;
-use crate::catalog::{CatalogProvider, key_access::KeyRequirement, parse_providers};
+use super::provider_access::ProviderAccess;
+use crate::catalog::{CatalogProvider, key_access::KeyRequirement};
 use crate::model::{AUTO, maker_name, provider_of};
 use crate::palette::Palette;
 
@@ -36,68 +37,17 @@ pub(super) struct ModelPicker {
     hinted: std::cell::Cell<Option<Pixels>>,
 }
 
-#[derive(Default)]
-pub(super) struct ProviderAccess {
-    team: Option<String>,
-    pub(super) providers: Vec<CatalogProvider>,
-    _read: Option<Task<()>>,
-}
-
 impl Workspace {
-    fn provider_access_team(&self, cx: &App) -> Option<String> {
-        if self.chat_picker() {
-            self.pending_chat_choices(self.choices.session_web_search, cx).0.team
-        } else {
-            None
-        }
-    }
-
     pub(super) fn refresh_provider_access(&mut self, cx: &mut Context<Self>) {
-        let Some(account) = self.account_gateway() else {
-            return;
-        };
-        let team = self.provider_access_team(cx);
-        let request = account.provider_access(team.clone());
-        let read = cx.spawn(async move |this, cx| {
-            let result = request.await;
-            if let Err(error) = this.update(cx, |this, cx| {
-                if account.current() {
-                    this.composer.edit(cx, |composer, _| {
-                        let access = &mut composer.picker.provider_access;
-                        if let Ok(page) = result {
-                            access.providers = parse_providers(&page);
-                        }
-                    });
-                    cx.notify();
-                }
-            }) {
-                eprintln!("nexus-desktop-gpui: provider access: {error}");
-            }
-        });
-        self.composer.edit(cx, |composer, _| {
-            let access = &mut composer.picker.provider_access;
-            if access.team != team {
-                access.providers.clear();
-            }
-            access.team = team;
-            access._read = Some(read);
-        });
+        ProviderAccess::refresh_provider_access(self, cx);
     }
 
-    pub(super) fn model_key_requirement<'a>(&self, model: &str, cx: &'a App) -> Option<(&'a str, KeyRequirement)> {
-        let access = &self.composer.state(cx).picker.provider_access;
-        if access.team != self.provider_access_team(cx) {
-            return None;
-        }
-        let route = self
-            .models_page
-            .models
-            .as_ref()?
-            .iter()
-            .find(|entry| entry.id == model)?;
-        let serving = route.provider.as_deref()?;
-        let provider = access.providers.iter().find(|provider| provider.id == serving)?;
-        Some((&provider.name, provider.key_access.requirement()?))
+    pub(super) fn model_key_requirement<'a>(
+        &self,
+        model: &str,
+        cx: &'a App,
+    ) -> Option<(&'a CatalogProvider, KeyRequirement)> {
+        ProviderAccess::model_key_requirement(self, model, cx)
     }
 
     pub(super) fn row_key_requirement<'a>(
@@ -105,30 +55,20 @@ impl Workspace {
         row: &super::new_code::LaunchRow,
         source: super::code_picker::Source,
         cx: &'a App,
-    ) -> Option<(&'a str, KeyRequirement)> {
-        use super::code_picker::Source;
-        let gateway = source == Source::Gateway
-            || (self.opencode_sets() == super::opencode_rows::RowSets::Route && self.opencode_on_gateway(row.agent));
-        if gateway {
-            self.model_key_requirement(row.model.as_deref()?, cx)
-        } else {
-            None
-        }
+    ) -> Option<(&'a CatalogProvider, KeyRequirement)> {
+        ProviderAccess::row_key_requirement(self, row, source, cx)
     }
 
     pub(super) fn check_chat_model_key(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some((name, requirement)) = self
-            .model
-            .as_ref()
-            .and_then(|model| self.model_key_requirement(&model.id, cx))
-        else {
-            return true;
-        };
-        let note = format!("{}. {}", requirement.label(name), requirement.reason());
-        self.refresh_provider_access(cx);
-        self.composer.edit(cx, |composer, _| composer.note = Some(note.into()));
-        cx.notify();
-        false
+        ProviderAccess::check_chat_model_key(self, cx)
+    }
+
+    pub(super) fn defer_for_provider_key(
+        &mut self,
+        cx: &mut Context<Self>,
+        proceed: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> bool {
+        ProviderAccess::defer_for_provider_key(self, cx, proceed)
     }
 }
 

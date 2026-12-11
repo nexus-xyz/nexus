@@ -554,7 +554,22 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if !self.check_chat_model_key(cx) {
+        if self.defer_for_provider_key(cx, move |this, window, cx| {
+            this.submit_chat(now, window, cx);
+        }) {
+            return;
+        }
+        self.submit_chat(now, window, cx);
+    }
+
+    fn submit_chat(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = self.composer.text.read(cx).value().trim().to_string();
+        let prompt = nexus_workbench::diff_comment::prompt_text(self.pending_diff_comments(), &prompt);
+        if (prompt.is_empty() && self.draft.is_empty()) || self.composer.state(cx).attaching > 0 {
+            return;
+        }
+        if let Some(problem) = crate::attachments::chat_problem(&self.draft) {
+            self.composer.set_note(Some(problem.into()), cx);
             return;
         }
         // A used-up budget holds the message: its line says why, and it sends once the budget is raised.
@@ -693,7 +708,19 @@ impl Workspace {
         if !self.ensure_gateway_execution(cx) {
             return;
         }
-        if !self.check_chat_model_key(cx) {
+        let failed = self.open_chat.entries(cx).last().map(|entry| entry.id);
+        if self.defer_for_provider_key(cx, move |this, _, cx| {
+            if this.open_chat.entries(cx).last().map(|entry| entry.id) == failed {
+                this.retry_chat(cx);
+            }
+        }) {
+            return;
+        }
+        self.retry_chat(cx);
+    }
+
+    fn retry_chat(&mut self, cx: &mut Context<Self>) {
+        if self.chat_busy() || self.open_chat.entries(cx).len() < 2 {
             return;
         }
         let asked = &self.open_chat.entries(cx)[self.open_chat.entries(cx).len() - 2];

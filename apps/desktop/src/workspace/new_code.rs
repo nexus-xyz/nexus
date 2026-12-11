@@ -3531,8 +3531,12 @@ impl Workspace {
                     .gap(px(6.))
                     .text_size(px(13.))
                     .child(self.row_name(row))
-                    .child(div().text_color(palette.muted).child(requirement.label(provider)))
-                    .child(div().text_color(palette.muted).child(requirement.reason())),
+                    .child(div().text_color(palette.muted).child(requirement.label(&provider.name)))
+                    .child(
+                        div()
+                            .text_color(palette.muted)
+                            .child(requirement.reason(&provider.name, &provider.id)),
+                    ),
             ),
             (Some(row), None) if plain => Some(self.render_gateway_detail(row.clone(), palette, cx)),
             (Some(row), None) => Some(self.render_model_detail(row.clone(), session.is_some(), palette, cx)),
@@ -3780,15 +3784,16 @@ impl Workspace {
             .name(row)
             .map_or_else(|| row.model.clone().unwrap_or_default(), str::to_owned);
         if let Some((provider, requirement)) = self.row_key_requirement(row, source, cx) {
-            let label = requirement.label(provider);
-            let description = requirement.reason();
+            let label = requirement.label(&provider.name);
+            let description = requirement.reason(&provider.name, &provider.id);
             let tip: SharedString = format!("{label}. {description}").into();
             return v_flex()
                 .id(("launch-row", ix))
                 .debug_selector(move || format!("launch-row-{ix}"))
-                .role(Role::Label)
+                .role(Role::ListBoxOption)
+                .aria_selected(picked)
                 .aria_label(format!("{name}. {label}"))
-                .aria_description(description)
+                .aria_description(format!("Unavailable. {description}"))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .on_mouse_move(cx.listener(move |this, _, _, cx| {
                     if this.composer.state(cx).picker.cursor != ix {
@@ -3809,7 +3814,11 @@ impl Workspace {
                     h_flex()
                         .gap(px(8.))
                         .when_some(maker, |item, maker| item.child(maker_mark(&maker, 13., palette)))
-                        .child(div().flex_1().min_w_0().truncate().child(name)),
+                        .child(div().flex_1().min_w_0().truncate().child(name))
+                        .when_some(shortcut, |item, shortcut| item.child(digit_badge(&shortcut, palette)))
+                        .child(div().w(px(14.)).flex_none().when(picked, |slot| {
+                            slot.child(Icon::new(Lucide::Check).size(px(13.)).text_color(palette.foreground))
+                        })),
                 )
                 .child(div().pl(px(21.)).text_size(px(11.5)).child(label))
                 .into_any_element();

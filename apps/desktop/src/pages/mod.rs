@@ -114,6 +114,7 @@ pub struct Ctx {
     /// The organization's segment in Nexus UI's URLs: its slug, else its id.
     pub org: String,
     pub org_name: String,
+    pub(crate) provider_keys_changed: Rc<dyn Fn(&mut App)>,
     pub email: String,
     /// Settings › Cloud's "Start a session": New session with Cloud picked.
     pub new_cloud_session: Rc<dyn Fn(&mut Window, &mut App)>,

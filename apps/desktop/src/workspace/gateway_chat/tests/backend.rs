@@ -2,7 +2,7 @@
 use crate::backend::{Backend, Request, TextRequest};
 use crate::dictation::Dictation;
 use crate::gateway::{Event, Verb};
-use futures::channel::mpsc::UnboundedSender;
+use futures::channel::{mpsc::UnboundedSender, oneshot};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -25,6 +25,7 @@ pub(in crate::workspace) struct Ask {
 struct Data {
     asks: Vec<Ask>,
     reads: Vec<(String, u64)>,
+    key_checks: Vec<(Option<String>, oneshot::Sender<Result<Value, String>>)>,
     revoke_on_ask: bool,
     revoke_on_factory: bool,
     marker_checks_until_revoke: usize,
@@ -62,6 +63,12 @@ impl Probe {
     pub fn revoke_next_dispatch(&self) {
         self.data.lock().expect("fixture data").revoke_on_ask = true;
     }
+    pub fn answer_key_check(&self, team: &str, reply: Value) {
+        let (asked, answer) = self.data.lock().expect("fixture data").key_checks.remove(0);
+        assert_eq!(asked.as_deref(), Some(team));
+        answer.send(Ok(reply)).expect("pending provider read");
+    }
+
     pub fn reads(&self) -> Vec<(String, u64)> {
         self.data.lock().expect("fixture data").reads.clone()
     }
@@ -196,6 +203,11 @@ impl Backend for Probe {
     fn list_models(&self) {}
     fn load_pays(&self) {}
     fn list_providers(&self) {}
+    fn provider_access(&self, team: Option<String>) -> Request {
+        let (send, wait) = oneshot::channel();
+        self.data.lock().expect("fixture data").key_checks.push((team, send));
+        Box::pin(async move { wait.await.expect("fixture provider response") })
+    }
     fn suggest(&self, _session: String) {}
     fn ask(
         &self,

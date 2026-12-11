@@ -366,6 +366,8 @@ impl ProvidersPage {
 
     /// Refresh the providers and the keys after a change, without the loading state.
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        let changed = self.ctx.provider_keys_changed.clone();
+        cx.defer(move |cx| changed(cx));
         let request = self.ctx.gateway.query(nexus_client::providers::PROVIDERS.into());
         super::read(cx, request, |this, answer, _| {
             if let Ok(value) = answer {
@@ -438,10 +440,13 @@ impl ProvidersPage {
             this.saving = false;
             match answer {
                 Ok(value) => {
+                    this.refresh(cx);
                     // What waited on this key (a held send, a refused chat) goes on, outside this page's update.
                     let key = key_added(&row.id);
                     cx.defer(move |cx| {
-                        let done = window_handle.update(cx, |_, window, cx| crate::setup::done(&key, window, cx));
+                        let done = window_handle.update(cx, |_, window, cx| {
+                            crate::setup::done(&key, window, cx);
+                        });
                         if let Err(error) = done {
                             eprintln!("nexus-desktop-gpui: providers: key added: {error}");
                         }
@@ -463,7 +468,6 @@ impl ProvidersPage {
                         error: false,
                     });
                     this.editing = None;
-                    this.refresh(cx);
                 }
                 Err(error) => this.form_error = Some(refusal(&error).into()),
             }
@@ -586,6 +590,9 @@ impl ProvidersPage {
         };
         let cell = h_flex().gap(px(8.)).min_w(px(0.)).text_size(px(13.));
         let controls = match &row.key {
+            KeyCell::Nexus if row.key_access == KeyAccess::Unknown => cell
+                .child(ui::note("Funding policy unknown", palette))
+                .into_any_element(),
             KeyCell::Nexus if row.key_access == KeyAccess::Usable => {
                 cell.child(ui::note("Key available", palette)).into_any_element()
             }
@@ -632,7 +639,7 @@ impl ProvidersPage {
                 .gap(px(4.))
                 .min_w_0()
                 .child(ui::label(requirement.label(&row.name), palette))
-                .child(ui::note(requirement.reason(), palette))
+                .child(ui::note(requirement.reason(&row.name, &row.id), palette))
                 .child(controls)
                 .into_any_element()
         } else {
@@ -703,6 +710,7 @@ impl ProvidersPage {
                                         KeyAccess::Usable | KeyAccess::Required(_) => {
                                             "Remove it? Calls need a usable provider key."
                                         }
+                                        KeyAccess::Unknown => "Remove the stored key?",
                                     }
                                 } else {
                                     "Or remove the stored key."
@@ -973,8 +981,8 @@ mod tests {
         let requirement = rows[0].key_access.requirement().expect("key requirement");
         assert_eq!(requirement.label(&rows[0].name), "Relay key required");
         assert_eq!(
-            requirement.reason(),
-            "This provider needs an organization key. The provider rejected the key."
+            requirement.reason(&rows[0].name, &rows[0].id),
+            "The provider rejected the key. An owner or admin adds an organization key in Settings › Providers."
         );
         assert_eq!(rows[0].key, KeyCell::Rejected(None));
     }

@@ -1573,6 +1573,19 @@ impl Workspace {
             gateway,
             org: account.org.clone(),
             org_name: account.org_name.clone(),
+            provider_keys_changed: std::rc::Rc::new({
+                let this = this.clone();
+                move |cx| {
+                    if let Err(error) = this.update(cx, |workspace, cx| {
+                        workspace
+                            .composer
+                            .edit(cx, |composer, _| composer.picker.provider_access.invalidate());
+                        workspace.refresh_provider_access(cx);
+                    }) {
+                        eprintln!("nexus-desktop-gpui: provider keys changed: {error}");
+                    }
+                }
+            }),
             email: account.email.clone(),
             fixer: self.fixer(cx),
             new_cloud_session: std::rc::Rc::new({

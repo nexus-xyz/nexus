@@ -198,6 +198,7 @@ pub(crate) mod nexus_sign_in;
 mod no_key;
 #[cfg(test)]
 mod notify_allow_tests;
+mod provider_access;
 mod sent_files;
 mod session_picker;
 pub(crate) use crate::agents::modes::{local_plan_agent, mode_for_agent};
@@ -1738,6 +1739,7 @@ impl Workspace {
                 for url in std::mem::take(&mut self.pending_links) {
                     self.open_launch_link(&url, window, cx);
                 }
+                self.refresh_provider_access(cx);
                 self.account_after_sign_in(window, cx);
                 // The audience labels name the organization.
                 if matches!(self.view, View::Library) {

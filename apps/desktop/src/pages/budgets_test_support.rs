@@ -34,6 +34,7 @@ pub fn ctx(window: &Window, gateway: Arc<BackendFixture>) -> Ctx {
         gateway: crate::workspace::gateway_access::AccountGateway::fixture(gateway),
         org: "example".into(),
         org_name: "Example".into(),
+        provider_keys_changed: std::rc::Rc::new(|_| {}),
         email: "a@example.test".into(),
         new_cloud_session: Rc::new(|_, _| {}),
         team: Rc::new(|_| Default::default()),

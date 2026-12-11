@@ -852,6 +852,14 @@ impl Workspace {
             cx.notify();
             return;
         }
+        if !self.compose_code_prompt(&prompt).is_empty() || !self.draft.is_empty() {
+            let pending = prompt.clone();
+            if self.defer_for_provider_key(cx, move |this, window, cx| {
+                this.submit_code_checked(pending, queued, window, cx);
+            }) {
+                return;
+            }
+        }
         self.submit_code_checked(prompt, queued, window, cx);
     }
 
