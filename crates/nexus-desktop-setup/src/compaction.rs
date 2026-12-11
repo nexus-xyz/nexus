@@ -6,13 +6,13 @@
 
 use gpui_kit::assets::IconName as Lucide;
 
-use crate::setup::{Fix, SetupLine, Tone};
+use crate::{Fix, SetupLine, Tone};
 
 /// The notice's first sentence.
-pub(crate) const FAILED: &str = "Couldn't compact the conversation.";
+pub const FAILED: &str = "Couldn't compact the conversation.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub(super) enum State {
+pub enum State {
     #[default]
     Idle,
     Compacting {
@@ -77,7 +77,7 @@ impl State {
 
 /// The notice: what failed, the runtime's words dimmed after it, Try again and Dismiss.
 /// The Assistant's has no Dismiss: the server keeps its flag until a message or a compaction clears it.
-pub(crate) fn failed_line(detail: Option<&str>, retry: Fix, dismiss: Option<Fix>) -> SetupLine {
+pub fn failed_line(detail: Option<&str>, retry: Fix, dismiss: Option<Fix>) -> SetupLine {
     let mut line = SetupLine::new("compaction-failed", Lucide::X, FAILED)
         .tone(Tone::Failed)
         .fix("Try again", retry);
