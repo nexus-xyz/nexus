@@ -113,6 +113,7 @@ pub(crate) mod browser_detach;
 mod code_session;
 #[cfg(test)]
 mod code_start_tests;
+mod code_stop;
 mod code_title;
 mod code_view;
 pub(crate) mod commands_detach;
