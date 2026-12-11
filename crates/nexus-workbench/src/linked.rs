@@ -6,6 +6,7 @@
 //! tests/linked_results.rs and tests/linked_halts.rs cover each scenario.
 
 mod caller_trust;
+mod child_interrupt;
 pub mod cloud;
 pub mod cross_project;
 pub mod halts;
@@ -17,6 +18,7 @@ pub mod local_child;
 pub mod merge;
 pub mod merged;
 pub mod messages;
+pub(crate) use messages::MessageTiming;
 pub mod outbox;
 mod reports;
 mod result_resume;

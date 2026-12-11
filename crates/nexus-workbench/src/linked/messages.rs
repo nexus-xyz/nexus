@@ -44,6 +44,8 @@ pub enum MessageStatus {
 pub struct SentMessage {
     pub message_id: Option<i64>,
     pub status: MessageStatus,
+    /// This send requested cancellation of the child's active turn.
+    pub interrupted: bool,
     /// A retry with a key already used: the first message's state now. Nothing was sent again, and no turn counted.
     /// None for a new message.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -59,6 +61,7 @@ impl SentMessage {
             } else {
                 MessageStatus::Queued
             },
+            interrupted: accepted.interrupted,
             repeat: None,
         }
     }
@@ -72,6 +75,7 @@ impl SentMessage {
             } else {
                 MessageStatus::Started
             },
+            interrupted: false,
             repeat: Some(row.state),
         }
     }
@@ -97,6 +101,12 @@ pub struct SessionInfo {
     pub project_id: String,
     /// It is this session's own child.
     pub started_by_you: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MessageTiming {
+    Normal,
+    Interrupt,
 }
 
 impl Workbench {
@@ -143,8 +153,23 @@ impl Workbench {
         text: &str,
         key: Option<&str>,
     ) -> Result<SentMessage, OrchError> {
+        self.send_to_session_with_timing(caller_id, target_id, text, key, MessageTiming::Normal)
+            .await
+    }
+
+    pub(crate) async fn send_to_session_with_timing(
+        &self,
+        caller_id: &str,
+        target_id: &str,
+        text: &str,
+        key: Option<&str>,
+        timing: MessageTiming,
+    ) -> Result<SentMessage, OrchError> {
         if self.direct_child(caller_id, target_id).is_ok() {
-            return self.message_child_keyed(caller_id, target_id, text, key).await;
+            return self.message_child_keyed(caller_id, target_id, text, key, timing).await;
+        }
+        if timing == MessageTiming::Interrupt {
+            return refuse(OrchCode::BadInput, "interrupt is only for a direct local child.");
         }
         let gate = self.creation_gate(&super::halts::message_gate(target_id));
         let _gate = gate.lock().await;
@@ -190,7 +215,7 @@ impl Workbench {
         }
         // The message waits in the target's inbox until it is idle: at once when it is idle now (`linked::inbox`).
         let roots = self.count_turn(&[&caller, &target])?;
-        let accepted = self.inbox_send(&caller, &target, text, &roots, key).await?;
+        let accepted = self.inbox_send(&caller, &target, text, &roots, key, None).await?;
         self.show_pauses(&roots);
         Ok(SentMessage::of(accepted))
     }

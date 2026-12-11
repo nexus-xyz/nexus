@@ -9,6 +9,25 @@
       "url": "https://api.nexus.inc"
     }
   ],
+  "x-nexus-app-inbox-interrupt": {
+    "tools": [
+      "inbox_send",
+      "message_session"
+    ],
+    "input": {
+      "interrupt": {
+        "type": "boolean",
+        "default": false,
+        "description": "Cancel the current turn of a direct local child and deliver the message in its next turn. The turn's pending approvals are cancelled. An idle child ignores this flag."
+      }
+    },
+    "result": {
+      "interrupted": {
+        "type": "boolean",
+        "description": "Whether this send requested cancellation of an active turn."
+      }
+    }
+  },
   "paths": {
     "/v1/tenants/me": {
       "get": {

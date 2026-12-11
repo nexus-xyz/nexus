@@ -800,8 +800,17 @@ impl InterruptSource {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TurnPhase {
+    Waiting,
+    Active,
+    InterruptRequested,
+    ResultReady,
+}
+
 struct Turn {
     id: String,
+    phase: TurnPhase,
     started: Instant,
     /// The process stop claimed this turn. A concurrent result is interrupted if the stop wins the state lock.
     /// A result arriving after that still leaves the process stopping.
@@ -953,6 +962,8 @@ struct LiveState {
     release_queued: bool,
     /// An interrupt came while a message was waiting for the checkpoint: it goes out right after the message.
     interrupt_after_release: Option<InterruptSource>,
+    /// The previous turn's result is being saved. The inbox waits for its TurnEnd row.
+    settling_turn: bool,
     /// Include the cap interrupt in the next model prompt without starting another turn.
     spend_notice_pending: bool,
     /// Messages lined up for the agent, in the order they go out, each with its `User` event's number; the first
@@ -1044,6 +1055,14 @@ impl LiveState {
             && self.turns.is_empty()
             && self.unsent.is_empty()
             && self.pending.is_empty()
+    }
+
+    fn blocks_linked_steer(&self) -> bool {
+        self.settling_turn
+            || self
+                .turns
+                .front()
+                .is_some_and(|turn| matches!(turn.phase, TurnPhase::InterruptRequested | TurnPhase::ResultReady))
     }
 
     /// The last turn's checkpoint while it is being written. Not one whose task is gone (it panicked) without
@@ -1166,8 +1185,9 @@ impl Live {
             state.said = n;
             n
         };
-        let outs = protocol
-            .say(say)
+        let outs = protocol.say(say);
+        self.mark_result(&outs);
+        let outs = outs
             .into_iter()
             .filter_map(|out| match out {
                 Out::Reply(line) => {
@@ -1178,6 +1198,25 @@ impl Live {
             })
             .collect();
         Some((n, outs))
+    }
+
+    /// Records the result before releasing the protocol lock, so a late cancel cannot reach the next turn.
+    fn mark_result(&self, outs: &[Out]) {
+        if outs.iter().any(|out| matches!(out, Out::Result { .. }))
+            && let Some(turn) = self.state().turns.front_mut()
+        {
+            turn.phase = TurnPhase::ResultReady;
+        }
+    }
+
+    fn read_output(&self, line: Option<&str>) -> Vec<Out> {
+        let mut protocol = self.protocol();
+        let outs = match line {
+            Some(line) => protocol.read(line),
+            None => protocol.quiet(),
+        };
+        self.mark_result(&outs);
+        outs
     }
 
     fn next_request(&self) -> String {
@@ -4839,7 +4878,18 @@ impl Workbench {
 
     /// Says `say` to the session's agent, and takes in what that means at once.
     fn say(&self, thread_id: &str, live: &Live, say: Say) -> Result<()> {
-        self.outs(thread_id, live, live.tell(say))
+        let outs = live
+            .tell_if(say, |state, _| {
+                if let Some(turn) = state.turns.front_mut()
+                    && turn.phase == TurnPhase::Waiting
+                {
+                    turn.phase = TurnPhase::Active;
+                }
+                true
+            })
+            .map(|(_, outs)| outs)
+            .unwrap_or_default();
+        self.outs(thread_id, live, outs)
     }
 
     fn outs(&self, thread_id: &str, live: &Live, outs: Vec<Out>) -> Result<()> {
@@ -4959,6 +5009,9 @@ impl Workbench {
             {
                 return Err(refusal.into());
             }
+            if !person && matches!(say, Some(Say::Steer { .. })) && state.blocks_linked_steer() {
+                return Ok(false);
+            }
             let first = state.turns.is_empty();
             // A paused queue has no turn to steer into: a message joins the queue behind it (`queue_hold.rs`).
             let steerable = !state.paused;
@@ -5006,9 +5059,15 @@ impl Workbench {
                         Say::Steer { text, images, .. } => Say::User { text, images },
                         say => say,
                     });
+                    let phase = if say.is_some() {
+                        TurnPhase::Waiting
+                    } else {
+                        TurnPhase::Active
+                    };
                     let (now, held) = if first { (say, None) } else { (None, say) };
                     state.turns.push_back(Turn {
                         id: turn_id.clone(),
+                        phase,
                         started: Instant::now(),
                         stopping: false,
                         held,
@@ -5592,6 +5651,7 @@ impl Workbench {
                 releasing: false,
                 release_queued: false,
                 interrupt_after_release: None,
+                settling_turn: false,
                 spend_notice_pending: linked::spend::notice_pending(&events),
                 unsent: VecDeque::new(),
                 unread: VecDeque::new(),
@@ -6189,7 +6249,7 @@ impl Workbench {
                             break;
                         }
                         let line = String::from_utf8_lossy(&buffer);
-                        let mut outs = live.protocol().read(line.trim_end_matches(['\n', '\r']));
+                        let mut outs = live.read_output(Some(line.trim_end_matches(['\n', '\r'])));
                         if billing.consume(&this.inner.host, &mut outs) {
                             last_line = tokio::time::Instant::now();
                         }
@@ -6202,7 +6262,7 @@ impl Workbench {
                         buffer.clear();
                     }
                     () = tokio::time::sleep_until(last_line + quiet.unwrap_or_default()), if quiet.is_some() => {
-                        let outs = live.protocol().quiet();
+                        let outs = live.read_output(None);
                         for out in outs {
                             if let Err(error) = this.handle(&thread_id, &live, out) {
                                 eprintln!("nexus-workbench: {thread_id}: {error}");
@@ -6705,6 +6765,7 @@ impl Workbench {
                     state.confirmed += turn_cost;
                     state.estimate = 0.0;
                     let turn = state.turns.pop_front();
+                    state.settling_turn = true;
                     let interrupted = interrupted || turn.as_ref().is_some_and(|turn| turn.stopping);
                     if interrupted && state.stop.is_some() {
                         state.cut_short = true;
@@ -6789,17 +6850,17 @@ impl Workbench {
                 // The plan refused the turn at its usage limit, and no message waits to run next: it stops there. Taken:
                 // a refused call says so again in the next turn, so a later failure is not read as this limit.
                 let refused = live.state().refused.take();
-                let limited = match refused {
-                    Some(resets_at) if error.is_some() && !interrupted && next.is_none() => {
-                        Some(self.limit_stop(thread_id, resets_at)?)
-                    }
-                    _ => None,
-                };
                 // The message whose turn this was: a result message's turn that ended complete confirms it.
                 let row = turn.as_ref().and_then(|turn| turn.seq);
                 // Recorded apart from the send below: a failed log write must not leave the next message at the front
                 // of the line, unsent, holding every later one back.
                 let recorded = (|| -> Result<()> {
+                    let limited = match refused {
+                        Some(resets_at) if error.is_some() && !interrupted && next.is_none() => {
+                            Some(self.limit_stop(thread_id, resets_at)?)
+                        }
+                        _ => None,
+                    };
                     for row in held {
                         self.append_from(thread_id, live, row)?;
                     }
@@ -6857,6 +6918,7 @@ impl Workbench {
                     }
                     Ok(())
                 })();
+                live.state().settling_turn = false;
                 // After the status lock: telling the agent can take it again.
                 let sent = if first {
                     self.send_lined_up(thread_id, live)

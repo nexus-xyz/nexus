@@ -51,6 +51,7 @@ pub struct TestHost {
     /// The summaries the workbench sent (`wb:thread`), in order.
     pub summaries: Mutex<Vec<ThreadSummary>>,
     pub turn_end_events: Mutex<Vec<StoredEvent>>,
+    pub on_inbox_sent: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     pub process_ends: Mutex<Vec<ProcessEnd>>,
     /// The program Nexus's agent starts as, instead of `fake-nexus`: the real CLI (`tests/nexus_runtime.rs`).
     pub nexus: Mutex<Option<PathBuf>>,
@@ -217,6 +218,12 @@ impl Host for TestHost {
 
             Emit::Thread(summary) => {
                 self.summaries.lock().unwrap_or_else(|p| p.into_inner()).push(*summary);
+            }
+            Emit::Event(event) if matches!(event.event, WbEvent::InboxSent { .. }) => {
+                let callback = self.on_inbox_sent.lock().unwrap_or_else(|p| p.into_inner()).take();
+                if let Some(callback) = callback {
+                    callback();
+                }
             }
             Emit::Event(event) if matches!(event.event, WbEvent::TurnEnd { .. }) => {
                 self.turn_end_events

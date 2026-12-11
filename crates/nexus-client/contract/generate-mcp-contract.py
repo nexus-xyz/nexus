@@ -131,6 +131,10 @@ def main():
                 "openapi": document["openapi"],
                 "info": {"title": info["title"], "version": info["version"]},
                 "servers": document["servers"],
+                "x-nexus-app-inbox-interrupt": json.loads(
+                    (tool_list.parents[1].parent / "nexus-workbench/contract/inbox-interrupt.json")
+                    .read_text(encoding="utf-8")
+                ),
                 "paths": paths,
                 "components": reachable_components(document, paths, schemes),
             }

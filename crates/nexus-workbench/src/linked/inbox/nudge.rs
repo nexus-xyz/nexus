@@ -38,13 +38,13 @@ impl Workbench {
         }
         {
             let state = live.state();
-            if state.done || state.stop.is_some() || state.turns.is_empty() {
+            if state.done || state.stop.is_some() || state.turns.is_empty() || state.blocks_linked_steer() {
                 return;
             }
         }
         let count = self
             .store()
-            .inbox_pending(thread_id, super::MAX_PER_TARGET)
+            .inbox_pullable(thread_id, super::MAX_PER_TARGET)
             .map_or(0, |rows| rows.len());
         let Sender::Session { title, .. } = sender;
         if count == 0 {

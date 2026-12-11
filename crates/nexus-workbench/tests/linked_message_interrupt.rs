@@ -1,0 +1,215 @@
+mod support;
+
+use nexus_workbench::Limits;
+use nexus_workbench::event::{Decision, SessionAgent, TurnStatus, WbEvent};
+use serde_json::{Value, json};
+use support::watch::{Endpoint, first_endpoint, mcp_call, record_launches};
+use support::*;
+
+fn setup_interrupt(name: &str) -> Setup {
+    let s = setup_all_agents(
+        name,
+        Limits {
+            max_auto_turns: Some(6),
+            ..bounded()
+        },
+    );
+    record_launches(&s);
+    s
+}
+
+async fn send_interrupt(at: &Endpoint, id: u64, tool: &str, child_id: &str, text: &str) -> (Value, bool) {
+    mcp_call(
+        at,
+        id,
+        tool,
+        json!({"session_id": child_id, "text": text, "interrupt": true}),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn inbox_send_interrupts_a_claude_child_then_starts_the_message() {
+    interrupt_child("interrupt-claude", SessionAgent::Claude, "slow Review", "inbox_send").await;
+}
+
+#[tokio::test]
+async fn message_session_interrupts_a_codex_child_then_starts_the_message() {
+    interrupt_child("interrupt-codex", SessionAgent::Codex, "queue-probe", "message_session").await;
+}
+
+#[tokio::test]
+async fn inbox_send_cancels_an_acp_childs_approval_then_starts_the_message() {
+    interrupt_child("interrupt-acp", SessionAgent::Antigravity, "run ls", "inbox_send").await;
+}
+
+async fn interrupt_child(name: &str, agent: SessionAgent, prompt: &str, tool: &str) {
+    let s = setup_interrupt(name);
+    let parent = root(&s, new_root(&s.project, "Lead")).await;
+    let at = first_endpoint(&s).await;
+    s.workbench
+        .send(&parent.id, "slow Keep coordinating")
+        .await
+        .expect("keep the parent busy so child results cannot spend its budget");
+    let worker = s
+        .workbench
+        .start_child(&parent.id, child(agent, prompt))
+        .await
+        .expect("create child");
+    let ask = if agent == SessionAgent::Antigravity {
+        Some(approval(&s.workbench, &worker.id).await)
+    } else {
+        wait_for(&s.workbench, &worker.id, |events| {
+            events.iter().any(|row| match agent {
+                SessionAgent::Claude => matches!(row.event, WbEvent::Text { .. }),
+                SessionAgent::Codex => matches!(row.event, WbEvent::Tool { .. }),
+                _ => unreachable!("expected a Claude or Codex fixture"),
+            })
+        })
+        .await;
+        None
+    };
+    let message = "Switch to the correct branch";
+    let sent = if agent == SessionAgent::Claude {
+        let args = json!({"session_id": worker.id, "text": message, "interrupt": true, "key": "redirect"});
+        let ((first, first_error), (second, second_error)) =
+            tokio::join!(mcp_call(&at, 1, tool, args.clone()), mcp_call(&at, 2, tool, args),);
+        assert!(!first_error && !second_error, "{first} {second}");
+        assert_eq!(first["message_id"], second["message_id"]);
+        let (sent, retry) = if first["repeat"] == false {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        assert_eq!(retry["repeat"], true);
+        assert_eq!(retry["interrupted"], false);
+        sent
+    } else {
+        let (sent, error) = send_interrupt(&at, 1, tool, &worker.id, message).await;
+        assert!(!error, "{sent}");
+        sent
+    };
+    assert_eq!(sent["interrupted"], true);
+    assert!(sent["message_id"].is_i64());
+
+    let events = answered(&s.workbench, &worker.id, message).await;
+    assert_eq!(turn_ends(&events), [TurnStatus::Interrupted, TurnStatus::Completed]);
+    let message_id = sent["message_id"].as_i64().expect("inbox message id");
+    let first_end = events
+        .iter()
+        .find(|row| matches!(row.event, WbEvent::TurnEnd { .. }))
+        .expect("first end");
+    let delivery = events
+        .iter()
+        .find(|row| {
+            matches!(
+                &row.event, WbEvent::User { inbox_ids, .. } if inbox_ids.contains(&message_id)
+            )
+        })
+        .expect("inbox delivery");
+    assert!(delivery.seq > first_end.seq);
+    assert_eq!(users(&events).len(), 2, "there is no mid-turn steer");
+    assert_eq!(launches_of(&s, &worker.id).len(), 1, "the child kept its process");
+    assert_eq!(
+        s.workbench
+            .list_children(&parent.id)
+            .expect("children")
+            .limits
+            .turns_left,
+        Some(5)
+    );
+    if let Some(ask) = ask {
+        assert!(events.iter().any(|row| matches!(
+            &row.event,
+            WbEvent::ApprovalResolved { request_id, decision: Decision::Expired, .. } if request_id == &ask
+        )));
+    }
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+#[tokio::test]
+async fn the_interrupt_flag_is_ignored_when_the_childs_turn_already_ended() {
+    let s = setup_interrupt("interrupt-idle");
+    let parent = root(&s, new_root(&s.project, "Lead")).await;
+    let at = first_endpoint(&s).await;
+    let worker = finished_child(&s, &parent.id, child(SessionAgent::Claude, "First")).await;
+    let message = "Take the next step";
+    let (sent, error) = send_interrupt(&at, 1, "inbox_send", &worker.id, message).await;
+    assert!(!error, "{sent}");
+    assert_eq!(sent["interrupted"], false);
+    let events = answered(&s.workbench, &worker.id, message).await;
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed, TurnStatus::Completed]);
+    assert_eq!(launches_of(&s, &worker.id).len(), 1);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_child_can_finish_between_inbox_acceptance_and_cancellation() {
+    let s = setup_interrupt("interrupt-after-result");
+    let parent = root(&s, new_root(&s.project, "Lead")).await;
+    let at = first_endpoint(&s).await;
+    let worker = s
+        .workbench
+        .start_child(&parent.id, child(SessionAgent::Claude, "relay"))
+        .await
+        .expect("create child");
+    wait_for(&s.workbench, &worker.id, |events| {
+        events.iter().any(|row| matches!(row.event, WbEvent::Text { .. }))
+    })
+    .await;
+
+    let workbench = s.workbench.clone();
+    let relay = s.host.memory.join("relay");
+    *s.host.on_inbox_sent.lock().expect("inbox event callback") = Some(Box::new(move || {
+        // This callback runs with the message saved and before the cancel. The result can settle live state
+        // on another worker even though its log write waits for this callback to release the store.
+        tokio::task::block_in_place(|| {
+            std::fs::write(relay, "END").expect("release the old turn");
+            tokio::runtime::Handle::current().block_on(until("the first turn leaves live state", || {
+                !workbench.has_active_work()
+            }));
+        });
+    }));
+    let message = "Take the next step";
+    let (sent, error) = send_interrupt(&at, 1, "inbox_send", &worker.id, message).await;
+    assert!(!error, "{sent}");
+    assert_eq!(sent["interrupted"], false);
+    let events = answered(&s.workbench, &worker.id, message).await;
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed, TurnStatus::Completed]);
+    assert_eq!(launches_of(&s, &worker.id).len(), 1);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+#[tokio::test]
+async fn both_inbox_send_and_message_session_refuse_interrupting_a_peer() {
+    let s = setup_interrupt("interrupt-peer");
+    root(&s, new_root(&s.project, "Lead")).await;
+    let at = first_endpoint(&s).await;
+    let peer = root(&s, new_root(&s.project, "Peer")).await;
+    s.workbench
+        .send(&peer.id, "slow Inspect")
+        .await
+        .expect("start peer turn");
+    wait_for(&s.workbench, &peer.id, |events| {
+        events
+            .iter()
+            .filter(|row| matches!(row.event, WbEvent::TurnStart { .. }))
+            .count()
+            == 2
+    })
+    .await;
+    for (id, tool) in [(1, "inbox_send"), (2, "message_session")] {
+        let (sent, error) = send_interrupt(&at, id, tool, &peer.id, "Redirect").await;
+        assert!(error, "{sent}");
+        assert_eq!(sent["code"], "bad_input");
+        assert_eq!(sent["message"], "interrupt is only for a direct local child.");
+    }
+    let events = s.workbench.events(&peer.id, 0).expect("peer events");
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed]);
+    assert!(!events.iter().any(|row| matches!(row.event, WbEvent::InboxSent { .. })));
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}

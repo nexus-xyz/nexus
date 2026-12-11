@@ -60,7 +60,11 @@ impl Workbench {
                 return Ok(BusyState::Unavailable);
             }
             if !state.turns.is_empty() || !state.unsent.is_empty() {
-                return Ok(BusyState::ActiveTurn);
+                return Ok(if state.blocks_linked_steer() {
+                    BusyState::Unavailable
+                } else {
+                    BusyState::ActiveTurn
+                });
             }
             return Ok(BusyState::Idle);
         }

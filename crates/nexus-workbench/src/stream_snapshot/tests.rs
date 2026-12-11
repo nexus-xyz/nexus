@@ -108,6 +108,7 @@ fn producer() -> Arc<Live> {
             releasing: false,
             release_queued: false,
             interrupt_after_release: None,
+            settling_turn: false,
             spend_notice_pending: false,
             unsent: VecDeque::new(),
             unread: VecDeque::new(),

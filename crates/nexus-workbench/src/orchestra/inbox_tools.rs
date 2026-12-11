@@ -7,12 +7,24 @@ use super::tools::{bad, edit_args, message_ref, optional, result, string, text_r
 use crate::Workbench;
 use crate::linked::inbox::{BATCH, TTL_MS};
 use crate::linked::outbox::MessageEdit;
-use crate::linked::{MAX_KEY, OrchError};
+use crate::linked::{MAX_KEY, MessageTiming, OrchError};
 
 pub const SEND: &str = "inbox_send";
 pub const STATUS: &str = "inbox_status";
 pub const EDIT: &str = "inbox_edit";
 pub const READ: &str = "inbox_read";
+
+const INTERRUPT: &str = "Cancel the current turn of a direct local child and deliver the message in its next turn. \
+    The turn's pending approvals are cancelled. An idle child ignores this flag.";
+#[cfg(test)]
+const INTERRUPTED_MEANING: &str = "Whether this send requested cancellation of an active turn.";
+pub(super) const INTERRUPTED: &str = "The interrupted field says if this send requested cancellation.";
+pub(super) const INTERRUPT_HELP: &str = "Set interrupt to true to cancel a direct local child's current turn. \
+    The message starts its next turn. The turn's pending approvals are cancelled.";
+
+pub(super) fn interrupt_property() -> Value {
+    json!({"type": "boolean", "default": false, "description": INTERRUPT})
+}
 
 /// The tools, in the order `tools/list` gives them ([`super::tools::NAMES`] lists them too).
 #[cfg(test)]
@@ -44,17 +56,18 @@ pub(super) fn definitions(person_turns: &str) -> Vec<Value> {
             "description": format!(
                 "Sends a message to a subsession this session started, or to another session from list_sessions with \
                  all. It goes to that session's inbox, never to the person's queue. An idle session starts a turn \
-                 with it (status delivered). A running direct child on Claude Code or Codex reads it at its next step \
+                 with it (status delivered). By default a running direct child on Claude Code or Codex reads it at its next step \
                  (delivered). Any other busy session gets it when its current turn ends, or when it calls inbox_read \
                  (status pending): never wait for it to be idle, and never retry without the same key or use another \
                  channel. A message nobody takes within {hours} hours expires, and this session gets a notice. Its \
-                 answer arrives as a message: end your turn. {person_turns}"
+                 answer arrives as a message: end your turn. {INTERRUPT_HELP} {INTERRUPTED} {person_turns}"
             ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "session_id": {"type": "string"},
                     "text": {"type": "string", "description": "The message."},
+                    "interrupt": interrupt_property(),
                     "key": {"type": "string", "minLength": 1, "maxLength": MAX_KEY,
                         "description": "1 to 64 characters. A retry with the same key to the same session sends nothing again: it returns the first message's message_id and status."}
                 },
@@ -116,7 +129,7 @@ pub(super) fn definitions(person_turns: &str) -> Vec<Value> {
 /// Calls inbox tool `name` for session `caller`. None: not an inbox tool.
 pub(super) async fn call(workbench: &Workbench, caller: &str, name: &str, args: &Map<String, Value>) -> Option<Value> {
     let answer = match name {
-        SEND => send(workbench, caller, args).await,
+        SEND | super::tools::MESSAGE => send(workbench, caller, args, name == SEND).await,
         STATUS => message_ref(args).and_then(|(target, message_id)| {
             workbench.inbox_status(caller, &target, message_id).map(|report| {
                 json!({"session_id": target, "message_id": message_id, "status": report.state, "reason": report.reason})
@@ -144,24 +157,46 @@ pub(super) async fn call(workbench: &Workbench, caller: &str, name: &str, args: 
     Some(result(answer))
 }
 
-async fn send(workbench: &Workbench, caller: &str, args: &Map<String, Value>) -> Result<Value, OrchError> {
+async fn send(
+    workbench: &Workbench,
+    caller: &str,
+    args: &Map<String, Value>,
+    canonical: bool,
+) -> Result<Value, OrchError> {
     let target = string(args, "session_id")?;
     let text = string(args, "text")?;
-    let key = key(args)?;
+    let timing = timing(args)?;
+    let key = if canonical { key(args)? } else { None };
     if workbench.cloud_child(caller, &target).ok().flatten().is_some() {
-        // A cloud child's messages go through Gateway's own queue, with no inbox key yet.
+        if timing == MessageTiming::Interrupt {
+            return Err(bad(
+                "interrupt is unavailable for cloud children. Use it with a direct local child.",
+            ));
+        }
+        let status = if canonical { "pending" } else { "queued" };
         return workbench
             .message_cloud_child(caller, &target, &text)
             .await
-            .map(|()| json!({"session_id": target, "status": "pending", "location": "cloud"}));
+            .map(|()| json!({"session_id": target, "status": status, "location": "cloud", "interrupted": false}));
     }
     let sent = workbench
-        .send_to_session(caller, &target, &text, key.as_deref())
+        .send_to_session_with_timing(caller, &target, &text, key.as_deref(), timing)
         .await?;
-    Ok(
+    Ok(if canonical {
         json!({"session_id": target, "message_id": sent.message_id, "status": sent.inbox_state(),
-              "repeat": sent.repeat.is_some()}),
-    )
+              "repeat": sent.repeat.is_some(), "interrupted": sent.interrupted})
+    } else {
+        json!({"session_id": target, "message_id": sent.message_id, "status": sent.status,
+              "interrupted": sent.interrupted})
+    })
+}
+
+fn timing(args: &Map<String, Value>) -> Result<MessageTiming, OrchError> {
+    match args.get("interrupt") {
+        None | Some(Value::Bool(false)) => Ok(MessageTiming::Normal),
+        Some(Value::Bool(true)) => Ok(MessageTiming::Interrupt),
+        Some(_) => Err(bad("interrupt must be a boolean.")),
+    }
 }
 
 /// `inbox_send`'s optional key: 1 to [`MAX_KEY`] characters.
@@ -207,6 +242,54 @@ mod tests {
         assert!(limit(&args(json!({"limit": 0}))).is_err());
         assert!(limit(&args(json!({"limit": BATCH + 1}))).is_err());
         assert!(limit(&args(json!({"limit": "2"}))).is_err());
+    }
+
+    #[test]
+    fn interrupt_requires_a_boolean_and_defaults_to_normal_delivery() {
+        assert!(matches!(timing(&args(json!({}))), Ok(MessageTiming::Normal)));
+        assert!(matches!(
+            timing(&args(json!({"interrupt": false}))),
+            Ok(MessageTiming::Normal)
+        ));
+        assert!(matches!(
+            timing(&args(json!({"interrupt": true}))),
+            Ok(MessageTiming::Interrupt)
+        ));
+        assert!(timing(&args(json!({"interrupt": "true"}))).is_err());
+        assert!(timing(&args(json!({"interrupt": null}))).is_err());
+    }
+
+    #[test]
+    fn both_tools_match_the_interrupt_contract() {
+        let contract: Value =
+            serde_json::from_str(include_str!("../../contract/inbox-interrupt.json")).expect("Workbench contract");
+        let client: Value = serde_json::from_str(include_str!("../../../nexus-client/contract/mcp-contract.json"))
+            .expect("client contract");
+        assert_eq!(client["x-nexus-app-inbox-interrupt"], contract);
+        assert_eq!(contract["tools"], json!([SEND, super::super::tools::MESSAGE]));
+        for (name, tools) in [
+            (SEND, definitions("")),
+            (
+                super::super::tools::MESSAGE,
+                super::super::tools::list(crate::SubsessionAgents::all()),
+            ),
+        ] {
+            let tool = tools.iter().find(|tool| tool["name"] == name).expect("tool definition");
+            assert_eq!(
+                tool["inputSchema"]["properties"]["interrupt"],
+                contract["input"]["interrupt"]
+            );
+            assert!(
+                tool["description"]
+                    .as_str()
+                    .expect("description")
+                    .contains("The turn's pending approvals are cancelled.")
+            );
+        }
+        assert_eq!(
+            contract["result"]["interrupted"],
+            json!({"type": "boolean", "description": INTERRUPTED_MEANING})
+        );
     }
 
     #[test]
