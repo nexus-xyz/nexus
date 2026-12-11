@@ -20,6 +20,10 @@
 //! - Cloud session history: [`FakeGateway::store_history`] stores a thread's events as the machine would
 //!   send them, and `GET …/{id}/history/{thread}/events` pages them (`after`, `before`, `limit`) as Gateway does.
 //!   [`FakeGateway::set_history_enabled`] is the organization's `cloudHistory` switch.
+//! - `/v1/sessions`: a start (`POST`, with a repository, a project or neither) makes the session and its machine, and
+//!   answers the session as Gateway does; `GET /v1/sessions/{id}` names the thread on its machine at the first read
+//!   ([`FakeGateway::thread`]), and `POST /v1/sessions/{id}/stop` stops it. A start with no `prompt`, or with a
+//!   project (the fake has none), is refused as Gateway refuses it.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::convert::Infallible;
@@ -95,6 +99,21 @@ struct Shared {
     history: Mutex<HashMap<(String, String), BTreeMap<i64, Value>>>,
     /// The organization's `cloudHistory`.
     history_off: AtomicBool,
+    /// The person's sessions, by Gateway's id (`cs_…`).
+    sessions: Mutex<BTreeMap<String, SessionRecord>>,
+    /// A start's idempotency key, and its session.
+    session_keys: Mutex<HashMap<String, String>>,
+}
+
+/// One session the fake started: its machine, what it was started from, and its thread.
+struct SessionRecord {
+    machine: String,
+    repo: Option<String>,
+    agent: String,
+    title: Option<String>,
+    state: &'static str,
+    /// The session's thread on its machine. Gateway starts it, so the fake names one at the first read.
+    thread: Option<String>,
 }
 
 /// A running fake Gateway. Dropping it stops the server.
@@ -158,6 +177,8 @@ impl FakeGateway {
             next: AtomicU64::new(1),
             history: Mutex::new(HashMap::new()),
             history_off: AtomicBool::new(false),
+            sessions: Mutex::new(BTreeMap::new()),
+            session_keys: Mutex::new(HashMap::new()),
         });
         let serving = shared.clone();
         let task = tokio::spawn(async move {
@@ -257,6 +278,16 @@ impl FakeGateway {
             record.stop_reason = reason.map(String::from);
         }
     }
+
+    /// The thread of session `id` on its machine, once Gateway named it.
+    pub fn thread(&self, session: &str) -> Option<String> {
+        self.shared
+            .sessions
+            .lock()
+            .ok()?
+            .get(session)
+            .and_then(|record| record.thread.clone())
+    }
 }
 
 fn reply(status: u16, body: Value) -> Response<Full<Bytes>> {
@@ -286,13 +317,21 @@ async fn handle(shared: &Shared, request: Request<Incoming>) -> Response<Full<By
         Err(_) => return reply(413, refusal(413, "body_too_large", "Too large.").1),
     };
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    let Some(route) = path.strip_prefix("/v1/cloud/machines") else {
+    let machines = path.strip_prefix("/v1/cloud/machines");
+    let sessions = path.strip_prefix("/v1/sessions");
+    let Some(route) = machines.or(sessions) else {
         return reply(404, refusal(404, "not_found", "No such route.").1);
+    };
+    // A session's calls are recorded under `/sessions`, so they are told apart from a machine's (`""`, `/{id}`).
+    let recorded = if sessions.is_some() {
+        format!("/sessions{route}")
+    } else {
+        route.to_string()
     };
     if let Ok(mut calls) = shared.calls.lock() {
         calls.push(GatewayCall {
             method: method.clone(),
-            path: route.to_string(),
+            path: recorded,
             query: query.clone(),
             body: body.clone(),
             token: token.clone(),
@@ -317,15 +356,17 @@ async fn handle(shared: &Shared, request: Request<Incoming>) -> Response<Full<By
         return reply(status, refusal(status, &code, message).1);
     }
     if stranger {
-        // Another person: none of the machines here are theirs.
+        // Another person: none of the machines or sessions here are theirs.
         return match (method.as_str(), route.trim_matches('/')) {
-            ("GET", "") => reply(200, json!({ "machines": [] })),
+            ("GET", "") if sessions.is_none() => reply(200, json!({ "machines": [] })),
+            ("GET", "") => reply(200, json!({ "sessions": [] })),
             _ => reply(404, refusal(404, "not_found", "No such cloud machine.").1),
         };
     }
     let segments: Vec<&str> = route.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
     let (status, body) = match (method.as_str(), segments.as_slice()) {
         ("GET", [id, "history", thread, "events"]) => history_page(shared, id, thread, &query),
+        _ if sessions.is_some() => session_call(shared, &method, &segments, &body, idempotency_key).await,
         _ => route_call(shared, &method, &segments, body, idempotency_key).await,
     };
     if status == 204 {
@@ -649,4 +690,152 @@ async fn create(shared: &Shared, body: &Value, idempotency_key: Option<String>) 
     }
     let queued = machine.get("state").and_then(Value::as_str) == Some("queued");
     (if queued { 202 } else { 201 }, machine)
+}
+
+/// `/v1/sessions`: a start, a session read and a stop.
+async fn session_call(
+    shared: &Shared,
+    method: &str,
+    segments: &[&str],
+    body: &Value,
+    idempotency_key: Option<String>,
+) -> (u16, Value) {
+    match (method, segments) {
+        ("POST", []) => session_create(shared, body, idempotency_key).await,
+        ("GET", [id]) => session_json(shared, id, true).await,
+        ("POST", [id, "stop"]) => {
+            if let Ok(mut sessions) = shared.sessions.lock()
+                && let Some(record) = sessions.get_mut(*id)
+            {
+                record.state = "stopped";
+            } else {
+                return refusal(404, "not_found", "No such session.");
+            }
+            session_json(shared, id, false).await
+        }
+        _ => refusal(404, "not_found", "No such route."),
+    }
+}
+
+/// A start: the session and its machine. A resend with the same idempotency key answers the same session.
+async fn session_create(shared: &Shared, body: &Value, idempotency_key: Option<String>) -> (u16, Value) {
+    if let Some(key) = &idempotency_key
+        && let Some(id) = shared.session_keys.lock().ok().and_then(|k| k.get(key).cloned())
+    {
+        return session_json(shared, &id, false).await;
+    }
+    let prompt = body
+        .get("prompt")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    if prompt.is_empty() {
+        return refusal(400, "invalid_prompt", "prompt is 1 to 100000 characters");
+    }
+    let repo = body
+        .get("repo")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|repo| !repo.is_empty())
+        .map(String::from);
+    if body.get("projectId").is_some_and(|project| !project.is_null()) {
+        // The fake has no projects, as a Gateway with projects off.
+        return refusal(
+            400,
+            "project_id_unsupported",
+            "projectId needs projects, which are off here; send repo as GitHub owner/name",
+        );
+    }
+    let agent = body
+        .get("agent")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if agent.is_empty() {
+        return refusal(400, "invalid_agent", "agent is claude, codex or another known agent");
+    }
+    let title = body
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map(String::from);
+    let n = shared.next.fetch_add(1, Ordering::SeqCst);
+    let id = format!("cs_{n:040x}");
+    let machine = json!({ "sessionId": id, "title": title });
+    let (status, made) = create(shared, &machine, None).await;
+    if status != 201 && status != 202 {
+        return (status, made);
+    }
+    let machine = made["id"].as_str().unwrap_or_default().to_string();
+    if let Ok(mut sessions) = shared.sessions.lock() {
+        sessions.insert(
+            id.clone(),
+            SessionRecord {
+                machine,
+                repo,
+                agent,
+                title,
+                state: "starting",
+                thread: None,
+            },
+        );
+    }
+    if let Some(key) = idempotency_key
+        && let Ok(mut keys) = shared.session_keys.lock()
+    {
+        keys.insert(key, id.clone());
+    }
+    session_json(shared, &id, false).await
+}
+
+/// A session as Gateway answers it: its state, its machine and its thread. A read names the thread at the first one,
+/// as Gateway names one once its host started the agent; the start's own answer has none yet.
+async fn session_json(shared: &Shared, id: &str, read: bool) -> (u16, Value) {
+    let Some((machine, repo, agent, title, state, thread)) = shared.sessions.lock().ok().and_then(|sessions| {
+        sessions.get(id).map(|record| {
+            (
+                record.machine.clone(),
+                record.repo.clone(),
+                record.agent.clone(),
+                record.title.clone(),
+                record.state,
+                record.thread.clone(),
+            )
+        })
+    }) else {
+        return refusal(404, "not_found", "No such session.");
+    };
+    let thread = match thread {
+        Some(thread) => Some(thread),
+        None if !read => None,
+        None => {
+            let n = shared.next.fetch_add(1, Ordering::SeqCst);
+            let thread = format!("t_{n:040x}");
+            if let Ok(mut sessions) = shared.sessions.lock()
+                && let Some(record) = sessions.get_mut(id)
+            {
+                record.thread = Some(thread.clone());
+            }
+            Some(thread)
+        }
+    };
+    let (status, machine) = machine_json(shared, &machine).await;
+    (
+        200,
+        json!({
+            "id": id,
+            "state": state,
+            "title": title,
+            "error": null,
+            "repo": repo,
+            "agent": agent,
+            "model": null,
+            "payer": "nexus",
+            "threadId": thread,
+            "location": "cloud",
+            "machine": (status == 200).then_some(machine),
+            "startedBy": { "kind": "person", "id": "u_fake" },
+        }),
+    )
 }
