@@ -289,7 +289,7 @@ impl Harness for Opencode {
     }
 
     fn syncs(&self) -> bool {
-        false
+        true
     }
 
     fn mode_settings(&self, mode: PermissionMode, run: &RunFacts) -> ModeSettings {
