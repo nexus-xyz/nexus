@@ -93,7 +93,10 @@ pub fn new_thread(claim: &Value, orchestration: bool) -> std::result::Result<New
         provider: None,
         text: claim["prompt"].as_str().unwrap_or_default().to_string(),
         images: vec![],
-        worktree: workbench["worktree"].as_bool().unwrap_or(false).then(NewWorktree::default),
+        worktree: workbench["worktree"]
+            .as_bool()
+            .unwrap_or(false)
+            .then(NewWorktree::default),
         parent: None,
         orchestration,
     })
@@ -139,7 +142,9 @@ impl Workbench {
         self.tend_held_runs(&gateway).await;
         for _ in 0..CLAIMS_PER_TICK {
             match gateway.post(CLAIM, json!({})).await {
-                Ok(claim) if claim.is_object() && claim.get("token").is_some() => self.start_local_run(&gateway, &claim).await,
+                Ok(claim) if claim.is_object() && claim.get("token").is_some() => {
+                    self.start_local_run(&gateway, &claim).await
+                }
                 Ok(_) => break,
                 Err(error) => {
                     eprintln!("nexus-workbench: local bots: claim: {error}");
@@ -173,7 +178,11 @@ impl Workbench {
                     forget(&run_id);
                     answer
                 }
-                None => gateway.post(&run_path(&run_id, "renew"), json!({ "token": run.token })).await,
+                None => {
+                    gateway
+                        .post(&run_path(&run_id, "renew"), json!({ "token": run.token }))
+                        .await
+                }
             };
             if let Err(error) = answer {
                 // A lost lease (the run ended or lapsed) is final: stop holding it.
@@ -202,7 +211,10 @@ impl Workbench {
         if let Err(why) = self.project(&new.project_id) {
             return fail(format!("its project is not on this computer: {why}")).await;
         }
-        if let Err(error) = gateway.post(&run_path(&run_id, "begin"), json!({ "token": token })).await {
+        if let Err(error) = gateway
+            .post(&run_path(&run_id, "begin"), json!({ "token": token }))
+            .await
+        {
             eprintln!("nexus-workbench: local bot run {run_id}: begin: {error}");
             return;
         }
@@ -280,7 +292,12 @@ mod tests {
 
     #[test]
     fn agents_round_trip_through_gateway_names() {
-        for agent in [SessionAgent::Claude, SessionAgent::Codex, SessionAgent::Nexus, SessionAgent::Antigravity] {
+        for agent in [
+            SessionAgent::Claude,
+            SessionAgent::Codex,
+            SessionAgent::Nexus,
+            SessionAgent::Antigravity,
+        ] {
             assert_eq!(agent_of(agent_id(agent)), Some(agent));
         }
         assert_eq!(agent_of("nope"), None);
@@ -303,7 +320,12 @@ mod tests {
         };
         assert_eq!(first_turn(&[text("working")]), None);
         assert_eq!(
-            first_turn(&[text("a"), text("done\nOUTCOME: all green"), end(TurnStatus::Completed), text("later")]),
+            first_turn(&[
+                text("a"),
+                text("done\nOUTCOME: all green"),
+                end(TurnStatus::Completed),
+                text("later")
+            ]),
             Some((true, Some("done\nOUTCOME: all green".into())))
         );
         assert_eq!(first_turn(&[end(TurnStatus::Error)]), Some((false, None)));
