@@ -269,7 +269,7 @@ impl AppRelay {
         lock(&self.waiting).insert(relayed.id, waiter);
         self.hub.push(WINDOW_EVENT, &relayed.payload());
         // The app waits up to `WAIT` for its window; a little longer here, so its own answer wins.
-        let reply = answer.recv_timeout(window::WAIT + Duration::from_secs(5));
+        let reply = answer.recv_timeout(relayed.call.command.wait() + Duration::from_secs(5));
         lock(&self.waiting).remove(&relayed.id);
         reply.map_or_else(|_| Err(window::unavailable()), window::from_reply)
     }

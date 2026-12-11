@@ -6393,6 +6393,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "iana-time-zone",
  "nexus-agent-memory",
  "nexus-agents",
  "nexus-client",

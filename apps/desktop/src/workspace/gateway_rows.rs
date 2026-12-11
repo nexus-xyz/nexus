@@ -69,6 +69,27 @@ pub(super) fn local_tag(palette: Palette) -> AnyElement {
         .into_any_element()
 }
 
+/// "Deleted from Acme" on a folder's row under "On this computer", once its Gateway project left (design A1). Quiet:
+/// the notice said it once; the tag keeps saying why the row moved.
+pub(super) fn left_tag(text: String, palette: Palette) -> AnyElement {
+    h_flex()
+        .id("project-left-tag")
+        .debug_selector(|| "project-left-tag".into())
+        .flex_none()
+        .gap(px(4.))
+        .items_center()
+        .px(px(6.))
+        .h(px(18.))
+        .rounded_full()
+        .border_1()
+        .border_color(palette.border)
+        .text_size(px(11.))
+        .text_color(palette.faint)
+        .child(glyph(Lucide::CloudOff, palette.faint).size(px(12.)))
+        .child(text)
+        .into_any_element()
+}
+
 /// "Offline · Last updated 10:42" under Projects, while the list is the saved one and the Gateway can't be reached.
 pub(super) fn offline_line(mode: &ProjectsMode, palette: Palette) -> Option<AnyElement> {
     if !mode.offline() {
@@ -155,6 +176,45 @@ pub(super) fn name(lead: &CodeProject, renaming: Option<&ProjectRenaming>) -> An
     }
 }
 
+/// Why Delete project… is off for someone who isn't the project's admin.
+pub(super) const DELETE_ADMIN_ONLY: &str = "Only a project admin can delete it.";
+
+/// Delete project…, in the danger hue. Off while `offline` or unless `can_delete`, with why in its tooltip.
+fn delete_row(offline: bool, can_delete: bool, delete: OnClick, palette: Palette) -> Stateful<Div> {
+    let label = tr("Delete project…");
+    let off = if offline {
+        Some(OFFLINE_REASON)
+    } else if !can_delete {
+        Some(DELETE_ADMIN_ONLY)
+    } else {
+        None
+    };
+    match off {
+        Some(why) => {
+            super::sidebar::menu_row_with_icon_color("project-delete-gateway", Lucide::Trash, label, palette.icon)
+                .debug_selector(|| "project-delete-gateway-off".into())
+                .opacity(0.4)
+                .cursor_default()
+                .tooltip(move |window, cx| Tooltip::new(tr(why)).build(window, cx))
+                .on_click(|_, _, cx| cx.stop_propagation())
+        }
+        None => super::sidebar::menu_row_with_icon_color(
+            "project-delete-gateway",
+            Lucide::Trash,
+            label,
+            palette.destructive,
+        )
+        .debug_selector(|| "project-delete-gateway".into())
+        .text_color(palette.destructive)
+        .cursor_pointer()
+        .hover(|style| super::menu_item_hover(style, palette))
+        .on_click(move |event, window, cx| {
+            cx.stop_propagation();
+            delete(event, window, cx);
+        }),
+    }
+}
+
 /// What a Gateway project's menu rows do. Pin and Hide are this computer's; Rename goes to the Gateway.
 pub(super) struct MenuActions {
     /// New section: this computer's, so it works offline too (`sidebar_sections.rs`).
@@ -162,6 +222,10 @@ pub(super) struct MenuActions {
     pub pin: OnClick,
     pub hide: OnClick,
     pub rename: OnClick,
+    /// Delete project…: asks first (`gateway_project_delete.rs`).
+    pub delete: OnClick,
+    /// The person is the project's admin: only an admin can delete it.
+    pub can_delete: bool,
     pub close: Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>,
 }
 
@@ -179,6 +243,8 @@ pub(super) fn project_actions(
         pin,
         hide,
         rename,
+        delete,
+        can_delete,
         close,
     } = actions;
     // First, over a line, as in a Code project's menu (board M4).
@@ -214,6 +280,8 @@ pub(super) fn project_actions(
             rename(event, window, cx);
         })
     };
+    // Last, under a line, in the danger hue (design D1). Off offline and for a member, with why.
+    let delete = delete_row(offline, can_delete, delete, palette);
     div().absolute().right_0().top(px(ROW)).child(
         deferred(
             anchored()
@@ -229,7 +297,9 @@ pub(super) fn project_actions(
                         .child(pin)
                         .child(hide)
                         .child(rename)
-                        .children(cloud),
+                        .children(cloud)
+                        .child(super::code_dock::menu_divider(palette))
+                        .child(delete),
                 ),
         )
         .with_priority(1),
