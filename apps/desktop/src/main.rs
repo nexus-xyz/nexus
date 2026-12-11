@@ -31,8 +31,9 @@ mod pages;
 mod panel;
 mod path_notices;
 pub(crate) use nexus_desktop_sessions::pr_watch;
-mod prefs;
+// The global shortcuts and the login item (`crates/nexus-desktop-services/src/prefs.rs`).
 pub(crate) use nexus_desktop_sessions::pull_page;
+pub(crate) use services::prefs;
 mod record;
 // Rich Markdown in a web view (`crates/nexus-desktop-rich-text`), at its old `crate::rich_text` path.
 pub(crate) use nexus_desktop_rich_text as rich_text;
@@ -381,7 +382,7 @@ fn main() {
         // What the Mac chat bar takes from the windows, before the shortcut that opens it.
         chat_bar::install(windows::chat_bar_host(), cx);
         // The global shortcuts and the login item (`prefs.rs`).
-        prefs::start(cx);
+        prefs::start(cx, shortcut_pressed);
         keep_awake::start(cx, || machines::get().holds());
         // Sign-out revokes this computer's notification device first, while the token still works.
         gateway::set_before_sign_out(|url, client| Box::pin(path_notices::sign_out(url, client)));
@@ -662,5 +663,14 @@ mod tests {
                 .any(|line| line == format!("StartupWMClass={}", app_id::DEFAULT))
         );
         assert_eq!(env!("CARGO_BIN_NAME"), app_id::DEFAULT);
+    }
+}
+
+/// A global shortcut's press (`prefs::start`). The Mac chat bar takes the panel's shortcut while it is on (`chat_bar`).
+fn shortcut_pressed(cx: &mut gpui_kit::App, slot: nexus_desktop_core::prefs::Slot) {
+    match slot {
+        nexus_desktop_core::prefs::Slot::Panel if chat_bar::enabled() => chat_bar::toggle(cx),
+        nexus_desktop_core::prefs::Slot::Panel => panel::toggle(cx),
+        nexus_desktop_core::prefs::Slot::Record => record::toggle(cx),
     }
 }
