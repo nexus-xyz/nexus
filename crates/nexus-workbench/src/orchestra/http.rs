@@ -428,11 +428,10 @@ async fn answer(checked: Checked) -> Response<Body> {
         "tools/list" => {
             grant.tools_discovered.store(true, Ordering::Release);
             let steers_mid_turn = grant.toolsets.terminal
-                && workbench.record(&caller).ok().is_some_and(|record| {
-                    crate::harness::harness(record.summary.agent)
-                        .session_features()
-                        .steers_mid_turn
-                });
+                && workbench
+                    .record(&caller)
+                    .ok()
+                    .is_some_and(|record| workbench.live_steering(&caller, record.summary.agent));
             let listed = super::definitions(grant.toolsets, steers_mid_turn, workbench.config().subsession_agents);
             json_response(&rpc_result(&id, json!({ "tools": listed })))
         }

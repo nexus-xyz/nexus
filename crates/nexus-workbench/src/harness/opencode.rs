@@ -50,6 +50,7 @@ static APP_HTTP: crate::acp::AppHttp = crate::acp::AppHttp {
 };
 
 pub(crate) const ACP_PROFILE: Profile = Profile {
+    steering: crate::acp::Steering::Extension,
     name: Cow::Borrowed("OpenCode"),
     sign_in: None,
     subscription_auth: None,
@@ -237,7 +238,7 @@ impl Harness for Opencode {
             cursor_starts_turn: false,
             local_only: false,
             deny_reason_as_message: false,
-            steers_mid_turn: false,
+            steers_mid_turn: ACP_PROFILE.steering.supports_steering(),
         }
     }
 

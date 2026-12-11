@@ -9,6 +9,9 @@ use crate::linked::inbox::{BATCH, TTL_MS};
 use crate::linked::outbox::MessageEdit;
 use crate::linked::{MAX_KEY, MessageTiming, OrchError};
 
+pub(super) const MID_TURN_CHILD: &str =
+    "A running direct child on Claude Code, Codex, or a supported OpenCode run can read it at its next step.";
+
 pub const SEND: &str = "inbox_send";
 pub const STATUS: &str = "inbox_status";
 pub const EDIT: &str = "inbox_edit";
@@ -59,8 +62,8 @@ pub(super) fn definitions(person_turns: &str) -> Vec<Value> {
             "description": format!(
                 "Sends a message to a subsession this session started, or to another session from list_sessions with \
                  all. It goes to that session's inbox, never to the person's queue. An idle session starts a turn \
-                 with it (status delivered). By default a running direct child on Claude Code or Codex reads it at its next step \
-                 (delivered). Any other busy session gets it when its current turn ends, or when it calls inbox_read \
+                 with it (status delivered). {MID_TURN_CHILD} If it takes the message, the status is delivered. \
+                 Otherwise, a busy session gets it when its current turn ends or when it calls inbox_read \
                  (status pending): never wait for it to be idle, and never retry without the same key or use another \
                  channel. A message nobody takes within {hours} hours expires, and this session gets a notice. Its \
                  answer arrives as a message: end your turn. Parallel sends from the same parent can arrive \

@@ -3268,6 +3268,19 @@ impl Machine for GpuiMachine {
             }
         })
     }
+
+    fn subscriptions_check(&self) -> BoxFuture<'static, Result<bool, String>> {
+        Box::pin(subscription_check(self.host.client()))
+    }
+}
+
+/// The organization's subscription policy, or why it could not be read. A rate limit or a failed read is not a
+/// denial, so it is an error and never reads as plans turned off. Signed out, there is no policy: false, as before.
+async fn subscription_check(client: Option<Client>) -> Result<bool, String> {
+    match client {
+        Some(client) => subscriptions_allowed(&client).await,
+        None => Ok(false),
+    }
 }
 
 /// An agent on this computer: where it is and its version, its models not read yet.
@@ -3607,6 +3620,20 @@ pub mod tests {
     use nexus_client::agent_entries::Agent as ClientAgent;
 
     mod sign_in;
+
+    #[tokio::test]
+    async fn a_failed_subscription_check_is_an_error_and_not_plans_turned_off() {
+        // A port that is reserved and not listening: the check cannot reach Gateway.
+        let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+        socket.bind("127.0.0.1:0".parse().expect("address")).expect("bind");
+        let url = format!("http://{}", socket.local_addr().expect("addr"));
+        let client = Client::new(nexus_client::ClientOptions::new(&url));
+        let error = subscription_check(Some(client))
+            .await
+            .expect_err("a failed read is not the policy");
+        assert!(error.contains("Could not check subscription access"), "{error}");
+        assert_eq!(subscription_check(None).await, Ok(false));
+    }
 
     /// Production's answer lists no OpenCode row, so the built-in entry marks its Gateway route unavailable. OpenCode
     /// still runs on the budget through the provider Nexus injects, so the budget pays, never "no key yet".

@@ -1876,3 +1876,28 @@ fn opencode_says_a_gateway_refusal_is_not_its_own_sign_in() {
     own.model = Some("anthropic/claude-sonnet-5.5".into());
     assert!(own.sign_in("Authentication required").contains("opencode auth login"));
 }
+
+fn prompt_reply(acp: &mut Driver, prompt: &Value, stop: &str) -> Vec<Out> {
+    acp.read(&json!({"jsonrpc":"2.0","id":prompt["id"],"result":{"stopReason":stop}}).to_string())
+}
+
+#[test]
+fn antigravity_composer_steer_keeps_its_queued_turn() {
+    let mut acp = antigravity(&start());
+    opened(&mut acp);
+    let first = sent(&acp.say(Say::User {
+        text: "Work".into(),
+        images: Vec::new(),
+    }));
+    assert_eq!(
+        acp.say(Say::Steer {
+            text: "Follow up".into(),
+            images: Vec::new(),
+            person: true
+        }),
+        [Out::TurnQueued(crate::driver::QueuedTurn::Person)]
+    );
+    let finished = prompt_reply(&mut acp, &first[0], "end_turn");
+    assert!(finished.iter().any(|out| matches!(out, Out::Result { .. })));
+    assert_eq!(sent(&finished)[0]["params"]["prompt"][0]["text"], "Follow up");
+}

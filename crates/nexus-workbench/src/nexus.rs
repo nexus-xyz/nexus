@@ -461,6 +461,7 @@ impl Protocol for Driver {
             }]
         };
         match say {
+            Say::LinkedSteer { seq, .. } => vec![Out::LinkedSteer { seq, taken: false }],
             Say::Steer { text, images, person } if self.running => {
                 let queued = crate::driver::QueuedTurn::steer(person, &text);
                 self.waiting.push((text, images));

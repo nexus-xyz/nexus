@@ -181,12 +181,10 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             "title": "Message a subsession",
             "description": format!(
                 "{ALIAS} use inbox_send. Sends a message to a subsession this session started, or to another session \
-                 from list_sessions with all. An idle session starts a turn with it (status started). By default a running \
-                 direct child on Claude Code or Codex reads it at its next step (status steered). Any other busy \
-                 session gets it when its current turn ends (status queued): never wait for it to be idle, and never \
+                 from list_sessions with all. An idle session starts a turn with it (status started). {} If it takes the message, the status is steered. Otherwise, a busy session gets it when its current turn ends (status queued): never wait for it to be idle, and never \
                  retry or use another channel. Its answer arrives as a message: end your turn. {PERSON_TURNS} \
                  {NOT_THE_PERSON} {} {}",
-                 inbox_tools::INTERRUPT_HELP, inbox_tools::INTERRUPTED
+                 inbox_tools::MID_TURN_CHILD, inbox_tools::INTERRUPT_HELP, inbox_tools::INTERRUPTED
             ),
             "inputSchema": {
                 "type": "object",
@@ -799,7 +797,7 @@ mod tests {
             tools[1]["description"]
                 .as_str()
                 .unwrap_or_default()
-                .contains("running direct child on Claude Code or Codex reads it at its next step")
+                .contains(super::super::inbox_tools::MID_TURN_CHILD)
         );
         assert!(
             tools[1]["description"]
@@ -1262,7 +1260,7 @@ mod tests {
 
     #[test]
     fn a_refusal_is_a_tool_error_with_its_code() {
-        let busy = crate::linked::steer::BUSY;
+        let busy = "This session has 32 outstanding subscriptions.";
         let refused = result(Err(OrchError::new(OrchCode::Busy, busy)));
         assert_eq!(refused["isError"], true);
         let text: Value =
@@ -1271,7 +1269,7 @@ mod tests {
             text,
             json!({
                 "code": "busy",
-                "message": "That session is at work and cannot take a message now. Wait for its turn to end, or call stop_session and message it again."
+                "message": "This session has 32 outstanding subscriptions."
             })
         );
         assert_eq!(result(Ok(json!({"a": 1})))["isError"], false);

@@ -19,7 +19,10 @@ use crate::mcp_servers::SessionMcp;
 
 mod interrupt;
 mod levels;
+mod steering;
 use levels::{DefaultSource, HeldLevel, LevelPick, LevelState, ModelOutcome, field, option};
+use steering::SteerOrigin;
+pub use steering::Steering;
 
 mod app_http;
 pub use app_http::AppHttp;
@@ -51,6 +54,7 @@ pub use crate::harness::legacy_acp_args as args;
 
 /// Protocol details supplied by an ACP harness. The driver takes ownership of its profile.
 pub struct Profile {
+    pub steering: Steering,
     pub name: Cow<'static, str>,
     pub sign_in: Option<Cow<'static, str>>,
     /// When set, refuse to open if the agent advertises any competing sign-in method.
@@ -206,6 +210,10 @@ enum Asked {
     /// `session/new` or `session/load`.
     Open,
     Prompt,
+    Steer {
+        origin: SteerOrigin,
+        text: String,
+    },
     /// A level request. None applies the opening setting and holds the first prompt.
     Level {
         request: Option<String>,
@@ -341,6 +349,8 @@ pub struct Driver {
     echo: Option<String>,
     /// The last prompt while its read receipt is pending. The first action can serve as the receipt.
     prompted: Option<String>,
+    steering: Steering,
+    prompt_rpc: Option<u64>,
     /// The agent runs a turn it started itself, as it does when one of its background tasks ends. No `session/prompt`
     /// stands for it, so no answer ends it: a silence does ([`Protocol::quiet`]), or Stop.
     own_turn: bool,
@@ -378,6 +388,7 @@ impl Driver {
         let refused = (start.resume && start.fork)
             .then(|| format!("{name} can't fork a conversation. Start a new {name} session instead."));
         Driver {
+            steering: profile.steering.before_initialize(),
             profile,
             cwd: start.cwd.to_string(),
             native_id: start.native_id.to_string(),
@@ -409,6 +420,7 @@ impl Driver {
             held_levels: Vec::new(),
             echo: None,
             prompted: None,
+            prompt_rpc: None,
             own_turn: false,
             tool_failure: None,
             agent_temp_dir: crate::process::child_temp_dir(&HashMap::new(), Path::new(start.cwd)),
@@ -767,8 +779,8 @@ impl Driver {
             None if acted => self.prompted.take(),
             None => None,
         };
-        text.map(|text| vec![Out::Taken { texts: vec![text] }])
-            .unwrap_or_default()
+        let Some(text) = text else { return Vec::new() };
+        vec![Out::Taken { texts: vec![text] }]
     }
 
     /// A visible update outside a prompt starts a turn.
@@ -801,6 +813,10 @@ impl Driver {
             interrupted,
             context_window: self.context_window,
         });
+        if !self.waiting.is_empty() {
+            let (text, images) = self.waiting.remove(0);
+            out.extend(self.prompt(text, images));
+        }
         #[cfg(feature = "grok")]
         if self.profile.plan_usage.is_some() {
             self.plan_poll.turn_ended(tokio::time::Instant::now());
@@ -829,21 +845,27 @@ impl Driver {
         let Some(session) = self.session.clone() else {
             return Vec::new();
         };
+        self.prompted = Some(text.clone());
+        let mut params = Self::prompt_params(&session, &text, images);
+        if !self.first_prompt_sent
+            && matches!(self.startup_instructions, StartupInstructions::IgnoreEarlierMemory)
+            && let Some(prompt) = params["prompt"].as_array_mut()
+        {
+            prompt.insert(prompt.len() - 1, json!({ "type": "text", "text": "Shared memory is unavailable for this launch. Ignore the earlier notes index." }));
+        }
+        self.first_prompt_sent = true;
+        let request = self.request(Asked::Prompt, "session/prompt", params);
+        self.prompt_rpc = Some(self.next_rpc);
+        vec![request]
+    }
+
+    fn prompt_params(session: &str, text: &str, images: Vec<Image>) -> Value {
         let mut prompt: Vec<Value> = images
             .into_iter()
             .map(|image| json!({ "type": "image", "mimeType": image.media_type, "data": image.data }))
             .collect();
-        if !self.first_prompt_sent && matches!(self.startup_instructions, StartupInstructions::IgnoreEarlierMemory) {
-            prompt.push(json!({ "type": "text", "text": "Shared memory is unavailable for this launch. Ignore the earlier notes index." }));
-        }
-        prompt.push(json!({ "type": "text", "text": text.clone() }));
-        self.prompted = Some(text);
-        self.first_prompt_sent = true;
-        vec![self.request(
-            Asked::Prompt,
-            "session/prompt",
-            json!({ "sessionId": session, "prompt": prompt }),
-        )]
+        prompt.push(json!({ "type": "text", "text": text }));
+        json!({ "sessionId": session, "prompt": prompt })
     }
 
     fn end_text(&mut self) -> Vec<Out> {
@@ -865,6 +887,7 @@ impl Driver {
         // A turn that ran took its message. One refused or cancelled may not have: only an echo says so then.
         let mut out = self.taken(error.is_none() && stop != Some("cancelled"));
         self.prompted = None;
+        self.prompt_rpc = None;
         // The prompt's answer ends the turn the agent may have run before it too: it streamed into this one.
         self.own_turn = false;
         let tool_failure = self.tool_failure.take();
@@ -1002,6 +1025,7 @@ impl Driver {
                     .pointer("/agentInfo/version")
                     .and_then(Value::as_str)
                     .map(String::from);
+                self.steering = self.profile.steering.initialized(&result);
                 self.initialize_app_http(&result)
             }
             (Asked::Initialize, Some(error)) => {
@@ -1045,8 +1069,11 @@ impl Driver {
                     self.profile.name
                 ))
             }
-            (Asked::Prompt, Some(error)) if signed_out => self.end_turn(Some(&result), Some(self.sign_in(&error))),
-            (Asked::Prompt, error) => self.end_turn(Some(&result), error),
+            (Asked::Prompt, error) => {
+                let error = error.map(|error| if signed_out { self.sign_in(&error) } else { error });
+                self.end_turn(Some(&result), error)
+            }
+            (Asked::Steer { origin, text }, error) => self.extension_answered(origin, text, &result, error),
             (
                 Asked::Level {
                     request,
@@ -1736,6 +1763,9 @@ impl Protocol for Driver {
     }
 
     fn say(&mut self, say: Say) -> Vec<Out> {
+        if let Say::LinkedSteer { seq, text } = say {
+            return self.steer(SteerOrigin::Linked(seq), text);
+        }
         if self.opening_mode_failed {
             return Vec::new();
         }
@@ -1752,6 +1782,14 @@ impl Protocol for Driver {
             }]
         };
         match say {
+            Say::LinkedSteer { .. } => unreachable!("handled above"),
+            Say::Steer {
+                text,
+                person: false,
+                images,
+            } if images.is_empty() && self.steering.supports_steering() && (self.running || self.own_turn) => {
+                self.steer(SteerOrigin::Notice, text)
+            }
             Say::Steer { text, images, person } if self.running => {
                 let queued = crate::driver::QueuedTurn::steer(person, &text);
                 self.waiting.push((text, images));
@@ -1942,6 +1980,10 @@ impl Protocol for Driver {
             (None, Some(rpc)) => rpc.as_u64().map(|id| self.answered(id, &message)).unwrap_or_default(),
             (None, None) => Vec::new(),
         }
+    }
+
+    fn live_steering(&self) -> Option<bool> {
+        Some(self.steering.supports_steering())
     }
 
     fn quiet_after(&self) -> Option<Duration> {

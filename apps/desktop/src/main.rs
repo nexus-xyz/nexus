@@ -26,14 +26,14 @@ pub(crate) use nexus_desktop_gateway as gateway;
 pub(crate) use nexus_desktop_keep_awake as keep_awake;
 pub(crate) use nexus_desktop_sessions::machines;
 mod onboarding;
-pub(crate) use nexus_desktop_sessions::outside;
-mod pages;
+// The native pages: Settings, Overview, Usage and the pull request page (`crates/nexus-desktop-pages`).
+pub(crate) use nexus_desktop_pages as pages;
 mod panel;
 mod path_notices;
 pub(crate) use nexus_desktop_sessions::pr_watch;
-// The global shortcuts and the login item (`crates/nexus-desktop-services/src/prefs.rs`).
 pub(crate) use nexus_desktop_sessions::pull_badge;
 pub(crate) use nexus_desktop_sessions::pull_page;
+// The global shortcuts and the login item (`crates/nexus-desktop-services/src/prefs.rs`).
 pub(crate) use services::prefs;
 mod record;
 // Rich Markdown in a web view (`crates/nexus-desktop-rich-text`), at its old `crate::rich_text` path.
@@ -59,7 +59,7 @@ pub(crate) use nexus_desktop_services as services;
 pub(crate) use nexus_desktop_ui as ui;
 // Old module paths (`crate::wakeups`, `super::tokens`, ...) keep working through these re-exports.
 #[rustfmt::skip]
-pub(crate) use services::{app_id, artifact_refs, attachments, canon_keys, canon_preview, catalog, channel, computer_name, connectivity, connector_gap, crash, desktop_settings, dictation, docs, feedback, http, keychain, launch, layout_dump, library, links, live_fields, local_providers_opt_in, local_store, logging, managed, mcp, measure, microphones, model, notify, outbox, owner, paths, redact, revoked, settings, single_instance, sounds, stream, ui_thread, update_recovery, updates, vault_device, wakeups, watchdog};
+pub(crate) use services::{app_id, artifact_refs, attachments, canon_keys, canon_preview, catalog, channel, connectivity, connector_gap, crash, desktop_settings, dictation, docs, feedback, http, keychain, launch, layout_dump, library, links, live_fields, local_providers_opt_in, local_store, logging, managed, mcp, measure, microphones, model, notify, outbox, owner, paths, redact, revoked, settings, single_instance, stream, ui_thread, update_recovery, updates, vault_device, wakeups, watchdog};
 pub(crate) use code_run::secret_request;
 #[allow(unused_imports)]
 pub(crate) use models::{agent, inbox, plan_book, project_create, project_import, project_store, projects_mode};

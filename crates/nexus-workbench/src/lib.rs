@@ -832,6 +832,12 @@ enum TurnPhase {
     ResultReady,
 }
 
+#[derive(PartialEq, Eq)]
+enum SteerSource {
+    Person,
+    Linked,
+}
+
 struct Turn {
     id: String,
     phase: TurnPhase,
@@ -1004,7 +1010,8 @@ struct LiveState {
     /// event's number and its text.
     unread: VecDeque<(i64, String)>,
     /// Follow-ups sent into the active turn without a read receipt yet.
-    steering: HashSet<i64>,
+    steering: HashMap<i64, SteerSource>,
+    linked_steers: HashMap<i64, linked::steer::PendingSteer>,
     /// The run's clean-up began (`finish`, or a failed launch): it takes no more messages, and leaves
     /// [`Inner::live`] once it has written its last event. A message sent meanwhile waits for it.
     done: bool,
@@ -4966,9 +4973,16 @@ impl Workbench {
 
     /// Sends the line numbered `seq` and handles its output. None when the run stopped before the send.
     fn say(&self, thread_id: &str, live: &Live, seq: Option<i64>, say: Say) -> Option<Result<()>> {
+        let linked_seq = match &say {
+            Say::LinkedSteer { seq, .. } => Some(*seq),
+            _ => None,
+        };
         let opens_turn = matches!(say, Say::User { .. } | Say::Compact { .. });
         let mut started = None;
-        let (_, outs) = live.tell_if(say, |state, _| {
+        let sent = live.tell_if(say, |state, _| {
+            if let Some(seq) = linked_seq {
+                return state.linked_steer_current(seq) && self.message_refusal(thread_id).is_none();
+            }
             if state.done || state.stop.is_some() {
                 return false;
             }
@@ -4984,7 +4998,12 @@ impl Workbench {
                 }
             }
             true
-        })?;
+        });
+        let outs = match (sent, linked_seq) {
+            (Some((_, outs)), _) => outs,
+            (None, Some(seq)) => vec![Out::LinkedSteer { seq, taken: false }],
+            (None, None) => return None,
+        };
         let result = self.outs(thread_id, live, outs);
         if let Some(id) = started {
             linked::child_interrupt::interrupt_released(self, thread_id, live, &id);
@@ -5128,17 +5147,21 @@ impl Workbench {
             if !person && matches!(say, Some(Say::Steer { .. })) && state.blocks_linked_steer() {
                 return Ok(false);
             }
-            let notice_holds = state.steered_notices.holds();
-            let park_message = person && seq.is_some() && notice_holds;
-            let has_open_turn = !state.turns.is_empty() && !state.paused;
-            let continues_notice = matches!(cause, TurnCause::Notice(_)) && notice_holds && !has_open_turn;
-            let automatic = matches!(cause, TurnCause::Own | TurnCause::QueuedNotice(_));
-            let first = !park_message && !continues_notice && (state.turns.is_empty() || (state.paused && automatic));
-            // Explicit input waits behind the notice. More notices can still reach the agent.
-            let steerable = !state.paused && !park_message;
+            let steered_notices::Admission {
+                park_message,
+                has_open_turn,
+                continues_notice,
+                first,
+                steerable,
+            } = steered_notices::admission(&state, person && seq.is_some(), cause);
             // The person's queue holds only the person's messages. Another session's waits in the inbox
             // (`linked::inbox`), so no queue control of the person's can send, edit or reorder it.
-            let joins_turn = steerable && matches!(say, Some(Say::Steer { .. }));
+            if let Some(Say::LinkedSteer { seq, .. }) = &say
+                && !state.linked_steer_current(*seq)
+            {
+                return Ok(false);
+            }
+            let joins_turn = steerable && matches!(say, Some(Say::Steer { .. } | Say::LinkedSteer { .. }));
             if !first && !person && seq.is_some() && say.is_some() && !joins_turn {
                 debug_assert!(
                     !matches!(say, Some(Say::User { .. })),
@@ -5158,6 +5181,10 @@ impl Workbench {
                 cleared_halt = self.person_turn_begins(thread_id);
             }
             match (first, person, seq, say) {
+                (_, _, seq, Some(say @ Say::LinkedSteer { .. })) => {
+                    let first_in_line = state.line_up(seq, say);
+                    (false, first_in_line, None, None)
+                }
                 (false, person, Some(seq), Some(Say::Steer { text, images, .. })) if steerable => {
                     if person {
                         cleared_halt = self.person_turn_begins(thread_id);
@@ -5167,7 +5194,12 @@ impl Workbench {
                         turn.watch_turn = false;
                         turn.spontaneous = false;
                     }
-                    state.steering.insert(seq);
+                    let source = if person {
+                        SteerSource::Person
+                    } else {
+                        SteerSource::Linked
+                    };
+                    state.steering.insert(seq, source);
                     let first_in_line = state.line_up(Some(seq), Say::Steer { text, images, person });
                     (false, false, Some((seq, first_in_line)), None)
                 }
@@ -5196,7 +5228,7 @@ impl Workbench {
                     };
                     let (now, held) = if first { (say, None) } else { (None, say) };
                     let notice = matches!(cause, TurnCause::QueuedNotice(_));
-                    let watch_turn = (first || notice) && state.steered_notices.opened(cause);
+                    let watch_turn = (first || notice) && state.steered_notices.opened(cause, &turn_id);
                     let turn = Turn {
                         id: turn_id.clone(),
                         phase,
@@ -5229,6 +5261,9 @@ impl Workbench {
                 }
             }
         };
+        if notice_text.is_some() {
+            self.arm_notice_expiry(thread_id, live);
+        }
         if let Some(seq) = parked
             && let Err(error) = self.append(thread_id, WbEvent::QueueNoticeHold { seq, held: true })
         {
@@ -5311,8 +5346,12 @@ impl Workbench {
                     return result;
                 };
                 // Noted before it goes out, so an echo that comes back at once finds it.
-                if let (Some(seq), Say::User { text, .. } | Say::Steer { text, .. }) = (seq, &mut say) {
-                    if state.spend_notice_pending
+                let linked = matches!(say, Say::LinkedSteer { .. });
+                if let (Some(seq), Say::User { text, .. } | Say::Steer { text, .. } | Say::LinkedSteer { text, .. }) =
+                    (seq, &mut say)
+                {
+                    if !linked
+                        && state.spend_notice_pending
                         && !state
                             .interrupt_after_release
                             .as_ref()
@@ -5489,7 +5528,7 @@ impl Workbench {
             let Some(Say::User { text, images }) = state.turns.remove(at).and_then(|turn| turn.held) else {
                 return Ok(());
             };
-            state.steering.insert(seq);
+            state.steering.insert(seq, SteerSource::Person);
             state.line_up(
                 Some(seq),
                 Say::Steer {
@@ -5510,11 +5549,8 @@ impl Workbench {
         sent
     }
 
-    /// Says `text` to the session's running agent as Nexus's own notice, not the person's message. It joins the turn
-    /// under way where the agent takes a message mid-turn (Claude Code at its next step, Codex as a steer); the other
-    /// agents get it when the turn ends. While no turn runs, it starts one. It is logged as a `Notice`, so the session
-    /// shows it as Nexus's. Its turn is never the person's: it clears no halt, and a halted session refuses it, as it
-    /// refuses a linked session's message (`message_refusal`). An agent that is not running is not started for it.
+    /// Sends the running agent a notice from Nexus. It joins the active turn when supported. Otherwise, it starts
+    /// a turn when the agent is idle. A notice appears as Nexus's and obeys the same halt rules as linked messages.
     ///
     /// A notice the run ends before the agent reads it is dropped: `finish` counts only messages with a `User` event.
     /// Its `Notice` row stays. Readers find some notices by their text, so `text` must not match them: a
@@ -5822,7 +5858,8 @@ impl Workbench {
                 spend_notice_pending: linked::spend::notice_pending(&events),
                 unsent: VecDeque::new(),
                 unread: VecDeque::new(),
-                steering: HashSet::new(),
+                steering: HashMap::new(),
+                linked_steers: HashMap::new(),
                 done: false,
                 cursor: None,
                 capabilities: None,
@@ -6901,7 +6938,11 @@ impl Workbench {
                     self.change(thread_id, |record| due.apply(record))?;
                 }
             }
+            Out::LinkedSteer { seq, taken } => {
+                self.answer_linked_steer(thread_id, live, seq, taken)?;
+            }
             Out::TurnQueued(queued) => self.reserve_turn(thread_id, live, queued)?,
+            Out::NoticeInjected { text } => self.notice_injected(thread_id, live, &text),
             Out::Result {
                 total_cost_usd,
                 duration_ms: _,
@@ -7012,6 +7053,9 @@ impl Workbench {
                         parked,
                     )
                 };
+                if let Some(turn) = &turn {
+                    self.decline_unanswered_steers(thread_id, live, &turn.id);
+                }
                 if cleared_halt {
                     self.arm_live_result_resume(thread_id, live);
                 }
@@ -7217,18 +7261,27 @@ impl Workbench {
                 }
             }
             Out::Taken { texts } => {
-                let read = {
+                let (read, person_steered) = {
                     let mut state = live.state();
                     let LiveState {
                         turns,
                         steered_notices,
                         unread,
                         paused,
+                        linked_steers,
+                        steering,
                         ..
                     } = &mut *state;
                     let turn = if *paused { None } else { turns.front_mut() };
                     let watch_turn = steered_notices.taken(&texts, turn.as_deref());
-                    let read = read_back(unread, &texts);
+                    let mut person_steered = false;
+                    let read = read_back(unread, &texts)
+                        .into_iter()
+                        .map(|seq| {
+                            person_steered |= steering.remove(&seq) == Some(SteerSource::Person);
+                            (seq, linked_steers.contains_key(&seq))
+                        })
+                        .collect::<Vec<_>>();
                     if let Some(turn) = turn {
                         turn.watch_turn |= watch_turn;
                         if !read.is_empty() {
@@ -7236,18 +7289,20 @@ impl Workbench {
                             turn.spontaneous = false;
                         }
                     }
-                    read
+                    (read, person_steered)
                 };
-                let mut steered = false;
-                for seq in read {
-                    steered |= live.state().steering.remove(&seq);
+                for (seq, linked) in read {
+                    // A receipt can arrive before the steer request's reply.
+                    if linked {
+                        self.answer_linked_steer(thread_id, live, seq, true)?;
+                    }
                     self.append_from(thread_id, live, WbEvent::Read { seq })?;
                     self.read_logged(thread_id, seq);
                 }
                 // A message sent into a turn that ended first (the person stopped it, or it had no step left): the
                 // agent answers it in a turn of its own. That turn answers the person, so it begins as theirs, and a
                 // stop's halt does not end it (`linked::halts`). A spend trip still does (`own_turn_begun`).
-                if steered && live.state().turns.is_empty() {
+                if person_steered && live.state().turns.is_empty() {
                     if self.person_turn_begins(thread_id) {
                         self.arm_live_result_resume(thread_id, live);
                     }
@@ -7352,6 +7407,7 @@ impl Workbench {
             state.steered_notices = Default::default();
             // Whoever waits for an answer about a task hears the agent stopped.
             state.task_asks.clear();
+            state.linked_steers.clear();
             let changes = unanswered_changes(&mut state.changes);
             // Messages still in line that no turn stands for ("Send now" ones): the agent never got them either.
             let LiveState {
@@ -7360,11 +7416,16 @@ impl Workbench {
                 steering,
                 ..
             } = &mut *state;
-            let mut unread = std::mem::take(steering);
+            let mut unread: HashSet<_> = std::mem::take(steering)
+                .into_iter()
+                .filter_map(|(seq, source)| (source == SteerSource::Person).then_some(seq))
+                .collect();
             unread.extend(
                 unsent
                     .drain(..)
-                    .filter(|(seq, _)| !turns.iter().any(|t| seq.is_some() && t.seq == *seq))
+                    .filter(|(seq, say)| {
+                        !matches!(say, Say::LinkedSteer { .. }) && !turns.iter().any(|t| seq.is_some() && t.seq == *seq)
+                    })
                     .filter_map(|(seq, _)| seq),
             );
             let lined = unread.len();
