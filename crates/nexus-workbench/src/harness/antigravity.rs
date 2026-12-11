@@ -226,7 +226,11 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     sign_in_help: Cow::Borrowed("Run `agy` in a terminal and sign in with Google"),
     gateway_provider: None,
     app_http: Some(&APP_HTTP),
-    meta: |_, _, tools| json!({ "antigravity": { "systemPrompt": { "append": instructions(tools) } } }),
+    meta: |_, _, tools, memory| {
+        let mut text = instructions(tools);
+        crate::startup_memory::append(&mut text, memory);
+        json!({ "antigravity": { "systemPrompt": { "append": text } } })
+    },
     modes: Some(ModeMapping {
         native: |mode| Some(mode_id(mode)),
         observed: |id| Some(mode_of(id)),
