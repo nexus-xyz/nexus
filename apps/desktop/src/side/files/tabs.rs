@@ -608,7 +608,7 @@ impl Files {
                     .on_click(cx.listener(|this, _, window, cx| {
                         if let Some(file) = this.ide_source(cx) {
                             file.update(cx, |file, cx| file.focus_source(window, cx));
-                            window.dispatch_action(Box::new(crate::workspace::AddSelectionToChat), cx);
+                            window.dispatch_action(Box::new(crate::ui::actions::AddSelectionToChat), cx);
                         }
                     })),
             )

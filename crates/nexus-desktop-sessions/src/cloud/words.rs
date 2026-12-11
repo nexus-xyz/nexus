@@ -246,14 +246,26 @@ pub fn checks_for(agent: SessionAgent) -> &'static [Check] {
     cloud_agent(agent).checks()
 }
 
-/// The steps still to do for `agent`, from this computer's account.
-pub fn missing(agent: SessionAgent, claude: bool, github: bool) -> Vec<Check> {
+/// A new cloud session's start, as the steps it needs depend on it: who pays, and whether it has a repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Start {
+    /// Who pays for the session: only the person's own plan sends its sign-in to the machine.
+    pub via: Via,
+    /// Whether the start has a repository: only then does its machine need GitHub.
+    pub repository: bool,
+}
+
+/// The steps still to do for `agent` at `start`, from this computer's account: the agent's own steps, cut to those
+/// this start uses. The plan's sign-in goes only where the person's own plan runs, and GitHub only when the start has a
+/// repository.
+pub fn missing(agent: SessionAgent, start: Start, claude: bool, github: bool) -> Vec<Check> {
+    let plan = start.via == Via::Subscription && cloud_agent(agent).plan_sign_in().is_some();
     checks_for(agent)
         .iter()
         .copied()
         .filter(|check| match check {
-            Check::Claude => !claude,
-            Check::Github => !github,
+            Check::Claude => plan && !claude,
+            Check::Github => start.repository && !github,
         })
         .collect()
 }

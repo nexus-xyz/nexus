@@ -24,6 +24,7 @@ impl Render for ProjectPage {
             Tab::Members => self.render_members(palette, cx),
             Tab::Setup => self.render_setup(palette, window, cx),
             Tab::Secrets => self.render_secrets(palette, cx),
+            Tab::Instructions => self.render_instructions(palette, window, cx),
         };
         v_flex()
             .id("project-page")
@@ -188,6 +189,12 @@ impl ProjectPage {
             .child(tab("project-tab-members", Lucide::Users, "Members", Tab::Members))
             .child(tab("project-tab-setup", Lucide::Wrench, "Setup", Tab::Setup))
             .child(tab("project-tab-secrets", Lucide::KeyRound, "Secrets", Tab::Secrets))
+            .child(tab(
+                "project-tab-instructions",
+                Lucide::FileText,
+                "Instructions",
+                Tab::Instructions,
+            ))
     }
 }
 

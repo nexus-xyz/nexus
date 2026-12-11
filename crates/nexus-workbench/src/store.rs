@@ -198,6 +198,11 @@ create table if not exists schedules (
   body text not null,
   token text
 );
+create table if not exists local_bot_runs (
+  run_id text primary key,
+  scope text not null,
+  body text not null
+);
 create table if not exists rewound_linked_results (
   thread_id text primary key,
   seq integer not null
@@ -855,6 +860,7 @@ impl Store {
              end;",
         )
         .map_err(sql)?;
+        db.execute_batch(linked_reports::WATCH_TURNS_INDEX).map_err(sql)?;
         db.execute_batch(NAME_INDEX).map_err(sql)?;
         // Older workbenches could archive an idle-reaped session without clearing its mark.
         db.execute(
@@ -1217,6 +1223,46 @@ impl Store {
             .optional()
             .map_err(sql)?;
         Ok(row.and_then(|(scope, body)| Some((scope, serde_json::from_str(&body).ok()?))))
+    }
+
+    /// The local bot runs this app holds in `scope` ([`crate::schedules::local_bots`]), oldest claim first.
+    pub fn held_bot_runs(&self, scope: &str) -> Result<Vec<crate::schedules::local_bots::HeldRun>> {
+        let mut statement = self
+            .db
+            .prepare_cached("select body from local_bot_runs where scope = ?1")
+            .map_err(sql)?;
+        let rows = statement
+            .query_map([scope], |row| row.get::<_, String>(0))
+            .map_err(sql)?;
+        let mut runs: Vec<crate::schedules::local_bots::HeldRun> = rows
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(sql)?
+            .iter()
+            .filter_map(|body| serde_json::from_str(body).ok())
+            .collect();
+        runs.sort_by(|a, b| (a.claimed_at, &a.run_id).cmp(&(b.claimed_at, &b.run_id)));
+        Ok(runs)
+    }
+
+    /// Saves a local bot run this app holds, replacing what was saved for it.
+    pub fn save_held_bot_run(&self, scope: &str, run: &crate::schedules::local_bots::HeldRun) -> Result<()> {
+        let body = serde_json::to_string(run).map_err(sql)?;
+        self.db
+            .execute(
+                "insert into local_bot_runs (run_id, scope, body) values (?1, ?2, ?3)
+                 on conflict (run_id) do update set scope = excluded.scope, body = excluded.body",
+                params![run.run_id, scope, body],
+            )
+            .map_err(sql)?;
+        Ok(())
+    }
+
+    /// Stops holding a local bot run.
+    pub fn forget_held_bot_run(&self, run_id: &str) -> Result<()> {
+        self.db
+            .execute("delete from local_bot_runs where run_id = ?1", [run_id])
+            .map_err(sql)?;
+        Ok(())
     }
 
     /// Saves the schedule; its webhook token stays as it was.
@@ -2847,6 +2893,50 @@ mod tests {
                 "session messages fall back to the full event log: {plan}"
             );
         }
+        for query in [
+            linked_reports::ARMED_PARENTS_WITH_RESULTS,
+            linked_reports::WATCH_CHAIN_AFTER,
+            linked_reports::UNREAD_WATCH_ENDS,
+        ] {
+            let plan = plan(query)?;
+            assert!(
+                plan.contains("SEARCH n USING COVERING INDEX events_watch_turns"),
+                "watch turns fall back to the full event log: {plan}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn armed_parent_discovery_finds_a_completed_watch_after_a_receipt() -> Result<()> {
+        let store = Store::in_memory()?;
+        store.insert_thread(&record("parent", "scope"))?;
+        let mut child = record("child", "scope");
+        child.summary.parent_thread_id = Some("parent".into());
+        child.delivered_seq = 1;
+        store.insert_thread(&child)?;
+        assert!(store.arm_result_resume("parent")?);
+        let reader = store.reader();
+        let end = |id: &str| WbEvent::TurnEnd {
+            turn_id: id.into(),
+            status: crate::event::TurnStatus::Completed,
+            cost_usd: None,
+            duration_ms: 0,
+            error: None,
+            cursor: None,
+        };
+        store.append("child", 1, &end("first"))?;
+        store.append(
+            "child",
+            2,
+            &WbEvent::WatchTurn {
+                turn_id: "watch".into(),
+                chain_after: 0,
+            },
+        )?;
+        assert!(reader.armed_parents_with_results("scope")?.is_empty());
+        store.append("child", 3, &end("watch"))?;
+        assert_eq!(reader.armed_parents_with_results("scope")?, ["parent"]);
         Ok(())
     }
 

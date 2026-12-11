@@ -30,6 +30,21 @@ use nexus_desktop_sessions::cloud::words;
 /// Whether the settings nav opens this page here (true) or in the browser.
 pub const NATIVE: bool = true;
 
+/// The cloud sign-ins as Settings › Cloud last read or changed them: the account the cloud machines answered, for the
+/// views that show what a new cloud session still needs (`Workspace::cloud_ui.account`). Publishing it is what drops a
+/// finished step from the new session's card without a restart.
+pub struct CloudAccountSaved {
+    pub account: CloudAccount,
+}
+
+impl CloudAccountSaved {
+    pub fn publish(account: CloudAccount, cx: &mut App) {
+        cx.set_global(Self { account });
+    }
+}
+
+impl Global for CloudAccountSaved {}
+
 /// The GitHub step's Settings anchor, for a setup line that opens it (`Fix::open_at`).
 pub const GITHUB_ANCHOR: &str = "cloud-github";
 
@@ -222,11 +237,21 @@ fn civil(ms: i64) -> (i64, i64, i64) {
 impl CloudPage {
     fn load(&mut self, cx: &mut Context<Self>) {
         match nexus_desktop_sessions::cloud::get() {
-            Some(cloud) => on_runtime(cx, async move { cloud.account().await }, |this, account, _| {
-                this.account = Some(Ok(account));
+            Some(cloud) => on_runtime(cx, async move { cloud.account().await }, |this, account, cx| {
+                this.account_arrived(Ok(account), cx);
             }),
             None => off_thread(cx, Setup::load, |this, setup, _| this.saved = setup),
         }
+    }
+
+    /// The setup as the cloud machines just answered: the page shows it, and the app hears it
+    /// ([`CloudAccountSaved`]), so the new session's card drops the step the person just finished. An error is not
+    /// published: there is no account to show.
+    fn account_arrived(&mut self, account: Result<CloudAccount, SharedString>, cx: &mut Context<Self>) {
+        if let Ok(account) = &account {
+            CloudAccountSaved::publish(account.clone(), cx);
+        }
+        self.account = Some(account);
     }
 
     /// Try again on a setup that failed to read: the machines are listed again first, so the answer is fresh.
@@ -241,7 +266,7 @@ impl CloudPage {
                 let synced = cloud.sync().await;
                 (synced, cloud.account().await)
             },
-            |this, (synced, account), _| this.account = Some(setup_line::read_again(synced, account)),
+            |this, (synced, account), cx| this.account_arrived(setup_line::read_again(synced, account), cx),
         );
         cx.notify();
     }
@@ -321,12 +346,12 @@ impl CloudPage {
         };
         self.busy = Some(what);
         self.error = None;
-        on_runtime(cx, work(cloud), move |this, done, _| {
+        on_runtime(cx, work(cloud), move |this, done, cx| {
             this.busy = None;
             this.confirm = None;
             match done {
                 Ok(account) => {
-                    this.account = Some(Ok(account));
+                    this.account_arrived(Ok(account), cx);
                     this.replacing = false;
                 }
                 Err(error) => {

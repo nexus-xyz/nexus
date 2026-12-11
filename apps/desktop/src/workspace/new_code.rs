@@ -1424,6 +1424,13 @@ impl Workspace {
             return self.render_plan_chip(usage, palette, cx);
         }
         let UsageParts { mark, text, hint } = usage?;
+        // A pick waits for the session's next turn (`session_accounts.rs`): the gauge still reads the account this turn
+        // runs on, and says where the next one starts.
+        let waiting = if home { None } else { self.waiting_account() };
+        let hint = match &waiting {
+            Some(name) => format!("Moves to {name} at the next turn. {hint}"),
+            None => hint,
+        };
         let open = self.overlay.usage_meter();
         let gauge = h_flex()
             .id("usage-donut")
@@ -1449,6 +1456,12 @@ impl Workspace {
                 |this| this.overlay.usage_meter(),
                 |this, _, cx| this.toggle_usage_meter(cx),
             )
+            .children(waiting.map(|_| {
+                crate::motion::fade_in(
+                    Icon::new(Lucide::Shuffle).size(px(12.)).text_color(palette.muted),
+                    "usage-donut-waiting",
+                )
+            }))
             .child(mark)
             .children(text);
         Some(
@@ -1598,9 +1611,9 @@ impl Workspace {
         }
     }
 
-    /// The "+" of a Gateway group (`gateway_groups.rs`): a session in the copy that answers (`ready`), in the cloud when
-    /// the project is Cloud ready (`cloud_default.rs`). With no copy here and no checked setup, on this computer with
-    /// the offer to clone the project's first repository.
+    /// The "+" of a Gateway group (`gateway_groups.rs`): a session in the project's own copy that answers (`ready`), in
+    /// the cloud when the project is Cloud ready (`cloud_default.rs`). With no copy of its own here and no checked
+    /// setup, the set-up dialog clones every repository into a folder for it (`project_clone_here.rs`).
     pub(super) fn open_new_in_gateway(
         &mut self,
         lead: &crate::code::CodeProject,
@@ -1617,10 +1630,18 @@ impl Workspace {
         if let Some(project) = in_project {
             self.open_new_code(window, cx);
             self.code_form.project = None;
-            let repo = project.repo.clone();
+            let (repo, id, name) = (project.repo.clone(), project.id.clone(), project.name.clone());
             self.enter_project(Some(project), window, cx);
             if !self.cloud_ui.on {
-                self.set_missing(repo, None, window, cx);
+                let summary = self
+                    .org_scope
+                    .projects_mode
+                    .read(cx)
+                    .gateway_projects()
+                    .and_then(|listed| listed.projects.iter().find(|project| project.id == id).cloned());
+                if let Some(summary) = summary {
+                    super::project_clone_here::CloneHere::open(self, &summary, name, repo, window, cx);
+                }
             }
             self.focus_composer(window, cx);
             cx.notify();

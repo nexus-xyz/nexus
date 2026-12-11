@@ -1,7 +1,8 @@
 //! The page buttons and their parts: the control height, the focus ring, the soft lift and the three button kinds
 //! (filled, secondary, quiet). Settings, the command tray and every other page draw their buttons with these.
 
-use gpui_kit::component::h_flex;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -97,4 +98,42 @@ pub fn primary_button(id: impl Into<ElementId>, text: impl Into<SharedString>, p
         .hover(|style| style.opacity(0.9))
         .active(|style| style.opacity(PRESSED))
         .child(text.into())
+}
+
+/// A small icon in the given color, for rows and buttons drawn by hand.
+pub fn glyph(name: impl Into<Icon>, color: Hsla) -> Icon {
+    Icon::new(name).size(px(14.)).text_color(color)
+}
+
+/// What "Write it" says on its button, while it writes, and in its tooltip: the Nexus app's `WRITE_IT`.
+pub const LABEL: &str = "Write it";
+pub const BUSY: &str = "Writing…";
+pub const TITLE: &str =
+    "Draft it from the changes with a model, through Nexus Gateway. You can edit it before sending.";
+
+/// The quiet button beside a form's submit, as the Nexus app's `wb-draft-write`.
+pub fn write_button(
+    id: &'static str,
+    drafting: bool,
+    enabled: bool,
+    reason: Option<&'static str>,
+    palette: Palette,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .h(px(28.))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .rounded(px(6.))
+        .text_size(px(13.))
+        .text_color(palette.muted)
+        .when(!enabled, |button| button.opacity(0.5))
+        .when(enabled, |button| {
+            button
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
+        })
+        .tooltip(move |window, cx| Tooltip::new(reason.unwrap_or(TITLE)).build(window, cx))
+        .child(if drafting { BUSY } else { LABEL })
 }

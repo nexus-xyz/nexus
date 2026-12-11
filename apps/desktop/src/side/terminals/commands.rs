@@ -15,7 +15,7 @@ use crate::palette::Palette;
 use crate::side::INSET;
 use crate::side::shared_terminals::{ROW, ROW_RADIUS, folder_slot, pane_frame, pane_item, row_button};
 use crate::side::well;
-use crate::workspace::glyph;
+use crate::ui::buttons::glyph;
 
 /// What New shell does, from the toolbar or the empty state.
 pub type NewShell = Rc<dyn Fn(&mut Window, &mut App)>;

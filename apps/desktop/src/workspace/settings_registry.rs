@@ -244,6 +244,8 @@ const COMPUTER_SECTIONS: &[SettingsSection] = &[
 ];
 const SUBSCRIPTIONS_SECTIONS: &[SettingsSection] = &[S::Page(PageId::Agents)];
 const INTEGRATIONS_SECTIONS: &[SettingsSection] = &[S::Page(PageId::Connectors), S::Page(PageId::Mcp)];
+/// Skills, and the instructions every cloud agent session gets: what Nexus gives an agent besides tools.
+const SKILLS_SECTIONS: &[SettingsSection] = &[S::Page(PageId::Skills), S::Page(PageId::Instructions)];
 
 impl Dest {
     /// Every destination, in the nav's order.
@@ -601,7 +603,7 @@ impl Dest {
             Dest::Design => &[S::Page(PageId::DesignSystems)],
             Dest::Billing => &[S::Page(PageId::Billing)],
             Dest::Usage | Dest::Budgets => &[S::Page(PageId::Usage)],
-            Dest::Skills => &[S::Page(PageId::Skills)],
+            Dest::Skills => SKILLS_SECTIONS,
             Dest::Assistant => &[S::Assistant],
             Dest::Developer | Dest::Slack => &[],
         }
@@ -1068,6 +1070,13 @@ impl Dest {
                     S::Page(PageId::Mcp),
                 ),
             ],
+            Dest::Skills => vec![field(
+                "Instructions",
+                "What every cloud agent session Nexus starts for you reads first.",
+                "instructions",
+                &["claude.md", "agents.md", "system prompt", "personal instructions"],
+                S::Page(PageId::Instructions),
+            )],
             Dest::General => {
                 let general = S::Page(PageId::General);
                 vec![

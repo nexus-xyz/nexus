@@ -9,6 +9,7 @@
 //! The page holds only what it shows (its tab, menus, dialog and fields); the parts are the projects model's.
 
 mod dialogs;
+mod instructions;
 mod members;
 mod secrets;
 mod setup;
@@ -30,6 +31,7 @@ pub(super) enum Tab {
     Members,
     Setup,
     Secrets,
+    Instructions,
 }
 
 impl Tab {
@@ -38,6 +40,7 @@ impl Tab {
             Tab::Members => Which::Members,
             Tab::Setup => Which::Setup,
             Tab::Secrets => Which::Secrets,
+            Tab::Instructions => Which::Instructions,
         }
     }
 }
@@ -119,6 +122,8 @@ pub(super) struct ProjectPage {
     pub dialog: Option<Dialog>,
     /// Setup's script, being edited.
     pub editor: Option<Entity<TextareaState>>,
+    /// The project's instructions, being edited.
+    pub instructions_editor: Option<Entity<TextareaState>>,
     /// What the main area showed when the page opened: another view closes it.
     pub(super) under: u64,
     /// When the open dialog opened: its fade counts from here.
@@ -164,6 +169,7 @@ impl ProjectPage {
             picker: None,
             dialog: None,
             editor: None,
+            instructions_editor: None,
             under,
             dialog_opened: cx.background_executor().now(),
             focus,
@@ -239,6 +245,7 @@ impl ProjectPage {
                 Tab::Members => page.members.value.is_some(),
                 Tab::Secrets => page.secrets.value.is_some(),
                 Tab::Setup => page.setup.value.is_some(),
+                Tab::Instructions => page.instructions.value.is_some(),
             });
             // A personal project has no member rows to read.
             if !read && !(tab == Tab::Members && personal) {
@@ -264,7 +271,7 @@ impl ProjectPage {
         if self.menu.take().is_some() || self.picker.take().is_some() {
         } else if self.dialog.is_some() {
             self.close_dialog(cx);
-        } else if self.editor.take().is_some() {
+        } else if self.editor.take().is_some() || self.instructions_editor.take().is_some() {
         } else {
             self.close(window, cx);
             return;

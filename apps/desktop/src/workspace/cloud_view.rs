@@ -287,7 +287,7 @@ impl Workspace {
 
     /// The cloud setup arrived. Once cloud machines are available again, a cloud start that waited for them goes on
     /// (`setup::done`).
-    fn cloud_account_read(
+    pub(super) fn cloud_account_read(
         &mut self,
         account: Result<CloudAccount, SharedString>,
         window: &mut Window,
@@ -337,11 +337,21 @@ impl Workspace {
         }
     }
 
-    /// The steps the new cloud session still needs, for its agent; empty once the setup is done or not read yet.
+    /// The steps the new cloud session still needs, for its agent and its start (who pays, and whether it has a
+    /// repository); empty once the setup is done or not read yet.
     fn cloud_missing(&self) -> Vec<Check> {
         match &self.cloud_ui.account {
             Some(Ok(account)) => {
-                words::missing(self.code_form.agent, account.claude.connected, account.github.connected)
+                let start = words::Start {
+                    via: self.code_form.effective_via(),
+                    repository: !self.code_form.plain,
+                };
+                words::missing(
+                    self.code_form.agent,
+                    start,
+                    account.claude.connected,
+                    account.github.connected,
+                )
             }
             _ => Vec::new(),
         }
@@ -349,7 +359,7 @@ impl Workspace {
 
     /// Why a new cloud session cannot start now, as one line; None when it can.
     pub(super) fn cloud_blocker(&self) -> Option<SharedString> {
-        if crate::cloud::get().is_none() {
+        if !cloud_runs() {
             return Some(NOT_HERE.into());
         }
         if let Some(refused) = words::plan_refused_line(self.code_form.agent, self.code_form.effective_via()) {
@@ -374,7 +384,7 @@ impl Workspace {
         if !self.cloud_ui.on || self.code_form.starting.is_some() {
             return None;
         }
-        if crate::cloud::get().is_none() {
+        if !cloud_runs() {
             return Some(self.render_cloud_read_only(palette, cx));
         }
         match &self.cloud_ui.account {
@@ -440,10 +450,13 @@ impl Workspace {
                             .flex_1()
                             .gap(px(2.))
                             .child(title_line("Finish setting up Cloud first", palette))
-                            .child(note_line(
-                                format!("Still to do: {}. You do this once, on this computer.", names.join(", ")),
-                                palette,
-                            )),
+                            .child(
+                                note_line(
+                                    format!("Still to do: {}. You do this once, on this computer.", names.join(", ")),
+                                    palette,
+                                )
+                                .debug_selector(|| format!("cloud-setup-steps-{}", names.join("-"))),
+                            ),
                     ),
             )
             .child(
@@ -1287,6 +1300,28 @@ fn title_line(text: impl Into<SharedString>, palette: Palette) -> Div {
 
 fn note_line(text: impl Into<SharedString>, palette: Palette) -> Div {
     div().text_size(px(13.)).text_color(palette.muted).child(text.into())
+}
+
+/// Whether this build runs the cloud machines ([`crate::cloud::get`]).
+fn cloud_runs() -> bool {
+    #[cfg(test)]
+    if CLOUD_FOR_TEST.with(|here| here.get().unwrap_or(false)) {
+        return true;
+    }
+    crate::cloud::get().is_some()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether a test draws the cloud cards as if the cloud machines ran here (`set_cloud_for_test`).
+    static CLOUD_FOR_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Draw the cloud cards in a test as if the cloud machines ran here: a test has no live cloud, and the card is
+/// drawn from the account alone (`Workspace::cloud_ui.account`).
+#[cfg(test)]
+pub(super) fn set_cloud_for_test(runs: bool) {
+    CLOUD_FOR_TEST.with(|here| here.set(Some(runs)));
 }
 
 /// Whether typing in a session on `machine` sends a wake: only something typed, only while the machine sleeps, and

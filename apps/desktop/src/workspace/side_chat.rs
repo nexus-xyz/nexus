@@ -85,6 +85,8 @@ pub(super) struct SideChat {
     models_loading: bool,
     catalog_problem: Option<String>,
     rewrite: Option<composer::Rewrite>,
+    /// The queued message a rewrite just saved: its new words fade in (`motion::fade_in`).
+    fresh: Option<i64>,
     runs: Runs,
     events: Vec<StoredEvent>,
     blocks: Vec<Block>,
@@ -167,6 +169,8 @@ impl SideChat {
             }
             match event {
                 // Enter sends into the running turn, Ctrl+Enter (Cmd+Enter) queues it for after.
+                // While a queued message is rewritten in the composer, Enter saves the rewrite (`composer.rs`).
+                InputEvent::PressEnter { shift: false, .. } if this.rewrite.is_some() => this.save_rewrite(window, cx),
                 InputEvent::PressEnter {
                     shift: false,
                     secondary,
@@ -203,6 +207,7 @@ impl SideChat {
             models_loading: false,
             catalog_problem: None,
             rewrite: None,
+            fresh: None,
             summary,
             parent_title,
             menu_open: false,
