@@ -2,7 +2,7 @@
 //! that fills its column, a figure row, a person's initials, a status dot, and a chart day's tooltip.
 
 use super::*;
-use crate::workspace::glass::FloatingGround;
+use crate::ui::glass::FloatingGround;
 
 /// The green of a call that went through (brand v5 `--nx-live`).
 pub(super) fn live() -> Hsla {

@@ -8,7 +8,7 @@
 //! "See what I can do" (A15). Settings opens Account › Assistant, as the settings sidebar's row does.
 //! Esc, a click outside or a row closes it.
 
-use crate::workspace::glass::FloatingGround;
+use crate::ui::glass::FloatingGround;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;

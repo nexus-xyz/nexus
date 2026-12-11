@@ -157,6 +157,33 @@ fn every_action_has_a_unique_id_an_object_schema_and_a_tier_that_fits_it() {
     }
 }
 
+/// The palette and the shortcuts read the catalog: each shortcut runs one action, and the palette runs as they are
+/// only the window actions with nothing to fill in.
+#[test]
+fn the_palette_and_shortcuts_read_one_entry_per_action() {
+    let mut shortcuts = HashSet::new();
+    for action in CATALOG {
+        let Some(ui) = action.ui else { continue };
+        assert!(!ui.title.is_empty() && !ui.group.is_empty(), "{}", action.id);
+        if let Some(shortcut) = ui.shortcut {
+            assert!(shortcuts.insert(shortcut), "{shortcut} runs two actions");
+            assert_eq!(by_shortcut(shortcut).map(|found| found.id), Some(action.id));
+        }
+    }
+    assert!(by_shortcut("no-such-key").is_none());
+    let bare: Vec<&str> = bare().map(|(action, _)| action.id).collect();
+    assert_eq!(bare, ["side_pane.toggle"]);
+    let side_pane = action("side_pane.toggle").expect("in the catalog");
+    assert_eq!(
+        window::bare_command(side_pane),
+        Some(Ok(WindowCommand::SidePane { open: None }))
+    );
+    // A store action has no window command, and a runner that needs a target finds none.
+    assert_eq!(window::bare_command(action("session.archive").expect("archive")), None);
+    let fold = window::bare_command(action("project.fold").expect("fold")).expect("a window action");
+    assert_eq!(fold.map_err(|error| error.code), Err(OrchCode::BadInput));
+}
+
 #[test]
 fn find_ranks_by_matched_words_and_lists_everything_for_no_query() {
     assert_eq!(find(None).len(), CATALOG.len());
