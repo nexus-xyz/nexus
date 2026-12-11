@@ -378,8 +378,9 @@ fn main() {
                     }
                 } else if app_tools.is_some() && text == "list projects" {
                     let call = json!({
-                        "toolCallId":"app-projects", "kind":"other", "name":"mcp_nexus_app_list_projects",
-                        "title":"Run mcp_nexus_app_list_projects", "rawInput":{}
+                        "toolCallId":"app-projects", "kind":"execute", "name":"call_mcp_tool",
+                        "title":"MCP Tool list_projects",
+                        "rawInput":{"ServerName":"nexus_app","ToolName":"list_projects","Arguments":{}}
                     });
                     say(
                         json!({"jsonrpc":"2.0","id":ask_id,"method":"session/request_permission",

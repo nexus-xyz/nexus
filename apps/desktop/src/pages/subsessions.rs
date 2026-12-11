@@ -447,10 +447,7 @@ impl SubsessionsPage {
                     )
                 }))
             });
-            let mut detail = format!("Let agents start {label} sessions.");
-            if agent == SessionAgent::Antigravity {
-                detail += " Off by default.";
-            }
+            let detail = format!("Let agents start {label} sessions.");
             Some(ui::setting_row(label, detail, toggle, palette).into_any_element())
         });
         v_flex()
