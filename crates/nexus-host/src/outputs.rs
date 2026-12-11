@@ -175,6 +175,11 @@ fn failure(error: &Error) -> Failure {
 pub trait Remote: Send + Sync {
     /// Sends one file of the folder.
     fn send<'a>(&'a self, root: &'a Path, path: &'a str, size: u64) -> BoxFuture<'a, Result<(), Failure>>;
+    /// Whether the credentials file holds another token than the one this remote last used. A remote that follows no
+    /// file answers false, so a refusal waits the whole recheck.
+    fn token_changed(&self) -> bool {
+        false
+    }
 }
 
 /// Gateway's answer: where to `PUT` the file, and the headers to send with it.
@@ -235,6 +240,10 @@ fn file_error(error: std::io::Error) -> Failure {
 }
 
 impl Remote for Gateway {
+    fn token_changed(&self) -> bool {
+        self.client.token_changed()
+    }
+
     fn send<'a>(&'a self, root: &'a Path, path: &'a str, size: u64) -> BoxFuture<'a, Result<(), Failure>> {
         Box::pin(async move {
             // Before the redaction snapshots: a fresh token joins them, and must not change them mid-upload.
@@ -391,7 +400,7 @@ pub(crate) async fn begin(cloud: PathBuf, credentials: PathBuf, record: PathBuf,
     let client = crate::gateway::TokenClient::new(&gateway, Some(saved.token))
         .following(credentials)
         .remembering(secrets.values.clone());
-    let mut copier = Copier::new(
+    let copier = Copier::new(
         root,
         record,
         Gateway {
@@ -400,28 +409,38 @@ pub(crate) async fn begin(cloud: PathBuf, credentials: PathBuf, record: PathBuf,
             secrets,
         },
     );
+    run(copier).await;
+}
+
+/// Runs until the host stops (the caller aborts it): each listing, then the wait its outcome names.
+async fn run<R: Remote>(mut copier: Copier<R>) {
     let mut backoff = FIRST_BACKOFF;
     loop {
-        let pause = match copier.round().await {
+        let (pause, refused) = match copier.round().await {
             Ok(_) => {
                 backoff = FIRST_BACKOFF;
-                TICK
+                (TICK, false)
             }
             Err(Failure::Off) => {
                 eprintln!("{OFF}");
-                RECHECK
+                (RECHECK, false)
             }
             Err(Failure::Refused) => {
                 eprintln!("{REFUSED}");
-                RECHECK
+                (RECHECK, true)
             }
             Err(Failure::Retry(_)) => {
                 let now = backoff;
                 backoff = (now * 2).min(MOST_BACKOFF);
-                now
+                (now, false)
             }
         };
-        tokio::time::sleep(pause).await;
+        if refused {
+            // A wake writes a fresh token and revokes the old: the long recheck ends at once, with a fresh token.
+            crate::gateway::refused_wait(pause, || copier.remote.token_changed()).await;
+        } else {
+            tokio::time::sleep(pause).await;
+        }
     }
 }
 
@@ -590,6 +609,77 @@ mod tests {
             ]
         );
         assert!(secrets.values.hides(FRESH), "the fresh token is redacted");
+    }
+
+    /// A refusal waits the long recheck only while the token stays the same: a wake writes a fresh one, and the next
+    /// upload carries it at once.
+    #[tokio::test]
+    async fn a_refused_upload_retries_at_once_when_a_fresh_token_is_written() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const OLD: &str = "nx_old_machine_token";
+        const FRESH: &str = "nx_fresh_machine_token";
+        let dir = tempfile::tempdir().expect("outputs folder");
+        let root = dir.path().join("outputs");
+        std::fs::create_dir_all(&root).expect("outputs dir");
+        std::fs::write(root.join("report.txt"), b"report").expect("write");
+        let key = dir.path().join(nexus_credentials::machine_key::CREDENTIALS_FILE);
+        let saved = Credentials {
+            gateway: "https://gateway.invalid".into(),
+            token: OLD.into(),
+            org: Some("acme".into()),
+            label: "box".into(),
+        };
+        saved.save(&key).expect("credentials");
+        let secrets = UploadSecrets::for_test(dir.path());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let answered = calls.clone();
+        let rewrite = key.clone();
+        let (url, heads) = crate::test_http::gateway_replies_heads(3, move |route, url| {
+            if !route.starts_with("POST ") {
+                return (200, json!({}));
+            }
+            if answered.fetch_add(1, Ordering::SeqCst) == 0 {
+                let fresh = Credentials {
+                    token: FRESH.into(),
+                    ..saved.clone()
+                };
+                fresh.save(&rewrite).expect("fresh credentials");
+                (
+                    403,
+                    json!({ "error": { "message": "refused", "code": "unauthorized" } }),
+                )
+            } else {
+                (200, json!({ "url": format!("{url}/signed-upload") }))
+            }
+        })
+        .await;
+        let remote = Gateway {
+            client: crate::gateway::TokenClient::new(&url, Some(OLD.into()))
+                .following(key)
+                .remembering(secrets.values.clone()),
+            machine_id: "cm_1".into(),
+            secrets,
+        };
+        let mut copier = Copier::new(root.clone(), dir.path().join("outputs.json"), remote);
+        // As if the folder had been listed once already: the file is ready to send on the first round.
+        copier.last = list(&root);
+        let task = tokio::spawn(run(copier));
+        let seen = tokio::time::timeout(Duration::from_secs(2), heads)
+            .await
+            .expect("a second upload within 2 s, not the 10 minute recheck")
+            .expect("Gateway received the requests");
+        task.abort();
+        let auths: Vec<String> = seen
+            .into_iter()
+            .map(|(head, _)| crate::test_http::authorization(&head))
+            .collect();
+        // The signed storage link takes its own headers, not the machine's token.
+        assert_eq!(
+            auths,
+            [format!("Bearer {OLD}"), format!("Bearer {FRESH}"), String::new()]
+        );
     }
 
     #[tokio::test]
