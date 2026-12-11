@@ -14,6 +14,7 @@ pub mod accounts;
 pub mod acp;
 pub mod agent_launch;
 pub mod agent_models;
+pub mod agent_sandbox;
 pub mod agent_switch;
 pub mod agents;
 pub mod allowance;
@@ -6023,13 +6024,16 @@ impl Workbench {
         launch.spawn.env.insert(run_mark::RUN_VAR.into(), run.to_string());
         let billing = plans::session_poll::SessionPoll::open(agent, self.inner.host.as_ref(), &launch.spawn);
         let started = Instant::now();
+        // The app's sandbox, when it has one ([`agent_sandbox`]); the probes above ran on the plain spawn.
+        let start = agent_sandbox::wrapped(&launch.spawn, agent);
         // Tied: the harness ends with this process, even when it is killed ([`tied_spawn`]).
         let spawned = if live.saved_provider {
-            local_provider::while_allowed(self.inner.host.as_ref(), || tied_spawn::spawn_tied(&launch.spawn))
+            local_provider::while_allowed(self.inner.host.as_ref(), || tied_spawn::spawn_tied(&start))
                 .and_then(|child| child)
         } else {
-            tied_spawn::spawn_tied(&launch.spawn)
+            tied_spawn::spawn_tied(&start)
         };
+        drop(start);
         start_timing::mark("spawn");
         let mut child = match spawned {
             Ok(child) => {
