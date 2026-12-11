@@ -11,6 +11,7 @@
 
 pub mod access;
 pub mod agent;
+pub mod compaction;
 pub mod fix;
 pub mod github_cli;
 pub mod limit_stop;
