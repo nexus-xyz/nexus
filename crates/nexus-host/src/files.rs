@@ -254,6 +254,13 @@ impl Credentials {
     }
 }
 
+/// The saved sign-in in `path`, when it holds a token other than `token`: Gateway rewrites this file with a fresh
+/// token when a cloud machine wakes, and the host keeps its memory across a wake. Reads the file each time; a file
+/// that is gone or unreadable changes nothing. Each fresh token is the caller's to remember for redaction.
+pub fn changed_credentials(path: &Path, token: &str) -> Option<Credentials> {
+    Credentials::load(path).filter(|credentials| credentials.token != token)
+}
+
 /// How long [`Lock::take`] waits out a probe's shared lock before it says a host already runs.
 const TAKE_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 /// How often [`Lock::take`] tries the lock again while it waits.

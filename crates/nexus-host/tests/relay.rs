@@ -381,6 +381,51 @@ async fn a_refused_token_or_a_missing_route_waits_the_long_time() {
     }
 }
 
+/// A wake writes a fresh token to the credentials file and revokes the old one: a refused line dials again at once
+/// with the fresh token, not after the long refused wait.
+#[tokio::test]
+async fn a_fresh_token_in_the_credentials_file_dials_again_at_once() {
+    const STALE: &str = "nx_stale_machine_token";
+    let running = start("relay-fresh-token");
+    let state = Arc::new(Mutex::new(State::default()));
+    let port = fake_gateway(state.clone()).await;
+    let sources = sources_with(&running.root, port, MACHINE, STALE);
+    let (stop, stopped) = watch::channel(false);
+    let line_out = tokio::spawn(nexus_host::relay::run_with(
+        running.server.clone(),
+        sources.clone(),
+        stopped,
+        fast(),
+    ));
+    until("the refused first dial", || {
+        state
+            .lock()
+            .is_ok_and(|s| s.seen.iter().any(|(_, auth)| auth == &format!("Bearer {STALE}")))
+    })
+    .await;
+    // `fast().refused` is 60 s, so only the fresh token can bring the next dial in time.
+    Credentials {
+        gateway: format!("http://127.0.0.1:{port}"),
+        token: MACHINE_TOKEN.into(),
+        org: Some("org".into()),
+        label: "box".into(),
+    }
+    .save(&sources.credentials)
+    .unwrap_or_else(|e| panic!("{e}"));
+    until("a dial with the fresh token", || {
+        state.lock().is_ok_and(|s| {
+            s.seen.iter().any(|(path, auth)| {
+                *path == format!("/v1/cloud/machines/{MACHINE}/host") && auth == &format!("Bearer {MACHINE_TOKEN}")
+            })
+        })
+    })
+    .await;
+    let _ = stop.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(5), line_out).await;
+    let _ = running.stop.send(true);
+    let _ = std::fs::remove_dir_all(&running.root);
+}
+
 /// A person's own server (`login --pair`) is not a cloud machine: it takes the app's machine setup and
 /// applies none of it, so no cloud instructions, agent credentials or git settings land on someone's own computer.
 /// The answer is a success, because the app drops a connection whose setup fails.
