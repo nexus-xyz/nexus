@@ -34,8 +34,6 @@ pub enum ToolNames {
     Bare,
     /// Use `<server>__<tool>`.
     ServerQualified,
-    /// Use `<server>_<tool>`.
-    ServerPrefixed,
 }
 
 impl ToolNames {
@@ -43,7 +41,6 @@ impl ToolNames {
         match self {
             Self::Bare => Cow::Borrowed(tool),
             Self::ServerQualified => Cow::Owned(format!("{server}__{tool}")),
-            Self::ServerPrefixed => Cow::Owned(format!("{server}_{tool}")),
         }
     }
 }

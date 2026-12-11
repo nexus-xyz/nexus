@@ -441,7 +441,7 @@ impl Harness for Opencode {
     }
 
     fn instructions(&self) -> Instructions {
-        Instructions::SessionFile(super::ToolNames::ServerPrefixed)
+        Instructions::SessionFile(super::ToolNames::Bare)
     }
 
     fn accounts(&self) -> Option<AccountFolders> {

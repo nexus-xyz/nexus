@@ -1,4 +1,7 @@
-use nexus_agent_memory::{Repository, Scope, Sharing, Source, Store};
+#[path = "acp/visibility.rs"]
+mod visibility;
+
+use nexus_agent_memory::{Scope, Sharing, Source, Store};
 use nexus_workbench::event::{PermissionMode, SessionAgent, Via};
 use nexus_workbench::mcp_servers::{AppServers, SessionMcp};
 use serde_json::{Value, json};
@@ -11,19 +14,19 @@ const INDEX: &str = "<nexus-shared-memory>";
 
 #[tokio::test]
 async fn antigravity_appends_memory_on_new_and_load() {
-    check_startup(SessionAgent::Antigravity, "recall").await;
+    check_startup(SessionAgent::Antigravity, "").await;
 }
 
 #[cfg(feature = "grok")]
 #[tokio::test]
 async fn grok_sends_qualified_memory_on_new_only() {
-    check_startup(SessionAgent::Grok, "nexus__recall").await;
+    check_startup(SessionAgent::Grok, "nexus__").await;
 }
 
 #[cfg(feature = "opencode")]
 #[tokio::test]
 async fn opencode_loads_memory_from_a_store_owned_instruction_file() {
-    check_startup(SessionAgent::Opencode, "nexus_recall").await;
+    check_startup(SessionAgent::Opencode, "").await;
 }
 
 #[cfg(feature = "opencode")]
@@ -34,7 +37,7 @@ async fn opencode_reads_the_cloud_copy_with_read_only_guidance() {
 
     root(&s, request(&s, SessionAgent::Opencode)).await;
     let prompt = startup(&s, SessionAgent::Opencode);
-    assert_present(&prompt, "nexus_recall");
+    assert_present(&prompt, "");
     assert!(prompt.contains("This cloud session has a read-only copy"), "{prompt}");
     assert!(prompt.contains("Cloud sessions can't save notes yet"), "{prompt}");
     assert!(!prompt.contains("before confirming that it was saved"), "{prompt}");
@@ -73,31 +76,6 @@ async fn antigravity_with_a_cloud_copy_needs_the_builtin_server() {
     cleanup(s).await;
 }
 
-#[tokio::test]
-async fn antigravity_review_reads_only_repository_memory() {
-    let s = setup("antigravity-review-memory");
-    let store = Store::new(s.root.join("shared-memory"));
-    seed(&store);
-    let mut request = request(&s, SessionAgent::Antigravity);
-    request.worktree = Some(super::review_worktree(&s));
-    let repository = Repository::discover(&s.root.join("repo")).expect("fixture repository");
-    let repo_note = "Review the green fixture";
-    store
-        .remember(repository.scope(), Source::Person, repo_note)
-        .expect("save repository note");
-    let reviewed = root(&s, request).await;
-
-    let prompt = startup(&s, SessionAgent::Antigravity);
-    assert!(prompt.contains(INDEX) && prompt.contains(repo_note), "{prompt}");
-    assert!(!prompt.contains(NOTE), "{prompt}");
-    let launches = super::support::launches_of(&s, &reviewed.id);
-    assert_eq!(
-        launches.last().expect("review launch").memory_sharing,
-        Sharing::Repository
-    );
-    cleanup(s).await;
-}
-
 #[cfg(feature = "grok")]
 #[tokio::test]
 async fn grok_resume_with_memory_off_ignores_the_old_index() {
@@ -105,7 +83,7 @@ async fn grok_resume_with_memory_off_ignores_the_old_index() {
     seed(&Store::new(s.root.join("shared-memory")));
     let agent = SessionAgent::Grok;
     let old_memory = root(&s, request(&s, agent)).await;
-    assert_present(&startup(&s, agent), "nexus__recall");
+    assert_present(&startup(&s, agent), "nexus__");
 
     s.workbench
         .set_memory_sharing(&s.project, Sharing::Off)
@@ -151,13 +129,50 @@ fn install_copy(s: &Setup) {
         .expect("install cloud copy");
 }
 
-async fn check_startup(agent: SessionAgent, recall: &str) {
+#[cfg(feature = "opencode")]
+#[tokio::test]
+async fn opencode_reuses_a_single_memory_instruction_file_on_resume() {
+    let s = setup("opencode-resume-file");
+    seed(&Store::new(s.root.join("shared-memory")));
+    let agent = SessionAgent::Opencode;
+    let started = root(&s, request(&s, agent)).await;
+    let config = last_record(&s, "opencode_config");
+    let files = config["instructions"].as_array().expect("instruction files");
+    let memory_file = files
+        .iter()
+        .find(|file| {
+            let file = file.as_str().expect("file name");
+            std::path::Path::new(file).starts_with(s.root.join("shared-memory/prompts"))
+        })
+        .expect("memory instruction file");
+    s.host.extra.lock().expect("fake environment").insert(
+        "OPENCODE_CONFIG_CONTENT".into(),
+        json!({"instructions": [memory_file]}).to_string(),
+    );
+    resume(&s, &started.id, "again").await;
+    let loads = std::fs::read_to_string(s.host.memory.join("loads")).expect("captured ACP session/load");
+    assert_eq!(loads.lines().count(), 1);
+    let resumed = last_record(&s, "opencode_config");
+    let resumed_files = resumed["instructions"].as_array().expect("resumed instruction files");
+    assert_eq!(resumed_files.iter().filter(|file| *file == memory_file).count(), 1);
+    assert_present(&startup(&s, agent), "");
+    cleanup(s).await;
+}
+
+async fn resume(s: &Setup, id: &str, message: &str) {
+    s.workbench.stop(id).expect("stop fake agent");
+    until_stopped(&s.workbench, id).await;
+    s.workbench.send(id, message).await.expect("resume fake agent");
+    answered(&s.workbench, id, message).await;
+}
+
+async fn check_startup(agent: SessionAgent, prefix: &str) {
     let s = setup(agent.as_str());
     let memory = Store::new(s.root.join("shared-memory"));
     seed(&memory);
 
     let started = root(&s, request(&s, agent)).await;
-    assert_present(&startup(&s, agent), recall);
+    assert_present(&startup(&s, agent), prefix);
 
     let opens_with_metadata = match agent {
         SessionAgent::Antigravity => true,
@@ -168,14 +183,11 @@ async fn check_startup(agent: SessionAgent, recall: &str) {
         SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus => panic!("expected an ACP agent"),
     };
     if opens_with_metadata {
-        s.workbench.stop(&started.id).expect("stop fake agent");
-        until_stopped(&s.workbench, &started.id).await;
-        s.workbench.send(&started.id, "again").await.expect("resume fake agent");
-        answered(&s.workbench, &started.id, "again").await;
+        resume(&s, &started.id, "again").await;
         let loads = std::fs::read_to_string(s.host.memory.join("loads")).expect("captured ACP session/load");
         assert_eq!(loads.lines().count(), 1);
         if agent == SessionAgent::Antigravity {
-            assert_present(&startup(&s, agent), recall);
+            assert_present(&startup(&s, agent), prefix);
         } else {
             assert!(last_record(&s, "session-meta").get("rules").is_none());
         }
@@ -186,6 +198,12 @@ async fn check_startup(agent: SessionAgent, recall: &str) {
         .expect("turn off project memory");
     root(&s, request(&s, agent)).await;
     assert_absent(&startup(&s, agent));
+    if agent == SessionAgent::Antigravity {
+        resume(&s, &started.id, "after memory off").await;
+        let loads = std::fs::read_to_string(s.host.memory.join("loads")).expect("captured ACP session/load");
+        assert_eq!(loads.lines().count(), 2);
+        assert_absent(&startup(&s, agent));
+    }
 
     s.workbench
         .set_memory_sharing(&s.project, Sharing::Shared)
@@ -285,15 +303,16 @@ fn last_record(s: &Setup, file: &str) -> Value {
     serde_json::from_str(log.lines().last().expect("last fake agent record")).expect("parse fake agent record")
 }
 
-fn assert_present(prompt: &str, recall: &str) {
-    let (guide, index) = prompt.split_once(INDEX).expect("startup index");
-    assert!(
-        guide.contains(GUIDE) && guide.contains(&format!("`{recall}`")),
-        "{guide}"
-    );
+fn assert_present(prompt: &str, prefix: &str) {
+    let (_, memory) = prompt.split_once(GUIDE).expect("shared memory guidance");
+    let (guide, index) = memory.split_once(INDEX).expect("startup index");
+    assert!(guide.contains("`nexus` MCP server"), "{guide}");
+    for tool in ["remember", "recall", "edit", "forget"] {
+        assert!(guide.contains(&format!("`{prefix}{tool}`")), "{guide}");
+    }
     assert!(!guide.contains("ToolSearch"), "{guide}");
     assert!(index.contains(NOTE), "{index}");
-    assert!(index.contains(&format!("Use `{recall}` with a query")), "{index}");
+    assert!(index.contains(&format!("Use `{prefix}recall` with a query")), "{index}");
 }
 
 fn assert_absent(prompt: &str) {
