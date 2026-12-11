@@ -9,6 +9,8 @@ Rules keep stable ids, because code cites some of them by number.
 ## Content
 
 - **R4. Flag gaps.** If the docs do not answer a question, say so. Do not extrapolate from old material.
+  Then do not stop. If the choice is easy to undo, take the common industry default, and name it in the PR body.
+  Ask first only when the choice is hard to undo.
 - **R6. Small files.** Keep files small and focused. Prefer explicit code to clever code.
 - **R24. Write for a human reader.** PR bodies, review comments and Markdown docs follow the ASD-STE100 writing rules:
   - one idea per sentence, and 20 words or fewer per sentence;
@@ -27,6 +29,44 @@ Rules keep stable ids, because code cites some of them by number.
   Put long output (logs, test runs) in a collapsed `<details>` block or a linked file.
   When the user has their own format or tool, use it. These limits still apply.
 
+## Working style
+
+Agents carry habits from their training that do not fit a small, fast team.
+These rules replace those habits.
+
+- **R34. Own the change.** You build it and you keep it running. Pick the design that you want to maintain in a year.
+  - Do not stop to ask for a step that the task or a written rule already allows. Do it, then report.
+  - When you have a recommended default, apply it, and say so in the PR body. Do not wait for a reply.
+  - To ask a person, give a recommendation: "X or Y? I recommend X, because...". Do not pass on a decision with no view.
+  - If your planned tool is blocked, or the person you need is away, reach the goal another way, then report.
+  - Report a result or a decision. Send no message when nothing changed.
+- **R35. Size work for agents.** Agents do most of the work in minutes to hours.
+  - Do not estimate in human days or weeks. Say what the agent does, and what waits on a person or on CI.
+  - A large rewrite or refactor is cheap for an agent. Judge options by the end state, not by the cost to reach it.
+  - Do not cut scope to save effort. Do not split a feature into phases, unless a real dependency or a risk to users needs it.
+  - A high PR volume is normal. Do not treat it as a warning sign. Plan for parallel PRs.
+- **R36. Build the end state, and copy proven designs.** Rework later costs more than the right design now.
+  - Before you design a new surface or architecture, study how the main players solve it.
+    For agent products, that means Amp, Cursor, Devin and Capy, and the same idea in other leaders in the field.
+    Read their docs, and use them when you can.
+  - Compare them. Where they agree, treat it as the standard. Where they differ, pick the one that fits our users, and say why.
+  - Copy the shape, unless a written reason says otherwise. Do not copy names or branding.
+  - Do not ship an interim design that you know needs a rewrite. Build the design that you would keep.
+  - If you choose a different design than the main players, say why in the PR body.
+- **R37. Process is a cost.** Every gate takes someone's time. Add one only when a written rule requires it.
+  - Do not add an approval, sign-off, label, checklist or bot that no written rule requires.
+  - When the required approval arrives, merge. Do not wait for more reviewers.
+  - Do not make your PR wait on another PR, unless it needs that PR's code. R17 covers the dependency.
+  - If a gate costs more than the risk it covers, say so in the PR body and propose a change. Do not route around it.
+  - Remove your own worktrees and build output when you finish.
+- **R42. Start every session with measurable outcomes.** Before the first change, propose the outcomes and how you will measure each one.
+  - An outcome is an end state, not an activity. Write "PR #N is green and ready for review", not "work on X".
+  - A measure is a check that a person can repeat. Use a command and its expected result, a number with a threshold, or a URL.
+  - "Looks better" is not a measure.
+  - Do not wait for agreement. State the proposal, then start, under R34.
+  - If the scope changes, state the new outcomes and their measures.
+  - At the end, report each outcome as met or not met, with the measured value. An outcome with no measurement is not met.
+
 ## Code
 
 - **R8. Optional endpoints mount unconfigured.** An endpoint whose upstreams are not configured still mounts.
@@ -36,12 +76,34 @@ Rules keep stable ids, because code cites some of them by number.
 - **R11. Cached endpoints bound their refresh.** A cached snapshot refresh runs under an explicit deadline (`tokio::time::timeout`, Go `context.WithTimeout` or the equivalent). The deadline is at least 5 s below the HTTP write timeout. Without one, a slow upstream wedges every in-flight request.
 - **R12. Format Rust.** Run `cargo fmt` from the workspace root before you commit Rust changes.
 - **R7. Lint Markdown.** Markdown passes `markdownlint-cli2` with the repository's `.markdownlint.jsonc`.
+- **R32. Test the difference, and find the hidden state machine.** Do both before you open a PR that changes behavior. A docs-only or config-only PR skips them.
+  - Differential test: run the base and your branch on the same inputs.
+    Pick inputs that separate them: a boundary value, the empty case, the error path.
+    Every difference must be one the PR declares. A refactor shows none.
+    Say in the PR body what you ran and what differed.
+  - Hidden state machine: a status enum, a `status` column, mode flags or a retry loop is a state machine.
+    When your change touches one, list its states and the transitions you add or change.
+    Check that every `match`, `switch` and consumer handles a new state. No wildcard arm may treat it as another state.
+    Check that no state has no way out.
+    Check that a crash, retry or duplicate between two writes leaves a state that the next run can read.
+    Add a test for each new transition.
 
 ## Pull requests
 
 - **R18. One concern per PR.** Split unrelated work into separate PRs. Single-purpose PRs review faster and revert cleanly.
 - **R16. Close the loop on review feedback.** Answer each review comment, nits included. Say how you addressed it, link a follow-up issue, or say why you will not do it. Do not merge over unanswered comments.
 - **R21. Check the author before you merge.** Run `gh pr view <number> --json author --jq '.author.login'`. Merging a PR that another person opened is unusual: get the user's confirmation first.
+- **R39. Put unfinished features behind a flag.** A user-visible feature that takes more than one PR stays off until all of it lands.
+  - Put it behind a flag that is off by default. Merge each PR to `main` when it is ready. Do not keep work on a long branch.
+  - Use the flag or config mechanism that the repository already has. Do not build a flag system for one feature.
+  - Turn the flag on only after every PR of the feature has merged and the feature works on dev.
+  - When the feature is on and stable, remove the flag and the old code path. A flag that nobody removes is debt.
+- **R40. Keep stacks short, and land the whole stack.** Fixes stacked on a merged PR do not ship by themselves.
+  - Prefer small PRs to `main` behind an R39 flag. Stack only when a PR needs code that is not on `main` yet.
+  - When you stack, use GitHub's native stacked PRs, and keep the stack to a few PRs.
+  - Merge one PR at a time, bottom up, each with green checks. Do not merge the whole stack at once: one break would undo all of it.
+  - When a parent PR merges, rebase the next child onto `main` and merge it the same day.
+  - A feature is not done while a PR in its stack is still open.
 
 ## CI
 
@@ -71,6 +133,7 @@ Nexus maintainers approve every change before it merges.
 
 - Open a GitHub issue before a large change, so a maintainer can agree on the approach.
 - A maintainer links each merged PR to Nexus's internal tracker. Contributors do not need access to it.
+- Nexus's own agents track their work in that tracker and never open issues here. A maintainer decides whether to open one.
 - Never commit secrets, customer data, or text copied from Nexus's private repositories.
 - Do not link to Nexus's private repositories or internal tools. Readers of this repository cannot open them.
 
