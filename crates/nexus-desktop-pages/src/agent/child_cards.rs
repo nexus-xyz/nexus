@@ -68,7 +68,7 @@ impl ChildCards {
     }
 
     /// Child `id`'s card state line, as drawn, for the view tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn state_line(&self, id: &str) -> Option<String> {
         let child = self.list.iter().find(|child| child.id == id)?;
         Some(child.state_line(self.stops.mark(id)))
@@ -83,7 +83,7 @@ impl AgentPage {
     }
 
     /// Child `id`'s card state line, for the view tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn child_state_line(&self, id: &str) -> Option<String> {
         self.children.state_line(id)
     }
