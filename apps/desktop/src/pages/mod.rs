@@ -80,6 +80,27 @@ pub fn connectors_addresses() -> (&'static str, &'static str) {
     (connectors::MINE_ADDRESS, connectors::ORG_ADDRESS)
 }
 
+/// The Settings navigation's resolver (`workspace/settings_registry.rs`), installed by the app at start: whether an
+/// address opens a native Settings section. Pages ask it to label account links; with none installed every link
+/// opens in the browser.
+static SETTINGS_RESOLVER: std::sync::OnceLock<fn(&str) -> bool> = std::sync::OnceLock::new();
+
+/// Installs the Settings resolver [`settings_path_is_native`] asks. The first install wins.
+pub fn install_settings_resolver(is_native: fn(&str) -> bool) {
+    let _ = SETTINGS_RESOLVER.set(is_native);
+}
+
+/// Whether the Settings navigation opens this address natively (the resolver the app installed).
+pub fn settings_path_is_native(path: &str) -> bool {
+    SETTINGS_RESOLVER.get().is_some_and(|is_native| is_native(path))
+}
+
+/// The account links Settings › Privacy shows an organization's admin, for the registry's tests.
+#[cfg(test)]
+pub fn admin_account_link_paths() -> Vec<&'static str> {
+    privacy::admin_link_paths()
+}
+
 /// What a page needs from the app.
 /// Local page services. Gateway information is display-only here.
 #[derive(Clone)]
