@@ -1,16 +1,15 @@
 //! Mid-turn steers from a parent session to a running direct child through `message_session`.
 //!
 //! Only direct children whose agent supports `steers_mid_turn` (Claude Code or Codex) accept a steer mid-turn.
-//! Every other target in a turn gets the message queued behind that turn. One starting or stopping answers `busy`.
+//! Every other target in a turn, or starting or stopping, gets the message in its inbox, delivered at its next idle
+//! point (`linked::inbox`).
 
 mod support;
 
 use nexus_workbench::event::{PermissionMode, Sender, SessionAgent, StoredEvent, TurnStatus, WbEvent};
-use nexus_workbench::{Config, Halt, Limits, MessageStatus, NewThread, OrchCode, StartChild, ThreadPatch};
+use nexus_workbench::{Config, Halt, Limits, MessageEdit, MessageStatus, NewThread, OrchCode, StartChild, ThreadPatch};
 use support::watch::{budget_rows, marker, run_watched, wait_command_ended, watch_notices};
 use support::*;
-
-const EXPECTED_UNAVAILABLE: &str = "That session is starting or stopping. Message it again in a moment.";
 
 fn started(events: &[StoredEvent]) -> bool {
     events.iter().any(|e| matches!(e.event, WbEvent::TurnStart { .. }))
@@ -174,10 +173,10 @@ async fn a_parent_steers_a_running_codex_child_at_its_next_step() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// Running ACP (Antigravity) and Nexus children, and running peers, take the message after their current turn
-/// (`queued`). Each counts one automatic turn.
+/// Running ACP (Antigravity) and Nexus children, and running peers, get the message in their inbox (`queued`), never
+/// on the person's queue. Each counts one automatic turn.
 #[tokio::test]
-async fn non_steering_children_and_running_peers_queue_the_message() {
+async fn non_steering_children_and_running_peers_get_the_message_in_their_inbox() {
     let s = setup_all_agents(
         "steer-busy-targets",
         Limits {
@@ -244,18 +243,28 @@ async fn non_steering_children_and_running_peers_queue_the_message() {
         .await
         .expect("running peer takes it after its turn");
     assert_eq!(sent.status, MessageStatus::Queued);
-    // Queued, not steered: no notice, and the agent has not read it yet.
+    // In the inbox, not steered and not on the person's queue: no notice, and no `User` row carries it yet.
     assert!(notices(&s.workbench.events(&peer.id, 0).expect("events")).is_empty());
-    let peer_message = sent.message_id.expect("logged");
-    assert!(
+    let peer_message = sent.message_id.expect("an inbox id");
+    for target in [&agy.id, &nexus.id, &peer.id] {
+        let events = s.workbench.events(target, 0).expect("events");
+        assert!(events.iter().any(|e| matches!(e.event, WbEvent::InboxSent { .. })));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(&e.event, WbEvent::User { inbox_ids, .. } if !inbox_ids.is_empty()))
+        );
+        let rows: Vec<(i64, i64, WbEvent)> = events.iter().map(|e| (e.seq, e.at, e.event.clone())).collect();
+        assert!(nexus_workbench::queued_delivery::Queue::of(&rows).waiting.is_empty());
+    }
+    assert_eq!(
         s.workbench
-            .events(&peer.id, 0)
-            .expect("events")
-            .iter()
-            .all(|e| !matches!(e.event, WbEvent::Read { seq } if seq == peer_message))
+            .message_status(&lead.id, &peer.id, peer_message)
+            .expect("status"),
+        nexus_workbench::MessageProgress::Queued
     );
 
-    // Each queued message counts one automatic turn.
+    // Each waiting message counts one automatic turn.
     assert_eq!(turns_left(&s, &lead.id), Some(2));
 
     s.workbench.interrupt(&agy.id).expect("interrupt agy");
@@ -381,7 +390,8 @@ async fn refusals_hold_for_halted_stopped_archived_plan_mode_and_orchestration_o
         .expect_err("stopped child refuses");
     assert_eq!(err.code, OrchCode::Halted);
 
-    // 6. Stopping child (`state.stop.is_some()` while live) refuses with `busy`: no turn to queue behind.
+    // 6. Stopping child (`state.stop.is_some()` while live): the message waits in its inbox, never `busy`. It is taken
+    // back below, so it spends no budget.
     let deaf = s
         .workbench
         .start_child(
@@ -392,13 +402,15 @@ async fn refusals_hold_for_halted_stopped_archived_plan_mode_and_orchestration_o
         .expect("start deaf child");
     wait_for(&s.workbench, &deaf.id, |events| !texts(events).is_empty()).await;
     s.workbench.stop_child(&lead.id, &deaf.id).expect("begin stopping");
-    let err = s
+    let sent = s
         .workbench
         .message_session(&lead.id, &deaf.id, "Too late")
         .await
-        .expect_err("stopping child refuses");
-    assert_eq!(err.code, OrchCode::Busy);
-    assert_eq!(err.message, EXPECTED_UNAVAILABLE);
+        .expect("a stopping child's inbox takes it");
+    assert_eq!(sent.status, MessageStatus::Queued);
+    s.workbench
+        .edit_message(&lead.id, &deaf.id, sent.message_id.expect("id"), MessageEdit::Cancel)
+        .expect("take it back while it waits");
 
     // 7. Halted parent refuses steering its running child and spends no budget.
     let active = s
@@ -442,15 +454,15 @@ async fn an_idle_child_keeps_its_existing_user_row_delivery() {
     let events = wait_for(&s.workbench, &c.id, |events| turn_ends(events).len() == 2).await;
     let rows = users(&events);
     assert_eq!(rows.len(), 2);
+    // The row carries the inbox frame: the parent's request inside it, never the person's.
+    assert!(rows[1].0.starts_with("Messages from other sessions."), "{}", rows[1].0);
+    assert!(rows[1].0.contains("relation=\"parent\">Add tests</nexus-message>"));
     assert_eq!(
-        rows[1],
-        (
-            "Add tests".into(),
-            Some(nexus_workbench::event::Sender::Session {
-                thread_id: lead.id.clone(),
-                title: lead.title.clone(),
-            })
-        )
+        rows[1].1,
+        Some(nexus_workbench::event::Sender::Session {
+            thread_id: lead.id.clone(),
+            title: lead.title.clone(),
+        })
     );
     assert!(notices(&events).is_empty());
 

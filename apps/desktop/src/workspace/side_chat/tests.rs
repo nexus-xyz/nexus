@@ -60,6 +60,7 @@ fn copied_parent_messages_do_not_appear_in_the_side_conversation() {
             text: "My question".into(),
             images: vec![],
             from: None,
+            inbox_ids: vec![],
         },
     ));
     events.push(said(3, 120, "Side answer", None));
@@ -238,6 +239,7 @@ fn tool_groups_and_output_expand_without_changing_the_side_draft(cx: &mut TestAp
                 text: "Trace it".into(),
                 images: vec![],
                 from: None,
+                inbox_ids: vec![],
             },
         )];
         cx.notify();

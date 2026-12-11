@@ -100,6 +100,7 @@ pub(in crate::workspace) fn prompts(count: usize) -> Transcript {
             text: format!("Prompt {turn}"),
             images: Vec::new(),
             from: None,
+            inbox_ids: vec![],
         });
         events.push(WbEvent::TurnStart {
             turn_id: format!("turn-{turn}"),

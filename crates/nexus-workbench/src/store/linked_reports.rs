@@ -255,6 +255,7 @@ mod tests {
                 thread_id: "parent".into(),
                 title: "Lead".into(),
             }),
+            inbox_ids: vec![],
         };
         for (child, exclusion) in [
             ("cancel", WbEvent::QueueCancel { seq: 1 }),

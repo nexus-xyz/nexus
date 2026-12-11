@@ -1958,6 +1958,7 @@ mod tests {
                         text: format!("Message {}", (seq + 1) / 2),
                         from: None,
                         images: Vec::new(),
+                        inbox_ids: vec![],
                     }
                 } else {
                     WbEvent::TurnEnd {
