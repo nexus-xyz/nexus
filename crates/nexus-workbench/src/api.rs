@@ -169,6 +169,10 @@ pub struct UpdateArgs {
     /// The session's unique name (session_name.rs); `""` clears it, a missing one leaves it.
     #[serde(default)]
     pub name: Option<String>,
+    /// The plan account picked for this session, from the next turn on: an account id, or `""` for the agent's own
+    /// login; a missing one leaves it.
+    #[serde(default)]
+    pub account: Option<String>,
 }
 
 /// The commands [`Api::call`] answers, as contract.ts names them.
@@ -731,6 +735,12 @@ struct QueueEditArgs {
     thread_id: String,
     seq: i64,
     text: String,
+    /// Images added in the rewrite: they join the ones the message has. An older client sends none.
+    #[serde(default)]
+    images: Vec<Image>,
+    /// Files added in the rewrite, saved as `wb_send_files` saves them: their paths join the new text.
+    #[serde(default)]
+    files: Vec<FileInput>,
 }
 
 #[derive(Deserialize)]
@@ -1384,7 +1394,10 @@ impl Api {
             }
             "wb_queue_edit" => {
                 let a: QueueEditArgs = args_of(name, args)?;
-                json(self.queue_edit(a.thread_id, a.seq, a.text).await)
+                json(
+                    self.queue_edit_with(a.thread_id, a.seq, a.text, a.images, a.files)
+                        .await,
+                )
             }
             "wb_queue_move" => {
                 let a: QueueMoveArgs = args_of(name, args)?;
@@ -2663,6 +2676,24 @@ impl Api {
         blocking(move || wb.queue_edit(&thread_id, seq, &text)).await
     }
 
+    /// [`Api::queue_edit`] with what the rewrite added: `images` join the message's own, and `files` are saved on this
+    /// computer as a sent message's are, their list ending the new text.
+    pub async fn queue_edit_with(
+        &self,
+        thread_id: String,
+        seq: i64,
+        text: String,
+        images: Vec<Image>,
+        files: Vec<FileInput>,
+    ) -> Result<()> {
+        if !files.is_empty() && self.wb.record(&thread_id)?.summary.provider.is_some() {
+            return Err("This computer cannot save shared files for a local provider session.".into());
+        }
+        let (text, _) = self.prepare_files(&thread_id, &text, files).await?;
+        let wb = self.wb.clone();
+        blocking(move || wb.queue_edit_adding(&thread_id, seq, &text, images)).await
+    }
+
     /// Moves a queued message just before the queued message `before`, or last when `before` is None.
     pub async fn queue_move(&self, thread_id: String, seq: i64, before: Option<i64>) -> Result<()> {
         let wb = self.wb.clone();
@@ -2741,6 +2772,7 @@ impl Api {
             keep_listed,
             settled,
             name,
+            account,
         } = args;
         let permission_mode = permission_mode
             .map(|mode| parse(&mode, PermissionMode::parse, "permission mode"))
@@ -2775,6 +2807,7 @@ impl Api {
                     keep_listed,
                     settled,
                     name: name.map(|name| Some(name).filter(|name| !name.is_empty())),
+                    account: account.map(|account| Some(account).filter(|account| !account.is_empty())),
                 },
             )
         })

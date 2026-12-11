@@ -3,6 +3,7 @@
 //! relayed through `machine_call`. What a server's command reports comes back to the window as the runner's events do, so a new
 //! session opens and a failure shows the same way.
 
+use crate::workspace::gateway_access::AccountApp;
 use std::{path::PathBuf, rc::Rc};
 
 use futures::channel::mpsc::UnboundedSender;
@@ -1035,11 +1036,8 @@ impl Workspace {
                         self.local_mode.failed_provider_drafts.insert(start.project, error);
                         continue;
                     }
-                    // Gateway refused a project start: back to this computer, message kept (`cloud_default.rs`).
-                    let refused = start
-                        .as_ref()
-                        .and_then(|start| start.project.as_ref())
-                        .and_then(crate::cloud::project_start::ProjectRun::take_refused);
+                    // Gateway refused the start: back to this computer, message kept (`cloud_default.rs`).
+                    let refused = start.as_ref().and_then(|start| start.run.take_refused());
                     if ours && let Some(line) = refused {
                         self.project_start_refused(&draft, start, line, window, cx);
                         continue;

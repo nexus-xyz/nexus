@@ -6,6 +6,7 @@
 //! tests/linked_results.rs and tests/linked_halts.rs cover each scenario.
 
 mod caller_trust;
+pub(crate) mod child_interrupt;
 pub mod cloud;
 pub mod cross_project;
 pub mod halts;
@@ -17,6 +18,7 @@ pub mod local_child;
 pub mod merge;
 pub mod merged;
 pub mod messages;
+pub(crate) use messages::MessageTiming;
 pub mod outbox;
 mod reports;
 mod result_resume;
@@ -1331,7 +1333,7 @@ impl Workbench {
         record.summary.status.busy()
             || self.live(&record.summary.id).is_some_and(|live| {
                 let state = live.state();
-                !state.done && (!state.turns.is_empty() || !state.pending.is_empty() || state.book.agents_running())
+                !state.done && (!state.turns.is_empty() || !state.pending.is_empty() || state.agents_running())
             })
     }
 

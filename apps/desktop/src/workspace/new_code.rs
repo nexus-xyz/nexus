@@ -1424,6 +1424,13 @@ impl Workspace {
             return self.render_plan_chip(usage, palette, cx);
         }
         let UsageParts { mark, text, hint } = usage?;
+        // A pick waits for the session's next turn (`session_accounts.rs`): the gauge still reads the account this turn
+        // runs on, and says where the next one starts.
+        let waiting = if home { None } else { self.waiting_account() };
+        let hint = match &waiting {
+            Some(name) => format!("Moves to {name} at the next turn. {hint}"),
+            None => hint,
+        };
         let open = self.overlay.usage_meter();
         let gauge = h_flex()
             .id("usage-donut")
@@ -1449,6 +1456,12 @@ impl Workspace {
                 |this| this.overlay.usage_meter(),
                 |this, _, cx| this.toggle_usage_meter(cx),
             )
+            .children(waiting.map(|_| {
+                crate::motion::fade_in(
+                    Icon::new(Lucide::Shuffle).size(px(12.)).text_color(palette.muted),
+                    "usage-donut-waiting",
+                )
+            }))
             .child(mark)
             .children(text);
         Some(
@@ -2650,7 +2663,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The model chip's words: the model the new session launches on, else the one Default runs ("Opus 5.5 · Default"),
+    /// The model chip's words: the model the new session launches on, else the one Default runs ("Opus 5.5"),
     /// else the agent while its models are read.
     pub(super) fn launch_chip_model(&self) -> String {
         let form = &self.code_form;
@@ -3235,7 +3248,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A row's name: the model's, or for the agent's own default the model it runs ("Opus 5.5 · Default").
+    /// A row's name: the model's, or for the agent's own default the model it runs ("Opus 5.5").
     fn row_name(&self, row: &LaunchRow) -> String {
         let names = RowNames::read(&[(row.agent, self.agent_catalog(row.agent))], self.chat_picker());
         names
@@ -3909,6 +3922,14 @@ impl Workspace {
                 head.child(self.pin_button(row.clone(), palette, cx))
             });
         let mut pane = v_flex().p(px(14.)).gap(px(12.)).child(head);
+        if row.model.is_none() {
+            pane = pane.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(palette.muted)
+                    .child(format!("Uses {}'s configured model.", label(row.agent))),
+            );
+        }
 
         if !in_session && self.is_local() {
             let choices = form

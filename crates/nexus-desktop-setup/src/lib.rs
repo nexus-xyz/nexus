@@ -17,6 +17,7 @@ pub mod github_cli;
 pub mod limit_stop;
 pub mod line;
 pub mod locked;
+pub mod nexus_sign_in;
 pub mod org_lock;
 pub mod pay_notice;
 pub mod plans_off;

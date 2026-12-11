@@ -204,6 +204,10 @@ impl Protocol for Titled {
         self.inner.plan_version()
     }
 
+    fn live_steering(&self) -> Option<bool> {
+        self.inner.live_steering()
+    }
+
     fn quiet_after(&self) -> Option<std::time::Duration> {
         self.inner.quiet_after()
     }

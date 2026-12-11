@@ -3,28 +3,43 @@
 //! deleted or renamed. Bots are flat: no bot has a parent, and a bot another bot made belongs to its person or company.
 //! And `nexus policy bots`, the organization's Bots policy.
 //!
-//! Hidden unless `NEXUS_BOTS` is on, the same switch the Gateway serves `/v1/bots` behind. A Gateway with it off
-//! answers 404, and one whose bot routes are not built yet answers 501: either way the command says bots are not
-//! available yet.
+//! Shown when the Gateway serves bots: its whoami says so (`features.bots`), which it does only with its own
+//! `NEXUS_BOTS` on. The client's `NEXUS_BOTS` overrides it: on shows them whatever the Gateway says, off hides them, and
+//! unset follows the Gateway. A Gateway with bots off answers 404, and one whose bot routes are not built yet answers
+//! 501: either way the command says bots are not available yet.
+
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use crate::Context;
-use crate::cli::Cmd;
+use crate::cli::{Cmd, cli_client_with_timeout};
 use crate::client::enc;
+use crate::config::Config;
 use crate::error::{CliError, Error, Result, usage};
 use crate::json::{js_string, s};
 use crate::service_accounts::asked;
 use crate::style::{Style, kv, pad_end, pairs};
 
 /// The switch, the Gateway's own name for it.
-pub const VARIABLE: &str = "NEXUS_BOTS";
+pub const VARIABLE: &str = nexus_client::bots::SWITCH;
 
-/// Whether the switch is on: `on`, `1` or `true`.
-pub fn enabled(ctx: &Context) -> bool {
-    ctx.var(VARIABLE)
-        .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "on" | "1" | "true"))
+/// Whether bots are on: the switch when it says on or off ([`nexus_client::bots::switch`]), else the Gateway's whoami
+/// with this sign-in ([`nexus_client::bots::served`]). Signed out, or with no answer from the Gateway: off. Only
+/// `nexus bots` and `nexus policy bots` ask, so no other command waits on the Gateway.
+pub fn enabled(ctx: &Context, config: &Config) -> bool {
+    if let Some(on) = nexus_client::bots::switch(ctx.var(VARIABLE).as_deref()) {
+        return on;
+    }
+    config.api_key.as_deref().is_some_and(|key| {
+        cli_client_with_timeout(&config.url, Some(key), WHOAMI_TIMEOUT)
+            .get(nexus_client::devices::WHOAMI)
+            .is_ok_and(|whoami| nexus_client::bots::served(&whoami))
+    })
 }
+
+/// How long `nexus bots` waits for the Gateway's whoami before it reads bots as off.
+const WHOAMI_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The stable `--json` code of a refusal that means the Gateway does not serve this yet.
 pub const UNAVAILABLE_CODE: &str = "bots_unavailable";
@@ -146,7 +161,7 @@ fn bot_path(id: &str, rest: &str) -> String {
 fn unavailable(status: u16, what: &str) -> Error {
     CliError::hint(
         format!("Bots are not available yet: this Gateway answered {status} to {what}."),
-        "The Gateway serves bots only with NEXUS_BOTS on, and some bot routes are not built yet.",
+        "The Gateway serves bots only with its NEXUS_BOTS on, and some bot routes are not built yet.",
     )
     .with_code(UNAVAILABLE_CODE)
     .into()
