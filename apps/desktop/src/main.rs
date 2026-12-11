@@ -32,6 +32,7 @@ mod panel;
 mod path_notices;
 pub(crate) use nexus_desktop_sessions::pr_watch;
 // The global shortcuts and the login item (`crates/nexus-desktop-services/src/prefs.rs`).
+pub(crate) use nexus_desktop_sessions::pull_badge;
 pub(crate) use nexus_desktop_sessions::pull_page;
 pub(crate) use services::prefs;
 mod record;
