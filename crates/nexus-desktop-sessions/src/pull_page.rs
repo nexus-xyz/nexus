@@ -293,7 +293,7 @@ where
         .unwrap_or_else(|_| at.to_string())
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use core::prelude::v1::test;

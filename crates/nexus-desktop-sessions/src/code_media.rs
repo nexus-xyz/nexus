@@ -189,7 +189,7 @@ pub fn file_name(path: &str) -> String {
         .to_string()
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -59,7 +59,7 @@ The architecture check fails when `Workspace` grows.
 4. The owner of that state updates it and notifies the smallest view that changed.
 
 Code sessions follow the same shape.
-`apps/desktop/src/code_run.rs` drives `nexus-workbench`, and its reports come back as `CodeEvent`s on a channel.
+`crates/nexus-desktop-sessions/src/code_run.rs` drives `nexus-workbench`, and its reports come back as `CodeEvent`s on a channel.
 Tests can put a fake behind `Backend`, so a view's test needs no network.
 
 The rules: one state has one owner, one-of-many state is an enum, and scoped state resets by replacing its owner.

@@ -59,6 +59,12 @@ pub struct StartClock {
     recorded: std::cell::Cell<u8>,
 }
 
+impl Default for StartClock {
+    fn default() -> StartClock {
+        StartClock::new()
+    }
+}
+
 impl StartClock {
     pub fn new() -> StartClock {
         let now = Instant::now();
@@ -137,6 +143,6 @@ impl StartClock {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 #[path = "start_signal_tests.rs"]
 mod tests;

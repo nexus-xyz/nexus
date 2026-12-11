@@ -48,7 +48,7 @@ pub fn message_versions<'a>(events: impl IntoIterator<Item = (i64, &'a WbEvent)>
     groups
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

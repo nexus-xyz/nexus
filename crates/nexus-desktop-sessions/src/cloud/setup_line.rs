@@ -108,7 +108,7 @@ fn plain(error: &str) -> String {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::cloud::CloudAccount;

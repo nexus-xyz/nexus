@@ -63,7 +63,7 @@ impl Machines {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::machines::tests::{Fake, machines, settings};

@@ -458,7 +458,7 @@ pub fn agent_off(thread_id: &str) -> Result<PullWatch, String> {
     Ok(watch)
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

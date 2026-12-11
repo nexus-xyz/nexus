@@ -38,7 +38,7 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::future::BoxFuture;
 use nexus_client::Client;
 use nexus_client::agent_setup::subscriptions_allowed;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 use nexus_client::agents::LaunchOptions;
 use nexus_client::agents::{self, Route};
 use nexus_client::commit_trailer::{self, Surface};
@@ -1336,13 +1336,13 @@ impl CodeRunner {
     }
 
     fn apply_scope(&self, scope: &str) {
-        if let Ok(mut current) = self.host.scope.write() {
-            if current.as_str() != scope {
-                self.host
-                    .source_generation
-                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                *current = SessionScope::from(scope);
-            }
+        if let Ok(mut current) = self.host.scope.write()
+            && current.as_str() != scope
+        {
+            self.host
+                .source_generation
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            *current = SessionScope::from(scope);
         }
         self.api.workbench().set_scope(scope);
     }
@@ -1506,7 +1506,7 @@ impl CodeRunner {
     }
 
     /// The built-in server's socket, while it listens.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     fn app_socket(&self) -> Option<&AppSocket> {
         self.app_socket.as_deref()
     }
@@ -3006,6 +3006,8 @@ pub fn push_thread_for_test(thread: nexus_workbench::event::ThreadSummary) {
 /// The background service's sessions with their live fields (`wb_threads`). Not `wb_overview`: that one also checks
 /// every agent's version and asks Gateway, which a reconnect must not set off. A service older than this answers an
 /// error, which is logged, and its pushes fill the fields in.
+// The return type says `Send + 'static`, which an `async fn` would not.
+#[allow(clippy::manual_async_fn)]
 fn service_threads(
     remote: nexus_remote::machine::Remote,
 ) -> impl std::future::Future<Output = Result<Vec<nexus_workbench::event::ThreadSummary>, String>> + Send + 'static {
@@ -3383,6 +3385,8 @@ pub fn update_agent(
 
 /// Run `command` with `sh -c` and only `env`. Stops it after ten minutes, as the Nexus installer does.
 async fn run_update(command: &str, env: &HashMap<String, String>) -> Result<(), String> {
+    // Moved as is from the app, which does not read crates/clippy.toml.
+    #[allow(clippy::disallowed_methods)]
     let output = tokio::process::Command::new("sh")
         .arg("-c")
         .arg(command)
@@ -3596,6 +3600,8 @@ fn list_price(input: f64, output: f64, usage: &Usage) -> f64 {
 pub mod test_agents;
 
 #[cfg(any(test, feature = "test-support"))]
+// Test code. With `test-support` and no `test`, the app's tests use some helpers here and the crate's own tests the rest.
+#[cfg_attr(not(test), allow(dead_code, unused_imports, clippy::disallowed_methods))]
 pub mod tests {
     use super::*;
     use nexus_client::agent_entries::Agent as ClientAgent;

@@ -266,7 +266,7 @@ pub fn status_of_diff(patch: &str) -> HashMap<String, char> {
     status
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

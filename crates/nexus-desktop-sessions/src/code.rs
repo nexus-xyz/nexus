@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use nexus_desktop_core::page_links;
 use nexus_workbench::crew_fold::{CrewCounts, fold_crew};
-use nexus_workbench::event::{Decision, PermissionMode, SessionAgent, StoredEvent, TurnStatus, WbEvent};
+#[cfg(test)]
+use nexus_workbench::event::Decision;
+use nexus_workbench::event::{PermissionMode, SessionAgent, StoredEvent, TurnStatus, WbEvent};
 use nexus_workbench::interrupt::interrupted_since_message;
 use nexus_workbench::queued_delivery::Queue;
 use nexus_workbench::session_scope::SessionScope;
@@ -17,7 +19,7 @@ use nexus_workbench::subagent::{self, Nest, Slot};
 use serde_json::Value;
 
 pub mod cloud_children;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 mod overview_tests;
 mod source_memo;
 mod subagents;
@@ -1519,10 +1521,10 @@ fn place_page(
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 mod notice_tests;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 mod tests {
     #[test]
     fn the_empty_workspace_is_nexus_right_in_a_home_folder_with_no_remote() {
@@ -2478,7 +2480,7 @@ mod tests {
             (9, user("Now add tests")),
             (10, start()),
         ]);
-        let at = |found: &dyn Fn(&Block) -> bool| blocks.iter().position(|block| found(block));
+        let at = |found: &dyn Fn(&Block) -> bool| blocks.iter().position(found);
         let answered = at(&|block| matches!(block, Block::Text(text) if text == "Done.")).expect("the answer");
         let divider = at(&|block| block == &Block::Notice(compacted.into())).expect("the notice");
         let next = at(&|block| matches!(block, Block::User { text, .. } if text == "Now add tests"))
@@ -3285,7 +3287,7 @@ mod tests {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 mod handoff_tests {
     use super::{HandedOff, SessionAgent};
     #[test]

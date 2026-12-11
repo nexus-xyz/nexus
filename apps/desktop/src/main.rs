@@ -10,7 +10,6 @@
 mod activity;
 pub(crate) use nexus_desktop_agents as agents;
 // Voice mode (`crates/nexus-desktop-voice`), at its old `crate::voice` path.
-pub(crate) use nexus_desktop_sessions::app_socket;
 pub(crate) use nexus_desktop_voice as voice;
 // The Mac chat bar (`crates/nexus-desktop-chat-bar`), at its old `crate::chat_bar` path.
 pub(crate) use nexus_desktop_chat_bar as chat_bar;

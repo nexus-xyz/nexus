@@ -29,19 +29,6 @@ pub(super) fn crew(events: &[(i64, i64, WbEvent)]) -> Crew {
     crew_fold::fold_crew(&stored, SessionAgent::Claude)
 }
 
-/// The transcript's blocks in reading order: each sub-agent's row, then its blocks, then its end.
-#[cfg(any(test, feature = "test-support"))]
-pub(super) fn flatten(nest: Nest<Block>) -> Vec<Block> {
-    let entries = nest.flatten().into_iter().map(|item| match item {
-        Flat::Entry { path, entry } => Flat::Entry {
-            path,
-            entry: (i64::MAX, entry),
-        },
-        Flat::End { path, call } => Flat::End { path, call },
-    });
-    flatten_entries(entries).0
-}
-
 pub(super) fn flatten_at(nest: Nest<(i64, Block)>) -> (Vec<Block>, Vec<i64>) {
     flatten_entries(nest.flatten())
 }
@@ -92,5 +79,5 @@ fn wrap(path: Vec<String>, block: Block) -> Block {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 mod tests;

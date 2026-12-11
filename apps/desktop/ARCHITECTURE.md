@@ -194,6 +194,10 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
      `Backend` the views hold. `main.rs` names it `crate::gateway` and `crate::backend`. Sign-out first runs a hook the
      app sets at start (`set_before_sign_out`): it revokes the notification device (`path_notices.rs`). The view-test
      constructors sit behind its `test-support` feature. The `pages` and `side` crates wait on it.
+   - `nexus-desktop-sessions` (`crates/nexus-desktop-sessions`): done. The Code session code: `code`, `code_run`,
+     `machines`, `cloud`, `outside`, `pr_watch`, `pull_page`, `app_socket`, `service` and `code_media`. They import
+     each other, so they move as one crate. `main.rs` re-exports each at its old path. The app reaches back only
+     through function hooks it sets at start (`code_run::app_hooks`). It builds `NEXUS_HOST_VERSION` itself.
 5. The binary keeps `main`, the windows, the tray and the thin `Workspace` shell.
 
 How each move ships:

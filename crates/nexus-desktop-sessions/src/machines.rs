@@ -37,7 +37,9 @@ use crate::cloud::{Cloud, CloudInfo, CloudProgress};
 mod server_tools;
 pub use server_tools::ServerTools;
 
-use crate::code::{self, Block, CodeProject, CodeSession, Transcript};
+#[cfg(test)]
+use crate::code::Block;
+use crate::code::{self, CodeProject, CodeSession, Transcript};
 
 /// The Nexus host this build installs: the desktop app's version (`build.rs`).
 pub const HOST_VERSION: &str = env!("NEXUS_HOST_VERSION");
@@ -1331,6 +1333,8 @@ pub use history::{HistoryRead, OMITTED};
 mod previews;
 
 #[cfg(any(test, feature = "test-support"))]
+// Test code. With `test-support` and no `test`, the app's tests use some helpers here and the crate's own tests the rest.
+#[cfg_attr(not(test), allow(dead_code, unused_imports, clippy::disallowed_methods))]
 #[path = "machines/tests.rs"]
 pub mod tests;
 

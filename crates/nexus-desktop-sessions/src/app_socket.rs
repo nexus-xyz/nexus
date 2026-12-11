@@ -278,7 +278,7 @@ pub fn browser(
         .unwrap_or_else(|_| unavailable())
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 mod tests {
     use super::{BrowserPost, browser};
     use nexus_desktop_mcp::app_socket::Grant;

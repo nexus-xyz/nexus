@@ -42,7 +42,7 @@ pub fn read_plans() -> Result<Vec<PlanUsage>, String> {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 mod tests {
     use nexus_workbench::app_actions::WindowCommand;
 

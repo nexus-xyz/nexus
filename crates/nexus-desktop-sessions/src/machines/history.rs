@@ -257,7 +257,7 @@ async fn older(
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use nexus_cloud::desktop::history::HistoryEvent;

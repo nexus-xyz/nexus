@@ -59,7 +59,7 @@ impl Machines {
     }
 
     /// Whether a server said its run `run` ended.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub(super) fn server_run_ended(&self, run: &str) -> bool {
         self.server_tools.lock().is_ok_and(|held| held.ended.contains(run))
     }
@@ -270,7 +270,7 @@ fn answer(
 /// Keeps the [`Held`] type private to the module while `Machines` holds it.
 pub(super) type ServerToolsCell = Mutex<Held>;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -1,7 +1,9 @@
 //! Nexus Desktop's Code sessions: the store, runs on this computer, SSH servers, cloud machines, the agents' socket,
 //! the background service and the pull request watch. The app keeps the old `crate::code_run` (and other) paths
 //! through re-exports in `main.rs`.
-#![allow(clippy::all)]
+
+// Tests start git, sshd and stand-in agents with `Command::new`, as the app's tests do (`apps/desktop/src/main.rs`).
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 pub mod app_socket;
 pub mod cloud;
@@ -16,6 +18,7 @@ pub mod service;
 
 // The app's names for the base and feature crates, so the moved code keeps its paths.
 use nexus_desktop_agents as agents;
+#[allow(unused_imports)]
 use nexus_desktop_gateway as gateway;
 use nexus_desktop_gateway::backend;
 use nexus_desktop_keep_awake as keep_awake;
@@ -23,6 +26,7 @@ use nexus_desktop_models as models;
 use nexus_desktop_services as services;
 use nexus_desktop_setup as setup;
 use nexus_desktop_ui as ui;
+#[allow(unused_imports)]
 use nexus_desktop_web as web;
 #[rustfmt::skip]
 #[allow(unused_imports)]

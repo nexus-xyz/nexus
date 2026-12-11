@@ -248,6 +248,6 @@ pub fn refusal(error: &Error) -> String {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 #[path = "project_start_tests.rs"]
 mod tests;

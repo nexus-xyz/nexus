@@ -26,7 +26,9 @@ use nexus_desktop_mcp::outside::grants::{GrantView, Grants, Scope};
 use nexus_desktop_mcp::outside::{ConsentRequest, Host, Outside, tools};
 use nexus_workbench::api::{CreateArgs, WorktreeArgs};
 use nexus_workbench::event::{PermissionMode, SessionAgent, Via};
-use serde_json::{Map, Value, json};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::{Map, Value};
 
 use crate::code_run::AgentAccess;
 use nexus_remote::engine::Engine;
@@ -358,7 +360,7 @@ impl GpuiOutside {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

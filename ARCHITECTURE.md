@@ -37,7 +37,7 @@ flowchart LR
 - **Desktop to Gateway.** Views call a `Backend` (`crates/nexus-desktop-gateway/src/backend.rs`).
   `crates/nexus-desktop-gateway/src/lib.rs` runs each call through `nexus-client` on its own tokio runtime.
   The answer comes back to the UI as an event on a channel, because GPUI runs its own executor.
-- **Code sessions on this computer.** `apps/desktop/src/code_run.rs` runs agents through `nexus-workbench`.
+- **Code sessions on this computer.** `crates/nexus-desktop-sessions/src/code_run.rs` runs agents through `nexus-workbench`.
   Only one process owns the session store at a time, through a lock file.
   The others read the store.
 - **Code sessions on a server.** `nexus-remote` installs `nexus-host` over SSH and talks to it over a WebSocket.
@@ -111,7 +111,7 @@ These rules hold today. Each one names where it is enforced or written.
 - **Shared crates start processes through `nexus_workbench::process`.** `crates/clippy.toml` forbids `Command::new`, so no console window opens on Windows.
 - **`nexus-client` prints nothing.** Callers decide what a person sees (`crates/nexus-client/src/lib.rs`).
 - **`nexus-agents` and `nexus-providers` do no I/O.** Their `lib.rs` docs say so.
-- **One process owns the Code session store.** It holds the store's lock (`apps/desktop/src/code_run.rs`).
+- **One process owns the Code session store.** It holds the store's lock (`crates/nexus-desktop-sessions/src/code_run.rs`).
 - **Dependencies are pinned to exact versions** (`=x.y.z`) in the root `Cargo.toml`. Builds use `--locked`.
 - **GPUI patches stay in `vendor/`.** `[patch.crates-io]` in the root `Cargo.toml` points at them.
   Each change carries a comment that starts with "Nexus".

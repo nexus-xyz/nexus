@@ -36,7 +36,7 @@ impl SourceMemo {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub(super) fn off() -> Self {
         Self {
             on: false,
@@ -101,7 +101,7 @@ impl SourceMemo {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::Cell;
