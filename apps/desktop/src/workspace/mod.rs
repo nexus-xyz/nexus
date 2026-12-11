@@ -57,6 +57,7 @@ mod controlled_from;
 mod diff_fold;
 mod gateway_chat;
 mod gateway_groups;
+mod gateway_project_delete;
 mod gateway_rows;
 mod ide;
 mod kept_chats;
@@ -3358,6 +3359,7 @@ impl Render for Workspace {
             .children(self.render_project_dialog())
             .children(self.groups.new_project.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.groups.import_sheet.as_ref().map(|(sheet, _)| sheet.clone()))
+            .children(self.render_gateway_delete(palette, window, cx))
             .children(self.render_missing_dialog(palette, cx))
             .children(self.render_chat_share(cx))
             .children(self.render_library_dialog(cx))

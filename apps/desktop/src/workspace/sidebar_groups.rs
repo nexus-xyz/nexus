@@ -59,6 +59,8 @@ pub(super) struct GroupsState {
     pub new_project: Option<(Entity<NewProjectDialog>, Subscription)>,
     /// The Import local projects sheet, while open (`project_import_run.rs`).
     pub import_sheet: Option<(Entity<ImportSheet>, Subscription)>,
+    /// The Gateway project delete being asked about, while its dialog is open (`gateway_project_delete.rs`).
+    pub gateway_delete: Option<super::gateway_project_delete::AskDelete>,
     /// The organization's groups didn't read, so they show empty. No save runs until a read succeeds: a save would
     /// write the empty groups over the organization's projects once the file reads again.
     unread: bool,
@@ -93,6 +95,7 @@ impl Default for GroupsState {
             adding_in_menu: false,
             new_project: None,
             import_sheet: None,
+            gateway_delete: None,
             unread: false,
         };
         state.ensure_default_section();
@@ -204,6 +207,8 @@ impl Workspace {
             .to_string();
         let (pin_id, pinned) = (id.clone(), lead.pinned);
         let (rename_lead, name) = (lead.id.clone(), lead.name.clone());
+        let delete_id = id.clone();
+        let can_delete = self.org_scope.projects_mode.read(cx).can_delete(&id);
         let actions = super::gateway_rows::MenuActions {
             new_section: Box::new(cx.listener(|this, _: &ClickEvent, window, cx| this.new_section(None, window, cx))),
             pin: Box::new(
@@ -213,6 +218,10 @@ impl Workspace {
             rename: Box::new(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.begin_project_rename(&rename_lead, &name, window, cx)
             })),
+            delete: Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.ask_delete_gateway_project(&delete_id, cx)
+            })),
+            can_delete,
             close: Box::new(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                 this.overlay.close_project_menu();
                 cx.notify();

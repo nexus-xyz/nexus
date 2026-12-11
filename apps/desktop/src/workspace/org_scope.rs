@@ -310,11 +310,14 @@ impl Workspace {
                 ProjectsEvent::Listed => {
                     this.link_project_folders(cx);
                     this.read_linked_for_offer(cx);
+                    this.say_left_projects(cx);
                 }
+                ProjectsEvent::Deleted(id) => this.gateway_project_deleted(id, cx),
                 // New project's dialog and Import's sheet were the last account's, or Gateway mode's.
                 ProjectsEvent::Reset => {
                     this.groups.new_project = None;
                     this.groups.import_sheet = None;
+                    this.groups.gateway_delete = None;
                 }
                 ProjectsEvent::Made(id) => {
                     if this.groups.new_project.take().is_some() {
