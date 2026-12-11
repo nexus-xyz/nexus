@@ -28,6 +28,8 @@ pub enum PageId {
     Connectors,
     Mcp,
     Skills,
+    /// The person's instructions, which every agent session Nexus starts for them gets.
+    Instructions,
     // You: this computer.
     Gateways,
     Worktrees,
@@ -55,7 +57,7 @@ pub enum PageId {
 }
 
 impl PageId {
-    pub const ALL: [PageId; 38] = [
+    pub const ALL: [PageId; 39] = [
         PageId::Overview,
         PageId::Usage,
         PageId::Agent,
@@ -73,6 +75,7 @@ impl PageId {
         PageId::Connectors,
         PageId::Mcp,
         PageId::Skills,
+        PageId::Instructions,
         PageId::Gateways,
         PageId::Worktrees,
         PageId::Subsessions,
@@ -141,6 +144,7 @@ impl PageId {
             PageId::ConnectorRules => "Integrations",
             PageId::Mcp => "MCP servers",
             PageId::Skills => "Skills",
+            PageId::Instructions => "Instructions",
             PageId::Gateways => "Gateways",
             PageId::Worktrees => "Projects & worktrees",
             PageId::Subsessions => "Subsessions",
@@ -187,6 +191,8 @@ impl PageId {
             PageId::ConnectorRules => "settings/connector-rules",
             PageId::Mcp => "settings/mcp",
             PageId::Skills => "skills",
+            // Desktop only: Nexus UI has no page for it yet.
+            PageId::Instructions => "settings/instructions",
             PageId::Gateways => "settings/gateways",
             PageId::Worktrees => "settings/worktrees",
             PageId::Subsessions => "settings/subsessions",

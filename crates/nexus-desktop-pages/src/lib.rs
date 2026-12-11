@@ -82,6 +82,7 @@ pub mod download;
 mod gateways;
 mod general;
 mod hooks;
+pub(crate) mod instructions;
 mod keep_awake;
 pub mod local_providers;
 mod local_sessions;
@@ -316,6 +317,7 @@ impl PageExt for PageId {
             PageId::Connectors | PageId::ConnectorRules => connectors::NATIVE,
             PageId::Mcp => mcp::NATIVE,
             PageId::Skills => skills::NATIVE,
+            PageId::Instructions => instructions::NATIVE,
             PageId::Gateways => gateways::NATIVE,
             PageId::Worktrees => worktrees::NATIVE,
             PageId::Subsessions => true,
@@ -404,6 +406,10 @@ impl PageExt for PageId {
             Self::Skills => Builder::account_with_locked(
                 |_, ctx, window, cx| skills::build(ctx, window, cx),
                 |_, _, cx| Some(skills::build_locked(cx)),
+            ),
+            Self::Instructions => Builder::account_with_locked(
+                |_, ctx, window, cx| instructions::build(ctx, window, cx),
+                |_, _, cx| Some(instructions::build_locked(cx)),
             ),
             Self::Gateways => Device(|_, ctx, window, cx| gateways::build(ctx, window, cx)),
             Self::Worktrees => Mixed(|_, device, account, window, cx| worktrees::build(device, account, window, cx)),
