@@ -19,9 +19,9 @@ use nexus_workbench::scripts::ProjectScript;
 
 use super::project_host::{ProjectHost, Reply};
 use super::{palette, ui};
+use crate::agents::modes::MODES as PERMISSION_MODES;
 use crate::palette::Palette;
 use crate::project_commands::key_label;
-use crate::workspace::PERMISSION_MODES;
 
 /// What the editor opens with, read from the store.
 #[derive(Debug, Clone, PartialEq)]
