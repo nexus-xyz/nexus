@@ -10,7 +10,8 @@ use super::SharedMemory;
 use super::filter::Filter;
 use crate::pages::ui;
 use crate::palette::Palette;
-use crate::workspace::{MenuTrigger, menu_box, menu_row};
+use crate::ui::menu::{MenuTrigger, menu_box};
+use crate::workspace::menu_row;
 
 impl SharedMemory {
     pub(super) fn exchange_controls(&self, palette: Palette, cx: &mut Context<Self>) -> Div {

@@ -25,7 +25,7 @@ use super::sign_in_card::{self, Shown};
 use super::{Access, AgentEntry, AgentsPage, plan_locked};
 use crate::motion;
 use crate::palette::Palette;
-use crate::workspace::MenuTrigger;
+use crate::ui::menu::MenuTrigger;
 
 /// Whether Nexus keeps plan accounts for `agent` (Claude Code, Codex): it adds accounts, signs each in and out, and
 /// rotates between them. An agent without them (agy) keeps the one sign-in it makes on its own first start.

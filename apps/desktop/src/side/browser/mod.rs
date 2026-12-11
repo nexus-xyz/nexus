@@ -26,7 +26,7 @@ pub mod tabs;
 pub(crate) use retention::RetainedBrowser;
 pub mod width;
 
-use crate::workspace::glass::FloatingGround;
+use crate::ui::glass::FloatingGround;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 

@@ -1203,12 +1203,12 @@ impl Changes {
                         .anchor(Anchor::TopLeft)
                         .snap_to_window_with_margin(px(8.))
                         .child(
-                            crate::workspace::menu_box("changes-repo-menu", 300., palette)
+                            crate::ui::menu::menu_box("changes-repo-menu", 300., palette)
                                 .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                                     this.repos.menu = false;
                                     cx.notify();
                                 }))
-                                .child(crate::workspace::menu_label("Repositories", palette))
+                                .child(crate::ui::menu::menu_label("Repositories", palette))
                                 .children(rows),
                         ),
                 )
@@ -1247,7 +1247,7 @@ impl Changes {
                 .flat_map(|(n, (heading, source))| {
                     let heading = heading.map(|heading| match heading {
                         "Commits" => menu_heading(format!("Commits (newest {newest})"), palette).into_any_element(),
-                        other => crate::workspace::menu_label(other, palette).into_any_element(),
+                        other => crate::ui::menu::menu_label(other, palette).into_any_element(),
                     });
                     let picked = source == self.source;
                     let row = crate::workspace::menu_row(
@@ -1267,7 +1267,7 @@ impl Changes {
                         .anchor(Anchor::TopLeft)
                         .snap_to_window_with_margin(px(8.))
                         .child(
-                            crate::workspace::menu_box("changes-source-menu", 300., palette)
+                            crate::ui::menu::menu_box("changes-source-menu", 300., palette)
                                 .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                                     this.picking = false;
                                     cx.notify();

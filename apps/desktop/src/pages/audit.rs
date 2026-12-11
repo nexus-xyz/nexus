@@ -5,7 +5,7 @@
 //! Download CSV saves Gateway's file (`GET /v1/audit/export.csv`) for the same filters, every matching event, where the
 //! person picks (`download.rs`).
 
-use crate::workspace::MenuTrigger;
+use crate::ui::menu::MenuTrigger;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;

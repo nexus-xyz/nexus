@@ -31,7 +31,7 @@
 //! Voice mode (A18, A25) is `crate::voice`: a voice button before the send circle opens its pane beside the thread.
 //! When the call ends, its card lands here, then the writes it asked for as approval cards. macOS only for now.
 
-use crate::workspace::glass::FloatingGround;
+use crate::ui::glass::FloatingGround;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -1252,7 +1252,7 @@ impl Render for AgentPage {
                     .child(self.step.clone())
                     .into_any_element(),
                 (Some(view), false) => bubble(palette, true)
-                    .child(crate::workspace::prose(
+                    .child(crate::ui::prose::prose(
                         crate::external_link::text_view(view).selectable(true).stream_fade(true),
                         palette,
                     ))
@@ -1697,7 +1697,7 @@ impl AgentPage {
                         Some((title, url))
                     })
                     .collect();
-                let answer = bubble(palette, tail).child(crate::workspace::prose(
+                let answer = bubble(palette, tail).child(crate::ui::prose::prose(
                     crate::external_link::text_view(&view)
                         .selectable(true)
                         .on_link_click(|href, _, _, cx| open_link(href, cx)),

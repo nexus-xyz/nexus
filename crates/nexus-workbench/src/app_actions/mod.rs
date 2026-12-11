@@ -19,6 +19,7 @@
 //! Agents read and change only the settings on an allowlist ([`settings`]), in a window too.
 
 mod confirm;
+mod outside;
 mod owned;
 pub mod settings;
 mod store;
@@ -87,6 +88,47 @@ pub struct Action {
     pub args: fn() -> Value,
     pub tier: Tier,
     pub runs: Runs,
+    /// How the person's own surfaces show it: the palette's row and the shortcut. None: agents and the CLI only.
+    pub ui: Option<Ui>,
+}
+
+/// An action as the desktop's palette and keyboard shortcuts show it, so they read one list with the agents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ui {
+    /// The palette row's title: "Toggle workbench".
+    pub title: &'static str,
+    /// More words the palette matches.
+    pub keywords: &'static str,
+    /// The palette group its row joins when it runs with no arguments: "Workbench".
+    pub group: &'static str,
+    /// The keyboard shortcut that runs it: its id in `settings.json`'s `shortcuts` (the Nexus app's table), which
+    /// keeps a person's own key. None: no shortcut.
+    pub shortcut: Option<&'static str>,
+}
+
+impl Ui {
+    const fn row(title: &'static str, keywords: &'static str, group: &'static str) -> Option<Ui> {
+        Some(Ui {
+            title,
+            keywords,
+            group,
+            shortcut: None,
+        })
+    }
+
+    const fn keyed(
+        title: &'static str,
+        keywords: &'static str,
+        group: &'static str,
+        shortcut: &'static str,
+    ) -> Option<Ui> {
+        Some(Ui {
+            title,
+            keywords,
+            group,
+            shortcut: Some(shortcut),
+        })
+    }
 }
 
 impl Action {
@@ -127,6 +169,7 @@ pub const CATALOG: &[Action] = &[
         args: store::session_list_args,
         tier: Tier::Read,
         runs: Runs::Store(store::session_list),
+        ui: None,
     },
     Action {
         id: "project.list",
@@ -134,6 +177,7 @@ pub const CATALOG: &[Action] = &[
         args: store::no_args,
         tier: Tier::Read,
         runs: Runs::Store(store::project_list),
+        ui: None,
     },
     Action {
         id: "window.read",
@@ -141,6 +185,7 @@ pub const CATALOG: &[Action] = &[
         args: window::read_args,
         tier: Tier::Read,
         runs: Runs::Window(window::read),
+        ui: None,
     },
     Action {
         id: "setting.get",
@@ -148,6 +193,7 @@ pub const CATALOG: &[Action] = &[
         args: settings::get_args,
         tier: Tier::Read,
         runs: Runs::Window(settings::get),
+        ui: None,
     },
     Action {
         id: "session.archive",
@@ -155,6 +201,7 @@ pub const CATALOG: &[Action] = &[
         args: store::session_ids_args,
         tier: Tier::Reversible,
         runs: Runs::Store(store::session_archive),
+        ui: Ui::keyed("Archive session", "archive hide", "This session", "archive-session"),
     },
     Action {
         id: "session.restore",
@@ -162,6 +209,7 @@ pub const CATALOG: &[Action] = &[
         args: store::session_ids_args,
         tier: Tier::Reversible,
         runs: Runs::Store(store::session_restore),
+        ui: Ui::row("Restore session from the archive", "unarchive restore", "This session"),
     },
     Action {
         id: "session.pin",
@@ -169,6 +217,7 @@ pub const CATALOG: &[Action] = &[
         args: store::session_pin_args,
         tier: Tier::Reversible,
         runs: Runs::Store(store::session_pin),
+        ui: Ui::row("Pin session to the top", "pin top", "This session"),
     },
     Action {
         id: "session.rename",
@@ -176,6 +225,7 @@ pub const CATALOG: &[Action] = &[
         args: store::session_rename_args,
         tier: Tier::Reversible,
         runs: Runs::Store(store::session_rename),
+        ui: Ui::keyed("Rename session", "rename title", "This session", "rename-session"),
     },
     Action {
         id: "session.snooze",
@@ -183,6 +233,12 @@ pub const CATALOG: &[Action] = &[
         args: store::session_snooze_args,
         tier: Tier::Reversible,
         runs: Runs::Store(store::session_snooze),
+        ui: Ui::keyed(
+            "Snooze session",
+            "snooze later remind",
+            "This session",
+            "snooze-session",
+        ),
     },
     Action {
         id: "project.pin",
@@ -190,6 +246,7 @@ pub const CATALOG: &[Action] = &[
         args: store::project_pin_args,
         tier: Tier::Reversible,
         runs: Runs::Store(store::project_pin),
+        ui: Ui::row("Pin project", "pin project top", "Actions"),
     },
     Action {
         id: "project.archive",
@@ -197,6 +254,7 @@ pub const CATALOG: &[Action] = &[
         args: store::project_ids_args,
         tier: Tier::Reversible,
         runs: Runs::Store(store::project_archive),
+        ui: None,
     },
     Action {
         id: "project.restore",
@@ -204,6 +262,7 @@ pub const CATALOG: &[Action] = &[
         args: store::project_ids_args,
         tier: Tier::Reversible,
         runs: Runs::Store(store::project_restore),
+        ui: None,
     },
     Action {
         id: "project.fold",
@@ -211,6 +270,7 @@ pub const CATALOG: &[Action] = &[
         args: window::project_fold_args,
         tier: Tier::Reversible,
         runs: Runs::Window(window::project_fold),
+        ui: None,
     },
     Action {
         id: "session.open",
@@ -218,6 +278,7 @@ pub const CATALOG: &[Action] = &[
         args: window::session_open_args,
         tier: Tier::Reversible,
         runs: Runs::Window(window::session_open),
+        ui: None,
     },
     Action {
         id: "settings.open",
@@ -225,6 +286,7 @@ pub const CATALOG: &[Action] = &[
         args: window::settings_open_args,
         tier: Tier::Reversible,
         runs: Runs::Window(window::settings_open),
+        ui: None,
     },
     Action {
         id: "side_pane.toggle",
@@ -232,6 +294,12 @@ pub const CATALOG: &[Action] = &[
         args: window::side_pane_args,
         tier: Tier::Reversible,
         runs: Runs::Window(window::side_pane),
+        ui: Ui::keyed(
+            "Toggle workbench",
+            "workbench side pane panel show hide",
+            "Workbench",
+            "toggle-side-pane",
+        ),
     },
     Action {
         id: "setting.set",
@@ -239,6 +307,7 @@ pub const CATALOG: &[Action] = &[
         args: settings::set_args,
         tier: Tier::Reversible,
         runs: Runs::Window(settings::set),
+        ui: None,
     },
     Action {
         id: "session.delete",
@@ -246,6 +315,12 @@ pub const CATALOG: &[Action] = &[
         args: store::session_id_args,
         tier: Tier::Confirm,
         runs: Runs::Store(store::session_delete),
+        ui: Ui::keyed(
+            "Delete session…",
+            "delete remove trash",
+            "This session",
+            "delete-session",
+        ),
     },
     Action {
         id: UNDO,
@@ -253,6 +328,7 @@ pub const CATALOG: &[Action] = &[
         args: undo_args,
         tier: Tier::Reversible,
         runs: Runs::Undo,
+        ui: None,
     },
 ];
 
@@ -264,6 +340,26 @@ fn undo_args() -> Value {
 /// The action with this id.
 pub fn action(id: &str) -> Option<&'static Action> {
     CATALOG.iter().find(|action| action.id == id)
+}
+
+/// The action keyboard shortcut `shortcut` (its `settings.json` id) runs, if the catalog has it.
+pub fn by_shortcut(shortcut: &str) -> Option<&'static Action> {
+    CATALOG
+        .iter()
+        .find(|action| action.ui.is_some_and(|ui| ui.shortcut == Some(shortcut)))
+}
+
+/// The actions the palette runs as they are, each a row of its own: a window action the person need not confirm,
+/// with no argument to fill in. The others the palette offers through rows that know their targets (the open
+/// session, its project).
+pub fn bare() -> impl Iterator<Item = (&'static Action, Ui)> {
+    CATALOG.iter().filter_map(|action| {
+        let ui = action.ui?;
+        let required = (action.args)()["required"]
+            .as_array()
+            .is_some_and(|required| !required.is_empty());
+        (matches!(action.runs, Runs::Window(_)) && action.tier != Tier::Confirm && !required).then_some((action, ui))
+    })
 }
 
 /// The actions that match `query`, best first. A word matches when the id or the summary contains it, ignoring case;

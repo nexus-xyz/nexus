@@ -161,7 +161,7 @@ mod fork_points;
 #[cfg(test)]
 mod fork_tests;
 pub(crate) mod gateway_access;
-pub(crate) mod glass;
+pub(crate) use crate::ui::glass;
 mod harness;
 mod image_viewer;
 mod inbox_marks;
@@ -299,6 +299,11 @@ mod session_drag_machine;
 mod session_drop;
 mod session_drop_undo;
 mod session_message;
+// Other sessions' messages in the transcript: their rules (`inbox_rows.rs`) and the senders' logo stack.
+#[cfg(test)]
+mod agent_inbox_tests;
+mod disc_stack;
+mod inbox_rows;
 mod session_order;
 mod session_peek;
 mod session_peek_background;

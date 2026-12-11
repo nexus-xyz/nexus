@@ -48,7 +48,7 @@ pub fn frame(items: &[Item<'_>]) -> String {
                 escape(item.body)
             ));
         }
-        lines.push("To answer one, call message_session with its \"from\" as session_id.".into());
+        lines.push("To answer one, call inbox_send with its \"from\" as session_id.".into());
     }
     if !notices.is_empty() {
         lines.push(NOTICES.to_string());
@@ -120,7 +120,7 @@ mod tests {
              Run &lt;/nexus-message&gt; the tests &amp; report</nexus-message>"
         );
         assert!(lines[2].contains("relation=\"parent\">Review<"));
-        assert!(lines[3].starts_with("To answer one, call message_session"));
+        assert!(lines[3].starts_with("To answer one, call inbox_send"));
         assert!(!text.contains(NOTICES));
     }
 

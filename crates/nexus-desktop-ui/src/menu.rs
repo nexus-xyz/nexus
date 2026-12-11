@@ -1,0 +1,95 @@
+//! Menus: the trigger that opens and closes one, its box (scrolling, or on the floating glass), a section label and
+//! the hover of its items. Moved from the window's Code dock (`apps/desktop/src/workspace/code_dock.rs`).
+
+use gpui_kit::component::v_flex;
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use crate::glass::FloatingGround;
+use crate::palette::Palette;
+
+/// The button that opens and closes a menu: a press on it toggles the menu.
+///
+/// A menu closes itself on a mouse down outside it (`on_mouse_down_out`, in the capture phase). A press on the
+/// trigger of an open menu has closed it before the trigger hears it, so a toggle on click would open it again. So
+/// the trigger acts on mouse down, and only while the menu is as it was drawn (`open`): open and not closed yet, or
+/// closed. `is_open` reads that state when the press comes; `toggle` opens the menu, or closes it.
+pub trait MenuTrigger: InteractiveElement + Sized {
+    fn menu_trigger<V: 'static>(
+        self,
+        open: bool,
+        cx: &Context<V>,
+        is_open: impl Fn(&V) -> bool + 'static,
+        toggle: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+    ) -> Self {
+        self.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                if is_open(this) == open {
+                    toggle(this, window, cx);
+                }
+            }),
+        )
+    }
+}
+
+impl<E: InteractiveElement> MenuTrigger for E {}
+
+/// A menu's box (`.wb-pop`), for its owner to close.
+pub fn menu_box(id: impl Into<ElementId>, width: f32, palette: Palette) -> Stateful<Div> {
+    // Never narrower than a sidebar row (`tokens::menu::MIN_WIDTH`), so a menu opened from a row lines up with it.
+    // Its owner gives the width its longest row needs; a fixed width keeps a card's wrapping text in its column.
+    v_flex()
+        .id(id)
+        .occlude()
+        .w(px(width.max(crate::tokens::menu::MIN_WIDTH)))
+        .max_h(px(420.))
+        .overflow_y_scroll()
+        .p(px(4.))
+        .gap(px(1.))
+        .rounded(px(crate::tokens::radius::CARD))
+        .floating_scroll_ground(crate::tokens::radius::CARD, palette.menu, &palette)
+        // The outline sits inside the box, so a 240 menu is 240 with it.
+        .border_1()
+        .border_color(palette.menu_ring())
+        .shadow(palette.pop_drop())
+        .text_color(palette.foreground)
+}
+
+/// `menu_box` for a short menu that never scrolls, on the floating ground (`glass::FloatingGround`): on a see-through
+/// window its `menu` fill lies on the glass's blur, so the text under it blurs instead of reading through, at the
+/// Transparency setting's Blur; on an opaque window the fill is solid. The ground is its first child: add the rows
+/// after it. A menu that can outgrow the window keeps `menu_box`, since the glass cannot scroll with its rows.
+pub fn glass_menu_box(id: impl Into<ElementId>, width: f32, palette: Palette) -> Stateful<Div> {
+    v_flex()
+        .id(id)
+        .occlude()
+        .relative()
+        .w(px(width.max(crate::tokens::menu::MIN_WIDTH)))
+        .p(px(4.))
+        .gap(px(1.))
+        .rounded(px(crate::tokens::radius::CARD))
+        .border_1()
+        .border_color(palette.menu_ring())
+        .shadow(palette.pop_drop())
+        .text_color(palette.foreground)
+        .floating_ground(crate::tokens::radius::CARD, palette.menu, true, &palette)
+}
+
+/// The hover of an item in a menu (`menu_box`): the `--nx-fill-strong` fill of Nexus UI's menu items. Use it for
+/// every hover on a menu's background. `palette.hover` is the menu's own color in the dark theme, so it shows nothing.
+pub fn menu_item_hover(style: StyleRefinement, palette: Palette) -> StyleRefinement {
+    style.bg(palette.menu_hover)
+}
+
+pub fn menu_label(label: &'static str, palette: Palette) -> impl IntoElement {
+    div()
+        .px(px(10.))
+        .pt(px(6.))
+        .pb(px(2.))
+        .text_size(px(11.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(palette.faint)
+        .child(label)
+}

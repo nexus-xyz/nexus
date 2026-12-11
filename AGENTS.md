@@ -94,7 +94,7 @@ The rules in `.review-bot/rules/` outside `shared/` belong to this repository.
 - Split a file when it gains a separate responsibility.
   Move large inline test modules to sibling `*_tests.rs` files.
 - Reuse [`motion`](crates/nexus-desktop-ui/src/motion.rs) for animation.
-  Use [`MenuTrigger::menu_trigger`](apps/desktop/src/workspace/code_dock.rs) for menu triggers.
+  Use [`MenuTrigger::menu_trigger`](crates/nexus-desktop-ui/src/menu.rs) for menu triggers.
   Use [`wakeups::pace`](apps/desktop/src/wakeups.rs) for polling.
   Search for existing formatters before adding one.
 - Define each API path once and use typed request bodies where the client provides them.

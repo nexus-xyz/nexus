@@ -9,7 +9,7 @@
 //! Discover's "Try it" hands a line to the chat. A part that cannot read says so
 //! in one line, and the rest of the view still works.
 
-use crate::workspace::glass::FloatingGround;
+use crate::ui::glass::FloatingGround;
 use std::rc::Rc;
 
 use futures::StreamExt as _;
