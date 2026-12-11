@@ -40,6 +40,7 @@ mod cloud_default;
 #[path = "cloud_default_view_tests.rs"]
 mod cloud_default_view_tests;
 mod cloud_memory;
+mod cloud_questions;
 mod cloud_view;
 pub(crate) use crate::ui::code_block;
 mod code_dock;
