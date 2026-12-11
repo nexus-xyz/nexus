@@ -66,7 +66,7 @@ pub(super) fn approved(check: &ApproverCheck) -> Option<bool> {
 /// revoked ids it remembers, signed and sealed to `device`. None when anything fails: the approval then carries none, and
 /// the new device trusts only this computer and the devices below it.
 pub(super) fn handover_for(
-    gateway: &crate::workspace::gateway_access::AccountGateway,
+    gateway: &crate::gateway::account::AccountGateway,
     key: &std::sync::Arc<DeviceKey>,
     devices: &[Device],
     device: &Device,

@@ -11,7 +11,7 @@ use serde_json::json;
 
 use super::gateway_trust::{DeviceTrust, read_device_trust};
 use super::{Verb, load_or_create, off_thread, read_devices, this_device};
-use crate::workspace::gateway_access::AccountGateway;
+use crate::gateway::account::AccountGateway;
 
 /// What a sign-in did with this computer's registration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

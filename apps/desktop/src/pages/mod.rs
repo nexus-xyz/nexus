@@ -110,7 +110,7 @@ pub struct DeviceCtx {
 #[derive(Clone)]
 pub struct Ctx {
     pub device: DeviceCtx,
-    pub(crate) gateway: crate::workspace::gateway_access::AccountGateway,
+    pub(crate) gateway: crate::gateway::account::AccountGateway,
     /// The organization's segment in Nexus UI's URLs: its slug, else its id.
     pub org: String,
     pub org_name: String,
