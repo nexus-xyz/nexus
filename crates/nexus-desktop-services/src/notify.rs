@@ -104,12 +104,12 @@ pub fn start() -> UnboundedReceiver<Shown> {
 /// Returns the session the person now looks at, when that changed: the caller marks it seen (`pr_watch::seen`).
 #[must_use]
 pub fn viewing(window: u64, focused: bool, on_screen: Option<&str>) -> Option<String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     TOLD.with(|told| told.borrow_mut().push((window, on_screen.map(String::from))));
     STATE.get().and_then(|state| state.viewing(window, focused, on_screen))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// What each [`viewing`] call told, in order: tests read it, as the app's [`STATE`] is never set in tests.
     pub static TOLD: std::cell::RefCell<Vec<(u64, Option<String>)>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -170,13 +170,13 @@ pub fn test() {
 }
 
 /// The person's settings, read at each notification so a change applies at once.
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 fn settings() -> Settings {
     crate::desktop_settings::load()
 }
 
 /// Tests do not read the person's own settings.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn settings() -> Settings {
     Settings::default()
 }
