@@ -542,6 +542,11 @@ impl Workspace {
             WindowCommand::SetSetting { key, value } => {
                 super::agent_settings::set(self, key, value, crate::managed::policy(), window, cx)
             }
+            // It answers once the project is made, so it comes through `agent_create_project` (`windows/agent.rs`).
+            WindowCommand::CreateProject { .. } => Err(OrchError::new(
+                OrchCode::BadInput,
+                "project.create runs through do_app_action.",
+            )),
         }
     }
 
