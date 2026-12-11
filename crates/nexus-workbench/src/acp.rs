@@ -180,6 +180,15 @@ pub struct McpTool<'a> {
     pub input: Option<Cow<'a, Value>>,
 }
 
+/// Whether a name segment can be used in a qualified MCP tool name.
+pub(crate) fn mcp_name_segment(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains("__")
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
 /// JSON-RPC's code for a method the client does not offer.
 const NO_SUCH_METHOD: i64 = -32601;
 
@@ -1320,11 +1329,14 @@ impl Driver {
                 call.mcp_name = mcp_tool.as_ref().map(|tool| tool.name.clone());
                 call.mcp_input = mcp_tool.and_then(|tool| tool.input.map(Cow::into_owned));
             }
-        } else if let Some(tool) = mcp_tool
-            && call.mcp_name.get_or_insert_with(|| tool.name.clone()) == &tool.name
-            && let Some(input) = tool.input
-        {
-            call.mcp_input = Some(input.into_owned());
+        } else if let Some(tool) = mcp_tool {
+            if call.mcp_name.as_deref() != Some(&tool.name) {
+                call.mcp_input = None;
+            }
+            call.mcp_name = Some(tool.name);
+            if let Some(input) = tool.input {
+                call.mcp_input = Some(input.into_owned());
+            }
         }
         if let Some(status) = text("status") {
             call.status = status;

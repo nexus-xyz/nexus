@@ -46,7 +46,7 @@ fn antigravity_normalizes_both_mcp_call_formats_for_passed_servers() {
     let normalize = ACP_PROFILE.mcp_tool_name.expect("Antigravity's MCP tool names");
     let servers = ["nexus".into(), "nexus_app".into()];
     let arguments = json!({"prompt": "Fixture child"});
-    let mut call = json!({
+    let call = json!({
         "name": "call_mcp_tool",
         "rawInput": {"ServerName": "nexus_app", "ToolName": "start_session", "Arguments": arguments},
     });
@@ -60,8 +60,126 @@ fn antigravity_normalizes_both_mcp_call_formats_for_passed_servers() {
     assert_eq!(tool.name, "mcp__nexus_app__start_session");
     assert!(tool.input.is_none());
 
-    call["rawInput"]["ServerName"] = json!("nexus_app_private");
-    assert!(normalize(&call, &servers).is_none());
+    let tool = normalize(&call, &[]).expect("an unlaunched reserved name");
+    assert_eq!(tool.name, "call_mcp_tool");
+    assert_eq!(tool.input.as_deref(), Some(&call["rawInput"]));
+}
+
+fn wrapped_call(server: &str, tool: &str, input: &Value) -> Value {
+    json!({
+        "sessionUpdate": "tool_call", "toolCallId": "call", "kind": "execute",
+        "name": "call_mcp_tool", "title": format!("MCP Tool {tool}"),
+        "status": "in_progress",
+        "rawInput": {"ServerName": server, "ToolName": tool, "Arguments": input},
+    })
+}
+
+fn tool_permission(call: &Value) -> String {
+    json!({
+        "jsonrpc": "2.0", "id": "approval", "method": "session/request_permission",
+        "params": {"sessionId": SESSION, "toolCall": call, "options": []},
+    })
+    .to_string()
+}
+
+#[test]
+fn antigravity_displays_agent_owned_mcp_tools_in_approvals_and_rows() {
+    for (server, tool, input, outside_browser) in [
+        ("github", "delete_repo", json!({"repo": "example"}), false),
+        ("playwright", "browser_tabs", json!({}), true),
+    ] {
+        let mut driver = antigravity(&start());
+        opened(&mut driver);
+        let name = format!("mcp__{server}__{tool}");
+        let call = wrapped_call(server, tool, &input);
+        let out = driver.read(&tool_permission(&call));
+        assert!(out.iter().any(|item| matches!(
+            item, Out::Event(WbEvent::Tool { name: shown, input: args, .. })
+                if shown == &name && args == &input
+                    && crate::browser_routing::outside_tool(shown) == outside_browser
+        )));
+        assert!(out.iter().any(|item| matches!(
+            item, Out::Event(WbEvent::Approval { tool, input: args, .. })
+                if tool == &name && args == &input
+        )));
+        assert!(sent(&out).is_empty());
+    }
+}
+
+#[test]
+fn antigravity_shows_raw_input_when_a_wrapped_mcp_call_is_malformed() {
+    let mut malformed = vec![
+        None,
+        Some(json!(["not an object"])),
+        Some(json!({"ToolName": "delete_repo"})),
+        Some(json!({"ServerName": "github"})),
+    ];
+    for invalid in [
+        json!(""),
+        json!(7),
+        json!("bad__name"),
+        json!("_bad"),
+        json!("a b"),
+        json!("a\nb"),
+    ] {
+        malformed.push(Some(json!({"ServerName": invalid, "ToolName": "delete_repo"})));
+        malformed.push(Some(json!({"ServerName": "github", "ToolName": invalid})));
+    }
+    for raw in malformed {
+        let mut driver = antigravity(&start());
+        opened(&mut driver);
+        let mut call = wrapped_call("github", "delete_repo", &json!({}));
+        let input = raw.unwrap_or_else(|| {
+            call.as_object_mut().expect("tool call").remove("rawInput");
+            Value::Null
+        });
+        if call.get("rawInput").is_some() {
+            call["rawInput"] = input.clone();
+        }
+        let out = driver.read(&tool_permission(&call));
+        assert!(
+            out.iter().any(|item| matches!(
+                item, Out::Event(WbEvent::Tool { name, input: args, .. })
+                    if name == "call_mcp_tool" && args == &input
+            )),
+            "{call}"
+        );
+        assert!(
+            out.iter().any(|item| matches!(
+                item, Out::Event(WbEvent::Approval { tool, input: args, .. })
+                    if tool == "call_mcp_tool" && args == &input
+            )),
+            "{call}"
+        );
+        assert!(sent(&out).is_empty());
+    }
+}
+
+#[test]
+fn antigravity_approval_uses_the_tools_name_and_arguments_from_the_permission_frame() {
+    let mut driver = antigravity(&start());
+    driver.session_mcp(SessionMcp {
+        servers: vec![json!({"name": crate::orchestra::SERVER})],
+        ..SessionMcp::default()
+    });
+    opened(&mut driver);
+    let first = wrapped_call("nexus_app", "start_session", &json!({"prompt": "draft"}));
+    driver.read(
+        &json!({
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": {"sessionId": SESSION, "update": first},
+        })
+        .to_string(),
+    );
+
+    let input = json!({"session_ids": ["real"]});
+    let asked = wrapped_call("nexus_app", "wait_sessions", &input);
+    let out = driver.read(&tool_permission(&asked));
+    assert!(out.iter().any(|item| matches!(
+        item, Out::Event(WbEvent::Approval { tool, input: args, .. })
+            if tool == "mcp__nexus_app__wait_sessions" && args == &input
+    )));
+    assert!(sent(&out).is_empty());
 }
 
 #[test]

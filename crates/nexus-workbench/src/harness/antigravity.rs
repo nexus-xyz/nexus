@@ -17,7 +17,7 @@ use super::{
     LEGACY_TASK_CONTROL_HINTS, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth, PlanFuture, PlanProbe,
     PlanSeen, RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
 };
-use crate::acp::{AppHttp, AutoMode, Driver, ModeMapping, Profile, ThinkingLevels};
+use crate::acp::{AppHttp, AutoMode, Driver, McpTool, ModeMapping, Profile, ThinkingLevels, mcp_name_segment};
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
 use crate::mcp_servers::{AppServers, McpServer, Values};
@@ -317,30 +317,50 @@ pub(crate) fn acp_mode_id(mode: PermissionMode, auto_offered: Option<bool>) -> &
     }
 }
 
-/// Normalize calls to servers passed by Nexus. agy 1.5.29 wraps the server, tool and arguments in `rawInput`.
-/// For agy 1.5.15's underscore-separated names, prefer the longest matching server name.
-fn mcp_tool_name<'a>(update: &'a Value, servers: &[String]) -> Option<crate::acp::McpTool<'a>> {
+/// agy 1.5.29 wraps MCP calls in `rawInput`. Legacy names need a passed server to resolve their underscores.
+fn mcp_tool_name<'a>(update: &'a Value, servers: &[String]) -> Option<McpTool<'a>> {
     let name = update.get("name")?.as_str()?;
-    let (server, tool, input) = if name == "call_mcp_tool" {
-        let raw = update.get("rawInput")?;
-        let server = raw.get("ServerName")?.as_str()?;
-        let tool = raw.get("ToolName")?.as_str().filter(|tool| !tool.is_empty())?;
-        if !servers.iter().any(|passed| passed == server) {
-            return None;
-        }
-        (server, tool, raw.get("Arguments").map(Cow::Borrowed))
-    } else {
-        let rest = name.strip_prefix("mcp_")?;
-        let (server, tool) = servers
-            .iter()
-            .filter_map(|server| Some((server, rest.strip_prefix(server.as_str())?.strip_prefix('_')?)))
-            .filter(|(_, tool)| !tool.is_empty())
-            .max_by_key(|(server, _)| server.len())?;
-        (server.as_str(), tool, None)
-    };
-    Some(crate::acp::McpTool {
+    if name == "call_mcp_tool" {
+        let raw = &update["rawInput"];
+        return Some(wrapped_mcp_tool(raw, servers).unwrap_or_else(|| McpTool {
+            name: name.into(),
+            input: Some(Cow::Borrowed(raw)),
+        }));
+    }
+    let rest = name.strip_prefix("mcp_")?;
+    let (server, tool) = servers
+        .iter()
+        .filter_map(|server| Some((server, rest.strip_prefix(server.as_str())?.strip_prefix('_')?)))
+        .filter(|(_, tool)| !tool.is_empty())
+        .max_by_key(|(server, _)| server.len())?;
+    Some(McpTool {
         name: format!("mcp__{server}__{tool}"),
-        input,
+        input: None,
+    })
+}
+
+fn wrapped_mcp_tool<'a>(raw: &'a Value, servers: &[String]) -> Option<McpTool<'a>> {
+    let server = raw["ServerName"].as_str()?;
+    let tool = raw["ToolName"].as_str()?;
+    if !mcp_name_segment(server)
+        || !mcp_name_segment(tool)
+        || server.starts_with('_')
+        || server.ends_with('_')
+        || tool.starts_with('_')
+    {
+        return None;
+    }
+    // App cards and routing give these names special meaning. Keep unlaunched names in the raw wrapper.
+    if matches!(
+        server,
+        crate::mcp_servers::BUILTIN | crate::mcp_servers::BROWSER | crate::orchestra::SERVER
+    ) && !servers.iter().any(|passed| passed == server)
+    {
+        return None;
+    }
+    Some(McpTool {
+        name: format!("mcp__{server}__{tool}"),
+        input: Some(Cow::Borrowed(raw.get("Arguments").unwrap_or(raw))),
     })
 }
 
