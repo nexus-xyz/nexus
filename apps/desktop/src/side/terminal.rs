@@ -804,7 +804,7 @@ impl Terminal {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        use crate::workspace::AddSelectionToChat;
+        use crate::ui::actions::AddSelectionToChat;
         // Cmd+C on macOS; elsewhere Ctrl+C is the shell's interrupt, so Ctrl+Shift+C, as GNOME Terminal.
         let (copy_keys, paste_keys) = if cfg!(target_os = "macos") {
             ("cmd-c", "cmd-v")
