@@ -136,7 +136,8 @@ pub(crate) fn create_refusal(mode: PermissionMode) -> Option<OrchError> {
         let mut error = OrchError::new(
             OrchCode::Failed,
             format!(
-                "create_bot asks the person first, and this session's mode ({}) runs tools without asking. Ask the                  person to create the bot, or to switch this session to Default.",
+                "create_bot asks the person first, and this session's mode ({}) runs tools without asking. Ask the \
+                 person to create the bot, or to switch this session to Default.",
                 mode.as_str()
             ),
         );
