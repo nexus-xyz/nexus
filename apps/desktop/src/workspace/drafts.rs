@@ -289,8 +289,13 @@ pub(super) struct DetachedDraft {
 }
 impl Workspace {
     pub(super) fn detach_draft(&self) -> Option<DetachedDraft> {
+        let owner = self.draft_slot.at.clone()?;
+        // A queued message's edit is not a draft: the person's own stays parked under the chat's key.
+        if owner.key.starts_with("draft-queued-edit:") {
+            return None;
+        }
         Some(DetachedDraft {
-            owner: self.draft_slot.at.clone()?,
+            owner,
             draft: ParkedDraft {
                 text: self.draft_slot.text.to_string(),
                 images: self.draft.images.clone(),
@@ -336,10 +341,17 @@ impl Workspace {
                 };
                 Some(composer_drafts::new_session_key(org, composer_drafts::MAIN_WINDOW))
             }
-            View::Chat => Some(format!(
-                "chat:{}",
-                serde_json::to_string(&(&self.org_scope.account(cx)?.org, self.open_chat.head(cx).id())).ok()?
-            )),
+            View::Chat => {
+                let key = format!(
+                    "chat:{}",
+                    serde_json::to_string(&(&self.org_scope.account(cx)?.org, self.open_chat.head(cx).id())).ok()?
+                );
+                // A queued chip rewritten in the composer has a key of its own too (`chat_queue.rs`).
+                Some(match &self.chat_queue.rewriting {
+                    Some((_, seq)) => super::queued_edit::edit_key(&key, *seq as i64),
+                    None => key,
+                })
+            }
             _ => None,
         }
     }

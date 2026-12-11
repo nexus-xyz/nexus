@@ -959,6 +959,7 @@ impl Workspace {
             if !this.panel {
                 // A queued message rewritten in the composer that left the queue another way ends its edit first.
                 this.follow_queued_edit(window, cx);
+                this.follow_chat_rewrite(window, cx);
                 this.sync_draft(window, cx);
                 this.sync_placeholder(window, cx);
             }
