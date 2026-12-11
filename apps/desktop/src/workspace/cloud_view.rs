@@ -378,6 +378,45 @@ impl Workspace {
         }
     }
 
+    /// The quiet line under the cloud start: who pays, and on the free start what it covers for cloud.
+    pub(super) fn render_cloud_pay_line(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.cloud_ui.on || self.code_form.starting.is_some() {
+            return None;
+        }
+        // Who pays is a promise only while cloud machines can run here.
+        match &self.cloud_ui.account {
+            Some(Ok(account)) if account.availability.available => {}
+            _ => return None,
+        }
+        let free_start = self
+            .org_scope
+            .entity
+            .read(cx)
+            .spend()
+            .is_some_and(crate::pay_notice::free_start_pays);
+        let org = self
+            .org_scope
+            .account(cx)
+            .map(|account| account.org_name.clone())
+            .unwrap_or_default();
+        let text = note_line(
+            super::cloud_pay::line(self.code_form.effective_via(), self.code_form.agent, &org, free_start),
+            palette,
+        );
+        let text = if free_start {
+            text.debug_selector(|| "cloud-pay-free-start".into())
+        } else {
+            text
+        };
+        Some(
+            div()
+                .w_full()
+                .debug_selector(|| "cloud-pay-line".into())
+                .child(text)
+                .into_any_element(),
+        )
+    }
+
     /// What stands in for the composer while Cloud is picked: the setup card until it is done. None: the composer. The
     /// repository is picked from the project menu under its chip (`render_project_menu`), so the composer shows meanwhile.
     pub(super) fn render_cloud_instead(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
