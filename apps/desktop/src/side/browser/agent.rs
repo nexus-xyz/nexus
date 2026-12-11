@@ -55,8 +55,16 @@ const INVALID: &str = "This browser tool credential is invalid or expired.";
 const TOOK_OVER: &str = "The person took over the browser.";
 const PAUSED: &str = "Browser access is paused. Wait for the person to resume it.";
 
-/// Answer calls through their authenticated local source, reusing its existing session browser.
-pub fn install(cx: &mut App) {
+/// The window and browser that take an agent's call for the session `thread`, and the guard the call runs under.
+pub(crate) type AdmittedBrowser = (AnyWindowHandle, Entity<Browser>, Guard);
+
+/// Finds or makes the browser for an agent's call. The window shell owns that choice (which window holds the session's
+/// browser, else the one focused last), so it passes its own `windows::agent_browser` to [`install`].
+pub(crate) type FindBrowser =
+    fn(&LocalOrigin, &str, &Arc<dyn Fn() -> bool + Send + Sync>, &mut App) -> Result<AdmittedBrowser, String>;
+
+/// Answer calls through their authenticated local source, reusing its existing session browser, which `find` picks.
+pub fn install(find: FindBrowser, cx: &mut App) {
     let Some(mut calls) = nexus_desktop_services::browser_calls::open() else {
         return;
     };
@@ -75,7 +83,7 @@ pub fn install(cx: &mut App) {
                 } = call;
                 let answer = nexus_desktop_mcp::browser::handle(&message, env!("CARGO_PKG_VERSION"), |name, args| {
                     let cx = cx.clone();
-                    async move { perform(cx, origin, thread, run, valid, name, args).await }
+                    async move { perform(cx, find, origin, thread, run, valid, name, args).await }
                 })
                 .await;
                 let _ = reply.send(answer.unwrap_or(Value::Null));
@@ -86,8 +94,10 @@ pub fn install(cx: &mut App) {
     .detach();
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn perform(
     mut cx: AsyncApp,
+    find: FindBrowser,
     origin: LocalOrigin,
     thread: String,
     run: String,
@@ -98,7 +108,7 @@ async fn perform(
     if !valid() {
         return Err(INVALID.into());
     }
-    let (window, browser, valid) = cx.update(|cx| crate::windows::agent_browser(&origin, &thread, &valid, cx))?;
+    let (window, browser, valid) = cx.update(|cx| find(&origin, &thread, &valid, cx))?;
     let task = window
         .update(&mut cx, |_, window, cx| {
             if !valid() {
