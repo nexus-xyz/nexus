@@ -32,6 +32,7 @@ mod panel;
 mod path_notices;
 pub(crate) use nexus_desktop_sessions::pr_watch;
 mod prefs;
+pub(crate) use nexus_desktop_sessions::pull_badge;
 pub(crate) use nexus_desktop_sessions::pull_page;
 mod record;
 // Rich Markdown in a web view (`crates/nexus-desktop-rich-text`), at its old `crate::rich_text` path.
