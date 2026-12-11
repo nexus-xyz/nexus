@@ -305,6 +305,7 @@ mod session_message;
 mod agent_inbox_tests;
 mod disc_stack;
 mod inbox_rows;
+mod session_accounts;
 mod session_order;
 mod session_peek;
 mod session_peek_background;
@@ -372,9 +373,6 @@ mod transcript;
 mod update_restart;
 mod update_toast;
 mod uploads;
-mod write_it;
-pub(crate) use write_it::write_button;
-mod session_accounts;
 mod usage;
 mod usage_meter;
 mod usage_prompt;
@@ -383,6 +381,7 @@ mod watched_row;
 mod web_sources;
 mod where_fit;
 mod working_times;
+mod write_it;
 
 use crate::workspace::gateway_access::AccountApp;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
@@ -396,7 +395,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, Theme, ThemeMode, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{Theme, ThemeMode, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -3451,10 +3450,7 @@ impl Workspace {
     }
 }
 
-/// A small icon in the given color, for rows and buttons drawn by hand.
-pub(crate) fn glyph(name: impl Into<Icon>, color: Hsla) -> Icon {
-    Icon::new(name).size(px(14.)).text_color(color)
-}
+pub(crate) use crate::ui::buttons::glyph;
 
 /// The chevron of a group that folds: pointing right while closed, turning down as it opens (Zeron's `COLLAPSE`).
 /// `id` keeps its turn across frames; it is local to the row it sits in.

@@ -23,7 +23,7 @@ pub(crate) use dispatch::Dispatch;
 pub(crate) use retention::RetainedSharedTerminals;
 // The Commands pane's parts, which a session's shells use before it starts (`terminals/commands.rs`).
 use crate::pages::ui;
-use crate::workspace::glyph;
+use crate::ui::buttons::glyph;
 use crate::{code_run::CodeRunner, palette::Palette};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Textarea, TextareaState};
