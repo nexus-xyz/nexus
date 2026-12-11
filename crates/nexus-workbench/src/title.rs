@@ -139,6 +139,10 @@ impl Protocol for Titled {
         self.inner.session_mcp(mcp);
     }
 
+    fn startup_instructions(&mut self, instructions: crate::acp::StartupInstructions) {
+        self.inner.startup_instructions(instructions);
+    }
+
     fn app_http_capability(&mut self, probe: crate::acp::AppHttpProbe) {
         self.inner.app_http_capability(probe);
     }

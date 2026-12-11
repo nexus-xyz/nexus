@@ -313,6 +313,28 @@ fn list_show_pause_resume_and_delete_name_the_bot() {
 }
 
 #[test]
+fn create_without_agent_copies_the_nexus_bots_agent() {
+    let created = run(&[
+        "bots",
+        "create",
+        "--name",
+        "CI Doctor",
+        "--job",
+        "Keep CI green",
+        "--yes",
+    ]);
+    assert_eq!(created.code, 0, "{}", created.err);
+    let posted: Vec<_> = created.seen.iter().filter(|seen| seen.method == "POST").collect();
+    assert_eq!(posted.len(), 1);
+    assert_eq!(posted[0].body["agent"], json!("claude-code"));
+
+    let asked = run(&["bots", "create", "--name", "CI Doctor", "--job", "Keep CI green"]);
+    assert_eq!(asked.code, 2);
+    assert!(asked.seen.iter().all(|seen| seen.method == "GET"));
+    assert!(asked.err.contains("running claude-code on cloud"), "{}", asked.err);
+}
+
+#[test]
 fn create_asks_first_and_sends_nothing_until_confirmed() {
     let asked = run(&[
         "bots",

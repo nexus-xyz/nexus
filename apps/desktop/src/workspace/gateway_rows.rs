@@ -1,5 +1,5 @@
 //! The rows Gateway mode adds to the sidebar (`gateway_groups.rs`): the offline line, skeleton rows while the list
-//! loads, a group's inline error and its linked folders, a session's "local" tag, the
+//! loads, a group's inline error, a session's "local" tag, the
 //! Gateway project's menu and name field, and the hidden projects under "Archived". Each part takes what it shows and
 //! the listeners its clicks call; the window builds them (`sidebar.rs`, `chat_rows.rs`). The skeleton rows of a group's
 //! cloud sessions are `sidebar_machines.rs`'s.
@@ -153,22 +153,6 @@ pub(super) fn error_line(
                     .on_click(on_rename),
             ),
         )
-        .into_any_element()
-}
-
-/// A linked folder as its group's first quiet row: the laptop and its path.
-pub(super) fn linked_folder(local: &str, path: SharedString, palette: Palette) -> AnyElement {
-    h_flex()
-        .id(SharedString::from(format!("linked-folder-{local}")))
-        .debug_selector(|| "linked-folder".into())
-        .h(px(ROW))
-        .pl(px(48.))
-        .pr(px(8.))
-        .gap(px(8.))
-        .text_size(px(12.))
-        .text_color(palette.faint)
-        .child(glyph(Lucide::Laptop, palette.faint).size(px(12.)))
-        .child(div().flex_1().min_w(px(0.)).truncate().child(path))
         .into_any_element()
 }
 

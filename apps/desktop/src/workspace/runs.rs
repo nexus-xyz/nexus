@@ -966,6 +966,8 @@ impl Workspace {
                             .as_ref()
                             .is_some_and(|runner| runner.owns_project_result(&scope, generation))
                     {
+                        // A folder a Gateway project's set-up dialog made is that project's copy.
+                        self.link_cloned_here(&id, cx);
                         // Its head joins the list wherever its order puts it: the list scrolls to it.
                         self.sidebar.edit(cx, |sidebar, cx| sidebar.reveal(&id, cx));
                         self.open_new_code_in(id, window, cx);
@@ -973,7 +975,10 @@ impl Workspace {
                         self.project_add_refused("The project was added, but the active workspace changed.", cx);
                     }
                 }
-                CodeEvent::ProjectAddFailed { error, .. } => self.show_project_add_failure(&error, cx),
+                CodeEvent::ProjectAddFailed { error, .. } => {
+                    self.groups.link_next_added = None;
+                    self.show_project_add_failure(&error, cx)
+                }
                 CodeEvent::Cloned(cloned) => self.cloned(cloned, window, cx),
                 CodeEvent::Agents(agents) => {
                     self.code_agents = agents;

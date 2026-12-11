@@ -12,6 +12,7 @@
 
 pub mod accounts;
 pub mod acp;
+pub mod agent_cli_config;
 pub mod agent_launch;
 pub mod agent_models;
 pub mod agent_sandbox;
@@ -158,6 +159,7 @@ pub mod side_chat;
 pub mod snooze;
 pub mod source_host;
 mod start_timing;
+mod startup_memory;
 pub mod store;
 pub mod stream_snapshot;
 pub mod subagent;
@@ -556,8 +558,7 @@ pub struct Config {
     /// "Enable cross-project subsessions" ([`Subsessions::cross_project_on`]): `start_session` may start a subsession
     /// in another project open here ([`linked::cross_project`]). On by default.
     pub cross_project_on: bool,
-    /// The agents `start_session`, `schedule_session` and `handoff_session` may start ([`Subsessions::agents`]): all
-    /// but Antigravity by default.
+    /// The agents `start_session`, `schedule_session` and `handoff_session` may start ([`Subsessions::agents`]).
     pub subsession_agents: SubsessionAgents,
     /// The deadlines of the agents' MCP server ([`orchestra`]).
     pub orchestra_timing: orchestra::Timing,
@@ -905,6 +906,7 @@ struct LiveState {
     nexus_session: Option<String>,
     local_run: Option<LocalRun>,
     initialized: bool,
+    grok_memory_rules: Option<bool>,
     /// The OpenCode opt-in at launch, when Nexus added the built-in server.
     opencode_mcp_reads: Option<bool>,
     agy_auto_offered: Option<bool>,
@@ -5436,33 +5438,22 @@ impl Workbench {
         let memory_sharing = self.memory_sharing_launch(&project, review);
         // Claude Code reads the workbench's instructions from a file: inline, they would put line breaks on its command
         // line, which `claude.cmd` can't be started with. Inline only when the file can't be written (a full disk).
-        let agent_harness = harness::harness(record.summary.agent);
+        let instruction_channel = harness::harness(record.summary.agent).instructions();
         let config = self.config();
-        let memory = match (agent_harness.instructions(), &config.memory) {
-            (harness::Instructions::All { .. }, Some(store)) => {
-                // On a cloud machine the store is a read-only copy, and the guidance says so.
-                let guidance = agent_harness
-                    .app_tools()
-                    .offered()
-                    .then(|| store.launch_guidance(mcp_servers::BUILTIN, record.summary.agent == SessionAgent::Claude));
-                match store.instructions_for(Path::new(&folder), guidance.as_deref(), memory_sharing) {
-                    Ok(memory) if !memory.is_empty() => Some(memory),
-                    Ok(_) => None,
-                    Err(error) => {
-                        eprintln!("nexus-workbench: could not load shared memory: {error}");
-                        None
-                    }
-                }
-            }
-            _ => None,
-        };
+        let memory = startup_memory::LaunchMemory::new(
+            instruction_channel,
+            record.summary.agent,
+            config.memory.as_ref(),
+            Path::new(&folder),
+            memory_sharing,
+        );
         // A folder that is no repository but holds the project's repositories: the agent is told what it has
         // (project_place.rs). Then the project's own instructions, when Claude Code won't load them itself.
-        let place = matches!(agent_harness.instructions(), harness::Instructions::All { .. })
+        let place = matches!(instruction_channel, harness::Instructions::All { .. })
             .then(|| project_place::note(&project.name, &cwd))
             .flatten();
         // The Made with Nexus footer, decided for this folder (attribution.rs); its check runs the GitHub CLI.
-        let footer = match agent_harness.instructions() {
+        let footer = match instruction_channel {
             harness::Instructions::All { .. } => {
                 let (dir, path) = (cwd.clone(), self.inner.host.tool_path());
                 tokio::task::spawn_blocking(move || attribution::agent_instruction_for(&dir, &path))
@@ -5477,22 +5468,15 @@ impl Workbench {
             .flatten()
             .collect();
         let after = (!after.is_empty()).then(|| after.join("\n\n"));
-        let prompt = match (&memory, &after) {
-            (None, None) => None,
-            _ => Some(
-                [Some(driver::instructions()), memory.clone(), after.clone()]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join("\n\n"),
-            ),
-        };
-        let instructions = if matches!(agent_harness.instructions(), harness::Instructions::All { file: true }) {
+        let inline_memory = memory.as_ref().and_then(startup_memory::LaunchMemory::before_launch);
+        let prompt = startup_memory::inline_prompt(instruction_channel, inline_memory.as_deref(), after.as_deref());
+        let instructions = if matches!(instruction_channel, harness::Instructions::All { file: true }) {
             let dir = config
                 .instructions
+                .clone()
                 .unwrap_or_else(|| std::env::temp_dir().join("nexus-workbench"));
             // Shared memory's prompts are kept with it, so turning memory off deletes them.
-            match (&prompt, &memory) {
+            match (&prompt, &inline_memory) {
                 (Some(text), Some(_)) => config
                     .memory
                     .as_ref()
@@ -5582,6 +5566,7 @@ impl Workbench {
                 nexus_session: None,
                 local_run: None,
                 initialized: false,
+                grok_memory_rules: None,
                 opencode_mcp_reads: None,
                 agy_auto_offered,
                 name_due: false,
@@ -5876,6 +5861,9 @@ impl Workbench {
                 .await;
         }
         start_timing::mark("arm");
+        let session_memory = memory
+            .as_ref()
+            .and_then(|memory| memory.after_launch(&launch.session_mcp));
         // OpenCode reads a mode's permission rules only as it starts (harness/opencode.rs).
         #[cfg(feature = "opencode")]
         if agent == SessionAgent::Opencode {
@@ -5899,20 +5887,14 @@ impl Workbench {
                 &launch.session_mcp,
                 reads_setting.unwrap_or(false),
             );
-            // OpenCode builds its own prompt and adds each file that its config's `instructions` names.
-            let dir = self
-                .config()
-                .instructions
-                .unwrap_or_else(|| std::env::temp_dir().join("nexus-workbench"));
-            let text = harness::opencode::instructions_text(&launch.session_mcp);
-            match driver::instructions_file_with_text(&dir, &text) {
-                Ok(file) => harness::opencode::with_instructions(&mut launch.spawn.env, &file),
-                Err(error) => eprintln!(
-                    "nexus-workbench: could not write the agent instructions in {}: {error}",
-                    dir.display()
-                ),
-            }
+            startup_memory::opencode_files(
+                &mut launch.spawn.env,
+                &launch.session_mcp,
+                &config,
+                session_memory.as_ref(),
+            );
         }
+        self.attach_startup_memory(&live, &record, resumed || fork.is_some(), session_memory);
         // The conversation opens only once the agent answers `initialize`, which it cannot do before it spawns below.
         live.protocol().session_mcp(std::mem::take(&mut launch.session_mcp));
         if launch
@@ -6580,6 +6562,7 @@ impl Workbench {
                     self.change(thread_id, |_| {})?;
                 }
                 if first {
+                    startup_memory::record_grok_open(self, thread_id, &native_id, live);
                     self.change(thread_id, |record| {
                         record.native_started = true;
                         // A fork now has a conversation of its own, and its agent has what was said before.

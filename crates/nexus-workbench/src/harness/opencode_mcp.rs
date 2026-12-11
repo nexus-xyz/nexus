@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use serde_json::Map;
 use serde_json::Value;
 
-use crate::acp::{McpTool, tool_content_text};
+use crate::acp::{McpTool, mcp_name_segment, tool_content_text};
 #[cfg(feature = "opencode")]
 use crate::mcp_servers::{BUILTIN, SessionMcp, nexus_tools_safe_without_approval};
 #[cfg(feature = "opencode")]
@@ -118,10 +118,6 @@ fn name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '_' | '-')
 }
 
-fn name_segment(name: &str) -> bool {
-    !name.is_empty() && !name.contains("__") && name.chars().all(name_char)
-}
-
 fn tool_calls(output: &Value) -> Option<&[Value]> {
     Some(output.pointer("/metadata/toolCalls")?.as_array()?.as_slice())
 }
@@ -135,8 +131,8 @@ pub(super) fn tool_name<'a>(update: &'a Value, servers: &[String]) -> Option<Mcp
     };
     let (server, tool) = call["tool"].as_str()?.split_once('.')?;
     let input = call.get("input").map(Cow::Borrowed);
-    if !name_segment(server)
-        || !name_segment(tool)
+    if !mcp_name_segment(server)
+        || !mcp_name_segment(tool)
         || server.ends_with('_')
         || tool.starts_with('_')
         || !servers.iter().any(|name| name == server)
