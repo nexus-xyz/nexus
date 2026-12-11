@@ -570,12 +570,14 @@ impl Workspace {
         let mut attachments = std::mem::take(&mut self.draft);
         let prompt = attachments.take_artifacts(&prompt, self.gateway.url());
         let form = &self.code_form;
+        let model = self.opencode_model(form.agent, form.model.clone());
+        let effort = form.effort.filter(|_| model == form.model);
         let new = NewSession {
             project_id: String::new(),
             agent: form.agent,
-            model: form.model.clone(),
+            model,
             permission_mode: form.mode.as_str().to_string(),
-            effort: form.effort,
+            effort,
             via: form.effective_via(),
             provider: None,
             worktree: false,
@@ -595,6 +597,7 @@ impl Workspace {
             waiting: Waiting::default(),
             cloning: Default::default(),
             project,
+            memory: None,
         };
         self.begin_launch_motion(cx);
         let launch_motion = self.launch_motion.clone();
@@ -643,7 +646,17 @@ impl Workspace {
         self.upload_view();
         self.code_form.starting = Some(draft.clone());
         self.cloud_ui.starting = Some(start.clone());
+        // The notes the session gets, read-only: read again at each start, so Try again sends what is true now.
+        let memory = start.repo_url().map(|repo| {
+            let read = super::cloud_memory::MemoryRead::start(&self.projects, repo, |id| self.runs(id));
+            (read, repo.to_string())
+        });
         crate::code_run::runtime().spawn(async move {
+            let mut start = start;
+            start.memory = match memory {
+                Some((read, repo)) => super::cloud_memory::cloud_memory(read, repo).await,
+                None => None,
+            };
             let machines = crate::machines::get();
             let made = crate::cloud::start_session(&machines, &cloud, &crate::desktop_settings::load, &start).await;
             let event = match made {
@@ -1325,6 +1338,7 @@ mod tests {
             waiting: Waiting::default(),
             cloning: Default::default(),
             project: None,
+            memory: None,
         };
         start.new.attachments.upload = Some(std::sync::Arc::default());
         for text in ["second", "third"] {

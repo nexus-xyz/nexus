@@ -9,6 +9,7 @@ mod agents;
 mod analytics;
 mod artifacts;
 mod billing;
+mod bots;
 mod budget;
 mod budgets;
 mod catalog;
@@ -18,6 +19,8 @@ mod design_systems;
 mod device_login;
 mod exports;
 mod help;
+#[cfg(unix)]
+mod host_redaction;
 mod jobs;
 mod machines;
 mod members;

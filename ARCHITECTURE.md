@@ -15,7 +15,7 @@ For where code goes and how to test it, read [docs/guides/contributing.md](docs/
 - `@nexus/kit`, the TypeScript Gateway client that the phone app uses (`packages/kit`).
 
 Every client talks to Nexus Gateway. Gateway is not in this repository.
-Its HTTP contract is in [docs/openapi/](docs/openapi/).
+The Gateway serves its [HTTP contract](https://api.nexus.inc/v1/openapi.json).
 
 ## How the pieces talk
 
@@ -34,8 +34,8 @@ flowchart LR
   kit --> gateway
 ```
 
-- **Desktop to Gateway.** Views call a `Backend` (`apps/desktop/src/backend.rs`).
-  `apps/desktop/src/gateway.rs` runs each call through `nexus-client` on its own tokio runtime.
+- **Desktop to Gateway.** Views call a `Backend` (`crates/nexus-desktop-gateway/src/backend.rs`).
+  `crates/nexus-desktop-gateway/src/lib.rs` runs each call through `nexus-client` on its own tokio runtime.
   The answer comes back to the UI as an event on a channel, because GPUI runs its own executor.
 - **Code sessions on this computer.** `apps/desktop/src/code_run.rs` runs agents through `nexus-workbench`.
   Only one process owns the session store at a time, through a lock file.
@@ -104,7 +104,7 @@ These rules hold today. Each one names where it is enforced or written.
 - **A Gateway path is named once, in `nexus-client`.** Its modules hold each `/v1/` path as a constant or a function.
   An example is `crates/nexus-client/src/notifications.rs`.
   The desktop ratchet counts `"/v1/` literals in the app and blocks growth.
-- **The desktop app reads `NEXUS_*` settings in one file**, `apps/desktop/src/services/config.rs`.
+- **The desktop app reads `NEXUS_*` settings in one file**, `crates/nexus-desktop-services/src/config.rs`.
   The ratchet counts reads elsewhere and blocks growth.
 - **The desktop architecture counts only go down.** `apps/desktop/scripts/architecture_check.py` compares them with `architecture_baseline.json`.
   CI runs it in `.github/workflows/architecture.yml`.

@@ -3,6 +3,7 @@ use super::test_backend::BackendProbe;
 use super::{Retained, Source};
 use crate::gateway::{Account, Event};
 use crate::model::SessionSummary;
+use crate::pages::PageExt as _;
 use crate::workspace::{Auth, Place, SettingsSection, View, Workspace, machine_source::MachineSource};
 use gpui_kit::{Context, Entity, Task, TestAppContext, VisualTestContext, Window, point, px};
 use serde_json::json;

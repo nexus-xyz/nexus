@@ -115,7 +115,7 @@ impl Loops {
             outside_socket: crate::paths::data_dir().and_then(|data| crate::outside::socket_path(&data)),
             keep_running: Arc::new(crate::service::wanted_now),
             local_cache: crate::managed::local_cache(crate::managed::policy()),
-            browser: Arc::new(crate::side::browser::agent::post),
+            browser: Arc::new(crate::services::browser_calls::post),
             pull_watch: true,
         }
     }
@@ -395,7 +395,9 @@ where
     answered
 }
 
+pub(crate) mod app_hooks;
 mod projects;
+pub(crate) mod secret_request;
 mod service_handoff;
 mod team_sessions;
 pub use projects::{Projects, project_defaults};
@@ -455,7 +457,7 @@ pub(crate) fn plan_mode_error(mode_name: &str) -> String {
 /// This build's hold on the Code sessions: the store's lock, the workbench and the commands over it.
 #[cfg(test)]
 type TerminalFixture =
-    Arc<dyn Fn(String, String, Value, crate::side::shared_terminals::Guard) -> Answer<Value> + Send + Sync>;
+    Arc<dyn Fn(String, String, Value, crate::services::browser_calls::Guard) -> Answer<Value> + Send + Sync>;
 
 pub struct CodeRunner {
     #[cfg(test)]
@@ -628,7 +630,7 @@ fn reload_linked_limits(runtime: &tokio::runtime::Handle, remote: nexus_remote::
 }
 
 /// A process-local continuation guard for `host`'s current scope, with no UI handles.
-fn source_guard(host: &Arc<GpuiHost>) -> crate::side::browser::agent::Guard {
+fn source_guard(host: &Arc<GpuiHost>) -> crate::services::browser_calls::Guard {
     let data = host.data.clone();
     let captured = host.scope.read().ok().map(|scope| {
         (
@@ -672,7 +674,7 @@ impl CodeRunner {
     }
 
     /// A process-local continuation guard for a retained local browser, with no UI handles.
-    pub(crate) fn source_guard(&self) -> crate::side::browser::agent::Guard {
+    pub(crate) fn source_guard(&self) -> crate::services::browser_calls::Guard {
         source_guard(&self.host)
     }
     /// Stable locator for presentation; no runner address or credential.
@@ -865,6 +867,17 @@ impl CodeRunner {
             loops.browser.clone(),
         ) {
             Ok(socket) => {
+                // A built-in server on the agent's tools key that Gateway refused its own connector link asks the socket for
+                // it: made with this app's sign-in, which never reaches the agent.
+                let (signed_in, links) = (Arc::downgrade(&host), runtime.clone());
+                socket.make_links_with(Arc::new(move |method, path, body| {
+                    let client = signed_in.upgrade().and_then(|host| host.client()).ok_or_else(|| {
+                        nexus_client::Error::from(nexus_client::Transport::Other(
+                            "Nexus for desktop is not signed in.".into(),
+                        ))
+                    })?;
+                    links.block_on(client.call(method, path, body))
+                }));
                 let socket = Arc::new(socket);
                 let _ = host.app.set(socket.clone());
                 Some(socket)
@@ -1239,6 +1252,7 @@ impl CodeRunner {
             reload_linked_limits(&self.runtime, remote);
         }
         apply_accounts(workbench, settings);
+        nexus_workbench::attribution::set_agent_footer(settings.pr_footer_for(None));
         workbench.set_reply_streaming(settings.reply_streaming());
         if let Err(error) = workbench.set_branch_prefix(&settings.branch_prefix_or_default()) {
             log::warn!("branch prefix: {error}");
@@ -1419,7 +1433,7 @@ impl CodeRunner {
                 let known = installed.read().map(|agents| agents.clone()).unwrap_or_default();
                 let agents: Vec<nexus_workbench::agent_launch::AcrossAgent<'_>> = SessionAgent::ALL
                     .into_iter()
-                    .filter(|agent| crate::workspace::takes_auto(*agent))
+                    .filter(|agent| crate::agents::modes::takes_auto(*agent))
                     .filter_map(|agent| {
                         let coding = agent.coding()?;
                         let program = find(agent)?;
@@ -1558,7 +1572,7 @@ impl CodeRunner {
     #[cfg(test)]
     pub(crate) fn fixture_terminal(
         &self,
-        handler: impl Fn(String, String, Value, crate::side::shared_terminals::Guard) -> Answer<Value>
+        handler: impl Fn(String, String, Value, crate::services::browser_calls::Guard) -> Answer<Value>
         + Send
         + Sync
         + 'static,
@@ -1573,7 +1587,7 @@ impl CodeRunner {
         thread: String,
         op: String,
         args: Value,
-        valid: crate::side::shared_terminals::Guard,
+        valid: crate::services::browser_calls::Guard,
     ) -> Answer<Value> {
         #[cfg(test)]
         let handler = self.terminal_fixture.lock().unwrap().clone();
@@ -1601,7 +1615,7 @@ impl CodeRunner {
     }
 
     /// A retained browser's Stop must still own its source when its queued command actually runs.
-    pub(crate) fn interrupt_guarded(&self, thread_id: String, valid: crate::side::browser::agent::Guard) {
+    pub(crate) fn interrupt_guarded(&self, thread_id: String, valid: crate::services::browser_calls::Guard) {
         drop(self.interrupt_after(thread_id, valid, std::future::ready(())));
     }
 
@@ -1609,7 +1623,7 @@ impl CodeRunner {
     fn interrupt_after<F>(
         &self,
         thread_id: String,
-        valid: crate::side::browser::agent::Guard,
+        valid: crate::services::browser_calls::Guard,
         ready: F,
     ) -> tokio::task::JoinHandle<bool>
     where
@@ -2083,22 +2097,7 @@ async fn upload(
     .await
 }
 
-/// The runtime the workbench and its agents run on, for as long as the process: tasks hold the workbench, and a
-/// runtime dropped on its own worker thread would panic.
-pub(crate) fn runtime() -> tokio::runtime::Handle {
-    static RUNTIME: OnceLock<tokio::runtime::Handle> = OnceLock::new();
-    RUNTIME
-        .get_or_init(|| {
-            let runtime = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .thread_name("nexus-code")
-                .enable_all()
-                .build()
-                .expect("the Code sessions runtime starts");
-            Box::leak(Box::new(runtime)).handle().clone()
-        })
-        .clone()
-}
+pub(crate) use crate::services::runtime::runtime;
 
 #[cfg(not(test))]
 #[cfg(not(test))]
@@ -2414,7 +2413,7 @@ impl Host for GpuiHost {
         &self,
         call: nexus_workbench::app_actions::WindowCall,
     ) -> Result<serde_json::Value, nexus_workbench::linked::OrchError> {
-        crate::windows::agent::run(call)
+        app_hooks::run_window(call)
     }
 
     fn tool_path(&self) -> String {
@@ -2441,6 +2440,10 @@ impl Host for GpuiHost {
         with_saved_owner(&self.sign_in, &self.scope, action)
     }
 
+    /// Gateway with the app's active sign-in, for the bot tools: none while signed out.
+    fn bots_gateway(&self) -> Option<nexus_client::Client> {
+        self.client()
+    }
     /// Gateway's session routes with the app's active sign-in, read at each call: none while signed out, or while the
     /// source is for another Gateway.
     fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
@@ -2538,7 +2541,7 @@ impl Host for GpuiHost {
     /// auto-rotation has nowhere to move.
     fn plans(&self) -> BoxFuture<'static, Vec<nexus_workbench::plans::PlanUsage>> {
         Box::pin(async {
-            tokio::task::spawn_blocking(crate::pages::subscriptions::probe_all)
+            tokio::task::spawn_blocking(app_hooks::read_plans)
                 .await
                 .ok()
                 .and_then(Result::ok)
@@ -2569,7 +2572,8 @@ impl Host for GpuiHost {
         let owner_sign_in = self.sign_in.clone();
         let owner_scope = self.scope.clone();
         let local_providers_opt_in = self.local_providers_opt_in.clone();
-        Box::pin(async move {
+        let agent_kind = request.agent;
+        let launched = async move {
             if let Some(reason) = request.agent.local_launch_refusal() {
                 return Err(reason);
             }
@@ -2642,7 +2646,10 @@ impl Host for GpuiHost {
                         &nexus_runtime::install_there(&gateway),
                     ));
                 };
-                return nexus_workbench::nexus::launch(&request, program.to_path_buf(), env, &gateway, &token);
+                // The agent's tools key where Gateway offers one; the sign-in's otherwise.
+                let tools = nexus_workbench::agent_launch::agent_tools_key(&client, request.agent).await?;
+                let key = tools.as_deref().unwrap_or(&token);
+                return nexus_workbench::nexus::launch(&request, program.to_path_buf(), env, &gateway, key);
             }
             let Some(client_agent) = request.agent.coding() else {
                 return Err(format!("{agent} cannot start here."));
@@ -2658,33 +2665,42 @@ impl Host for GpuiHost {
             let offers_tools = nexus_workbench::harness::harness(request.agent).app_tools().offered() || in_session;
             let launch_env = agent_env();
             let launch_home = Some(home().to_string_lossy().into_owned());
-            let auto = (agents::is_auto_name(request.model.as_deref()) && crate::workspace::takes_auto(request.agent))
-                .then(|| {
-                    let account = request
-                        .account_dir
-                        .as_deref()
-                        .and_then(Path::file_name)
-                        .map(|name| name.to_string_lossy().into_owned());
-                    let plan_limits = crate::plan_book::current(request.agent, &account)
-                        .filter(|plan| plan.error.is_none())
-                        .map(|plan| plan.limits);
-                    let models = installed
-                        .read()
-                        .ok()
-                        .and_then(|agents| {
-                            agents
-                                .iter()
-                                .find(|info| info.agent == request.agent)
-                                .and_then(|info| info.models.clone())
-                        })
-                        .unwrap_or_default();
-                    nexus_workbench::agent_launch::AutoContext {
-                        prices: Some(&known_prices),
-                        installed: models,
-                        plan_limits,
-                        now_ms: crate::code::now_ms(),
-                    }
-                });
+            let auto = (agents::is_auto_name(request.model.as_deref())
+                && crate::agents::modes::takes_auto(request.agent))
+            .then(|| {
+                let account = request
+                    .account_dir
+                    .as_deref()
+                    .and_then(Path::file_name)
+                    .map(|name| name.to_string_lossy().into_owned());
+                let plan_limits = crate::plan_book::current(request.agent, &account)
+                    .filter(|plan| plan.error.is_none())
+                    .map(|plan| plan.limits);
+                let models = installed
+                    .read()
+                    .ok()
+                    .and_then(|agents| {
+                        agents
+                            .iter()
+                            .find(|info| info.agent == request.agent)
+                            .and_then(|info| info.models.clone())
+                    })
+                    .unwrap_or_default();
+                nexus_workbench::agent_launch::AutoContext {
+                    prices: Some(&known_prices),
+                    installed: models,
+                    plan_limits,
+                    now_ms: crate::code::now_ms(),
+                }
+            });
+            // The built-in server runs on the agent's tools key where Gateway offers one and this app's socket makes its
+            // connector link (`app_socket.rs`): the sign-in otherwise.
+            let tools = if offers_tools && app.is_some() {
+                nexus_workbench::agent_launch::agent_tools_key(&client, request.agent).await?
+            } else {
+                None
+            };
+            let tools = tools.as_deref();
             let start = Start {
                 client: &client,
                 gateway: &gateway,
@@ -2715,18 +2731,29 @@ impl Host for GpuiHost {
                     };
                     let mut values = crate::mcp::values(&servers);
                     let mut app_servers = nexus_workbench::mcp_servers::AppServers::default();
-                    // Nexus's own tools, under this app's sign-in, unless Settings has a server named nexus.
+                    // Nexus's own tools, unless Settings has a server named nexus: on the agent's tools key while this app's
+                    // socket makes its connector link, under this app's sign-in otherwise.
+                    let sign_in = nexus_workbench::session_choice::sign_in_identity(token);
+                    let app_grant = app
+                        .as_ref()
+                        .filter(|_| offers_tools)
+                        .and_then(|app| app.grant(&request.thread_id, request.scope.as_str(), &session_id, &sign_in));
+                    let on_tools_key = tools.filter(|_| app_grant.is_some());
                     if offers_tools
                         && let Ok(exe) = std::env::current_exe()
-                        && let Some((mut server, mut own)) =
-                            crate::mcp::builtin(&servers, &exe.to_string_lossy(), gateway, token)
+                        && let Some((mut server, mut own)) = crate::mcp::builtin(
+                            &servers,
+                            &exe.to_string_lossy(),
+                            gateway,
+                            on_tools_key.unwrap_or(token),
+                        )
                     {
                         // Its pull request tools and `request_secret` reach this run over the app's socket (`app_socket.rs`).
-                        let sign_in = nexus_workbench::session_choice::sign_in_identity(token);
-                        if let Some((address, app_token)) = app.as_ref().and_then(|app| {
-                            app.grant(&request.thread_id, request.scope.as_str(), &session_id, &sign_in)
-                        }) {
-                            crate::mcp::with_app_tools(&mut server, &mut own, &address.to_string(), &app_token);
+                        if let Some((address, app_token)) = &app_grant {
+                            crate::mcp::with_app_tools(&mut server, &mut own, &address.to_string(), app_token);
+                            if on_tools_key.is_some() {
+                                nexus_workbench::mcp_servers::with_app_links(&mut server, &mut own);
+                            }
                         }
                         nexus_workbench::mcp_servers::with_shared_memory(
                             &mut server,
@@ -2741,7 +2768,6 @@ impl Host for GpuiHost {
                     }
                     // The session's browser, for the agent's `nexus_browser` tools, over the same socket with a credential of
                     // its own, as the Nexus app gives it.
-                    let sign_in = nexus_workbench::session_choice::sign_in_identity(token);
                     if offers_tools
                         && let Ok(exe) = std::env::current_exe()
                         && let Some((address, browser_token)) = app.as_ref().and_then(|app| {
@@ -2843,6 +2869,27 @@ impl Host for GpuiHost {
                 },
             };
             start.run(placement, |_, _| {}).await
+        };
+        Box::pin(async move {
+            let mut launch = launched.await?;
+            // With the switch on, an agent's `nexus` does not use the person's CLI sign-in; Nexus's own agent takes its
+            // conversation along, a file copy, so off the async workers.
+            if nexus_desktop_core::agent_cli_config::enabled() {
+                launch = tokio::task::spawn_blocking(move || {
+                    let dir = crate::paths::own_data_dir().map(|dir| dir.join("agent-cli"));
+                    let spawn = &mut launch.spawn;
+                    nexus_desktop_core::agent_cli_config::apply(
+                        &mut spawn.env,
+                        &spawn.args,
+                        agent_kind,
+                        dir.as_deref(),
+                    );
+                    launch
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+            }
+            Ok(launch)
         })
     }
 
@@ -3089,7 +3136,7 @@ impl ServiceSink {
                 let runtime = self.runtime.clone();
                 std::thread::spawn(move || {
                     let answer = if relayed.scope == host.scope() {
-                        crate::windows::agent::run(relayed.call.clone())
+                        app_hooks::run_window(relayed.call.clone())
                     } else {
                         Err(nexus_workbench::app_actions::window::unavailable())
                     };
@@ -3105,7 +3152,7 @@ impl ServiceSink {
                 if let Ok(mut ended) = self.ended.lock() {
                     ended.insert(run);
                 }
-                crate::side::browser::agent::REQUESTS.prune_invalid();
+                crate::services::browser_calls::prune_invalid();
             }
         }
     }
@@ -3412,7 +3459,7 @@ pub(crate) fn test_runner(data: PathBuf, scope: &str) -> (CodeRunner, UnboundedR
         outside_socket: None,
         keep_running: Arc::new(|| false),
         local_cache: true,
-        browser: Arc::new(crate::side::browser::agent::post),
+        browser: Arc::new(crate::services::browser_calls::post),
         pull_watch: false,
     };
     CodeRunner::start_in(data, "http://127.0.0.1:9", scope, loops)
@@ -3846,7 +3893,7 @@ mod tests {
             outside_socket: Some(dir.join("run").join("sessions.sock")),
             keep_running: Arc::new(|| false),
             local_cache: true,
-            browser: Arc::new(crate::side::browser::agent::post),
+            browser: Arc::new(crate::services::browser_calls::post),
             pull_watch: false,
         }
     }

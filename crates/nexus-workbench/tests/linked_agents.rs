@@ -116,6 +116,45 @@ async fn a_signed_out_agents_failure_reaches_the_parent_as_its_result() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+#[cfg(feature = "grok")]
+#[tokio::test]
+async fn grok_bind_failure_reaches_the_parent_with_the_notice() {
+    let s = setup_all_agents("grok-bind-failure", Limits::default());
+    s.host
+        .extra
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert("FAKE_GROK_BIND_FAILURE".into(), "1".into());
+    let lead = root_at_work(&s, new_root(&s.project, "relay Plan the release")).await;
+    let worker = finished_child(
+        &s,
+        &lead.id,
+        nexus_workbench::StartChild {
+            permission_mode: Some(nexus_workbench::event::PermissionMode::Default),
+            ..child(SessionAgent::Grok, "Read the changelog")
+        },
+    )
+    .await;
+    let result = result_of(&s, &lead.id, &worker.id).await;
+    assert_eq!(result.status, ResultStatus::Failed);
+
+    let events = s.workbench.events(&worker.id, 0).expect("read the worker's events");
+    let notice = events
+        .iter()
+        .find_map(|row| match &row.event {
+            nexus_workbench::event::WbEvent::Notice { text }
+                if text.starts_with("Grok could not set up its session") =>
+            {
+                Some(text)
+            }
+            _ => None,
+        })
+        .expect("the Grok setup failure notice");
+    assert_eq!(&result.last_message, notice);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// With "Enable cross-agent subsessions" off, a lead starts only its own agent's subsessions, on Gateway and on the
 /// person's plan; the refusal names the setting. Off again, another agent starts.
 #[tokio::test]

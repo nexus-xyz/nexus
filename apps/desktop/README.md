@@ -176,8 +176,8 @@ Keys (Cmd on macOS, Ctrl on Windows and Linux):
 
 It also has the Inbox, the docs, the models catalog and the settings, drawn natively.
 The organization's admin pages (members, teams, billing and the rest) open in the browser.
-It includes a Workbench terminal and composer attachments (`src/side/terminal.rs` and `src/services/attachments.rs`).
-It applies the organization's managed policy through `nexus-desktop-core` (`src/services/managed.rs`).
+It includes a Workbench terminal and composer attachments (`src/side/terminal.rs` and `../../crates/nexus-desktop-services/src/attachments.rs`).
+It applies the organization's managed policy through `nexus-desktop-core` (`../../crates/nexus-desktop-services/src/managed.rs`).
 
 ## IDE beta
 
@@ -190,6 +190,12 @@ completion, or formatting where supported. Nexus can use `rust-analyzer`, `clang
 `pylsp`, `jdtls`, `gopls`, and `csharp-ls`.
 
 Use **AI** in the editor to opt in to inline suggestions through a compatible ChatGPT plan in Codex.
+
+## Bottom panel beta
+
+Start Nexus with `NEXUS_DESKTOP_BOTTOM_PANEL=on` to put the terminals in a full-width panel under the session.
+Ctrl+\` shows or hides the panel, and Ctrl+Shift+\` maximizes it. View › Reset Layout restores its layout.
+Without the flag, the terminals stay in the Workbench's Terminal tool, and the IDE keeps its own terminal panel.
 
 ## Run it
 
@@ -265,7 +271,7 @@ Then turn on Phone control for this computer.
 
 ## Measure it
 
-With `NEXUS_DESKTOP_MEASURE` set, the app times itself (`nexus_desktop_core::metrics`, `src/services/measure.rs`). It signs
+With `NEXUS_DESKTOP_MEASURE` set, the app times itself (`nexus_desktop_core::metrics`, `../../crates/nexus-desktop-services/src/measure.rs`). It signs
 in with the API key in `NEXUS_DESKTOP_MEASURE_KEY`, in memory and never in the keychain, and runs a measured send.
 With `NEXUS_DESKTOP_MEASURE_OUT` naming a file, it writes its marks there as JSON when that send is done.
 A harness launches the app with these variables, reads the file and compares runs. Nexus's own harness is not in
@@ -300,7 +306,7 @@ the transcript is a cached pane (`workspace/pane.rs`): their counts say whether 
 ### What it uses of the computer
 
 On Linux the app writes a resource sample every 5 s to `resources.jsonl` in its data folder
-(`crates/nexus-resources`, `src/services/resources.rs`). `NEXUS_RESOURCE_LOG=0` turns it off.
+(`crates/nexus-resources`, `../../crates/nexus-desktop-services/src/resources.rs`). `NEXUS_RESOURCE_LOG=0` turns it off.
 Each sample sorts every process by role: the app, its web processes, the background service, Nexus's MCP helpers,
 each agent harness and the tools that a session runs. It ties a process to its session by `NEXUS_SESSION_ID`.
 It records CPU, resident memory, disk I/O, page faults and the system's memory and stall (PSI) figures.
@@ -314,7 +320,7 @@ It records CPU, resident memory, disk I/O, page faults and the system's memory a
 GPUI draws every frame on the app's main thread. When work there runs long, the window stops drawing, and KDE or
 GNOME marks it "Not Responding" as soon as a move or a resize asks it for an answer.
 
-- **Is there a stall?** The watchdog (`src/services/watchdog.rs`) logs a line for each stall:
+- **Is there a stall?** The watchdog (`../../crates/nexus-desktop-services/src/watchdog.rs`) logs a line for each stall:
   `UI thread stalled 4400 ms; longest span: …`. Every build logs stalls of 250 ms or more in the first minute after
   launch. Debug builds, and `NEXUS_UI_WATCHDOG=1`, log stalls of 50 ms or more for as long as the app runs.
   The lines go to stderr (on Linux, `journalctl --user | grep stalled`) and to `ui-stalls.log` in the app's data folder.
@@ -374,7 +380,7 @@ On Windows, SmartScreen warns on an unsigned installer: choose "More info", then
 
 ### Updates
 
-The app updates through `nexus-desktop-updates` (`src/services/updates.rs`). It reads a channel's `latest.json`, picks its
+The app updates through `nexus-desktop-updates` (`../../crates/nexus-desktop-services/src/updates.rs`). It reads a channel's `latest.json`, picks its
 package by its key, `<os>-<arch>-<format>` (`darwin-aarch64-dmg`, `darwin-x86_64-dmg`, `windows-x86_64-exe`,
 `linux-x86_64-tarball`), and installs it only when the package's minisign signature checks against the public key compiled in.
 Settings › App shows the version, channel and state, with Check for updates and Restart to update.
@@ -418,18 +424,18 @@ Before you add code, read [AGENTS.md](AGENTS.md) for the rules and [ARCHITECTURE
 ## How it is built
 
 - `src/main.rs`: the app, the key bindings and the window.
-- `src/services/logging.rs`: the log lines on stderr, at the level `NEXUS_LOG` sets.
+- `../../crates/nexus-desktop-services/src/logging.rs`: the log lines on stderr, at the level `NEXUS_LOG` sets.
 - `src/helper.rs`: Chromium's helper processes on macOS, a separate small binary.
-- `src/services/single_instance.rs`: one running copy. A second launch hands its arguments to the first and exits.
+- `../../crates/nexus-desktop-services/src/single_instance.rs`: one running copy. A second launch hands its arguments to the first and exits.
 - `src/workspace/mod.rs`: the window's state, what changes it, the title bar and the sign-in.
   - `sidebar.rs`: New chat, search, the sessions by day and the account.
   - `transcript.rs`: the messages, the empty state and the jump to the latest.
   - `composer.rs`: the prompt box, the model menu and send or stop.
-- `src/services/measure.rs` and `src/workspace/measure_send.rs`: the timing marks and the measured send ("Measure it").
-- `src/motion.rs`: Nexus UI's durations and ease-out curve, and the arrive and fade-in animations.
-- `src/backend.rs`: what the UI asks of Nexus, as one trait. The workspace holds a `Backend`, not the Gateway client,
+- `../../crates/nexus-desktop-services/src/measure.rs` and `src/workspace/measure_send.rs`: the timing marks and the measured send ("Measure it").
+- `crates/nexus-desktop-ui/src/motion.rs` (`crate::motion`): Nexus UI's durations and ease-out curve, and the arrive and fade-in animations.
+- `crates/nexus-desktop-gateway/src/backend.rs`: what the UI asks of Nexus, as one trait. The workspace holds a `Backend`, not the Gateway client,
   so a fake or a local engine can stand behind it.
-- `src/gateway.rs`: every Gateway call, on a tokio runtime of its own. Answers come back to the UI as events on a
+- `crates/nexus-desktop-gateway/src/lib.rs`: every Gateway call, on a tokio runtime of its own. Answers come back to the UI as events on a
   channel, because GPUI runs its own executor and reqwest needs tokio.
 - `src/web/`: pages (artifacts, Nexus Pages) in CEF, off screen, in a separate web host process.
   - `host.rs` and `handlers.rs`: the host process. It is this binary, started with `--nexus-web-host`.
@@ -448,7 +454,7 @@ Before you add code, read [AGENTS.md](AGENTS.md) for the rules and [ARCHITECTURE
   rules are `nexus_pull_requests::pull_page`.
 - `src/service.rs` and `nexus_remote::engine`: the background service that keeps agents running, and the commands
   sent to it. The service is this binary, started with `service`.
-- `src/services/model.rs`: the sessions and messages, read from Gateway's JSON.
+- `../../crates/nexus-desktop-services/src/model.rs`: the sessions and messages, read from Gateway's JSON.
 - `crates/nexus-desktop-ui/src/palette.rs`: the Brand v5 colors.
 
 ## Decisions
@@ -489,7 +495,7 @@ These choices describe the current implementation and its remaining tradeoffs.
 
 - **Our own workbench host for Code sessions, not `nexus-host`.** `nexus-host` needs Unix sockets and does not
   build on Windows. `code_run.rs` ports its launch: the agent starts through Gateway with the keychain's token.
-  It gets the shared MCP servers and the built-in Nexus server (`src/services/mcp.rs`, this binary with `--mcp`).
+  It gets the shared MCP servers and the built-in Nexus server (`../../crates/nexus-desktop-services/src/mcp.rs`, this binary with `--mcp`).
   It starts on the plan account named in the shared desktop settings.
   The native MCP editor updates those servers and their saved credentials for the next agent start.
 - **New-session choices are remembered here, not shared.** They go in this build's own settings file, per

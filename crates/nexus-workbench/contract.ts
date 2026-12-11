@@ -1433,6 +1433,10 @@ export interface Commands {
   wb_check_failed: { args: { threadId: string; name: string; url: string | null }; result: null };
   /** The pull request watch found the branch's pull request: the session saves its link, when it has none. */
   wb_link_pull_request: { args: { threadId: string; url: string }; result: ThreadSummary | null };
+  /** The session's agent attached pull requests (`attach_pull_requests`): each is saved once, the last as the latest. */
+  wb_attach_pull_requests: { args: { threadId: string; urls: string[] }; result: ThreadSummary };
+  /** The session's agent detached pull requests (`detach_pull_requests`): each is taken off the session. */
+  wb_detach_pull_requests: { args: { threadId: string; urls: string[] }; result: ThreadSummary };
   /** A voice call held in the session ended: its end-of-call card goes in the session's log as a `voiceCall` event. */
   wb_voice_call: { args: { threadId: string; call: VoiceCall }; result: null };
   /** An approved purchase in the session's browser reached its confirmation: its receipt goes in the log. */

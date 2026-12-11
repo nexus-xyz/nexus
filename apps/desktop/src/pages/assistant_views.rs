@@ -488,6 +488,7 @@ pub fn confirm(
 #[cfg(test)]
 mod tests {
     use super::{Chunk, Gather, PageId, Reply, STRIP, strip_label};
+    use crate::pages::PageExt as _;
 
     #[test]
     fn gathers_an_answer_and_reads_a_broken_one_as_a_502() {

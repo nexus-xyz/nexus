@@ -12,31 +12,10 @@ use nexus_workbench::inline_media::{self, Loaded, MediaKind};
 use nexus_workbench::output_media;
 
 use crate::attachments::Attachment;
-use crate::side::server::ServerPlace;
+pub mod server;
+use server::ServerPlace;
 
-/// An image a tool returned, decoded once as the transcript is read.
-#[derive(Clone)]
-pub struct ToolImage {
-    pub name: String,
-    pub media_type: &'static str,
-    pub image: Arc<Image>,
-}
-
-impl PartialEq for ToolImage {
-    fn eq(&self, other: &Self) -> bool {
-        self.name == other.name && self.media_type == other.media_type && self.image.id() == other.image.id()
-    }
-}
-
-impl std::fmt::Debug for ToolImage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ToolImage")
-            .field("name", &self.name)
-            .field("media_type", &self.media_type)
-            .field("bytes", &self.image.bytes.len())
-            .finish()
-    }
-}
+pub use crate::models::code_blocks::ToolImage;
 
 impl Media {
     /// A loaded image as the full-size viewer takes it (`image_viewer.rs`).
@@ -54,13 +33,6 @@ impl Media {
             )),
             _ => None,
         }
-    }
-}
-
-impl ToolImage {
-    /// The image as the full-size viewer takes it (`image_viewer.rs`).
-    pub fn attachment(&self) -> Attachment {
-        crate::attachments::image_attachment(self.name.clone(), self.media_type, Arc::new(self.image.bytes.clone()))
     }
 }
 
@@ -191,10 +163,10 @@ fn image_of(name: String, read: Result<Loaded, String>) -> Media {
 fn local_video(root: &Path, path: &str) -> Media {
     let checked = (|| {
         let full = nexus_workbench::output_files::resolve(root, path)?;
-        output_media::media_type(&full).ok_or("Only images and videos show inline.")?;
+        output_media::media_type(&full).ok_or(output_media::NOT_MEDIA)?;
         let inside = root.canonicalize().is_ok_and(|root| full.starts_with(root));
         if !inside {
-            return Err("Only files inside the project show inline. Save the file under .nexus/artifacts/.".into());
+            return Err(output_media::OUTSIDE_PROJECT.into());
         }
         let size = full.metadata().map_err(|error| error.to_string())?.len();
         Ok::<_, String>((full, size))
@@ -269,7 +241,7 @@ mod tests {
             _ => panic!("the video shows"),
         }
         assert!(
-            matches!(local_video(&root, "../outside.webm"), Media::Failed(error) if error.contains("inside the project"))
+            matches!(local_video(&root, "../outside.webm"), Media::Failed(error) if error == output_media::OUTSIDE_PROJECT)
         );
         assert!(matches!(local_video(&root, "missing.webm"), Media::Failed(_)));
         let _ = std::fs::remove_dir_all(&dir);

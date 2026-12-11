@@ -17,6 +17,7 @@ pub const START: &str = "start_session";
 pub const SEND: &str = "send_message";
 pub const STOP: &str = "stop_session";
 pub const NAME: &str = "name_session";
+pub const ADD_PROJECT: &str = "add_project";
 /// The app action catalog (`nexus_workbench::app_actions`), as agents in Nexus reach it: find an action, then run it.
 pub const FIND: &str = "find_app_action";
 pub const DO: &str = "do_app_action";
@@ -29,13 +30,14 @@ pub const MAX_TEXT: usize = 32_000;
 /// The most of one turn's text `show_session` returns, in characters.
 const MAX_TURN_TEXT: usize = 8_000;
 
-/// Runs `list_sessions`, `show_session`, `send_message`, `stop_session`, `name_session` and the app actions on
-/// `engine`: the app's workbench, or the background service while it runs the sessions. None for any other tool:
-/// `start_session` is each app's own.
+/// Runs `list_sessions`, `show_session`, `send_message`, `stop_session`, `name_session`, `add_project` and the app
+/// actions on `engine`: the app's workbench, or the background service while it runs the sessions. None for any other
+/// tool: `start_session` is each app's own.
 pub async fn run(engine: &Engine, name: &str, args: &Map<String, Value>) -> Option<Result<Value, String>> {
     match name {
         FIND => Some(find_actions(args)),
         DO => Some(do_action(engine, args).await),
+        ADD_PROJECT => Some(add_project(engine, args).await),
         LIST | SHOW | SEND | STOP | NAME => Some(run_reading(engine, name, args).await),
         _ => None,
     }
@@ -78,6 +80,26 @@ async fn do_action(engine: &Engine, args: &Map<String, Value>) -> Result<Value, 
             json!({"client": client, "id": id, "args": action_args}),
         )
         .await
+}
+
+/// Adds the folder at `path` as a project, as Add a project does. A folder that is already a project answers that
+/// project, and an archived one comes back.
+async fn add_project(engine: &Engine, args: &Map<String, Value>) -> Result<Value, String> {
+    let path = path_arg(args)?;
+    let project = engine.project_add(path).await?;
+    Ok(json!({"project": {"id": project.id, "name": project.name, "path": project.path}}))
+}
+
+/// The folder in `args["path"]`: absolute, or under the home folder with `~`.
+pub fn path_arg(args: &Map<String, Value>) -> Result<String, String> {
+    let path = args.get("path").and_then(Value::as_str).unwrap_or_default().trim();
+    if path.is_empty() {
+        return Err("path is required.".into());
+    }
+    if !path.starts_with('/') && !path.starts_with('~') {
+        return Err(format!("{path} is not an absolute path or a path under ~."));
+    }
+    Ok(path.to_string())
 }
 
 async fn run_reading(engine: &Engine, name: &str, args: &Map<String, Value>) -> Result<Value, String> {
@@ -150,7 +172,7 @@ async fn run_reading(engine: &Engine, name: &str, args: &Map<String, Value>) -> 
 
 /// Whether `name` changes something, and so needs a grant that may act.
 pub fn acts(name: &str) -> bool {
-    matches!(name, START | SEND | STOP | NAME | DO)
+    matches!(name, START | SEND | STOP | NAME | ADD_PROJECT | DO)
 }
 
 /// Whether a call of `name` with `args` changes something. An app action that only reads (its tier is Read) needs only
@@ -312,6 +334,22 @@ pub fn definitions(scope: Scope) -> Vec<Value> {
                     "type": "object",
                     "properties": {"session_id": session_id, "name": name},
                     "required": ["session_id", "name"],
+                    "additionalProperties": false
+                },
+                "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+            }),
+            json!({
+                "name": ADD_PROJECT,
+                "title": "Add a project",
+                "description": "Adds a folder on this computer as a project, as Add a project does, and answers its id, \
+                                name and path. A folder that is already a project answers that project; an archived one \
+                                comes back.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "The folder: an absolute path, or one under ~."}
+                    },
+                    "required": ["path"],
                     "additionalProperties": false
                 },
                 "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
@@ -501,8 +539,19 @@ mod tests {
             .collect();
         assert_eq!(read, [LIST, SHOW, FIND, DO]);
         assert!(read.iter().filter(|name| *name != DO).all(|name| !acts(name)));
-        assert_eq!(definitions(Scope::Act).len(), 8);
-        assert!(acts(START) && acts(SEND) && acts(STOP) && acts(NAME) && acts(DO));
+        assert_eq!(definitions(Scope::Act).len(), 9);
+        assert!(acts(START) && acts(SEND) && acts(STOP) && acts(NAME) && acts(ADD_PROJECT) && acts(DO));
+    }
+
+    #[test]
+    fn a_project_is_added_by_an_absolute_path_or_one_under_home() {
+        let args = |value: Value| json!({"path": value}).as_object().cloned().unwrap_or_default();
+        assert_eq!(path_arg(&args(json!("/home/a/nexus"))), Ok("/home/a/nexus".into()));
+        assert_eq!(path_arg(&args(json!(" ~/code/nexus "))), Ok("~/code/nexus".into()));
+        assert_eq!(path_arg(&Map::new()), Err("path is required.".into()));
+        assert_eq!(path_arg(&args(json!("  "))), Err("path is required.".into()));
+        assert!(path_arg(&args(json!("code/nexus"))).is_err());
+        assert!(path_arg(&args(json!(7))).is_err());
     }
 
     /// `do_app_action` acts unless its action only reads: a read grant may list sessions through it, not archive them.

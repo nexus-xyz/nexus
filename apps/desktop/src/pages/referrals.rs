@@ -416,6 +416,13 @@ fn read_list(value: &Value) -> Option<ReferralList> {
     })
 }
 
+/// The link an invitation text ends with (the Assistant's text card): None while the program is off or the link admits
+/// nobody, as the page hides it then.
+pub(crate) fn invite_link(value: &Value, site: &str) -> Option<String> {
+    let list = read_list(value)?;
+    (!link_closed(&list)).then(|| referral_link(site, &list.code))
+}
+
 /// The link to share: `/r/<code>` on Nexus UI's site.
 fn referral_link(site: &str, code: &str) -> String {
     format!("{}/r/{}", site.trim_end_matches('/'), encode(code))

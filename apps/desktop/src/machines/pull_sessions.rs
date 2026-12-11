@@ -63,7 +63,8 @@ impl Machines {
     }
 
     /// The watch's change to session `thread` on server `machine`: one of the calls the background service takes
-    /// too (`wb_settle_merged`, `wb_check_failed`, `wb_link_pull_request`, `wb_thread_update`, `wb_send`).
+    /// too (`wb_settle_merged`, `wb_check_failed`, `wb_link_pull_request`, `wb_attach_pull_requests`,
+    /// `wb_detach_pull_requests`, `wb_thread_update`, `wb_send`).
     pub fn pull_change(&self, machine: &str, call: &'static str, args: Value) -> Changed {
         let answer = self.call(machine, call, args);
         Box::pin(async move {

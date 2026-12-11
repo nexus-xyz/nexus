@@ -432,6 +432,9 @@ mod tests {
                 "listPages",
                 "watch_pull_request",
                 "unwatch_pull_request",
+                "list_pull_requests",
+                "attach_pull_requests",
+                "detach_pull_requests",
                 "request_secret"
             ]
         );

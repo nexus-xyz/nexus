@@ -8,58 +8,60 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 mod activity;
-mod agent;
-mod agents;
+pub(crate) use nexus_desktop_agents as agents;
+// Voice mode (`crates/nexus-desktop-voice`), at its old `crate::voice` path.
+pub(crate) use nexus_desktop_voice as voice;
 mod app_socket;
-mod backend;
-mod chat_bar;
+// The Mac chat bar (`crates/nexus-desktop-chat-bar`), at its old `crate::chat_bar` path.
+pub(crate) use nexus_desktop_chat_bar as chat_bar;
 mod cloud;
 mod code;
 mod code_media;
 mod code_run;
-mod command_tray;
+// The command tray (`crates/nexus-desktop-command-tray`), at its old `crate::command_tray` path.
+pub(crate) use nexus_desktop_command_tray as command_tray;
 mod editor_choice;
-mod gateway;
-mod inbox;
-mod keep_awake;
-mod limit_stop;
+pub(crate) use gateway::backend;
+pub(crate) use nexus_desktop_gateway as gateway;
+// The keep-awake worker (`crates/nexus-desktop-keep-awake`), at its old `crate::keep_awake` path.
+pub(crate) use nexus_desktop_keep_awake as keep_awake;
 mod machines;
-mod motion;
-mod notify;
 mod onboarding;
 mod outside;
 mod pages;
 mod panel;
 mod path_notices;
-mod pay_notice;
-mod plan_book;
 mod pr_watch;
 mod prefs;
 mod pull_page;
 mod record;
-mod rich_text;
+// Rich Markdown in a web view (`crates/nexus-desktop-rich-text`), at its old `crate::rich_text` path.
+pub(crate) use nexus_desktop_rich_text as rich_text;
 mod selection;
 mod service;
-mod settings_fields;
-mod setup;
+// Setup lines (`crates/nexus-desktop-setup`), at their old `crate::setup` path.
+pub(crate) use nexus_desktop_setup as setup;
 mod side;
 mod tray;
 #[cfg(test)]
 mod vendor_names_tests;
-mod voice;
-mod web;
+// Web views in CEF and the web host process (`crates/nexus-desktop-web`), at their old `crate::web` paths.
+pub(crate) use nexus_desktop_web as web;
 mod windows;
 mod workspace;
 
-mod models;
-mod services;
+// State without a view (`crates/nexus-desktop-models`), at its old path.
+pub(crate) use nexus_desktop_models as models;
+// The config, the OS integrations and the Gateway wrappers (`crates/nexus-desktop-services`), at their old paths.
+pub(crate) use nexus_desktop_services as services;
 // Widgets, tokens and appearance (`crates/nexus-desktop-ui`), at their old `crate::ui` paths.
 pub(crate) use nexus_desktop_ui as ui;
 // Old module paths (`crate::wakeups`, `super::tokens`, ...) keep working through these re-exports.
 #[rustfmt::skip]
-pub(crate) use services::{app_id, artifact_refs, attachments, canon_keys, canon_preview, catalog, channel, computer_name, connectivity, connector_gap, crash, desktop_settings, dictation, docs, feedback, frame_prefetch, github_cli, http, keychain, launch, layout_dump, library, links, live_fields, local_providers_opt_in, local_store, logging, managed, mcp, measure, microphones, model, outbox, owner, paths, redact, revoked, secret_request, settings, single_instance, sounds, stream, ui_thread, update_recovery, updates, vault_device, wakeups, warm_cache, watchdog};
+pub(crate) use services::{app_id, artifact_refs, attachments, canon_keys, canon_preview, catalog, channel, computer_name, connectivity, connector_gap, crash, desktop_settings, dictation, docs, feedback, http, keychain, launch, layout_dump, library, links, live_fields, local_providers_opt_in, local_store, logging, managed, mcp, measure, microphones, model, notify, outbox, owner, paths, redact, revoked, settings, single_instance, sounds, stream, ui_thread, update_recovery, updates, vault_device, wakeups, watchdog};
+pub(crate) use code_run::secret_request;
 #[allow(unused_imports)]
-pub(crate) use models::{project_create, project_import, project_store, projects_mode};
+pub(crate) use models::{agent, inbox, plan_book, project_create, project_import, project_store, projects_mode};
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use services::guest;
@@ -67,15 +69,16 @@ pub(crate) use services::guest;
 pub(crate) use services::stdio;
 #[allow(unused_imports)]
 pub(crate) use services::touch_id;
+pub(crate) use setup::{github_cli, limit_stop, pay_notice};
 pub(crate) use workspace::{key_bindings, project_commands, project_groups};
 #[rustfmt::skip]
-pub(crate) use ui::{appearance, assets, chat_width, file_icons, frost, crew_route, external_link, i18n, machine_view, palette, panel_motion, shortcut_label, snooze, title_bar, tokens, zoom};
+pub(crate) use ui::{appearance, assets, chat_width, file_icons, frost, crew_route, external_link, i18n, machine_view, motion, palette, panel_motion, settings_fields, shortcut_label, snooze, title_bar, tokens, zoom};
 
 use gpui_kit::*;
 
 use crate::workspace::{
-    AskAboutNexus, FindChat, MaximizeTerminal, NewConversation, OpenAssistant, OpenSettings, ResetLayout, StashPrompt,
-    SwitchAccount, ToggleChatBrowser, TogglePageCommentMode, ToggleSidebar,
+    AskAboutNexus, FindChat, MaximizeTerminal, NewConversation, NewTerminal, OpenAssistant, OpenSettings, ResetLayout,
+    StashPrompt, SwitchAccount, ToggleChatBrowser, TogglePageCommentMode, ToggleSidebar,
 };
 #[cfg(test)]
 use crate::workspace::{GoBack, GoForward, ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal};
@@ -130,9 +133,6 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
             gpui_kit::component::input::ShowCompletions,
             Some("FileView"),
         ),
-        // ⇧⌃` maximizes the bottom panel. Shift+` is ~ on most layouts, and some platforms report the shifted key.
-        KeyBinding::new(shortcut_label::MAXIMIZE_TERMINAL, MaximizeTerminal, Some("Workspace")),
-        KeyBinding::new("ctrl-~", MaximizeTerminal, Some("Workspace")),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-shift-b"
@@ -178,8 +178,25 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
             KeyBinding::new(shortcut!("shift-?"), AskAboutNexus, Some("Workspace")),
         ]);
     }
+    bindings.extend(terminal_bindings(services::config::bottom_panel_enabled()));
     bindings.extend(key_bindings::bindings(&key_bindings::current()));
     bindings
+}
+
+/// ⇧⌃`: maximize the bottom panel when it is on, else a new terminal. Shift+` is ~ on most layouts, and some platforms
+/// report the shifted key.
+fn terminal_bindings(bottom_panel: bool) -> [KeyBinding; 2] {
+    if bottom_panel {
+        [
+            KeyBinding::new(shortcut_label::MAXIMIZE_TERMINAL, MaximizeTerminal, Some("Workspace")),
+            KeyBinding::new("ctrl-~", MaximizeTerminal, Some("Workspace")),
+        ]
+    } else {
+        [
+            KeyBinding::new(shortcut_label::NEW_TERMINAL, NewTerminal, Some("Workspace")),
+            KeyBinding::new("ctrl-~", NewTerminal, Some("Workspace")),
+        ]
+    }
 }
 
 fn main() {
@@ -189,6 +206,12 @@ fn main() {
     logging::install();
     // The interface keeps its choices (zoom, theme, language, ...) in this app's settings files (`ui/saved.rs`).
     services::ui_saved::install();
+    // Code sessions reach the app's windows and plans through hooks, set before the service path below runs.
+    code_run::app_hooks::install(windows::agent::run, pages::subscriptions::probe_all);
+    // Code sessions drop the browser permission requests of ended runs through this hook (`side/browser/agent.rs`).
+    side::browser::agent::install_prune();
+    // Setup finds a package manager for the GitHub CLI on the agents' `PATH`.
+    setup::github_cli::set_agent_path(|| code_run::agent_env().remove("PATH").unwrap_or_default());
     // `NEXUS_FROST_PREVIEW=1`: the windows stay opaque over a painted desktop (`ui/frost.rs`).
     frost::start_preview(services::config::frost_preview_is_on());
     // Chromium's helper processes, the web host process, Code sessions' built-in MCP server and the launcher of an
@@ -263,7 +286,7 @@ fn main() {
     // Nexus's notice for desktop users, read apart from the updater (`services/server_notice.rs`).
     services::server_notice::start();
     // The Gateway's notices for this build, read through the app's Gateway client (`services/client_notices.rs`).
-    services::client_notices::start();
+    services::client_notices::start(gateway::current_client);
     // The new session's background, built while the saved sign-in is read, so the first screen draws it at once. Not
     // for a launch that starts in the tray: its window may never open.
     if !(nexus_desktop_core::prefs::menu_bar_only(&desktop_settings::load()) || prefs::autostarted()) {
@@ -316,18 +339,21 @@ fn main() {
         cx.on_action(|_: &Quit, cx| cx.quit());
         // macOS keeps Check for Updates… in the application menu, New Window in File, Reset Layout in View and Send
         // Feedback… in Help; Windows and Linux have no app menu: updates stay in the tray and Settings, and Reset
-        // Layout in the palette.
+        // Layout in the palette. Reset Layout is the bottom panel's, so it shows only when that panel is on.
         if cfg!(target_os = "macos") {
-            cx.set_menus([
+            let mut menus = vec![
                 Menu::new("Nexus").items([
                     MenuItem::action("Check for Updates…", windows::CheckForUpdates),
                     MenuItem::separator(),
                     MenuItem::action("Quit Nexus", Quit),
                 ]),
                 Menu::new("File").items([MenuItem::action("New Window", windows::NewWindow)]),
-                Menu::new("View").items([MenuItem::action("Reset Layout", ResetLayout)]),
-                Menu::new("Help").items([MenuItem::action("Send Feedback…", windows::SendFeedback)]),
-            ]);
+            ];
+            if services::config::bottom_panel_enabled() {
+                menus.push(Menu::new("View").items([MenuItem::action("Reset Layout", ResetLayout)]));
+            }
+            menus.push(Menu::new("Help").items([MenuItem::action("Send Feedback…", windows::SendFeedback)]));
+            cx.set_menus(menus);
         }
         // Text size and reduce motion (Settings › Appearance), before the first window draws.
         zoom::start(cx);
@@ -353,9 +379,13 @@ fn main() {
         let commands = tray::start(cx, window_at_launch);
         // Screen recordings for agents (macOS): the recorder, before the shortcut that starts it.
         record::start(cx);
+        // What the Mac chat bar takes from the windows, before the shortcut that opens it.
+        chat_bar::install(windows::chat_bar_host(), cx);
         // The global shortcuts and the login item (`prefs.rs`).
         prefs::start(cx);
-        keep_awake::start(cx);
+        keep_awake::start(cx, || machines::get().holds());
+        // Sign-out revokes this computer's notification device first, while the token still works.
+        gateway::set_before_sign_out(|url, client| Box::pin(path_notices::sign_out(url, client)));
         // The OS will-sleep notice: the device link says goodbye to its phones.
         services::will_sleep::start();
         #[cfg(target_os = "macos")]
@@ -471,6 +501,14 @@ mod tests {
 
     use super::*;
 
+    /// The services crate reads the app's version from this crate's Cargo.toml (its `build.rs`), which the release bumps.
+    #[test]
+    fn the_services_crate_reports_the_apps_version() {
+        if option_env!("NEXUS_DESKTOP_BUILD_VERSION").is_none() {
+            assert_eq!(crate::channel::VERSION, env!("CARGO_PKG_VERSION"));
+        }
+    }
+
     /// The Workbench's keys, and New Window, reach the workspace with the composer's text field focused, which has keys
     /// of its own (its context is `Input`, under `Workspace`).
     #[test]
@@ -490,8 +528,9 @@ mod tests {
             assert!(found.partial_eq(expected), "{keys} runs {}", found.name());
         };
         is("ctrl-`", &ToggleTerminal);
-        is(shortcut_label::MAXIMIZE_TERMINAL, &MaximizeTerminal);
-        is("ctrl-~", &MaximizeTerminal);
+        // The bottom panel is off by default: ⇧⌃` is New terminal.
+        is(shortcut_label::NEW_TERMINAL, &NewTerminal);
+        is("ctrl-~", &NewTerminal);
         is(shortcut_label::MAXIMIZE_WORKBENCH, &ToggleMaximizeWorkbench);
         is(
             if cfg!(target_os = "macos") {
@@ -520,6 +559,23 @@ mod tests {
         // The keys the Back and Forward hints show.
         is(GO_BACK, &GoBack);
         is(GO_FORWARD, &GoForward);
+    }
+
+    /// With the bottom panel on, ⇧⌃` maximizes it instead of opening a new terminal.
+    #[test]
+    fn shift_ctrl_backtick_maximizes_the_bottom_panel_when_it_is_on() {
+        for (bottom_panel, expected) in [
+            (false, &NewTerminal as &dyn Action),
+            (true, &MaximizeTerminal as &dyn Action),
+        ] {
+            let keymap = Keymap::new(terminal_bindings(bottom_panel).into());
+            let stack = [KeyContext::parse("Workspace").unwrap()];
+            for keys in [shortcut_label::MAXIMIZE_TERMINAL, "ctrl-~"] {
+                let (bindings, _) = keymap.bindings_for_input(&[Keystroke::parse(keys).unwrap()], &stack);
+                let found = bindings.first().expect("bound").action().boxed_clone();
+                assert!(found.partial_eq(expected), "{keys} runs {}", found.name());
+            }
+        }
     }
 
     /// With the canon's keys on: Ask about Nexus, and a second key for a new window on a Mac. Cmd+/ stays the Nexus
