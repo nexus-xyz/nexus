@@ -36,6 +36,7 @@ impl Protocol for RecordingProtocol {
     fn say(&mut self, say: Say) -> Vec<Out> {
         vec![Out::Reply(match say {
             Say::User { text, .. } | Say::Steer { text, .. } => text,
+            Say::Compact { .. } => "compact".into(),
             Say::Interrupt { .. } => "interrupt".into(),
             _ => panic!("unexpected command"),
         })]
@@ -259,30 +260,45 @@ async fn deferred_stops_refuse_linked_steers_until_the_prompt_is_sent() {
 
 #[tokio::test]
 async fn a_deferred_interrupt_waits_for_its_prompt_after_an_older_steer() {
-    for source in [InterruptSource::Child, InterruptSource::Person] {
-        let (wb, live, mut input) = fixture(TurnPhase::Waiting);
-        live.state().line_up(
-            Some(1),
-            Say::Steer {
-                text: "older steer".into(),
-                images: vec![],
-                person: false,
-            },
-        );
-        line_up_prompt(&live);
-        if matches!(source, InterruptSource::Child) {
-            let target = ChildTurn::capture(live.clone()).expect("capture waiting turn");
-            assert!(target.interrupt(&wb, "child"));
-        } else {
-            wb.stop_turn("child", source).expect("stop turn");
-        }
+    for seq in [Some(2), None] {
+        for source in [InterruptSource::Child, InterruptSource::Person] {
+            let (wb, live, mut input) = fixture(TurnPhase::Waiting);
+            live.state().turns.front_mut().expect("front turn").seq = seq;
+            live.state().line_up(
+                Some(1),
+                Say::Steer {
+                    text: "older steer".into(),
+                    images: vec![],
+                    person: false,
+                },
+            );
+            let prompt = if seq.is_none() {
+                live.state().line_up(
+                    None,
+                    Say::Compact {
+                        request: "compact".into(),
+                        instructions: None,
+                    },
+                );
+                "compact"
+            } else {
+                line_up_prompt(&live);
+                "prompt"
+            };
+            if matches!(source, InterruptSource::Child) {
+                let target = ChildTurn::capture(live.clone()).expect("capture waiting turn");
+                assert!(target.interrupt(&wb, "child"));
+            } else {
+                wb.stop_turn("child", source).expect("stop turn");
+            }
 
-        wb.send_lined_up("child", &live).expect("send lined-up messages");
-        for expected in ["older steer", "prompt", "interrupt"] {
-            assert!(matches!(input.try_recv(), Ok(Input::Line(line)) if line == expected));
+            wb.send_lined_up("child", &live).expect("send lined-up messages");
+            for expected in ["older steer", prompt, "interrupt"] {
+                assert!(matches!(input.try_recv(), Ok(Input::Line(line)) if line == expected));
+            }
+            assert!(matches!(input.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+            assert!(live.state().interrupt_after_release.is_none());
         }
-        assert!(matches!(input.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
-        assert!(live.state().interrupt_after_release.is_none());
     }
 }
 

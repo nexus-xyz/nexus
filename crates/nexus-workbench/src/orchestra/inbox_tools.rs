@@ -63,7 +63,8 @@ pub(super) fn definitions(person_turns: &str) -> Vec<Value> {
                  (delivered). Any other busy session gets it when its current turn ends, or when it calls inbox_read \
                  (status pending): never wait for it to be idle, and never retry without the same key or use another \
                  channel. A message nobody takes within {hours} hours expires, and this session gets a notice. Its \
-                 answer arrives as a message: end your turn. {INTERRUPT_HELP} {INTERRUPTED} {person_turns}"
+                 answer arrives as a message: end your turn. Parallel sends from the same parent can arrive \
+                 out of order at a turn boundary. {INTERRUPT_HELP} {INTERRUPTED} {person_turns}"
             ),
             "inputSchema": {
                 "type": "object",
@@ -306,6 +307,7 @@ mod tests {
             send.contains("never to the person's queue") && send.contains("24 hours"),
             "{send}"
         );
+        assert!(send.contains("Parallel sends from the same parent can arrive out of order at a turn boundary."));
         assert_eq!(tools[1]["annotations"]["readOnlyHint"], true);
         let read = tools[3]["description"].as_str().expect("text");
         assert!(
