@@ -47,6 +47,7 @@ fn transcript() -> Transcript {
                 text: "Run the tests.".into(),
                 images: Vec::new(),
                 from: None,
+                inbox_ids: vec![],
             },
         ),
         (2, 2, WbEvent::VoiceCall(call)),

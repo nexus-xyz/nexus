@@ -1401,7 +1401,8 @@ async fn a_lead_messages_its_child_through_the_server() {
     assert_eq!(data["status"], "started");
     assert!(data["message_id"].is_i64(), "{data}");
     let events = wait_for(&lead.s.workbench, &c.id, |e| turn_ends(e).len() == 2).await;
-    assert_eq!(users(&events)[1].0, "And the tests");
+    let said = &users(&events)[1].0;
+    assert!(said.contains(">And the tests</nexus-message>"), "{said}");
     // The lead is not its own child.
     let args = json!({"session_id": lead.id, "text": "Hi"});
     let (error, data) = tool_answer(&post(&lead.at, &tool_call("message_session", &args)).await);

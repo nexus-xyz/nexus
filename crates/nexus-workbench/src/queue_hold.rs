@@ -43,6 +43,8 @@ impl Workbench {
             state.paused = false;
             let Some(turn) = state.turns.front_mut() else {
                 drop(state);
+                // The person's queue is empty: the inbox may go (`linked::inbox`).
+                self.poke_inbox(thread_id);
                 return self.refresh_status(thread_id, live);
             };
             turn.started = Instant::now();

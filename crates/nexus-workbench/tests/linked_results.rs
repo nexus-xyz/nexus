@@ -521,7 +521,9 @@ async fn limits_auto_turns_pause() {
                 .await
                 .unwrap_or_else(|e| panic!("{e}"));
             let events = wait_for(&s.workbench, &c.id, |e| turn_ends(e).len() == n).await;
-            assert_eq!(users(&events).last(), Some(&(text.to_string(), from(&lead.id, "Lead"))));
+            let (said, sender) = users(&events).last().cloned().expect("the parent's message");
+            assert!(said.contains(&format!(">{text}</nexus-message>")), "{said}");
+            assert_eq!(sender, from(&lead.id, "Lead"));
         }
         let refused = s.workbench.message_child(&lead.id, &c.id, "And again").await;
         assert_eq!(refused.err().map(|e| e.code), Some(OrchCode::Paused));
@@ -859,9 +861,14 @@ async fn message_child_queues_for_a_busy_child_and_refuses_a_session_that_is_not
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(queued.status, nexus_workbench::MessageStatus::Queued);
-    // Taken back before its turn: the rest of this test is about the stop.
+    // The parent takes it back from the inbox before its turn: the rest of this test is about the stop.
     s.workbench
-        .queue_cancel(&c.id, queued.message_id.expect("logged"))
+        .edit_message(
+            &lead.id,
+            &c.id,
+            queued.message_id.expect("logged"),
+            nexus_workbench::MessageEdit::Cancel,
+        )
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(message(&lead.id, &other.id).await, Some(OrchCode::NotYourSession));
     assert_eq!(message(&other.id, &c.id).await, Some(OrchCode::NotYourSession));
@@ -886,10 +893,9 @@ async fn message_child_queues_for_a_busy_child_and_refuses_a_session_that_is_not
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let events = wait_for(&s.workbench, &c.id, |e| turn_ends(e).len() == 2).await;
-    assert_eq!(
-        users(&events).last(),
-        Some(&("Go on".to_string(), from(&lead.id, &lead.title)))
-    );
+    let (said, sender) = users(&events).last().cloned().expect("the parent's message");
+    assert!(said.contains(">Go on</nexus-message>"), "{said}");
+    assert_eq!(sender, from(&lead.id, &lead.title));
     assert_eq!(launches_of(&s, &c.id).len(), 2);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
@@ -1005,6 +1011,7 @@ async fn recover_ends_a_child_that_never_started_or_never_read_its_message() {
                     text: "Build it".into(),
                     images: vec![],
                     from: from(&lead.id, "Lead"),
+                    inbox_ids: vec![],
                 },
             )
             .unwrap_or_else(|e| panic!("{e}"));
