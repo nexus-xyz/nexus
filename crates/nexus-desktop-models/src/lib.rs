@@ -7,6 +7,8 @@
 #![allow(clippy::manual_split_once, clippy::unnecessary_sort_by)]
 
 pub mod agent;
+pub mod bots;
+pub mod bots_rows;
 pub mod code_blocks;
 pub mod code_sessions;
 pub mod gateway_projects;
