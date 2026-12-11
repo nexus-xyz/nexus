@@ -1222,12 +1222,17 @@ impl Cloud {
     }
 
     /// Deletes it through Gateway and forgets it here (the other devices forget it on their next sync). Unless `force`, first lists the worktrees on it holding commits
-    /// that are on no remote, and deletes nothing when there are any.
+    /// that are on no remote, and deletes nothing when there are any. A machine that never ran (queued, or still being
+    /// made) holds no work, so it is not woken to be checked.
     pub async fn delete(&self, id: &str, force: bool) -> Result<Vec<String>, String> {
         let inner = &self.inner;
         let owner = inner.owner()?;
         let machine = inner.cloud_setting(id)?;
-        if !force && !matches!(machine.state, CloudState::Gone | CloudState::Failed) {
+        let unchecked = matches!(
+            machine.state,
+            CloudState::Gone | CloudState::Failed | CloudState::Queued | CloudState::Creating
+        );
+        if !force && !unchecked {
             let unpushed = self
                 .unpushed(owner, id)
                 .await

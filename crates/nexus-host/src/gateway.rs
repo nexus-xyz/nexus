@@ -26,7 +26,7 @@ use nexus_workbench::nexus_runtime;
 use nexus_workbench::process::{self, Shell};
 use nexus_workbench::provider::LocalProvidersOptIn;
 use nexus_workbench::session_scope::SessionScope;
-use nexus_workbench::{Emit, Host, Launch, LaunchRequest, ProcessEnd, accounts};
+use nexus_workbench::{Emit, Host, Launch, LaunchRequest, ProcessEnd, accounts, agent_cli_config};
 use serde_json::{Value, json};
 
 use crate::agent_files::AgentFiles;
@@ -310,6 +310,10 @@ pub struct HeadlessHost {
     on_server: bool,
     local_providers_opt_in: LocalProvidersOptIn,
     program_override: OnceLock<PathBuf>,
+    /// The agents' own empty CLI config, in `data`: on a server with [`agent_cli_config::HOST_FLAG`] on, on the app's
+    /// service with the app's [`agent_cli_config::FLAG`]. Never on a cloud machine, whose agents' `NEXUS_CONFIG`
+    /// already names a config of the session's own ([`AgentFiles::nexus_cli`]).
+    empty_cli_config: bool,
 }
 
 /// One Gateway sign-in.
@@ -425,7 +429,19 @@ impl HeadlessHost {
             on_server,
             local_providers_opt_in,
             program_override: OnceLock::new(),
+            empty_cli_config: if on_server {
+                agent_cli_config::host_enabled()
+            } else {
+                agent_cli_config::enabled()
+            },
         }
+    }
+
+    /// Gives the agents their own empty CLI config, or not, whatever the switches say.
+    #[cfg(test)]
+    pub(crate) fn with_empty_cli_config(mut self, on: bool) -> HeadlessHost {
+        self.empty_cli_config = on;
+        self
     }
 
     pub(crate) fn history_inputs(&self) -> Option<(Arc<AgentFiles>, HistorySecrets)> {
@@ -797,7 +813,10 @@ impl Host for HeadlessHost {
         let program_override = self.program_override.get().cloned();
         let owner_sign_in = self.sign_in.clone();
         let local_providers_opt_in = self.local_providers_opt_in.clone();
-        Box::pin(async move {
+        let cloud_machine = cloud_tools.is_some() || runners.as_ref().is_some_and(|runners| runners.is_cloud_machine());
+        let empty_cli_config = (self.empty_cli_config && !cloud_machine).then(|| self.data.join(agent_cli_config::DIR));
+        let agent_kind = request.agent;
+        let launched = async move {
             let local = sign_in.local_launch(&request, on_server, &local_providers_opt_in);
             let SignIn {
                 client,
@@ -1167,6 +1186,21 @@ impl Host for HeadlessHost {
                     }
                 })
                 .await
+        };
+        Box::pin(async move {
+            let mut launch = launched.await?;
+            // With the switch on, an agent's `nexus` does not use a sign-in saved on this computer; Nexus's own agent
+            // takes its conversation along, a file copy, so off the async workers.
+            if let Some(dir) = empty_cli_config {
+                launch = tokio::task::spawn_blocking(move || {
+                    let spawn = &mut launch.spawn;
+                    agent_cli_config::apply(&mut spawn.env, &spawn.args, agent_kind, Some(&dir));
+                    launch
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+            }
+            Ok(launch)
         })
     }
 
@@ -1280,9 +1314,22 @@ impl Machine for HeadlessMachine {
         Box::pin(async move {
             match client {
                 Some(client) => subscription_answer(client.get(nexus_client::team::ORG_SETTINGS).await),
-                None => Ok(false),
+                None => Err(format!(
+                    "This machine is not signed in to Nexus, so it can't check whether your organization allows \
+                     subscription plans. Sign it in from Remote servers in the Nexus app's settings, or run `{} \
+                     login` on it.",
+                    host_binary()
+                )),
             }
         })
+    }
+}
+
+/// "Try again in N seconds", in the singular for one.
+fn try_again_in(seconds: u64) -> String {
+    match seconds {
+        1 => "Try again in 1 second.".into(),
+        _ => format!("Try again in {seconds} seconds."),
     }
 }
 
@@ -1301,8 +1348,8 @@ fn subscription_answer(answer: Result<serde_json::Value, nexus_client::Error>) -
             }),
         Err(nexus_client::Error::Core(core)) if core.status == 429 => Err(match core.interval {
             Some(seconds) if seconds > 0.0 => format!(
-                "Nexus Gateway's rate limit refused the subscription check. Try again in {} seconds.",
-                seconds.ceil() as u64
+                "Nexus Gateway's rate limit refused the subscription check. {}",
+                try_again_in(seconds.ceil() as u64)
             ),
             _ => "Nexus Gateway's rate limit refused the subscription check. Try again shortly.".into(),
         }),
@@ -1332,6 +1379,10 @@ fn host_binary() -> String {
 mod tools_key_tests;
 
 #[cfg(test)]
+#[path = "gateway_cli_config_tests.rs"]
+mod cli_config_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1355,6 +1406,39 @@ mod tests {
         );
         let waited = subscription_answer(refused(429, Some(12.0))).expect_err("a 429 is not the policy");
         assert!(waited.ends_with("Try again in 12 seconds."), "{waited}");
+    }
+
+    #[test]
+    fn a_one_second_wait_reads_in_the_singular() {
+        let waited = subscription_answer(refused(429, Some(1.0))).expect_err("a 429 is not the policy");
+        assert_eq!(
+            waited,
+            "Nexus Gateway's rate limit refused the subscription check. Try again in 1 second."
+        );
+        let rounded = subscription_answer(refused(429, Some(0.4))).expect_err("a 429 is not the policy");
+        assert!(rounded.ends_with("Try again in 1 second."), "{rounded}");
+    }
+
+    #[tokio::test]
+    async fn a_signed_out_host_says_to_sign_in_and_not_that_plans_are_off() {
+        let machine = HeadlessMachine {
+            home: std::env::temp_dir(),
+            host: Arc::new(HeadlessHost::new(
+                None,
+                std::env::temp_dir(),
+                Hub::new(),
+                Shell::sh(),
+                true,
+                LocalProvidersOptIn::Disabled,
+            )),
+        };
+        let error = machine
+            .subscriptions_check()
+            .await
+            .expect_err("no sign-in is not the policy");
+        assert!(error.starts_with("This machine is not signed in to Nexus"), "{error}");
+        assert!(error.contains("login"), "{error}");
+        assert!(!error.contains("turned off"), "{error}");
     }
 
     #[test]

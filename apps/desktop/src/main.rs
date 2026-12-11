@@ -217,11 +217,13 @@ fn main() {
     setup::github_cli::set_agent_path(|| code_run::agent_env().remove("PATH").unwrap_or_default());
     // `NEXUS_FROST_PREVIEW=1`: the windows stay opaque over a painted desktop (`ui/frost.rs`).
     frost::start_preview(services::config::frost_preview_is_on());
-    // Chromium's helper processes, the web host process, Code sessions' built-in MCP server and the launcher of an
-    // Antigravity session's servers, the background service that keeps agents running (`service.rs`) and the work on
-    // a screen recording (`--process-recording`, `--frames`, `record.rs`) are this binary too: they stop here.
+    // Chromium's helper processes, the web host process, the agent sandbox's Windows launcher, Code sessions' built-in
+    // MCP server and the launcher of an Antigravity session's servers, the background service that keeps agents running
+    // (`service.rs`) and the work on a screen recording (`--process-recording`, `--frames`, `record.rs`) are this binary
+    // too: they stop here. With `NEXUS_DESKTOP_AGENT_SANDBOX` on, every other process installs the sandbox's hook.
     if let Some(code) = web::run_subprocess()
         .or_else(web::run_host)
+        .or_else(services::agent_sandbox::serve)
         .or_else(mcp::serve)
         .or_else(nexus_desktop_mcp::browser::serve)
         .or_else(nexus_desktop_mcp::launch::serve)

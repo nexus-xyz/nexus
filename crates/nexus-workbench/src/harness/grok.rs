@@ -73,7 +73,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     sign_in_help: Cow::Borrowed("Run `grok login` in a terminal"),
     gateway_provider: None,
     app_http: Some(&APP_HTTP),
-    meta: |mode, open, servers| {
+    meta: |mode, open, servers, memory| {
         let tools = servers.session_tools;
         let mut meta = json!({"yoloMode": false});
         // Grok 1.0.100 keeps the session/new rules in its system prompt and reuses them on session/load.
@@ -84,6 +84,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
                 let server = crate::orchestra::SERVER;
                 let _ = write!(text, "\n\nPrefer `{server}__terminal_run` for terminal commands.");
             }
+            crate::startup_memory::append(&mut text, memory);
             meta["rules"] = json!(mcp::instructions(text));
         }
         if let Some((key, enabled)) = auto_setting(mode) {

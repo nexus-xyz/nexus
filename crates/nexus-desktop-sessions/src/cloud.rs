@@ -166,7 +166,8 @@ pub struct CloudStart {
     /// None: a start from `repo` alone, as before.
     pub project: Option<project_start::ProjectRun>,
     /// The read-only copy of this computer's notes that the session gets ([`send_memory`]), read as the start begins
-    /// (`workspace/cloud_memory.rs`). None: no note goes, as while shared memory or the project's Memory is off.
+    /// (`workspace/cloud_memory.rs`). None: no note goes, as while shared memory or the project's Memory is off, and an
+    /// empty copy clears what an earlier attempt left on the machine.
     pub memory: Option<nexus_agent_memory::CloudNotes>,
 }
 
@@ -505,10 +506,12 @@ async fn answer(machines: &Machines, machine: &str, call: &str, args: Value) -> 
 /// the session takes its first message. It goes through Gateway's relay as the connect's `host_provision` does, not as
 /// a `wb_*` call ([`Machines::call`] takes only those), so only a cloud machine gets it. A machine that can't keep it
 /// (an older host) leaves the session without notes, and the start goes on.
+///
+/// A start with no copy sends an empty one. A retry runs on the same machine, and an earlier attempt may have left its
+/// copy there: the host removes the store for an empty copy, so the notes do not outlive the setting that sent them.
 async fn send_memory(cloud: &Cloud, machine: &str, start: &CloudStart) {
-    let Some(copy) = start.memory.as_ref() else {
-        return;
-    };
+    let empty = nexus_agent_memory::CloudNotes::default();
+    let copy = start.memory.as_ref().unwrap_or(&empty);
     if let Err(error) = cloud
         .call(machine, nexus_workbench::provision::MEMORY_CALL, json!(copy))
         .await

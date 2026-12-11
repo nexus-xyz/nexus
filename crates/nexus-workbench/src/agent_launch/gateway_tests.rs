@@ -210,7 +210,7 @@ async fn session_key_mint_controls_launch_and_closes_refused_sessions() {
             true,
         ),
         ("wrong method", Some((405, json!({}))), true, true),
-        ("rate limit", error(429, "rate_limited", "try again"), false, true),
+        ("rate limit", error(429, "rate_limited", "try again"), false, false),
         (
             "unavailable",
             error(503, "unavailable", "Gateway unavailable"),

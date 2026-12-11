@@ -10,8 +10,12 @@
 //! The list is `GET /v1/agents/conversations/{id}/children`, read when the conversation opens and after each answer,
 //! and again every [`POLL`] (`wakeups::pace`) while a child works or waits. A failed read keeps the cards. A card
 //! update is not a reply: nothing here writes into the thread. Leaving the conversation drops its cards.
+//!
+//! Stop: the card says "Stopping…" and offers only Open until Gateway lists the session as ended or resting
+//! (`agent_children::Stops`). The poll goes on meanwhile, because the session is still open. A stop Gateway does not
+//! confirm in time says "Stop not confirmed", and the card offers Stop again.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{h_flex, v_flex};
@@ -42,6 +46,8 @@ pub struct ChildCards {
     telling: Option<(String, Reply, Entity<InputState>)>,
     /// The last Stop, Tell it…, answer, Take over or Hand back did not go through.
     problem: bool,
+    /// The stops the person pressed that Gateway has not confirmed yet.
+    stops: kids::Stops,
     poll: Option<Task<()>>,
 }
 
@@ -60,6 +66,13 @@ impl ChildCards {
     pub fn list(&self) -> &[Child] {
         &self.list
     }
+
+    /// Child `id`'s card state line, as drawn, for the view tests.
+    #[cfg(test)]
+    pub fn state_line(&self, id: &str) -> Option<String> {
+        let child = self.list.iter().find(|child| child.id == id)?;
+        Some(child.state_line(self.stops.mark(id)))
+    }
 }
 
 impl AgentPage {
@@ -67,6 +80,12 @@ impl AgentPage {
     #[cfg(any(test, feature = "test-support"))]
     pub fn child_list(&self) -> &[Child] {
         self.children.list()
+    }
+
+    /// Child `id`'s card state line, for the view tests.
+    #[cfg(test)]
+    pub fn child_state_line(&self, id: &str) -> Option<String> {
+        self.children.state_line(id)
     }
 
     /// Reads the conversation's children, and schedules the next read while one works or waits.
@@ -93,6 +112,9 @@ impl AgentPage {
                         this.children.telling = None;
                     }
                 }
+                // Also after a failed read: a stop Gateway never confirms still leaves "Stopping…" in time.
+                let ChildCards { list, stops, .. } = &mut this.children;
+                stops.read(list, Instant::now());
                 this.children.poll = this.children.list.iter().any(Child::open).then(|| {
                     cx.spawn(async move |this, cx| {
                         let wait = crate::wakeups::pace(POLL, cx);
@@ -106,7 +128,8 @@ impl AgentPage {
 
     /// Stop, Tell it…, an answer, Take over or Hand back reaches Gateway as the person; the list reads again when it
     /// lands.
-    fn child_call(&mut self, path: String, body: Option<Value>, cx: &mut Context<Self>) {
+    /// `stopping` names the child whose stop this call is: a failed call takes its "Stopping…" away.
+    fn child_call(&mut self, path: String, body: Option<Value>, stopping: Option<String>, cx: &mut Context<Self>) {
         self.children.problem = false;
         let conversation = self.pane.conversation.clone();
         fetch(
@@ -120,16 +143,26 @@ impl AgentPage {
                 if answer.is_ok() {
                     this.read_children(cx);
                 } else {
+                    if let Some(id) = &stopping {
+                        this.children.stops.failed(id);
+                    }
                     this.children.problem = true;
                 }
             },
         );
     }
 
+    /// Stop, once: the card says "Stopping…" until Gateway lists the session as ended or resting.
     pub fn stop_child(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(path) = kids::stop_path(id) {
-            self.child_call(path, None, cx);
+        let Some(path) = kids::stop_path(id) else {
+            return;
+        };
+        if !self.children.stops.press(id, Instant::now()) {
+            return;
         }
+        self.children.telling = self.children.telling.take().filter(|(open, _, _)| open != id);
+        self.child_call(path, None, Some(id.to_string()), cx);
+        cx.notify();
     }
 
     /// The person's answer to the prompt with `request` that the card showed: Approve (`allow`) or Deny, with words.
@@ -143,14 +176,14 @@ impl AgentPage {
         let Some((path, body)) = call else {
             return false;
         };
-        self.child_call(path, Some(body), cx);
+        self.child_call(path, Some(body), None, cx);
         true
     }
 
     /// Take over `id`, or with `back` hand it back to Nexus.
     pub fn relay_child(&mut self, id: &str, back: bool, cx: &mut Context<Self>) {
         if let Some(path) = kids::relay_path(id, back) {
-            self.child_call(path, None, cx);
+            self.child_call(path, None, None, cx);
         }
     }
 
@@ -177,7 +210,7 @@ impl AgentPage {
         let text = input.read(cx).value().to_string();
         let sent = match &reply {
             Reply::Tell => kids::tell(id, &text)
-                .map(|(path, body)| self.child_call(path, Some(body), cx))
+                .map(|(path, body)| self.child_call(path, Some(body), None, cx))
                 .is_some(),
             Reply::Answer(request) => self.answer_child(id, request, true, &text, cx),
         };
@@ -215,7 +248,8 @@ impl AgentPage {
         );
         let take_url = url.clone();
         let open = ui::button(("child-open", ix), "Open", palette).on_click(move |_, _, cx| open_link(&url, cx));
-        let line = child.line();
+        let mark = self.children.stops.mark(&child.id);
+        let state = child.state_line(mark);
         if !child.open() {
             // Collapsed: the outcome, and Open.
             return card(palette).child(
@@ -229,19 +263,24 @@ impl AgentPage {
                             .text_color(palette.foreground)
                             .child(child.title.clone()),
                     )
-                    .child(meta(
-                        if line == child.word() {
-                            line
-                        } else {
-                            format!("{} · {line}", child.word())
-                        },
-                        palette,
-                    ))
+                    .child(meta(state, palette))
                     .child(open),
             );
         }
         let id = child.id.clone();
         let mut actions = h_flex().gap(px(8.)).child(open);
+        if self.children.stops.stopping(&id) {
+            // Until Gateway confirms the stop, the card offers nothing that would act on the session.
+            return card(palette)
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(palette.foreground)
+                        .child(child.title.clone()),
+                )
+                .child(meta(state, palette))
+                .child(actions.child(ui::disabled_button(("child-stopping", ix), "Stopping…", palette)));
+        }
         if child.can_tell() {
             let tell_id = id.clone();
             actions =
@@ -309,11 +348,6 @@ impl AgentPage {
                     ),
                 ))
         });
-        let state = if line == child.word() {
-            line
-        } else {
-            format!("{} · {line}", child.word())
-        };
         card(palette)
             .child(
                 div()
