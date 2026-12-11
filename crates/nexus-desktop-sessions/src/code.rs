@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use nexus_desktop_core::page_links;
 use nexus_workbench::crew_fold::{CrewCounts, fold_crew};
-use nexus_workbench::event::{Decision, PermissionMode, SessionAgent, StoredEvent, TurnStatus, WbEvent};
+#[cfg(test)]
+use nexus_workbench::event::Decision;
+use nexus_workbench::event::{PermissionMode, SessionAgent, StoredEvent, TurnStatus, WbEvent};
 use nexus_workbench::interrupt::interrupted_since_message;
 use nexus_workbench::queued_delivery::Queue;
 use nexus_workbench::session_scope::SessionScope;
@@ -171,7 +173,7 @@ pub fn started_subsession(tool: &str, text: &str, failed: bool) -> Option<String
 }
 
 /// The todos in a TodoWrite's input (`timeline.ts` `parseTodos`); anything malformed is skipped.
-pub(crate) fn parse_todos(input: &Value) -> Vec<Todo> {
+pub fn parse_todos(input: &Value) -> Vec<Todo> {
     let Some(list) = input.get("todos").and_then(Value::as_array) else {
         return Vec::new();
     };
@@ -238,7 +240,7 @@ impl PlanFold {
 
 impl CodeStore {
     /// The concrete local reader's immutable locator, independent of the visible route or current runner.
-    pub(crate) fn store_source(&self) -> (&std::path::Path, &str) {
+    pub fn store_source(&self) -> (&std::path::Path, &str) {
         (&self.data, self.scope.as_str())
     }
     /// The store for the sessions of `scope` (`<gateway>|<org>`), or `None` when the Nexus app has none on this computer.
@@ -269,7 +271,7 @@ impl CodeStore {
 
     /// Where session `thread_id` works, when it is a stored session of this scope that is not account-free: the
     /// store's part of a detached Files or Commands key. Read again only after another connection writes the store.
-    pub(crate) fn local_source(&self, thread_id: &str) -> Option<SessionFolder> {
+    pub fn local_source(&self, thread_id: &str) -> Option<SessionFolder> {
         self.sources.source(&self.store, thread_id, || {
             if self.is_local_session(thread_id) {
                 return None;
@@ -336,7 +338,7 @@ impl CodeStore {
             .ok_or_else(|| "This project is gone.".to_string())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn projects(&self) -> Result<Vec<CodeProject>, String> {
         self.reader().projects()
     }
@@ -366,7 +368,7 @@ pub struct CodeReader {
 
 impl CodeReader {
     /// Point validation against this concrete scoped reader. No replacement store or runner is resolved.
-    pub(crate) fn matches_session(&self, session: &str, created: i64, project: &str, folder: &SessionFolder) -> bool {
+    pub fn matches_session(&self, session: &str, created: i64, project: &str, folder: &SessionFolder) -> bool {
         let Some(record) = self.reader.thread(session).ok().flatten() else {
             return false;
         };
@@ -486,7 +488,7 @@ impl CodeReader {
         self.store().cloud_children().unwrap_or_default()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn projects(&self) -> Result<Vec<CodeProject>, String> {
         self.overview().0
     }
@@ -747,7 +749,7 @@ pub fn group(
 /// line per tool call (marked when its result was an error), each question to use a tool with its answer, and a
 /// failed turn's error. Messages still waiting behind the running turn come last, as [`Block::Queued`]; messages taken
 /// back are left out, and rewritten ones show their new text.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn blocks(events: impl IntoIterator<Item = (i64, WbEvent)>) -> Vec<Block> {
     blocks_at(events.into_iter().map(|(seq, event)| (seq, 0, event)))
 }
@@ -1228,7 +1230,7 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
 }
 
 /// The transcript's one line where a session's mode changed, in the words its picker used: "Mode: Manual".
-pub(crate) fn mode_marker(agent: SessionAgent, mode: PermissionMode) -> String {
+pub fn mode_marker(agent: SessionAgent, mode: PermissionMode) -> String {
     format!("Mode: {}", crate::agents::modes::mode_words(agent, mode).0)
 }
 
@@ -2496,7 +2498,7 @@ mod tests {
             (9, user("Now add tests")),
             (10, start()),
         ]);
-        let at = |found: &dyn Fn(&Block) -> bool| blocks.iter().position(|block| found(block));
+        let at = |found: &dyn Fn(&Block) -> bool| blocks.iter().position(found);
         let answered = at(&|block| matches!(block, Block::Text(text) if text == "Done.")).expect("the answer");
         let divider = at(&|block| block == &Block::Notice(compacted.into())).expect("the notice");
         let next = at(&|block| matches!(block, Block::User { text, .. } if text == "Now add tests"))

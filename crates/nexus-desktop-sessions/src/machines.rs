@@ -37,7 +37,9 @@ use crate::cloud::{Cloud, CloudInfo, CloudProgress};
 mod server_tools;
 pub use server_tools::ServerTools;
 
-use crate::code::{self, Block, CodeProject, CodeSession, Transcript};
+#[cfg(test)]
+use crate::code::Block;
+use crate::code::{self, CodeProject, CodeSession, Transcript};
 
 /// The Nexus host this build installs: the desktop app's version (`build.rs`).
 pub const HOST_VERSION: &str = env!("NEXUS_HOST_VERSION");
@@ -642,7 +644,7 @@ impl Machines {
     }
 
     /// What holds the computer awake on connected servers, including linked sessions hidden from the sidebar.
-    pub(crate) fn holds(&self) -> Vec<nexus_workbench::awake::Hold> {
+    pub fn holds(&self) -> Vec<nexus_workbench::awake::Hold> {
         let Ok(state) = self.state.lock() else {
             return Vec::new();
         };
@@ -1330,9 +1332,11 @@ pub use history::{HistoryRead, OMITTED};
 #[path = "machines/previews.rs"]
 mod previews;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+// Test code. With `test-support` and no `test`, the app's tests use some helpers here and the crate's own tests the rest.
+#[cfg_attr(not(test), allow(dead_code, unused_imports, clippy::disallowed_methods))]
 #[path = "machines/tests.rs"]
-pub(crate) mod tests;
+pub mod tests;
 
 #[cfg(all(test, unix))]
 #[path = "machines/sshd.rs"]

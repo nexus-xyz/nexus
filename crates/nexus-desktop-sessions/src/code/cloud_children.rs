@@ -125,7 +125,7 @@ impl GatewayTree {
     }
 
     /// The rows it kept from the last read that answered.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn rows(&self) -> &[Session] {
         &self.rows
     }
@@ -250,6 +250,8 @@ fn stand_in(child: &CloudChild, machine: Option<String>) -> Option<CodeSession> 
     Some(session)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+// Test code. With `test-support` and no `test`, the app's tests use some helpers here and the crate's own tests the rest.
+#[cfg_attr(not(test), allow(dead_code, unused_imports, clippy::disallowed_methods))]
 #[path = "cloud_children_tests.rs"]
-pub(crate) mod tests;
+pub mod tests;

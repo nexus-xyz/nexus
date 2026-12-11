@@ -64,7 +64,7 @@ fn loops(dir: &Path, settings: Settings) -> Loops {
         outside_socket: Some(dir.join("run").join("sessions.sock")),
         keep_running: Arc::new(|| false),
         local_cache: true,
-        browser: Arc::new(crate::side::browser::agent::post),
+        browser: Arc::new(crate::services::browser_calls::post),
         pull_watch: false,
     }
 }
@@ -390,13 +390,13 @@ fn test_site() -> std::net::SocketAddr {
 struct SeenBrowserCall {
     thread: String,
     run: String,
-    origin: crate::side::browser::agent::LocalOrigin,
-    valid: crate::side::browser::agent::Guard,
+    origin: crate::services::browser_calls::LocalOrigin,
+    valid: crate::services::browser_calls::Guard,
 }
 
 fn fake_browser(seen: Arc<Mutex<Vec<SeenBrowserCall>>>) -> crate::app_socket::BrowserPost {
     let opened: Arc<Mutex<Option<String>>> = Arc::default();
-    Arc::new(move |call: crate::side::browser::agent::Call| {
+    Arc::new(move |call: crate::services::browser_calls::Call| {
         seen.lock().expect("seen").push(SeenBrowserCall {
             thread: call.thread.clone(),
             run: call.run.clone(),
@@ -514,13 +514,18 @@ fn the_browser_tools_answer_a_runs_client_against_a_local_page_until_the_run_end
         .expect("real socket call")
         .valid
         .clone();
-    crate::side::browser::agent::install_prune();
-    let request = crate::side::browser::agent::REQUESTS.fixture_pending(guard);
-    assert!(crate::side::browser::agent::REQUESTS.fixture_contains_unchecked(&request.id));
+    // The app's permission requests live in the window code; here the prune hook counts its calls.
+    static PRUNED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    crate::services::browser_calls::set_prune(|| {
+        PRUNED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    });
+    let before = PRUNED.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(guard(), "the run's guard holds before it ends");
     socket.end_run(RUN);
+    assert!(!guard(), "the run's end revokes its guard");
     assert!(
-        !crate::side::browser::agent::REQUESTS.fixture_contains_unchecked(&request.id),
-        "actual end_run eagerly prunes the revoked producer guard after releasing Grants"
+        PRUNED.load(std::sync::atomic::Ordering::SeqCst) > before,
+        "end_run prunes the requests of the ended run"
     );
     let ended = ask(tool_call(6, "browser_read", json!({})));
     assert_eq!(ended["error"]["code"], -32001, "{ended}");
@@ -570,7 +575,7 @@ fn queued_browser_stop_rechecks_source_and_owner_before_workbench_mutation() {
         let source = runner.source_guard();
         let live = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let owner = live.clone();
-        let valid: crate::side::browser::agent::Guard =
+        let valid: crate::services::browser_calls::Guard =
             Arc::new(move || owner.load(std::sync::atomic::Ordering::SeqCst) && source());
         assert!(valid(), "the UI admits this current owner before its command queues");
         let (started, waiting) = futures::channel::oneshot::channel();

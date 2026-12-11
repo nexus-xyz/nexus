@@ -10,7 +10,7 @@ use std::sync::{
 };
 
 #[derive(Clone, Default, PartialEq, Eq)]
-pub(crate) enum State {
+pub enum State {
     #[default]
     Ready,
     Stopping,
@@ -19,7 +19,7 @@ pub(crate) enum State {
 }
 
 impl CodeRunner {
-    pub(crate) fn service_handoff(&self) -> State {
+    pub fn service_handoff(&self) -> State {
         #[cfg(unix)]
         {
             self.service_handoff
@@ -31,7 +31,7 @@ impl CodeRunner {
         State::Ready
     }
 
-    pub(crate) fn stop_signed_in_service(&self) {
+    pub fn stop_signed_in_service(&self) {
         #[cfg(unix)]
         {
             let (Some(remote), Some(local)) = (self.api.remote().cloned(), self.service.clone()) else {
@@ -66,7 +66,7 @@ impl CodeRunner {
     }
 
     /// Refresh the service handshake when a credential arrives or leaves before its organization is known.
-    pub(crate) fn refresh_local_service_account(&self) {
+    pub fn refresh_local_service_account(&self) {
         #[cfg(unix)]
         if self.host.session_scope().is_local() {
             match self.service_handoff() {

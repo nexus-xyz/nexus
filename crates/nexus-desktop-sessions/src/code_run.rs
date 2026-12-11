@@ -73,32 +73,32 @@ const TICK: Duration = Duration::from_secs(60);
 /// When the runner's loops run, where they read the Nexus app's settings, and where its sockets keep their files.
 /// Tests shorten the times and hand in their own settings and folders.
 #[derive(Clone)]
-struct Loops {
-    local_providers_opt_in: LocalProvidersOptIn,
+pub struct Loops {
+    pub local_providers_opt_in: LocalProvidersOptIn,
     /// The app's active sign-in. Tests provide an isolated source without reading the keychain.
-    client: crate::backend::SessionClient,
+    pub client: crate::backend::SessionClient,
     /// The upkeep's minute ([`TICK`]).
-    tick: Duration,
+    pub tick: Duration,
     /// The first worktree sweep waits this long after the store is taken.
-    sweep_first: Duration,
+    pub sweep_first: Duration,
     /// Then a sweep runs this often.
-    sweep_every: Duration,
+    pub sweep_every: Duration,
     /// The settings saved now: read at start, and again before each sweep for its rules.
-    settings: Arc<dyn Fn() -> Settings + Send + Sync>,
+    pub settings: Arc<dyn Fn() -> Settings + Send + Sync>,
     /// Where `request_secret` writes its files (`secret_request.rs`).
-    secret_files: PathBuf,
+    pub secret_files: PathBuf,
     /// Where outside access listens (`outside.rs`).
-    outside_socket: Option<PathBuf>,
+    pub outside_socket: Option<PathBuf>,
     /// Whether sessions should run in the background service now: the switch and the policy (`service::wanted`).
-    keep_running: Arc<dyn Fn() -> bool + Send + Sync>,
+    pub keep_running: Arc<dyn Fn() -> bool + Send + Sync>,
     /// The managed `AllowLocalCache`: off keeps the store and outside access's grants in memory.
-    local_cache: bool,
+    pub local_cache: bool,
     /// Where the agents' browser calls go: the windows (`side::browser::agent::post`), on this build's socket or from
     /// the background service.
-    browser: crate::app_socket::BrowserPost,
+    pub browser: crate::app_socket::BrowserPost,
     /// Whether this runner starts the app's pull request watch (`pr_watch.rs`), which is process-wide. Tests leave it
     /// off: a running watch reaches every window test from the `nexus-code` thread.
-    pull_watch: bool,
+    pub pull_watch: bool,
 }
 
 impl Loops {
@@ -196,7 +196,7 @@ pub struct NewSession {
 
 /// Prefer main even when the repository's default or checked-out branch differs. Repositories without main keep
 /// their own default (the first base returned by `wb_worktree_bases`).
-pub(crate) fn default_worktree_base(bases: &[String]) -> Option<&String> {
+pub fn default_worktree_base(bases: &[String]) -> Option<&String> {
     ["origin/main", "main"]
         .into_iter()
         .find_map(|name| bases.iter().find(|base| base.as_str() == name))
@@ -395,13 +395,13 @@ where
     answered
 }
 
-pub(crate) mod app_hooks;
+pub mod app_hooks;
 mod projects;
-pub(crate) mod secret_request;
+pub mod secret_request;
 mod service_handoff;
 mod team_sessions;
 pub use projects::{Projects, project_defaults};
-pub(crate) use service_handoff::State as ServiceHandoff;
+pub use service_handoff::State as ServiceHandoff;
 
 /// Outside access over `api`: the Nexus app's socket and grants, listening when its switch is on.
 fn outside_access(
@@ -450,17 +450,17 @@ fn take_store(data: &Path) -> Result<Option<StoreOwner>, String> {
 }
 
 /// What a plan's answer says when the plan was approved but its mode did not take.
-pub(crate) fn plan_mode_error(mode_name: &str) -> String {
+pub fn plan_mode_error(mode_name: &str) -> String {
     format!("Plan approved, but the session could not switch to {mode_name}. Pick it from the mode menu.")
 }
 
 /// This build's hold on the Code sessions: the store's lock, the workbench and the commands over it.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type TerminalFixture =
     Arc<dyn Fn(String, String, Value, crate::services::browser_calls::Guard) -> Answer<Value> + Send + Sync>;
 
 pub struct CodeRunner {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     terminal_fixture: Mutex<Option<TerminalFixture>>,
     /// Where the commands go: this build's workbench, or the background service.
     api: Engine,
@@ -668,17 +668,17 @@ fn hand_sign_in(api: &Engine, host: &Arc<GpuiHost>, runtime: &tokio::runtime::Ha
 }
 
 impl CodeRunner {
-    #[cfg(test)]
-    pub(crate) fn local_providers_opt_in(&self) -> &LocalProvidersOptIn {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn local_providers_opt_in(&self) -> &LocalProvidersOptIn {
         &self.host.local_providers_opt_in
     }
 
     /// A process-local continuation guard for a retained local browser, with no UI handles.
-    pub(crate) fn source_guard(&self) -> crate::services::browser_calls::Guard {
+    pub fn source_guard(&self) -> crate::services::browser_calls::Guard {
         source_guard(&self.host)
     }
     /// Stable locator for presentation; no runner address or credential.
-    pub(crate) fn store_source(&self) -> (PathBuf, String) {
+    pub fn store_source(&self) -> (PathBuf, String) {
         (self.host.data.clone(), self.host.scope())
     }
 
@@ -720,7 +720,7 @@ impl CodeRunner {
     /// Over the background service `local` makes when the switch is on now (`Loops::keep_running`), else on the
     /// store's lock in `data`.
     #[cfg(unix)]
-    fn start_with(
+    pub fn start_with(
         data: PathBuf,
         gateway: &str,
         scope: &str,
@@ -735,7 +735,7 @@ impl CodeRunner {
     }
 
     /// [`CodeRunner::start_owned`] on the store in `data`, with its loops on `loops`.
-    fn start_in(
+    pub fn start_in(
         data: PathBuf,
         gateway: &str,
         scope: &str,
@@ -813,7 +813,7 @@ impl CodeRunner {
         let workbench = api.workbench().clone();
         // This app owns the store: its hooks run here, and a failed one shows a notification. Tests never read the
         // person's own hooks.
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         if let Some(path) = crate::desktop_settings::file() {
             workbench.set_hooks(Arc::new(nexus_desktop_core::hooks::FromSettings {
                 path,
@@ -910,7 +910,7 @@ impl CodeRunner {
             })
             .abort_handle();
         let runner = CodeRunner {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             terminal_fixture: Mutex::new(None),
             api: Engine::here(api),
             host,
@@ -1067,7 +1067,7 @@ impl CodeRunner {
             ))
             .abort_handle();
         let runner = CodeRunner {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             terminal_fixture: Mutex::new(None),
             api: engine,
             host,
@@ -1143,7 +1143,7 @@ impl CodeRunner {
         }
     }
 
-    pub(crate) fn retire_service_after_sign_out(&self) {
+    pub fn retire_service_after_sign_out(&self) {
         if !self.host.session_scope().is_local() {
             self.apply_scope("");
             self.stop_signed_in_service();
@@ -1336,13 +1336,13 @@ impl CodeRunner {
     }
 
     fn apply_scope(&self, scope: &str) {
-        if let Ok(mut current) = self.host.scope.write() {
-            if current.as_str() != scope {
-                self.host
-                    .source_generation
-                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                *current = SessionScope::from(scope);
-            }
+        if let Ok(mut current) = self.host.scope.write()
+            && current.as_str() != scope
+        {
+            self.host
+                .source_generation
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            *current = SessionScope::from(scope);
         }
         self.api.workbench().set_scope(scope);
     }
@@ -1382,7 +1382,7 @@ impl CodeRunner {
 
     /// What Auto would run for a new session of `agent` paid by `via`, on this computer: Gateway's dry run, with the
     /// plan's last reading of the agent's own login. It opens no session. `None`: Auto cannot route here.
-    pub(crate) fn auto_preview(
+    pub fn auto_preview(
         &self,
         client: Client,
         agent: SessionAgent,
@@ -1420,7 +1420,7 @@ impl CodeRunner {
 
     /// What Auto would run when it picks the agent too: every agent Auto routes that is installed here, each with its
     /// plan's last reading when `via` is the plan. A dry run. `None`: fewer than one such agent, or no answer.
-    pub(crate) fn auto_preview_across(
+    pub fn auto_preview_across(
         &self,
         client: Client,
         via: Via,
@@ -1569,8 +1569,8 @@ impl CodeRunner {
         self.terminal_guarded(thread, op, args, self.source_guard())
     }
 
-    #[cfg(test)]
-    pub(crate) fn fixture_terminal(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fixture_terminal(
         &self,
         handler: impl Fn(String, String, Value, crate::services::browser_calls::Guard) -> Answer<Value>
         + Send
@@ -1582,16 +1582,16 @@ impl CodeRunner {
 
     /// Local presentation authority is checked when queued work actually dispatches,
     /// and inside the backend after asynchronous commit-hook lookup.
-    pub(crate) fn terminal_guarded(
+    pub fn terminal_guarded(
         &self,
         thread: String,
         op: String,
         args: Value,
         valid: crate::services::browser_calls::Guard,
     ) -> Answer<Value> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let handler = self.terminal_fixture.lock().unwrap().clone();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(handler) = handler {
             if !valid() {
                 let (sender, receiver) = futures::channel::oneshot::channel();
@@ -1615,7 +1615,7 @@ impl CodeRunner {
     }
 
     /// A retained browser's Stop must still own its source when its queued command actually runs.
-    pub(crate) fn interrupt_guarded(&self, thread_id: String, valid: crate::services::browser_calls::Guard) {
+    pub fn interrupt_guarded(&self, thread_id: String, valid: crate::services::browser_calls::Guard) {
         drop(self.interrupt_after(thread_id, valid, std::future::ready(())));
     }
 
@@ -2007,7 +2007,7 @@ impl CodeRunner {
         self.api.workbench().reserve_update_restart()
     }
 
-    pub(crate) fn awake_engine(&self) -> Engine {
+    pub fn awake_engine(&self) -> Engine {
         self.api.clone()
     }
 
@@ -2097,10 +2097,10 @@ async fn upload(
     .await
 }
 
-pub(crate) use crate::services::runtime::runtime;
+pub use crate::services::runtime::runtime;
 
-#[cfg(not(test))]
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
+#[cfg(not(any(test, feature = "test-support")))]
 fn home() -> PathBuf {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -2109,7 +2109,7 @@ fn home() -> PathBuf {
 }
 
 /// In a test, a home folder under the test root (`test_agents.rs`): no test writes under the person's.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn home() -> PathBuf {
     test_agents::home()
 }
@@ -2161,7 +2161,7 @@ struct SignIn {
 }
 
 /// Starts agents through Gateway with the app's active sign-in, and tells the UI what changed.
-struct GpuiHost {
+pub struct GpuiHost {
     local_providers_opt_in: LocalProvidersOptIn,
     /// The Gateway agents start through; Settings' Gateway switch moves it (`CodeRunner::set_gateway`).
     sign_in: Arc<RwLock<SignIn>>,
@@ -2978,8 +2978,8 @@ impl Host for GpuiHost {
 
 /// A `wb:thread` push of `thread`, as the background service sends it, through a host of its own: the path a session's
 /// live fields take to the windows' reads.
-#[cfg(test)]
-pub(crate) fn push_thread_for_test(thread: nexus_workbench::event::ThreadSummary) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn push_thread_for_test(thread: nexus_workbench::event::ThreadSummary) {
     let (events, _) = unbounded();
     let host = GpuiHost {
         local_providers_opt_in: LocalProvidersOptIn::Disabled,
@@ -3006,6 +3006,8 @@ pub(crate) fn push_thread_for_test(thread: nexus_workbench::event::ThreadSummary
 /// The background service's sessions with their live fields (`wb_threads`). Not `wb_overview`: that one also checks
 /// every agent's version and asks Gateway, which a reconnect must not set off. A service older than this answers an
 /// error, which is logged, and its pushes fill the fields in.
+// The return type says `Send + 'static`, which an `async fn` would not.
+#[allow(clippy::manual_async_fn)]
 fn service_threads(
     remote: nexus_remote::machine::Remote,
 ) -> impl std::future::Future<Output = Result<Vec<nexus_workbench::event::ThreadSummary>, String>> + Send + 'static {
@@ -3383,6 +3385,8 @@ pub fn update_agent(
 
 /// Run `command` with `sh -c` and only `env`. Stops it after ten minutes, as the Nexus installer does.
 async fn run_update(command: &str, env: &HashMap<String, String>) -> Result<(), String> {
+    // Moved as is from the app, which does not read crates/clippy.toml.
+    #[allow(clippy::disallowed_methods)]
     let output = tokio::process::Command::new("sh")
         .arg("-c")
         .arg(command)
@@ -3416,36 +3420,36 @@ async fn run_update(command: &str, env: &HashMap<String, String>) -> Result<(), 
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static TEST_AGENT_CATALOG: std::cell::RefCell<Option<Vec<AgentInfo>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// A thread-local catalog for deterministic UI fixtures; dropping it restores the previous catalog.
-#[cfg(test)]
-pub(crate) struct AgentCatalogFixture(Option<Vec<AgentInfo>>);
+#[cfg(any(test, feature = "test-support"))]
+pub struct AgentCatalogFixture(Option<Vec<AgentInfo>>);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for AgentCatalogFixture {
     fn drop(&mut self) {
         TEST_AGENT_CATALOG.with(|catalog| *catalog.borrow_mut() = self.0.take());
     }
 }
 
-#[cfg(test)]
-pub(crate) fn fixture_agents(agents: Vec<AgentInfo>) -> AgentCatalogFixture {
+#[cfg(any(test, feature = "test-support"))]
+pub fn fixture_agents(agents: Vec<AgentInfo>) -> AgentCatalogFixture {
     AgentCatalogFixture(TEST_AGENT_CATALOG.with(|catalog| catalog.replace(Some(agents))))
 }
 
-#[cfg(test)]
-pub(crate) fn agent_catalog_is_fixture() -> bool {
+#[cfg(any(test, feature = "test-support"))]
+pub fn agent_catalog_is_fixture() -> bool {
     TEST_AGENT_CATALOG.with(|catalog| catalog.borrow().is_some())
 }
 
 /// A runner over the store in `data` for a workspace test: long ticks, default settings, no outside socket, and a
 /// Gateway on port 9, where nothing listens.
-#[cfg(test)]
-pub(crate) fn test_runner(data: PathBuf, scope: &str) -> (CodeRunner, UnboundedReceiver<CodeEvent>) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_runner(data: PathBuf, scope: &str) -> (CodeRunner, UnboundedReceiver<CodeEvent>) {
     let hour = Duration::from_secs(3600);
     let loops = Loops {
         local_providers_opt_in: LocalProvidersOptIn::Disabled,
@@ -3471,7 +3475,7 @@ pub(crate) fn test_runner(data: PathBuf, scope: &str) -> (CodeRunner, UnboundedR
 /// and this build only reads them. Discovery asks each agent for its catalog and sends no prompt.
 pub fn read_agents() -> futures::channel::oneshot::Receiver<Vec<AgentInfo>> {
     let (answer, receiver) = futures::channel::oneshot::channel();
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(agents) = TEST_AGENT_CATALOG.with(|catalog| catalog.borrow().clone()) {
         let _ = answer.send(agents);
         return receiver;
@@ -3513,7 +3517,7 @@ async fn commit_environment(mut env: HashMap<String, String>) -> HashMap<String,
 
 /// The environment agents start with: this app's, with a `PATH` that also has where agents are usually installed
 /// (`~/.local/bin`, npm's global folder; computed once).
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 pub fn agent_env() -> HashMap<String, String> {
     static PATH: OnceLock<String> = OnceLock::new();
     let mut env: HashMap<String, String> = std::env::vars().collect();
@@ -3526,15 +3530,19 @@ pub fn agent_env() -> HashMap<String, String> {
 
 /// In a test, the stand-in agents first on a `PATH` of the system's folders, and a home folder under the test root
 /// (`test_agents.rs`): no test starts the person's own `claude` or `codex`, or writes under their home folder.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn agent_env() -> HashMap<String, String> {
     test_agents::env()
 }
 
 /// The shell for the agents' `PATH` and the workbench: the person's login shell, and `/bin/sh` in this crate's tests,
 /// so a test never reads `$SHELL` or starts the person's shell and its startup files (a zsh profile can start tmux).
-pub(crate) fn shell() -> Shell {
-    if cfg!(test) { Shell::sh() } else { Shell::Login }
+pub fn shell() -> Shell {
+    if cfg!(any(test, feature = "test-support")) {
+        Shell::sh()
+    } else {
+        Shell::Login
+    }
 }
 
 /// The agent's profile, whose settings extra accounts share, resolved with the launch environment.
@@ -3542,7 +3550,7 @@ fn agent_home(agent: SessionAgent, env: &HashMap<String, String>) -> PathBuf {
     accounts::profile_dir(agent, &home(), &|name| env.get(name).cloned())
 }
 
-pub(crate) fn find(agent: SessionAgent) -> Option<PathBuf> {
+pub fn find(agent: SessionAgent) -> Option<PathBuf> {
     let env = agent_env();
     let cwd = std::env::current_dir().unwrap_or_else(|_| home());
     nexus_workbench::agent_launch::find(agent, &env, &cwd)
@@ -3588,11 +3596,13 @@ fn list_price(input: f64, output: f64, usage: &Usage) -> f64 {
     (input_tokens * input + usage.output_tokens as f64 * output) / 1_000_000.0
 }
 
-#[cfg(test)]
-pub(crate) mod test_agents;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_agents;
 
-#[cfg(test)]
-mod tests {
+#[cfg(any(test, feature = "test-support"))]
+// Test code. With `test-support` and no `test`, the app's tests use some helpers here and the crate's own tests the rest.
+#[cfg_attr(not(test), allow(dead_code, unused_imports, clippy::disallowed_methods))]
+pub mod tests {
     use super::*;
     use nexus_client::agent_entries::Agent as ClientAgent;
 
@@ -3796,7 +3806,7 @@ mod tests {
 
     /// "Keep agents running when Nexus quits": hand-over and take-back with a stand-in service.
     #[cfg(unix)]
-    mod service;
+    pub mod service;
 
     #[test]
     fn a_held_store_reads_as_busy_and_a_released_one_is_taken() {
@@ -3859,7 +3869,7 @@ mod tests {
     }
 
     /// Wait up to `limit` for `done`.
-    fn wait_for(limit: Duration, done: impl Fn() -> bool) -> bool {
+    pub fn wait_for(limit: Duration, done: impl Fn() -> bool) -> bool {
         let until = std::time::Instant::now() + limit;
         while std::time::Instant::now() < until {
             if done() {
@@ -3899,7 +3909,7 @@ mod tests {
     }
 
     /// The loops every `tick` on the default settings: no sweep rule on.
-    fn quick(tick: Duration) -> Loops {
+    pub fn quick(tick: Duration) -> Loops {
         loops(tick, Settings::default())
     }
 

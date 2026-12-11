@@ -51,7 +51,7 @@ fn code_of(step: &str, gateway: Option<&str>) -> String {
 
 /// How long each step of one cloud start took: from the click to the session holding the first message. The steps go to
 /// the app's log as one line, and the start's [`signal`] to the app's diagnostics.
-pub(crate) struct StartClock {
+pub struct StartClock {
     began: Instant,
     last: Instant,
     laps: Vec<(&'static str, Duration)>,
@@ -59,8 +59,14 @@ pub(crate) struct StartClock {
     recorded: std::cell::Cell<u8>,
 }
 
+impl Default for StartClock {
+    fn default() -> StartClock {
+        StartClock::new()
+    }
+}
+
 impl StartClock {
-    pub(crate) fn new() -> StartClock {
+    pub fn new() -> StartClock {
         let now = Instant::now();
         StartClock {
             began: now,
@@ -71,7 +77,7 @@ impl StartClock {
     }
 
     /// Ends step `name` now.
-    pub(crate) fn lap(&mut self, name: &'static str) {
+    pub fn lap(&mut self, name: &'static str) {
         let now = Instant::now();
         self.laps.push((name, now - self.last));
         self.last = now;
@@ -79,7 +85,7 @@ impl StartClock {
 
     /// Ends step `name` with `result`, which goes back: a failed step is recorded.
     /// A start the person ended ([`super::ENDED`]) is not a failure: it records nothing.
-    pub(crate) fn step<T>(&mut self, name: &'static str, result: Result<T, String>) -> Result<T, String> {
+    pub fn step<T>(&mut self, name: &'static str, result: Result<T, String>) -> Result<T, String> {
         match &result {
             Ok(_) => self.lap(name),
             Err(error) if error == super::ENDED => self.lap(name),
@@ -90,7 +96,7 @@ impl StartClock {
 
     /// Ends step `name` with `result`, which goes back: a failed step is recorded, with Gateway's `code` when it gave
     /// one.
-    pub(crate) fn step_gateway<T, E>(
+    pub fn step_gateway<T, E>(
         &mut self,
         name: &'static str,
         result: Result<T, E>,
@@ -104,13 +110,13 @@ impl StartClock {
     }
 
     /// Ends step `name` that failed with no result to give back.
-    pub(crate) fn failed(&mut self, name: &'static str, gateway: Option<&str>) {
+    pub fn failed(&mut self, name: &'static str, gateway: Option<&str>) {
         self.lap(name);
         self.write(Some((name, gateway)));
     }
 
     /// Ends a start that worked: records it when it was slow.
-    pub(crate) fn report(&self) {
+    pub fn report(&self) {
         self.write(None);
     }
 

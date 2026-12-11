@@ -13,7 +13,7 @@ use super::{Machines, Reach};
 
 /// The repository of `thread` in `project`: the project's `origin` remote (the first it lists), the session's own
 /// branch (its worktree's), else the project's.
-pub(crate) fn repository_of(thread: &ThreadSummary, project: Option<&Project>) -> Repository {
+pub fn repository_of(thread: &ThreadSummary, project: Option<&Project>) -> Repository {
     Repository {
         remote: project
             .and_then(|project| project.remotes.first())

@@ -18,20 +18,18 @@ use nexus_workbench::event::ThreadStatus;
 use super::*;
 use crate::owner::Owner;
 
-#[cfg(target_os = "linux")]
-mod first_connection;
 mod handoff;
 
 /// The stand-in service's sign-in token.
-const TOKEN: &str = "nxc_the_apps_own_token";
-const LOCAL_SCOPE: &str = "|";
+pub const TOKEN: &str = "nxc_the_apps_own_token";
+pub const LOCAL_SCOPE: &str = "|";
 
 /// A fresh folder for one test, short: a Unix socket's path has a length limit.
 ///
 /// In memory (`/dev/shm`) when the system has it. The stand-in service syncs its new store to disk 4 times before it
 /// listens. On a CI node whose disk other jobs keep busy, those syncs took longer than the 20 seconds a service has to
 /// start. These tests check the hand-over, not the disk.
-fn root(name: &str) -> PathBuf {
+pub fn root(name: &str) -> PathBuf {
     let shm = PathBuf::from("/dev/shm");
     let base = if shm.is_dir() && tempfile_in(&shm) {
         shm
@@ -45,7 +43,7 @@ fn root(name: &str) -> PathBuf {
 }
 
 /// Whether this process can make a folder in `dir`.
-fn tempfile_in(dir: &Path) -> bool {
+pub fn tempfile_in(dir: &Path) -> bool {
     let probe = dir.join(format!("ngs-probe-{}", std::process::id()));
     let made = std::fs::create_dir_all(&probe).is_ok();
     let _ = std::fs::remove_dir(&probe);
@@ -54,7 +52,7 @@ fn tempfile_in(dir: &Path) -> bool {
 
 /// What each thread of process `pid` waits in, from `/proc`: its name, its kernel wait and its system call number
 /// (`fsync` is 74 and `fdatasync` 75 on x86_64). Empty off Linux.
-fn threads_of(pid: i32) -> String {
+pub fn threads_of(pid: i32) -> String {
     let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
         return String::new();
     };
@@ -75,7 +73,7 @@ fn threads_of(pid: i32) -> String {
 }
 
 /// The loops on the default settings, with the switch as `keep_running` says now.
-fn switch(keep_running: Arc<dyn Fn() -> bool + Send + Sync>) -> Loops {
+pub fn switch(keep_running: Arc<dyn Fn() -> bool + Send + Sync>) -> Loops {
     Loops {
         keep_running,
         ..quick(Duration::from_secs(600))
@@ -83,7 +81,7 @@ fn switch(keep_running: Arc<dyn Fn() -> bool + Send + Sync>) -> Loops {
 }
 
 /// A built binary, named in `var`. The ignored tests run only with it.
-fn built(var: &str) -> PathBuf {
+pub fn built(var: &str) -> PathBuf {
     let path = std::env::var_os(var).map(PathBuf::from);
     path.filter(|path| path.is_file())
         .unwrap_or_else(|| panic!("{var} names no built binary: see this file's first lines"))
@@ -91,7 +89,7 @@ fn built(var: &str) -> PathBuf {
 
 /// Gateway's stand-in on a loopback port: every call answered with the same small JSON, except the agent session
 /// token route and the agent's tools key route, which it does not have. Its address.
-fn gateway() -> String {
+pub fn gateway() -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
     let url = format!("http://{}", listener.local_addr().expect("its address"));
     std::thread::spawn(move || {
@@ -122,7 +120,7 @@ fn gateway() -> String {
 }
 
 /// The stand-in service in `root`: nexus-host's binary in `local` mode, on `gateway`, its agent the stand-in `claude`.
-fn stand_in(root: &Path, gateway: &str, scope: &str) -> LocalService {
+pub fn stand_in(root: &Path, gateway: &str, scope: &str) -> LocalService {
     let memory = root.join("memory");
     let _ = std::fs::create_dir_all(&memory);
     let _ = std::fs::create_dir_all(root.join("home"));
@@ -168,7 +166,7 @@ fn stand_in(root: &Path, gateway: &str, scope: &str) -> LocalService {
 }
 
 /// Stops the stand-in service when the test ends, passed or not, by its pid.
-struct StopService(LocalService);
+pub struct StopService(pub LocalService);
 
 impl Drop for StopService {
     fn drop(&mut self) {
@@ -178,7 +176,7 @@ impl Drop for StopService {
 }
 
 /// The session's events, as the windows read them from the store.
-fn kinds(data: &Path, thread: &str) -> Vec<String> {
+pub fn kinds(data: &Path, thread: &str) -> Vec<String> {
     let Ok(store) = Store::open(&data.join("workbench.sqlite3")) else {
         return Vec::new();
     };
@@ -191,17 +189,17 @@ fn kinds(data: &Path, thread: &str) -> Vec<String> {
         .collect()
 }
 
-fn turn_ends(data: &Path, thread: &str) -> usize {
+pub fn turn_ends(data: &Path, thread: &str) -> usize {
     kinds(data, thread).iter().filter(|kind| *kind == "turnEnd").count()
 }
 
-fn status(data: &Path, thread: &str) -> Option<ThreadStatus> {
+pub fn status(data: &Path, thread: &str) -> Option<ThreadStatus> {
     let store = Store::open(&data.join("workbench.sqlite3")).ok()?;
     store.thread(thread).ok().flatten().map(|record| record.summary.status)
 }
 
 /// What the stand-in service left behind, for a failure's message: its log, its lock's holder and its folder.
-fn report(local: &LocalService) -> String {
+pub fn report(local: &LocalService) -> String {
     let log = std::fs::read_to_string(local.log()).unwrap_or_else(|error| format!("(no log: {error})"));
     let files: Vec<String> = std::fs::read_dir(&local.data)
         .map(|dir| {
@@ -221,7 +219,7 @@ fn report(local: &LocalService) -> String {
 }
 
 /// The `--mcp-config=` JSON in the arguments a stand-in `claude` recorded.
-fn mcp_config(started: &Value) -> Value {
+pub fn mcp_config(started: &Value) -> Value {
     let config = started["args"]
         .as_array()
         .and_then(|args| {
@@ -235,7 +233,7 @@ fn mcp_config(started: &Value) -> Value {
 
 /// The answer to the launch of server `name`, asked as the launcher asks: with the launch credential and the socket's
 /// address that the recorded agent has in its environment.
-fn launch_answer(started: &Value, name: &str) -> Value {
+pub fn launch_answer(started: &Value, name: &str) -> Value {
     use nexus_desktop_mcp::mcp::{APP_ADDRESS_VAR, APP_TOKEN_VAR};
 
     let address: std::net::SocketAddr = started["env"][APP_ADDRESS_VAR]
@@ -252,7 +250,7 @@ fn launch_answer(started: &Value, name: &str) -> Value {
 }
 
 /// The next event the runner sends that `pick` takes, within 20 seconds; `local` says why on a timeout.
-fn next<T>(
+pub fn next<T>(
     events: &mut UnboundedReceiver<CodeEvent>,
     local: &LocalService,
     pick: impl Fn(CodeEvent) -> Option<T>,
@@ -260,7 +258,7 @@ fn next<T>(
     next_with_timeout(events, local, Duration::from_secs(20), pick)
 }
 
-fn next_with_timeout<T>(
+pub fn next_with_timeout<T>(
     events: &mut UnboundedReceiver<CodeEvent>,
     local: &LocalService,
     timeout: Duration,
@@ -284,7 +282,7 @@ fn next_with_timeout<T>(
 }
 
 #[test]
-fn the_switch_off_keeps_sessions_here_and_starts_no_service() {
+pub fn the_switch_off_keeps_sessions_here_and_starts_no_service() {
     let root = root("off");
     let data = root.join("data");
     let (runner, _events) = CodeRunner::start_with(data.clone(), GATEWAY, "g|o", switch(Arc::new(|| false)), |_| {
@@ -303,7 +301,7 @@ fn the_switch_off_keeps_sessions_here_and_starts_no_service() {
 }
 
 #[test]
-fn the_policy_lock_keeps_the_switch_off() {
+pub fn the_policy_lock_keeps_the_switch_off() {
     let on = Settings {
         keep_agents_running: Some(true),
         ..Settings::default()
@@ -324,7 +322,7 @@ fn the_policy_lock_keeps_the_switch_off() {
 }
 
 #[test]
-fn the_nexus_app_holding_the_store_itself_starts_no_second_owner() {
+pub fn the_nexus_app_holding_the_store_itself_starts_no_second_owner() {
     let root = root("inproc");
     let data = root.join("data");
     // Another app with its switch off holds the lock in its own process.
@@ -352,7 +350,7 @@ fn the_nexus_app_holding_the_store_itself_starts_no_second_owner() {
 
 #[test]
 #[ignore = "needs NEXUS_HOST_BIN and NEXUS_FAKE_CLAUDE_BIN: see this file's first lines"]
-fn a_service_that_owns_the_store_leaves_this_build_read_only() {
+pub fn a_service_that_owns_the_store_leaves_this_build_read_only() {
     let root = root("busy");
     let data = root.join("data");
     let gateway = gateway();
@@ -381,7 +379,7 @@ fn a_service_that_owns_the_store_leaves_this_build_read_only() {
 
 #[test]
 #[ignore = "needs NEXUS_HOST_BIN and NEXUS_FAKE_CLAUDE_BIN: see this file's first lines"]
-fn a_turn_goes_on_after_quit_and_the_next_launch_takes_it_back() {
+pub fn a_turn_goes_on_after_quit_and_the_next_launch_takes_it_back() {
     let root = root("hand");
     let data = root.join("data");
     let repo = root.join("repo");
@@ -484,7 +482,7 @@ fn a_turn_goes_on_after_quit_and_the_next_launch_takes_it_back() {
 
 #[test]
 #[ignore = "needs NEXUS_HOST_BIN and NEXUS_FAKE_CLAUDE_BIN: see this file's first lines"]
-fn outside_access_and_the_pull_request_watch_reach_the_services_sessions() {
+pub fn outside_access_and_the_pull_request_watch_reach_the_services_sessions() {
     use nexus_desktop_mcp::outside::{Host as _, tools};
 
     let root = root("tools");
@@ -600,7 +598,7 @@ fn outside_access_and_the_pull_request_watch_reach_the_services_sessions() {
 
 #[test]
 #[ignore = "needs NEXUS_HOST_BIN and NEXUS_FAKE_CLAUDE_BIN: see this file's first lines"]
-fn the_services_agents_reach_this_builds_tools_through_it() {
+pub fn the_services_agents_reach_this_builds_tools_through_it() {
     use nexus_desktop_mcp::mcp::{APP_ADDRESS_VAR, APP_TOKEN_VAR, relay_to_app};
 
     let root = root("builtin");
@@ -741,7 +739,7 @@ fn the_services_agents_reach_this_builds_tools_through_it() {
 /// now, and Open in editor finds the session's folder through the service.
 #[test]
 #[ignore = "needs NEXUS_HOST_BIN and NEXUS_FAKE_CLAUDE_BIN: see this file's first lines"]
-fn the_service_takes_new_worktree_folders_and_opens_its_sessions_in_an_editor() {
+pub fn the_service_takes_new_worktree_folders_and_opens_its_sessions_in_an_editor() {
     let root = root("roots");
     let data = root.join("data");
     let repo = root.join("repo");
@@ -837,7 +835,7 @@ fn the_service_takes_new_worktree_folders_and_opens_its_sessions_in_an_editor() 
 
 #[test]
 #[ignore = "needs NEXUS_HOST_BIN and NEXUS_FAKE_CLAUDE_BIN: see this file's first lines"]
-fn the_services_agents_get_the_mcp_servers_from_settings() {
+pub fn the_services_agents_get_the_mcp_servers_from_settings() {
     use nexus_desktop_core::secrets::Vault;
     use nexus_desktop_core::settings::McpServer;
 
@@ -984,7 +982,7 @@ fn the_services_agents_get_the_mcp_servers_from_settings() {
 
 #[test]
 #[ignore = "needs NEXUS_HOST_BIN and NEXUS_FAKE_CLAUDE_BIN: see this file's first lines"]
-fn the_services_agents_drive_this_builds_session_browser() {
+pub fn the_services_agents_drive_this_builds_session_browser() {
     use nexus_desktop_mcp::browser::{ADDRESS, NAME, TOKEN as BROWSER_TOKEN};
 
     let root = root("browser");
@@ -1001,7 +999,7 @@ fn the_services_agents_drive_this_builds_session_browser() {
         .push(("FAKE_LAUNCH_RECORD".into(), record.to_string_lossy().into_owned()));
     let _stop = StopService(local.clone());
     // The windows' stand-in: each browser call they would answer comes here.
-    let (posted, calls) = std::sync::mpsc::channel::<crate::side::browser::agent::Call>();
+    let (posted, calls) = std::sync::mpsc::channel::<crate::services::browser_calls::Call>();
     let browser: crate::app_socket::BrowserPost = Arc::new(move |call| posted.send(call).is_ok());
     let loops = Loops {
         browser,
@@ -1116,7 +1114,7 @@ fn the_services_agents_drive_this_builds_session_browser() {
 /// `NEXUS_CLAUDE_BIN=target/debug/fake-claude cargo test the_apps_own_claude -- --include-ignored`.
 #[test]
 #[ignore = "needs NEXUS_CLAUDE_BIN naming a file: see this test's comment"]
-fn the_apps_own_claude_gets_launcher_entries_and_the_launch_credential_answers_for_settings_servers() {
+pub fn the_apps_own_claude_gets_launcher_entries_and_the_launch_credential_answers_for_settings_servers() {
     use nexus_desktop_core::settings::{McpServer, Settings};
     use nexus_desktop_mcp::mcp::{APP_ADDRESS_VAR, APP_TOKEN_VAR, VAULT_ACCOUNT};
 
@@ -1267,7 +1265,7 @@ fn the_apps_own_claude_gets_launcher_entries_and_the_launch_credential_answers_f
 /// session's commands through the service with the person's authority.
 #[test]
 #[ignore = "needs NEXUS_HOST_BIN and NEXUS_FAKE_CLAUDE_BIN: see this file's first lines"]
-fn the_services_sessions_share_their_terminal_with_this_window() {
+pub fn the_services_sessions_share_their_terminal_with_this_window() {
     let root = root("terminal");
     let data = root.join("data");
     let repo = root.join("repo");
@@ -1353,7 +1351,7 @@ fn the_services_sessions_share_their_terminal_with_this_window() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-fn start_local_turn(
+pub fn start_local_turn(
     runner: &CodeRunner,
     events: &mut UnboundedReceiver<CodeEvent>,
     diagnostic: &LocalService,
@@ -1363,7 +1361,7 @@ fn start_local_turn(
     start_local_project_turn(runner, events, diagnostic, project)
 }
 
-fn add_local_project(
+pub fn add_local_project(
     runner: &CodeRunner,
     events: &mut UnboundedReceiver<CodeEvent>,
     diagnostic: &LocalService,
@@ -1376,7 +1374,7 @@ fn add_local_project(
     })
 }
 
-fn start_local_project_turn(
+pub fn start_local_project_turn(
     runner: &CodeRunner,
     events: &mut UnboundedReceiver<CodeEvent>,
     diagnostic: &LocalService,
@@ -1406,7 +1404,7 @@ fn start_local_project_turn(
     })
 }
 
-fn subscription_turn_statuses(data: &Path, id: &str) -> Vec<nexus_workbench::event::TurnStatus> {
+pub fn subscription_turn_statuses(data: &Path, id: &str) -> Vec<nexus_workbench::event::TurnStatus> {
     Store::open(&data.join("workbench.sqlite3"))
         .and_then(|store| store.events_after(id, 0))
         .unwrap_or_default()
@@ -1418,7 +1416,7 @@ fn subscription_turn_statuses(data: &Path, id: &str) -> Vec<nexus_workbench::eve
         .collect()
 }
 
-fn assert_subscription_turns(data: &Path, id: &str, count: usize, phase: &str) {
+pub fn assert_subscription_turns(data: &Path, id: &str, count: usize, phase: &str) {
     use nexus_workbench::event::TurnStatus;
 
     let expected = vec![TurnStatus::Completed; count];
@@ -1428,7 +1426,7 @@ fn assert_subscription_turns(data: &Path, id: &str, count: usize, phase: &str) {
     assert_eq!(subscription_turn_statuses(data, id), expected, "{phase}");
 }
 
-fn assert_local_turn(data: &Path, id: &str) {
+pub fn assert_local_turn(data: &Path, id: &str) {
     let store = Store::open(&data.join("workbench.sqlite3")).expect("store");
     let record = store.thread(id).expect("read thread").expect("thread");
     assert!(record.summary.nexus_sessions.is_empty());
@@ -1452,7 +1450,7 @@ fn assert_local_turn(data: &Path, id: &str) {
 
 #[test]
 #[ignore = "needs NEXUS_HOST_BIN and NEXUS_FAKE_CLAUDE_BIN: see this file's first lines"]
-fn signed_out_service_finishes_a_subscription_turn_and_starts_its_mcp_server() {
+pub fn signed_out_service_finishes_a_subscription_turn_and_starts_its_mcp_server() {
     let root = root("local-byo");
     let data = root.join("data");
     let repo = root.join("repo");
@@ -1626,7 +1624,7 @@ fn signed_out_service_finishes_a_subscription_turn_and_starts_its_mcp_server() {
 
 #[test]
 #[ignore = "needs NEXUS_HOST_BIN and NEXUS_FAKE_CLAUDE_BIN: see this file's first lines"]
-fn signed_out_gpui_finishes_a_subscription_turn_with_gateway_closed() {
+pub fn signed_out_gpui_finishes_a_subscription_turn_with_gateway_closed() {
     const CHILD: &str = "NEXUS_TEST_GPUI_LOCAL_SUBSCRIPTION";
     if std::env::var_os(CHILD).is_none() {
         let exe = std::env::current_exe().expect("GPUI test executable");
@@ -1795,7 +1793,7 @@ fn signed_out_gpui_finishes_a_subscription_turn_with_gateway_closed() {
     runner.shutdown();
 }
 
-fn local_mcp_fixture(root: &Path) -> (PathBuf, PathBuf) {
+pub fn local_mcp_fixture(root: &Path) -> (PathBuf, PathBuf) {
     let marker = root.join("mcp-initialized");
     let script = root.join("mcp.py");
     std::fs::write(
@@ -1831,7 +1829,7 @@ for line in sys.stdin:
 /// Run explicitly with the installed Claude Code binary and a personal subscription login.
 #[test]
 #[ignore = "manual: set NEXUS_REAL_CLAUDE_BIN to an installed Claude Code"]
-fn manual_signed_out_claude_subscription_turn() {
+pub fn manual_signed_out_claude_subscription_turn() {
     let Some(claude) = std::env::var_os("NEXUS_REAL_CLAUDE_BIN").map(PathBuf::from) else {
         return;
     };
@@ -1894,7 +1892,7 @@ fn manual_signed_out_claude_subscription_turn() {
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "needs the built background service and fake Claude binary"]
-fn signed_out_saved_server_runs_in_each_launch_owner() {
+pub fn signed_out_saved_server_runs_in_each_launch_owner() {
     const CHILD: &str = "NEXUS_TEST_SAVED_SERVER_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let probe = root("server-stage");
@@ -2022,7 +2020,7 @@ fn signed_out_saved_server_runs_in_each_launch_owner() {
 }
 
 #[cfg(target_os = "linux")]
-fn loopback_model_turn(keyed: bool) -> (String, std::thread::JoinHandle<()>) {
+pub fn loopback_model_turn(keyed: bool) -> (String, std::thread::JoinHandle<()>) {
     let server = std::net::TcpListener::bind("127.0.0.1:0").expect("model server");
     server.set_nonblocking(true).expect("nonblocking model server");
     let addr = server.local_addr().expect("model server address");
@@ -2061,7 +2059,7 @@ fn loopback_model_turn(keyed: bool) -> (String, std::thread::JoinHandle<()>) {
 }
 
 #[cfg(target_os = "linux")]
-const SAVED_SERVER_AGENT: &str = r#"#!/usr/bin/env python3
+pub const SAVED_SERVER_AGENT: &str = r#"#!/usr/bin/env python3
 import json, os, sys, urllib.request
 config = json.loads(os.environ['OPENCODE_CONFIG_CONTENT'])
 provider, model = config['model'].split('/', 1)

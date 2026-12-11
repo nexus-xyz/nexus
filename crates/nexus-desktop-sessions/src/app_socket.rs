@@ -106,7 +106,7 @@ impl AppSocket {
         self.links.make_with(send);
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn address(&self) -> SocketAddr {
         self.address
     }
@@ -148,7 +148,7 @@ impl AppSocket {
         Some((self.address, lock(&self.grants).add_launch(grant, servers)))
     }
 
-    pub(crate) fn grant_local_launch(&self, run: &str, servers: Launchables) -> Option<(String, String)> {
+    pub fn grant_local_launch(&self, run: &str, servers: Launchables) -> Option<(String, String)> {
         let mut grants = lock(&self.grants);
         if self.stop.load(Ordering::SeqCst) {
             return None;
@@ -212,7 +212,7 @@ fn answer_call(context: &Context, grant: &Grant, token: &str, input: &Value) -> 
 
 /// A granted call of the built-in server's tools: on this build's socket, or passed on by the background service
 /// (`code_run.rs`). Runs on a thread of its own, never on the runtime, so it may wait on it.
-pub(crate) fn call(grant: &Grant, input: &Value, runtime: &tokio::runtime::Handle, secrets: &GpuiSecrets) -> Value {
+pub fn call(grant: &Grant, input: &Value, runtime: &tokio::runtime::Handle, secrets: &GpuiSecrets) -> Value {
     let message = &input["message"];
     match input["tools"].as_str() {
         Some(PULL_REQUEST_TOOLS) => runtime.block_on(nexus_pull_requests::watch::answer(
@@ -248,7 +248,7 @@ fn browser_call(context: &Context, grant: &Grant, token: &str, message: &Value) 
 /// A browser call of the run in `grant`, on this build's socket, passed on by the background service (`code_run.rs`),
 /// or by server `machine`'s host (`machines/server_tools.rs`): the windows answer it while `valid` holds. Waits, so
 /// never on the runtime.
-pub(crate) fn browser(
+pub fn browser(
     post: &BrowserPost,
     data: &Path,
     machine: Option<&str>,

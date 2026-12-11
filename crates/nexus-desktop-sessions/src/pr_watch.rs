@@ -40,7 +40,7 @@ use crate::notify::GpuiNotifier;
 const FIRST_LOOK_AFTER: Duration = Duration::from_secs(15);
 
 /// The background service that runs the sessions: `nexus_pull_requests`'s.
-pub(crate) use nexus_pull_requests::over_service::OverService as Service;
+pub use nexus_pull_requests::over_service::OverService as Service;
 
 struct Known {
     watch: PullWatch,

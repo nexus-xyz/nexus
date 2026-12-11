@@ -11,7 +11,15 @@ use crate::workspace::first_connection_tests::{
     start_first_turn_from_added_projects,
 };
 
-use super::*;
+use crate::code_run::tests::service::*;
+use crate::code_run::tests::{quick, wait_for};
+use crate::code_run::*;
+use nexus_workbench::event::{SessionAgent, Via, WbEvent};
+use nexus_workbench::process;
+use nexus_workbench::store::Store;
+use serde_json::json;
+use std::sync::Arc;
+use std::time::Duration;
 
 #[test]
 #[ignore = "needs NEXUS_HOST_BIN, NEXUS_FAKE_CLAUDE_BIN, NEXUS_FAKE_CODEX_BIN and a test Secret Service"]

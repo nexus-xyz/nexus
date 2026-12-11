@@ -7,7 +7,7 @@ use crate::code::{CodeProject, CodeSession};
 use crate::machines::CloudView;
 
 /// A Gateway session id: `cs_` and 40 hex digits.
-pub(crate) fn id(n: u32) -> String {
+pub fn id(n: u32) -> String {
     format!("cs_{n:040x}")
 }
 
@@ -50,7 +50,7 @@ fn gateway_rows(rows: &[Row<'_>]) -> Vec<Session> {
     session_rows(&serde_json::json!({ "sessions": sessions }))
 }
 
-pub(crate) fn session(id: &str, project: &str, parent: Option<&str>) -> CodeSession {
+pub fn session(id: &str, project: &str, parent: Option<&str>) -> CodeSession {
     CodeSession::of(
         serde_json::from_value(serde_json::json!({
             "id": id, "projectId": project, "title": id, "agent": "claude", "model": null,
@@ -79,7 +79,7 @@ fn project(id: &str, machine: Option<&str>, mut sessions: Vec<CodeSession>) -> C
     }
 }
 
-pub(crate) fn child(id: &str, parent: &str) -> CloudChild {
+pub fn child(id: &str, parent: &str) -> CloudChild {
     CloudChild {
         id: id.into(),
         parent_id: parent.into(),
@@ -95,7 +95,7 @@ pub(crate) fn child(id: &str, parent: &str) -> CloudChild {
     }
 }
 
-pub(crate) fn machine(id: &str, session: &str, state: crate::cloud::CloudState) -> CloudView {
+pub fn machine(id: &str, session: &str, state: crate::cloud::CloudState) -> CloudView {
     CloudView {
         id: id.into(),
         name: id.into(),

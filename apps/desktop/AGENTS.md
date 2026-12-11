@@ -79,7 +79,8 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 - `crates/nexus-desktop-gateway` (`crate::gateway` and `crate::backend` in the app): Gateway calls and the events
   they send back.
 - `crates/nexus-client`: the typed Gateway client. Every `/v1/` path is named here.
-- `src/code.rs` and `src/code_run.rs`: Code sessions.
+- `crates/nexus-desktop-sessions`: Code sessions (`code.rs`, `code_run.rs`, `machines.rs`, `cloud.rs` and more).
+  `main.rs` re-exports each module at its old path (`crate::code`, `crate::code_run`, ...).
 - `crates/nexus-desktop-ui/src/motion.rs` and `motion/` next to it: animation helpers (`crate::motion` in the app).
 - `crates/`: the other shared crates, such as `nexus-workbench` and `nexus-host`.
   The `nexus` CLI uses them too.

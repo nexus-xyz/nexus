@@ -15,36 +15,36 @@ use super::*;
 
 /// The stand-in host's sessions: what `wb_overview` and `wb_thread_page` read, and the pushes it sends.
 #[derive(Default)]
-pub(crate) struct Host {
-    pub(crate) threads: Vec<Value>,
+pub struct Host {
+    pub threads: Vec<Value>,
     /// The texts `wb_send` took, in order.
-    pub(crate) sent: Vec<String>,
+    pub sent: Vec<String>,
     /// The next `wb_send` is refused by the host (and not taken).
-    pub(crate) refuse_send: bool,
+    pub refuse_send: bool,
     /// What `wb_cloud_setup` answers, in turn (the last one stays); none: an older host, which does not know it.
-    pub(crate) setup: Vec<Value>,
+    pub setup: Vec<Value>,
     /// How many `wb_cloud_setup_retry` calls came.
-    pub(crate) setup_retries: u32,
+    pub setup_retries: u32,
     /// Project `p1`'s commands (`wb_project_scripts`, as a JSON list) and its setup script.
-    pub(crate) scripts: Value,
-    pub(crate) project_setup: Option<String>,
+    pub scripts: Value,
+    pub project_setup: Option<String>,
     /// The app's hand-offs it took: `host_mcp_servers` and `host_app_reply`, with their arguments.
-    pub(crate) handed: Vec<(String, Value)>,
+    pub handed: Vec<(String, Value)>,
     /// The notes' copies `host_memory` took, each with how many sessions the host had when it came.
-    pub(crate) memory: Vec<(Value, usize)>,
+    pub memory: Vec<(Value, usize)>,
     events: Vec<Value>,
     /// The connected client's push channel.
     client: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
 }
 
 /// A Nexus host in memory: the cloud machines' tests (`cloud/tests.rs`) reach theirs through it too.
-pub(crate) struct Fake {
+pub struct Fake {
     /// The protocol its hello says.
     protocol: u32,
     /// No connection opens while false: a network that is down.
-    pub(crate) up: AtomicBool,
-    pub(crate) opened: AtomicU32,
-    pub(crate) host: Arc<Mutex<Host>>,
+    pub up: AtomicBool,
+    pub opened: AtomicU32,
+    pub host: Arc<Mutex<Host>>,
     /// The next `wb_overview` reply waits for `release`: a read that lands after a newer answer.
     late_overview: AtomicBool,
     release: tokio::sync::Notify,
@@ -55,12 +55,12 @@ pub(crate) struct Fake {
 }
 
 impl Fake {
-    pub(crate) fn new(protocol: u32) -> Arc<Fake> {
+    pub fn new(protocol: u32) -> Arc<Fake> {
         Fake::with_features(protocol, &[nexus_workbench::clone::FEATURE])
     }
 
     /// A host whose hello names `features`.
-    pub(crate) fn with_features(protocol: u32, features: &[&str]) -> Arc<Fake> {
+    pub fn with_features(protocol: u32, features: &[&str]) -> Arc<Fake> {
         Arc::new(Fake {
             protocol,
             up: AtomicBool::new(true),
@@ -74,7 +74,7 @@ impl Fake {
     }
 
     /// The host pushes `event` for session `thread`, numbered after its last.
-    pub(crate) fn push_event(&self, thread: &str, event: Value) {
+    pub fn push_event(&self, thread: &str, event: Value) {
         let Ok(mut host) = self.host.lock() else { return };
         let seq = host.events.len() as i64 + 1;
         let stored = json!({ "threadId": thread, "seq": seq, "at": seq, "event": event });
@@ -87,7 +87,7 @@ impl Fake {
 
 impl Fake {
     /// The host pushes `event` with `payload` to the connected app.
-    pub(crate) fn push(&self, event: &str, payload: Value) {
+    pub fn push(&self, event: &str, payload: Value) {
         let Ok(host) = self.host.lock() else { return };
         if let Some(client) = &host.client {
             let _ = client.send(json!({ "event": event, "payload": payload }));
@@ -277,7 +277,7 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
 }
 
 /// Serves one connection: the hello, then calls and pushes, until the client goes.
-pub(crate) async fn serve(fake: Arc<Fake>, stream: tokio::io::DuplexStream) {
+pub async fn serve(fake: Arc<Fake>, stream: tokio::io::DuplexStream) {
     let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
         return;
     };
@@ -370,7 +370,7 @@ impl Link for FakeLink {
     }
 }
 
-pub(crate) fn settings(servers: &[(&str, &str)]) -> Settings {
+pub fn settings(servers: &[(&str, &str)]) -> Settings {
     Settings {
         machines: servers
             .iter()
@@ -386,7 +386,7 @@ pub(crate) fn settings(servers: &[(&str, &str)]) -> Settings {
     }
 }
 
-pub(crate) fn machines(fake: &Arc<Fake>) -> Arc<Machines> {
+pub fn machines(fake: &Arc<Fake>) -> Arc<Machines> {
     let fake = fake.clone();
     let links: Links = Arc::new(move |_: &MachineSetting| Arc::new(FakeLink(fake.clone())) as Arc<dyn Link>);
     let fast = Backoff {
@@ -398,7 +398,7 @@ pub(crate) fn machines(fake: &Arc<Fake>) -> Arc<Machines> {
 }
 
 /// Waits up to five seconds for `done`.
-pub(crate) async fn until(what: &str, done: impl Fn() -> bool) {
+pub async fn until(what: &str, done: impl Fn() -> bool) {
     for _ in 0..500 {
         if done() {
             return;

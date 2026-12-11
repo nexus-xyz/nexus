@@ -20,14 +20,14 @@ static RUN_WINDOW: OnceLock<RunWindow> = OnceLock::new();
 static READ_PLANS: OnceLock<ReadPlans> = OnceLock::new();
 
 /// Sets both, once at start. A later call keeps the first ones.
-pub(crate) fn install(run_window: RunWindow, read_plans: ReadPlans) {
+pub fn install(run_window: RunWindow, read_plans: ReadPlans) {
     if RUN_WINDOW.set(run_window).is_err() || READ_PLANS.set(read_plans).is_err() {
         log::warn!("the session runner's app hooks were already set");
     }
 }
 
 /// [`RunWindow`], or `ui_unavailable` before the app set it.
-pub(crate) fn run_window(call: WindowCall) -> Result<Value, OrchError> {
+pub fn run_window(call: WindowCall) -> Result<Value, OrchError> {
     match RUN_WINDOW.get() {
         Some(run) => run(call),
         None => Err(window::unavailable()),
@@ -35,7 +35,7 @@ pub(crate) fn run_window(call: WindowCall) -> Result<Value, OrchError> {
 }
 
 /// [`ReadPlans`], or none before the app set it.
-pub(crate) fn read_plans() -> Result<Vec<PlanUsage>, String> {
+pub fn read_plans() -> Result<Vec<PlanUsage>, String> {
     match READ_PLANS.get() {
         Some(read) => read(),
         None => Ok(Vec::new()),

@@ -448,11 +448,11 @@ Before you add code, read [AGENTS.md](AGENTS.md) for the rules and [ARCHITECTURE
   - `snapshot.rs`: a picture of each page version, shown while the page opens again. It keeps 50 JPEGs in the cache.
 - `vendor/`: patched copies of two GPUI crates, so GPUI can draw a texture made outside its renderer on Linux. Its
   README lists the changes.
-- `src/code.rs`: the Code sessions, read from the shared store (`workbench.sqlite3`).
-- `src/code_run.rs`: runs them, through `nexus-workbench`, when no other process holds the store's lock.
-- `src/pull_page.rs` and `src/pages/pull_request.rs`: a Code session's pull request page. Its reads, writes and merge
+- `crates/nexus-desktop-sessions/src/code.rs`: the Code sessions, read from the shared store (`workbench.sqlite3`).
+- `crates/nexus-desktop-sessions/src/code_run.rs`: runs them, through `nexus-workbench`, when no other process holds the store's lock.
+- `crates/nexus-desktop-sessions/src/pull_page.rs` and `src/pages/pull_request.rs`: a Code session's pull request page. Its reads, writes and merge
   rules are `nexus_pull_requests::pull_page`.
-- `src/service.rs` and `nexus_remote::engine`: the background service that keeps agents running, and the commands
+- `crates/nexus-desktop-sessions/src/service.rs` and `nexus_remote::engine`: the background service that keeps agents running, and the commands
   sent to it. The service is this binary, started with `service`.
 - `../../crates/nexus-desktop-services/src/model.rs`: the sessions and messages, read from Gateway's JSON.
 - `crates/nexus-desktop-ui/src/palette.rs`: the Brand v5 colors.

@@ -12,11 +12,11 @@ use std::sync::OnceLock;
 
 /// What a stand-in prints for `--version`.
 #[cfg_attr(not(unix), allow(dead_code))]
-pub(crate) const VERSION: &str = "0.0.0 (desktop-gpui test stand-in)";
+pub const VERSION: &str = "0.0.0 (desktop-gpui test stand-in)";
 
 /// The agents the stand-ins replace. Off Unix there are none: the stand-ins are shell scripts.
 #[cfg_attr(not(unix), allow(dead_code))]
-pub(crate) const STAND_INS: [&str; 2] = ["claude", "codex"];
+pub const STAND_INS: [&str; 2] = ["claude", "codex"];
 
 /// The system's own folders, after the stand-ins: `sh`, `git` and the other tools the tests' commands run.
 const SYSTEM_PATH: &[&str] = if cfg!(windows) {
@@ -45,14 +45,14 @@ fn root() -> PathBuf {
 }
 
 /// The test home folder: `HOME` for the agents, the terminals and the default worktree folders.
-pub(crate) fn home() -> PathBuf {
+pub fn home() -> PathBuf {
     let home = root().join("home");
     let _ = std::fs::create_dir_all(&home);
     home
 }
 
 /// The folder of stand-in agents, written once per process.
-pub(crate) fn bin() -> PathBuf {
+pub fn bin() -> PathBuf {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
         let bin = root().join("bin");
@@ -82,7 +82,7 @@ fn write_stand_in(bin: &std::path::Path, name: &str) {
 
 /// The agents' environment in a test: this process's, with the stand-ins first on a `PATH` of the system's own
 /// folders, `HOME` the test home, the shell history in it, and none of [`PERSON_ONLY`] or `NEXUS_*_BIN`.
-pub(crate) fn env() -> HashMap<String, String> {
+pub fn env() -> HashMap<String, String> {
     let home = home().to_string_lossy().into_owned();
     let mut env: HashMap<String, String> = std::env::vars()
         .filter(|(name, _)| !PERSON_ONLY.contains(&name.as_str()))

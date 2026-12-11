@@ -16,7 +16,7 @@ pub mod words;
 
 mod start_signal;
 
-pub(crate) use start_signal::StartClock;
+pub use start_signal::StartClock;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -197,9 +197,12 @@ impl CloudStart {
 /// Where a new cloud session's clone stands while it runs, as git last said it: its stage and percent. None before
 /// the clone starts and after it ends. It also holds whether the machine's own setup failed and the start said so, so
 /// Try again runs it again ([`attach_setup`]). Cloned, it is the same slot.
+/// The clone's last line and its percent, if it said one.
+type CloneLine = Option<(String, Option<u8>)>;
+
 #[derive(Debug, Clone, Default)]
 pub struct CloneProgress {
-    progress: Arc<Mutex<Option<(String, Option<u8>)>>>,
+    progress: Arc<Mutex<CloneLine>>,
     setup_failed: Arc<AtomicBool>,
 }
 

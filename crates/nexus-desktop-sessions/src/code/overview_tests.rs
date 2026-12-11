@@ -191,6 +191,7 @@ fn an_unreadable_thread_snapshot_fails_both_overview_parts() {
 /// cargo test --release --locked code::overview_tests::benchmark_overview -- --ignored --exact --nocapture
 #[test]
 #[ignore = "manual release benchmark on synthetic data"]
+#[allow(clippy::assertions_on_constants)]
 fn benchmark_overview() {
     use std::hint::black_box;
     use std::time::Instant;

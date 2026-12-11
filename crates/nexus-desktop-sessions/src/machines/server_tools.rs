@@ -92,8 +92,8 @@ impl Machines {
 
     /// A server reached over SSH that never connects, holding session `summary`: a window test's server session. Its
     /// failed connect tells no one, so no window wakes off the test's thread.
-    #[cfg(test)]
-    pub(crate) fn fixture_server_session(&self, machine: &str, summary: ThreadSummary) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fixture_server_session(&self, machine: &str, summary: ThreadSummary) {
         struct Offline;
         impl nexus_remote::machine::Link for Offline {
             fn open(&self) -> futures::future::BoxFuture<'_, Result<nexus_remote::machine::Opened, String>> {
