@@ -88,7 +88,7 @@ pub fn build(ctx: Ctx, side: Side, window: &mut Window, cx: &mut App) -> Option<
 /// ([`authorize_url`]), which the caller opens in the browser. This page's Connect and a view that misses a connection
 /// (`workspace/issues_view.rs`) start it the same way.
 pub(crate) fn oauth_request(
-    gateway: &crate::workspace::gateway_access::AccountGateway,
+    gateway: &crate::gateway::account::AccountGateway,
     connector: &str,
     scope: &'static str,
 ) -> crate::backend::Request {
