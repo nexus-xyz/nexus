@@ -30,7 +30,7 @@ pub fn signal(laps: &[(&str, Duration)], failed: Option<(&str, Option<&str>)>) -
     Some((SLOW_START, signals::name(slowest)))
 }
 
-/// Step `step` with Gateway's `gateway` code after it, as one name: `project-clone.repo_setup_unavailable`. A code that
+/// Step `step` with Gateway's `gateway` code after it, as one name: `running.repo_setup_unavailable`. A code that
 /// makes no name, a code with a `.` (the separator), and a code that makes the name over the contract's 64 characters,
 /// leave the step alone.
 fn code_of(step: &str, gateway: Option<&str>) -> String {

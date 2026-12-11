@@ -110,6 +110,7 @@ pub fn machine(id: &str, session: &str, state: crate::cloud::CloudState) -> Clou
             queued_until: None,
             stop_reason: None,
             repo: None,
+            thread_id: None,
         },
         status: nexus_remote::machine::Status::Closed,
         progress: None,

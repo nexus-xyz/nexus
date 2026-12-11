@@ -120,6 +120,20 @@ fn only_a_5xx_a_transport_failure_or_a_malformed_answer_stops_the_launch() {
 }
 
 #[test]
+fn a_rate_limited_mint_stops_the_launch_and_never_falls_back_to_the_sign_in_key() {
+    let body = r#"{"error":{"message":"more than 600 requests a minute; slow down","code":"rate_limited"}}"#;
+    let limited = Err(crate::error::failed_answer_after(429, body, Some("12")).into());
+    let (mint, launch) = mint_result(limited);
+    assert_eq!(launch, AgentKey::None);
+    assert_eq!(mint.warning(), None);
+    let Mint::Failed(message) = mint else {
+        panic!("a 429 stops the launch: {mint:?}");
+    };
+    assert!(message.contains("600 requests a minute"), "{message}");
+    assert!(message.ends_with("Try again in 12 seconds."), "{message}");
+}
+
+#[test]
 fn an_agent_key_s_debug_names_only_its_kind() {
     assert_eq!(
         format!("{:?}", AgentKey::Session("nxa_abc.def".into())),

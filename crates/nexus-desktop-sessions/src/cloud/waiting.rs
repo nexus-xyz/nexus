@@ -1,6 +1,6 @@
-//! The messages a person sends to a new cloud session while its machine starts. They wait here in order, and
-//! [`super::start_session`] sends them once the session is made, each once, each answered before the next. Ending the
-//! session drops them. At most [`MAX_WAITING`] wait: each holds its attachments in memory.
+//! The messages a person sends to a new cloud session while it starts. They wait here in order, and
+//! [`super::project_start::start`] sends them once the session is made, each once, each answered before the next.
+//! Ending the session drops them. At most [`MAX_WAITING`] wait: each holds its attachments in memory.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -115,6 +115,16 @@ impl Waiting {
     /// Everything still waiting, taken off the queue (Edit puts it back in the composer).
     pub fn take_all(&self) -> Vec<Message> {
         self.with(|queue| queue.messages.drain(..).collect())
+    }
+
+    /// Gateway ended the session and another one may start: a message typed from now on waits for it, as the first
+    /// session's did ([`super::project_start::ProjectRun::next_session`]).
+    pub fn reopen(&self) {
+        self.with(|queue| {
+            if queue.state == State::Sent {
+                queue.state = State::Open;
+            }
+        });
     }
 
     /// The session was ended: what waits is dropped, and nothing more is sent.

@@ -50,7 +50,6 @@ pub(crate) const OWED_GRACE: Duration = Duration::from_secs(60);
 /// What a failed or lost start says, when Nexus closed before a linked session's agent ran.
 const CLOSED_BEFORE_START: &str = "Nexus closed before the session started.";
 const CLOSED_BEFORE_MESSAGE: &str = "Nexus closed before this message reached the agent.";
-/// How the wait tool's name ends in a session's log, whatever its server's prefix (`mcp__nexus_app__wait_sessions`).
 const WAIT_TOOL: &str = "wait_sessions";
 
 /// How a linked session's last turn ended.
@@ -790,7 +789,10 @@ fn read_in<'a>(kept: &[&'a StoredEvent]) -> Vec<(i64, &'a str)> {
                 output,
                 is_error: false,
                 ..
-            } if tools.get(id.as_str()).is_some_and(|name| name.ends_with(WAIT_TOOL))
+            } if tools
+                .get(id.as_str())
+                .and_then(|name| crate::orchestra::logged_app_tool(name))
+                == Some(WAIT_TOOL)
                 && receipt_of(output).is_some() =>
             {
                 read.push((stored.at, output.as_str()));
@@ -1688,11 +1690,22 @@ impl Workbench {
         }
     }
 
+    pub(super) fn wait_id(&self, thread_id: &str) -> Option<u64> {
+        self.links().slots.get(thread_id).map(|slot| slot.id)
+    }
+
     /// The parent's wait ends, open or answered, and what it carried goes back to pending: the person interrupted it.
     /// A result message on its way stays: its `Read` may still come, and the turn's end settles it otherwise.
     pub(crate) fn cut_wait(&self, parent_id: &str) {
+        self.cut_wait_if(parent_id, |_| true);
+    }
+
+    pub(super) fn cut_wait_if(&self, parent_id: &str, matches: impl FnOnce(u64) -> bool) {
         let notify = {
             let mut links = self.links();
+            if !links.slots.get(parent_id).is_some_and(|slot| matches(slot.id)) {
+                return;
+            }
             let Some(slot) = links.slots.remove(parent_id) else {
                 return;
             };
@@ -1707,7 +1720,8 @@ impl Workbench {
         self.emit_summary(parent_id);
     }
 
-    /// Ends the wait `id` of `parent_id` if it is still its wait, and puts what it carried back.
+    /// Ends the wait `id` of `parent_id` if it is still its wait, and puts what it carried back. The parent's summary
+    /// goes out again: the app keeps the last `waits_on` it was sent, and would show the wait for good otherwise.
     fn close_slot(&self, parent_id: &str, id: u64) {
         {
             let mut links = self.links();
@@ -1721,6 +1735,7 @@ impl Workbench {
                 .retain(|_, carried| carried.parent != parent_id || carried.way != receipt);
         }
         self.settle_result_notes(parent_id);
+        self.emit_summary(parent_id);
     }
 
     // Hooks: what the session's log and run tell the ways.
@@ -2291,7 +2306,8 @@ impl Workbench {
     /// active children at the limit when waking an idle child (`children_limit`); archived child at work, empty or
     /// overlong text, or forged header (`bad_input`); a full inbox (`inbox_full`).
     pub async fn message_child(&self, parent_id: &str, child_id: &str, text: &str) -> Result<SentMessage, OrchError> {
-        self.message_child_keyed(parent_id, child_id, text, None).await
+        self.message_child_keyed(parent_id, child_id, text, None, super::MessageTiming::Normal)
+            .await
     }
 
     /// [`Workbench::message_child`] with the sender's optional `key` (`inbox_send`): a key already used for this
@@ -2302,6 +2318,7 @@ impl Workbench {
         child_id: &str,
         text: &str,
         key: Option<&str>,
+        timing: super::MessageTiming,
     ) -> Result<SentMessage, OrchError> {
         let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
             return refuse(
@@ -2410,12 +2427,18 @@ impl Workbench {
             check_children_limit()?;
         }
         let root = self.root_of(&parent)?;
-        let (delivery, mut pauses) = loop {
+        let (delivery, mut pauses, interrupt) = loop {
             let mut trees = self.trees();
             if self.paused_in(&trees, &root) {
                 return refuse(OrchCode::Paused, super::PAUSED);
             }
             // A child starting or stopping takes the message from its inbox once it is idle.
+            let interrupt = match timing {
+                super::MessageTiming::Normal => None,
+                super::MessageTiming::Interrupt => {
+                    self.live(child_id).and_then(super::child_interrupt::ChildTurn::capture)
+                }
+            };
             let delivery = self.child_delivery(&child)?;
             if !matches!(delivery, super::steer::ChildDelivery::Idle) && child.summary.archived {
                 return refuse(OrchCode::BadInput, super::steer::ARCHIVED);
@@ -2427,32 +2450,60 @@ impl Workbench {
                 continue;
             }
             trees.entry(root.clone()).or_default().auto_turns += 1;
-            break (delivery, self.paused_in(&trees, &root));
+            break (delivery, self.paused_in(&trees, &root), interrupt);
         };
-        let roots = [root.clone()];
-        if matches!(delivery, super::steer::ChildDelivery::Steer) {
-            // The steer carries the inbox message: delivered once the agent took it, else pending for the pump.
-            let id = self.inbox_accept(
-                &parent.summary.id,
-                &parent.summary.title,
-                child_id,
-                InboxRelation::Parent,
-                text,
-                super::inbox::Taken { counted: true, key },
-            );
-            let id = match id {
-                Ok(id) => id,
-                Err(error) => {
-                    self.give_back_turn(&root);
-                    return Err(error);
+        // The pump only delivers to unarchived sessions. Restore the archive when the inbox refuses the message.
+        let unarchived = child.summary.archived;
+        if unarchived && let Err(error) = self.change(child_id, |record| record.summary.archived = false) {
+            self.give_back_turn(&root);
+            return Err(error.into());
+        }
+        let interrupt = interrupt.filter(|_| super::child_interrupt::next_turn(timing, &delivery));
+        let id = match self.inbox_accept(
+            &parent.summary.id,
+            &parent.summary.title,
+            child_id,
+            InboxRelation::Parent,
+            text,
+            super::inbox::Taken {
+                counted: true,
+                key,
+                next_turn_only: interrupt.is_some(),
+            },
+        ) {
+            Ok(id) => id,
+            Err(error) => {
+                self.give_back_turn(&root);
+                if unarchived && let Err(failed) = self.change(child_id, |record| record.summary.archived = true) {
+                    eprintln!("nexus-workbench: {child_id}: {failed}");
                 }
-            };
+                return Err(error);
+            }
+        };
+        let reserved = interrupt.is_some();
+        let interrupted = interrupt.is_some_and(|turn| turn.interrupt(self, child_id));
+        if reserved
+            && !interrupted
+            && let Err(error) = self.store().inbox_release_next_turn(id.0)
+        {
+            eprintln!("nexus-workbench: {child_id}: could not release inbox reservation: {error}");
+        }
+        let delivery = if timing == super::MessageTiming::Interrupt && !interrupted {
+            self.child_delivery(&child)?
+        } else {
+            delivery
+        };
+        if !interrupted && matches!(delivery, super::steer::ChildDelivery::Steer) {
             // The steer's row and the message's delivery are one write: see `send_parent_steer`.
-            match self.steer_running_child(&parent, child_id, text, &root, pauses, id) {
+            match self.steer_running_child(&parent, child_id, text, &root, timing, id) {
                 Ok(_) => {
+                    if pauses {
+                        self.show_result_resume_pause(&root);
+                    }
                     return Ok(SentMessage {
                         message_id: Some(id.0),
                         status: MessageStatus::Steered,
+                        interrupted: false,
                         repeat: None,
                     });
                 }
@@ -2464,14 +2515,6 @@ impl Workbench {
                         trees.entry(root.clone()).or_default().auto_turns += 1;
                         self.paused_in(&trees, &root)
                     };
-                    let delivered = self.pump_inbox_locked(child_id).await.unwrap_or_default();
-                    if pauses {
-                        self.show_result_resume_pause(&root);
-                    }
-                    return Ok(SentMessage::of(super::inbox::Accepted {
-                        id,
-                        delivered: delivered.contains(&id.0),
-                    }));
                 }
                 Err(error) => {
                     // Refused (halted): the message is taken back, as its sender is told.
@@ -2482,23 +2525,7 @@ impl Workbench {
                 }
             }
         }
-        // A message that wakes an archived idle child brings it back, as a message from its parent always has. The pump
-        // delivers only to a session that is not archived, so it comes back first, and is archived again when the
-        // inbox refuses the message.
-        let unarchived = child.summary.archived;
-        if unarchived {
-            self.change(child_id, |record| record.summary.archived = false)?;
-        }
-        let child = self.reader().thread(child_id)?.unwrap_or(child);
-        let accepted = match self.inbox_send(&parent, &child, text, &roots, key).await {
-            Ok(accepted) => accepted,
-            Err(error) => {
-                if unarchived && let Err(failed) = self.change(child_id, |record| record.summary.archived = true) {
-                    eprintln!("nexus-workbench: {child_id}: {failed}");
-                }
-                return Err(error);
-            }
-        };
+        let accepted = self.inbox_finish_send(&parent, &child, id, interrupted).await;
         // The message that reached the limit pauses the whole tree: every session in it shows the pause.
         if pauses {
             self.show_result_resume_pause(&root);
@@ -3024,6 +3051,8 @@ mod tests {
             at(3, call("failed", "mcp__nexus_app__wait_sessions")),
             at(4, answer("failed", true)),
             at(5, answer("unknown", false)),
+            at(6, call("own", "mcp__custom__wait_sessions")),
+            at(7, answer("own", false)),
         ];
         assert!(sessions(&log).is_empty());
         let log = vec![

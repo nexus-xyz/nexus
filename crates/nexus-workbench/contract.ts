@@ -801,6 +801,24 @@ export type Sender = { kind: "session"; threadId: string; title: string };
 /** Who an inbox message's sender is to its recipient. `notice`: Nexus's bounce about the recipient's own message. */
 export type InboxRelation = "peer" | "parent" | "child" | "notice";
 
+/** Arguments for the message_session tool and its inbox_send replacement. */
+export interface MessageSessionArgs {
+  session_id: string;
+  text: string;
+  /** Cancel a direct local child's active turn and its pending approvals before delivering the message. */
+  interrupt?: boolean;
+}
+
+export interface InboxSendArgs extends MessageSessionArgs {
+  key?: string;
+}
+
+/** The turn cancellation outcome that both inbox tools return. */
+export interface InboxInterruptResult {
+  /** Whether this send requested cancellation of an active turn. */
+  interrupted: boolean;
+}
+
 /** How far an inbox message got. */
 export type InboxStatus = "pending" | "delivered" | "read" | "cancelled" | "expired";
 
@@ -1758,6 +1776,12 @@ export interface Commands {
       settled?: boolean;
       /** The session's unique name, or "" to clear it. Refused when invalid or another session's. Claude Code takes it at its next start. */
       name?: string;
+      /**
+       * The plan account picked for this session (ThreadSummary.account), or "" for the agent's own login. The running
+       * agent keeps its account until its turn ends; the next turn starts on the pick. Refused for an agent that keeps
+       * one account per session (Codex), a session not started yet, and an account no longer on this computer.
+       */
+      account?: string;
     };
     result: ThreadSummary;
   };

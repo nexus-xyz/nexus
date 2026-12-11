@@ -7,8 +7,8 @@ use gpui_kit::prelude::*;
 
 use super::AgentPage;
 use crate::agent::Sent;
+use crate::setup::nexus_sign_in::{self as nexus, ASSISTANT_KEY};
 use crate::setup::{self, SetupLine, Tone};
-use crate::workspace::nexus_sign_in::{self as nexus, ASSISTANT_KEY};
 use nexus_desktop_core::agent::{self as rules, Problem};
 
 /// Which sign-in problem the pane has.

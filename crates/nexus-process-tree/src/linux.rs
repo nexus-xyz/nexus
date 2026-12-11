@@ -25,3 +25,13 @@ pub fn term_on_parent_death(command: &mut std::process::Command) {
         });
     }
 }
+
+/// Keeps other processes of the same user from attaching to this one or reading its memory (`PR_SET_DUMPABLE` 0):
+/// only a process with `CAP_SYS_PTRACE` can then. It also turns off this process's core dumps.
+pub fn not_dumpable() -> std::io::Result<()> {
+    // SAFETY: prctl with these arguments only changes a flag of this process.
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}

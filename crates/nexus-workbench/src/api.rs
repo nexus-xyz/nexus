@@ -169,6 +169,10 @@ pub struct UpdateArgs {
     /// The session's unique name (session_name.rs); `""` clears it, a missing one leaves it.
     #[serde(default)]
     pub name: Option<String>,
+    /// The plan account picked for this session, from the next turn on: an account id, or `""` for the agent's own
+    /// login; a missing one leaves it.
+    #[serde(default)]
+    pub account: Option<String>,
 }
 
 /// The commands [`Api::call`] answers, as contract.ts names them.
@@ -2741,6 +2745,7 @@ impl Api {
             keep_listed,
             settled,
             name,
+            account,
         } = args;
         let permission_mode = permission_mode
             .map(|mode| parse(&mode, PermissionMode::parse, "permission mode"))
@@ -2775,6 +2780,7 @@ impl Api {
                     keep_listed,
                     settled,
                     name: name.map(|name| Some(name).filter(|name| !name.is_empty())),
+                    account: account.map(|account| Some(account).filter(|account| !account.is_empty())),
                 },
             )
         })

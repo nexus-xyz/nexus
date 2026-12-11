@@ -102,3 +102,25 @@ fn a_new_bot_sends_only_what_was_set() {
                 "runsOn": "cloud", "pays": "credits" })
     );
 }
+
+#[test]
+fn the_switch_forces_bots_on_or_off_and_unset_follows_gateway() {
+    for on in ["on", "1", "true", " ON "] {
+        assert_eq!(switch(Some(on)), Some(true), "{on}");
+    }
+    for off in ["off", "0", "false", "Off"] {
+        assert_eq!(switch(Some(off)), Some(false), "{off}");
+    }
+    assert_eq!(switch(None), None);
+    assert_eq!(switch(Some("")), None);
+
+    assert!(served(
+        &json!({"kind": "person", "features": {"wiki": false, "bots": true}})
+    ));
+    // Gateway leaves `bots` out with bots off, as an older Gateway does.
+    assert!(!served(
+        &json!({"kind": "person", "features": {"wiki": false, "apps": true}})
+    ));
+    assert!(!served(&json!({"features": {"bots": false}})));
+    assert!(!served(&json!({"kind": "person"})));
+}

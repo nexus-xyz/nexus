@@ -12,6 +12,7 @@
     clippy::needless_return
 )]
 
+pub mod agent_sandbox;
 pub mod app_id;
 pub mod artifact_refs;
 pub mod attachments;
@@ -60,6 +61,7 @@ pub mod notify;
 pub mod outbox;
 pub mod owner;
 pub mod paths;
+pub mod prefs;
 pub mod redact;
 pub mod resources;
 pub mod revoked;

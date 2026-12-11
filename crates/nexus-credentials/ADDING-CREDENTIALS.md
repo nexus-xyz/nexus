@@ -15,6 +15,7 @@ File paths use the default host folder unless a path starts with `run/`.
 The `run/` path is relative to the host folder.
 The SSH key path is relative to Desktop's data folder.
 `vault.json` is relative to Desktop's config folder.
+`vault.bin` is relative to `%LOCALAPPDATA%/nexus-desktop-gpui/sealed` on Windows.
 The file mode applies on Unix.
 
 The shared model slot uses the session token when Gateway returns one.
@@ -38,6 +39,13 @@ Then it moves to the Secret Service, and the file is used only when no Secret Se
 A local agent gets the sign-in only when Gateway gives it no session token or agent tools token.
 With `NEXUS_DESKTOP_AGENT_EMPTY_CLI_CONFIG` on, a local coding agent's `NEXUS_CONFIG` points at an empty config.
 Then `nexus` run by the agent does not use the key that `nexus auth login` saved.
+`NEXUS_HOST_AGENT_EMPTY_CLI_CONFIG` does the same for agents that `nexus devices serve` or `nexus-host` on a person's own server starts.
+A cloud machine's agents already get a config that holds only the session's own key.
+With `NEXUS_DESKTOP_AGENT_SANDBOX` on, a local coding agent runs in a read sandbox.
+It cannot read `~/.nexus`, except `~/.nexus/pages`.
+On Linux it also cannot read Desktop's config folder. With the Secret Service in use, it cannot reach the session bus either.
+On Windows the sign-in moves from Credential Manager to the DPAPI-sealed `vault.bin`, in a folder the agent cannot read.
+On macOS the sign-in stays in the Keychain, where macOS asks the person before another program reads it.
 
 <!-- hand-outs:start -->
 - `machine-key`
@@ -119,6 +127,7 @@ Then `nexus` run by the agent does not use the key that `nexus auth login` saved
   - Terms: none
   - Device: keychain `<gateway-url>`
   - Device: file `vault.json` (0600)
+  - Device: file `vault.bin` (0600)
   - Agent: env `ANTHROPIC_AUTH_TOKEN`
   - Agent: env `NEXUS_API_KEY`
   - Agent: env `NEXUS_OPENCODE_API_KEY`

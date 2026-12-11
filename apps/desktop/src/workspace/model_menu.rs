@@ -145,7 +145,7 @@ impl Workspace {
 }
 
 /// The models a picker lists beside its "Default" row: the agent's own, without its default entry and without the
-/// model that entry runs, which the "Default" row already names ("Opus 5.5 · Default"). Claude Code reports Opus both
+/// model that entry runs, which the "Default" row already names ("Opus 5.5"). Claude Code reports Opus both
 /// as its default and as itself; listing both shows "Opus 5.5" twice.
 pub(super) fn listed_models(
     models: &[nexus_workbench::agent_models::Model],

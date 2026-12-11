@@ -181,7 +181,7 @@ mod measure_send;
 mod menu_side;
 mod message_actions;
 mod message_editor;
-pub(crate) mod message_text;
+pub(crate) use crate::ui::message_text;
 mod message_versions;
 mod mic;
 mod mic_actions;
@@ -382,6 +382,7 @@ mod web_sources;
 mod where_fit;
 mod working_times;
 
+use crate::workspace::gateway_access::AccountApp;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -2198,7 +2199,7 @@ impl Workspace {
     }
 
     fn clear_account_services(&self) {
-        gateway_access::AccountGateway::clear_workspace_services();
+        gateway_access::clear_workspace_services();
         if self.byo_entry() {
             self.machine_source.sync(&Default::default());
         }

@@ -31,7 +31,7 @@ pub fn ctx(window: &Window, gateway: Arc<BackendFixture>) -> Ctx {
             code: Rc::new(|_| crate::pages::CodeAccess::default()),
             new_code_session: Rc::new(|_, _| {}),
         },
-        gateway: crate::workspace::gateway_access::AccountGateway::fixture(gateway),
+        gateway: crate::gateway::account::AccountGateway::fixture(gateway),
         org: "example".into(),
         org_name: "Example".into(),
         email: "a@example.test".into(),

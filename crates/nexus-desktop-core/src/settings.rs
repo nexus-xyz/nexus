@@ -215,7 +215,7 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cross_project_subsessions: Option<bool>,
     /// The person's per-agent switches in Settings › Subsessions, by agent id (`antigravity`): whether an agent may
-    /// start sessions of it. An agent not here keeps its default ([`SubsessionAgents::default`]: all but Antigravity).
+    /// start sessions of it. An absent agent keeps its [`SubsessionAgents::default`] value.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub subsession_agents: BTreeMap<String, bool>,
     /// The Gateways signed in to before, other than the current one (`gateway_url`, whose organization and kind are
@@ -624,6 +624,11 @@ pub struct CloudSetting {
     /// that project before the machine is read. None on another device, and on a machine made before this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
+    /// The session on its machine (`t_…`), once this device's start learned it. Gateway names it in its sessions, not
+    /// in its machine list, so it is kept here: a session opened by its thread id is found while the machine sleeps,
+    /// before its threads are read. None on another device, and on a machine made before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
     /// While queued: when Nexus expects room for it (unix ms).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued_until: Option<i64>,
@@ -1382,29 +1387,30 @@ mod tests {
         }
     }
 
-    /// A file written before the per-agent switches keeps Antigravity off for subsessions. Only a switch the person
-    /// changed is written, it reaches the engine, and an agent id this build does not know is kept but ignored.
     #[test]
-    fn subsession_agents_keep_antigravity_off_until_turned_on() {
+    fn subsession_agents_use_defaults_and_keep_explicit_switches() {
         let older: Settings =
             serde_json::from_str(r#"{"subsessions":true}"#).expect("a file without the switches reads");
         assert_eq!(older.subsessions().agents, SubsessionAgents::default());
-        assert!(!older.subsessions().agents.allows(SessionAgent::Antigravity));
-        let mut set = Settings::default();
-        set.set_subsession_agent(SessionAgent::Antigravity, true);
-        set.set_subsession_agent(SessionAgent::Codex, false);
-        let saved = serde_json::to_value(&set).expect("the settings serialize");
-        assert_eq!(
-            saved,
-            serde_json::json!({ "subsessionAgents": { "antigravity": true, "codex": false } })
-        );
-        let mut again: Settings = serde_json::from_value(saved).expect("the setting reads");
-        assert_eq!(again, set, "it round-trips");
-        let agents = again.subsessions().agents;
-        assert!(agents.allows(SessionAgent::Antigravity) && agents.allows(SessionAgent::Claude));
-        assert!(!agents.allows(SessionAgent::Codex));
-        again.subsession_agents.insert("gemini".into(), false);
-        assert_eq!(again.subsessions().agents, agents, "an unknown agent changes nothing");
+        assert!(older.subsessions().agents.allows(SessionAgent::Antigravity));
+        for on in [false, true] {
+            let mut set = Settings::default();
+            set.set_subsession_agent(SessionAgent::Antigravity, on);
+            set.set_subsession_agent(SessionAgent::Codex, false);
+            let saved = serde_json::to_value(&set).expect("the settings serialize");
+            assert_eq!(
+                saved,
+                serde_json::json!({ "subsessionAgents": { "antigravity": on, "codex": false } })
+            );
+            let mut again: Settings = serde_json::from_value(saved).expect("the setting reads");
+            assert_eq!(again, set, "it round-trips");
+            let agents = again.subsessions().agents;
+            assert_eq!(agents.allows(SessionAgent::Antigravity), on);
+            assert!(agents.allows(SessionAgent::Claude));
+            assert!(!agents.allows(SessionAgent::Codex));
+            again.subsession_agents.insert("gemini".into(), false);
+            assert_eq!(again.subsessions().agents, agents, "an unknown agent changes nothing");
+        }
     }
 
     #[test]

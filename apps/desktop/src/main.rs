@@ -31,8 +31,10 @@ mod pages;
 mod panel;
 mod path_notices;
 pub(crate) use nexus_desktop_sessions::pr_watch;
-mod prefs;
+// The global shortcuts and the login item (`crates/nexus-desktop-services/src/prefs.rs`).
+pub(crate) use nexus_desktop_sessions::pull_badge;
 pub(crate) use nexus_desktop_sessions::pull_page;
+pub(crate) use services::prefs;
 mod record;
 // Rich Markdown in a web view (`crates/nexus-desktop-rich-text`), at its old `crate::rich_text` path.
 pub(crate) use nexus_desktop_rich_text as rich_text;
@@ -209,15 +211,19 @@ fn main() {
     code_run::app_hooks::install(windows::agent::run, pages::subscriptions::probe_all);
     // Code sessions drop the browser permission requests of ended runs through this hook (`side/browser/agent.rs`).
     side::browser::agent::install_prune();
+    // Settings pages label account links with the Settings navigation's resolver (`workspace/settings_registry.rs`).
+    pages::install_settings_resolver(workspace::settings_path_is_native);
     // Setup finds a package manager for the GitHub CLI on the agents' `PATH`.
     setup::github_cli::set_agent_path(|| code_run::agent_env().remove("PATH").unwrap_or_default());
     // `NEXUS_FROST_PREVIEW=1`: the windows stay opaque over a painted desktop (`ui/frost.rs`).
     frost::start_preview(services::config::frost_preview_is_on());
-    // Chromium's helper processes, the web host process, Code sessions' built-in MCP server and the launcher of an
-    // Antigravity session's servers, the background service that keeps agents running (`service.rs`) and the work on
-    // a screen recording (`--process-recording`, `--frames`, `record.rs`) are this binary too: they stop here.
+    // Chromium's helper processes, the web host process, the agent sandbox's Windows launcher, Code sessions' built-in
+    // MCP server and the launcher of an Antigravity session's servers, the background service that keeps agents running
+    // (`service.rs`) and the work on a screen recording (`--process-recording`, `--frames`, `record.rs`) are this binary
+    // too: they stop here. With `NEXUS_DESKTOP_AGENT_SANDBOX` on, every other process installs the sandbox's hook.
     if let Some(code) = web::run_subprocess()
         .or_else(web::run_host)
+        .or_else(services::agent_sandbox::serve)
         .or_else(mcp::serve)
         .or_else(nexus_desktop_mcp::browser::serve)
         .or_else(nexus_desktop_mcp::launch::serve)
@@ -381,7 +387,7 @@ fn main() {
         // What the Mac chat bar takes from the windows, before the shortcut that opens it.
         chat_bar::install(windows::chat_bar_host(), cx);
         // The global shortcuts and the login item (`prefs.rs`).
-        prefs::start(cx);
+        prefs::start(cx, shortcut_pressed);
         keep_awake::start(cx, || machines::get().holds());
         // Sign-out revokes this computer's notification device first, while the token still works.
         gateway::set_before_sign_out(|url, client| Box::pin(path_notices::sign_out(url, client)));
@@ -662,5 +668,14 @@ mod tests {
                 .any(|line| line == format!("StartupWMClass={}", app_id::DEFAULT))
         );
         assert_eq!(env!("CARGO_BIN_NAME"), app_id::DEFAULT);
+    }
+}
+
+/// A global shortcut's press (`prefs::start`). The Mac chat bar takes the panel's shortcut while it is on (`chat_bar`).
+fn shortcut_pressed(cx: &mut gpui_kit::App, slot: nexus_desktop_core::prefs::Slot) {
+    match slot {
+        nexus_desktop_core::prefs::Slot::Panel if chat_bar::enabled() => chat_bar::toggle(cx),
+        nexus_desktop_core::prefs::Slot::Panel => panel::toggle(cx),
+        nexus_desktop_core::prefs::Slot::Record => record::toggle(cx),
     }
 }

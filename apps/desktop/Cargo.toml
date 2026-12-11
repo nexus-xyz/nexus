@@ -2,7 +2,7 @@
 # It reuses the shared Rust client and the desktop crates (README.md).
 [package]
 name = "nexus-desktop-gpui"
-version = "0.15.0"
+version = "0.15.1"
 edition = "2024"
 rust-version.workspace = true
 publish = false
@@ -151,15 +151,12 @@ interprocess = "2.4"
 # The tray icon and the menu-bar item, with their menu (`src/tray.rs`): GPUI has none. Its Linux backend only:
 # a StatusNotifierItem through libappindicator.
 tray-icon = { version = "=0.25.1", default-features = false, features = ["libappindicator"] }
-# The global shortcut and the login item (`src/prefs.rs`). On Linux, global-hotkey grabs keys through X11 only
-# (XWayland on a Wayland desktop).
-global-hotkey = "=0.8.0"
-auto-launch = "=0.6.0"
 
 # Temporary directories for updates and local editor tools.
 tempfile = "=3.27.0"
 
-# The cloud machines' tests (`src/cloud/tests.rs`): the cloud provider's API and Gateway's `/v1/cloud/machines` in memory.
+# The cloud machines' tests (`src/cloud/tests.rs`): the cloud provider's API and Gateway's `/v1/cloud/machines` and
+# `/v1/sessions` in memory.
 [dev-dependencies]
 nexus-desktop-sessions = { path = "../../crates/nexus-desktop-sessions", features = ["test-support"] }
 # The ui crate without reads of this machine's settings, as in its own tests (`frost.rs`).
