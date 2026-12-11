@@ -11,17 +11,19 @@ use crate::models::local_clone::{CloneState, Cloner};
 
 /// Clones by making `<folder>/<name>`; a name in `fail` fails once.
 fn cloner(fail: Arc<Mutex<Vec<String>>>, cloned: Arc<Mutex<Vec<String>>>) -> Cloner {
-    Arc::new(move |full_name: &str, folder: &Path, _: &(dyn Fn(String, Option<u8>) + Sync)| {
-        let mut failing = fail.lock().unwrap();
-        if let Some(at) = failing.iter().position(|name| name == full_name) {
-            failing.remove(at);
-            return Err("Repository not found".into());
-        }
-        let name = full_name.rsplit('/').next().unwrap();
-        std::fs::create_dir_all(folder.join(name)).map_err(|error| error.to_string())?;
-        cloned.lock().unwrap().push(full_name.to_string());
-        Ok(())
-    })
+    Arc::new(
+        move |full_name: &str, folder: &Path, _: &(dyn Fn(String, Option<u8>) + Sync)| {
+            let mut failing = fail.lock().unwrap();
+            if let Some(at) = failing.iter().position(|name| name == full_name) {
+                failing.remove(at);
+                return Err("Repository not found".into());
+            }
+            let name = full_name.rsplit('/').next().unwrap();
+            std::fs::create_dir_all(folder.join(name)).map_err(|error| error.to_string())?;
+            cloned.lock().unwrap().push(full_name.to_string());
+            Ok(())
+        },
+    )
 }
 
 fn dialog(
@@ -89,7 +91,10 @@ fn a_failed_clone_leaves_the_others_and_retry_clones_only_it(cx: &mut TestAppCon
     dialog.read_with(cx, |dialog, _| {
         let clones = dialog.clones.as_ref().unwrap();
         assert_eq!(clones.failed(), 1);
-        assert!(matches!(clones.state("github.com/acme/checkout-api"), Some(CloneState::Failed(_))));
+        assert!(matches!(
+            clones.state("github.com/acme/checkout-api"),
+            Some(CloneState::Failed(_))
+        ));
         assert_eq!(clones.state("github.com/acme/web"), Some(&CloneState::Done));
     });
     assert!(events.lock().unwrap().is_empty(), "nothing opens until the person says");

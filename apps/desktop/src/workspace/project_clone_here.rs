@@ -73,7 +73,9 @@ impl CloneHereDialog {
 
     /// The project's folder: the one chosen, else one named for it in the app's projects folder.
     pub fn folder(&self) -> Option<PathBuf> {
-        self.chosen_folder.clone().or_else(|| default_project_folder(&self.name))
+        self.chosen_folder
+            .clone()
+            .or_else(|| default_project_folder(&self.name))
     }
 
     pub fn cloning(&self) -> bool {
@@ -193,7 +195,11 @@ fn mark(state: Option<&CloneState>, palette: Palette) -> (Lucide, Hsla, Option<S
         Some(CloneState::Running { percent, .. }) => (
             Lucide::LoaderCircle,
             palette.muted,
-            Some(percent.map_or_else(|| "…".to_string(), |percent| format!("{percent}%")).into()),
+            Some(
+                percent
+                    .map_or_else(|| "…".to_string(), |percent| format!("{percent}%"))
+                    .into(),
+            ),
         ),
         Some(CloneState::Done) => (Lucide::Check, palette.foreground, Some("cloned".into())),
         Some(CloneState::Failed(_)) => (Lucide::X, palette.foreground, Some("failed".into())),
@@ -206,11 +212,9 @@ impl Render for CloneHereDialog {
         let reveal = dialog_reveal(self.opened, cx.background_executor().now());
         let busy = self.cloning();
         let started = self.clones.is_some();
-        let mut body = v_flex().child(
-            div()
-                .text_color(palette.muted)
-                .child("Its repositories are cloned into one folder for this project. Other projects keep their own copies."),
-        );
+        let mut body = v_flex().child(div().text_color(palette.muted).child(
+            "Its repositories are cloned into one folder for this project. Other projects keep their own copies.",
+        ));
         if !self.repos.is_empty() {
             let rows = self.repos.iter().enumerate().map(|(at, (key, full_name))| {
                 let state = self.clones.as_ref().and_then(|clones| clones.state(key));
@@ -225,16 +229,14 @@ impl Render for CloneHereDialog {
                     .child(div().flex_1().min_w(px(0.)).truncate().child(full_name.clone()))
                     .children(word.map(|word| div().text_size(px(12.)).text_color(palette.faint).child(word)))
             });
-            body = body
-                .child(label("Repositories", None, palette))
-                .child(
-                    v_flex()
-                        .debug_selector(|| "clone-here-repos".into())
-                        .rounded(px(12.))
-                        .border_1()
-                        .border_color(palette.border)
-                        .children(rows),
-                );
+            body = body.child(label("Repositories", None, palette)).child(
+                v_flex()
+                    .debug_selector(|| "clone-here-repos".into())
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(palette.border)
+                    .children(rows),
+            );
         }
         let shown: SharedString = self
             .folder()
@@ -351,15 +353,15 @@ pub(super) struct CloneHere {
     _events: Subscription,
 }
 
-impl Workspace {
+impl CloneHere {
     /// A Gateway project's "+" with no folder of its own here: ask to set it up (design C1).
-    pub(super) fn open_clone_here(
-        &mut self,
+    pub(super) fn open(
+        workspace: &mut Workspace,
         project: &crate::models::project_store::ProjectSummary,
         name: String,
         cloud_repo: Option<crate::cloud::CloudRepo>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workspace>,
     ) {
         let repos = project
             .repos
@@ -376,11 +378,11 @@ impl Workspace {
                     this.cloud_ui.repo = repo.or(this.cloud_ui.repo.take());
                     this.pick_cloud(window, cx);
                 }
-                CloneHereEvent::Ready(folder) => this.add_cloned_here(dialog, folder, cx),
+                CloneHereEvent::Ready(folder) => CloneHere::add_cloned(this, dialog, folder, cx),
             }
             cx.notify();
         });
-        self.groups.clone_here = Some(CloneHere {
+        workspace.groups.clone_here = Some(CloneHere {
             dialog,
             cloud_repo,
             _events: events,
@@ -389,12 +391,17 @@ impl Workspace {
     }
 
     /// The repositories are in `folder`: it becomes a Code project, put in the Gateway project once the runner says
-    /// its id (`link_cloned_here`), and New session opens in it.
-    fn add_cloned_here(&mut self, dialog: &Entity<CloneHereDialog>, folder: &std::path::Path, cx: &mut Context<Self>) {
-        let refused: Option<SharedString> = if !self.project_scope_ready(cx) {
+    /// its id (`CloneHere::link`), and New session opens in it.
+    fn add_cloned(
+        workspace: &mut Workspace,
+        dialog: &Entity<CloneHereDialog>,
+        folder: &std::path::Path,
+        cx: &mut Context<Workspace>,
+    ) {
+        let refused: Option<SharedString> = if !workspace.project_scope_ready(cx) {
             Some("Wait for the workspace to open, then try again.".into())
-        } else if self.runner.is_none() {
-            Some(self.read_only_note())
+        } else if workspace.runner.is_none() {
+            Some(workspace.read_only_note())
         } else {
             None
         };
@@ -403,25 +410,27 @@ impl Workspace {
             return;
         }
         let project = dialog.read(cx).project_id.clone();
-        if let Some(runner) = &self.runner {
+        if let Some(runner) = &workspace.runner {
             runner.add_project(folder.to_path_buf(), Some(cx.entity_id()));
         }
-        self.groups.link_next_added = Some(project);
-        self.groups.clone_here = None;
+        workspace.groups.link_next_added = Some(project);
+        workspace.groups.clone_here = None;
     }
 
     /// A project added here: when it is the folder a set-up dialog made, it is that Gateway project's copy.
-    pub(super) fn link_cloned_here(&mut self, local: &str, cx: &mut Context<Self>) {
-        let Some(project) = self.groups.link_next_added.take() else {
+    pub(super) fn link(workspace: &mut Workspace, local: &str, cx: &mut Context<Workspace>) {
+        let Some(project) = workspace.groups.link_next_added.take() else {
             return;
         };
-        self.groups.groups.set_gateway_link(local, &project);
-        self.save_groups();
-        self.link_project_folders(cx);
+        workspace.groups.groups.set_gateway_link(local, &project);
+        workspace.save_groups();
+        workspace.link_project_folders(cx);
     }
 
-    pub(super) fn render_clone_here(&self) -> Option<AnyElement> {
-        self.groups
+    /// The open dialog, drawn over the window.
+    pub(super) fn render(workspace: &Workspace) -> Option<AnyElement> {
+        workspace
+            .groups
             .clone_here
             .as_ref()
             .map(|here| here.dialog.clone().into_any_element())

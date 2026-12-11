@@ -1627,7 +1627,7 @@ impl Workspace {
                     .gateway_projects()
                     .and_then(|listed| listed.projects.iter().find(|project| project.id == id).cloned());
                 if let Some(summary) = summary {
-                    self.open_clone_here(&summary, name, repo, window, cx);
+                    super::project_clone_here::CloneHere::open(self, &summary, name, repo, window, cx);
                 }
             }
             self.focus_composer(window, cx);

@@ -1132,7 +1132,8 @@ impl Workspace {
             };
             // Its "+" opens on a copy that answers: the lead's, else another's. A Gateway project's "+" takes only its
             // own copy, never a clone that merely shares a repository (`GatewayGroups::own_copy`).
-            let own = super::gateway_groups::gateway_id(&repo.lead.id).and_then(|id| Some((id, self.gateway_view(cx)?)));
+            let own =
+                super::gateway_groups::gateway_id(&repo.lead.id).and_then(|id| Some((id, self.gateway_view(cx)?)));
             let ready = repo
                 .members
                 .iter()

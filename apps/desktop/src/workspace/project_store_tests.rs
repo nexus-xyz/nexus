@@ -454,7 +454,10 @@ fn a_clone_that_only_shares_a_repository_is_not_the_project_s_copy(cx: &mut Test
     workspace.read_with(cx, |workspace, cx| {
         let view = workspace.gateway_view(cx).unwrap();
         assert_eq!(view.owner(&workspace.projects[0]).as_deref(), Some("web"));
-        assert!(!view.own_copy(&workspace.projects[0], "web"), "but it isn't Web App's own copy");
+        assert!(
+            !view.own_copy(&workspace.projects[0], "web"),
+            "but it isn't Web App's own copy"
+        );
     });
     // The "+" asks to set the project up, with every repository, not the first one.
     workspace.update_in(cx, |workspace, window, cx| {
@@ -463,7 +466,13 @@ fn a_clone_that_only_shares_a_repository_is_not_the_project_s_copy(cx: &mut Test
     });
     workspace.read_with(cx, |workspace, cx| {
         let here = workspace.groups.clone_here.as_ref().expect("the set-up dialog");
-        let repos: Vec<_> = here.dialog.read(cx).repos.iter().map(|(_, name)| name.clone()).collect();
+        let repos: Vec<_> = here
+            .dialog
+            .read(cx)
+            .repos
+            .iter()
+            .map(|(_, name)| name.clone())
+            .collect();
         assert_eq!(repos, ["acme/web", "acme/web-e2e"]);
     });
     assert!(drawn(cx, "clone-here"));
@@ -471,7 +480,7 @@ fn a_clone_that_only_shares_a_repository_is_not_the_project_s_copy(cx: &mut Test
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.groups.clone_here = None;
         workspace.groups.link_next_added = Some("web".into());
-        workspace.link_cloned_here("l-made", cx);
+        crate::workspace::project_clone_here::CloneHere::link(workspace, "l-made", cx);
         workspace.projects.push(folder("l-made", None, false));
         cx.notify();
     });
