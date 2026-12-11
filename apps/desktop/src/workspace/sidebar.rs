@@ -1130,22 +1130,21 @@ impl Workspace {
                     })
                 })
             };
-            // Its "+" opens on a copy that answers: the lead's, else another's.
+            // Its "+" opens on a copy that answers: the lead's, else another's. A Gateway project's "+" takes only its
+            // own copy, never a clone that merely shares a repository (`GatewayGroups::own_copy`).
+            let own =
+                super::gateway_groups::gateway_id(&repo.lead.id).and_then(|id| Some((id, self.gateway_view(cx)?)));
             let ready = repo
                 .members
                 .iter()
+                .filter(|member| match &own {
+                    Some((id, view)) => view.own_copy(member, id),
+                    None => true,
+                })
                 .find(|member| connected_on(member.machine.as_deref()))
                 .map(|member| member.id.clone());
             let project = repo.lead;
             let gateway = repo.gateway;
-            // A Gateway group's folders, as its first quiet rows (`gateway_groups.rs`).
-            let folders = if gateway && !filtering {
-                self.gateway_view(cx)
-                    .map(|view| view.linked_folders(&repo))
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
             // The order the person dragged them in; a search lists them as found. A Gateway group never moved here takes
             // its folder's order.
             let active = if filtering {
@@ -1545,16 +1544,11 @@ impl Workspace {
                 std::time::Instant::now(),
                 cx.reduce_motion(),
             ) - sb.hold.shortfall(&project.id, moment);
-            let height = folders.len() as f32 * ROW
-                + if empty {
-                    ROW
-                } else {
-                    (filed.len() + waiting.len() + usize::from(hidden > 0)) as f32 * ROW + sessions_height
-                };
-            let folders: Vec<AnyElement> = folders
-                .into_iter()
-                .map(|(local, path)| super::gateway_rows::linked_folder(&local, path, palette))
-                .collect();
+            let height = if empty {
+                ROW
+            } else {
+                (filed.len() + waiting.len() + usize::from(hidden > 0)) as f32 * ROW + sessions_height
+            };
             // Under its sessions, the project's foot takes a session dropped there, as its head does.
             let foot = v_flex()
                 .flex_none()
@@ -1576,7 +1570,7 @@ impl Workspace {
                 palette,
                 cx,
             );
-            let contents = v_flex().flex_none().children(folders).children(rows).child(foot);
+            let contents = v_flex().flex_none().children(rows).child(foot);
             let sessions = expansion.draw(
                 div().flex_none().child(contents),
                 format!("project-sessions-{}", project.id),

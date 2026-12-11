@@ -32,7 +32,7 @@ impl Browser {
         &self,
     ) -> Option<(
         super::agent::LocalOrigin,
-        crate::windows::retention::Identity,
+        crate::gateway::identity::Identity,
         super::agent::Guard,
     )> {
         if !matches!(self.place, Some(super::Place::Local)) {
@@ -61,7 +61,7 @@ impl Browser {
         Ok(())
     }
     pub(crate) fn retain(&mut self, cx: &mut Context<Self>) -> RetainedBrowser {
-        let mut activity_runs = crate::activity::retain(&self.permission_instance, cx);
+        let mut activity_runs = crate::side::browser::activity::retain(&self.permission_instance, cx);
         activity_runs.extend(std::mem::take(&mut self.pending_activity_runs));
         self.retired = true;
         self._checks = Task::ready(());
@@ -152,7 +152,7 @@ impl Browser {
                 return;
             }
             for (run, valid) in runs {
-                crate::activity::using(&entity, &run, valid, owner, cx);
+                crate::side::browser::activity::using(&entity, &run, valid, owner, cx);
             }
         });
         browser

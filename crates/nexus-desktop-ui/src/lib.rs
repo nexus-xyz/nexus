@@ -1,5 +1,6 @@
 //! Widgets, tokens, motion and formatting. No app state lives here.
 
+pub mod actions;
 pub mod appearance;
 pub mod assets;
 pub mod buttons;

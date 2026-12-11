@@ -1,6 +1,6 @@
 //! Native-only permission ownership. Public requests keep their real session IDs.
 use super::{Answer, Guard};
-use crate::windows::retention::Identity;
+use crate::gateway::identity::Identity;
 use nexus_browser::access::Request;
 use std::{collections::HashMap, sync::Mutex};
 

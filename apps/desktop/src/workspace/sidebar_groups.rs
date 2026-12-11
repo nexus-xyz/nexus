@@ -63,6 +63,10 @@ pub(super) struct GroupsState {
     pub agent_create: Option<super::agent_project_create::AgentCreate>,
     /// The Import local projects sheet, while open (`project_import_run.rs`).
     pub import_sheet: Option<(Entity<ImportSheet>, Subscription)>,
+    /// A Gateway project's set-up dialog, while open (`project_clone_here.rs`).
+    pub clone_here: Option<super::project_clone_here::CloneHere>,
+    /// The Gateway project the next project added here goes in: the folder the set-up dialog made.
+    pub link_next_added: Option<String>,
     /// The Gateway project delete being asked about, while its dialog is open (`gateway_project_delete.rs`).
     pub gateway_delete: Option<super::gateway_project_delete::AskDelete>,
     /// The organization's groups didn't read, so they show empty. No save runs until a read succeeds: a save would
@@ -100,6 +104,8 @@ impl Default for GroupsState {
             new_project: None,
             agent_create: None,
             import_sheet: None,
+            clone_here: None,
+            link_next_added: None,
             gateway_delete: None,
             unread: false,
         };

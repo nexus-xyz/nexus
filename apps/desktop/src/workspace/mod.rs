@@ -40,6 +40,9 @@ mod cloud_default;
 #[path = "cloud_default_view_tests.rs"]
 mod cloud_default_view_tests;
 mod cloud_memory;
+#[cfg(test)]
+#[path = "cloud_stale_tests.rs"]
+mod cloud_stale_tests;
 mod cloud_view;
 pub(crate) use crate::ui::code_block;
 mod code_dock;
@@ -253,6 +256,9 @@ mod person_subsession;
 mod picker_navigation;
 mod place_links;
 mod plans_off;
+mod project_clone_here;
+#[cfg(test)]
+mod project_clone_here_tests;
 mod project_delete;
 mod project_files;
 mod project_list;
@@ -426,9 +432,8 @@ pub(crate) use transcript::prose;
 actions!(workspace, [NewChat, ToggleSidebar, FindChat, FindInChat]);
 // The next and the previous match, find reopened with its last query when closed (F3, Shift+F3, Mod+G, Mod+Shift+G).
 actions!(workspace, [FindNext, FindPrevious]);
-// Back and forward in the window's history, as the title bar's arrows (`BACK_HINT`, `FORWARD_HINT`). Over the session
-// browser, the page's history. Named actions, so a changed shortcut can bind them.
-actions!(workspace, [GoBack, GoForward]);
+// Back and forward in the window's history (`ui/src/actions.rs`).
+pub(crate) use crate::ui::actions::{GoBack, GoForward};
 // Settings › Preferences from anywhere in the window: Ctrl+, (⌘, on macOS).
 actions!(workspace, [OpenSettings]);
 // The Assistant from anywhere in the window (Cmd+J, or Ctrl+J), as its sidebar row's hint shows.
@@ -955,6 +960,15 @@ impl Workspace {
         // (`chat_skills_typed`); a blink or any other change finds the list read, or no token, and does nothing.
         subscriptions.push(cx.observe(&composer.text, |this, _, cx| this.chat_skills_caret(cx)));
         subscriptions.push(cx.observe_global::<stash::PromptStash>(|_, cx| cx.notify()));
+        // A sign-in saved in Settings › Cloud: the new session's card shows the account the page saved, so a step the
+        // person finished leaves the card without a restart (`pages/cloud.rs`).
+        subscriptions.push(
+            cx.observe_global_in::<crate::pages::CloudAccountSaved>(window, |this, window, cx| {
+                let account = cx.global::<crate::pages::CloudAccountSaved>().account.clone();
+                this.cloud_account_read(Ok(account), window, cx);
+                cx.notify();
+            }),
+        );
         // A notify on the Workspace is what makes `render` bring its derived state up to date (`render_sync.rs`). The
         // composer's draft and placeholder follow the view, the open chat, the turn state and the drafts store (whose
         // changes notify the Workspace, above): they follow them here, after the change, whether or not the window draws.
@@ -3368,6 +3382,7 @@ impl Render for Workspace {
             .children(self.render_project_dialog())
             .children(self.groups.new_project.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.groups.import_sheet.as_ref().map(|(sheet, _)| sheet.clone()))
+            .children(project_clone_here::CloneHere::render(self))
             .children(gateway_project_delete::GatewayDelete::render(self, palette, window, cx))
             .children(self.render_missing_dialog(palette, cx))
             .children(self.render_chat_share(cx))

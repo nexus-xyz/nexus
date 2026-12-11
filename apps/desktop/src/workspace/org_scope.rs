@@ -317,6 +317,7 @@ impl Workspace {
                 ProjectsEvent::Reset => {
                     this.groups.new_project = None;
                     this.groups.import_sheet = None;
+                    this.groups.clone_here = None;
                     this.groups.gateway_delete = None;
                 }
                 ProjectsEvent::Made(id) => {

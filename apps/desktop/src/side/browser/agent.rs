@@ -218,7 +218,7 @@ impl Browser {
     pub(crate) fn bind_permission_owner(
         &mut self,
         origin: LocalOrigin,
-        identity: crate::windows::retention::Identity,
+        identity: crate::gateway::identity::Identity,
         proof: crate::backend::ExecutionAuthority,
     ) -> bool {
         let owner = PermissionOwner::Local {
@@ -920,7 +920,7 @@ fn show_usage(
             if presentation() {
                 let valid = entity.update(cx, |browser, _| browser.pending_activity_runs.remove(&run));
                 if let Some(valid) = valid {
-                    crate::activity::using(&entity, &run, valid, owner, cx);
+                    crate::side::browser::activity::using(&entity, &run, valid, owner, cx);
                 }
             }
         });
