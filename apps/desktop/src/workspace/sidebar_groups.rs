@@ -59,6 +59,10 @@ pub(super) struct GroupsState {
     pub new_project: Option<(Entity<NewProjectDialog>, Subscription)>,
     /// The Import local projects sheet, while open (`project_import_run.rs`).
     pub import_sheet: Option<(Entity<ImportSheet>, Subscription)>,
+    /// A Gateway project's set-up dialog, while open (`project_clone_here.rs`).
+    pub clone_here: Option<super::project_clone_here::CloneHere>,
+    /// The Gateway project the next project added here goes in: the folder the set-up dialog made.
+    pub link_next_added: Option<String>,
     /// The organization's groups didn't read, so they show empty. No save runs until a read succeeds: a save would
     /// write the empty groups over the organization's projects once the file reads again.
     unread: bool,
@@ -93,6 +97,8 @@ impl Default for GroupsState {
             adding_in_menu: false,
             new_project: None,
             import_sheet: None,
+            clone_here: None,
+            link_next_added: None,
             unread: false,
         };
         state.ensure_default_section();

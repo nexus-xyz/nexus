@@ -1598,9 +1598,9 @@ impl Workspace {
         }
     }
 
-    /// The "+" of a Gateway group (`gateway_groups.rs`): a session in the copy that answers (`ready`), in the cloud when
-    /// the project is Cloud ready (`cloud_default.rs`). With no copy here and no checked setup, on this computer with
-    /// the offer to clone the project's first repository.
+    /// The "+" of a Gateway group (`gateway_groups.rs`): a session in the project's own copy that answers (`ready`), in
+    /// the cloud when the project is Cloud ready (`cloud_default.rs`). With no copy of its own here and no checked
+    /// setup, the set-up dialog clones every repository into a folder for it (`project_clone_here.rs`).
     pub(super) fn open_new_in_gateway(
         &mut self,
         lead: &crate::code::CodeProject,
@@ -1617,10 +1617,18 @@ impl Workspace {
         if let Some(project) = in_project {
             self.open_new_code(window, cx);
             self.code_form.project = None;
-            let repo = project.repo.clone();
+            let (repo, id, name) = (project.repo.clone(), project.id.clone(), project.name.clone());
             self.enter_project(Some(project), window, cx);
             if !self.cloud_ui.on {
-                self.set_missing(repo, None, window, cx);
+                let summary = self
+                    .org_scope
+                    .projects_mode
+                    .read(cx)
+                    .gateway_projects()
+                    .and_then(|listed| listed.projects.iter().find(|project| project.id == id).cloned());
+                if let Some(summary) = summary {
+                    self.open_clone_here(&summary, name, repo, window, cx);
+                }
             }
             self.focus_composer(window, cx);
             cx.notify();
