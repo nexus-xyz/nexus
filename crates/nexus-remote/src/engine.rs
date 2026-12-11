@@ -371,6 +371,28 @@ impl Engine {
         }
     }
 
+    /// `nexus sessions send` run by session `from`'s agent, with its run's grant `token`: the message goes to
+    /// `thread_id`'s inbox as that session's (`Api::send_as_session`). Its `messageId` and `status`. A service too old
+    /// to know the call refuses it: the message never falls back to the person's path.
+    pub async fn send_as_session(&self, from: &str, token: &str, thread_id: &str, text: &str) -> Result<Value, String> {
+        match &self.service {
+            Some(remote) => {
+                let args = json!({ "from": from, "token": token, "threadId": thread_id, "text": text });
+                Self::relay(remote, "wb_send_as_session", args).await
+            }
+            None => {
+                self.api
+                    .send_as_session(nexus_workbench::api::SendAsSessionArgs {
+                        from: from.into(),
+                        token: token.into(),
+                        thread_id: thread_id.into(),
+                        text: text.into(),
+                    })
+                    .await
+            }
+        }
+    }
+
     pub async fn attachment_chunk(&self, chunk: Chunk) -> Result<Progress, String> {
         match &self.service {
             Some(remote) => Self::relay(remote, "wb_attachment_chunk", Self::args(chunk)).await,

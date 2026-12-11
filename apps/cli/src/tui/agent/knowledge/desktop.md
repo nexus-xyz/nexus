@@ -64,7 +64,7 @@ Your prompt lists the available MCP servers.
 
 A subsession is a session its parent started, in its own worktree; in a multi-repo folder, pass `repo`.
 
-- `start_session` starts one, `message_session` gives one a turn. Then end your turn: results arrive as messages.
+- `start_session` starts one, `inbox_send` messages one. Then end your turn: results arrive as messages.
 - `wait_sessions`: a short check, 60 seconds at most. `subscribe_session`: a child's next result.
 - `list_sessions`: yours, with status and limits. `list_projects`: where you can start one.
 - `stop_session` pauses one, `archive_session` cleans one up. `handoff_session` replaces this session, only when asked.
