@@ -10,6 +10,7 @@ pub mod code_block;
 pub mod crew_route;
 pub mod external_link;
 pub mod file_icons;
+pub mod find_bar;
 pub mod format;
 pub mod frost;
 pub mod glass;
