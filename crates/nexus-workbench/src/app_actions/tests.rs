@@ -405,8 +405,8 @@ fn every_runner_refuses_more_than_the_cap() {
             capped += 1;
         }
     }
-    // session archive, restore, pin, snooze; project pin, archive, restore, fold.
-    assert_eq!(capped, 8);
+    // session archive, restore, pin, snooze; project create (repos), pin, archive, restore, fold.
+    assert_eq!(capped, 9);
 }
 
 #[test]

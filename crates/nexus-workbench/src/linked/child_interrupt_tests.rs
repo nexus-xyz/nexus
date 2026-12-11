@@ -58,6 +58,9 @@ fn turn(phase: TurnPhase) -> Turn {
         seq: None,
         person: false,
         notice: false,
+        watch_turn: false,
+        spontaneous: false,
+        parked_for_notice: false,
     }
 }
 
