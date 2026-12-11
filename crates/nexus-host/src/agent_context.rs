@@ -365,7 +365,7 @@ pub async fn record_loads(client: &Client, dir: &Path, agent: &str, session_id: 
     }
     let body = json!({ "surface": surface, "sessionId": session_id, "skills": skills });
     if let Err(error) = client.post("/v1/skill-loads", body).await {
-        eprintln!("nexus-host: agent context: Nexus did not record the skills given to {session_id}: {error}");
+        eprintln!("nexus-host: agent context: Nexus did not record the skills given to {agent}: {error}");
     }
 }
 
