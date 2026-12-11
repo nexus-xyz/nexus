@@ -29,7 +29,7 @@ pub fn enabled(ctx: &Context) -> bool {
 /// The stable `--json` code of a refusal that means the Gateway does not serve this yet.
 pub const UNAVAILABLE_CODE: &str = "bots_unavailable";
 
-const CREATE_USAGE: &str = "Usage: nexus bots create --name <name> --job <text> --agent <agent> [--owner person|company] [--model <model>] [--runs-on cloud|byoc] [--runner <id>] [--projects a,b] [--skills a,b] [--connectors a,b] [--private] [--trust <level>] [--runs-per-hour <n>] [--max-workers <n>] --yes";
+const CREATE_USAGE: &str = "Usage: nexus bots create --name <name> --job <text> [--agent <agent>] [--owner person|company] [--model <model>] [--runs-on cloud|byoc] [--runner <id>] [--projects a,b] [--skills a,b] [--connectors a,b] [--private] [--trust <level>] [--runs-per-hour <n>] [--max-workers <n>] --yes";
 const EDIT_USAGE: &str = "Usage: nexus bots edit <id> [--name <name>] [--job <text>] [--model <model>|none] [--projects a,b] [--skills a,b] [--connectors a,b] [--private|--audience projects] [--trust <level>] [--runs-per-hour <n>] [--max-workers <n>]";
 const POLICY_USAGE: &str = "Usage: nexus policy bots [show] [--team <slug>] | bots set [--enabled on|off] [--trust-cap <level>] [--cross-owner-messaging on|off] [--team <slug>]";
 const TRUST_LEVELS: [&str; 4] = ["never", "ask_first", "replies", "trusted"];
@@ -45,7 +45,7 @@ pub const BOT_COMMANDS: &[(&str, &str)] = &[
         "A bot: its job, owner, agent, projects, trust, limits and state",
     ),
     (
-        "create --name <name> --job <text> --agent <agent> … --yes",
+        "create --name <name> --job <text> [--agent <agent>] … --yes",
         "Create a bot; without --yes it says what it would create and creates nothing",
     ),
     (
@@ -208,7 +208,7 @@ fn list(cmd: &Cmd) -> Result<i32> {
         cmd.out("No bots.");
         cmd.out(
             cmd.style
-                .dim("Create one: nexus bots create --name \"CI Doctor\" --job \"Keep CI green\" --agent claude-code"),
+                .dim("Create one: nexus bots create --name \"CI Doctor\" --job \"Keep CI green\""),
         );
         return Ok(0);
     }
@@ -367,13 +367,31 @@ fn shared_fields(cmd: &Cmd, body: &mut Value) -> Result<()> {
     Ok(())
 }
 
+/// The agent the person's Nexus bot runs, the Gateway's default for a new bot: `--agent` left out copies it.
+fn nexus_agent(cmd: &Cmd) -> Result<Option<String>> {
+    let answer = bot_call(cmd.core.get("/v1/bots"), None, "GET /v1/bots", cmd)?;
+    Ok(answer["bots"]
+        .as_array()
+        .and_then(|bots| bots.iter().find(|bot| s(bot, "kind") == Some("nexus")))
+        .and_then(|bot| s(bot, "agent"))
+        .map(str::to_string))
+}
+
 fn create(cmd: &Cmd) -> Result<i32> {
-    let (Some(name), Some(job), Some(agent)) = (
-        cmd.args.flag_set("name"),
-        cmd.args.flag_set("job"),
-        cmd.args.flag_set("agent"),
-    ) else {
-        return usage(CREATE_USAGE, Some("A bot needs --name, --job and --agent."));
+    let (Some(name), Some(job)) = (cmd.args.flag_set("name"), cmd.args.flag_set("job")) else {
+        return usage(CREATE_USAGE, Some("A bot needs --name and --job."));
+    };
+    let agent = match cmd.args.flag_set("agent") {
+        Some(agent) => agent.to_string(),
+        None => match nexus_agent(cmd)? {
+            Some(agent) => agent,
+            None => {
+                return usage(
+                    CREATE_USAGE,
+                    Some("Your Nexus bot wasn't found to copy its agent from: pass --agent."),
+                );
+            }
+        },
     };
     let owner = cmd.args.flag_set("owner").unwrap_or("person");
     if !matches!(owner, "person" | "company") {

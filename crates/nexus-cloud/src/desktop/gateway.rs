@@ -206,6 +206,21 @@ pub fn error(error: ClientError) -> Error {
     }
 }
 
+/// The machines of Gateway's list: a bare array, or the array under `machines` or `data`. Any other answer is an
+/// error, not an empty list: a sync forgets each machine its list leaves out, with this device's key for it.
+fn machines_of(answer: &Value) -> Result<Vec<GatewayMachine>> {
+    let items = match answer {
+        Value::Array(items) => Some(items),
+        other => ["machines", "data"]
+            .iter()
+            .find_map(|key| other.get(key).and_then(Value::as_array)),
+    };
+    let items = items.ok_or_else(|| {
+        Error::Other("Nexus answered the cloud machine list in a form this app does not read.".into())
+    })?;
+    Ok(items.iter().filter_map(GatewayMachine::from_json).collect())
+}
+
 /// A start preserves the code even when other cloud operations use a specialized error.
 pub(super) fn start_error(error: ClientError) -> Error {
     match error {
@@ -237,14 +252,7 @@ impl GatewayCloud {
     /// The person's machines in the current organization.
     pub async fn list(&self) -> Result<Vec<GatewayMachine>> {
         let answer = self.client.get("/v1/cloud/machines").await.map_err(error)?;
-        let items = match &answer {
-            Value::Array(items) => items.clone(),
-            other => ["machines", "data"]
-                .iter()
-                .find_map(|key| other.get(key).and_then(Value::as_array).cloned())
-                .unwrap_or_default(),
-        };
-        Ok(items.iter().filter_map(GatewayMachine::from_json).collect())
+        machines_of(&answer)
     }
 
     /// The machine for desktop session `session_id`: Gateway makes one, or answers the one the session has. It answers
@@ -484,6 +492,32 @@ mod tests {
             details: None,
         }));
         assert!(matches!(missing, Error::Api { status: 404, code, .. } if code.is_empty()));
+    }
+
+    #[test]
+    fn a_list_in_an_unknown_form_is_an_error_so_a_sync_forgets_no_machine() {
+        let row = json!({ "id": "cm_1", "state": "ready" });
+        for answer in [json!([row]), json!({ "machines": [row] }), json!({ "data": [row] })] {
+            let listed = machines_of(&answer).expect("a list");
+            assert_eq!(listed.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["cm_1"]);
+        }
+        assert!(
+            machines_of(&json!({ "machines": [] }))
+                .expect("an empty list")
+                .is_empty()
+        );
+        for answer in [
+            json!({}),
+            json!({ "items": [row] }),
+            json!({ "machines": "x" }),
+            json!(null),
+            json!("ok"),
+        ] {
+            assert!(
+                matches!(machines_of(&answer), Err(Error::Other(_))),
+                "{answer} is not a list"
+            );
+        }
     }
 
     #[test]

@@ -120,10 +120,12 @@ pub enum Mint {
     NotReached,
     /// 403 [`MACHINE_TOKEN_SCOPE`]: a cloud machine's key may not mint one. The launch's own key (the machine's).
     MachineScope,
-    /// Any other 4xx: Gateway refused this key. The launch's own key.
+    /// Any other 4xx but 429: Gateway refused this key. The launch's own key.
     Refused { status: u16, code: Option<String> },
-    /// A 5xx, a transport failure (unreachable, timeout, a body that is not JSON), or an answer without an `nxa_`
-    /// key: the launch stops, so the agent never starts on the launch's own key in place of a session key.
+    /// A 429 (Gateway's rate limit, still refused after the client's retries), a 5xx, a transport failure
+    /// (unreachable, timeout, a body that is not JSON), or an answer without an `nxa_` key: the launch stops, so the
+    /// agent never starts on the launch's own key in place of a session key. A 429 would put its model calls on the
+    /// very key that is over the limit.
     Failed(String),
 }
 
@@ -159,6 +161,13 @@ pub fn mint_result(answer: Result<serde_json::Value, crate::Error>) -> (Mint, Ag
         Err(Error::Core(error)) if error.status == 403 && error.code.as_deref() == Some(MACHINE_TOKEN_SCOPE) => {
             (Mint::MachineScope, AgentKey::SignIn)
         }
+        Err(Error::Core(error)) if error.status == 429 => (
+            Mint::Failed(format!(
+                "Nexus Gateway did not issue the agent's session key: {}",
+                error.rate_limited_message().unwrap_or_default()
+            )),
+            AgentKey::None,
+        ),
         Err(Error::Core(error)) if (400..500).contains(&error.status) => (
             Mint::Refused {
                 status: error.status,

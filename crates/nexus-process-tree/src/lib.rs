@@ -22,13 +22,15 @@ mod linux;
 mod macos;
 #[cfg(any(test, target_os = "macos"))]
 mod macos_parse;
+#[cfg(windows)]
+pub mod restricted;
 mod start_time;
 #[cfg(windows)]
 mod windows;
 
 pub use environ::{env_value, has_env, with_env};
 #[cfg(target_os = "linux")]
-pub use linux::term_on_parent_death;
+pub use linux::{not_dumpable, term_on_parent_death};
 pub use start_time::start_time;
 #[cfg(windows)]
 pub use windows::Job;

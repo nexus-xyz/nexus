@@ -421,6 +421,8 @@ pub trait Protocol: Send {
     /// ([`crate::mcp_servers::session_entries`]). Comes after [`Protocol::open`] and before the agent's first line is
     /// read, so before the conversation opens; other agents ignore it.
     fn session_mcp(&mut self, _mcp: crate::mcp_servers::SessionMcp) {}
+    /// Instructions for the ACP session, resolved after the host grants its tools.
+    fn startup_instructions(&mut self, _instructions: crate::acp::StartupInstructions) {}
     /// The capability checked for the installed binary before configuring the app's HTTP server.
     fn app_http_capability(&mut self, _probe: crate::acp::AppHttpProbe) {}
     /// Evidence that a run's authenticated MCP server was asked for its tools.
@@ -481,6 +483,7 @@ pub struct Start<'a> {
     /// [`instructions`] as a file ([`instructions_file`]), for Claude Code; None: they go inline on the command line,
     /// which a batch-file install on Windows can't be started with.
     pub instructions: Option<&'a Path>,
+    /// Inline launch instructions.
     pub prompt: Option<&'a str>,
     /// The session's name (session_name.rs), which Claude Code gets as `--name`; None: no name.
     pub name: Option<&'a str>,
