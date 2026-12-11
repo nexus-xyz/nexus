@@ -10,7 +10,7 @@ use super::{Auth, SettingsSection, View, Workspace, disclosure, glyph};
 use crate::workspace::MenuTrigger as _;
 use crate::{
     gateway::Verb,
-    motion::{self, TweenExt as _},
+    motion,
     pages::{PageId, ui},
     palette::Palette,
 };
@@ -559,7 +559,12 @@ impl Workspace {
                 .join(", ")
         );
         let spread = self.org_scope.team_presence.stack_hovered;
-        let tween = stack_tween(spread);
+        let discs = online
+            .iter()
+            .take(presence::STACK_SHOWN)
+            .map(|member| avatar(member, true, palette))
+            .collect();
+        let more = online.len().saturating_sub(presence::STACK_SHOWN);
         Some(
             h_flex()
                 .id("presence-online-stack")
@@ -571,35 +576,7 @@ impl Workspace {
                         cx.notify();
                     }
                 }))
-                .children(
-                    online
-                        .iter()
-                        .take(presence::STACK_SHOWN)
-                        .enumerate()
-                        .map(|(index, member)| {
-                            let disc = avatar(member, true, palette);
-                            if index == 0 {
-                                return disc.into_any_element();
-                            }
-                            disc.shadow(stack_shadow(palette))
-                                .with_tween(
-                                    SharedString::from(format!("presence-stack-step-{index}")),
-                                    if spread { 1. } else { 0. },
-                                    tween,
-                                    |disc, value| disc.ml(px(stack_step(value))),
-                                )
-                                .into_any_element()
-                        }),
-                )
-                .when(online.len() > presence::STACK_SHOWN, |stack| {
-                    stack.child(
-                        div()
-                            .ml(px(4.))
-                            .text_size(px(11.))
-                            .text_color(palette.faint)
-                            .child(format!("+{}", online.len() - presence::STACK_SHOWN)),
-                    )
-                })
+                .child(disc_stack("presence-stack", discs, more, spread, palette))
                 .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
                 .into_any_element(),
         )
@@ -880,34 +857,10 @@ impl Workspace {
 pub(super) const SHOW_ONLINE: crate::settings_fields::AccountField =
     crate::settings_fields::AccountField("show-online");
 
-/// A stack avatar's disc. It has no ring: the opaque fills and their hues part one disc from the next.
-const STACK_DISC: f32 = 18.;
-/// How far a stacked disc covers the one before it, at rest.
-const STACK_OVERLAP: f32 = 5.;
-/// The gap between discs while the pointer is over the stack.
-const STACK_SPREAD: f32 = 4.;
-
-/// A disc's left margin at `value` of the spread: the overlap at 0, the gap at 1.
-fn stack_step(value: f32) -> f32 {
-    -STACK_OVERLAP + (STACK_OVERLAP + STACK_SPREAD) * value
-}
-
-/// The soft shadow a stacked disc casts to its left, onto the disc it covers. Two teammates can get the same colour,
-/// and without it their edge disappears. It is lighter on the light sidebar, where black reads stronger.
-fn stack_shadow(palette: Palette) -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: black().opacity(if palette.dark { 0.55 } else { 0.2 }),
-        offset: point(px(-1.), px(0.)),
-        blur_radius: px(3.),
-        spread_radius: px(0.),
-        inset: false,
-    }]
-}
-
-/// The stack spreads with the UI's open duration and closes quicker, as a menu does.
-fn stack_tween(spread: bool) -> motion::Tween {
-    motion::Tween::new(if spread { motion::UI } else { motion::UI_EXIT }, motion::ease_out)
-}
+// A stack avatar's disc has no ring: the opaque fills and their hues part one disc from the next (`disc_stack.rs`).
+use super::disc_stack::{STACK_DISC, disc_stack};
+#[cfg(test)]
+use super::disc_stack::{STACK_OVERLAP, STACK_SPREAD, stack_shadow, stack_step, stack_tween};
 
 /// The avatar's fill: its hue at 30% over the sidebar, opaque (`color-mix` in `.tp-avatar`). A translucent fill lets
 /// the avatar under it show through, so a stack reads as overlapping circles instead of discs laid on each other.
