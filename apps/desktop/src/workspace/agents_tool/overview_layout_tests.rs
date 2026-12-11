@@ -160,6 +160,36 @@ fn the_open_context_splits_what_fills_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn context_facts_show_the_reported_autocompact_limit(cx: &mut TestAppContext) {
+    let events: Vec<WbEvent> = serde_json::from_value(json!([
+        {"kind":"session", "nexusSessionId":null, "nativeId":null, "model":"claude-fable-5-2", "via":"subscription", "resumed":false},
+        {"kind":"user", "text":"/autocompact 400k"},
+        {"kind":"text", "id":"reply", "text":"Auto-compact window for Fable 5.2 set to 400k tokens", "parent":null},
+        {"kind":"turnEnd", "turnId":"turn", "status":"completed", "costUsd":null, "durationMs":1, "error":null}
+    ]))
+    .unwrap();
+    let (workspace, cx) = overview(events, cx);
+    workspace.update(cx, |workspace, cx| {
+        let state = workspace.side.agents.as_mut().unwrap();
+        state.compaction.push(&state.events);
+        state.autocompact = state
+            .compaction
+            .limit(SessionAgent::Claude, Some("anthropic/claude-fable-5.2"));
+        assert_eq!(state.autocompact, Some(400_000));
+        state.summary = Some(summary());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let head = cx.debug_bounds("agent-fact-Context").expect("the Context head");
+    cx.simulate_click(head.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("agents-autocompact-limit").is_some(),
+        "the reported 400K limit appears beside model capacity"
+    );
+}
+
+#[gpui_kit::test]
 fn the_open_session_leads_with_its_cost_and_offers_the_connection(cx: &mut TestAppContext) {
     let (workspace, cx) = overview(Vec::new(), cx);
     workspace.update(cx, |workspace, cx| {
