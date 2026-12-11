@@ -13,14 +13,12 @@
 //! - [`Grants`]: the credentials, one per agent run, scoped to the session, the organization and the sign-in.
 //! - [`relay`]: the client side, which the built-in server uses (`mcp::relay_to_app`).
 //! - [`Relayed`]: a call the background service (nexus-host's `app_relay`) passes to the app over its connection.
-//! - [`AppLinks`]: the session's connector link, which the socket's owner makes with its own key for a built-in server
-//!   on the agent's tools key that Gateway refused the link ([`crate::mcp_servers::AGENT_LINK_TOOLS`]).
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -338,94 +336,6 @@ impl Relayed {
     }
 }
 
-/// A call to Gateway with the key of the socket's owner (the app, or the background service): method, path and body.
-pub type LinkSend = Arc<dyn Fn(nexus_client::Method, &str, Option<Value>) -> nexus_client::Result<Value> + Send + Sync>;
-
-/// The longest label a run may give its link.
-const LINK_LABEL_MAX: usize = 120;
-
-/// The connector links the socket's owner made for its runs' built-in servers, one live link per run. A built-in server
-/// on the agent's tools key makes its own link; when Gateway refuses the tools key that link, it asks the socket
-/// ([`crate::mcp_servers::AGENT_LINK_TOOLS`]), and the owner makes the session link (`connectors.use` only,
-/// `nexus_client::agent_routes::session_link_body`) with its own key and answers only the link. The owner's key never
-/// reaches the agent. A run's new ask deletes its earlier link first; the run's end deletes its last one.
-#[derive(Default)]
-pub struct AppLinks {
-    send: OnceLock<LinkSend>,
-    /// The link's id, by run.
-    made: Mutex<HashMap<String, String>>,
-}
-
-impl AppLinks {
-    /// Makes and deletes the links with `send` from now on. Until then each ask is refused.
-    pub fn make_with(&self, send: LinkSend) {
-        let _ = self.send.set(send);
-    }
-
-    fn made(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
-        self.made.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// The answer to a granted [`crate::mcp_servers::AGENT_LINK_TOOLS`] call of the run `run`: `{ id, token }` of a new
-    /// session link labelled as `message` asks, or an error. The lock is held until Gateway answers, so one run never
-    /// holds two links.
-    pub fn answer(&self, run: &str, message: &Value) -> Value {
-        let failed =
-            |text: String| json!({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32000, "message": text}});
-        let Some(send) = self.send.get() else {
-            return failed("This Nexus app makes no connector links.".into());
-        };
-        let label: String = message["params"]["label"]
-            .as_str()
-            .unwrap_or("Nexus session")
-            .chars()
-            .take(LINK_LABEL_MAX)
-            .collect();
-        let mut made = self.made();
-        if let Some(earlier) = made.remove(run) {
-            let _ = send(nexus_client::Method::DELETE, &unlink_path(&earlier), None);
-        }
-        let body = nexus_client::agent_routes::session_link_body(&label);
-        match send(nexus_client::Method::POST, "/v1/agent-links", Some(body)) {
-            Ok(answer) => match nexus_client::agent_routes::session_link_of(&answer) {
-                Some((id, token)) => {
-                    made.insert(run.to_string(), id.clone());
-                    json!({"jsonrpc": "2.0", "id": message["id"], "result": {"id": id, "token": token}})
-                }
-                None => failed("Gateway made no agent link for this session".into()),
-            },
-            Err(error) => failed(error.to_string()),
-        }
-    }
-
-    /// The run `run` ended: its link is deleted, on a thread of its own.
-    pub fn end_run(&self, run: &str) {
-        let id = self.made().remove(run);
-        self.unlink(id.into_iter().collect());
-    }
-
-    /// Every run ended: each link is deleted, on a thread of its own.
-    pub fn clear(&self) {
-        let ids = self.made().drain().map(|(_, id)| id).collect();
-        self.unlink(ids);
-    }
-
-    fn unlink(&self, ids: Vec<String>) {
-        let Some(send) = self.send.get().cloned().filter(|_| !ids.is_empty()) else {
-            return;
-        };
-        std::thread::spawn(move || {
-            for id in ids {
-                let _ = send(nexus_client::Method::DELETE, &unlink_path(&id), None);
-            }
-        });
-    }
-}
-
-fn unlink_path(id: &str) -> String {
-    format!("/v1/agent-links/{}", nexus_client::url::enc(id))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -636,63 +546,6 @@ mod tests {
         assert_eq!(
             answer(&mut grants, &other, json!(LAUNCH_TOOLS))["error"]["message"],
             INVALID
-        );
-    }
-
-    /// A run's ask makes one session link with the owner's key and answers only the link; its next ask replaces it;
-    /// the run's end deletes it. Without the owner's key, the ask is refused.
-    #[test]
-    fn the_owner_makes_each_runs_connector_link_with_its_own_key() {
-        let seen: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
-        let links = AppLinks::default();
-        let ask = |run: &str| {
-            links.answer(
-                run,
-                &json!({"id": 5, "params": {"label": "Nexus for desktop session in app"}}),
-            )
-        };
-        assert!(ask("ns_1")["error"]["message"].is_string());
-        links.make_with({
-            let seen = seen.clone();
-            Arc::new(move |method, path, body| {
-                let mut seen = seen.lock().expect("seen");
-                seen.push((format!("{method} {path}"), body.unwrap_or_default()));
-                Ok(json!({"id": format!("agl_{}", seen.len()), "token": format!("nxo_{}", seen.len())}))
-            })
-        });
-        let first = ask("ns_1");
-        assert_eq!(
-            first,
-            json!({"jsonrpc": "2.0", "id": 5, "result": {"id": "agl_1", "token": "nxo_1"}})
-        );
-        let made = seen.lock().expect("seen")[0].clone();
-        assert_eq!(made.0, "POST /v1/agent-links");
-        assert_eq!(made.1["grant"], json!(["connectors.use"]));
-        assert_eq!(made.1["session"], true);
-        assert_eq!(made.1["label"], "Nexus for desktop session in app");
-        // A second ask of the same run deletes its earlier link first: one live link per run.
-        assert_eq!(ask("ns_1")["result"]["token"], "nxo_3");
-        assert_eq!(seen.lock().expect("seen")[1].0, "DELETE /v1/agent-links/agl_1");
-        links.end_run("ns_1");
-        links.end_run("ns_1");
-        let until = std::time::Instant::now() + Duration::from_secs(5);
-        while seen.lock().expect("seen").len() < 4 && std::time::Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let calls: Vec<String> = seen
-            .lock()
-            .expect("seen")
-            .iter()
-            .map(|(call, _)| call.clone())
-            .collect();
-        assert_eq!(
-            calls,
-            [
-                "POST /v1/agent-links",
-                "DELETE /v1/agent-links/agl_1",
-                "POST /v1/agent-links",
-                "DELETE /v1/agent-links/agl_3"
-            ]
         );
     }
 }

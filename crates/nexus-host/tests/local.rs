@@ -635,7 +635,7 @@ async fn launched(record: &Path) -> Value {
 async fn its_agents_reach_the_apps_tools_through_it() {
     use nexus_workbench::app_socket::{self, CALL_EVENT, REPLY_CALL, Relayed};
     use nexus_workbench::mcp_servers::{
-        AGENT_LINK_TOOLS, APP_ADDRESS_VAR, APP_LINKS_VAR, APP_TOKEN_VAR, PULL_REQUEST_TOOLS, REPLY_WAIT, TOKEN_VAR,
+        APP_ADDRESS_VAR, APP_TOKEN_VAR, PULL_REQUEST_TOOLS, REPLY_WAIT, TOKEN_VAR,
     };
 
     let root = common::root("svc-tools");
@@ -701,25 +701,11 @@ async fn its_agents_reach_the_apps_tools_through_it() {
         .unwrap_or_default()
         .to_string();
     assert!(!credential.is_empty() && credential != launch_token, "{launched}");
-    // Gateway offers the agent's tools key: the built-in server runs on it, never on the app's sign-in, and asks the
-    // service's socket for its connector link.
+    // Gateway offers the agent's tools key: the built-in server runs on it, never on the app's sign-in, and makes its
+    // own connector link with it.
     assert_eq!(launched["result"]["env"][TOKEN_VAR], "nxa_tools", "{launched}");
-    assert_eq!(launched["result"]["env"][APP_LINKS_VAR], "1", "{launched}");
+    assert!(launched["result"]["env"].get("NEXUS_MCP_APP_LINKS").is_none(), "{launched}");
     assert!(!launched.to_string().contains(APP_TOKEN), "{launched}");
-
-    // The service makes the link with its own key, without the app, and answers only the link.
-    let ask = json!({"token": credential, "tools": AGENT_LINK_TOOLS,
-                     "message": {"jsonrpc": "2.0", "id": 1, "method": "make", "params": {"label": "Nexus session"}}});
-    let link = tokio::task::spawn_blocking(move || app_socket::relay(&address, &ask, REPLY_WAIT))
-        .await
-        .unwrap_or_else(|e| panic!("{e}"))
-        .unwrap_or_else(|e| panic!("{e}"));
-    let link: Value = serde_json::from_str(link.trim()).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(link["result"], json!({"id": "agl_1", "token": "nxo_link"}), "{link}");
-    assert_eq!(
-        gateway.calls("POST /v1/agent-links "),
-        vec![format!("Bearer {APP_TOKEN}")]
-    );
 
     // The built-in server relays a pull request tool's call: the service passes it to the app, and the app's answer
     // comes back.
