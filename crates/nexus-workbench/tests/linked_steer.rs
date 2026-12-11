@@ -313,7 +313,16 @@ async fn queued_acp_message(agent: SessionAgent, name: &str) {
     let message_id = sent.message_id.expect("inbox message id");
     let events = s.workbench.events(&child.id, 0).expect("child events");
     assert!(turn_ends(&events).is_empty());
-    assert_eq!(users(&events), [("run ls".into(), None)]);
+    assert_eq!(
+        users(&events),
+        [(
+            "run ls".into(),
+            Some(Sender::Session {
+                thread_id: parent.id.clone(),
+                title: parent.title.clone(),
+            }),
+        )]
+    );
 
     s.workbench
         .approve(
