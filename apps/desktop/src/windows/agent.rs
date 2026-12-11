@@ -14,9 +14,11 @@ use std::sync::mpsc;
 
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui_kit::*;
-use nexus_workbench::app_actions::{WindowCall, window};
+use nexus_workbench::app_actions::{WindowCall, WindowCommand, window};
 use nexus_workbench::linked::OrchError;
 use serde_json::Value;
+
+use crate::workspace::AgentReply as Reply;
 
 type Answer = Result<Value, OrchError>;
 
@@ -36,17 +38,25 @@ pub(crate) fn install(cx: &mut App) {
     cx.spawn(async move |cx| {
         use futures::StreamExt;
         while let Some(Ask { call, reply }) = asks.next().await {
-            let answer = cx.update(|cx| answer(&call, cx));
-            if reply.send(answer).is_err() {
-                log::debug!("an agent's window command answered after its caller stopped waiting");
-            }
+            cx.update(|cx| answer(call, sender(reply), cx));
         }
     })
     .detach();
 }
 
-/// Runs `call` in a window and waits for its answer, up to `window::WAIT`. Never on the GPUI thread: it waits for it.
+/// Sends a window's answer back to the waiting caller, once.
+fn sender(reply: mpsc::Sender<Answer>) -> Reply {
+    Box::new(move |answer| {
+        if reply.send(answer).is_err() {
+            log::debug!("an agent's window command answered after its caller stopped waiting");
+        }
+    })
+}
+
+/// Runs `call` in a window and waits for its answer, up to the command's wait (`WindowCommand::wait`). Never on the
+/// GPUI thread: it waits for it.
 pub(crate) fn run(call: WindowCall) -> Answer {
+    let wait = call.command.wait();
     let (reply, answer) = mpsc::channel();
     let posted = ASKS
         .get()
@@ -55,20 +65,31 @@ pub(crate) fn run(call: WindowCall) -> Answer {
         return Err(window::unavailable());
     }
     answer
-        .recv_timeout(window::WAIT)
+        .recv_timeout(wait)
         .unwrap_or_else(|_| Err(window::unavailable()))
 }
 
-/// The window's answer to `call`, on the GPUI thread.
-fn answer(call: &WindowCall, cx: &mut App) -> Answer {
+/// The window's answer to `call`, on the GPUI thread. Most commands answer at once; a project create answers once the
+/// project is made (`workspace/agent_project_create.rs`).
+fn answer(call: WindowCall, reply: Reply, cx: &mut App) {
     let Some((handle, workspace)) = super::agent_target(&call.caller, cx) else {
-        return Err(window::unavailable());
+        return reply(Err(window::unavailable()));
     };
-    handle
-        .update(cx, |_, window, cx| {
-            workspace.update(cx, |workspace, cx| {
-                workspace.on_window_command(&call.command, window, cx)
-            })
+    // The reply goes into the window's update, which may not run: then the window is gone.
+    let slot = std::rc::Rc::new(std::cell::Cell::new(Some(reply)));
+    let inside = slot.clone();
+    let ran = handle.update(cx, |_, window, cx| {
+        let Some(reply) = inside.take() else { return };
+        workspace.update(cx, |workspace, cx| match call.command {
+            WindowCommand::CreateProject { name, repos, personal } => {
+                workspace.agent_create_project(name, repos, personal, reply, window, cx)
+            }
+            command => reply(workspace.on_window_command(&command, window, cx)),
         })
-        .unwrap_or_else(|_| Err(window::unavailable()))
+    });
+    if ran.is_err()
+        && let Some(reply) = slot.take()
+    {
+        reply(Err(window::unavailable()));
+    }
 }

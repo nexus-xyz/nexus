@@ -594,12 +594,13 @@ fn the_four_chips_show_and_a_folded_project_keeps_failed(cx: &mut TestAppContext
     }
     for selector in [
         "project-status-ready",
-        "project-status-needs-setup",
+        "project-status-not-checked",
         "project-status-verifying",
         "project-status-failed",
     ] {
         assert!(drawn(cx, selector), "{selector} draws");
     }
+    assert!(!drawn(cx, "project-status-needs-setup"), "nothing says a project needs setup");
     workspace.update(cx, |workspace, cx| {
         workspace
             .sidebar
@@ -630,6 +631,35 @@ fn the_four_chips_show_and_a_folded_project_keeps_failed(cx: &mut TestAppContext
         tip.as_ref(),
         "Setup version 5 failed at pnpm db:migrate. Cloud sessions use version 4. Click to open Setup."
     );
+}
+
+#[gpui_kit::test]
+fn a_project_with_no_setup_shows_no_chip(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    let list = json!({"data": [{"id": "fresh", "name": "Fresh", "role": "admin"}]});
+    gateway_with(&workspace, &backend, "acme", list, cx);
+    // Just made: nothing saved and never checked. Setup is optional, so nothing asks for it.
+    answer(&backend, &setup("fresh"), Ok(json!({"status": "unknown"})), cx);
+    for selector in [
+        "project-status-ready",
+        "project-status-not-checked",
+        "project-status-needs-setup",
+        "project-status-verifying",
+        "project-status-failed",
+    ] {
+        assert!(!drawn(cx, selector), "{selector} stays hidden");
+    }
+    let none = Setup {
+        status: Some(SetupStatus::Unknown),
+        ..Default::default()
+    };
+    assert!(!super::projects_mode::has_setup(&none));
+    let saved = Setup {
+        status: Some(SetupStatus::Unknown),
+        current_version: Some(1),
+        ..Default::default()
+    };
+    assert!(super::projects_mode::has_setup(&saved), "a saved setup not checked yet still shows");
 }
 
 #[gpui_kit::test]

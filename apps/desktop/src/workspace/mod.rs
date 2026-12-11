@@ -68,6 +68,10 @@ mod local_mode_tests;
 mod missing_dialog;
 mod missing_view;
 mod new_project;
+mod agent_project_create;
+#[cfg(test)]
+mod agent_project_create_tests;
+pub(crate) use agent_project_create::Reply as AgentReply;
 mod new_project_clone;
 #[cfg(test)]
 mod new_project_clone_tests;

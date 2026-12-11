@@ -57,6 +57,8 @@ pub(super) struct GroupsState {
     pub adding_in_menu: bool,
     /// The New project dialog, while open (`new_project.rs`).
     pub new_project: Option<(Entity<NewProjectDialog>, Subscription)>,
+    /// An agent's `project.create`, while New project makes it (`agent_project_create.rs`).
+    pub agent_create: Option<super::agent_project_create::AgentCreate>,
     /// The Import local projects sheet, while open (`project_import_run.rs`).
     pub import_sheet: Option<(Entity<ImportSheet>, Subscription)>,
     /// The organization's groups didn't read, so they show empty. No save runs until a read succeeds: a save would
@@ -92,6 +94,7 @@ impl Default for GroupsState {
             adding: None,
             adding_in_menu: false,
             new_project: None,
+            agent_create: None,
             import_sheet: None,
             unread: false,
         };
@@ -531,6 +534,8 @@ impl Workspace {
                     this.open_settings(SettingsSection::Page(*page), window, cx);
                 }
             }
+            // An agent's create follows the dialog: closed, or its folder added (`agent_project_create.rs`).
+            this.agent_create_step(window, cx);
             cx.notify();
         });
         self.groups.new_project = Some((dialog, subscription));
