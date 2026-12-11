@@ -796,6 +796,17 @@ impl Host for HeadlessHost {
         })
     }
 
+    fn agent_context(&self, _agent: SessionAgent) -> BoxFuture<'static, Option<String>> {
+        // On a cloud machine, the person's instructions and skills from their account (`crate::agent_context`); a
+        // host with no `cloud.json` asks nothing.
+        let data = self.data.clone();
+        Box::pin(async move {
+            let home = std::env::var_os("HOME").map(PathBuf::from)?;
+            let places = crate::provision::Places::new(data.clone(), home);
+            crate::agent_context::refresh(&data, places, now_ms()).await.notice()
+        })
+    }
+
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
         // A wake writes a fresh token: this launch uses it at once, not on the next heartbeat.
         self.reload_credentials();
@@ -1050,8 +1061,8 @@ impl Host for HeadlessHost {
             // On a cloud machine, the agent's `nexus` CLI and the built-in tools run on the agent's tools key where Gateway
             // offers one: the machine's own key otherwise. The built-in server still makes the session's connector link
             // with the machine's key, which it reads from the host's credentials (`nexus_client::machine_key`). With the
-            // app's tools (the app's service, a person's own server), the built-in server runs on it too, and this
-            // host's socket makes its connector link with this host's key (`app_relay::AppRelay::make_links_with`).
+            // app's tools (the app's service, a person's own server), the built-in server runs on it too, and the tools
+            // key makes its own connector link.
             let app_builtin = offers_tools && app_tools.as_ref().is_some_and(|tools| tools.relay.is_some());
             let tools = if (cloud_tools.is_some() && app_tools.is_none()) || app_builtin {
                 agent_tools_key_for(
@@ -1068,6 +1079,7 @@ impl Host for HeadlessHost {
                 secrets.remember(tools.as_deref());
             }
             let (tools_key, tools_token) = (tools.as_deref(), tools.as_deref().unwrap_or(&token));
+            let machine_client = &client;
             let (request, gateway, token, data, history_secrets) = (
                 &request,
                 gateway.as_str(),
@@ -1103,6 +1115,10 @@ impl Host for HeadlessHost {
                 // On a cloud machine, the project's secrets for the run, after the person's own files: theirs win.
                 project_secrets_into(data, agent, &mut env).await?;
                 files.nexus_cli(gateway, tools_token, &mut env);
+                // The skills this machine wrote for the session, recorded against its agent session.
+                if cloud {
+                    crate::agent_context::record_loads(machine_client, data, request.agent.as_str(), &session_id).await;
+                }
                 // The desktop app's service: the built-in Nexus server and Settings' servers, as the app's own agents get them.
                 let mut app_names = Vec::new();
                 let mut session_mcp = nexus_workbench::mcp_servers::SessionMcp::default();

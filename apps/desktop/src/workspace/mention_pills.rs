@@ -4,7 +4,7 @@
 //! The caret steps over a pill, Backspace and undo take it whole, and copy gives its text.
 //!
 //! `spans` finds the mentions in any text, so a draft, a queued message or a dictation restored into the composer gets
-//! its pills back (`content`), and a sent message draws them too (`display`). A pill's hover card lies on the window's
+//! its pills back (`content`), and a sent message draws them too, glyph and label (`display`, `shown_glyph`). A pill's hover card lies on the window's
 //! floating ground (`glass.rs`) at the menu fill, so it follows the Transparency setting as the menus do.
 
 use std::ops::Range;
@@ -183,20 +183,51 @@ pub(in crate::workspace) fn content(text: &str) -> InputContent {
     content
 }
 
-/// `text` as a sent message shows it: each mention replaced by its label, and where each label is now.
-pub(in crate::workspace) fn display(text: &str) -> (String, Vec<Range<usize>>) {
+/// A pill's inner edge in a sent message: a narrow space that does not break, so the fill clears the label as the
+/// composer's padding does.
+const SHOWN_EDGE: &str = "\u{202F}";
+/// The room a sent pill keeps for its glyph: two figure spaces (a digit's width each, about the icon and its gap),
+/// which do not break, so the glyph stays on its label's line.
+const SHOWN_GLYPH: &str = "\u{2007}\u{2007}";
+
+/// A mention as a sent message draws it: the whole pill, the room its glyph sits in, and what it names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::workspace) struct ShownPill {
+    pub range: Range<usize>,
+    pub glyph: Range<usize>,
+    pub mentioned: Mentioned,
+}
+
+/// `text` as a sent message shows it: each mention replaced by a pill of its label, with room for its glyph before
+/// the label, as the composer drew it; and where each pill is now.
+pub(in crate::workspace) fn display(text: &str) -> (String, Vec<ShownPill>) {
     let mut shown = String::with_capacity(text.len());
     let mut pills = Vec::new();
     let mut from = 0;
     for span in spans(text) {
         shown.push_str(&text[from..span.range.start]);
         let start = shown.len();
-        shown.push_str(&span.label);
-        pills.push(start..shown.len());
+        shown.push_str(SHOWN_EDGE);
+        let glyph_start = shown.len();
+        shown.push_str(SHOWN_GLYPH);
+        let glyph = glyph_start..shown.len();
+        // A pill is one unit, as in the composer: its label does not break at its spaces.
+        shown.push_str(&span.label.replace(' ', "\u{A0}"));
+        shown.push_str(SHOWN_EDGE);
+        pills.push(ShownPill {
+            range: start..shown.len(),
+            glyph,
+            mentioned: span.mentioned,
+        });
         from = span.range.end;
     }
     shown.push_str(&text[from..]);
     (shown, pills)
+}
+
+/// A sent pill's glyph: the composer's, a session's dot without its live state (the message is history).
+pub(in crate::workspace) fn shown_glyph(mentioned: &Mentioned, palette: Palette) -> AnyElement {
+    glyph(mentioned, None, palette)
 }
 
 /// The pill's glyph: a session's state dot, a file's type icon, a folder's icon.

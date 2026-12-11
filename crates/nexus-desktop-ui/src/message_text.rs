@@ -4,9 +4,9 @@
 use std::ops::Range;
 
 use gpui_kit::{
-    App, BorderStyle, Bounds, Corners, CursorStyle, Edges, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior,
-    Hsla, InspectorElementId, IntoElement, LayoutId, PaintQuad, Pixels, Point, SharedString, StyledText, Subscription,
-    Window, transparent_black,
+    AnyElement, App, AvailableSpace, BorderStyle, Bounds, Corners, CursorStyle, Edges, Element, ElementId,
+    GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, PaintQuad, Pixels, Point,
+    SharedString, StyledText, Subscription, Window, transparent_black,
 };
 
 use crate::i18n::tr;
@@ -23,6 +23,8 @@ pub struct MessageText {
     /// Mentions drawn as pills: their ranges and the pills' fill.
     pills: Vec<Range<usize>>,
     pill_fill: Option<Hsla>,
+    /// Each pill's glyph, centered in the room the text keeps for it, and whether this frame placed it.
+    glyphs: Vec<(Range<usize>, AnyElement, bool)>,
 }
 
 impl MessageText {
@@ -35,6 +37,7 @@ impl MessageText {
             text,
             pills: Vec::new(),
             pill_fill: None,
+            glyphs: Vec::new(),
         }
     }
 
@@ -43,18 +46,43 @@ impl MessageText {
         self
     }
 
-    /// Draw `ranges` (a sent message's mention labels) as pills: medium weight on a rounded `fill`, as the composer
-    /// draws them.
+    /// Draw `ranges` (a sent message's mentions) as pills on a rounded `fill`, as the composer draws them.
     pub fn with_pills(mut self, ranges: Vec<Range<usize>>, fill: Hsla) -> Self {
-        let weight = HighlightStyle {
-            font_weight: Some(gpui_kit::FontWeight::MEDIUM),
-            ..Default::default()
-        };
-        self.styled_text =
-            StyledText::new(self.text.clone()).with_highlights(ranges.iter().map(|range| (range.clone(), weight)));
         self.pills = ranges;
         self.pill_fill = Some(fill);
         self
+    }
+
+    /// Draw each element (a pill's file, folder or session glyph) centered in its range of the text, the blank room a
+    /// pill keeps before its label, on that range's line.
+    pub fn with_pill_glyphs(mut self, glyphs: Vec<(Range<usize>, AnyElement)>) -> Self {
+        self.glyphs = glyphs.into_iter().map(|(range, glyph)| (range, glyph, false)).collect();
+        self
+    }
+
+    fn place_glyphs(&mut self, window: &mut Window, cx: &mut App) {
+        let layout = self.styled_text.layout().clone();
+        let line_height = layout.line_height();
+        for (range, glyph, placed) in &mut self.glyphs {
+            let (Some(start), Some(end)) = (
+                layout.position_for_index(range.start),
+                layout.position_for_index(range.end),
+            ) else {
+                continue;
+            };
+            let size = glyph.layout_as_root(
+                gpui_kit::size(AvailableSpace::MinContent, AvailableSpace::MinContent),
+                window,
+                cx,
+            );
+            let room = if end.y == start.y { end.x - start.x } else { size.width };
+            let origin = Point::new(
+                start.x + (room - size.width) / 2.,
+                start.y + (line_height - size.height) / 2.,
+            );
+            glyph.prepaint_at(origin, window, cx);
+            *placed = true;
+        }
     }
 
     fn paint_pill(layout: &gpui_kit::TextLayout, range: Range<usize>, fill: Hsla, window: &mut Window) {
@@ -64,12 +92,13 @@ impl MessageText {
         ) else {
             return;
         };
-        // A little wider than the label so it does not touch the words beside it, and a little shorter than the line.
+        // The pill's range carries its own inner padding; a little wider still so the fill reads as a pill, and a
+        // little shorter than the line.
         let pad = Edges {
             top: gpui_kit::px(-1.),
             bottom: gpui_kit::px(-1.),
-            left: gpui_kit::px(4.),
-            right: gpui_kit::px(4.),
+            left: gpui_kit::px(2.),
+            right: gpui_kit::px(2.),
         };
         for bounds in selection_quad_bounds(start, end, layout.bounds(), layout.line_height()) {
             window.paint_quad(PaintQuad {
@@ -190,6 +219,7 @@ impl Element for MessageText {
             .with_text_bounds(vec![bounds])
             .with_rendered_element(handle, window, cx);
         handle.register(registration, window, cx);
+        self.place_glyphs(window, cx);
         hitbox
     }
 
@@ -209,6 +239,11 @@ impl Element for MessageText {
         if let Some(fill) = self.pill_fill {
             for range in &self.pills {
                 Self::paint_pill(&layout, range.clone(), fill, window);
+            }
+        }
+        for (_, glyph, placed) in &mut self.glyphs {
+            if *placed {
+                glyph.paint(window, cx);
             }
         }
         let color = gpui_kit::component::Theme::global(cx).selection;

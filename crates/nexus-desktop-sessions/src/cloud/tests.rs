@@ -1045,11 +1045,27 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
 #[test]
 fn the_setup_the_repositories_and_the_endings_read_as_in_the_nexus_app() {
     assert_eq!(
-        words::missing(SessionAgent::Claude, false, true),
+        words::missing(
+            SessionAgent::Claude,
+            words::Start {
+                via: Via::Subscription,
+                repository: true
+            },
+            false,
+            true
+        ),
         vec![words::Check::Claude]
     );
     assert_eq!(
-        words::missing(SessionAgent::Codex, false, false),
+        words::missing(
+            SessionAgent::Codex,
+            words::Start {
+                via: Via::Nexus,
+                repository: true
+            },
+            false,
+            false
+        ),
         vec![words::Check::Github]
     );
     assert!(words::plan_refused(SessionAgent::Codex, Via::Subscription));
@@ -1058,7 +1074,18 @@ fn the_setup_the_repositories_and_the_endings_read_as_in_the_nexus_app() {
     for via in [Via::Subscription, Via::Nexus] {
         assert!(words::plan_refused(SessionAgent::Antigravity, via), "{via:?}");
     }
-    assert_eq!(words::missing(SessionAgent::Antigravity, false, false), vec![]);
+    assert_eq!(
+        words::missing(
+            SessionAgent::Antigravity,
+            words::Start {
+                via: Via::Nexus,
+                repository: false
+            },
+            false,
+            false
+        ),
+        vec![]
+    );
     let line = |agent, via| words::plan_refused_line(agent, via).unwrap_or_default();
     assert!(line(SessionAgent::Antigravity, Via::Subscription).starts_with("Antigravity doesn't run on Cloud."));
     assert!(line(SessionAgent::Codex, Via::Subscription).starts_with("Codex on Cloud runs on Team API."));
@@ -1117,6 +1144,46 @@ fn the_setup_the_repositories_and_the_endings_read_as_in_the_nexus_app() {
     assert_eq!(
         words::token_warning(Some(0), 340 * 86_400_000).as_deref(),
         Some("Expires in 25 days, make a new one.")
+    );
+}
+
+/// The setup card asks only for the sign-ins this start needs: Claude when the person's own plan sends its token to the
+/// machine, GitHub when the start has a repository.
+#[test]
+fn the_setup_asks_only_for_the_sign_ins_this_start_needs() {
+    let start = |via, repository| words::Start { via, repository };
+    let claude = SessionAgent::Claude;
+    // Nexus credits pay on the machine: it gets no plan sign-in, so no Claude step, whatever this computer saved.
+    assert_eq!(words::missing(claude, start(Via::Nexus, true), false, true), vec![]);
+    assert_eq!(words::missing(claude, start(Via::Nexus, false), false, false), vec![]);
+    // A repository start without GitHub still asks for GitHub.
+    assert_eq!(
+        words::missing(claude, start(Via::Nexus, true), false, false),
+        vec![words::Check::Github]
+    );
+    // The person's own plan sends the Claude token, so the step shows while this computer has none.
+    assert_eq!(
+        words::missing(claude, start(Via::Subscription, false), false, true),
+        vec![words::Check::Claude]
+    );
+    // No repository: no GitHub step, and once the token is saved the plan start needs nothing more.
+    assert_eq!(
+        words::missing(claude, start(Via::Subscription, false), true, false),
+        vec![]
+    );
+    // GitHub only when the start has a repository, and only while this computer has no GitHub sign-in.
+    assert_eq!(
+        words::missing(claude, start(Via::Subscription, true), true, false),
+        vec![words::Check::Github]
+    );
+    assert_eq!(
+        words::missing(claude, start(Via::Subscription, true), true, true),
+        vec![]
+    );
+    // Nexus's own agent sends no plan sign-in to the machine: no Claude step, on either route.
+    assert_eq!(
+        words::missing(SessionAgent::Nexus, start(Via::Subscription, true), false, false),
+        vec![words::Check::Github]
     );
 }
 

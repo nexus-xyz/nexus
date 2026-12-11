@@ -587,10 +587,7 @@ fn deny_reason_is_not_the_adapters_to_send() {
     let ended =
         acp.read(&json!({ "jsonrpc": "2.0", "id": prompt["id"], "result": { "stopReason": "end_turn" } }).to_string());
     assert!(methods(&ended).is_empty(), "{ended:?}");
-    assert!(
-        !ended.iter().any(|out| matches!(out, Out::TurnQueued { .. })),
-        "{ended:?}"
-    );
+    assert!(!ended.iter().any(|out| matches!(out, Out::TurnQueued(_))), "{ended:?}");
 }
 
 #[test]
@@ -610,7 +607,7 @@ fn messages_wait_for_the_conversation_and_for_the_turn_under_way() {
             text: "two".into(),
             images: Vec::new()
         }),
-        [Out::TurnQueued { person: true }]
+        [Out::TurnQueued(crate::driver::QueuedTurn::Person)]
     );
     let out = opened(&mut acp);
     let prompt = sent(&out).pop().unwrap_or_default();
@@ -688,8 +685,14 @@ fn a_steer_during_a_turn_reserves_a_turn_for_its_sender() {
         })
         .is_empty()
     );
-    assert_eq!(acp.say(steer("a notice", false)), [Out::TurnQueued { person: false }]);
-    assert_eq!(acp.say(steer("the person's", true)), [Out::TurnQueued { person: true }]);
+    assert_eq!(
+        acp.say(steer("a notice", false)),
+        [Out::TurnQueued(crate::driver::QueuedTurn::Notice("a notice".into()))]
+    );
+    assert_eq!(
+        acp.say(steer("the person's", true)),
+        [Out::TurnQueued(crate::driver::QueuedTurn::Person)]
+    );
 }
 
 /// Stop before agy opened the conversation ends that turn; the message queued behind it is the next turn.
@@ -701,7 +704,10 @@ fn interrupt_before_the_conversation_opens_keeps_the_queued_message() {
         images: Vec::new(),
     };
     assert!(acp.say(say("one")).is_empty());
-    assert_eq!(acp.say(say("two")), [Out::TurnQueued { person: true }]);
+    assert_eq!(
+        acp.say(say("two")),
+        [Out::TurnQueued(crate::driver::QueuedTurn::Person)]
+    );
     let stopped = acp.say(Say::Interrupt { request: "stop".into() });
     assert!(
         matches!(&stopped[..], [Out::Result { interrupted: true, .. }, Out::Ack { .. }]),
@@ -869,10 +875,7 @@ fn own_turn_denial_frees_its_call() {
     assert_eq!(acp.quiet_after(), Some(OWN_TURN_QUIET));
     let ended = acp.quiet();
     assert!(ended.iter().any(|out| matches!(out, Out::Result { .. })), "{ended:?}");
-    assert!(
-        !ended.iter().any(|out| matches!(out, Out::TurnQueued { .. })),
-        "{ended:?}"
-    );
+    assert!(!ended.iter().any(|out| matches!(out, Out::TurnQueued(_))), "{ended:?}");
     assert!(methods(&ended).is_empty(), "{ended:?}");
     assert_eq!(acp.quiet_after(), None);
 }
@@ -1892,7 +1895,7 @@ fn antigravity_composer_steer_keeps_its_queued_turn() {
             images: Vec::new(),
             person: true
         }),
-        [Out::TurnQueued { person: true }]
+        [Out::TurnQueued(crate::driver::QueuedTurn::Person)]
     );
     let finished = prompt_reply(&mut acp, &first[0], "end_turn");
     assert!(finished.iter().any(|out| matches!(out, Out::Result { .. })));

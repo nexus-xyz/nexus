@@ -289,11 +289,6 @@ impl AgentAccess {
                 .to_string();
             return (Payer::Plan, format!("{plan} plan"));
         }
-        // An agent on its configured provider reaches Gateway through the provider Nexus injects at launch
-        // (OpenCode's `nexus`), so the organization's budget pays. Gateway's answer lists no Gateway route for it.
-        if agent.configured_provider().is_some() {
-            return (Payer::Credits, "Credits".into());
-        }
         let gateway = nexus_client::agent_setup::route_of(&entry, Route::Gateway);
         match gateway.and_then(|view| view["access"].as_str()) {
             Some("byok") => (
@@ -867,17 +862,6 @@ impl CodeRunner {
             loops.browser.clone(),
         ) {
             Ok(socket) => {
-                // A built-in server on the agent's tools key that Gateway refused its own connector link asks the socket for
-                // it: made with this app's sign-in, which never reaches the agent.
-                let (signed_in, links) = (Arc::downgrade(&host), runtime.clone());
-                socket.make_links_with(Arc::new(move |method, path, body| {
-                    let client = signed_in.upgrade().and_then(|host| host.client()).ok_or_else(|| {
-                        nexus_client::Error::from(nexus_client::Transport::Other(
-                            "Nexus for desktop is not signed in.".into(),
-                        ))
-                    })?;
-                    links.block_on(client.call(method, path, body))
-                }));
                 let socket = Arc::new(socket);
                 let _ = host.app.set(socket.clone());
                 Some(socket)
@@ -2693,8 +2677,8 @@ impl Host for GpuiHost {
                     now_ms: crate::code::now_ms(),
                 }
             });
-            // The built-in server runs on the agent's tools key where Gateway offers one and this app's socket makes its
-            // connector link (`app_socket.rs`): the sign-in otherwise.
+            // The built-in server runs on the agent's tools key where Gateway offers one and this app's socket serves the
+            // run (`app_socket.rs`): the sign-in otherwise. The tools key makes the session's connector link itself.
             let tools = if offers_tools && app.is_some() {
                 nexus_workbench::agent_launch::agent_tools_key(&client, request.agent).await?
             } else {
@@ -2732,7 +2716,7 @@ impl Host for GpuiHost {
                     let mut values = crate::mcp::values(&servers);
                     let mut app_servers = nexus_workbench::mcp_servers::AppServers::default();
                     // Nexus's own tools, unless Settings has a server named nexus: on the agent's tools key while this app's
-                    // socket makes its connector link, under this app's sign-in otherwise.
+                    // socket serves the run, under this app's sign-in otherwise. The tools key makes its own connector link.
                     let sign_in = nexus_workbench::session_choice::sign_in_identity(token);
                     let app_grant = app
                         .as_ref()
@@ -2751,9 +2735,6 @@ impl Host for GpuiHost {
                         // Its pull request tools and `request_secret` reach this run over the app's socket (`app_socket.rs`).
                         if let Some((address, app_token)) = &app_grant {
                             crate::mcp::with_app_tools(&mut server, &mut own, &address.to_string(), app_token);
-                            if on_tools_key.is_some() {
-                                nexus_workbench::mcp_servers::with_app_links(&mut server, &mut own);
-                            }
                         }
                         nexus_workbench::mcp_servers::with_shared_memory(
                             &mut server,
@@ -3635,26 +3616,46 @@ pub mod tests {
         assert_eq!(subscription_check(None).await, Ok(false));
     }
 
-    /// Production's answer lists no OpenCode row, so the built-in entry marks its Gateway route unavailable. OpenCode
-    /// still runs on the budget through the provider Nexus injects, so the budget pays, never "no key yet".
+    /// Gateway's answer names who pays for OpenCode on its Gateway route: an own key (`byok`) is the organization's
+    /// key. A route that is not available has no payer, and the app does not guess one.
     #[test]
-    fn the_budget_pays_for_opencode_on_gateway_with_no_opencode_row_in_the_answer() {
-        let access = AgentAccess {
+    fn opencode_on_gateway_takes_its_payer_from_the_answer() {
+        let access = |gateway: serde_json::Value| AgentAccess {
+            subscriptions: true,
+            answer: Some(serde_json::json!({
+                "agentSubscriptions": true,
+                "agents": [{ "agent": "opencode", "routes": [gateway] }],
+            })),
+        };
+        let byok = access(serde_json::json!({ "route": "gateway", "access": "byok", "available": true }));
+        assert_eq!(
+            byok.payer(SessionAgent::Opencode, Via::Nexus, "Acme"),
+            (Payer::Key, "Acme key".into())
+        );
+        assert_eq!(
+            byok.payer(SessionAgent::Opencode, Via::Subscription, "Acme").0,
+            Payer::Plan
+        );
+        let nexus = access(serde_json::json!({ "route": "gateway", "access": "nexus", "available": true }));
+        assert_eq!(
+            nexus.payer(SessionAgent::Opencode, Via::Nexus, "Acme").0,
+            Payer::Credits
+        );
+        let no_key = access(serde_json::json!({ "route": "gateway", "access": null, "available": false }));
+        assert_eq!(no_key.payer(SessionAgent::Opencode, Via::Nexus, "Acme").0, Payer::None);
+        // An older Gateway lists no OpenCode row: the built-in entry has no Gateway route, so nobody pays there.
+        let no_row = AgentAccess {
             subscriptions: true,
             answer: Some(serde_json::json!({ "agentSubscriptions": true, "agents": [] })),
         };
+        assert_eq!(no_row.payer(SessionAgent::Opencode, Via::Nexus, "Acme").0, Payer::None);
+        let unread = AgentAccess {
+            subscriptions: true,
+            answer: None,
+        };
         assert_eq!(
-            access.payer(SessionAgent::Opencode, Via::Nexus, "Acme").0,
-            Payer::Credits
-        );
-        assert_eq!(
-            access.payer(SessionAgent::Opencode, Via::Subscription, "Acme").0,
-            Payer::Plan
-        );
-        assert_eq!(
-            access.payer(SessionAgent::Antigravity, Via::Nexus, "Acme").0,
-            Payer::None,
-            "an agent with no Gateway route still has no payer there"
+            unread.payer(SessionAgent::Opencode, Via::Nexus, "Acme").0,
+            Payer::Checking
         );
     }
 
