@@ -1314,9 +1314,9 @@ async fn the_notes_copy_reaches_the_machine_before_the_session() {
     assert_eq!(host.threads.len(), 1);
 }
 
-/// A start with no copy (shared memory or the project's Memory off) sends none.
+/// A start with no copy (shared memory or the project's Memory off) sends an empty one, which keeps no note.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_start_with_no_copy_sends_none() {
+async fn a_start_with_no_copy_sends_an_empty_one() {
     let dir = Scratch::new("no-memory");
     let (_boat, gateway) = rig().await;
     let (machines, env, cloud, host) = device(dir.path(), &gateway, LAPTOP);
@@ -1324,6 +1324,56 @@ async fn a_start_with_no_copy_sends_none() {
     let made = start_session(&machines, &cloud, &settings, &start(SESSION_2)).await;
     assert_eq!(made.as_deref(), Ok(SESSION_2));
     let host = host.host.lock().expect("the host");
-    assert!(host.memory.is_empty(), "no copy, no call");
+    assert_eq!(host.memory.len(), 1);
+    assert_eq!(host.memory[0].0["notes"], serde_json::json!([]), "an empty copy");
+    assert_eq!(host.memory[0].1, 0, "the copy comes before the session");
+    assert_eq!(host.threads.len(), 1);
+}
+
+/// A retry on the same machine with memory now off clears the copy the first attempt left there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_retry_with_memory_off_clears_the_earlier_copy() {
+    let dir = Scratch::new("memory-retry");
+    let (_boat, gateway) = rig().await;
+    let (machines, env, cloud, host) = device(dir.path(), &gateway, LAPTOP);
+    let settings = move || env.settings();
+
+    let copy: nexus_agent_memory::CloudNotes = serde_json::from_value(serde_json::json!({
+        "notes": [{
+            "id": "6f1c1a52-6d8e-4a8e-9c0a-2b7f5d1e3a10",
+            "scope": "shared",
+            "source": { "kind": "person" },
+            "created_at": 1,
+            "text": "Run the tests with just test",
+        }],
+        "leftOut": 0,
+    }))
+    .expect("a copy");
+    let mut first = start(SESSION_1);
+    first.memory = Some(copy);
+    let made = start_session(&machines, &cloud, &settings, &first).await;
+    assert_eq!(made.as_deref(), Ok(SESSION_1));
+
+    // The same request on the same machine, with memory off now.
+    let again = start_session(&machines, &cloud, &settings, &start(SESSION_1)).await;
+    assert_eq!(again.as_deref(), Ok(SESSION_1));
+    let host = host.host.lock().expect("the host");
+    assert_eq!(host.memory.len(), 2);
+    assert_eq!(host.memory[0].0["notes"].as_array().map(Vec::len), Some(1));
+    assert_eq!(host.memory[1].0["notes"], serde_json::json!([]), "the retry clears it");
+}
+
+/// A host that refuses the notes copy does not stop the start: the session goes on without notes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_notes_copy_does_not_stop_the_start() {
+    let dir = Scratch::new("memory-refused");
+    let (_boat, gateway) = rig().await;
+    let (machines, env, cloud, host) = device(dir.path(), &gateway, LAPTOP);
+    let settings = move || env.settings();
+    host.host.lock().expect("the host").refuse_memory = true;
+    let made = start_session(&machines, &cloud, &settings, &start(SESSION_2)).await;
+    assert_eq!(made.as_deref(), Ok(SESSION_2));
+    let host = host.host.lock().expect("the host");
+    assert!(host.memory.is_empty(), "the host took no copy");
     assert_eq!(host.threads.len(), 1);
 }
