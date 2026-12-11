@@ -745,11 +745,11 @@ fn read_in<'a>(kept: &[&'a StoredEvent]) -> Vec<(i64, &'a str)> {
             }
         }
     }
-    // A protocol can answer a steer after the next turn starts.
-    let removed: HashSet<_> = kept
+    // A protocol can acknowledge a linked steer after the next turn starts. A linked carrier never opens a turn.
+    let steered: HashSet<_> = kept
         .iter()
         .filter_map(|stored| match stored.event {
-            WbEvent::QueueSteer { seq } | WbEvent::QueueCancel { seq } => Some(seq),
+            WbEvent::QueueSteer { seq } => Some(seq),
             _ => None,
         })
         .collect();
@@ -764,12 +764,13 @@ fn read_in<'a>(kept: &[&'a StoredEvent]) -> Vec<(i64, &'a str)> {
     for stored in kept {
         match &stored.event {
             // A batch that rode with the person's message is said with it, in its turn.
-            WbEvent::User { .. } if !rider.contains_key(&stored.seq) && !removed.contains(&stored.seq) => {
-                line.push_back(stored.seq);
-            }
+            WbEvent::User { from: Some(_), .. } if steered.contains(&stored.seq) => {}
+            WbEvent::User { .. } if !rider.contains_key(&stored.seq) => line.push_back(stored.seq),
             WbEvent::QueueCancel { seq } => {
+                line.retain(|message| message != seq);
                 taken_back.insert(*seq);
             }
+            WbEvent::QueueSteer { seq } => line.retain(|message| message != seq),
             WbEvent::QueueEdit { seq, .. } => {
                 taken_back.insert(*seq);
             }
@@ -2989,6 +2990,30 @@ mod tests {
             at(6, turn(None)),
             at(7, WbEvent::QueueSteer { seq: 3 }),
             at(8, turn(Some(TurnStatus::Completed))),
+        ];
+        assert_eq!(sessions(&log), [("t_a".to_string(), 9)]);
+    }
+
+    #[test]
+    fn linked_results_replay_preserves_queue_moves_before_a_cancellation() {
+        let log = [
+            at(1, user("Original prompt", None)),
+            at(2, turn(None)),
+            at(3, user("First queued prompt", None)),
+            at(4, user("Second queued prompt", None)),
+            at(5, batch(9)),
+            at(6, user("Prompt carrying results", None)),
+            at(
+                7,
+                WbEvent::QueueMove {
+                    seq: 6,
+                    before: Some(3),
+                },
+            ),
+            at(8, WbEvent::QueueCancel { seq: 3 }),
+            at(9, turn(Some(TurnStatus::Completed))),
+            at(10, turn(None)),
+            at(11, turn(Some(TurnStatus::Completed))),
         ];
         assert_eq!(sessions(&log), [("t_a".to_string(), 9)]);
     }
