@@ -186,6 +186,8 @@ impl SessionVoice {
         let Some(call) = self.call.as_mut().filter(|call| call.place.is(session)) else {
             return;
         };
+        // The agent's step, for "status" and spoken progress notes (`voice/notes.rs`).
+        call.pane.update(cx, |pane, cx| pane.session_moved(blocks, cx));
         let Some(relay) = call.relay.as_mut() else { return };
         let turn = relay.turn;
         let Some(answer) = relay.follow(blocks, streaming) else {
@@ -325,6 +327,11 @@ pub(super) fn start(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Wo
     let speaker = gateway.voice();
     let senses: Rc<dyn crate::voice::pane::Senses> = Rc::new(gateway);
     start_with(ws, senses, speaker, window, cx);
+    // Settings › App's "Spoken progress notes": a small settings file, read once as the call opens.
+    let notes = crate::desktop_settings::load().speaks_progress_notes();
+    if let Some(pane) = open_pane(ws, cx) {
+        pane.update(cx, |pane, _| pane.speak_progress_notes(notes));
+    }
 }
 
 /// [`start`] with its senses and voice given, for the tests.

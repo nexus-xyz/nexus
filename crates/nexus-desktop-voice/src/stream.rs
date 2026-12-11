@@ -4,7 +4,8 @@
 //!
 //! A relayed turn reads its place's answer as it grows ([`Answer`]): the agent's prose only, never its tools, their
 //! output or its thinking. Code and tables are said as where they are. A relayed answer is said within a budget, as a
-//! brief: once it is spent the voice stops, and when the turn ends it says once where the rest is.
+//! brief: once it is spent the voice stops, and when the turn ends it says once where the rest is. What the brief left
+//! out is kept, as the voice would say it, for "say more" (`notes.rs`).
 
 use super::call::VoiceReply;
 use super::sentences::{Splitter, spoken_in};
@@ -50,6 +51,8 @@ pub struct AnswerStream {
     said: String,
     /// Prose came past the budget, and was not said.
     left_out: bool,
+    /// The sentences past the budget, as the voice says them.
+    rest: Vec<String>,
 }
 
 /// What one piece of a relayed answer gives the call.
@@ -86,6 +89,7 @@ impl AnswerStream {
             seen: String::new(),
             said: String::new(),
             left_out: false,
+            rest: Vec::new(),
         }
     }
 
@@ -124,6 +128,11 @@ impl AnswerStream {
     #[cfg(test)]
     pub fn said(&self) -> &str {
         &self.said
+    }
+
+    /// The sentences the budget left out, once: what "say more" says.
+    pub fn take_rest(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.rest)
     }
 
     /// The line that says where the rest is, when the budget left prose out.
@@ -187,12 +196,13 @@ impl AnswerStream {
     }
 
     /// The sentence if the budget has room for it: a first sentence too long alone is cut short. Past the budget,
-    /// nothing more is said.
+    /// nothing more is said, and what is left out is kept.
     fn fit(&mut self, sentence: String) -> Option<String> {
         let Some(budget) = self.budget else {
             return Some(sentence);
         };
         if self.left_out {
+            self.rest.push(sentence);
             return None;
         }
         let used = self.said.chars().count();
@@ -201,8 +211,27 @@ impl AnswerStream {
             return Some(sentence);
         }
         self.left_out = true;
-        (used == 0).then(|| clip(&sentence, budget))
+        if used > 0 {
+            self.rest.push(sentence);
+            return None;
+        }
+        let head = clip(&sentence, budget);
+        let tail = after_cut(&sentence, budget);
+        if !tail.is_empty() {
+            self.rest.push(tail.to_string());
+        }
+        Some(head)
     }
+}
+
+/// What [`clip`] leaves out of `sentence`, from the start of the word it cut.
+fn after_cut(sentence: &str, budget: usize) -> &str {
+    let cut = sentence
+        .char_indices()
+        .nth(budget.saturating_sub(1))
+        .map_or(sentence.len(), |(at, _)| at);
+    let start = sentence[..cut].rfind(char::is_whitespace).map_or(0, |space| space + 1);
+    sentence[start..].trim()
 }
 
 #[cfg(test)]

@@ -17,9 +17,12 @@
 //!   falls back on. `latency.rs`: how long a turn waits for its first sound, for the debug log.
 //! - `pane.rs`: the pane, which runs the call. `summary.rs`: the card in the thread.
 //! - `stream.rs`: an answer said as it streams, the Assistant's and every relayed turn's: one cut, one budget.
+//! - `notes.rs`: what a relayed call says besides the answers: the rest of a brief on "say more" (`asides.rs`), the
+//!   agent's step on "status", and spoken progress notes (`progress.rs`, `call_notes.rs`).
 //! - `relay.rs`: a Code session's call: each spoken turn goes to the session's agent, and its answer is said as it
 //!   streams. A side chat's call relays the same way. `chat_relay.rs`: the main chat's and the panel's.
 
+mod asides;
 mod ask;
 pub mod call;
 pub mod chat_relay;
@@ -32,7 +35,9 @@ mod latency;
 mod mark;
 mod microphone;
 pub mod motion;
+mod notes;
 pub mod pane;
+pub mod progress;
 pub mod relay;
 pub mod reveal;
 mod sentences;

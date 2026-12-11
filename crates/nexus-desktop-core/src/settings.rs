@@ -179,6 +179,10 @@ pub struct Settings {
     /// On unless the person turned it off (Settings › App, `opens_chat_bar`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_bar: Option<bool>,
+    /// "Spoken progress notes" (GPUI app, Settings › App): in a voice call on a Code session, Nexus says a short note
+    /// when the agent reaches a milestone. Off unless the person turned it on (`speaks_progress_notes`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_progress_notes: Option<bool>,
     /// The limits on subsessions ([`OrchestrationLimits`]): off unless the block says `limitsOn`. A block that does not
     /// read is no block, so no limit ([`lenient_limits`]).
     #[serde(
@@ -393,6 +397,11 @@ impl Settings {
     /// The Mac chat bar (Settings › App): on unless the person turned it off.
     pub fn opens_chat_bar(&self) -> bool {
         self.chat_bar.unwrap_or(true)
+    }
+
+    /// "Spoken progress notes" (Settings › App): off unless the person turned it on.
+    pub fn speaks_progress_notes(&self) -> bool {
+        self.voice_progress_notes.unwrap_or(false)
     }
 
     /// "Archive merged sessions" (Settings › Code): off unless the person turned it on.
@@ -1677,6 +1686,14 @@ mod tests {
         assert!(settings.opens_chat_bar(), "on by default");
         let off: Settings = serde_json::from_str(r#"{"chatBar":false}"#).expect("the setting reads");
         assert!(!off.opens_chat_bar());
+    }
+
+    #[test]
+    fn spoken_progress_notes_are_off_unless_turned_on() {
+        let settings: Settings = serde_json::from_str("{}").expect("empty settings read");
+        assert!(!settings.speaks_progress_notes(), "off by default");
+        let on: Settings = serde_json::from_str(r#"{"voiceProgressNotes":true}"#).expect("the setting reads");
+        assert!(on.speaks_progress_notes());
     }
 
     #[test]

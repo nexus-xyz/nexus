@@ -575,3 +575,6 @@ fn a_streamed_answer_is_said_sentence_by_sentence_and_captioned_as_it_is_said(cx
         "once said, all of it shows"
     );
 }
+
+#[path = "pane_notes_tests.rs"]
+mod notes;
