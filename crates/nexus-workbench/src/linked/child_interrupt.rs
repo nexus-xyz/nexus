@@ -68,6 +68,14 @@ pub(crate) fn interrupt_released(workbench: &Workbench, thread_id: &str, live: &
             if !matches!(&state.interrupt_after_release, Some(InterruptSource::Child(armed)) if armed == id) {
                 return false;
             }
+            // A previous prompt can finish while its sender is still draining the line.
+            if state
+                .turns
+                .front()
+                .is_some_and(|turn| turn.id == id && turn.phase == TurnPhase::Waiting)
+            {
+                return false;
+            }
             state.interrupt_after_release = None;
             request_active_interrupt(workbench, thread_id, state, id)
         },

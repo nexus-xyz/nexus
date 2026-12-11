@@ -141,6 +141,9 @@ async fn a_checkpoint_held_prompt_goes_out_before_its_interrupt() {
     let target = ChildTurn::capture(live.clone()).expect("capture waiting turn");
     assert!(target.interrupt(&wb, "child"));
     assert!(matches!(input.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+    // The prior prompt's sender can reach its release check after this turn takes the front.
+    interrupt_released(&wb, "child", &live, "turn_before");
+    assert!(matches!(input.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
     {
         let state = live.state();
         let source = state.interrupt_after_release.as_ref().expect("armed interrupt");
