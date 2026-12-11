@@ -262,8 +262,13 @@ fn session_recognizes_an_installed_copy_without_the_copy_environment() {
         .install_copy(&local.cloud_notes(None, Sharing::Shared).unwrap().unwrap())
         .unwrap();
     let session = tools::Session::with_store(machine, tmp.path(), None, None, Some("shared")).unwrap();
-    assert!(session.launch_guidance().contains("read-only copy"));
-    assert!(session.launch_guidance().contains("Use `recall`"));
+    let startup = session
+        .store
+        .launch_instructions(tmp.path(), session.sharing, "nexus", tools::ToolNames::Native, false)
+        .unwrap();
+    assert!(startup.contains("read-only copy"));
+    assert!(startup.contains("Use `recall`"));
+    assert!(!startup.contains("MCP server"));
     assert_eq!(
         session.call("remember", &json!({"text": "Another note."})),
         Err(tools::CLOUD_REFUSAL.into())
