@@ -141,7 +141,7 @@ fn session(
         agent::tools::link_this_cli(folder);
     }
     let history: Arc<Mutex<Vec<Value>>> = Arc::default();
-    // The agent conversation's id among the terminal's saved ones (`agent/sessions.rs`); set at its first save.
+    // The agent conversation's id among the terminal's saved ones (`agent/sessions.rs`); assigned when its first turn starts.
     let conversation: std::cell::RefCell<Option<String>> = std::cell::RefCell::default();
     // Its subagents' transcripts, saved beside it; and the ones running now, by their turn's id.
     let subagents: std::cell::RefCell<Vec<agent::sessions::Subagent>> = std::cell::RefCell::default();

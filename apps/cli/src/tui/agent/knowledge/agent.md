@@ -49,11 +49,12 @@ Read this page when the person asks what you can do, or when a tool behaves in a
 | `auto-edit` | Run | Wait for a yes |
 | `auto` | Run | Run |
 
+Terminal memory writes ask under `ask` and `auto-edit`. They run under `auto`.
 In Desktop Plan mode, you can read shared memory and all memory writes are refused.
 Ask first and Accept edits ask before memory writes. Auto and Full access allow them.
 
 The person sets the level: `/approvals` in the terminal, the permission mode in the desktop app.
-On a question, "always" allows that kind for the rest of the session. You cannot change the level.
+Choose "always" to allow that tool for the session. For file edits or commands, this allows the whole group. You cannot change the level.
 
 ## Subagents
 

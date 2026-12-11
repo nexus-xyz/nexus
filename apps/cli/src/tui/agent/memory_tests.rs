@@ -1,8 +1,8 @@
 use super::*;
 use crate::tui::agent::{specs as agent_specs, system_prompt, tools::replay};
 use nexus_agent_memory::{
-    Scope, Source, Store,
-    tools::{CLOUD_REFUSAL, COPY_ENV, PERSONAL_REFUSAL, ROOT_ENV},
+    Repository, Scope, Source, Store,
+    tools::{CLOUD_REFUSAL, COPY_ENV, NO_COPY, PERSONAL_REFUSAL, ROOT_ENV},
 };
 
 pub(in crate::tui::agent) struct Fixture {
@@ -71,6 +71,69 @@ fn tool_list_and_index_follow_the_store_and_sharing_switches() {
 }
 
 #[test]
+fn desktop_requires_the_memory_launch_marker() {
+    let fixture = Fixture::new();
+    fixture.store.set_enabled(true).expect("enabled store");
+    let session = load(Host::Desktop, fixture.workspace(), Some("desktop-thread"), &|name| {
+        (name == ROOT_ENV).then(|| fixture.store.root().display().to_string())
+    });
+    assert!(session.is_none());
+}
+
+#[test]
+fn terminal_uses_its_conversation_id_and_cli_repository_choice() {
+    let fixture = Fixture::new();
+    fixture.store.set_enabled(true).expect("enabled store");
+    let init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(fixture.workspace())
+        .status()
+        .expect("git init");
+    assert!(init.success());
+    let repository = Repository::discover(fixture.workspace()).expect("repository");
+    fixture
+        .store
+        .set_sharing(&repository, Sharing::Repository)
+        .expect("repository sharing");
+    fixture
+        .store
+        .remember(Scope::Shared, Source::Person, "A shared note.")
+        .expect("shared note");
+
+    let session = load(
+        Host::Terminal,
+        fixture.workspace(),
+        Some("terminal-thread"),
+        &|name| match name {
+            ROOT_ENV => Some(fixture.store.root().display().to_string()),
+            AGENT_ENV => Some("claude".into()),
+            SESSION_ENV => Some("inherited-thread".into()),
+            _ => None,
+        },
+    )
+    .expect("terminal memory session");
+
+    let (saved, _) = run(&session, "remember", r#"{"text":"A repository note."}"#, &mut |_| {
+        Decision::Allow
+    })
+    .expect("remember tool");
+    let saved: Value = serde_json::from_str(&saved).expect("remember JSON");
+    let id = uuid::Uuid::parse_str(saved["id"].as_str().expect("note ID")).expect("UUID");
+    assert_eq!(fixture.store.locate(id).expect("note scope"), Some(repository.scope()));
+    let (recalled, _) = run(&session, "recall", r#"{"query":"note"}"#, &mut |_| {
+        panic!("recall asked")
+    })
+    .expect("recall tool");
+    let recalled: Value = serde_json::from_str(&recalled).expect("recall JSON");
+    assert_eq!(recalled["total"], 1);
+    assert_eq!(recalled["notes"][0]["text"], "A repository note.");
+    assert_eq!(
+        recalled["notes"][0]["source"],
+        json!({"kind": "session", "agent": "nexus", "session": "terminal-thread"})
+    );
+}
+
+#[test]
 fn personal_remember_uses_the_shared_refusal() {
     let fixture = Fixture::new();
     fixture.store.set_enabled(true).expect("enabled store");
@@ -112,8 +175,11 @@ fn approved_remember_saves_with_the_session_source_and_recall_reads_without_aski
 #[test]
 fn copy_refuses_writes_even_after_approval() {
     let fixture = Fixture::new();
-    fixture.store.set_enabled(true).expect("enabled store");
-    let session = fixture.load("shared", true).expect("copy memory session");
+    let session = fixture
+        .load("shared", true)
+        .expect("copy memory session before notes arrive");
+    let (_, action) = run(&session, "recall", "{}", &mut |_| panic!("recall asked")).expect("recall tool");
+    assert!(matches!(action, Action::Called { error: true, output, .. } if output == NO_COPY));
     for tool in ["remember", "edit", "forget"] {
         let (_, action) = run(&session, tool, "{}", &mut |_| Decision::Allow).expect("memory write tool");
         assert!(matches!(action, Action::Called { error: true, output, .. } if output == CLOUD_REFUSAL));

@@ -337,6 +337,43 @@ pub fn run(name: &str, arguments: &str, workspace: &Path, ask: &mut dyn FnMut(As
     }
 }
 
+/// Run a named tool and record its input and output for the transcript.
+pub fn call_named(
+    name: &str,
+    arguments: &str,
+    ask: Option<&mut dyn FnMut(Ask) -> Decision>,
+    call: impl FnOnce(&Value) -> Result<String, String>,
+) -> (String, Action) {
+    let args: Value = serde_json::from_str(arguments).unwrap_or_else(|_| json!({}));
+    let input = args.to_string();
+    if let Some(ask) = ask
+        && ask(Ask::Tool {
+            name: name.into(),
+            input: input.clone(),
+        }) == Decision::Deny
+    {
+        return declined(&format!("call {name}"));
+    }
+    let (output, error) = match call(&args) {
+        Ok(output) => (output, false),
+        Err(error) => (error, true),
+    };
+    let result = if error {
+        format!("Error: {output}")
+    } else {
+        output.clone()
+    };
+    (
+        result,
+        Action::Called {
+            name: name.into(),
+            input,
+            output,
+            error,
+        },
+    )
+}
+
 /// A tool call of a saved conversation as it showed when it ran, from its name, its arguments and what it told the
 /// model, so a resumed conversation shows its history whole. An MCP tool (`mcp__…`) is a call; the `agent` tool is not a
 /// tool here (the session shows it as a subagent).

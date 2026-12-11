@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::{
     prompt::Host,
-    tools::{Action, Ask, Decision, declined},
+    tools::{Action, Ask, Decision, call_named},
 };
 
 const AGENT: &str = "nexus";
@@ -22,16 +22,16 @@ pub fn load(
     session_id: Option<&str>,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Option<Session> {
-    match host {
-        Host::Terminal => {}
-        Host::Desktop if env(AGENT_ENV).as_deref() == Some(AGENT) => {}
+    let launch_session = match host {
+        Host::Terminal => None,
+        Host::Desktop if env(AGENT_ENV).as_deref() == Some(AGENT) => env(SESSION_ENV),
         Host::Desktop | Host::Program => return None,
-    }
+    };
     // A cloud copy normally reads all its notes. The launch can still turn memory off.
     if env(SHARING_ENV).is_some_and(|mode| Sharing::from_env_value(&mode) == Sharing::Off) {
         return None;
     }
-    let session_id = env(SESSION_ENV)
+    let session_id = launch_session
         .or_else(|| session_id.map(String::from))
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let session = Session::from_mcp_env(workspace, &|name| match name {
@@ -39,7 +39,7 @@ pub fn load(
         SESSION_ENV => Some(session_id.clone()),
         name => env(name),
     })?;
-    (session.sharing != Sharing::Off && session.store.enabled().ok()?).then_some(session)
+    (session.sharing != Sharing::Off).then_some(session)
 }
 
 pub fn append_startup(prompt: &mut String, workspace: &Path, session: &Session) {
@@ -76,34 +76,10 @@ pub fn run(
     ask: &mut dyn FnMut(Ask) -> Decision,
 ) -> Option<(String, Action)> {
     let spec = DEFINITIONS.iter().find(|spec| spec["name"] == name)?;
-    let args: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
-    let input = args.to_string();
-    if spec["annotations"]["readOnlyHint"] != true
-        && ask(Ask::Tool {
-            name: name.into(),
-            input: input.clone(),
-        }) == Decision::Deny
-    {
-        return Some(declined(&format!("call {name}")));
-    }
-    let (output, error) = match session.call(name, &args) {
-        Ok(output) => (output.to_string(), false),
-        Err(error) => (error, true),
-    };
-    let result = if error {
-        format!("Error: {output}")
-    } else {
-        output.clone()
-    };
-    Some((
-        result,
-        Action::Called {
-            name: name.into(),
-            input,
-            output,
-            error,
-        },
-    ))
+    let ask = (spec["annotations"]["readOnlyHint"] != true).then_some(ask);
+    Some(call_named(name, arguments, ask, |args| {
+        session.call(name, args).map(|output| output.to_string())
+    }))
 }
 
 #[cfg(test)]

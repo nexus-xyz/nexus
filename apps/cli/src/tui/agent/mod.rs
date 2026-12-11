@@ -138,42 +138,6 @@ pub fn system_prompt(
     prompt
 }
 
-/// A call to an MCP server's tool, once the person allows it.
-fn call_mcp(
-    mcp: &mcp::Mcp,
-    name: &str,
-    arguments: &str,
-    ask: &mut dyn FnMut(Ask) -> Decision,
-) -> (String, tools::Action) {
-    let input: Value = serde_json::from_str(arguments).unwrap_or_else(|_| json!({}));
-    let shown = input.to_string();
-    if ask(Ask::Tool {
-        name: name.to_string(),
-        input: shown.clone(),
-    }) == Decision::Deny
-    {
-        return tools::declined(&format!("call {name}"));
-    }
-    let (output, error) = match mcp.call(name, &input) {
-        Ok(output) => (output, false),
-        Err(error) => (error, true),
-    };
-    let result = if error {
-        format!("Error: {output}")
-    } else {
-        output.clone()
-    };
-    (
-        result,
-        tools::Action::Called {
-            name: name.to_string(),
-            input: shown,
-            output,
-            error,
-        },
-    )
-}
-
 /// Most of a subagent's steps, before it must answer with what it has.
 const MAX_SUBAGENT_STEPS: usize = 30;
 
@@ -403,7 +367,9 @@ impl Run<'_> {
                         wait_for(self.control)
                     };
                     let (result, action) = match self.mcp.filter(|mcp| mcp.has(&call.name)) {
-                        Some(mcp) => call_mcp(mcp, &call.name, &call.arguments, &mut ask),
+                        Some(mcp) => tools::call_named(&call.name, &call.arguments, Some(&mut ask), |input| {
+                            mcp.call(&call.name, input)
+                        }),
                         // The knowledge base reads only, so it never asks; `status` is Gateway's answer, now.
                         None if call.name == knowledge::TOOL => {
                             knowledge::run(&call.arguments, &|| knowledge::status(self.client, self.url, self.host))
