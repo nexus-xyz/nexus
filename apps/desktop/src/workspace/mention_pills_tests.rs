@@ -56,9 +56,31 @@ fn restored_text_gets_its_pills_back() {
 #[test]
 fn a_sent_message_shows_labels_where_the_mentions_were() {
     let (shown, pills) = display("compare @src/a.rs with [Fix](session:t_1) now");
-    assert_eq!(shown, "compare a.rs with Fix now");
     assert_eq!(
-        pills.iter().map(|range| &shown[range.clone()]).collect::<Vec<_>>(),
+        shown,
+        "compare \u{202F}\u{2007}\u{2007}a.rs\u{202F} with \u{202F}\u{2007}\u{2007}Fix\u{202F} now"
+    );
+    assert_eq!(
+        pills
+            .iter()
+            .map(|pill| shown[pill.range.clone()].trim_matches(['\u{202F}', '\u{2007}']))
+            .collect::<Vec<_>>(),
         ["a.rs", "Fix"]
     );
+    assert_eq!(
+        pills.iter().map(|pill| pill.mentioned.clone()).collect::<Vec<_>>(),
+        [Mentioned::File("src/a.rs".into()), Mentioned::Session("t_1".into())]
+    );
+}
+
+#[test]
+fn a_sent_pill_keeps_room_for_its_glyph_before_the_label() {
+    let (shown, pills) = display("open @src/");
+    let [pill] = pills.as_slice() else {
+        panic!("one pill: {pills:?}")
+    };
+    assert_eq!(&shown[pill.glyph.clone()], "\u{2007}\u{2007}");
+    assert!(pill.range.start < pill.glyph.start && pill.glyph.end < pill.range.end);
+    assert!(shown[pill.glyph.end..pill.range.end].starts_with("src/"));
+    assert_eq!(pill.mentioned, Mentioned::Folder("src/".into()));
 }
