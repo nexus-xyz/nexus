@@ -218,7 +218,7 @@ impl Browser {
     pub(crate) fn bind_permission_owner(
         &mut self,
         origin: LocalOrigin,
-        identity: crate::windows::retention::Identity,
+        identity: crate::gateway::identity::Identity,
         proof: crate::backend::ExecutionAuthority,
     ) -> bool {
         let owner = PermissionOwner::Local {
