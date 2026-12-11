@@ -47,6 +47,16 @@ pub(super) struct Assistant {
     /// The account whose marks `row` and `marks` hold.
     scope: Option<String>,
     pub(super) marks: Marks,
+    /// The routines as the agent API listed them last, for the conversation list's rows (`assistant_conversations.rs`).
+    /// Empty with routines off.
+    pub(super) routines: Vec<nexus_desktop_core::agent_routines::Routine>,
+    /// The routine open in Routines now: its row in the conversation list is the current one.
+    pub(super) open_routine: Option<String>,
+    /// The routine the next Routines view opens on: the row the person picked.
+    pub(super) routine_next: Option<String>,
+    pub(super) _routines_read: Option<Task<()>>,
+    /// The read a minute after the soonest next run.
+    pub(super) _routines_next: Option<Task<()>>,
     /// The person paused the Assistant (A11·b): the row says Paused.
     pub(super) paused: bool,
     _pause: Option<Task<()>>,
@@ -147,6 +157,7 @@ impl Workspace {
                 ..RowState::default()
             };
             self.assistant.scope = Some(scope);
+            self.refresh_routines(cx);
             self.read_conversations(None, cx);
             self.read_pause(cx);
         }
@@ -290,6 +301,8 @@ impl Workspace {
         self.keep_marks(marks);
         if row != self.assistant.row {
             if self.assistant.row.thinking && !row.thinking {
+                // An answer ended: it may have kept a routine.
+                self.refresh_routines(cx);
                 self.assistant_answer_ended(cx);
             }
             self.assistant.row = row;
@@ -382,7 +395,12 @@ impl Workspace {
                 return;
             }
         };
-        let moves = self.assistant_moves(cx);
+        let mut moves = self.assistant_moves(cx);
+        // Routines opens on the row the person picked, or on its list.
+        if id == PageId::AgentRoutines {
+            self.assistant.open_routine = self.assistant.routine_next.take();
+            moves.routine = self.assistant.open_routine.clone();
+        }
         let view = crate::pages::assistant_views::build(id, ctx, moves, window, cx);
         self.show_page(id, view, cx);
     }
@@ -413,6 +431,14 @@ impl Workspace {
                         .ok();
                 }
             })),
+            routines: Some(std::rc::Rc::new({
+                let this = this.clone();
+                move |noted, _, cx| {
+                    this.update(cx, |workspace, cx| workspace.routines_noted(noted, cx))
+                        .ok();
+                }
+            })),
+            routine: None,
             paused: Some(std::rc::Rc::new(move |paused, _, cx| {
                 this.update(cx, |workspace, cx| workspace.assistant_paused(paused, cx))
                     .ok();
@@ -665,3 +691,7 @@ mod settings_tests;
 #[cfg(test)]
 #[path = "assistant_thread_tests.rs"]
 mod thread_tests;
+
+#[cfg(test)]
+#[path = "assistant_routines_tests.rs"]
+mod routines_tests;

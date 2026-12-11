@@ -261,7 +261,8 @@ impl PageExt for PageId {
             | PageId::AgentApprovals
             | PageId::AgentVault
             | PageId::AgentPrivacy
-            | PageId::AgentWatches => true,
+            | PageId::AgentWatches
+            | PageId::AgentRoutines => true,
             PageId::Referrals => referrals::NATIVE,
             PageId::Subscriptions => subscriptions::NATIVE,
             PageId::Agents => agents::NATIVE,
@@ -322,7 +323,8 @@ impl PageExt for PageId {
             | Self::AgentApprovals
             | Self::AgentVault
             | Self::AgentPrivacy
-            | Self::AgentWatches => Builder::account(|id, ctx, window, cx| {
+            | Self::AgentWatches
+            | Self::AgentRoutines => Builder::account(|id, ctx, window, cx| {
                 Some(assistant_views::build(
                     id,
                     ctx,

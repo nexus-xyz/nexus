@@ -5,6 +5,9 @@
 //! each time it opens. Conversations not used in 72 hours sit under "Inactive" at the bottom, and a dot marks one with a
 //! reply not read yet. Its search box narrows it by title. While the agent API has the list off (404), the title is
 //! plain text and only `+` stays. The rules without a toolkit are `nexus_desktop_core::agent_conversations`'s.
+//!
+//! Each routine posts to its own conversation, so the routines come first, one row each: "↻", the title, and its next
+//! run, "Paused" or "Last run failed". Such a row opens the Routines view on that routine (below).
 
 use chrono::Utc;
 use futures::StreamExt as _;
@@ -15,13 +18,15 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::agent_conversations::{self as list, Outcome, Summary};
+use nexus_desktop_core::agent_routines::{self as routines, Read, Routine};
 
 use super::code_dock::menu_box;
 use super::overlay::{Overlay, OverlaySlot as _};
 use super::sidebar::NEW_CONVERSATION_HINT;
 use super::{Workspace, bar_button, glyph};
 use crate::agent::Call;
-use crate::pages::assistant_views::Gather;
+use crate::pages::PageId;
+use crate::pages::assistant_views::{Gather, RoutinesNoted};
 use crate::palette::Palette;
 use crate::workspace::{MenuTrigger as _, menu_item_hover};
 
@@ -350,6 +355,7 @@ impl Workspace {
             state.focus(window, cx);
         });
         self.read_conversations(None, cx);
+        self.refresh_routines(cx);
         cx.notify();
     }
 
@@ -414,21 +420,74 @@ impl Workspace {
             )
     }
 
-    /// The list under the title: its search box, the recent conversations, then "Inactive".
+    /// A routine's row in the list: "↻", its title, and its next run, "Paused" or "Last run failed".
+    fn render_routine_row(
+        &self,
+        at: usize,
+        id: String,
+        row: routines::RowState,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let here = matches!(self.view, super::View::Page(PageId::AgentRoutines));
+        let current = here && self.assistant.open_routine.as_deref() == Some(id.as_str());
+        h_flex()
+            .id(("assistant-routine", at))
+            .debug_selector(move || format!("assistant-routine-{at}"))
+            .h(px(30.))
+            .px(px(8.))
+            .gap(px(8.))
+            .rounded(px(6.))
+            .text_color(palette.foreground)
+            .cursor_pointer()
+            .when(current, |item| item.bg(palette.selected))
+            .hover(|style| menu_item_hover(style, palette))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(14.))
+                    .text_color(if row.failed {
+                        palette.status_failed
+                    } else {
+                        palette.icon
+                    })
+                    .child("↻"),
+            )
+            .child(div().flex_1().min_w(px(0.)).truncate().child(row.title))
+            .children(row.trail.map(|trail| {
+                div()
+                    .flex_none()
+                    .text_size(px(11.5))
+                    .text_color(if row.failed { palette.destructive } else { palette.faint })
+                    .child(trail)
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_listed_routine(id.clone(), window, cx)))
+    }
+
+    /// The list under the title: its search box, the routines, the recent conversations, then "Inactive".
     fn render_conversation_list(&self, can_switch: bool, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let state = &self.assistant.conversations;
         let open = self.assistant_conversation(cx);
         let marks = &self.assistant.marks.seen;
         let shown = list::filter(&state.rows, &state.query);
         let (recent, inactive) = list::groups(&shown, Utc::now());
+        let routine_rows = routines::list_rows(&self.assistant.routines, &state.query, &chrono::Local::now());
+        let no_routines = routine_rows.is_empty();
+        let routine_rows: Vec<_> = routine_rows
+            .into_iter()
+            .enumerate()
+            .map(|(at, (id, row))| self.render_routine_row(at, id, row, palette, cx))
+            .collect();
         let row = |row: &Summary| {
             let current = open.as_deref() == Some(row.id.as_str());
             let unread = marks.dot(row, open.as_deref());
             // Not on the open conversation while the thread cannot move off it.
             let archive = (can_switch || !current).then(|| archive_button(&row.id, palette, cx));
             let id = row.id.clone();
+            let selector = format!("assistant-conversation-{}", row.id);
             h_flex()
-                .id(SharedString::from(format!("assistant-conversation-{}", row.id)))
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector)
                 .h(px(30.))
                 .px(px(8.))
                 .gap(px(8.))
@@ -451,7 +510,7 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, window, cx| this.open_listed_conversation(&id, window, cx)))
         };
         let line = |text: &'static str| div().px(px(8.)).py(px(6.)).text_color(palette.faint).child(text);
-        let empty = shown.is_empty();
+        let empty = shown.is_empty() && no_routines;
         let body = v_flex()
             .gap(px(1.))
             .when(!can_switch, |body| body.child(line("Switch when the answer ends.")))
@@ -475,6 +534,7 @@ impl Workspace {
                     "No conversation has that title."
                 }))
             })
+            .children(routine_rows)
             .children(recent.into_iter().map(row))
             .when(!inactive.is_empty(), |body| {
                 body.child(
@@ -535,6 +595,89 @@ impl Workspace {
                 .child(body),
         )
         .with_priority(1)
+    }
+}
+
+// The routines' rows. The list is read when the account is known, when the conversation list opens, when an answer
+// in the chat ends, when the Routines view reads it, and a minute after the soonest next run, so a row shows each run's
+// result. With routines off at the agent API (404, or 503 `routines_off`), or with none kept, the list shows no routine
+// rows. A failed read keeps the rows it had.
+impl Workspace {
+    /// Read the routines again, for the conversation list's rows.
+    pub(super) fn refresh_routines(&mut self, cx: &mut Context<Self>) {
+        let Some(account_gateway) = self.account_gateway() else {
+            return;
+        };
+        if !self.assistant_available() {
+            return;
+        }
+        let base = nexus_desktop_core::agent::base_url(
+            crate::desktop_settings::load().agents_api_url.as_deref(),
+            &crate::gateway::app_gateway_url(),
+        );
+        let crate::agent::Stream { mut chunks, _stop } = account_gateway.agent(base, Call::routines());
+        let scope = self.assistant_scope(cx);
+        self.assistant._routines_read = Some(cx.spawn(async move |this, cx| {
+            let _stop = _stop;
+            let mut gather = Gather::default();
+            let mut reply = None;
+            while let Some(chunk) = chunks.next().await {
+                if let Some(done) = gather.push(chunk) {
+                    reply = Some(done);
+                    break;
+                }
+            }
+            let Some(reply) = reply else { return };
+            this.update(cx, |workspace, cx| {
+                // Another account since: its own read lists its routines.
+                if workspace.assistant_scope(cx) != scope {
+                    return;
+                }
+                match routines::list_read(reply.status, reply.body.as_ref()) {
+                    Read::Ok((routines, _)) => workspace.set_routines(routines, cx),
+                    Read::Off => workspace.set_routines(Vec::new(), cx),
+                    Read::Failed { status, error } => {
+                        eprintln!("nexus-desktop-gpui: the routines could not be read: {status} {error:?}");
+                    }
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// The list is known: the conversation list's rows follow it, and the next read waits for the soonest run.
+    pub(super) fn set_routines(&mut self, routines: Vec<Routine>, cx: &mut Context<Self>) {
+        self.assistant._routines_next = routines::refresh_after(&routines, chrono::Utc::now()).map(|after| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(after).await;
+                this.update(cx, |workspace, cx| workspace.refresh_routines(cx)).ok();
+            })
+        });
+        if self.assistant.routines != routines {
+            self.assistant.routines = routines;
+            cx.notify();
+        }
+    }
+
+    /// What the Routines view read, or the routine it shows.
+    pub(super) fn routines_noted(&mut self, noted: RoutinesNoted, cx: &mut Context<Self>) {
+        match noted {
+            RoutinesNoted::Listed(routines) => self.set_routines(routines, cx),
+            RoutinesNoted::Opened(id) => {
+                if self.assistant.open_routine != id {
+                    self.assistant.open_routine = id;
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    /// A routine's row in the conversation list: the list closes and the Routines view opens on that routine.
+    pub(super) fn open_listed_routine(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay.close_conversation_list();
+        self.assistant.routine_next = Some(id);
+        self.open_assistant(crate::pages::PageId::AgentRoutines, window, cx);
+        cx.notify();
     }
 }
 

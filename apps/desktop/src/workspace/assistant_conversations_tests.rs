@@ -294,6 +294,106 @@ fn a_list_that_is_off_hides_the_list_and_keeps_new_conversation(cx: &mut TestApp
     page.read_with(cx, |page, _| assert_eq!(page.conversation(), None));
 }
 
+fn routine(id: &str, title: &str, paused: bool, last: Value) -> Value {
+    json!({
+        "id": id, "title": title, "prompt": "Summarize what my PRs need",
+        "schedule": { "at": "09:00", "timezone": "UTC" },
+        "nextRunAt": if paused { Value::Null } else { json!("2099-01-01T09:00:00Z") },
+        "paused": paused, "since": "2026-11-29T18:00:00Z", "said": "every morning, summarize what my PRs need",
+        "lastRun": last,
+    })
+}
+
+fn is_routines(call: &Call) -> bool {
+    *call == Call::routines()
+}
+
+/// The y of the row drawn with `selector`, when it is drawn.
+fn row_top(cx: &mut VisualTestContext, selector: &'static str) -> Option<gpui_kit::Pixels> {
+    cx.debug_bounds(selector).map(|bounds| bounds.origin.y)
+}
+
+/// Each routine posts to its own conversation, so the list shows the routines first: "↻", the title, and the next
+/// run, "Paused" or "Last run failed". A routine's row opens the Routines view on it. With routines off (503
+/// `routines_off`, or 404) or none kept, the list shows no routine row.
+#[gpui_kit::test]
+fn the_routines_come_first_in_the_list_and_open_their_page(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let (workspace, cx) = fixture(cx, &backend);
+    open(&workspace, cx);
+    let now = Utc::now();
+    let rows = || json!({ "conversations": [row("c1", "Plan my day", now)], "next": null });
+    let routines = json!({ "routines": [
+        routine("r1", "My PRs", false, json!({ "at": "2026-11-30T09:00:00Z", "outcome": "failed", "error": "GitHub did not answer" })),
+        routine("r2", "Inbox digest", true, Value::Null),
+    ], "max": 10 });
+    let open_list = |cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_conversation_list(window, cx)
+        });
+        answer(&backend, is_list, json_reply(200, rows()), cx);
+    };
+
+    // The list opens and reads the routines again: both come before the conversation.
+    open_list(cx);
+    answer(&backend, is_routines, json_reply(200, routines.clone()), cx);
+    let first = row_top(cx, "assistant-routine-0").expect("the failed routine's row");
+    let second = row_top(cx, "assistant-routine-1").expect("the paused routine's row");
+    let conversation = row_top(cx, "assistant-conversation-c1").expect("the conversation's row");
+    assert!(first < second && second < conversation, "routines first");
+    workspace.read_with(cx, |workspace, _| {
+        let rows =
+            nexus_desktop_core::agent_routines::list_rows(&workspace.assistant.routines, "", &chrono::Local::now());
+        let shown: Vec<_> = rows
+            .iter()
+            .map(|(id, row)| (id.as_str(), row.title.as_str(), row.trail.as_deref(), row.failed))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (
+                    "r1",
+                    "My PRs",
+                    Some(nexus_desktop_core::agent_routines::LAST_RUN_FAILED),
+                    true
+                ),
+                ("r2", "Inbox digest", Some("Paused"), false),
+            ]
+        );
+    });
+
+    // A routine's row closes the list and opens the Routines view on it.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_listed_routine("r1".into(), window, cx)
+    });
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, _| {
+        assert!(!workspace.overlay.conversation_list());
+        assert!(matches!(workspace.view, View::Page(PageId::AgentRoutines)));
+    });
+
+    // Routines off, an older agent API, and an empty list: no routine row, and the conversation stays.
+    for (status, body) in [
+        (503, json!({ "error": "routines_off" })),
+        (404, json!({ "error": "not_found" })),
+        (200, json!({ "routines": [], "max": 10 })),
+    ] {
+        workspace.update_in(cx, |workspace, window, cx| workspace.open_agent(None, window, cx));
+        cx.run_until_parked();
+        open_list(cx);
+        answer(&backend, is_routines, json_reply(status, body), cx);
+        assert!(
+            row_top(cx, "assistant-routine-0").is_none(),
+            "no routine row for {status}"
+        );
+        assert!(row_top(cx, "assistant-conversation-c1").is_some());
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_conversation_list(window, cx)
+        });
+    }
+}
+
 /// A list that cannot be read says so in one line, and the chat still works.
 #[gpui_kit::test]
 fn a_list_that_fails_says_so_and_opens(cx: &mut TestAppContext) {

@@ -131,6 +131,10 @@ pub enum Call {
     DeleteWatch {
         path: String,
     },
+    /// `GET /agent/routines` (the list), or `GET /agent/routines/{id}` (one, with its runs).
+    Routines {
+        path: String,
+    },
     /// `GET /agent/model`: the saved model and the models the policy allows.
     Model,
     /// `PUT /agent/model` with a model, from [`Call::save_model`].
@@ -266,6 +270,18 @@ impl Call {
     pub fn delete_watch(id: &str) -> Option<Call> {
         nexus_desktop_core::agent_watches::watch_path(id).map(|path| Call::DeleteWatch { path })
     }
+
+    /// The routines' list.
+    pub fn routines() -> Call {
+        Call::Routines {
+            path: nexus_desktop_core::agent_routines::ROUTINES_PATH.into(),
+        }
+    }
+
+    /// One routine with its runs.
+    pub fn routine(id: &str) -> Option<Call> {
+        nexus_desktop_core::agent_routines::routine_path(id).map(|path| Call::Routines { path })
+    }
 }
 
 impl Call {
@@ -313,7 +329,7 @@ impl Call {
             }
             Call::Vault(request) => request.request(),
             Call::Brief => (Method::GET, rules::BRIEF_PATH.into(), None),
-            Call::Watches { path } => (Method::GET, path.clone(), None),
+            Call::Watches { path } | Call::Routines { path } => (Method::GET, path.clone(), None),
             Call::KeepWatch { body } => (
                 Method::POST,
                 nexus_desktop_core::agent_watches::WATCHES_PATH.into(),

@@ -19,6 +19,7 @@ pub mod agent_memory;
 pub mod agent_memory_import;
 pub mod agent_privacy;
 pub mod agent_remembered;
+pub mod agent_routines;
 pub mod agent_runs_on;
 pub mod agent_sandbox;
 pub mod agent_texts;

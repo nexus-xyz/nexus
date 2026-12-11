@@ -28,6 +28,7 @@ mod discover;
 mod memory;
 mod overview;
 mod privacy;
+mod routines;
 mod vault;
 mod watches;
 
@@ -41,6 +42,8 @@ pub use overview::{LEDE as OVERVIEW_LEDE, OpenChat, OpenPart, OverviewPage, buil
 #[cfg(test)]
 pub use privacy::Asking;
 pub use privacy::PrivacyPage;
+#[cfg(test)]
+pub use routines::RoutinesPage;
 #[cfg(test)]
 pub use vault::VaultPart;
 pub use vault::{VaultPage, asks as vault_asks};
@@ -56,11 +59,27 @@ pub struct Moves {
     pub self_id: Option<String>,
     pub hand_off: Option<HandOff>,
     pub open: Option<Open>,
+    /// Tell the window what Routines read and which routine it shows: the conversation list's rows follow it.
+    pub routines: Option<RoutinesNote>,
+    /// The routine Routines opens on: a row of the conversation list.
+    pub routine: Option<String>,
     pub paused: Option<Paused>,
 }
 
 /// The pause changed: the sidebar's Assistant row says Paused, or no longer.
 pub type Paused = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
+/// What Routines tells the window.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RoutinesNoted {
+    /// The list as it read it; empty when routines are off.
+    Listed(Vec<nexus_desktop_core::agent_routines::Routine>),
+    /// The routine open now, or none.
+    Opened(Option<String>),
+}
+
+/// Routines' word to the window.
+pub type RoutinesNote = Rc<dyn Fn(RoutinesNoted, &mut Window, &mut App)>;
 
 /// Send a line to the chat.
 pub type HandOff = Rc<dyn Fn(String, &mut Window, &mut App)>;
@@ -100,6 +119,10 @@ pub fn build(id: PageId, ctx: Ctx, moves: Moves, window: &mut Window, cx: &mut A
         PageId::AgentVault => vault::build(ctx, window, cx).into(),
         PageId::AgentPrivacy => privacy::build(ctx, moves, window, cx).into(),
         PageId::AgentWatches => watches::build(ctx, moves, window, cx).into(),
+        PageId::AgentRoutines => {
+            let routine = moves.routine.clone();
+            routines::build(ctx, moves, routine, window, cx).into()
+        }
         _ => approvals::build(ctx, moves, window, cx).into(),
     }
 }

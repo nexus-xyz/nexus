@@ -6,6 +6,7 @@ export * from "./agent-memory";
 export * from "./agent-privacy";
 export * from "./agent-errands";
 export * from "./agent-projects";
+export * from "./agent-routines";
 export * from "./agent-intro";
 export * from "./agent-setup";
 export * from "./agent-vault";
