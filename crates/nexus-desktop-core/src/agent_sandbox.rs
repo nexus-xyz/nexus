@@ -31,8 +31,12 @@
 //! Nexus's own agent is left as it is for now, as with the empty CLI config ([`crate::agent_cli_config`]). So is Codex
 //! on macOS ([`left_out`]): its own Seatbelt sandbox cannot start inside this one.
 //!
-//! Claude Code also gets read deny rules for the closed folders ([`with_claude_denies`]). They are advisory: a shell
-//! command does not go through them. The sandbox is what holds.
+//! Claude Code also gets read deny rules for the closed folders ([`with_claude_denies`]): permission rules for its
+//! file tools, and the same folders in its own sandbox's `sandbox.filesystem.denyRead`, with the open ones in
+//! `allowRead`. The permission rules are advisory: a shell command does not go through them. Claude Code's own sandbox
+//! does hold them for its shell commands, when the person has it on. On macOS that sandbox is Seatbelt too, so a
+//! Claude Code with its own sandbox on is left out of this one ([`claude_sandbox_on`]) and keeps its own, with these
+//! folders denied and no command allowed to leave it (`allowUnsandboxedCommands: false`).
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -192,8 +196,20 @@ pub fn icacls_has_entry(listing: &str, open: bool) -> bool {
     listing.lines().any(|line| line.trim_end().ends_with(rights))
 }
 
-/// Claude Code's read rule for `dir`: `~/`-relative under `home`, `//`-absolute elsewhere, with `/` separators.
-fn claude_rule(dir: &Path, home: &Path) -> String {
+/// Whether Claude Code's own sandbox is on, from its settings `layers` from lowest to highest precedence (user,
+/// project, local, the launch's `--settings`, managed): the highest layer that sets `sandbox.enabled` wins. Off when
+/// none does, as in Claude Code.
+pub fn claude_sandbox_on(layers: &[Option<serde_json::Value>]) -> bool {
+    layers
+        .iter()
+        .rev()
+        .flatten()
+        .find_map(|layer| layer["sandbox"]["enabled"].as_bool())
+        .unwrap_or(false)
+}
+
+/// Claude Code's sandbox path for `path`: `~/`-relative under `home`, absolute elsewhere, with `/` separators.
+fn claude_sandbox_path(path: &Path, home: &Path) -> String {
     let slashes = |path: &Path| {
         path.components()
             .filter_map(|part| match part {
@@ -206,15 +222,45 @@ fn claude_rule(dir: &Path, home: &Path) -> String {
             .collect::<Vec<_>>()
             .join("/")
     };
-    match dir.strip_prefix(home) {
-        Ok(rest) => format!("Read(~/{}/**)", slashes(rest)),
-        Err(_) => format!("Read(//{}/**)", slashes(dir)),
+    match path.strip_prefix(home) {
+        Ok(rest) => format!("~/{}", slashes(rest)),
+        Err(_) => format!("/{}", slashes(path)),
+    }
+}
+
+/// Adds each of `items` to the JSON array at `keys` in `settings`, made when missing, without doubles.
+fn add_to(settings: &mut serde_json::Value, keys: &[&str], items: Vec<serde_json::Value>) {
+    let mut at = settings;
+    for key in keys {
+        let Some(object) = at.as_object_mut() else { return };
+        at = object.entry(*key).or_insert_with(|| serde_json::json!({}));
+    }
+    if at.as_object().is_some_and(serde_json::Map::is_empty) {
+        *at = serde_json::json!([]);
+    }
+    let Some(list) = at.as_array_mut() else { return };
+    for item in items {
+        if !list.contains(&item) {
+            list.push(item);
+        }
+    }
+}
+
+/// Claude Code's read rule for `dir`: `~/`-relative under `home`, `//`-absolute elsewhere, with `/` separators.
+fn claude_rule(dir: &Path, home: &Path) -> String {
+    let path = claude_sandbox_path(dir, home);
+    if path.starts_with("~/") {
+        format!("Read({path}/**)")
+    } else {
+        format!("Read(/{path}/**)")
     }
 }
 
 /// Adds read deny rules for `plan`'s closed folders to Claude Code's arguments: into the JSON of an existing
-/// `--settings`, or as a `--settings` of their own.
-pub fn with_claude_denies(args: &mut Vec<String>, plan: &Plan, home: &Path) {
+/// `--settings`, or as a `--settings` of their own. Permission rules for its file tools, and its own sandbox's
+/// `denyRead` (the closed folders and files) and `allowRead` (the open folders). With `own_sandbox`, Claude Code's
+/// sandbox is the one that holds them, so no command may leave it (`allowUnsandboxedCommands: false`).
+pub fn with_claude_denies(args: &mut Vec<String>, plan: &Plan, home: &Path, own_sandbox: bool) {
     let rules: Vec<serde_json::Value> = plan
         .closed
         .iter()
@@ -231,17 +277,20 @@ pub fn with_claude_denies(args: &mut Vec<String>, plan: &Plan, home: &Path) {
         .and_then(|at| serde_json::from_str::<serde_json::Value>(&args[at + 1]).ok())
         .filter(serde_json::Value::is_object)
         .unwrap_or_else(|| serde_json::json!({}));
-    let deny = settings
-        .as_object_mut()
-        .map(|object| object.entry("permissions").or_insert_with(|| serde_json::json!({})))
-        .and_then(serde_json::Value::as_object_mut)
-        .map(|permissions| permissions.entry("deny").or_insert_with(|| serde_json::json!([])))
-        .and_then(serde_json::Value::as_array_mut);
-    let Some(deny) = deny else { return };
-    for rule in rules {
-        if !deny.contains(&rule) {
-            deny.push(rule);
-        }
+    let sandbox_path = |path: &PathBuf| serde_json::Value::String(claude_sandbox_path(path, home));
+    add_to(&mut settings, &["permissions", "deny"], rules);
+    add_to(
+        &mut settings,
+        &["sandbox", "filesystem", "denyRead"],
+        plan.closed.iter().chain(&plan.files).map(sandbox_path).collect(),
+    );
+    add_to(
+        &mut settings,
+        &["sandbox", "filesystem", "allowRead"],
+        plan.open.iter().map(sandbox_path).collect(),
+    );
+    if own_sandbox && let Some(sandbox) = settings["sandbox"].as_object_mut() {
+        sandbox.insert("allowUnsandboxedCommands".into(), serde_json::Value::Bool(false));
     }
     let text = settings.to_string();
     match existing {
