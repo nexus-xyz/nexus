@@ -156,7 +156,8 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
    What the models took from the app now comes in as arguments: the agents' `PATH` getter for cloning, and the
    account's ids for the projects mode's key. The few reads only the app's tests use sit behind its `test-support`
    feature.
-   `plan_book` (the limits each login's plan reports) joined it later, at its old `crate::plan_book` path.
+   `plan_book` (the limits each login's plan reports) and `inbox` (the Inbox's items and their order) joined it later,
+   at their old paths. `pages::org_url` now lives in `nexus-desktop-core`'s `web_url.rs`, beside `org_base`.
    The models still inside `Workspace` (`ChatList`, `ChatHead`, `ChatEntries`, `PlanProbe`, ...) join it as each one
    stops using app modules. A model's data types go with it. For example `ChatEntries` holds `transcript::Entry`, so
    `Entry` moves out of `workspace/transcript.rs` first.
