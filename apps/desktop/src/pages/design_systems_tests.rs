@@ -182,7 +182,7 @@ fn fixture<'a>(
                 code: Rc::new(|_| super::super::CodeAccess::default()),
                 new_code_session: Rc::new(|_, _| {}),
             },
-            gateway: crate::workspace::gateway_access::AccountGateway::fixture(backend),
+            gateway: crate::gateway::account::AccountGateway::fixture(backend),
             org: "fixture".into(),
             org_name: "Fixture".into(),
             email: "fixture@example.test".into(),

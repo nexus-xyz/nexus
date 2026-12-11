@@ -98,7 +98,7 @@ The rules in `.review-bot/rules/` outside `shared/` belong to this repository.
   Use [`wakeups::pace`](apps/desktop/src/wakeups.rs) for polling.
   Search for existing formatters before adding one.
 - Define each API path once and use typed request bodies where the client provides them.
-  Use the [account context](apps/desktop/src/workspace/gateway_access.rs) for signed-in Desktop operations.
+  Use the [account context](crates/nexus-desktop-gateway/src/account.rs) for signed-in Desktop operations.
   Let that dependency determine which operations are available.
   Do not add availability lists.
 

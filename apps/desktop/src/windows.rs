@@ -1190,7 +1190,7 @@ fn identity_reader(gateway: Arc<dyn Backend>, mut events: UnboundedReceiver<Even
                 IdentityEvent::SignedOut => {
                     let was_signed_in = std::mem::take(&mut signed_in);
                     if gateway.marker().is_none() {
-                        crate::workspace::gateway_access::AccountGateway::clear_workspace_services();
+                        crate::workspace::gateway_access::clear_workspace_services();
                         let machines = crate::machines::get();
                         if local_providers_opt_in.enabled() {
                             machines.sync(&Default::default());
