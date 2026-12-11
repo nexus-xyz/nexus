@@ -1,6 +1,7 @@
-//! Cloud machines in this build, against nexus-cloud's fake Gateway (`/v1/cloud/machines`, on a fake provider) and a
-//! Nexus host in memory (`machines/tests.rs`'s): no SSH, no network, no real machine and no real Gateway.
-//! `nexus_cloud::desktop` makes, wakes, sets up and connects each machine; this covers what this
+//! Cloud machines in this build, against nexus-cloud's fake Gateway (`/v1/cloud/machines` and `/v1/sessions`, on a
+//! fake provider) and a Nexus host in memory (`machines/tests.rs`'s): no SSH, no network, no real machine and no real
+//! Gateway.
+//! `nexus_cloud::desktop` starts each session, then wakes, sets up and connects its machine; this covers what this
 //! build adds around it: a new cloud session from start to its first message, the sidebar's machine and its words, a
 //! sleeping machine waking for a call the person makes (and not for a background one), Gateway's list from another
 //! device, Gateway's refusals, a failed step and its Try again, and the end of a session.

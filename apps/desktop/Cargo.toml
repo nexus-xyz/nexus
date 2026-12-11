@@ -155,7 +155,8 @@ tray-icon = { version = "=0.25.1", default-features = false, features = ["libapp
 # Temporary directories for updates and local editor tools.
 tempfile = "=3.27.0"
 
-# The cloud machines' tests (`src/cloud/tests.rs`): the cloud provider's API and Gateway's `/v1/cloud/machines` in memory.
+# The cloud machines' tests (`src/cloud/tests.rs`): the cloud provider's API and Gateway's `/v1/cloud/machines` and
+# `/v1/sessions` in memory.
 [dev-dependencies]
 nexus-desktop-sessions = { path = "../../crates/nexus-desktop-sessions", features = ["test-support"] }
 # The ui crate without reads of this machine's settings, as in its own tests (`frost.rs`).
