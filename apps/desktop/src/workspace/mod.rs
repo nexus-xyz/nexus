@@ -432,9 +432,8 @@ pub(crate) use transcript::prose;
 actions!(workspace, [NewChat, ToggleSidebar, FindChat, FindInChat]);
 // The next and the previous match, find reopened with its last query when closed (F3, Shift+F3, Mod+G, Mod+Shift+G).
 actions!(workspace, [FindNext, FindPrevious]);
-// Back and forward in the window's history, as the title bar's arrows (`BACK_HINT`, `FORWARD_HINT`). Over the session
-// browser, the page's history. Named actions, so a changed shortcut can bind them.
-actions!(workspace, [GoBack, GoForward]);
+// Back and forward in the window's history (`ui/src/actions.rs`).
+pub(crate) use crate::ui::actions::{GoBack, GoForward};
 // Settings › Preferences from anywhere in the window: Ctrl+, (⌘, on macOS).
 actions!(workspace, [OpenSettings]);
 // The Assistant from anywhere in the window (Cmd+J, or Ctrl+J), as its sidebar row's hint shows.

@@ -39,7 +39,7 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::workspace::{GoBack, GoForward};
+use crate::ui::actions::{GoBack, GoForward};
 
 use self::address::Entered;
 use self::cookies::{CookieForm, FormEvent};
@@ -1691,7 +1691,7 @@ impl Render for Browser {
                     .on_key_down(|event, window, cx| {
                         let keys = &event.keystroke;
                         if keys.key == "`" && keys.modifiers.control && !keys.modifiers.shift {
-                            window.dispatch_action(crate::workspace::ToggleTerminal.boxed_clone(), cx);
+                            window.dispatch_action(crate::ui::actions::ToggleTerminal.boxed_clone(), cx);
                             cx.stop_propagation();
                         }
                     })
