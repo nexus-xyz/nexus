@@ -704,31 +704,42 @@ async fn while_the_desktop_app_answers_here_the_service_stays_out_of_the_list() 
     .await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_refused_or_failed_subscription_check_says_why_and_a_real_no_reads_as_before() {
+/// The host's subscription check against a Gateway whose organization settings answer `status` and `body`. Each call
+/// gets its own Gateway: a successful settings read is shared for 30 s by every client of one credential on one Gateway
+/// (`nexus-client`'s `shared_read.rs`), so a second answer on the same Gateway would not be read.
+async fn subscriptions_check_against(status: u16, body: Value) -> Result<bool, String> {
     use nexus_workbench::api::Machine as _;
 
     let world = World::new();
+    *world.fake.settings.lock().expect("settings") = (status, body);
     let machine = ServeMachine {
         home: world.root.clone(),
         host: Arc::new(world.host().await),
     };
+    machine.subscriptions_check().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_or_failed_subscription_check_says_why_and_a_real_no_reads_as_before() {
     let message = json!({ "error": { "code": "rate_limited", "message": "more than 600 requests a minute" } });
     for status in [429, 503] {
-        *world.fake.settings.lock().expect("settings") = (status, message.clone());
-        let error = machine
-            .subscriptions_check()
+        let error = subscriptions_check_against(status, message.clone())
             .await
             .expect_err("a refused check is not the policy");
         assert!(error.contains(&format!("HTTP {status}")), "{error}");
         assert!(!error.contains("turned off"), "{error}");
     }
     // The answer has no setting: the check failed, the organization did not say no.
-    *world.fake.settings.lock().expect("settings") = (200, json!({ "sessionContent": "user" }));
-    assert!(machine.subscriptions_check().await.is_err());
+    assert!(
+        subscriptions_check_against(200, json!({ "sessionContent": "user" }))
+            .await
+            .is_err()
+    );
     for allowed in [false, true] {
-        *world.fake.settings.lock().expect("settings") = (200, json!({ "agentSubscriptions": allowed }));
-        assert_eq!(machine.subscriptions_check().await, Ok(allowed));
+        assert_eq!(
+            subscriptions_check_against(200, json!({ "agentSubscriptions": allowed })).await,
+            Ok(allowed)
+        );
     }
 }
 
