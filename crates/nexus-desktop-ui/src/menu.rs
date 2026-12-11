@@ -1,7 +1,8 @@
 //! Menus: the trigger that opens and closes one, its box (scrolling, or on the floating glass), a section label and
 //! the hover of its items. Moved from the window's Code dock (`apps/desktop/src/workspace/code_dock.rs`).
 
-use gpui_kit::component::v_flex;
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -92,4 +93,78 @@ pub fn menu_label(label: &'static str, palette: Palette) -> impl IntoElement {
         .font_weight(FontWeight::MEDIUM)
         .text_color(palette.faint)
         .child(label)
+}
+
+/// A menu's row: its label, an optional hint under it, and a check when it is the picked one. Moved from the Code dock
+/// (`apps/desktop/src/workspace/code_dock.rs`).
+pub fn menu_row(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    hint: Option<SharedString>,
+    picked: bool,
+    palette: Palette,
+) -> Stateful<Div> {
+    menu_row_marked(id, label, hint, picked, None, palette)
+}
+
+/// [`menu_row`] with a mark before its label (a model maker's logo).
+pub fn menu_row_marked(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    hint: Option<SharedString>,
+    picked: bool,
+    mark: Option<AnyElement>,
+    palette: Palette,
+) -> Stateful<Div> {
+    menu_row_content(id, label, hint, picked, mark, palette)
+        .cursor_pointer()
+        .hover(|style| menu_item_hover(style, palette))
+}
+
+/// [`menu_row`] with no pointer and no hover, for a row that is drawn but unavailable.
+pub fn menu_row_still(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    hint: Option<SharedString>,
+    picked: bool,
+    palette: Palette,
+) -> Stateful<Div> {
+    menu_row_content(id, label, hint, picked, None, palette)
+}
+
+fn menu_row_content(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    hint: Option<SharedString>,
+    picked: bool,
+    mark: Option<AnyElement>,
+    palette: Palette,
+) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .w_full()
+        .items_start()
+        .px(px(10.))
+        .py(px(6.))
+        .gap(px(8.))
+        .rounded(px(8.))
+        .when_some(mark, |row, mark| row.child(div().pt(px(2.)).child(mark)))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w(px(0.))
+                .child(div().text_size(px(13.5)).child(label))
+                .when_some(hint, |column, hint| {
+                    column.child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(17.))
+                            .text_color(palette.muted)
+                            .child(hint),
+                    )
+                }),
+        )
+        .when(picked, |row| {
+            row.child(Icon::new(Lucide::Check).size(px(14.)).text_color(palette.foreground))
+        })
 }

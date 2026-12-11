@@ -80,7 +80,19 @@ struct Link {
 }
 
 fn opens_in_browser(path: &str) -> bool {
-    !crate::workspace::settings_path_is_native(path)
+    !super::settings_path_is_native(path)
+}
+
+/// The links an organization's admin sees, for the Settings registry's test that each opens natively.
+#[cfg(test)]
+pub(super) fn admin_link_paths() -> Vec<&'static str> {
+    links(&AccountAccess {
+        personal: false,
+        settings: true,
+    })
+    .into_iter()
+    .map(|link| link.path)
+    .collect()
 }
 
 fn links(account: &AccountAccess) -> Vec<Link> {
@@ -202,29 +214,9 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn account_link_labels_follow_the_same_native_resolver_as_navigation() {
-        for link in links(&AccountAccess {
-            personal: false,
-            settings: true,
-        }) {
-            assert!(
-                crate::workspace::settings_path_is_native(link.path),
-                "{} must open its native settings page",
-                link.label,
-            );
-            assert!(
-                !opens_in_browser(link.path),
-                "{} must use the native navigation row",
-                link.label
-            );
-        }
-    }
-
-    #[test]
     fn unsupported_account_settings_keep_the_browser_navigation_indicator() {
-        let path = "/settings/not-a-native-page";
-        assert!(!crate::workspace::settings_path_is_native(path));
-        assert!(opens_in_browser(path));
+        // With or without the app's resolver installed, an address no Settings section draws opens in the browser.
+        assert!(opens_in_browser("/settings/not-a-native-page"));
     }
 
     #[test]

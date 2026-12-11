@@ -16,7 +16,9 @@ mod updates;
 
 fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
-    let gateway = crate::gateway::Gateway::for_view_test(crate::code_run::runtime());
+    // An in-process fake, not `Gateway::for_view_test`: that one sends real requests from the Code runtime's
+    // thread, and their answers wake GPUI from that thread, which fails the test at random.
+    let gateway = crate::workspace::navigation::test_backend::BackendProbe::new();
     let (_send, events) = futures::channel::mpsc::unbounded();
     let (_arrive, arrivals) = futures::channel::mpsc::unbounded();
     let (workspace, cx) = cx.add_window_view(|window, cx| {
@@ -1192,7 +1194,9 @@ fn an_open_gateway_chat_lists_gateway_models_under_the_nexus_agent(cx: &mut Test
 /// A new session with OpenCode on Gateway's catalog browsed: more rows than the panel can show at once.
 fn big_panel(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
-    let gateway = crate::gateway::Gateway::for_view_test(crate::code_run::runtime());
+    // An in-process fake, not `Gateway::for_view_test`: that one sends real requests from the Code runtime's
+    // thread, and their answers wake GPUI from that thread, which fails the test at random.
+    let gateway = crate::workspace::navigation::test_backend::BackendProbe::new();
     let (_send, events) = futures::channel::mpsc::unbounded();
     let (_arrive, arrivals) = futures::channel::mpsc::unbounded();
     let (workspace, cx) = cx.add_window_view(|window, cx| {

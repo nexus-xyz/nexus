@@ -113,7 +113,7 @@ impl Files {
         place: Place,
         state: FilesState,
         guard: Guard,
-        account: Option<crate::workspace::gateway_access::AccountGateway>,
+        account: Option<crate::gateway::account::AccountGateway>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -126,7 +126,7 @@ impl Files {
         place: Place,
         state: FilesState,
         guard: Guard,
-        account: Option<crate::workspace::gateway_access::AccountGateway>,
+        account: Option<crate::gateway::account::AccountGateway>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {

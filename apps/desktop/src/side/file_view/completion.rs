@@ -14,10 +14,10 @@ use lsp_types::{
 
 use super::{Body, FileView, State};
 use crate::gateway::Verb;
+use crate::gateway::account::AccountGateway;
 use crate::palette::Palette;
 use crate::side::file_lifetime::Guard;
 use crate::side::files;
-use crate::workspace::gateway_access::AccountGateway;
 
 mod plan;
 mod prompt;

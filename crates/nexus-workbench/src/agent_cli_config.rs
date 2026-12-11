@@ -1,7 +1,12 @@
-//! Local agents start without the person's `nexus` CLI config. With [`FLAG`] on, an agent's `NEXUS_CONFIG` names a
-//! config of its own, in a folder of this app's, which holds no sign-in. So `nexus` run from the agent's shell does not
-//! act with the long-lived key that `nexus auth login` saved in `~/.nexus/factory/config.json`: it reads as signed out.
-//! The agent keeps what the app hands it for its run (its session key, the built-in server's token).
+//! Agents start without the person's `nexus` CLI config. With the switch on, an agent's `NEXUS_CONFIG` names a config
+//! of its own, in a folder of its host's ([`DIR`]), which holds no sign-in. So `nexus` run from the agent's shell does
+//! not act with the long-lived key that `nexus auth login` saved in `~/.nexus/factory/config.json`: it reads as signed
+//! out. The agent keeps what its host hands it for its run (its session key, the built-in server's token).
+//!
+//! Two switches, both off by default: [`FLAG`] for the desktop app (its window and its background service), and
+//! [`HOST_FLAG`] for the headless hosts, `nexus devices serve` and `nexus-host` on a person's own server. A cloud
+//! machine needs neither: its host already points every agent's `NEXUS_CONFIG` at a config holding only the session's
+//! own agent key.
 //!
 //! Nexus's own agent is the `nexus` CLI, and keeps its conversations in [`SESSIONS`] beside the config it is given. Its
 //! launch first carries its conversation there from beside the CLI's config ([`carry_conversation`]): once, and again
@@ -12,10 +17,17 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use nexus_workbench::event::SessionAgent;
+use crate::event::SessionAgent;
 
-/// The switch: `on`, `1` or `true`. Off, which is the default, agents start with the app's own environment, as before.
+/// The desktop app's switch: `on`, `1` or `true`. Off, which is the default, agents start with the app's own
+/// environment, as before.
 pub const FLAG: &str = "NEXUS_DESKTOP_AGENT_EMPTY_CLI_CONFIG";
+
+/// The headless hosts' switch (`nexus devices serve`, `nexus-host` on a person's own server), read as [`FLAG`] is.
+pub const HOST_FLAG: &str = "NEXUS_HOST_AGENT_EMPTY_CLI_CONFIG";
+
+/// The agents' folder, in the host's own data folder.
+pub const DIR: &str = "agent-cli";
 
 /// The variable the `nexus` CLI reads its config path from.
 pub const CONFIG_ENV: &str = nexus_credentials::machine_key::CLI_CONFIG_ENV;
@@ -32,6 +44,12 @@ pub fn enabled() -> bool {
     *ON.get_or_init(|| flag_on(std::env::var(FLAG).ok().as_deref()))
 }
 
+/// Whether [`HOST_FLAG`] is on in this process, read once.
+pub fn host_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| flag_on(std::env::var(HOST_FLAG).ok().as_deref()))
+}
+
 fn flag_on(value: Option<&str>) -> bool {
     value.is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "on" | "1" | "true"))
 }
@@ -43,7 +61,7 @@ pub fn apply(env: &mut HashMap<String, String>, args: &[String], agent: SessionA
     let Some(dir) = dir else { return };
     if let Err(error) = std::fs::create_dir_all(dir) {
         eprintln!(
-            "nexus-desktop: agent CLI config: {} could not be made, so the agent keeps the CLI's own config: {error}",
+            "nexus: agent CLI config: {} could not be made, so the agent keeps the CLI's own config: {error}",
             dir.display()
         );
         return;
@@ -53,7 +71,8 @@ pub fn apply(env: &mut HashMap<String, String>, args: &[String], agent: SessionA
         let cli_dir = cli_config.parent().unwrap_or(Path::new("."));
         if let Err(error) = carry_conversation(args, cli_dir, dir) {
             eprintln!(
-                "nexus-desktop: agent CLI config: the conversation could not be carried to {}, so the agent keeps                  the CLI's own config: {error}",
+                "nexus: agent CLI config: the conversation could not be carried to {}, so the agent keeps the CLI's \
+                 own config: {error}",
                 dir.display()
             );
             return;

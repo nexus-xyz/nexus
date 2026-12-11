@@ -17,12 +17,10 @@ test-support = []
 
 [dependencies]
 nexus-credentials.workspace = true
-keyring = "=4.2.0"
 # `mcp`: the built-in Nexus MCP server Code sessions get (`crates/nexus-desktop-services/src/mcp.rs`).
 nexus-client = { path = "../nexus-client", features = ["mcp"] }
 # The Code sessions' store and events.
 nexus-agent-memory = { path = "../nexus-agent-memory" }
-nexus-providers = { path = "../nexus-providers" }
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 # The Nexus app's settings.json (read and written), its managed policy and keychain entries, the app's version and
 # crash capture (`crates/nexus-desktop-services/src/crash.rs`) and the notification rules (`src/notify.rs`).
@@ -34,14 +32,6 @@ nexus-desktop-services = { path = "../nexus-desktop-services" }
 nexus-desktop-models = { path = "../nexus-desktop-models" }
 # Each session agent's own words and controls (`src/agents` before step 4 item 4).
 nexus-desktop-agents = { path = "../nexus-desktop-agents" }
-# Voice mode (`src/voice` before step 4 item 4): the call, its microphone and voices, the pane.
-nexus-desktop-voice = { path = "../nexus-desktop-voice" }
-# The Mac chat bar (`src/chat_bar` before step 4 item 4).
-nexus-desktop-chat-bar = { path = "../nexus-desktop-chat-bar" }
-# The command tray (`src/command_tray` before step 4).
-nexus-desktop-command-tray = { path = "../nexus-desktop-command-tray" }
-# Rich Markdown: math and diagrams in a web view (`src/rich_text` before step 4).
-nexus-desktop-rich-text = { path = "../nexus-desktop-rich-text" }
 # The keep-awake worker (`src/keep_awake` before step 4).
 nexus-desktop-keep-awake = { path = "../nexus-desktop-keep-awake" }
 # Setup lines: what blocks an action and its fix (`src/setup` before step 4).
@@ -54,12 +44,8 @@ nexus-desktop-mcp = { path = "../nexus-desktop-mcp" }
 # The session browser's rules (`src/side/browser/`, `src/web/handlers.rs`): the addresses it opens, the popup rule and
 # the tab limit.
 nexus-browser = { path = "../nexus-browser" }
-# Screen recordings for agents (`src/record.rs`, macOS): the recorder, overlay, keyframes, transcript and folder.
-nexus-desktop-record = { path = "../nexus-desktop-record" }
 # The pull request watch (`src/pr_watch.rs`).
 nexus-pull-requests = { path = "../nexus-pull-requests" }
-# The resource log and report (`crates/nexus-desktop-services/src/resources.rs`).
-nexus-resources = { path = "../nexus-resources" }
 # Updates (`crates/nexus-desktop-services/src/updates.rs`): the coordinator, feed format, signature check and host download, on the app's own
 # feed. `net` adds the HTTP side.
 nexus-desktop-updates = { path = "../nexus-desktop-updates", features = ["net"] }
@@ -73,11 +59,6 @@ nexus-cloud = { path = "../nexus-cloud" }
 # (the `gpui-pre-*` snapshots of Zed's crates, pinned by gpui-kit), its platform layer, the components (text input,
 # Markdown view) and their icons. Exact pin: any snapshot may change GPUI's API.
 gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
-lsp-types = "=0.97.0"
-# GPUI Kit does not include highlight queries for these two grammars.
-tree-sitter-swift = "=0.7.4"
-tree-sitter-c-sharp = "=0.23.5"
-similar = "=2.7.0"
 # The same versions as nexus-client's workspace pins, so nexus-client builds the same here.
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 # The web host process's protocol (`src/web/protocol.rs`), typed on both sides.
@@ -85,67 +66,25 @@ serde = { version = "1", features = ["derive"] }
 # `process`, `io-util` and `macros`: Nexus runs the agent's sign-in and reads it (`pages/subscriptions/login.rs`).
 tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
 futures = "=0.3.34"
-# The Code store's files, watched (`crates/nexus-desktop-services/src/wakeups.rs`). Renamed: `src/notify.rs` is the notification rules.
-file_watch = { package = "notify", version = "8", default-features = false, features = ["macos_fsevent"] }
 # Schedules' times in this computer's time zone (`src/pages/schedules.rs`), as nexus-workbench reads them.
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
-# Settings › Devices: the pairing QR code a new device shows (Project Nayuki's encoder, no dependencies), the `nexus`
-# CLI's pin.
-qrcodegen = "=1.8.0"
-# Dictation: the microphone through cpal (the OS audio API: CoreAudio,
-# WASAPI, ALSA), streamed as 16 kHz PCM over a WebSocket to the speech-to-text address Gateway hands out
-# (`POST /v1/chat/voice-token`).
-cpal = "0.16"
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
-# Artifacts and Nexus Pages (and later the canvas) render in CEF, Chromium's embedding framework, off screen: Chromium
-# paints each frame into a buffer that GPUI draws as an image, so a page scrolls, clips and sits under our own menus
-# like any other element, on every platform, Wayland included (`crates/nexus-desktop-web`). The app keeps the crate for
-# CEF's helper processes (`src/helper.rs`). Prototype: no Chromium sandbox yet.
-cef = { version = "=156.3.0", default-features = false }
 # The viewer's Download saves in the Downloads folder (`attachments::downloads_dir`). The version the lockfile already has.
 dirs = "=6.0.0"
 # A page's frame as a GPUI image: GPUI's own versions. The codecs prepare attached images as the Nexus app's composer
 # does (`crates/nexus-desktop-services/src/attachments.rs`): read, drawn smaller, written again. PNG also draws the tray icon (`src/tray.rs`).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
-# The Files tool's PDF preview (`side/pdf.rs`): a pure-Rust rasterizer on the CPU, Apache-2.0 OR MIT, with no system
-# library to ship on any platform.
-hayro = "=0.9.0"
 # Attachments (`crates/nexus-desktop-services/src/attachments.rs`): their bytes in base64, a large file's SHA-256 and its upload id, as
 # nexus-workbench takes them. nexus-workbench's pins.
 base64 = "=0.22.1"
-sha2 = "=0.11.1"
 uuid = { version = "=1.28.0", features = ["v4"] }
-smallvec = "1"
 # GPUI's HTTP client (`crates/nexus-desktop-services/src/http.rs`), for remote images: the same pin as nexus-client's, whose TLS setup it uses.
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider"] }
-anyhow = "=1.0.104"
 # The app's log lines (`crates/nexus-desktop-services/src/logging.rs`): the facade GPUI and most crates under it already log through, at the
 # lockfile's version. The small logger is the app's own, so no new crate comes with it.
 log = { version = "=0.4.35", features = ["std"] }
-# A crash report's text, redacted before it leaves the computer (`crates/nexus-desktop-services/src/redact.rs`): the Gateway's pin.
-regex = "=1.13.1"
-# Skills promotion name warnings use the web's NFKC rule; same pin as nexus-client's workspace.
-unicode-normalization = "=0.1.26"
 # Prompt links (`services/links.rs`): `nexus://new?…` and repository URLs.
 url = "=2.5.9"
-# Guest chat's Turnstile token, read from the challenge page's handoff address (`crates/nexus-desktop-services/src/guest.rs`).
-percent-encoding = "=2.3.2"
-# The Code session's Terminal tab (`src/side/terminal.rs`): the person's shell in a pseudo-terminal, its output parsed into a grid by Alacritty's terminal core (as Zed's
-# terminal), drawn by GPUI.
-portable-pty = "=0.9.0"
-alacritty_terminal = "=0.26.0"
-
-# One running copy per person (`crates/nexus-desktop-services/src/single_instance.rs`): a second launch
-# hands its arguments over a local socket (a Unix socket, or a named pipe on Windows) and exits.
-interprocess = "2.4"
-
-# The tray icon and the menu-bar item, with their menu (`src/tray.rs`): GPUI has none. Its Linux backend only:
-# a StatusNotifierItem through libappindicator.
-tray-icon = { version = "=0.25.1", default-features = false, features = ["libappindicator"] }
-# The global shortcut and the login item (`src/prefs.rs`). On Linux, global-hotkey grabs keys through X11 only
-# (XWayland on a Wayland desktop).
-global-hotkey = "=0.8.0"
-auto-launch = "=0.6.0"
 
 # Temporary directories for updates and local editor tools.
 tempfile = "=3.27.0"
@@ -162,18 +101,12 @@ nexus-desktop-models = { path = "../nexus-desktop-models", features = ["test-sup
 nexus-desktop-agents = { path = "../nexus-desktop-agents", features = ["test-support"] }
 # `setup::Fixer::inert`, for the app's page tests.
 nexus-desktop-setup = { path = "../nexus-desktop-setup", features = ["test-support"] }
-# `voice::fakes`, for the app's tests.
-nexus-desktop-voice = { path = "../nexus-desktop-voice", features = ["test-support"] }
-# `Pane::set` for the app's tests of the Code dock.
-nexus-desktop-command-tray = { path = "../nexus-desktop-command-tray", features = ["test-support"] }
 # The web views' stand-in pages, for the app's tests.
 nexus-desktop-web = { path = "../nexus-desktop-web", features = ["test-support"] }
 nexus-desktop-gateway = { path = "../nexus-desktop-gateway", features = ["test-support"] }
 # GPUI's test platform (`TestAppContext`): a window with no display, for the tests that click.
 gpui-pre = { version = "=0.3.11", features = ["test-support"] }
 nexus-cloud = { path = "../nexus-cloud", features = ["fake"] }
-# A second writer that holds the store's write lock, as a running session does (`services/local_store_tests.rs`).
-rusqlite = "0.41.1"
 
 # The web host process points its stdout at stderr and keeps a private copy for the protocol (`src/web/host.rs`).
 [target.'cfg(unix)'.dependencies]
@@ -181,37 +114,3 @@ libc = "0.2"
 # "Keep agents running when Nexus quits": this binary is the background service too (`nexus-desktop-gpui service`,
 # `src/service.rs`). macOS and Linux only.
 nexus-host = { path = "../nexus-host" }
-
-# CEF's framework (`src/helper.rs`) and the app's `NSApplication` on macOS: the versions the cef crate uses.
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6.3"
-# `NSSpeechSynthesizer`: voice mode's voice, the system's (`crates/nexus-desktop-voice/src/speaker.rs`).
-objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSResponder", "NSRunningApplication", "NSSound", "NSSpeechSynthesizer", "NSWorkspace"] }
-objc2-foundation = "0.3.2"
-# Touch ID on the grant sheet and before a secret is shown (`crates/nexus-desktop-services/src/touch_id.rs`): LocalAuthentication's `LAContext`.
-objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "block2", "LAContext", "LAError"] }
-block2 = "0.6.1"
-# The panel window's fade and drop (`crates/nexus-desktop-ui/src/panel_motion.rs`): the timing curve, and the window
-# handle that leads to its NSWindow. Both are already in the lockfile (objc2-app-kit's and GPUI's).
-objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CAMediaTimingFunction"] }
-raw-window-handle = "0.6"
-
-# Exercise the macOS font prefetch without creating an application or window.
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-gpui-apple = { package = "gpui-pre-apple", version = "=0.3.11", features = ["font-kit"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-# The tray's menu is a GTK 3 menu on Linux, and GTK runs on a thread of its own (`src/tray.rs`): the version tray-icon's
-# menus use.
-gtk = "=0.18.2"
-# The last light or dark the app saw, for windows that open before the desktop portal answers (`crates/nexus-desktop-ui/src/appearance.rs`,
-# the patched copy in `vendor/`).
-gpui-linux = { package = "gpui-pre-linux", version = "=0.3.11", default-features = false }
-# The panel stays on top on X11 (`src/panel.rs`, `x11`): GPUI's X11 windows have no such option.
-# The X11 crate GPUI's Linux layer already uses, and the window handle that names the panel's X11 window.
-x11rb = "0.13"
-raw-window-handle = "0.6"
-# Dictation from a chosen microphone (`crates/nexus-desktop-services/src/dictation.rs`): PipeWire's ALSA device opened with the source's name. The
-# ALSA crate cpal already uses on Linux.
-alsa = "0.9"
-

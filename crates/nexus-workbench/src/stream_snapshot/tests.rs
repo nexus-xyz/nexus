@@ -82,6 +82,7 @@ fn producer() -> Arc<Live> {
             nexus_session: None,
             local_run: None,
             initialized: false,
+            grok_memory_rules: None,
             opencode_mcp_reads: None,
             agy_auto_offered: None,
             name_due: false,

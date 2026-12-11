@@ -1,6 +1,7 @@
 //! One creation receipt survives closure before its side-chat UI exists.
 use super::operations::Pending;
 use super::*;
+use crate::workspace::gateway_access::AccountApp;
 use futures::StreamExt;
 use std::rc::Rc;
 

@@ -199,14 +199,13 @@ impl Default for Subsessions {
 }
 
 /// One switch per agent in [`SessionAgent::ALL`]: whether an agent may start, schedule or hand off to a session of it.
-/// Every agent is on by default except Antigravity, because of Google's terms on third-party orchestration. An array,
-/// so [`Subsessions`] stays `Copy`.
+/// Every agent is on by default. The array keeps [`Subsessions`] `Copy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubsessionAgents([bool; SessionAgent::ALL.len()]);
 
 impl Default for SubsessionAgents {
     fn default() -> SubsessionAgents {
-        SubsessionAgents(SessionAgent::ALL.map(|agent| agent != SessionAgent::Antigravity))
+        Self::all()
     }
 }
 
@@ -1881,10 +1880,11 @@ mod tests {
     /// own sign-in, even under a parent on Gateway.
     #[test]
     fn an_agent_without_a_gateway_route_runs_on_the_persons_own_sign_in() {
-        let plan_only = plan_only_labels(SubsessionAgents::all());
+        let defaults = SubsessionAgents::default();
+        let plan_only = plan_only_labels(defaults);
         assert!(plan_only.contains(&"Antigravity"), "{plan_only:?}");
         assert!(!plan_only.contains(&"Claude Code") && !plan_only.contains(&"Nexus"));
-        assert!(!plan_only_labels(SubsessionAgents::default()).contains(&"Antigravity"));
+        assert!(!plan_only_labels(defaults.with(SessionAgent::Antigravity, false)).contains(&"Antigravity"));
         for parent in [Via::Nexus, Via::Subscription] {
             assert_eq!(child_via(SessionAgent::Antigravity, parent), Via::Subscription);
             for agent in [SessionAgent::Claude, SessionAgent::Codex, SessionAgent::Nexus] {
@@ -1893,17 +1893,16 @@ mod tests {
         }
     }
 
-    /// Every agent but Antigravity is on by default, and each switch turns one agent only.
     #[test]
-    fn subsession_agents_are_on_but_antigravity_until_switched() {
-        let default = SubsessionAgents::default();
+    fn subsession_agents_default_to_on_and_switch_individually() {
+        let defaults = SubsessionAgents::default();
         for agent in SessionAgent::ALL {
-            assert_eq!(default.allows(agent), agent != SessionAgent::Antigravity, "{agent:?}");
-            assert!(SubsessionAgents::all().allows(agent));
+            assert!(defaults.allows(agent), "{agent:?}");
+            let switched_off = defaults.with(agent, false);
+            for other in SessionAgent::ALL {
+                assert_eq!(switched_off.allows(other), other != agent, "{agent:?}, {other:?}");
+            }
+            assert_eq!(switched_off.with(agent, true), defaults);
         }
-        let agy_on = default.with(SessionAgent::Antigravity, true);
-        assert_eq!(agy_on, SubsessionAgents::all());
-        let codex_off = default.with(SessionAgent::Codex, false);
-        assert!(!codex_off.allows(SessionAgent::Codex) && codex_off.allows(SessionAgent::Claude));
     }
 }
