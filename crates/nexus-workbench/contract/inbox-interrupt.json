@@ -7,13 +7,13 @@
     "interrupt": {
       "type": "boolean",
       "default": false,
-      "description": "Cancel the current turn of a direct local child and deliver the message in its next turn. The turn's pending approvals are cancelled. An idle child ignores this flag."
+      "description": "Cancel a direct local child's current turn and deliver the message in its next turn. Nexus cancels the approvals asked in that turn. An idle child ignores this flag."
     }
   },
   "result": {
     "interrupted": {
       "type": "boolean",
-      "description": "Whether this send requested cancellation of an active turn."
+      "description": "Whether this send sent or armed cancellation of the current turn."
     }
   }
 }

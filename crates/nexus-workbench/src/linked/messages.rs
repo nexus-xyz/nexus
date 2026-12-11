@@ -215,7 +215,7 @@ impl Workbench {
         }
         // The message waits in the target's inbox until it is idle: at once when it is idle now (`linked::inbox`).
         let roots = self.count_turn(&[&caller, &target])?;
-        let accepted = self.inbox_send(&caller, &target, text, &roots, key, None).await?;
+        let accepted = self.inbox_send(&caller, &target, text, &roots, key).await?;
         self.show_pauses(&roots);
         Ok(SentMessage::of(accepted))
     }

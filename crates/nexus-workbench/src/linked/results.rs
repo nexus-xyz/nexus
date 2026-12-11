@@ -2450,31 +2450,51 @@ impl Workbench {
             trees.entry(root.clone()).or_default().auto_turns += 1;
             break (delivery, self.paused_in(&trees, &root), interrupt);
         };
-        let roots = [root.clone()];
-        if timing == super::MessageTiming::Normal && matches!(delivery, super::steer::ChildDelivery::Steer) {
-            // The steer carries the inbox message: delivered once the agent took it, else pending for the pump.
-            let id = self.inbox_accept(
-                &parent.summary.id,
-                &parent.summary.title,
-                child_id,
-                InboxRelation::Parent,
-                text,
-                super::inbox::Taken {
-                    counted: true,
-                    key,
-                    next_turn_only: false,
-                },
-            );
-            let id = match id {
-                Ok(id) => id,
-                Err(error) => {
-                    self.give_back_turn(&root);
-                    return Err(error);
+        // The pump only delivers to unarchived sessions. Restore the archive when the inbox refuses the message.
+        let unarchived = child.summary.archived;
+        if unarchived && let Err(error) = self.change(child_id, |record| record.summary.archived = false) {
+            self.give_back_turn(&root);
+            return Err(error.into());
+        }
+        let interrupt = interrupt.filter(|_| super::child_interrupt::next_turn(timing, &delivery));
+        let id = match self.inbox_accept(
+            &parent.summary.id,
+            &parent.summary.title,
+            child_id,
+            InboxRelation::Parent,
+            text,
+            super::inbox::Taken {
+                counted: true,
+                key,
+                next_turn_only: interrupt.is_some(),
+            },
+        ) {
+            Ok(id) => id,
+            Err(error) => {
+                self.give_back_turn(&root);
+                if unarchived && let Err(failed) = self.change(child_id, |record| record.summary.archived = true) {
+                    eprintln!("nexus-workbench: {child_id}: {failed}");
                 }
-            };
+                return Err(error);
+            }
+        };
+        let reserved = interrupt.is_some();
+        let interrupted = interrupt.is_some_and(|turn| turn.interrupt(self, child_id));
+        if reserved && !interrupted {
+            self.store().inbox_release_next_turn(id.0)?;
+        }
+        let delivery = if timing == super::MessageTiming::Interrupt && !interrupted {
+            self.child_delivery(&child)?
+        } else {
+            delivery
+        };
+        if !interrupted && matches!(delivery, super::steer::ChildDelivery::Steer) {
             // The steer's row and the message's delivery are one write: see `send_parent_steer`.
-            match self.steer_running_child(&parent, child_id, text, &root, pauses, id) {
+            match self.steer_running_child(&parent, child_id, text, &root, timing, id) {
                 Ok(_) => {
+                    if pauses {
+                        self.show_result_resume_pause(&root);
+                    }
                     return Ok(SentMessage {
                         message_id: Some(id.0),
                         status: MessageStatus::Steered,
@@ -2490,15 +2510,6 @@ impl Workbench {
                         trees.entry(root.clone()).or_default().auto_turns += 1;
                         self.paused_in(&trees, &root)
                     };
-                    let delivered = self.pump_inbox_locked(child_id).await.unwrap_or_default();
-                    if pauses {
-                        self.show_result_resume_pause(&root);
-                    }
-                    return Ok(SentMessage::of(super::inbox::Accepted {
-                        id,
-                        delivered: delivered.contains(&id.0),
-                        interrupted: false,
-                    }));
                 }
                 Err(error) => {
                     // Refused (halted): the message is taken back, as its sender is told.
@@ -2509,28 +2520,7 @@ impl Workbench {
                 }
             }
         }
-        // A message that wakes an archived idle child brings it back, as a message from its parent always has. The pump
-        // delivers only to a session that is not archived, so it comes back first, and is archived again when the
-        // inbox refuses the message.
-        let unarchived = child.summary.archived;
-        if unarchived {
-            self.change(child_id, |record| record.summary.archived = false)?;
-        }
-        let child = self.reader().thread(child_id)?.unwrap_or(child);
-        let next_turn = match timing {
-            super::MessageTiming::Normal => None,
-            super::MessageTiming::Interrupt if matches!(delivery, super::steer::ChildDelivery::Idle) => None,
-            super::MessageTiming::Interrupt => Some(super::child_interrupt::NextTurn { interrupt }),
-        };
-        let accepted = match self.inbox_send(&parent, &child, text, &roots, key, next_turn).await {
-            Ok(accepted) => accepted,
-            Err(error) => {
-                if unarchived && let Err(failed) = self.change(child_id, |record| record.summary.archived = true) {
-                    eprintln!("nexus-workbench: {child_id}: {failed}");
-                }
-                return Err(error);
-            }
-        };
+        let accepted = self.inbox_finish_send(&parent, &child, id, interrupted).await;
         // The message that reached the limit pauses the whole tree: every session in it shows the pause.
         if pauses {
             self.show_result_resume_pause(&root);

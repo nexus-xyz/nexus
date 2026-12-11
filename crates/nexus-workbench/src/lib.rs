@@ -782,6 +782,7 @@ enum InterruptSource {
     Person,
     Halt,
     Spend(String),
+    Child(String),
 }
 
 impl InterruptSource {
@@ -794,7 +795,7 @@ impl InterruptSource {
 
     fn applies_to(&self, turn: Option<&Turn>) -> bool {
         match self {
-            Self::Spend(id) => turn.is_some_and(|turn| !turn.person && turn.id == *id),
+            Self::Spend(id) | Self::Child(id) => turn.is_some_and(|turn| !turn.person && turn.id == *id),
             Self::Person | Self::Halt => true,
         }
     }
@@ -1059,6 +1060,8 @@ impl LiveState {
 
     fn blocks_linked_steer(&self) -> bool {
         self.settling_turn
+            || matches!(&self.interrupt_after_release, Some(source @ InterruptSource::Child(_))
+                if source.applies_to(self.turns.front()))
             || self
                 .turns
                 .front()
@@ -4938,19 +4941,28 @@ impl Workbench {
         person: bool,
     ) -> Result<bool> {
         let (say, seq) = message.unzip();
-        self.begin_turn_if(thread_id, live, user, say, seq, person, false, false)
+        self.begin_turn_if(thread_id, live, user, say, seq, person, |_| true, false)
     }
 
     /// [`Workbench::begin_turn`] for a message that never waits behind another (a linked session's results): false,
     /// recording nothing, unless the run is idle (`LiveState::idle`), checked in the same hold that records the turn.
     fn begin_idle_turn(&self, thread_id: &str, live: &Live, say: Say, seq: i64) -> Result<bool> {
-        self.begin_turn_if(thread_id, live, true, Some(say), Some(seq), false, true, false)
+        self.begin_turn_if(
+            thread_id,
+            live,
+            true,
+            Some(say),
+            Some(seq),
+            false,
+            LiveState::idle,
+            false,
+        )
     }
 
     /// The turn a refused steer runs as (`Out::TurnQueued`), the sender's: the person's, or Nexus's notice
     /// (`Turn::notice`).
     fn reserve_turn(&self, thread_id: &str, live: &Live, person: bool) -> Result<bool> {
-        self.begin_turn_if(thread_id, live, false, None, None, person, false, !person)
+        self.begin_turn_if(thread_id, live, false, None, None, person, |_| true, !person)
     }
 
     /// [`Workbench::begin_turn`], where `say` may have no `User` event (`seq`: none), as a compaction has none.
@@ -4967,7 +4979,7 @@ impl Workbench {
         say: Option<Say>,
         seq: Option<i64>,
         person: bool,
-        idle: bool,
+        admit: impl FnOnce(&LiveState) -> bool,
         notice: bool,
     ) -> Result<bool> {
         let turn_id = format!("turn_{}", short_id());
@@ -4997,7 +5009,7 @@ impl Workbench {
             if self.inner.update_restart.load(std::sync::atomic::Ordering::SeqCst) {
                 return Ok(false);
             }
-            if state.done || (user && state.stop.is_some()) || (idle && !state.idle()) {
+            if state.done || (user && state.stop.is_some()) || !admit(&state) {
                 return Ok(false);
             }
             // A linked session's message or a result to a halted session: refused under the lock Interrupt writes its
@@ -5186,10 +5198,22 @@ impl Workbench {
                 say
             };
             result = result.and(self.say(thread_id, live, say));
-            // The person stopped the turn while it waited: the agent has it now, so the interrupt can land.
-            let interrupt = live.state().interrupt_after_release.take();
-            if let Some(source) = interrupt {
-                source.interrupt(live);
+            // The agent has the prompt now, so the deferred interrupt can land.
+            let interrupt = {
+                let mut state = live.state();
+                match &state.interrupt_after_release {
+                    source @ Some(InterruptSource::Child(_)) => source.clone(),
+                    _ => state.interrupt_after_release.take(),
+                }
+            };
+            match interrupt {
+                Some(InterruptSource::Child(id)) => {
+                    linked::child_interrupt::interrupt_released(self, thread_id, live, &id)
+                }
+                Some(source @ (InterruptSource::Person | InterruptSource::Halt | InterruptSource::Spend(_))) => {
+                    source.interrupt(live);
+                }
+                None => {}
             }
             // Taken off only now, so a message lined up meanwhile goes after it rather than first.
             let mut state = live.state();
@@ -5380,7 +5404,7 @@ impl Workbench {
             person: false,
         };
         // `begin_turn_if` logs the `Notice` row once a turn took it.
-        if !self.begin_turn_if(thread_id, &live, true, Some(say), None, false, false, false)? {
+        if !self.begin_turn_if(thread_id, &live, true, Some(say), None, false, |_| true, false)? {
             return Err("The agent is stopping, so the notice can't reach it.".into());
         }
         Ok(())
@@ -8636,6 +8660,9 @@ mod local_run_tests;
 
 #[cfg(test)]
 mod saved_provider_tests;
+
+#[cfg(test)]
+mod test_live;
 
 #[cfg(test)]
 mod tests {

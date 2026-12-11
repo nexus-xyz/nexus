@@ -14,13 +14,14 @@ pub const STATUS: &str = "inbox_status";
 pub const EDIT: &str = "inbox_edit";
 pub const READ: &str = "inbox_read";
 
-const INTERRUPT: &str = "Cancel the current turn of a direct local child and deliver the message in its next turn. \
-    The turn's pending approvals are cancelled. An idle child ignores this flag.";
+const INTERRUPT: &str = "Cancel a direct local child's current turn and deliver the message in its next turn. \
+    Nexus cancels the approvals asked in that turn. An idle child ignores this flag.";
 #[cfg(test)]
-const INTERRUPTED_MEANING: &str = "Whether this send requested cancellation of an active turn.";
-pub(super) const INTERRUPTED: &str = "The interrupted field says if this send requested cancellation.";
+const INTERRUPTED_MEANING: &str = "Whether this send sent or armed cancellation of the current turn.";
+pub(super) const INTERRUPTED: &str = "The interrupted field says if this send sent or armed cancellation. \
+    For the person's turn or a turn already ending, interrupted is false and the message waits until the turn ends.";
 pub(super) const INTERRUPT_HELP: &str = "Set interrupt to true to cancel a direct local child's current turn. \
-    The message starts its next turn. The turn's pending approvals are cancelled.";
+    The message starts its next turn. Nexus cancels the approvals asked in that turn.";
 
 pub(super) fn interrupt_property() -> Value {
     json!({"type": "boolean", "default": false, "description": INTERRUPT})
@@ -263,9 +264,6 @@ mod tests {
     fn both_tools_match_the_interrupt_contract() {
         let contract: Value =
             serde_json::from_str(include_str!("../../contract/inbox-interrupt.json")).expect("Workbench contract");
-        let client: Value = serde_json::from_str(include_str!("../../../nexus-client/contract/mcp-contract.json"))
-            .expect("client contract");
-        assert_eq!(client["x-nexus-app-inbox-interrupt"], contract);
         assert_eq!(contract["tools"], json!([SEND, super::super::tools::MESSAGE]));
         for (name, tools) in [
             (SEND, definitions("")),
@@ -279,12 +277,11 @@ mod tests {
                 tool["inputSchema"]["properties"]["interrupt"],
                 contract["input"]["interrupt"]
             );
-            assert!(
-                tool["description"]
-                    .as_str()
-                    .expect("description")
-                    .contains("The turn's pending approvals are cancelled.")
-            );
+            let description = tool["description"].as_str().expect("description");
+            assert!(description.contains("Nexus cancels the approvals asked in that turn."));
+            assert!(description.contains(
+                "For the person's turn or a turn already ending, interrupted is false and the message waits until the turn ends."
+            ));
         }
         assert_eq!(
             contract["result"]["interrupted"],

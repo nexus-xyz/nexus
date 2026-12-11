@@ -1,10 +1,14 @@
 use std::sync::Arc;
 
+use super::{MessageTiming, steer::ChildDelivery};
 use crate::driver::Say;
-use crate::{Live, LiveState, Turn, TurnPhase, Workbench};
+use crate::{InterruptSource, Live, LiveState, Turn, TurnPhase, Workbench};
 
-pub(super) struct NextTurn {
-    pub interrupt: Option<ChildTurn>,
+pub(super) fn next_turn(timing: MessageTiming, delivery: &ChildDelivery) -> bool {
+    match (timing, delivery) {
+        (MessageTiming::Interrupt, ChildDelivery::Steer | ChildDelivery::Queue | ChildDelivery::Unavailable) => true,
+        (MessageTiming::Normal, _) | (MessageTiming::Interrupt, ChildDelivery::Idle) => false,
+    }
 }
 
 /// The exact turn a parent saw before accepting its inbox message.
@@ -15,35 +19,95 @@ pub(super) struct ChildTurn {
 
 impl ChildTurn {
     pub(super) fn capture(live: Arc<Live>) -> Option<Self> {
-        let id = active_turn(&mut live.state(), None)?.id.clone();
+        let id = current_turn(&mut live.state(), None)?.id.clone();
         Some(Self { live, id })
     }
 
     /// Requests cancellation on the same protocol used by the person's Interrupt button.
     pub(super) fn interrupt(self, workbench: &Workbench, thread_id: &str) -> bool {
         let wait = workbench.wait_id(thread_id);
-        let request = self.live.next_request();
-        let Some((_, outs)) = self.live.tell_if(Say::Interrupt { request }, |state, _| {
-            let Some(turn) = active_turn(state, Some(&self.id)) else {
-                return false;
-            };
-            if workbench.message_refusal(thread_id).is_some() {
+        let armed = {
+            let mut state = self.live.state();
+            if state.interrupt_after_release.is_some() {
                 return false;
             }
-            turn.phase = TurnPhase::InterruptRequested;
-            true
-        }) else {
-            return false;
+            let Some(turn) = current_turn(&mut state, Some(&self.id)) else {
+                return false;
+            };
+            if turn.phase == TurnPhase::Waiting {
+                if workbench.message_refusal(thread_id).is_some() {
+                    return false;
+                }
+                state.interrupt_after_release = Some(InterruptSource::Child(self.id.clone()));
+                true
+            } else {
+                false
+            }
         };
-        workbench.cut_wait_if(thread_id, |current| wait == Some(current));
-        if let Err(error) = workbench.outs(thread_id, &self.live, outs) {
-            eprintln!("nexus-workbench: {thread_id}: {error}");
+        let cut_wait = || workbench.cut_wait_if(thread_id, |current| wait == Some(current));
+        if armed {
+            cut_wait();
+            return true;
         }
-        true
+        send_interrupt(
+            workbench,
+            thread_id,
+            &self.live,
+            |state| request_active_interrupt(workbench, thread_id, state, &self.id),
+            cut_wait,
+        )
     }
 }
 
-fn active_turn<'a>(state: &'a mut LiveState, expected: Option<&str>) -> Option<&'a mut Turn> {
+pub(crate) fn interrupt_released(workbench: &Workbench, thread_id: &str, live: &Live, id: &str) {
+    send_interrupt(
+        workbench,
+        thread_id,
+        live,
+        |state| {
+            if !matches!(&state.interrupt_after_release, Some(InterruptSource::Child(armed)) if armed == id) {
+                return false;
+            }
+            state.interrupt_after_release = None;
+            request_active_interrupt(workbench, thread_id, state, id)
+        },
+        || {},
+    );
+}
+
+fn request_active_interrupt(workbench: &Workbench, thread_id: &str, state: &mut LiveState, id: &str) -> bool {
+    if state.interrupt_after_release.is_some() {
+        return false;
+    }
+    let Some(turn) = current_turn(state, Some(id)) else {
+        return false;
+    };
+    if turn.phase != TurnPhase::Active || workbench.message_refusal(thread_id).is_some() {
+        return false;
+    }
+    turn.phase = TurnPhase::InterruptRequested;
+    true
+}
+
+fn send_interrupt(
+    workbench: &Workbench,
+    thread_id: &str,
+    live: &Live,
+    ready: impl FnOnce(&mut LiveState) -> bool,
+    sent: impl FnOnce(),
+) -> bool {
+    let request = live.next_request();
+    let Some((_, outs)) = live.tell_if(Say::Interrupt { request }, |state, _| ready(state)) else {
+        return false;
+    };
+    sent();
+    if let Err(error) = workbench.outs(thread_id, live, outs) {
+        eprintln!("nexus-workbench: {thread_id}: {error}");
+    }
+    true
+}
+
+fn current_turn<'a>(state: &'a mut LiveState, expected: Option<&str>) -> Option<&'a mut Turn> {
     if !state.spawned || state.done || state.stop.is_some() || state.paused {
         return None;
     }
@@ -51,37 +115,11 @@ fn active_turn<'a>(state: &'a mut LiveState, expected: Option<&str>) -> Option<&
 }
 
 fn can_interrupt(turn: &Turn, expected: Option<&str>) -> bool {
-    turn.phase == TurnPhase::Active && expected.is_none_or(|id| turn.id == id)
+    !turn.person
+        && matches!(turn.phase, TurnPhase::Waiting | TurnPhase::Active)
+        && expected.is_none_or(|id| turn.id == id)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::Instant;
-
-    #[test]
-    fn a_cancel_can_only_target_the_turn_the_parent_saw() {
-        let mut turn = Turn {
-            id: "turn_before".into(),
-            phase: TurnPhase::Active,
-            started: Instant::now(),
-            stopping: false,
-            held: None,
-            editing: false,
-            seq: None,
-            person: false,
-            notice: false,
-        };
-        assert!(can_interrupt(&turn, None));
-        assert!(can_interrupt(&turn, Some("turn_before")));
-        assert!(!can_interrupt(&turn, Some("turn_after")));
-        for phase in [
-            TurnPhase::Waiting,
-            TurnPhase::InterruptRequested,
-            TurnPhase::ResultReady,
-        ] {
-            turn.phase = phase;
-            assert!(!can_interrupt(&turn, Some("turn_before")));
-        }
-    }
-}
+#[path = "child_interrupt_tests.rs"]
+mod tests;

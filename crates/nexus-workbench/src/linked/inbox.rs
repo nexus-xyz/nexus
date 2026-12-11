@@ -98,7 +98,6 @@ impl Workbench {
         text: &str,
         roots: &[String],
         key: Option<&str>,
-        next_turn: Option<super::child_interrupt::NextTurn>,
     ) -> Result<Accepted, OrchError> {
         if target.summary.side_chat {
             for root in roots {
@@ -115,7 +114,7 @@ impl Workbench {
             Taken {
                 counted: true,
                 key,
-                next_turn_only: next_turn.is_some(),
+                next_turn_only: false,
             },
         );
         let id = match accepted {
@@ -127,10 +126,16 @@ impl Workbench {
                 return Err(error);
             }
         };
-        let next_turn_only = next_turn.is_some();
-        let interrupted = next_turn
-            .and_then(|next| next.interrupt)
-            .is_some_and(|turn| turn.interrupt(self, &target.summary.id));
+        Ok(self.inbox_finish_send(sender, target, id, false).await)
+    }
+
+    pub(super) async fn inbox_finish_send(
+        &self,
+        sender: &ThreadRecord,
+        target: &ThreadRecord,
+        id: InboxId,
+        interrupted: bool,
+    ) -> Accepted {
         let delivered = match self.pump_inbox_locked(&target.summary.id).await {
             Ok(ids) => ids.contains(&id.0),
             Err(error) => {
@@ -138,18 +143,18 @@ impl Workbench {
                 false
             }
         };
-        if !delivered && !next_turn_only {
+        if !delivered && !interrupted {
             let from = Sender::Session {
                 thread_id: sender.summary.id.clone(),
                 title: sender.summary.title.clone(),
             };
             self.nudge_inbox(&target.summary.id, &from);
         }
-        Ok(Accepted {
+        Accepted {
             id,
             delivered,
             interrupted,
-        })
+        }
     }
 
     /// A retry: the message `sender_id` already sent `target_id` with `key`, as it stands now. None without a key, or

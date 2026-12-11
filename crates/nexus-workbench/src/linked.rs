@@ -6,7 +6,7 @@
 //! tests/linked_results.rs and tests/linked_halts.rs cover each scenario.
 
 mod caller_trust;
-mod child_interrupt;
+pub(crate) mod child_interrupt;
 pub mod cloud;
 pub mod cross_project;
 pub mod halts;

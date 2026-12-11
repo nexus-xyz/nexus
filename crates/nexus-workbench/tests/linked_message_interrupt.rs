@@ -129,7 +129,7 @@ async fn interrupt_child(name: &str, agent: SessionAgent, prompt: &str, tool: &s
 }
 
 #[tokio::test]
-async fn the_interrupt_flag_is_ignored_when_the_child_finishes_first() {
+async fn the_interrupt_flag_is_ignored_for_an_idle_child() {
     let s = setup_interrupt("interrupt-finish-first");
     let parent = root(&s, new_root(&s.project, "Lead")).await;
     let at = first_endpoint(&s).await;
@@ -154,6 +154,43 @@ async fn the_interrupt_flag_is_ignored_when_the_child_finishes_first() {
     assert_eq!(sent["interrupted"], false);
     let events = answered(&s.workbench, &worker.id, message).await;
     assert_eq!(turn_ends(&events), [TurnStatus::Completed, TurnStatus::Completed]);
+    assert_eq!(launches_of(&s, &worker.id).len(), 1);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+#[tokio::test]
+async fn a_parent_interrupt_waits_for_the_persons_turn_to_end() {
+    let s = setup_interrupt("interrupt-person");
+    let parent = root(&s, new_root(&s.project, "Lead")).await;
+    let at = first_endpoint(&s).await;
+    let worker = s
+        .workbench
+        .start_child(&parent.id, child(SessionAgent::Claude, "First step"))
+        .await
+        .expect("create child");
+    answered(&s.workbench, &worker.id, "First step").await;
+    s.workbench
+        .send(&worker.id, "relay")
+        .await
+        .expect("person sends message");
+    wait_for(&s.workbench, &worker.id, |events| {
+        events
+            .iter()
+            .filter(|row| matches!(row.event, WbEvent::TurnStart { .. }))
+            .count()
+            == 2
+    })
+    .await;
+
+    let message = "Take the next step";
+    let (sent, error) = send_interrupt(&at, 1, "inbox_send", &worker.id, message).await;
+    assert!(!error, "{sent}");
+    assert_eq!(sent["interrupted"], false);
+    assert_eq!(sent["status"], "pending");
+    trigger_with(&s, "relay", "END");
+    let events = answered(&s.workbench, &worker.id, message).await;
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed; 3]);
     assert_eq!(launches_of(&s, &worker.id).len(), 1);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);

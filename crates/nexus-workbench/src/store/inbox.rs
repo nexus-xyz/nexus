@@ -222,6 +222,16 @@ impl Store {
         row(&self.db, id)
     }
 
+    pub(crate) fn inbox_release_next_turn(&self, id: i64) -> Result<()> {
+        self.db
+            .execute(
+                "update inbox set detail = null where id = ?1 and kind = 'message' and state = 'pending' and detail = ?2",
+                params![id, NEXT_TURN],
+            )
+            .map_err(sql)?;
+        Ok(())
+    }
+
     /// Messages for the pump, with reserved messages first and the oldest first within each group.
     pub(crate) fn inbox_pending(&self, thread_id: &str, limit: usize) -> Result<Vec<InboxRow>> {
         pending(&self.db, thread_id, limit, true)
@@ -318,6 +328,24 @@ mod tests {
         assert_eq!(store.inbox_pending("t_b", 1).expect("pump batch")[0].id, redirect);
         let pulled = store.inbox_pullable("t_b", 10).expect("pull batch");
         assert_eq!(pulled.iter().map(|row| row.id).collect::<Vec<_>>(), [older]);
+    }
+
+    #[test]
+    fn releasing_an_inbox_reservation_restores_pull_order() {
+        let store = Store::in_memory().expect("store");
+        let first = store
+            .inbox_insert(&NewInbox {
+                next_turn_only: true,
+                ..new("parent", "child", "first")
+            })
+            .expect("insert reserved message");
+        let second = store
+            .inbox_insert(&new("parent", "child", "second"))
+            .expect("insert normal message");
+        assert_eq!(store.inbox_pullable("child", 1).expect("pull batch")[0].id, second);
+        store.inbox_release_next_turn(first).expect("release reservation");
+        let pulled = store.inbox_pullable("child", 2).expect("pull batch");
+        assert_eq!(pulled.iter().map(|row| row.id).collect::<Vec<_>>(), [first, second]);
     }
 
     #[test]
