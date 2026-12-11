@@ -19,9 +19,10 @@ pub(crate) use nexus_desktop_sessions::code_media;
 pub(crate) use nexus_desktop_sessions::code_run;
 // The command tray (`crates/nexus-desktop-command-tray`), at its old `crate::command_tray` path.
 pub(crate) use nexus_desktop_command_tray as command_tray;
-mod editor_choice;
+// The saved editor and its launcher (`crates/nexus-desktop-sessions/src/editor_choice.rs`).
 pub(crate) use gateway::backend;
 pub(crate) use nexus_desktop_gateway as gateway;
+pub(crate) use nexus_desktop_sessions::editor_choice;
 // The keep-awake worker (`crates/nexus-desktop-keep-awake`), at its old `crate::keep_awake` path.
 pub(crate) use nexus_desktop_keep_awake as keep_awake;
 pub(crate) use nexus_desktop_sessions::machines;

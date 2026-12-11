@@ -7,11 +7,11 @@ fn choice_file() -> Option<PathBuf> {
     crate::paths::own_data_dir().map(|dir| dir.join("editor-choice"))
 }
 
-pub(crate) fn saved() -> Option<String> {
+pub fn saved() -> Option<String> {
     std::fs::read_to_string(choice_file()?).ok()
 }
 
-pub(crate) fn save(editor: &str) {
+pub fn save(editor: &str) {
     if let Some(file) = choice_file() {
         if let Some(parent) = file.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -21,13 +21,13 @@ pub(crate) fn save(editor: &str) {
 }
 
 /// Session tool rows use the same editor preference and launcher as guarded Files previews.
-pub(crate) fn open_file(root: &Path, file: &str, line: Option<u32>) -> Result<(), String> {
+pub fn open_file(root: &Path, file: &str, line: Option<u32>) -> Result<(), String> {
     open_file_guarded(root, file, line, &|| true)
 }
 
 /// Use the saved available editor, then the preferred one, or the system opener.
 /// The shared launcher validates containment, preserves argument boundaries, and handles line numbers.
-pub(crate) fn open_file_guarded(
+pub fn open_file_guarded(
     root: &Path,
     file: &str,
     line: Option<u32>,
@@ -56,7 +56,7 @@ pub(crate) fn open_file_guarded(
     )
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct FileRequest {
+pub struct FileRequest {
     pub root: PathBuf,
     pub file: String,
     pub line: Option<u32>,
@@ -90,19 +90,19 @@ fn choose_file(
     )
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type FixtureLoad = std::sync::Arc<dyn Fn() -> (Vec<editors::Editor>, Option<String>, String) + Send + Sync>;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type FixtureLaunch =
     std::sync::Arc<dyn Fn(FileRequest, &(dyn Fn() -> bool + Send + Sync)) -> Result<(), String> + Send + Sync>;
 /// Per-instance editor dependencies: never reads/writes saved preferences, PATH or launches an application.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone)]
-pub(crate) struct Fixture {
+pub struct Fixture {
     pub load: FixtureLoad,
     pub launch: FixtureLaunch,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Fixture {
     pub fn open(
         &self,
