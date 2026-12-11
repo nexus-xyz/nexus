@@ -8,6 +8,7 @@
 //! Every window shares one client, so one sign-in: a sign-in, a sign-out or an organization switch in one window reaches
 //! all of them ([`Gateway::window`]).
 
+pub mod account;
 pub mod backend;
 mod bot_mention;
 #[cfg(test)]

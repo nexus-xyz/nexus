@@ -383,6 +383,7 @@ mod web_sources;
 mod where_fit;
 mod working_times;
 
+use crate::workspace::gateway_access::AccountApp;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -2202,7 +2203,7 @@ impl Workspace {
     }
 
     fn clear_account_services(&self) {
-        gateway_access::AccountGateway::clear_workspace_services();
+        gateway_access::clear_workspace_services();
         if self.byo_entry() {
             self.machine_source.sync(&Default::default());
         }

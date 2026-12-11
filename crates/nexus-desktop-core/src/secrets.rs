@@ -196,6 +196,9 @@ fn flag_on(value: Option<&str>) -> bool {
 ///   Secret Service first, and removes the file entry only once that write succeeded.
 /// - **No Secret Service, the file.** On a computer without one (headless, no session bus), or one that fails to
 ///   answer, this run keeps every secret in the file, as before, and says so once in the log.
+/// - **A locked keyring asks.** A locked keyring shows its own unlock dialog (GNOME Keyring, KWallet), as for any
+///   Linux app. When the person leaves it locked, the read or the save fails: nothing new goes to the file, and the
+///   next read or save asks again. An entry already in the file stays there until the keyring takes it.
 pub struct Keyring {
     store: Box<dyn crate::own_keychain::Store>,
     service: String,
@@ -252,15 +255,20 @@ impl Keyring {
             return from_file;
         }
         if let Ok(Some(secret)) = &from_file {
-            match self.store.write(&self.service, account, secret) {
+            match self.store.write_kept(&self.service, account, secret) {
                 Ok(()) => self.drop_file_copy(account),
-                Err(error) => self.fall_back(&error),
+                // Left locked: the entry stays in the file, and the next read asks again.
+                Err(error) if locked(&error) => {}
+                Err(error) => self.fall_back(&error.to_string()),
             }
             return from_file;
         }
         match self.store.read(&self.service, account) {
             Ok(Some(secret)) => Ok(Some(secret)),
             Ok(None) => from_file,
+            Err(error) if locked(&error) => Err(format!(
+                "The keyring stayed locked, so Nexus could not read the sign-in: {error}"
+            )),
             Err(error) => {
                 self.fall_back(&error.to_string());
                 from_file
@@ -270,12 +278,17 @@ impl Keyring {
 
     fn set(&self, account: &str, secret: &str) -> Result<(), String> {
         if self.reachable() {
-            match self.store.write(&self.service, account, secret) {
+            match self.store.write_kept(&self.service, account, secret) {
                 Ok(()) => {
                     self.drop_file_copy(account);
                     return Ok(());
                 }
-                Err(error) => self.fall_back(&error),
+                Err(error) if locked(&error) => {
+                    return Err(format!(
+                        "The keyring stayed locked, so Nexus did not save the sign-in: {error}"
+                    ));
+                }
+                Err(error) => self.fall_back(&error.to_string()),
             }
         }
         edit_file(&self.file, |map| {
@@ -297,6 +310,12 @@ impl Keyring {
             map.remove(account);
         })
     }
+}
+
+/// Whether the Secret Service answered but stayed locked: the person dismissed its unlock dialog. That is not a
+/// missing Secret Service, so it never moves the run to the file.
+fn locked(error: &keyring::Error) -> bool {
+    matches!(error, keyring::Error::NoStorageAccess(_))
 }
 
 type FileMap = std::collections::BTreeMap<String, String>;
@@ -426,6 +445,8 @@ mod tests {
     struct FakeService {
         entries: std::sync::Mutex<std::collections::HashMap<String, String>>,
         down: std::sync::atomic::AtomicBool,
+        /// Answers, but the person leaves its unlock dialog dismissed.
+        locked: std::sync::atomic::AtomicBool,
         writes: std::sync::atomic::AtomicUsize,
     }
 
@@ -436,6 +457,16 @@ mod tests {
 
         fn down(&self) -> bool {
             self.down.load(std::sync::atomic::Ordering::Relaxed)
+        }
+
+        fn set_locked(&self, locked: bool) {
+            self.locked.store(locked, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        fn locked(&self) -> Option<keyring::Error> {
+            self.locked
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .then(|| keyring::Error::NoStorageAccess("prompt dismissed".into()))
         }
 
         fn entry(&self, account: &str) -> Option<String> {
@@ -451,7 +482,18 @@ mod tests {
             if self.0.down() {
                 return Err(keyring::Error::NoDefaultStore);
             }
+            if let Some(locked) = self.0.locked() {
+                return Err(locked);
+            }
             Ok(self.0.entry(account))
+        }
+
+        fn write_kept(&self, service: &str, account: &str, secret: &str) -> Result<(), keyring::Error> {
+            if let Some(locked) = self.0.locked() {
+                return Err(locked);
+            }
+            self.write(service, account, secret)
+                .map_err(|error| keyring::Error::PlatformFailure(error.into()))
         }
 
         fn write(&self, service: &str, account: &str, secret: &str) -> Result<(), String> {
@@ -579,6 +621,53 @@ mod tests {
         // The next run moves what this one kept in the file.
         assert_eq!(keyring_at(&path, &service).get("https://g").as_deref(), Some("nxc_2"));
         assert_eq!(service.entry("https://g").as_deref(), Some("nxc_2"));
+        assert_eq!(in_file(&path, "https://g"), None);
+        let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+    }
+
+    /// A locked keyring the person does not unlock: the read and the save fail, nothing new goes to the file, and the
+    /// run does not give up on the keyring. Once unlocked, it is used, and a file entry moves there.
+    #[test]
+    fn a_locked_keyring_is_asked_again_and_never_replaced_by_the_file() {
+        let service = std::sync::Arc::new(FakeService::default());
+        let path = vault_path("locked");
+        Vault::File(path.clone()).set("cloud-github", "gho_1").expect("seed");
+        service
+            .entries
+            .lock()
+            .expect("entries")
+            .insert("https://g".into(), "nxc_kept".into());
+        service.set_locked(true);
+        let vault = keyring_at(&path, &service);
+
+        assert!(
+            vault.try_get("https://g").is_err(),
+            "a locked read is not a missing sign-in"
+        );
+        assert!(vault.set("https://g", "nxc_new").is_err(), "a locked save fails");
+        assert_eq!(in_file(&path, "https://g"), None, "never saved in the file");
+        assert_eq!(
+            vault.get("cloud-github").as_deref(),
+            Some("gho_1"),
+            "an entry already in the file still reads"
+        );
+        assert_eq!(
+            in_file(&path, "cloud-github").as_deref(),
+            Some("gho_1"),
+            "and stays there while locked"
+        );
+
+        service.set_locked(false);
+        assert_eq!(
+            vault.get("https://g").as_deref(),
+            Some("nxc_kept"),
+            "asked again once unlocked"
+        );
+        vault.set("https://g", "nxc_new").expect("set");
+        assert_eq!(service.entry("https://g").as_deref(), Some("nxc_new"));
+        assert_eq!(vault.get("cloud-github").as_deref(), Some("gho_1"));
+        assert_eq!(service.entry("cloud-github").as_deref(), Some("gho_1"));
+        assert_eq!(in_file(&path, "cloud-github"), None, "moved once the keyring took it");
         assert_eq!(in_file(&path, "https://g"), None);
         let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
     }

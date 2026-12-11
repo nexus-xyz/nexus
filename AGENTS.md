@@ -98,9 +98,27 @@ The rules in `.review-bot/rules/` outside `shared/` belong to this repository.
   Use [`wakeups::pace`](apps/desktop/src/wakeups.rs) for polling.
   Search for existing formatters before adding one.
 - Define each API path once and use typed request bodies where the client provides them.
-  Use the [account context](apps/desktop/src/workspace/gateway_access.rs) for signed-in Desktop operations.
+  Use the [account context](crates/nexus-desktop-gateway/src/account.rs) for signed-in Desktop operations.
   Let that dependency determine which operations are available.
   Do not add availability lists.
+
+### Designs
+
+These rules apply to every new design: a Nexus page, an HTML or image mock, a sketch in a PR, or a view built
+straight in code.
+
+- Use the `@nexus/brand` design system (`ds_nexus_brand`) for every colour, type size, radius and space.
+  Read its tokens and notes first, with `getDesignSystem` or `nexus design-system show`.
+  In the app, use [`palette`](crates/nexus-desktop-ui/src/palette.rs) and [`tokens`](crates/nexus-desktop-ui/src/tokens.rs).
+  Do not write a raw value that a token already names.
+- Keep the interface monochrome. A hue carries data or status, never decoration.
+  Do not add glows, gradients or shadows on flat surfaces.
+- Animate with the app's motion: the durations and easings in [`motion`](crates/nexus-desktop-ui/src/motion.rs).
+  A design names the helper or constant for each movement, such as `motion::reveal` or `COLLAPSE`.
+  Do not invent a timing that `motion` does not have.
+- Draw on the real view's chrome from `main`, and honour reduced motion.
+- Link a page with `<meta name="nexus-design-system" content="ds_nexus_brand">`, so it gets the tokens.
+  Run `checkPage` on it when the server has a page checker.
 
 ### Agent tools
 

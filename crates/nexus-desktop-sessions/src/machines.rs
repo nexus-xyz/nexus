@@ -83,6 +83,15 @@ pub struct CloudView {
     pub read: bool,
 }
 
+impl CloudView {
+    /// Whether `session` is this cloud machine's: Gateway's session id (`cs_…`) it carries, or the session on the
+    /// machine (`t_…`) once its start learned it. The second is what finds the machine while it sleeps, before its
+    /// threads are read.
+    pub fn holds_session(&self, session: &str) -> bool {
+        self.info.session_id.as_deref() == Some(session) || self.info.thread_id.as_deref() == Some(session)
+    }
+}
+
 /// What a cloud machine's call answers while this build does not run the cloud machines.
 pub const NOT_HERE: &str =
     "Cloud sessions run in the Nexus app while it is open. Quit it, or take over from Code, to run them here.";
@@ -970,7 +979,8 @@ impl Machines {
     }
 
     /// The server a session or a project is on; None when no server has it (this computer's). A cloud session is on
-    /// its own machine even before that machine's sessions were read (it sleeps): its message then wakes it there.
+    /// its own machine even before that machine's sessions were read (it sleeps): its message then wakes it there,
+    /// and the session on it (`t_…`) finds the machine too, as its start kept it.
     pub fn machine_of(&self, id: &str) -> Option<String> {
         let state = self.state.lock().ok()?;
         state
@@ -979,11 +989,9 @@ impl Machines {
             .find(|server| server.threads.contains_key(id) || server.projects.iter().any(|project| project.id == id))
             .or_else(|| {
                 state.servers.iter().find(|server| {
-                    server
-                        .setting
-                        .cloud
-                        .as_ref()
-                        .is_some_and(|cloud| cloud.session_id.as_deref() == Some(id))
+                    server.setting.cloud.as_ref().is_some_and(|cloud| {
+                        cloud.session_id.as_deref() == Some(id) || cloud.thread_id.as_deref() == Some(id)
+                    })
                 })
             })
             .map(|server| server.setting.id.clone())

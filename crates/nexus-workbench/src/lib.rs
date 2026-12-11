@@ -566,8 +566,10 @@ pub struct Config {
     pub wake_timing: wake::Timing,
     /// This host offers command PTYs through the session's authenticated app tools.
     pub terminal: bool,
-    /// The bot tools ([`orchestra::bots`]): `NEXUS_BOTS`, off by default, the switch Gateway serves bots behind.
-    pub bots: bool,
+    /// The bot tools ([`orchestra::bots`]): Some(on) forces them on or off (`NEXUS_BOTS` on or off); None, unset,
+    /// offers them when Gateway serves bots (the account's `features.bots`, which Gateway sends only with its own
+    /// `NEXUS_BOTS` on).
+    pub bots: Option<bool>,
     /// How many watched commands can wake one session between messages from the person.
     pub watch_notice_limit: WatchNoticeLimit,
     /// Enables signed pairing invitations and native desktop-to-desktop control.
@@ -619,7 +621,7 @@ impl Default for Config {
             orchestra_timing: orchestra::Timing::default(),
             wake_timing: wake::Timing::default(),
             terminal: false,
-            bots: orchestra::bots::enabled_by_env(),
+            bots: orchestra::bots::switch_by_env(),
             watch_notice_limit: WatchNoticeLimit::default(),
             remote_pairing_preview: computer::remote_pairing_preview(),
             trigger_port: None,
@@ -740,6 +742,10 @@ pub struct ThreadPatch {
     /// Some(None): no name again. Claude Code reads it at its next start: a running agent keeps the name it started
     /// with. Not activity, as a pin.
     pub name: Option<Option<String>>,
+    /// The plan account the person picked for this session (Some(None): the agent's own login). A running agent keeps
+    /// its account until its turn ends: the next turn starts on the pick ([`Workbench::must_move`]). Refused for an
+    /// agent that cannot move a started session (`AccountFolders::moves_running_session`). Not activity, as a pin.
+    pub account: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -782,26 +788,58 @@ enum InterruptSource {
     Person,
     Halt,
     Spend(String),
+    Child,
+}
+
+struct DeferredInterrupt {
+    turn_id: String,
+    source: InterruptSource,
+}
+
+impl DeferredInterrupt {
+    fn applies_to(&self, turn: &Turn) -> bool {
+        self.turn_id == turn.id && self.source.applies_to(Some(turn))
+    }
 }
 
 impl InterruptSource {
-    fn interrupt(&self, live: &Live) {
+    fn interrupt(&self, live: &Live, turn_id: &str) {
         let request = live.next_request();
         live.tell_if(Say::Interrupt { request }, |state, _| {
-            self.applies_to(state.turns.front())
+            !state.done
+                && state.stop.is_none()
+                && state.turns.front().is_some_and(|turn| {
+                    turn.id == turn_id && turn.phase != TurnPhase::ResultReady && self.applies_to(Some(turn))
+                })
         });
     }
 
     fn applies_to(&self, turn: Option<&Turn>) -> bool {
         match self {
             Self::Spend(id) => turn.is_some_and(|turn| !turn.person && turn.id == *id),
+            Self::Child => turn.is_some_and(|turn| !turn.person),
             Self::Person | Self::Halt => true,
         }
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TurnPhase {
+    Waiting,
+    Active,
+    InterruptRequested,
+    ResultReady,
+}
+
+#[derive(PartialEq, Eq)]
+enum SteerSource {
+    Person,
+    Linked,
+}
+
 struct Turn {
     id: String,
+    phase: TurnPhase,
     started: Instant,
     /// The process stop claimed this turn. A concurrent result is interrupted if the stop wins the state lock.
     /// A result arriving after that still leaves the process stopping.
@@ -829,6 +867,13 @@ impl LiveState {
             || !self.unsent.is_empty()
             || !self.background.is_empty()
             || self.owed > 0
+    }
+
+    /// A sub-agent of the session's agent still runs: the book shows it running and, once the agent sends its own list
+    /// of running tasks, that list still names it ([`TaskBook::agents_running_listed`]).
+    fn agents_running(&self) -> bool {
+        self.book
+            .agents_running_listed(self.listed_background.then_some(&self.background))
     }
 }
 
@@ -895,6 +940,9 @@ struct LiveState {
     /// Work the agent left running past its turn (background shells, sub-agents), by task id: the agent is not idle
     /// while any runs.
     background: HashSet<String>,
+    /// The agent sent its whole list of running tasks (Claude Code's `background_tasks_changed`): `background` is that
+    /// list, and a sub-agent it no longer names has ended ([`LiveState::agents_running`]).
+    listed_background: bool,
     /// The tasks this process reported (agents.rs): what the log says about them.
     book: TaskBook,
     /// The session's cost before this process.
@@ -951,8 +999,10 @@ struct LiveState {
     /// The message waiting for the checkpoint (`releasing`) was queued behind the turn that just ended: the person's
     /// Interrupt now was meant for that turn, and spares it (`Workbench::stop_turn`).
     release_queued: bool,
-    /// An interrupt came while a message was waiting for the checkpoint: it goes out right after the message.
-    interrupt_after_release: Option<InterruptSource>,
+    /// An interrupt for a turn whose prompt has not gone out. It goes out right after the prompt.
+    interrupt_after_release: Option<DeferredInterrupt>,
+    /// The previous turn's result is being saved. The inbox waits for its TurnEnd row.
+    settling_turn: bool,
     /// Include the cap interrupt in the next model prompt without starting another turn.
     spend_notice_pending: bool,
     /// Messages lined up for the agent, in the order they go out, each with its `User` event's number; the first
@@ -962,7 +1012,8 @@ struct LiveState {
     /// event's number and its text.
     unread: VecDeque<(i64, String)>,
     /// Follow-ups sent into the active turn without a read receipt yet.
-    steering: HashSet<i64>,
+    steering: HashMap<i64, SteerSource>,
+    linked_steers: HashMap<i64, linked::steer::PendingSteer>,
     /// The run's clean-up began (`finish`, or a failed launch): it takes no more messages, and leaves
     /// [`Inner::live`] once it has written its last event. A message sent meanwhile waits for it.
     done: bool,
@@ -1044,6 +1095,17 @@ impl LiveState {
             && self.turns.is_empty()
             && self.unsent.is_empty()
             && self.pending.is_empty()
+    }
+
+    fn blocks_linked_steer(&self) -> bool {
+        self.settling_turn
+            || self.turns.front().is_some_and(|turn| {
+                matches!(turn.phase, TurnPhase::InterruptRequested | TurnPhase::ResultReady)
+                    || self
+                        .interrupt_after_release
+                        .as_ref()
+                        .is_some_and(|deferred| deferred.applies_to(turn))
+            })
     }
 
     /// The last turn's checkpoint while it is being written. Not one whose task is gone (it panicked) without
@@ -1166,8 +1228,9 @@ impl Live {
             state.said = n;
             n
         };
-        let outs = protocol
-            .say(say)
+        let outs = protocol.say(say);
+        self.mark_result(&outs);
+        let outs = outs
             .into_iter()
             .filter_map(|out| match out {
                 Out::Reply(line) => {
@@ -1178,6 +1241,25 @@ impl Live {
             })
             .collect();
         Some((n, outs))
+    }
+
+    /// Records the result before releasing the protocol lock, so a late cancel cannot reach the next turn.
+    fn mark_result(&self, outs: &[Out]) {
+        if outs.iter().any(|out| matches!(out, Out::Result { .. }))
+            && let Some(turn) = self.state().turns.front_mut()
+        {
+            turn.phase = TurnPhase::ResultReady;
+        }
+    }
+
+    fn read_output(&self, line: Option<&str>) -> Vec<Out> {
+        let mut protocol = self.protocol();
+        let outs = match line {
+            Some(line) => protocol.read(line),
+            None => protocol.quiet(),
+        };
+        self.mark_result(&outs);
+        outs
     }
 
     fn next_request(&self) -> String {
@@ -2891,12 +2973,56 @@ impl Workbench {
         }
     }
 
-    /// Whether another account has room before the session's next turn.
+    /// Whether the session's next turn starts on another account: the person picked one for it, or another account
+    /// has room.
     fn must_move(&self, summary: &ThreadSummary, live: &Live) -> bool {
         Self::between_turns(live)
-            && self.live_plan_rotation(summary).is_some_and(|rotation| {
-                rotation.choose_for(&summary.account, false, summary.model.as_deref()) != summary.account
-            })
+            && (Self::picked_elsewhere(summary, live)
+                || self.live_plan_rotation(summary).is_some_and(|rotation| {
+                    rotation.choose_for(&summary.account, false, summary.model.as_deref()) != summary.account
+                }))
+    }
+
+    /// The person picked another account for the session ([`ThreadPatch::account`]) than the one its agent runs on.
+    fn picked_elsewhere(summary: &ThreadSummary, live: &Live) -> bool {
+        Self::plan_accounts(summary).is_some_and(|folders| folders.moves_running_session)
+            && live.state().connection.selected_account != summary.account
+    }
+
+    /// A pick for this session ([`ThreadPatch::account`]): a plan session whose agent can move once started, onto an
+    /// account still on this computer. A session that has not started yet starts on the New session account.
+    fn check_account_pick(&self, summary: &ThreadSummary, account: &Option<String>) -> Result<()> {
+        let Some(folders) = Self::plan_accounts(summary) else {
+            return Err("This session does not run on a plan account.".into());
+        };
+        if !folders.moves_running_session {
+            return Err("This agent keeps one account for the whole session. Pick another for new sessions.".into());
+        }
+        let record = self.record(&summary.id)?;
+        let settled = record.native_started || summary.parent_thread_id.is_some() || summary.source_thread_id.is_some();
+        if !settled {
+            return Err("This session has not started yet: it starts on the account picked for new sessions.".into());
+        }
+        if let Some(id) = account {
+            self.account_dir(summary.agent, id)
+                .map_err(|_| "That account is no longer on this computer.".to_string())?;
+        }
+        Ok(())
+    }
+
+    /// The session log's line when the session's next turn starts on the account the person picked for it.
+    fn picked_notice(&self, summary: &ThreadSummary) -> String {
+        let named = self
+            .rotation_of(summary.agent)
+            .and_then(|rotation| rotation.seen.get(&summary.account).and_then(|seen| seen.email.clone()));
+        let plan = crate::accounts::plan(summary.agent);
+        let name = named.unwrap_or_else(|| match &summary.account {
+            None => Self::plan_accounts(summary)
+                .map_or("the agent's own login", |folders| folders.own_login)
+                .into(),
+            Some(_) => format!("another {plan} account"),
+        });
+        format!("Moved to {name}'s {plan} plan.")
     }
 
     /// The agent is free to stop for a new process: started, with no turn, ask or background work, and not stopping.
@@ -4677,6 +4803,15 @@ impl Workbench {
                 || self.antigravity_args_changed(&summary, &live)
                 || self.opencode_rules_changed(&live)
             {
+                // A pick moves the session where the person said: the log says so, as a rotation's move does.
+                if Self::between_turns(&live) && Self::picked_elsewhere(&summary, &live) {
+                    self.append(
+                        thread_id,
+                        WbEvent::Notice {
+                            text: self.picked_notice(&summary),
+                        },
+                    )?;
+                }
                 self.stop_live(&live, StopReason::Move, None);
             }
         }
@@ -4837,9 +4972,44 @@ impl Workbench {
         }
     }
 
-    /// Says `say` to the session's agent, and takes in what that means at once.
-    fn say(&self, thread_id: &str, live: &Live, say: Say) -> Result<()> {
-        self.outs(thread_id, live, live.tell(say))
+    /// Sends the line numbered `seq` and handles its output. None when the run stopped before the send.
+    fn say(&self, thread_id: &str, live: &Live, seq: Option<i64>, say: Say) -> Option<Result<()>> {
+        let linked_seq = match &say {
+            Say::LinkedSteer { seq, .. } => Some(*seq),
+            _ => None,
+        };
+        let opens_turn = matches!(say, Say::User { .. } | Say::Compact { .. });
+        let mut started = None;
+        let sent = live.tell_if(say, |state, _| {
+            if let Some(seq) = linked_seq {
+                return state.linked_steer_current(seq) && self.message_refusal(thread_id).is_none();
+            }
+            if state.done || state.stop.is_some() {
+                return false;
+            }
+            let armed = state.interrupt_after_release.is_some();
+            if let Some(turn) = state.turns.front_mut()
+                && turn.phase == TurnPhase::Waiting
+                && opens_turn
+                && turn.seq == seq
+            {
+                turn.phase = TurnPhase::Active;
+                if armed {
+                    started = Some(turn.id.clone());
+                }
+            }
+            true
+        });
+        let outs = match (sent, linked_seq) {
+            (Some((_, outs)), _) => outs,
+            (None, Some(seq)) => vec![Out::LinkedSteer { seq, taken: false }],
+            (None, None) => return None,
+        };
+        let result = self.outs(thread_id, live, outs);
+        if let Some(id) = started {
+            linked::child_interrupt::interrupt_released(self, thread_id, live, &id);
+        }
+        Some(result)
     }
 
     fn outs(&self, thread_id: &str, live: &Live, outs: Vec<Out>) -> Result<()> {
@@ -4888,19 +5058,28 @@ impl Workbench {
         person: bool,
     ) -> Result<bool> {
         let (say, seq) = message.unzip();
-        self.begin_turn_if(thread_id, live, user, say, seq, person, false, false)
+        self.begin_turn_if(thread_id, live, user, say, seq, person, |_| true, false)
     }
 
     /// [`Workbench::begin_turn`] for a message that never waits behind another (a linked session's results): false,
     /// recording nothing, unless the run is idle (`LiveState::idle`), checked in the same hold that records the turn.
     fn begin_idle_turn(&self, thread_id: &str, live: &Live, say: Say, seq: i64) -> Result<bool> {
-        self.begin_turn_if(thread_id, live, true, Some(say), Some(seq), false, true, false)
+        self.begin_turn_if(
+            thread_id,
+            live,
+            true,
+            Some(say),
+            Some(seq),
+            false,
+            LiveState::idle,
+            false,
+        )
     }
 
     /// The turn a refused steer runs as (`Out::TurnQueued`), the sender's: the person's, or Nexus's notice
     /// (`Turn::notice`).
     fn reserve_turn(&self, thread_id: &str, live: &Live, person: bool) -> Result<bool> {
-        self.begin_turn_if(thread_id, live, false, None, None, person, false, !person)
+        self.begin_turn_if(thread_id, live, false, None, None, person, |_| true, !person)
     }
 
     /// [`Workbench::begin_turn`], where `say` may have no `User` event (`seq`: none), as a compaction has none.
@@ -4917,7 +5096,7 @@ impl Workbench {
         say: Option<Say>,
         seq: Option<i64>,
         person: bool,
-        idle: bool,
+        admit: impl FnOnce(&LiveState) -> bool,
         notice: bool,
     ) -> Result<bool> {
         let turn_id = format!("turn_{}", short_id());
@@ -4947,7 +5126,7 @@ impl Workbench {
             if self.inner.update_restart.load(std::sync::atomic::Ordering::SeqCst) {
                 return Ok(false);
             }
-            if state.done || (user && state.stop.is_some()) || (idle && !state.idle()) {
+            if state.done || (user && state.stop.is_some()) || !admit(&state) {
                 return Ok(false);
             }
             // A linked session's message or a result to a halted session: refused under the lock Interrupt writes its
@@ -4959,12 +5138,20 @@ impl Workbench {
             {
                 return Err(refusal.into());
             }
+            if !person && matches!(say, Some(Say::Steer { .. })) && state.blocks_linked_steer() {
+                return Ok(false);
+            }
             let first = state.turns.is_empty();
             // A paused queue has no turn to steer into: a message joins the queue behind it (`queue_hold.rs`).
             let steerable = !state.paused;
             // The person's queue holds only the person's messages. Another session's waits in the inbox
             // (`linked::inbox`), so no queue control of the person's can send, edit or reorder it.
-            let joins_turn = steerable && matches!(say, Some(Say::Steer { .. }));
+            if let Some(Say::LinkedSteer { seq, .. }) = &say
+                && !state.linked_steer_current(*seq)
+            {
+                return Ok(false);
+            }
+            let joins_turn = steerable && matches!(say, Some(Say::Steer { .. } | Say::LinkedSteer { .. }));
             if !first && !person && seq.is_some() && say.is_some() && !joins_turn {
                 debug_assert!(
                     !matches!(say, Some(Say::User { .. })),
@@ -4982,6 +5169,10 @@ impl Workbench {
                 cleared_halt = self.person_turn_begins(thread_id);
             }
             match (first, person, seq, say) {
+                (_, _, seq, Some(say @ Say::LinkedSteer { .. })) => {
+                    let first_in_line = state.line_up(seq, say);
+                    (false, first_in_line, None)
+                }
                 (false, person, Some(seq), Some(Say::Steer { text, images, .. })) if steerable => {
                     if person {
                         cleared_halt = self.person_turn_begins(thread_id);
@@ -4989,7 +5180,12 @@ impl Workbench {
                             turn.person = true;
                         }
                     }
-                    state.steering.insert(seq);
+                    let source = if person {
+                        SteerSource::Person
+                    } else {
+                        SteerSource::Linked
+                    };
+                    state.steering.insert(seq, source);
                     let first_in_line = state.line_up(Some(seq), Say::Steer { text, images, person });
                     (false, false, Some((seq, first_in_line)))
                 }
@@ -5006,9 +5202,15 @@ impl Workbench {
                         Say::Steer { text, images, .. } => Say::User { text, images },
                         say => say,
                     });
+                    let phase = if say.is_some() {
+                        TurnPhase::Waiting
+                    } else {
+                        TurnPhase::Active
+                    };
                     let (now, held) = if first { (say, None) } else { (None, say) };
                     state.turns.push_back(Turn {
                         id: turn_id.clone(),
+                        phase,
                         started: Instant::now(),
                         stopping: false,
                         held,
@@ -5092,11 +5294,12 @@ impl Workbench {
     fn send_lined_up(&self, thread_id: &str, live: &Live) -> Result<()> {
         let mut result = Ok(());
         loop {
-            let say = {
+            let (seq, say) = {
                 let mut state = live.state();
                 if state.done || state.stop.is_some() {
                     state.releasing = false;
                     state.release_queued = false;
+                    state.interrupt_after_release = None;
                     return result;
                 }
                 if let Some(checkpoint) = state.pending_checkpoint() {
@@ -5111,12 +5314,16 @@ impl Workbench {
                     return result;
                 };
                 // Noted before it goes out, so an echo that comes back at once finds it.
-                if let (Some(seq), Say::User { text, .. } | Say::Steer { text, .. }) = (seq, &mut say) {
-                    if state.spend_notice_pending
+                let linked = matches!(say, Say::LinkedSteer { .. });
+                if let (Some(seq), Say::User { text, .. } | Say::Steer { text, .. } | Say::LinkedSteer { text, .. }) =
+                    (seq, &mut say)
+                {
+                    if !linked
+                        && state.spend_notice_pending
                         && !state
                             .interrupt_after_release
                             .as_ref()
-                            .is_some_and(|source| source.applies_to(state.turns.front()))
+                            .is_some_and(|deferred| state.turns.front().is_some_and(|turn| deferred.applies_to(turn)))
                         && !text.trim_start().starts_with('/')
                     {
                         *text = format!("{}\n\n{text}", linked::spend::STOP_NOTICE);
@@ -5124,14 +5331,12 @@ impl Workbench {
                     }
                     state.unread.push_back((seq, text.clone()));
                 }
-                say
+                (seq, say)
             };
-            result = result.and(self.say(thread_id, live, say));
-            // The person stopped the turn while it waited: the agent has it now, so the interrupt can land.
-            let interrupt = live.state().interrupt_after_release.take();
-            if let Some(source) = interrupt {
-                source.interrupt(live);
-            }
+            let Some(sent) = self.say(thread_id, live, seq, say) else {
+                continue;
+            };
+            result = result.and(sent);
             // Taken off only now, so a message lined up meanwhile goes after it rather than first.
             let mut state = live.state();
             state.unsent.pop_front();
@@ -5291,7 +5496,7 @@ impl Workbench {
             let Some(Say::User { text, images }) = state.turns.remove(at).and_then(|turn| turn.held) else {
                 return Ok(());
             };
-            state.steering.insert(seq);
+            state.steering.insert(seq, SteerSource::Person);
             state.line_up(
                 Some(seq),
                 Say::Steer {
@@ -5312,11 +5517,8 @@ impl Workbench {
         sent
     }
 
-    /// Says `text` to the session's running agent as Nexus's own notice, not the person's message. It joins the turn
-    /// under way where the agent takes a message mid-turn (Claude Code at its next step, Codex as a steer); the other
-    /// agents get it when the turn ends. While no turn runs, it starts one. It is logged as a `Notice`, so the session
-    /// shows it as Nexus's. Its turn is never the person's: it clears no halt, and a halted session refuses it, as it
-    /// refuses a linked session's message (`message_refusal`). An agent that is not running is not started for it.
+    /// Sends the running agent a notice from Nexus. It joins the active turn when supported. Otherwise, it starts
+    /// a turn when the agent is idle. A notice appears as Nexus's and obeys the same halt rules as linked messages.
     ///
     /// A notice the run ends before the agent reads it is dropped: `finish` counts only messages with a `User` event.
     /// Its `Notice` row stays. Readers find some notices by their text, so `text` must not match them: a
@@ -5336,7 +5538,7 @@ impl Workbench {
             person: false,
         };
         // `begin_turn_if` logs the `Notice` row once a turn took it.
-        if !self.begin_turn_if(thread_id, &live, true, Some(say), None, false, false, false)? {
+        if !self.begin_turn_if(thread_id, &live, true, Some(say), None, false, |_| true, false)? {
             return Err("The agent is stopping, so the notice can't reach it.".into());
         }
         Ok(())
@@ -5574,6 +5776,7 @@ impl Workbench {
                 pending: HashMap::new(),
                 turns: VecDeque::new(),
                 background: HashSet::new(),
+                listed_background: false,
                 book: TaskBook::default(),
                 base_cost: record.summary.cost_usd,
                 confirmed: 0.0,
@@ -5607,10 +5810,12 @@ impl Workbench {
                 releasing: false,
                 release_queued: false,
                 interrupt_after_release: None,
+                settling_turn: false,
                 spend_notice_pending: linked::spend::notice_pending(&events),
                 unsent: VecDeque::new(),
                 unread: VecDeque::new(),
-                steering: HashSet::new(),
+                steering: HashMap::new(),
+                linked_steers: HashMap::new(),
                 done: false,
                 cursor: None,
                 capabilities: None,
@@ -6204,7 +6409,7 @@ impl Workbench {
                             break;
                         }
                         let line = String::from_utf8_lossy(&buffer);
-                        let mut outs = live.protocol().read(line.trim_end_matches(['\n', '\r']));
+                        let mut outs = live.read_output(Some(line.trim_end_matches(['\n', '\r'])));
                         if billing.consume(&this.inner.host, &mut outs) {
                             last_line = tokio::time::Instant::now();
                         }
@@ -6217,7 +6422,7 @@ impl Workbench {
                         buffer.clear();
                     }
                     () = tokio::time::sleep_until(last_line + quiet.unwrap_or_default()), if quiet.is_some() => {
-                        let outs = live.protocol().quiet();
+                        let outs = live.read_output(None);
                         for out in outs {
                             if let Err(error) = this.handle(&thread_id, &live, out) {
                                 eprintln!("nexus-workbench: {thread_id}: {error}");
@@ -6688,6 +6893,9 @@ impl Workbench {
                     self.change(thread_id, |record| due.apply(record))?;
                 }
             }
+            Out::LinkedSteer { seq, taken } => {
+                self.answer_linked_steer(thread_id, live, seq, taken)?;
+            }
             Out::TurnQueued { person } => {
                 self.reserve_turn(thread_id, live, person)?;
             }
@@ -6720,6 +6928,12 @@ impl Workbench {
                     state.confirmed += turn_cost;
                     state.estimate = 0.0;
                     let turn = state.turns.pop_front();
+                    if let (Some(turn), Some(deferred)) = (&turn, &state.interrupt_after_release)
+                        && deferred.turn_id == turn.id
+                    {
+                        state.interrupt_after_release = None;
+                    }
+                    state.settling_turn = true;
                     let interrupted = interrupted || turn.as_ref().is_some_and(|turn| turn.stopping);
                     if interrupted && state.stop.is_some() {
                         state.cut_short = true;
@@ -6789,6 +7003,9 @@ impl Workbench {
                         unwritten,
                     )
                 };
+                if let Some(turn) = &turn {
+                    self.decline_unanswered_steers(thread_id, live, &turn.id);
+                }
                 if cleared_halt {
                     self.arm_live_result_resume(thread_id, live);
                 }
@@ -6804,17 +7021,17 @@ impl Workbench {
                 // The plan refused the turn at its usage limit, and no message waits to run next: it stops there. Taken:
                 // a refused call says so again in the next turn, so a later failure is not read as this limit.
                 let refused = live.state().refused.take();
-                let limited = match refused {
-                    Some(resets_at) if error.is_some() && !interrupted && next.is_none() => {
-                        Some(self.limit_stop(thread_id, resets_at)?)
-                    }
-                    _ => None,
-                };
                 // The message whose turn this was: a result message's turn that ended complete confirms it.
                 let row = turn.as_ref().and_then(|turn| turn.seq);
                 // Recorded apart from the send below: a failed log write must not leave the next message at the front
                 // of the line, unsent, holding every later one back.
                 let recorded = (|| -> Result<()> {
+                    let limited = match refused {
+                        Some(resets_at) if error.is_some() && !interrupted && next.is_none() => {
+                            Some(self.limit_stop(thread_id, resets_at)?)
+                        }
+                        _ => None,
+                    };
                     for row in held {
                         self.append_from(thread_id, live, row)?;
                     }
@@ -6872,6 +7089,7 @@ impl Workbench {
                     }
                     Ok(())
                 })();
+                live.state().settling_turn = false;
                 // After the status lock: telling the agent can take it again.
                 let sent = if first {
                     self.send_lined_up(thread_id, live)
@@ -6945,7 +7163,10 @@ impl Workbench {
                         Background::Ended(task) => {
                             state.background.remove(&task);
                         }
-                        Background::Now(tasks) => state.background = tasks.into_iter().collect(),
+                        Background::Now(tasks) => {
+                            state.background = tasks.into_iter().collect();
+                            state.listed_background = true;
+                        }
                     }
                     state.background != before && state.turns.is_empty()
                 };
@@ -6986,17 +7207,31 @@ impl Workbench {
                 }
             }
             Out::Taken { texts } => {
-                let read = read_back(&mut live.state().unread, &texts);
-                let mut steered = false;
-                for seq in read {
-                    steered |= live.state().steering.remove(&seq);
+                let (read, person_steered) = {
+                    let mut state = live.state();
+                    let mut person_steered = false;
+                    let read = read_back(&mut state.unread, &texts)
+                        .into_iter()
+                        .map(|seq| {
+                            let linked = state.linked_steers.contains_key(&seq);
+                            person_steered |= state.steering.remove(&seq) == Some(SteerSource::Person);
+                            (seq, linked)
+                        })
+                        .collect::<Vec<_>>();
+                    (read, person_steered)
+                };
+                for (seq, linked) in read {
+                    // A receipt can arrive before the steer request's reply.
+                    if linked {
+                        self.answer_linked_steer(thread_id, live, seq, true)?;
+                    }
                     self.append_from(thread_id, live, WbEvent::Read { seq })?;
                     self.read_logged(thread_id, seq);
                 }
                 // A message sent into a turn that ended first (the person stopped it, or it had no step left): the
                 // agent answers it in a turn of its own. That turn answers the person, so it begins as theirs, and a
                 // stop's halt does not end it (`linked::halts`). A spend trip still does (`own_turn_begun`).
-                if steered && live.state().turns.is_empty() {
+                if person_steered && live.state().turns.is_empty() {
                     if self.person_turn_begins(thread_id) {
                         self.arm_live_result_resume(thread_id, live);
                     }
@@ -7099,6 +7334,7 @@ impl Workbench {
             state.done = true;
             // Whoever waits for an answer about a task hears the agent stopped.
             state.task_asks.clear();
+            state.linked_steers.clear();
             let changes = unanswered_changes(&mut state.changes);
             // Messages still in line that no turn stands for ("Send now" ones): the agent never got them either.
             let LiveState {
@@ -7107,11 +7343,16 @@ impl Workbench {
                 steering,
                 ..
             } = &mut *state;
-            let mut unread = std::mem::take(steering);
+            let mut unread: HashSet<_> = std::mem::take(steering)
+                .into_iter()
+                .filter_map(|(seq, source)| (source == SteerSource::Person).then_some(seq))
+                .collect();
             unread.extend(
                 unsent
                     .drain(..)
-                    .filter(|(seq, _)| !turns.iter().any(|t| seq.is_some() && t.seq == *seq))
+                    .filter(|(seq, say)| {
+                        !matches!(say, Say::LinkedSteer { .. }) && !turns.iter().any(|t| seq.is_some() && t.seq == *seq)
+                    })
                     .filter_map(|(seq, _)| seq),
             );
             let lined = unread.len();
@@ -7599,7 +7840,7 @@ impl Workbench {
         // to stop has ended. Their message runs, its stream untouched, and its turn lifts the halt as it begins, as it
         // does at the turn's end (`Out::Result`). Any other interrupt, and the person's on a message sent after that turn
         // ended, goes out right after the message (below), so it still stops the turn the message starts.
-        {
+        let turn = {
             let state = live.state();
             // A paused queue has no turn under way to stop (`queue_hold.rs`).
             if state.paused || !source.applies_to(state.turns.front()) {
@@ -7621,24 +7862,41 @@ impl Workbench {
                 }
                 return Ok(());
             }
-        }
+            state.turns.front().map(|turn| turn.id.clone())
+        };
         self.finish_replies(thread_id, &live, |_| true);
         live.partial.lock().unwrap_or_else(|p| p.into_inner()).stop();
         // Its wait ends, and what that carried goes back (linked `interrupt`). A result message's turn settles at
         // its end: a queued message may still carry results in front of it.
         self.cut_wait(thread_id);
-        let (turn, spawned, held) = {
+        let (spawned, held) = {
             let mut state = live.state();
-            if !source.applies_to(state.turns.front()) {
+            let front = state.turns.front();
+            if state.paused || front.map(|turn| &turn.id) != turn.as_ref() || !source.applies_to(front) {
                 return Ok(());
             }
-            let turn = state.turns.front().map(|t| t.id.clone());
-            let held = state.spawned && turn.is_some() && state.releasing;
-            if held && (state.interrupt_after_release.is_none() || matches!(source, InterruptSource::Person)) {
-                state.interrupt_after_release = Some(source.clone());
+            let held = state.spawned
+                && front.is_some_and(|turn| {
+                    turn.phase == TurnPhase::Waiting
+                        || state
+                            .interrupt_after_release
+                            .as_ref()
+                            .is_some_and(|deferred| deferred.turn_id == turn.id)
+                });
+            if let Some(id) = turn.as_ref().filter(|_| held)
+                && (state
+                    .interrupt_after_release
+                    .as_ref()
+                    .is_none_or(|deferred| matches!(deferred.source, InterruptSource::Child))
+                    || matches!(source, InterruptSource::Person))
+            {
+                state.interrupt_after_release = Some(DeferredInterrupt {
+                    turn_id: id.clone(),
+                    source: source.clone(),
+                });
             }
             state.spend_notice_pending |= matches!(source, InterruptSource::Spend(_));
-            (turn, state.spawned, held)
+            (state.spawned, held)
         };
         if matches!(source, InterruptSource::Spend(_))
             && let Err(error) = self.append_from(
@@ -7661,7 +7919,7 @@ impl Workbench {
             return Ok(());
         };
         if !held {
-            source.interrupt(&live);
+            source.interrupt(&live, &turn);
         }
         let this = self.clone();
         let grace = self.config().interrupt_grace;
@@ -8007,13 +8265,18 @@ impl Workbench {
                 keep_listed: _,
                 settled: _,
                 name: _,
+                account: _,
             }
         ) && (patch.pinned.is_some()
             || patch.continue_at_reset.is_some()
             || patch.snoozed_until.is_some()
             || patch.keep_listed.is_some()
             || patch.settled.is_some()
-            || patch.name.is_some());
+            || patch.name.is_some()
+            || patch.account.is_some());
+        if let Some(account) = &patch.account {
+            self.check_account_pick(&before, account)?;
+        }
         if patch.continue_at_reset == Some(true)
             && self
                 .record(thread_id)?
@@ -8146,6 +8409,9 @@ impl Workbench {
             }
             if let Some(name) = patch.name {
                 record.summary.name = name;
+            }
+            if let Some(account) = patch.account {
+                record.summary.account = account;
             }
         })?;
         // A running agent's mode is marked when it accepts it (`accepted`); this one was saved at once.
@@ -8589,6 +8855,9 @@ mod local_run_tests;
 
 #[cfg(test)]
 mod saved_provider_tests;
+
+#[cfg(test)]
+mod test_live;
 
 #[cfg(test)]
 mod tests {

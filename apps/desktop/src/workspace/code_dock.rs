@@ -2785,7 +2785,9 @@ fn menu_panel(id: &'static str, width: f32, palette: Palette, cx: &mut Context<W
         .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| this.close_dock_menu(cx)))
 }
 
-pub(crate) use crate::ui::menu::{MenuTrigger, glass_menu_box, menu_box, menu_item_hover, menu_label};
+pub(crate) use crate::ui::menu::{
+    MenuTrigger, glass_menu_box, menu_box, menu_item_hover, menu_label, menu_row, menu_row_still,
+};
 
 /// A menu row: its words, a hint under them, and a check when it is the current one.
 /// The Fast row's hint: what it costs, or, when Claude Code reports fast mode is not serving, why (its
@@ -2804,16 +2806,6 @@ pub(super) fn fast_hint(agent: SessionAgent, off: Option<&str>) -> String {
     }
 }
 
-pub(crate) fn menu_row(
-    id: impl Into<ElementId>,
-    label: SharedString,
-    hint: Option<SharedString>,
-    picked: bool,
-    palette: Palette,
-) -> Stateful<Div> {
-    menu_row_with_mark(id, label, hint, picked, None, palette)
-}
-
 pub(super) fn menu_row_with_mark(
     id: impl Into<ElementId>,
     label: SharedString,
@@ -2822,63 +2814,8 @@ pub(super) fn menu_row_with_mark(
     maker: Option<&str>,
     palette: Palette,
 ) -> Stateful<Div> {
-    menu_row_content(id, label, hint, picked, maker, palette)
-        .cursor_pointer()
-        .hover(|style| menu_item_hover(style, palette))
-}
-
-/// [`menu_row`] with no pointer and no hover, for a row that is drawn but unavailable.
-pub(crate) fn menu_row_still(
-    id: impl Into<ElementId>,
-    label: SharedString,
-    hint: Option<SharedString>,
-    picked: bool,
-    palette: Palette,
-) -> Stateful<Div> {
-    menu_row_content(id, label, hint, picked, None, palette)
-}
-
-fn menu_row_content(
-    id: impl Into<ElementId>,
-    label: SharedString,
-    hint: Option<SharedString>,
-    picked: bool,
-    maker: Option<&str>,
-    palette: Palette,
-) -> Stateful<Div> {
-    h_flex()
-        .id(id)
-        .w_full()
-        .items_start()
-        .px(px(10.))
-        .py(px(6.))
-        .gap(px(8.))
-        .rounded(px(8.))
-        .when_some(maker, |row, maker| {
-            row.child(
-                div()
-                    .pt(px(2.))
-                    .child(super::model_menu::maker_mark(maker, 13., palette)),
-            )
-        })
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w(px(0.))
-                .child(div().text_size(px(13.5)).child(label))
-                .when_some(hint, |column, hint| {
-                    column.child(
-                        div()
-                            .text_size(px(12.))
-                            .line_height(px(17.))
-                            .text_color(palette.muted)
-                            .child(hint),
-                    )
-                }),
-        )
-        .when(picked, |row| {
-            row.child(Icon::new(Lucide::Check).size(px(14.)).text_color(palette.foreground))
-        })
+    let mark = maker.map(|maker| super::model_menu::maker_mark(maker, 13., palette));
+    crate::ui::menu::menu_row_marked(id, label, hint, picked, mark, palette)
 }
 
 // A menu over the art has an absolute frosted layer that covers its padding box (`launch_box`). The patched GPUI

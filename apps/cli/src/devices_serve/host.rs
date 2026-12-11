@@ -411,6 +411,12 @@ impl Machine for ServeMachine {
         })
     }
 
+    /// A rate limit or a failed read is an error with its reason, never plans turned off.
+    fn subscriptions_check(&self) -> BoxFuture<'static, Result<bool, String>> {
+        let client = self.host.client.clone();
+        Box::pin(async move { nexus_client::agent_setup::subscriptions_allowed(&client).await })
+    }
+
     #[cfg(test)]
     fn discover_models(
         &self,

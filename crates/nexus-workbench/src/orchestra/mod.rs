@@ -367,6 +367,18 @@ const FOLDER_NAMES_SERVER: &str = "This session starts without Nexus's app tools
                                    nexus_app, the server Nexus keeps for them. Rename that server to use them.";
 
 impl Workbench {
+    /// Whether a session gets the bot tools: never while signed out ([`crate::Host::bots_gateway`]); else as
+    /// `NEXUS_BOTS` forces it ([`crate::Config::bots`]), or, unset, as Gateway says ([`bots::served`]).
+    async fn bots_on(&self) -> bool {
+        let Some(gateway) = self.inner.host.bots_gateway() else {
+            return false;
+        };
+        match self.config().bots {
+            Some(on) => on,
+            None => bots::served(&gateway).await,
+        }
+    }
+
     /// The server's port, bound the first time (a failure is tried again at the next start).
     pub(crate) async fn orchestra(&self) -> Result<u16, String> {
         let timing = self.config().orchestra_timing;
@@ -433,7 +445,7 @@ impl Workbench {
             // to it instead.
             app: summary.orchestration && summary.parent_thread_id.is_none() && grants_app_actions(&tools),
             // Only an agent that asks the person per call gets them: create_bot and set_bots_policy always ask first.
-            bots: self.config().bots && grants_app_actions(&tools) && self.inner.host.bots_gateway().is_some(),
+            bots: grants_app_actions(&tools) && self.bots_on().await,
             ..Toolsets::default()
         });
         if !toolsets.crew && !toolsets.report && !toolsets.terminal && !toolsets.app && !toolsets.bots {

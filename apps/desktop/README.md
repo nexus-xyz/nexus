@@ -450,7 +450,7 @@ Before you add code, read [AGENTS.md](AGENTS.md) for the rules and [ARCHITECTURE
   README lists the changes.
 - `crates/nexus-desktop-sessions/src/code.rs`: the Code sessions, read from the shared store (`workbench.sqlite3`).
 - `crates/nexus-desktop-sessions/src/code_run.rs`: runs them, through `nexus-workbench`, when no other process holds the store's lock.
-- `crates/nexus-desktop-sessions/src/pull_page.rs` and `src/pages/pull_request.rs`: a Code session's pull request page. Its reads, writes and merge
+- `crates/nexus-desktop-sessions/src/pull_page.rs` and `crates/nexus-desktop-pages/src/pull_request.rs`: a Code session's pull request page. Its reads, writes and merge
   rules are `nexus_pull_requests::pull_page`.
 - `crates/nexus-desktop-sessions/src/service.rs` and `nexus_remote::engine`: the background service that keeps agents running, and the commands
   sent to it. The service is this binary, started with `service`.

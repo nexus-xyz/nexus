@@ -560,7 +560,7 @@ impl Workspace {
             cx.notify();
             return false;
         }
-        // No project: no repository, so nothing is cloned (`cloud::start_session`).
+        // No project: no repository, so nothing is cloned (`cloud::project_start::start`).
         let repo = match self.cloud_ui.repo.clone() {
             _ if self.code_form.plain => String::new(),
             Some(repo) => repo.url,
@@ -586,17 +586,18 @@ impl Workspace {
             text: prompt,
             attachments,
         };
-        // In a Cloud ready Gateway project, Gateway starts it with all the project's repositories.
-        let project = self
-            .project_start(cx)
-            .map(|project| crate::cloud::project_start::ProjectRun::new(project.id, project.name));
+        // In a Cloud ready Gateway project, Gateway starts it with all the project's repositories. Outside one, it
+        // starts it from the picked repository alone, or with no repository: an empty workspace.
+        let run = match self.project_start(cx) {
+            Some(project) => crate::cloud::project_start::ProjectRun::new(project.id),
+            None => crate::cloud::run_of(&repo),
+        };
         let start = CloudStart {
             request_id: uuid::Uuid::new_v4().to_string(),
             repo,
             new: new.clone(),
             waiting: Waiting::default(),
-            cloning: Default::default(),
-            project,
+            run,
             memory: None,
         };
         self.begin_launch_motion(cx);
@@ -658,7 +659,8 @@ impl Workspace {
                 None => None,
             };
             let machines = crate::machines::get();
-            let made = crate::cloud::start_session(&machines, &cloud, &crate::desktop_settings::load, &start).await;
+            let made =
+                crate::cloud::project_start::start(&machines, &cloud, &crate::desktop_settings::load, &start).await;
             let event = match made {
                 _ if start.waiting.ended() => CodeEvent::Changed,
                 Ok(id) => CodeEvent::Created { draft, id },
@@ -870,7 +872,7 @@ impl Workspace {
         let Some(start) = self.starting_cloud() else {
             return;
         };
-        let (session, waiting) = (start.session_id(), start.waiting.clone());
+        let (thread, waiting) = (start.thread(), start.waiting.clone());
         let mut attachments = std::mem::take(&mut self.draft);
         let message = Message {
             id: 0,
@@ -879,8 +881,10 @@ impl Workspace {
         };
         match waiting.push(message) {
             Push::Late(message) => {
-                if let Some(runs) = self.runs(&session) {
-                    runs.send(session, message.text, message.attachments, false);
+                if let Some(thread) = thread
+                    && let Some(runs) = self.runs(&thread)
+                {
+                    runs.send(thread, message.text, message.attachments, false);
                 }
             }
             // `submit_code` stops a full queue before the composer is cleared; this is its backstop.
@@ -914,12 +918,12 @@ impl Workspace {
     /// Gateway refused shows its words above the composer through it.
     pub(super) fn coming_machine(&self, view: &CodeView) -> Option<CloudView> {
         let session = match view.pending.as_ref().and_then(|pending| pending.cloud.as_ref()) {
-            Some(start) => start.machine_session(),
+            Some(start) => start.machine_session()?,
             None => view.id.clone(),
         };
         self.cloud_machines
             .iter()
-            .find(|machine| machine.info.session_id.as_deref() == Some(session.as_str()))
+            .find(|machine| machine.holds_session(&session))
             .cloned()
     }
 
@@ -929,11 +933,12 @@ impl Workspace {
             .is_some_and(|machine| words::machine_line(&machine, now_ms()).is_some())
     }
 
-    /// The cloud machine session `session` runs on.
+    /// The cloud machine session `session` runs on: Gateway's session id (`cs_…`) or the session on the machine
+    /// (`t_…`), so a sleeping machine's session is found before its threads are read.
     pub(super) fn cloud_machine_of_session(&self, session: &str) -> Option<&CloudView> {
         self.cloud_machines
             .iter()
-            .find(|machine| machine.info.session_id.as_deref() == Some(session))
+            .find(|machine| machine.holds_session(session))
     }
 
     /// Whether the open session's cloud machine sleeps (or is going to sleep).
@@ -1052,10 +1057,9 @@ impl Workspace {
         let machine = self.coming_machine(view);
         let pending = view.pending.as_ref();
         let line = match pending.and_then(|pending| pending.cloud.as_ref()) {
-            Some(start) => words::start_line(
+            Some(_) => words::start_line(
                 machine.as_ref(),
                 pending.and_then(|pending| pending.failed.as_deref()),
-                start.cloning.get().as_ref(),
                 now_ms(),
             ),
             None => words::machine_line(machine.as_ref()?, now_ms())?,
@@ -1070,7 +1074,7 @@ impl Workspace {
         let start = pending.and_then(|pending| pending.cloud.as_ref());
         let end = match &machine {
             Some(machine) => {
-                let session = start.map(CloudStart::session_id).unwrap_or_else(|| view.id.clone());
+                let session = start.map_or_else(|| view.id.clone(), |start| start.end_id(&view.id));
                 let machine = machine.id.clone();
                 Some(
                     text_button("start-end", "End", false, palette)
@@ -1182,7 +1186,7 @@ impl Workspace {
             move |this, ended, window, cx| match ended {
                 Ok(crate::cloud::Ended::Gone) => {
                     // Ended while it started: its waiting messages go, and so does its start.
-                    let ours = |start: &CloudStart| start.session_id() == session || start.machine_session() == session;
+                    let ours = |start: &CloudStart| start.is_session(&session);
                     if let Some(start) = this.cloud_ui.starting.take_if(|start| ours(start)) {
                         start.waiting.end();
                         this.code_form.starting = None;
@@ -1223,7 +1227,7 @@ impl Workspace {
     pub(super) fn cloud_machine_for(&self, session: &str) -> Option<String> {
         self.cloud_machines
             .iter()
-            .find(|machine| machine.info.session_id.as_deref() == Some(session))
+            .find(|machine| machine.holds_session(session))
             .map(|machine| machine.id.clone())
     }
 
@@ -1336,8 +1340,7 @@ mod tests {
                 attachments: Default::default(),
             },
             waiting: Waiting::default(),
-            cloning: Default::default(),
-            project: None,
+            run: crate::cloud::project_start::ProjectRun::repo("acme/app"),
             memory: None,
         };
         start.new.attachments.upload = Some(std::sync::Arc::default());
@@ -1546,6 +1549,7 @@ mod tests {
                 queued_until: None,
                 stop_reason: None,
                 repo: None,
+                thread_id: None,
             },
             status,
             progress: error.map(|error| CloudProgress {
