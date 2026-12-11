@@ -3,17 +3,11 @@
 //!
 //! Until the session's list says it no longer runs, the composer says "Stopping…" and a second press sends nothing. A
 //! stop that the list does not confirm within `STOP_CONFIRM` says so, and Stop works again. A refused stop shows why,
-//! and Stop works again at once. The marks and their rules are the Assistant cards' (`agent_children::Stops`).
+//! and Stop works again at once. The marks and their rules are the Assistant cards' (`agent_children::Stops`); the
+//! window wires them in `runs.rs` (`Workspace::stop_code_turn`).
 
-use std::collections::HashSet;
-use std::time::Instant;
-
-use gpui_kit::{Context, SharedString};
-use nexus_desktop_core::agent_children::{STOP_CONFIRM, StopMark};
-
-use super::runs::Runs;
-use super::{View, Workspace};
-use crate::code::Status;
+use gpui_kit::SharedString;
+use nexus_desktop_core::agent_children::StopMark;
 
 /// The composer's note while a stop is on its way.
 pub(super) const STOPPING: &str = "Stopping…";
@@ -21,89 +15,14 @@ pub(super) const STOPPING: &str = "Stopping…";
 pub(super) const NOT_CONFIRMED: &str =
     "The session did not confirm the stop. It may still be running. Press Stop to try again.";
 
-impl Workspace {
-    /// Stop the open Code session's turn. On a server or a cloud machine, the composer says "Stopping…" until the
-    /// session's list says the turn ended, or until `STOP_CONFIRM` passes.
-    pub(super) fn stop_code_turn(&mut self, id: String, cx: &mut Context<Self>) {
-        let Some(runs) = self.runs(&id) else {
-            return;
-        };
-        // This computer's runner stops the turn at once.
-        if !matches!(runs, Runs::There(_)) {
-            runs.interrupt(id);
-            return;
-        }
-        let pressed = Instant::now();
-        // A stop of this session already on its way: nothing is sent twice.
-        if !self.code_state.stops.press(&id, pressed) {
-            return;
-        }
-        let Some(answer) = runs.interrupt_answered(id.clone()) else {
-            return;
-        };
-        let answered = id.clone();
-        cx.spawn(async move |this, cx| {
-            let answer = answer.await;
-            let _ = this.update(cx, |this, cx| {
-                if let Err(error) = answer
-                    && this.code_state.stops.mark(&answered).is_some()
-                {
-                    this.code_state.stops.failed(&answered);
-                    if matches!(&this.view, View::Code(view) if view.id == answered) {
-                        this.composer.set_note(Some(error.into()), cx);
-                    }
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-        let deadline = cx.background_executor().timer(STOP_CONFIRM);
-        cx.spawn(async move |this, cx| {
-            deadline.await;
-            let _ = this.update(cx, |this, cx| {
-                this.code_state.stops.expired(&id, pressed);
-                this.show_code_stop(cx);
-                cx.notify();
-            });
-        })
-        .detach();
-        self.show_code_stop(cx);
-        cx.notify();
-    }
-
-    /// The session list landed: a stopped session's mark goes, and the composer shows the open session's stop.
-    pub(super) fn settle_code_stops(&mut self, cx: &mut Context<Self>) {
-        let running: HashSet<&str> = self
-            .projects
-            .iter()
-            .flat_map(|project| &project.sessions)
-            .filter(|session| session.status == Status::Running)
-            .map(|session| session.id.as_str())
-            .collect();
-        self.code_state
-            .stops
-            .read_with(Instant::now(), |id| running.contains(id));
-        self.show_code_stop(cx);
-    }
-
-    /// The composer's note for the open session's stop. With no stop, a note this file set goes, and any other stays.
-    fn show_code_stop(&mut self, cx: &mut Context<Self>) {
-        let mark = match &self.view {
-            View::Code(view) => self.code_state.stops.mark(&view.id),
-            _ => None,
-        };
-        let note: Option<SharedString> = match mark {
-            Some(StopMark::Stopping { .. }) => Some(STOPPING.into()),
-            Some(StopMark::Unconfirmed) => Some(NOT_CONFIRMED.into()),
-            None => {
-                let note = self.composer.state(cx).note.as_deref();
-                if note != Some(STOPPING) && note != Some(NOT_CONFIRMED) {
-                    return;
-                }
-                None
-            }
-        };
-        self.composer.set_note(note, cx);
+/// The composer's note for the open session's stop `mark`, with `current` the note it shows now. `None` leaves the
+/// note as it is: with no stop, only a note this file set goes, and any other stays.
+pub(super) fn stop_note(mark: Option<StopMark>, current: Option<&str>) -> Option<Option<SharedString>> {
+    match mark {
+        Some(StopMark::Stopping { .. }) => Some(Some(STOPPING.into())),
+        Some(StopMark::Unconfirmed) => Some(Some(NOT_CONFIRMED.into())),
+        None if current == Some(STOPPING) || current == Some(NOT_CONFIRMED) => Some(None),
+        None => None,
     }
 }
 

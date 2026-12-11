@@ -341,8 +341,8 @@ impl Runs {
         let Runs::There(relay) = self else {
             return None;
         };
-        let read = relay.machines.call(&relay.machine, "wb_interrupt", json!({ "threadId": thread_id }));
-        Some(settle(read, None, |answer| match answer {
+        let read = relay.request("wb_interrupt", json!({ "threadId": thread_id }));
+        Some(settle_here(read, |answer| match answer {
             Settled::Answered(Ok(_)) => Ok(()),
             Settled::Answered(Err(error)) => Err(crate::machine_view::plain_error(&error)),
             Settled::Lost | Settled::TimedOut => Err("The server's answer was lost.".into()),
