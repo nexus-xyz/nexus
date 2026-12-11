@@ -424,6 +424,16 @@ jobs:
             archs="$(lipo -archs "target/$dist/$binary")"
             [[ " $archs " == *" $ARCH "* ]] || { echo "::error::$binary is built for $archs, not $ARCH."; exit 1; }
           done
+          # Cargo leaves the .dSYM in target/<profile> as a symbolic link into deps/, which tar would keep as a link
+          # to a folder the tarball does not hold. Replace it with the folder, and stop if its DWARF is empty.
+          dsym="target/$dist/nexus-desktop-gpui.dSYM"
+          if [[ -L "$dsym" ]]; then
+            cp -RL "$dsym" "$dsym.copy"
+            rm "$dsym"
+            mv "$dsym.copy" "$dsym"
+          fi
+          # The DWARF file is named after the deps/ binary that dsymutil read; debuggers match it by UUID.
+          find "$dsym/Contents/Resources/DWARF" -type f -size +0 | grep -q . || { echo "::error::$dsym holds no DWARF."; exit 1; }
           mkdir -p "$RUNNER_TEMP/out"
           tar -C target -cf "$RUNNER_TEMP/out/macos-unsigned.tar" "$dist/nexus-desktop-gpui" "$dist/nexus-desktop-gpui.dSYM" \
             "$dist/nexus-desktop-gpui-helper" cef

@@ -283,7 +283,8 @@ package_macos() {
   # A disk image with LZMA compression (ULMO), smaller than a zip, with the usual Applications link to drag onto.
   name="nexus-desktop-$version-macos-$arch"
   if [[ -d "$built/$bin.dSYM" ]]; then
-    tar -C "$built" -cf - "$bin.dSYM" | xz -T0 > "$out/$name.dSYM.tar.xz"
+    # -h: a local cargo build leaves the .dSYM as a symbolic link into deps/. Archive the folder, not the link.
+    tar -C "$built" -chf - "$bin.dSYM" | xz -T0 > "$out/$name.dSYM.tar.xz"
   else
     echo "no $built/$bin.dSYM (build with CARGO_PROFILE_DIST_SPLIT_DEBUGINFO=packed): no debug symbols" >&2
   fi
