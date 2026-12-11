@@ -1060,6 +1060,13 @@ pub enum WbEvent {
         mode: PermissionMode,
         text: String,
     },
+    /// A watched terminal exit started this turn.
+    WatchTurn {
+        turn_id: String,
+        /// The end before the turn whose work the watch continues.
+        #[serde(default)]
+        chain_after: i64,
+    },
     TurnStart {
         turn_id: String,
     },
@@ -1203,6 +1210,11 @@ pub enum WbEvent {
     /// The person sent a queued message into the turn under way rather than after it ("Send now").
     QueueSteer {
         seq: i64,
+    },
+    /// A queued message waits for an outstanding notice, or is released when its turn starts.
+    QueueNoticeHold {
+        seq: i64,
+        held: bool,
     },
     /// The agent read the person's message `seq` (its `User` event): it said so when it took the message into its
     /// conversation (`Out::Taken`). A message without one was not confirmed: an older log, or one the agent never got.
