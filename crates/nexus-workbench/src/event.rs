@@ -1211,6 +1211,11 @@ pub enum WbEvent {
     QueueSteer {
         seq: i64,
     },
+    /// A queued message waits for an outstanding notice, or is released when its turn starts.
+    QueueNoticeHold {
+        seq: i64,
+        held: bool,
+    },
     /// The agent read the person's message `seq` (its `User` event): it said so when it took the message into its
     /// conversation (`Out::Taken`). A message without one was not confirmed: an older log, or one the agent never got.
     Read {

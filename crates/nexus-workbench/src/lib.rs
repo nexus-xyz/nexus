@@ -856,6 +856,8 @@ struct Turn {
     watch_turn: bool,
     /// An agent opened the turn without an explicit prompt.
     spontaneous: bool,
+    /// This input waits while a steered notice can still open a turn.
+    parked_for_notice: bool,
 }
 
 impl LiveState {
@@ -5103,12 +5105,15 @@ impl Workbench {
             }
         };
         let mut cleared_halt = false;
-        let (first, first_in_line, steering) = {
+        let (first, first_in_line, steering, parked) = {
             let mut state = live.state();
             if self.inner.update_restart.load(std::sync::atomic::Ordering::SeqCst) {
                 return Ok(false);
             }
             if state.done || (user && state.stop.is_some()) || !admit(&state) {
+                return Ok(false);
+            }
+            if !person && seq.is_some() && state.steered_notices.holds() {
                 return Ok(false);
             }
             // A linked session's message or a result to a halted session: refused under the lock Interrupt writes its
@@ -5123,9 +5128,14 @@ impl Workbench {
             if !person && matches!(say, Some(Say::Steer { .. })) && state.blocks_linked_steer() {
                 return Ok(false);
             }
-            let first = state.turns.is_empty();
-            // A paused queue has no turn to steer into: a message joins the queue behind it (`queue_hold.rs`).
-            let steerable = !state.paused;
+            let notice_holds = state.steered_notices.holds();
+            let park_message = person && seq.is_some() && notice_holds;
+            let has_open_turn = !state.turns.is_empty() && !state.paused;
+            let continues_notice = matches!(cause, TurnCause::Notice(_)) && notice_holds && !has_open_turn;
+            let automatic = matches!(cause, TurnCause::Own | TurnCause::QueuedNotice(_));
+            let first = !park_message && !continues_notice && (state.turns.is_empty() || (state.paused && automatic));
+            // Explicit input waits behind the notice. More notices can still reach the agent.
+            let steerable = !state.paused && !park_message;
             // The person's queue holds only the person's messages. Another session's waits in the inbox
             // (`linked::inbox`), so no queue control of the person's can send, edit or reorder it.
             let joins_turn = steerable && matches!(say, Some(Say::Steer { .. }));
@@ -5141,7 +5151,9 @@ impl Workbench {
             // takes in whatever it was to answer. A compaction has no `User` event: it is not a message. Nexus's notice
             // (`steer_notice`) has none either, but it is one.
             let message = seq.is_some() || matches!(say, Some(Say::Steer { .. }));
-            state.owed = if message { 0 } else { state.owed.saturating_sub(1) };
+            if !park_message {
+                state.owed = if message { 0 } else { state.owed.saturating_sub(1) };
+            }
             if first && person && seq.is_some() {
                 cleared_halt = self.person_turn_begins(thread_id);
             }
@@ -5157,20 +5169,20 @@ impl Workbench {
                     }
                     state.steering.insert(seq);
                     let first_in_line = state.line_up(Some(seq), Say::Steer { text, images, person });
-                    (false, false, Some((seq, first_in_line)))
+                    (false, false, Some((seq, first_in_line)), None)
                 }
                 // A notice joins the running turn without opening a new turn or changing the person's halt.
-                (false, false, None, Some(say @ Say::Steer { .. })) if steerable => {
-                    if let (TurnCause::Notice(kind), Some(text), Some(turn)) =
-                        (cause, &notice_text, state.turns.front())
-                    {
-                        let steered_turn = turn.id.clone();
-                        state
-                            .steered_notices
-                            .push(text.clone(), kind, steered_turn, Instant::now());
+                (false, false, None, Some(say @ Say::Steer { .. })) if steerable || continues_notice => {
+                    if let (TurnCause::Notice(kind), Some(text)) = (cause, &notice_text) {
+                        let source = state
+                            .turns
+                            .front()
+                            .filter(|_| has_open_turn)
+                            .map(|turn| turn.id.clone());
+                        state.steered_notices.push(text.clone(), kind, source, Instant::now());
                     }
                     let first_in_line = state.line_up(None, say);
-                    (false, first_in_line, None)
+                    (false, first_in_line, None, None)
                 }
                 (_, _, seq, say) => {
                     let say = say.map(|say| match say {
@@ -5183,9 +5195,9 @@ impl Workbench {
                         TurnPhase::Active
                     };
                     let (now, held) = if first { (say, None) } else { (None, say) };
-                    let watch_turn = state.steered_notices.opened(cause);
                     let notice = matches!(cause, TurnCause::QueuedNotice(_));
-                    state.turns.push_back(Turn {
+                    let watch_turn = (first || notice) && state.steered_notices.opened(cause);
+                    let turn = Turn {
                         id: turn_id.clone(),
                         phase,
                         started: Instant::now(),
@@ -5197,16 +5209,31 @@ impl Workbench {
                         notice,
                         watch_turn,
                         spontaneous: matches!(cause, TurnCause::Own),
-                    });
+                        parked_for_notice: park_message,
+                    };
+                    if first {
+                        state.paused = false;
+                        state.turns.push_front(turn);
+                    } else if notice && let Some(at) = state.turns.iter().position(|turn| turn.held.is_some()) {
+                        state.turns.insert(at, turn);
+                    } else {
+                        state.paused |= park_message && !has_open_turn;
+                        state.turns.push_back(turn);
+                    }
                     if first && notice {
                         state.notice_due = Some(turn_id.clone());
                     }
                     // In line before the lock is released: a follow-up that sees this turn goes after it.
                     let first_in_line = now.is_some_and(|say| state.line_up(seq, say));
-                    (first, first_in_line, None)
+                    (first, first_in_line, None, seq.filter(|_| park_message))
                 }
             }
         };
+        if let Some(seq) = parked
+            && let Err(error) = self.append(thread_id, WbEvent::QueueNoticeHold { seq, held: true })
+        {
+            eprintln!("nexus-workbench: {thread_id}: {error}");
+        }
         if cleared_halt {
             self.arm_live_result_resume(thread_id, live);
         }
@@ -5445,6 +5472,15 @@ impl Workbench {
             }
             let at = Self::waiting(&mut state, seq)?;
             // A paused queue has no turn to join: the message goes first and starts one (`queue_hold.rs`).
+            if state.steered_notices.holds() && !state.paused {
+                let before = state.turns.iter().skip(1).find_map(|turn| turn.seq);
+                queue_hold::to_position(&mut state, at, 1);
+                drop(state);
+                if before != Some(seq) {
+                    self.append(thread_id, WbEvent::QueueMove { seq, before })?;
+                }
+                return Ok(());
+            }
             if state.paused {
                 queue_hold::to_front(&mut state, at);
                 drop(state);
@@ -6876,15 +6912,13 @@ impl Workbench {
                 // What the tasks did since their last row is in the log before the turn ends (in `recorded`).
                 let held = live.state().book.due(None);
                 // A result can complete an automatic turn whose stream never opened one.
-                if live.state().turns.is_empty() {
-                    self.open_automatic_turn(thread_id, live, steered_notices::TurnCause::Own)?;
-                }
+                self.open_automatic_turn(thread_id, live, steered_notices::TurnCause::Own)?;
                 let automatic = live.state().turns.front().is_some_and(|turn| !turn.person);
                 // A late success cannot complete a turn forbidden by a halt or spend trip.
                 let interrupted = interrupted
                     || (automatic && (self.message_refusal(thread_id).is_some() || self.tripped(thread_id)));
                 let mut cleared_halt = false;
-                let (turn, interrupted, turn_cost, total, next, first, written, expired, cursor, unwritten) = {
+                let (turn, interrupted, turn_cost, total, next, first, written, expired, cursor, unwritten, parked) = {
                     let mut state = live.state();
                     let unwritten = state.unwritten.take();
                     let turn_cost = match total_cost_usd {
@@ -6908,10 +6942,18 @@ impl Workbench {
                     // The person is rewriting a queued message: the queue waits for it (`queue_hold.rs`).
                     let parks = queue_hold::parks(&state);
                     state.paused = parks;
+                    let parked = if parks && state.steered_notices.holds() {
+                        queue_hold::mark_notice_hold(&mut state)
+                    } else {
+                        Vec::new()
+                    };
                     let next = if parks {
                         None
                     } else {
-                        state.turns.front_mut().map(|t| (t.id.clone(), t.seq, t.held.take()))
+                        state
+                            .turns
+                            .front_mut()
+                            .map(|t| (t.id.clone(), t.seq, t.held.take(), t.parked_for_notice))
                     };
                     // The person's message queued behind it begins: an Interrupt since it was sent holds no longer. Not
                     // when the run is stopping: that message never runs, and a Stop's halt must hold.
@@ -6933,15 +6975,15 @@ impl Workbench {
                     let (written, checkpoint) = watch::channel(false);
                     state.checkpoint = Some(checkpoint);
                     let (next, first) = match next {
-                        Some((turn_id, seq, Some(say))) => {
+                        Some((turn_id, seq, Some(say), parked)) => {
                             let first = state.line_up(seq, say);
                             // From here an interrupt waits for the message it would stop (`send_lined_up`). The
                             // person's spares it: it was meant for the turn that just ended (`stop_turn`).
                             state.releasing |= first;
                             state.release_queued |= first;
-                            (Some(turn_id), first)
+                            (Some((turn_id, seq.filter(|_| parked))), first)
                         }
-                        Some((turn_id, _, None)) => (Some(turn_id), false),
+                        Some((turn_id, _, None, _)) => (Some((turn_id, None)), false),
                         None => (None, false),
                     };
                     // The session's turn ends the approvals asked inside it: its own agent's, and a foreground
@@ -6967,6 +7009,7 @@ impl Workbench {
                         expired,
                         cursor,
                         unwritten,
+                        parked,
                     )
                 };
                 if cleared_halt {
@@ -7009,6 +7052,9 @@ impl Workbench {
                             },
                         )?;
                     }
+                    for seq in parked {
+                        self.append_from(thread_id, live, WbEvent::QueueNoticeHold { seq, held: true })?;
+                    }
                     self.record_watch_turn(thread_id, live, turn.as_ref())?;
                     let ended = self.append_from(
                         thread_id,
@@ -7029,7 +7075,10 @@ impl Workbench {
                     // Its agent may have merged a subsession's branch: that subsession archives itself.
                     self.after_turn_merges(thread_id);
                     self.keep_transcript(thread_id, live);
-                    if let Some(turn_id) = next {
+                    if let Some((turn_id, released)) = next {
+                        if let Some(seq) = released {
+                            self.append_from(thread_id, live, WbEvent::QueueNoticeHold { seq, held: false })?;
+                        }
                         self.append_from(thread_id, live, WbEvent::TurnStart { turn_id })?;
                     }
                     {
@@ -7174,9 +7223,10 @@ impl Workbench {
                         turns,
                         steered_notices,
                         unread,
+                        paused,
                         ..
                     } = &mut *state;
-                    let turn = turns.front_mut();
+                    let turn = if *paused { None } else { turns.front_mut() };
                     let watch_turn = steered_notices.taken(&texts, turn.as_deref());
                     let read = read_back(unread, &texts);
                     if let Some(turn) = turn {
@@ -7278,6 +7328,7 @@ impl Workbench {
         self.finish_replies(thread_id, live, |_| true);
         let (
             turns,
+            parked,
             lined,
             pending,
             stop,
@@ -7317,8 +7368,10 @@ impl Workbench {
                     .filter_map(|(seq, _)| seq),
             );
             let lined = unread.len();
+            let parked = state.paused && state.turns.front().is_some_and(|turn| turn.parked_for_notice);
             (
                 state.turns.drain(..).collect::<Vec<_>>(),
+                parked,
                 lined,
                 state.pending.drain().map(|(id, _)| id).collect::<Vec<_>>(),
                 state.stop,
@@ -7341,7 +7394,8 @@ impl Workbench {
         };
         // Taken once the run is `done`: a wake-up check that comes now finds it ended, and leaves the notice to here.
         let wake = live.state().wake.take();
-        let crashed = stop.is_none() && (!turns.is_empty() || exit_code != 0);
+        let had_turn = !parked && !turns.is_empty();
+        let crashed = stop.is_none() && (had_turn || exit_code != 0);
         let explained = live.state().explained;
         // A resume the agent could not open: the conversation starts again from Nexus's log and the message goes to it
         // once more, instead of failing every message from now on ([`resume_recovery`]).
@@ -7353,14 +7407,14 @@ impl Workbench {
             .filter(|seq| crashed && spawned && turns.iter().any(|turn| turn.seq == Some(*seq)));
         let mut reseeded = None;
         // An agent stopped before it was spawned read nothing: no turn was under way, every message is unanswered.
-        let mid_turn = spawned && (!turns.is_empty() || cut_short);
+        let mid_turn = spawned && (had_turn || cut_short);
         // The person's messages sent behind the turn under way: they show in the session but the agent never answered
         // them. Only the person's wait there: another session's wait in the inbox, which keeps them for the next run.
         // A run that never spawned may hold another session's turn first: that message is not the person's to resend.
         let unanswered = lined
             + turns
                 .iter()
-                .skip(usize::from(spawned))
+                .skip(usize::from(spawned && had_turn))
                 // A refused steer's reserved turn has no sequence; `steering` already counts its message.
                 .filter(|turn| turn.person && turn.seq.is_some())
                 .count();
@@ -7393,7 +7447,7 @@ impl Workbench {
                     },
                 )?;
             }
-            if let Some(turn) = turns.into_iter().next() {
+            if let Some(turn) = turns.into_iter().next().filter(|_| had_turn) {
                 self.record_watch_turn(thread_id, live, Some(&turn))?;
                 self.append_from(
                     thread_id,

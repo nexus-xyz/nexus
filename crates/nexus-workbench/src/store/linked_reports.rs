@@ -72,7 +72,28 @@ pub(super) const WATCH_CHAIN_AFTER: &str = concat!(
               select 1 from events r where r.thread_id = n.thread_id and r.seq > ?2 and r.seq < ?3
                 and case when json_valid(r.body) then json_extract(r.body, '$.kind') end in ('revert', 'rewind')
           )
+          and not exists (
+              select 1 from events r where r.thread_id = n.thread_id and r.seq > ?3
+                and case (case when json_valid(r.body) then json_extract(r.body, '$.kind') end)
+                    when 'revert' then json_extract(r.body, '$.turn') < ?3
+                    when 'rewind' then json_extract(r.body, '$.before') <= ?3
+                end
+          )
         order by n.seq desc limit 1",
+);
+
+pub(super) const UNREAD_WATCH_ENDS: &str = concat!(
+    "select (
+        select case when json_valid(e.body) and json_valid(n.body) then
+            case when json_extract(e.body, '$.turnId') = json_extract(n.body, '$.turnId') then e.seq end
+        end
+        from events e where e.thread_id = n.thread_id and e.seq > n.seq and e.seq < ?3
+          and case when json_valid(e.body) then json_extract(e.body, '$.kind') = 'turnEnd' end
+        order by e.seq limit 1
+    )
+    from events n where n.thread_id = ?1 and n.seq > ?2 and n.seq < ?3 and ",
+    watch_turn!("n.body"),
+    " order by n.seq desc",
 );
 
 pub(super) const HAS_PARENT_MESSAGE: &str = "with recursive parents(id, until) as (
@@ -143,6 +164,21 @@ impl Reader {
                 .optional()
                 .map(Option::flatten)
                 .map_err(sql)
+        })
+    }
+
+    pub(crate) fn unread_watch_ends(&self, child: &str, after: i64, before: i64) -> Result<Vec<i64>> {
+        self.with(|db| {
+            let mut query = db.prepare_cached(UNREAD_WATCH_ENDS).map_err(sql)?;
+            let rows = query
+                .query_map(params![child, after, before], |row| row.get::<_, Option<i64>>(0))
+                .map_err(sql)?;
+            Ok(rows
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(sql)?
+                .into_iter()
+                .flatten()
+                .collect())
         })
     }
 

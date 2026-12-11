@@ -1446,9 +1446,16 @@ fn main() {
                         "result": reply, "session_id": session, "modelUsage": {model.clone(): {"contextWindow": 200000}}}),
                     );
                 }
+                let combined = text.contains("watch-combine") && !deferred.is_empty();
+                if combined && replays {
+                    for heard in &deferred {
+                        replay(heard);
+                    }
+                }
+                let deferred = if combined { vec![deferred.join("\n")] } else { deferred };
                 for (index, heard) in deferred.into_iter().enumerate() {
                     let late_echo = text.contains("echo-after-open");
-                    if replays && !late_echo {
+                    if replays && !combined && !late_echo {
                         replay(&heard);
                     }
                     if text.contains("watch-probe") {

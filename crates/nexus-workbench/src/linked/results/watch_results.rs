@@ -40,4 +40,25 @@ impl Workbench {
         };
         reader.has_parent_message(id, parent, after, end.seq)
     }
+
+    /// Find an owed watch answer that a later, unrelated turn did not replace.
+    pub(super) fn unread_watch_end(
+        &self,
+        record: &ThreadRecord,
+        before: i64,
+        after: i64,
+    ) -> crate::Result<Option<End>> {
+        if record.summary.parent_thread_id.is_none() {
+            return Ok(None);
+        }
+        let id = &record.summary.id;
+        for seq in self.reader().unread_watch_ends(id, after, before)? {
+            if let Some(end) = self.turn_end_through(id, seq)?.filter(|end| end.seq == seq)
+                && self.watch_reply_owed(record, &end)?
+            {
+                return Ok(Some(end));
+            }
+        }
+        Ok(None)
+    }
 }

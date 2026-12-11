@@ -294,6 +294,7 @@ async fn reopening_resumes_an_armed_parent_for_a_second_watch_result() {
 enum UnreadFollowUp {
     Subagent,
     Leftover,
+    OtherNotice,
     Person,
 }
 
@@ -309,6 +310,7 @@ async fn unread_parent_result(follow_up: UnreadFollowUp) {
     let prompt = match follow_up {
         UnreadFollowUp::Subagent => "bgagent Survey it",
         UnreadFollowUp::Leftover => "relay Build again",
+        UnreadFollowUp::OtherNotice => "slow nostep watch-probe Build again",
         UnreadFollowUp::Person => "Build again",
     };
     s.workbench
@@ -358,6 +360,18 @@ async fn unread_parent_result(follow_up: UnreadFollowUp) {
             leftover = Some((gate, id));
             end_relay(&s, &child.id).await;
         }
+        UnreadFollowUp::OtherNotice => {
+            wait_for(&s.workbench, &child.id, |events| {
+                texts(events).iter().any(|text| text == "Message 2 of this session.")
+            })
+            .await;
+            s.workbench
+                .steer_notice(&child.id, "App action is ready.")
+                .expect("steer the notice");
+            wait_for(&s.workbench, &child.id, |events| turn_ends(events).len() == 2).await;
+            assert!(!has_result(&s.workbench, &lead.id, &child.id));
+            open(&s.root.join("memory").join("watch-answer-0"));
+        }
         UnreadFollowUp::Person => {
             wait_for(&s.workbench, &child.id, |events| turn_ends(events).len() == 2).await;
             s.workbench
@@ -378,6 +392,7 @@ async fn unread_parent_result(follow_up: UnreadFollowUp) {
     assert!(result.last_message.contains("Message 2 of this session."), "{result:?}");
     let last = match follow_up {
         UnreadFollowUp::Subagent => "The survey is in.",
+        UnreadFollowUp::OtherNotice => "Heard next turn: App action is ready.",
         UnreadFollowUp::Leftover | UnreadFollowUp::Person => "Message 3 of this session.",
     };
     assert!(result.last_message.contains(last), "{result:?}");
@@ -399,6 +414,175 @@ async fn an_unread_parent_result_includes_the_leftover_command_reminder() {
 }
 
 #[tokio::test]
+async fn an_unread_parent_result_includes_a_steered_non_watch_notice() {
+    unread_parent_result(UnreadFollowUp::OtherNotice).await;
+}
+
+#[tokio::test]
 async fn an_unread_parent_result_survives_a_person_turn() {
     unread_parent_result(UnreadFollowUp::Person).await;
+}
+
+#[tokio::test]
+async fn one_claude_follow_up_can_answer_two_watch_notices() {
+    let s = linked_setup("watch-combine");
+    let lead = idle_lead(&s).await;
+    let child = start(
+        &s,
+        &lead.id,
+        SessionAgent::Claude,
+        "Runner",
+        "slow nostep watch-probe watch-pair watch-combine",
+    )
+    .await;
+    wait_for(&s.workbench, &child.id, |events| !texts(events).is_empty()).await;
+    let first = watch_exit(&s, &child.id, "first-combined", 1).await;
+    let second = watch_exit(&s, &child.id, "second-combined", 2).await;
+    wait_for(&s.workbench, &child.id, |events| turn_ends(events).len() == 1).await;
+    assert!(batches(&s.workbench, &lead.id).is_empty());
+    open(&s.root.join("memory").join("watch-answer-0"));
+    confirm_result(&s, &lead.id, &child.id, 2).await;
+    let results = batches(&s.workbench, &lead.id);
+    let [result] = results.as_slice() else {
+        panic!("{results:?}");
+    };
+    assert!(result.contains("Message 1 of this session."), "{result}");
+    assert!(result.contains(&first) && result.contains(&second), "{result}");
+    let events = s.workbench.events(&child.id, 0).expect("child events");
+    assert_eq!(turn_end_seqs(&events).len(), 2);
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn an_unread_watch_result_survives_a_later_person_turn() {
+    let s = linked_setup("watch-before-person");
+    let lead = idle_lead(&s).await;
+    let child = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Build")).await;
+    confirm_result(&s, &lead.id, &child.id, 2).await;
+    s.workbench
+        .send(&lead.id, "slow Lead is busy")
+        .await
+        .expect("busy parent");
+    watch_exit(&s, &child.id, "watch-result-unread", 1).await;
+    let events = wait_for(&s.workbench, &child.id, |events| turn_ends(events).len() == 2).await;
+    let watch_end = turn_end_seqs(&events)[1];
+    until("watch result is pending", || {
+        has_result(&s.workbench, &lead.id, &child.id)
+    })
+    .await;
+
+    s.workbench
+        .send(&child.id, "Direct question")
+        .await
+        .expect("person asks");
+    wait_for(&s.workbench, &child.id, |events| turn_ends(events).len() == 3).await;
+    assert_eq!(batches(&s.workbench, &lead.id).len(), 1);
+    let answer = wait_on(&s, &lead.id, &child.id, Duration::from_secs(2)).await;
+    let [result] = answer.results.as_slice() else {
+        panic!("{answer:?}");
+    };
+    assert_eq!(result.seq, watch_end);
+    assert_eq!(result.last_message, "Message 2 of this session.");
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn a_peer_inbox_message_waits_while_claude_replays_the_watch() {
+    let s = linked_setup("watch-before-peer");
+    let lead = idle_lead(&s).await;
+    let peer = idle_lead(&s).await;
+    let child = start(&s, &lead.id, SessionAgent::Claude, "Runner", "slow nostep watch-probe").await;
+    wait_for(&s.workbench, &child.id, |events| !texts(events).is_empty()).await;
+    let peer_message = "A question from a peer";
+    s.workbench
+        .message_session(&peer.id, &child.id, peer_message)
+        .await
+        .expect("peer sends");
+    let watch = watch_exit(&s, &child.id, "watch-result-before-peer", 1).await;
+    wait_for(&s.workbench, &child.id, |events| turn_ends(events).len() == 1).await;
+    let events = s.workbench.events(&child.id, 0).expect("child events");
+    assert!(!users(&events).iter().any(|(text, _)| text.contains(peer_message)));
+    assert!(batches(&s.workbench, &lead.id).is_empty());
+    open(&s.root.join("memory").join("watch-answer-0"));
+    confirm_result(&s, &lead.id, &child.id, 2).await;
+    let events = answered(&s.workbench, &child.id, peer_message).await;
+    let peer_seq = events
+        .iter()
+        .find_map(|row| match &row.event {
+            WbEvent::User { text, .. } if text.contains(peer_message) => Some(row.seq),
+            _ => None,
+        })
+        .expect("peer message");
+    assert!(peer_seq > turn_end_seqs(&events)[1]);
+    let results = batches(&s.workbench, &lead.id);
+    assert!(results.iter().any(|batch| batch.contains(&watch)), "{results:?}");
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn a_person_prompt_and_slash_command_wait_for_the_watch_follow_up() {
+    let s = linked_setup("watch-before-person-queue");
+    let lead = idle_lead(&s).await;
+    let child = start(
+        &s,
+        &lead.id,
+        SessionAgent::Claude,
+        "Runner",
+        "slow nostep watch-probe echo-after-open",
+    )
+    .await;
+    wait_for(&s.workbench, &child.id, |events| !texts(events).is_empty()).await;
+    let watch = watch_exit(&s, &child.id, "watch-before-person-input", 1).await;
+    wait_for(&s.workbench, &child.id, |events| turn_ends(events).len() == 1).await;
+    s.workbench
+        .send(&child.id, "Direct question")
+        .await
+        .expect("park the person's prompt");
+    s.workbench
+        .send(&child.id, "/review retained arguments")
+        .await
+        .expect("park the slash command");
+    let events = s.workbench.events(&child.id, 0).expect("child events");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|row| matches!(row.event, WbEvent::TurnStart { .. }))
+            .count(),
+        1
+    );
+    let queued: Vec<_> = events
+        .iter()
+        .filter_map(|row| match &row.event {
+            WbEvent::QueueNoticeHold { seq, held: true } => Some(*seq),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(queued.len(), 2);
+    let delivery = |events: &[nexus_workbench::event::StoredEvent]| {
+        let rows: Vec<_> = events.iter().map(|row| (row.seq, row.at, row.event.clone())).collect();
+        nexus_workbench::queued_delivery::Queue::of(&rows)
+    };
+    assert_eq!(
+        delivery(&events)
+            .waiting
+            .iter()
+            .map(|(seq, _)| *seq)
+            .collect::<Vec<_>>(),
+        queued
+    );
+    open(&s.root.join("memory").join("watch-answer-0"));
+    let events = wait_for(&s.workbench, &child.id, |events| turn_ends(events).len() == 4).await;
+    let ends = turn_end_seqs(&events);
+    let released: Vec<_> = events
+        .iter()
+        .filter_map(|row| match &row.event {
+            WbEvent::QueueNoticeHold { seq, held: false } => Some((*seq, row.seq)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(released.iter().map(|(seq, _)| *seq).collect::<Vec<_>>(), queued);
+    assert!(ends[1] < released[0].1 && ends[2] < released[1].1);
+    assert!(texts(&events).iter().any(|text| text.contains(&watch)));
+    assert!(delivery(&events).waiting.is_empty());
+    cross::done(s).await;
 }

@@ -30,9 +30,9 @@ enum Receipt {
 struct Notice {
     text: String,
     kind: NoticeKind,
-    deadline: Option<Instant>,
+    deadline: Instant,
     receipt: Receipt,
-    steered_turn: String,
+    steered_turn: Option<String>,
 }
 
 /// Input awaiting a receipt or the turn that will answer it.
@@ -40,11 +40,11 @@ struct Notice {
 pub(super) struct SteeredNotices(VecDeque<Notice>);
 
 impl SteeredNotices {
-    pub(super) fn push(&mut self, text: String, kind: NoticeKind, steered_turn: String, now: Instant) {
+    pub(super) fn push(&mut self, text: String, kind: NoticeKind, steered_turn: Option<String>, now: Instant) {
         self.0.push_back(Notice {
             text,
             kind,
-            deadline: Some(now + OWED_GRACE),
+            deadline: now + OWED_GRACE,
             receipt: Receipt::LinedUp,
             steered_turn,
         });
@@ -72,7 +72,9 @@ impl SteeredNotices {
             };
             if let Some(turn) = turn {
                 let notice = &self.0[index];
-                watch_turn |= turn.spontaneous && turn.id != notice.steered_turn && notice.kind == NoticeKind::Watch;
+                watch_turn |= turn.spontaneous
+                    && notice.steered_turn.as_deref() != Some(turn.id.as_str())
+                    && notice.kind == NoticeKind::Watch;
                 self.0.remove(index);
             } else {
                 // Claude can replay the notice before it emits anything that opens the next turn.
@@ -109,19 +111,13 @@ impl SteeredNotices {
 
     pub(super) fn holds(&self) -> bool {
         let now = Instant::now();
-        self.0
-            .iter()
-            .any(|notice| notice.deadline.is_some_and(|deadline| deadline > now))
+        self.0.iter().any(|notice| notice.deadline > now)
     }
 
     pub(super) fn expire(&mut self, now: Instant) -> bool {
-        let mut expired = false;
-        self.0.retain_mut(|notice| {
-            expired |= notice.deadline.take_if(|deadline| *deadline <= now).is_some();
-            // An unread watch may still start a later owed turn after its hold expires.
-            notice.deadline.is_some() || (notice.kind == NoticeKind::Watch && notice.receipt == Receipt::Sent)
-        });
-        expired
+        let before = self.0.len();
+        self.0.retain(|notice| notice.deadline > now);
+        self.0.len() != before
     }
 }
 
@@ -165,19 +161,12 @@ impl crate::Workbench {
         live: &crate::Live,
         cause: TurnCause<'_>,
     ) -> crate::Result<bool> {
-        if !live.state().turns.is_empty() {
+        let can_open =
+            |state: &crate::LiveState| state.turns.is_empty() || (state.paused && matches!(cause, TurnCause::Own));
+        if !can_open(&live.state()) {
             return Ok(false);
         }
-        self.begin_turn_if(
-            thread_id,
-            live,
-            false,
-            None,
-            None,
-            false,
-            |state| state.turns.is_empty(),
-            cause,
-        )
+        self.begin_turn_if(thread_id, live, false, None, None, false, can_open, cause)
     }
 }
 
@@ -190,7 +179,7 @@ mod tests {
         let mut notices = SteeredNotices::default();
         let now = Instant::now();
         for text in ["first", "second"] {
-            notices.push(text.into(), NoticeKind::Watch, "turn".into(), now);
+            notices.push(text.into(), NoticeKind::Watch, Some("turn".into()), now);
             notices.sent(text);
         }
         assert!(!notices.opened(TurnCause::Own), "an unrelated own turn spends no hold");
@@ -210,7 +199,7 @@ mod tests {
         let mut notices = SteeredNotices::default();
         let now = Instant::now();
         for (text, kind) in [("first", NoticeKind::Watch), ("second", NoticeKind::Other)] {
-            notices.push(text.into(), kind, "turn".into(), now);
+            notices.push(text.into(), kind, Some("turn".into()), now);
             notices.sent(text);
         }
         assert!(notices.queued("second") == Some(NoticeKind::Other));
@@ -224,7 +213,7 @@ mod tests {
         let mut notices = SteeredNotices::default();
         let now = Instant::now();
         for text in ["first", "second"] {
-            notices.push(text.into(), NoticeKind::Watch, "turn".into(), now);
+            notices.push(text.into(), NoticeKind::Watch, Some("turn".into()), now);
             notices.sent(text);
             notices.taken(&[text.into()], None);
         }
@@ -238,7 +227,7 @@ mod tests {
         let mut notices = SteeredNotices::default();
         let now = Instant::now();
         for text in ["first", "second"] {
-            notices.push(text.into(), NoticeKind::Watch, "turn".into(), now);
+            notices.push(text.into(), NoticeKind::Watch, Some("turn".into()), now);
             notices.sent(text);
         }
         notices.taken(&["first".into(), "second".into()], None);
@@ -248,16 +237,16 @@ mod tests {
     }
 
     #[test]
-    fn expiry_releases_the_hold_and_keeps_the_watchs_identity() {
+    fn expiry_releases_the_hold_and_discards_the_watch() {
         let mut notices = SteeredNotices::default();
         let now = Instant::now();
-        notices.push("watch".into(), NoticeKind::Watch, "turn".into(), now);
+        notices.push("watch".into(), NoticeKind::Watch, Some("turn".into()), now);
         notices.sent("watch");
         assert!(!notices.expire(now));
         assert!(notices.expire(now + OWED_GRACE));
         assert!(!notices.expire(now + OWED_GRACE));
         assert!(!notices.holds());
         notices.taken(&["watch".into()], None);
-        assert!(notices.opened(TurnCause::Own));
+        assert!(!notices.opened(TurnCause::Own));
     }
 }

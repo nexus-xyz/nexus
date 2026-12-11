@@ -749,6 +749,15 @@ fn read_in<'a>(kept: &[&'a StoredEvent]) -> Vec<(i64, &'a str)> {
     let mut tools: HashMap<&str, &str> = HashMap::new();
     let mut line: VecDeque<i64> = VecDeque::new();
     let mut taking: Option<i64> = None;
+    // The provider can start the follow-up on another task before the park row reaches the log.
+    let mut parked: HashSet<_> = kept
+        .iter()
+        .filter_map(|row| match row.event {
+            WbEvent::QueueNoticeHold { seq, held: true } => Some(seq),
+            _ => None,
+        })
+        .collect();
+    let mut released = None;
     let mut last_end = 0;
     let mut ended: HashMap<i64, TurnStatus> = HashMap::new();
     let mut seen: HashSet<i64> = HashSet::new();
@@ -772,7 +781,20 @@ fn read_in<'a>(kept: &[&'a StoredEvent]) -> Vec<(i64, &'a str)> {
                 line.extend(moved);
             }
             WbEvent::Session { .. } => line.retain(|message| *message > last_end),
-            WbEvent::TurnStart { .. } => taking = line.pop_front(),
+            WbEvent::QueueNoticeHold { seq, held: false } => {
+                parked.remove(seq);
+                line.retain(|message| message != seq);
+                released = Some(*seq);
+            }
+            WbEvent::TurnStart { .. } => {
+                taking = released.take().or_else(|| {
+                    if line.front().is_some_and(|seq| parked.contains(seq)) {
+                        None
+                    } else {
+                        line.pop_front()
+                    }
+                });
+            }
             WbEvent::TurnEnd { status, .. } => {
                 last_end = stored.seq;
                 if let Some(message) = taking.take() {
@@ -1080,7 +1102,7 @@ impl Workbench {
         if rewound > record.delivered_seq {
             return self.turn_end_through(&record.summary.id, rewound);
         }
-        Ok(None)
+        self.unread_watch_end(record, end.seq, record.delivered_seq.max(rewound))
     }
 
     /// The first result is owed even for a start without a sender.
@@ -1907,6 +1929,13 @@ impl Workbench {
                 // It no longer runs in the background: its own summary shows it, and its parent's (in `child_moved`).
                 self.emit_summary(&id);
                 self.child_moved(&id);
+                if let Err(error) = self.resume_queue(&id, &live, false) {
+                    eprintln!("nexus-workbench: {id}: {error}");
+                }
+                if live.state().idle() {
+                    self.remind_leftover_commands(&id, &live);
+                }
+                self.poke_inbox(&id);
             }
             self.offer_results(&id);
         }

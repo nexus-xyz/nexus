@@ -1125,6 +1125,7 @@ export type WbEvent =
   | { kind: "queueMove"; seq: number; before: number | null }
   /** The person sent the queued message `seq` into the running turn ("Send now"): it no longer waits for a turn. */
   | { kind: "queueSteer"; seq: number }
+  | { kind: "queueNoticeHold"; seq: number; held: boolean }
   /**
    * The agent read the message `seq` (its `user` event): it said so as it took the message in (Claude Code's echo, a
    * Codex `userMessage` item). A message without one was not confirmed: an older log, or one the agent never got.

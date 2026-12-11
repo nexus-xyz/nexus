@@ -2851,6 +2851,7 @@ mod tests {
         for query in [
             linked_reports::ARMED_PARENTS_WITH_RESULTS,
             linked_reports::WATCH_CHAIN_AFTER,
+            linked_reports::UNREAD_WATCH_ENDS,
         ] {
             let plan = plan(query)?;
             assert!(

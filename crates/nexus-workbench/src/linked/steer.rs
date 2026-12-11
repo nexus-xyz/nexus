@@ -25,6 +25,8 @@ pub(super) enum BusyState {
     Idle,
     /// Live process with an active turn or lined-up input, neither done nor stopping.
     ActiveTurn,
+    /// A notice can still start a follow-up before the inbox is delivered.
+    NoticeHeld,
     /// Starting, stopping, or exited while still registered.
     Unavailable,
 }
@@ -59,6 +61,9 @@ impl Workbench {
             if state.done || state.stop.is_some() {
                 return Ok(BusyState::Unavailable);
             }
+            if state.steered_notices.holds() {
+                return Ok(BusyState::NoticeHeld);
+            }
             if !state.turns.is_empty() || !state.unsent.is_empty() {
                 return Ok(if state.blocks_linked_steer() {
                     BusyState::Unavailable
@@ -86,7 +91,7 @@ impl Workbench {
             BusyState::ActiveTurn if harness(child.summary.agent).session_features().steers_mid_turn => {
                 ChildDelivery::Steer
             }
-            BusyState::ActiveTurn => ChildDelivery::Queue,
+            BusyState::ActiveTurn | BusyState::NoticeHeld => ChildDelivery::Queue,
             BusyState::Unavailable => ChildDelivery::Unavailable,
         })
     }
