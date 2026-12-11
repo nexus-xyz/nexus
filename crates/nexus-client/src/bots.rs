@@ -27,6 +27,26 @@ pub const RUNS_MAX: u32 = 100;
 /// The most memory items one read returns.
 pub const MEMORY_MAX: u32 = 96;
 
+/// The client's bots switch: `nexus bots`, `nexus policy bots` and the bot tools in `nexus_app`. Its name is the one
+/// Gateway serves bots behind.
+pub const SWITCH: &str = "NEXUS_BOTS";
+
+/// What the switch says ([`SWITCH`]): `on`, `1` or `true` turn bots on, and `off`, `0` or `false` turn them off,
+/// whatever Gateway says. Unset (or any other value): None, follow Gateway ([`served`]).
+pub fn switch(value: Option<&str>) -> Option<bool> {
+    match value?.trim().to_ascii_lowercase().as_str() {
+        "on" | "1" | "true" => Some(true),
+        "off" | "0" | "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether Gateway serves bots, by its whoami answer (`GET /v1/auth/whoami`): `features.bots` is `true`. Gateway sends
+/// it only with bots on; left out (bots off, or a Gateway older than it), no.
+pub fn served(whoami: &Value) -> bool {
+    whoami.pointer("/features/bots").and_then(Value::as_bool) == Some(true)
+}
+
 /// `GET`: one bot. `PATCH`: change it. `DELETE`: remove it.
 pub fn one(id: &str) -> String {
     format!("{BOTS}/{}", segment(id))
