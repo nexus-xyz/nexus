@@ -80,7 +80,8 @@ fn valid_stream(id: &str) -> bool {
 /// The machine's Gateway, id and token, when it is a cloud machine with its Nexus key.
 fn target(sources: &Sources) -> Option<(String, String, String)> {
     let file = CloudFile::load(&sources.cloud)?;
-    let credentials = Credentials::load(&sources.credentials)?;
+    // A pure read: this runs before every dial, and a write-back could undo a wake's fresh token.
+    let credentials = Credentials::read(&sources.credentials)?;
     let gateway = file
         .gateway_url
         .filter(|url| !url.trim().is_empty())

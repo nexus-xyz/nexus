@@ -10,7 +10,24 @@ pub(crate) async fn gateway(
     count: usize,
     response: impl Fn(&str, &str) -> Value + Send + 'static,
 ) -> (String, JoinHandle<Requests>) {
-    let (url, heads) = gateway_heads(count, response).await;
+    gateway_replies(count, move |route, url| (200, response(route, url))).await
+}
+
+/// Like [`gateway`], but with each request's first line and headers beside its body: a test reads the caller's
+/// `Authorization` with [`authorization`].
+pub(crate) async fn gateway_heads(
+    count: usize,
+    response: impl Fn(&str, &str) -> Value + Send + 'static,
+) -> (String, JoinHandle<Vec<(String, Vec<u8>)>>) {
+    gateway_replies_heads(count, move |route, url| (200, response(route, url))).await
+}
+
+/// Like [`gateway`], with the status the stand-in answers too.
+pub(crate) async fn gateway_replies(
+    count: usize,
+    response: impl Fn(&str, &str) -> (u16, Value) + Send + 'static,
+) -> (String, JoinHandle<Requests>) {
+    let (url, heads) = gateway_replies_heads(count, response).await;
     let requests = tokio::spawn(async move {
         heads
             .await
@@ -22,11 +39,10 @@ pub(crate) async fn gateway(
     (url, requests)
 }
 
-/// Like [`gateway`], but with each request's first line and headers beside its body: a test reads the caller's
-/// `Authorization` with [`authorization`].
-pub(crate) async fn gateway_heads(
+/// [`gateway_heads`] with the status and body each request is answered with.
+pub(crate) async fn gateway_replies_heads(
     count: usize,
-    response: impl Fn(&str, &str) -> Value + Send + 'static,
+    response: impl Fn(&str, &str) -> (u16, Value) + Send + 'static,
 ) -> (String, JoinHandle<Vec<(String, Vec<u8>)>>) {
     nexus_client::install_tls();
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -58,9 +74,10 @@ pub(crate) async fn gateway_heads(
             }
             let mut body = vec![0; length];
             stream.read_exact(&mut body).await.expect("request body");
-            let response = response(&route, &base).to_string();
+            let (status, payload) = response(&route, &base);
+            let response = payload.to_string();
             let reply = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{response}",
+                "HTTP/1.1 {status} Answer\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{response}",
                 response.len()
             );
             stream.get_mut().write_all(reply.as_bytes()).await.expect("reply");
