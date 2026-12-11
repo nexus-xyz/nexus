@@ -28,9 +28,11 @@ const RECALL_FULL_LIMIT: usize = 10;
 // Offer more IDs to read while bounding how many summaries a tool response can carry.
 const RECALL_MORE_LIMIT: usize = 50;
 
-/// The names an agent uses to call MCP tools.
+/// How an agent names its memory tools.
 #[derive(Clone, Copy, Debug)]
 pub enum ToolNames {
+    /// Use native tools with unqualified names.
+    Native,
     Bare,
     /// Use `<server>__<tool>`.
     ServerQualified,
@@ -39,7 +41,7 @@ pub enum ToolNames {
 impl ToolNames {
     pub(crate) fn tool(self, server: &str, tool: &'static str) -> Cow<'static, str> {
         match self {
-            Self::Bare => Cow::Borrowed(tool),
+            Self::Native | Self::Bare => Cow::Borrowed(tool),
             Self::ServerQualified => Cow::Owned(format!("{server}__{tool}")),
         }
     }
@@ -52,9 +54,13 @@ pub fn launch_guidance(server: &str, claude: bool) -> String {
 
 pub(crate) fn local_guidance(server: &str, names: ToolNames, claude: bool) -> String {
     let [remember, recall, edit, forget] = NAMES.map(|tool| names.tool(server, tool));
+    let tools = match names {
+        ToolNames::Native => Cow::Borrowed("the shared memory tools"),
+        ToolNames::Bare | ToolNames::ServerQualified => Cow::Owned(format!("the `{server}` MCP server")),
+    };
     let mut guidance = format!(
         "# Nexus Shared memory\n\
-         Shared memory is on. Use the `{server}` MCP server by default for memory across sessions.\n\
+         Shared memory is on. Use {tools} by default for memory across sessions.\n\
          When the person asks to remember something, save a memory, or add a memory entry, call `{remember}` before confirming that it was saved. It saves for all the person's projects, or for this repository only when the project keeps notes to its repository. Pass scope `repository` when a note applies only here. Tell the person where it went, as the result says.\n\
          Call `{recall}` before reading a native memory file. If a listed note matches the task, call `{recall}` before writing code, documentation, or a pull request.\n\
          Pass an ID to read one note, or a text query to find and read matching notes, including notes outside the startup index. Use `{edit}` to correct a note and `{forget}` when the person asks to remove one.\n\
@@ -77,9 +83,13 @@ pub fn copy_guidance(server: &str, claude: bool, left_out: usize) -> String {
 
 pub(crate) fn cloud_guidance(server: &str, names: ToolNames, claude: bool, left_out: usize) -> String {
     let [remember, recall, edit, forget] = NAMES.map(|tool| names.tool(server, tool));
+    let recall_tool = match names {
+        ToolNames::Native => format!("`{recall}`"),
+        ToolNames::Bare | ToolNames::ServerQualified => format!("the `{server}` MCP server's `{recall}`"),
+    };
     let mut guidance = format!(
         "# Nexus Shared memory\n\
-         This cloud session has a read-only copy of the person's shared notes for this project, from their computer. Use the `{server}` MCP server's `{recall}` to read them: pass an ID to read one note, or a text query to find matching notes, including notes outside the startup index.\n\
+         This cloud session has a read-only copy of the person's shared notes for this project, from their computer. Use {recall_tool} to read them: pass an ID to read one note, or a text query to find matching notes, including notes outside the startup index.\n\
          If a listed note matches the task, call `{recall}` before writing code, documentation, or a pull request.\n\
          Cloud sessions can't save notes yet: `{remember}`, `{edit}` and `{forget}` refuse here. When the person asks to remember something, tell them so, and that they can save it from a session on their computer."
     );
@@ -216,21 +226,22 @@ impl Session {
             Some(value) => Sharing::from_env_value(value),
             None => store.sharing_or_repository(repository.as_ref()),
         };
+        let copy = store.copy_mark().is_some();
         Some(Self {
             store,
             repository,
             source,
             sharing,
-            copy: false,
+            copy,
         })
     }
 
     pub fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
-        if self.copy {
-            return self.call_on_copy(name, args);
-        }
         if self.sharing == Sharing::Off {
             return Err(PROJECT_OFF.into());
+        }
+        if self.copy {
+            return self.call_on_copy(name, args);
         }
         let repository = self.repository.as_ref();
         let id = || {
