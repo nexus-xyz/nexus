@@ -250,7 +250,6 @@ impl SessionMcp {
     }
 
     /// Whether Nexus added its built-in server to the session's launch entries.
-    #[cfg(feature = "opencode")]
     pub(crate) fn has_builtin_nexus(&self) -> bool {
         self.app_servers.nexus && self.servers.iter().any(|server| server["name"] == BUILTIN)
     }

@@ -906,6 +906,7 @@ struct LiveState {
     nexus_session: Option<String>,
     local_run: Option<LocalRun>,
     initialized: bool,
+    grok_memory_rules: Option<bool>,
     /// The OpenCode opt-in at launch, when Nexus added the built-in server.
     opencode_mcp_reads: Option<bool>,
     agy_auto_offered: Option<bool>,
@@ -5439,7 +5440,7 @@ impl Workbench {
         // line, which `claude.cmd` can't be started with. Inline only when the file can't be written (a full disk).
         let instruction_channel = harness::harness(record.summary.agent).instructions();
         let config = self.config();
-        let memory = startup_memory::render(
+        let memory = startup_memory::LaunchMemory::new(
             instruction_channel,
             record.summary.agent,
             config.memory.as_ref(),
@@ -5467,15 +5468,16 @@ impl Workbench {
             .flatten()
             .collect();
         let after = (!after.is_empty()).then(|| after.join("\n\n"));
-        let prompt = startup_memory::prompt(memory.as_ref(), after.as_deref());
+        let inline_memory = memory.as_ref().and_then(startup_memory::LaunchMemory::before_launch);
+        let prompt = startup_memory::inline_prompt(instruction_channel, inline_memory.as_deref(), after.as_deref());
         let instructions = if matches!(instruction_channel, harness::Instructions::All { file: true }) {
             let dir = config
                 .instructions
                 .clone()
                 .unwrap_or_else(|| std::env::temp_dir().join("nexus-workbench"));
             // Shared memory's prompts are kept with it, so turning memory off deletes them.
-            match (&prompt, &memory) {
-                (Some(text), Some(memory)) if memory.full() => config
+            match (&prompt, &inline_memory) {
+                (Some(text), Some(_)) => config
                     .memory
                     .as_ref()
                     .expect("shared memory came from a memory store")
@@ -5564,6 +5566,7 @@ impl Workbench {
                 nexus_session: None,
                 local_run: None,
                 initialized: false,
+                grok_memory_rules: None,
                 opencode_mcp_reads: None,
                 agy_auto_offered,
                 name_due: false,
@@ -5858,6 +5861,9 @@ impl Workbench {
                 .await;
         }
         start_timing::mark("arm");
+        let session_memory = memory
+            .as_ref()
+            .and_then(|memory| memory.after_launch(&launch.session_mcp));
         // OpenCode reads a mode's permission rules only as it starts (harness/opencode.rs).
         #[cfg(feature = "opencode")]
         if agent == SessionAgent::Opencode {
@@ -5881,8 +5887,14 @@ impl Workbench {
                 &launch.session_mcp,
                 reads_setting.unwrap_or(false),
             );
-            startup_memory::opencode_files(&mut launch.spawn.env, &launch.session_mcp, &config, memory.as_ref());
+            startup_memory::opencode_files(
+                &mut launch.spawn.env,
+                &launch.session_mcp,
+                &config,
+                session_memory.as_ref(),
+            );
         }
+        self.attach_startup_memory(&live, &record, resumed || fork.is_some(), session_memory);
         // The conversation opens only once the agent answers `initialize`, which it cannot do before it spawns below.
         live.protocol().session_mcp(std::mem::take(&mut launch.session_mcp));
         if launch
@@ -6550,6 +6562,7 @@ impl Workbench {
                     self.change(thread_id, |_| {})?;
                 }
                 if first {
+                    startup_memory::record_grok_open(self, thread_id, &native_id, live);
                     self.change(thread_id, |record| {
                         record.native_started = true;
                         // A fork now has a conversation of its own, and its agent has what was said before.

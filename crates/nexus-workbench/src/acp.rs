@@ -262,6 +262,22 @@ struct Call {
     ended: bool,
 }
 
+/// Memory instructions for a conversation opening with the host-provided MCP servers.
+pub enum StartupInstructions {
+    None,
+    Memory(String),
+    IgnoreEarlierMemory,
+}
+
+impl StartupInstructions {
+    fn memory(&self) -> Option<&str> {
+        match self {
+            Self::Memory(text) => Some(text),
+            Self::None | Self::IgnoreEarlierMemory => None,
+        }
+    }
+}
+
 pub struct Driver {
     profile: Profile,
     cwd: String,
@@ -341,7 +357,7 @@ pub struct Driver {
     context_window: Option<u64>,
     /// The MCP servers the host launched with ([`Protocol::session_mcp`]), sent as the conversation opens.
     mcp: SessionMcp,
-    startup_memory: Option<String>,
+    startup_instructions: StartupInstructions,
     app_http_capability: Option<AppHttpProbe>,
     app_http_discovery: Option<Arc<AtomicBool>>,
     early_app_discovery: Option<(String, AppDiscovery)>,
@@ -403,7 +419,7 @@ impl Driver {
             started: None,
             context_window: None,
             mcp: SessionMcp::default(),
-            startup_memory: start.prompt.map(String::from),
+            startup_instructions: StartupInstructions::None,
             app_http_capability: None,
             app_http_discovery: None,
             early_app_discovery: None,
@@ -441,7 +457,7 @@ impl Driver {
             self.started_mode,
             open,
             &self.mcp.app_servers,
-            self.startup_memory.as_deref(),
+            self.startup_instructions.memory(),
         );
         let servers = &self.mcp.servers;
         if self.resume {
@@ -808,6 +824,9 @@ impl Driver {
             .into_iter()
             .map(|image| json!({ "type": "image", "mimeType": image.media_type, "data": image.data }))
             .collect();
+        if !self.first_prompt_sent && matches!(self.startup_instructions, StartupInstructions::IgnoreEarlierMemory) {
+            prompt.push(json!({ "type": "text", "text": "Shared memory is unavailable for this launch. Ignore the earlier notes index." }));
+        }
         prompt.push(json!({ "type": "text", "text": text.clone() }));
         self.prompted = Some(text);
         self.first_prompt_sent = true;
@@ -1642,6 +1661,10 @@ impl Protocol for Driver {
 
     fn session_mcp(&mut self, mcp: SessionMcp) {
         self.mcp = mcp;
+    }
+
+    fn startup_instructions(&mut self, instructions: StartupInstructions) {
+        self.startup_instructions = instructions;
     }
 
     fn app_http_capability(&mut self, probe: AppHttpProbe) {

@@ -168,13 +168,7 @@ impl McpStatus {
     }
 }
 
-/// The names an agent uses to call the MCP tools described in its prompt.
-#[derive(Clone, Copy, Debug)]
-pub enum ToolNames {
-    Bare,
-    /// Use the `<server>__<tool>` form.
-    ServerQualified,
-}
+pub use nexus_agent_memory::tools::ToolNames;
 
 #[derive(Clone, Copy)]
 pub enum Instructions {
@@ -184,7 +178,7 @@ pub enum Instructions {
     /// Tool guidance passed in the ACP session metadata.
     SessionTools(ToolNames),
     /// Tool guidance passed in an instruction file.
-    SessionFile(nexus_agent_memory::tools::Names),
+    SessionFile(ToolNames),
     /// The agent builds its prompt itself.
     OwnPrompt,
 }

@@ -441,7 +441,7 @@ impl Harness for Opencode {
     }
 
     fn instructions(&self) -> Instructions {
-        Instructions::SessionFile(nexus_agent_memory::tools::Names::ServerPrefixed)
+        Instructions::SessionFile(super::ToolNames::ServerPrefixed)
     }
 
     fn accounts(&self) -> Option<AccountFolders> {

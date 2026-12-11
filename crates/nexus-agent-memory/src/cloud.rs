@@ -118,13 +118,13 @@ impl Store {
 
     /// The memory tools' instructions for a launch on this store: on a copy, what a cloud session may do with it.
     pub fn launch_guidance(&self, server: &str, claude: bool) -> String {
-        self.launch_guidance_with_names(server, tools::Names::for_mcp(claude))
+        self.launch_guidance_with_names(server, tools::ToolNames::Bare, claude)
     }
 
-    pub(crate) fn launch_guidance_with_names(&self, server: &str, names: tools::Names) -> String {
+    pub(crate) fn launch_guidance_with_names(&self, server: &str, names: tools::ToolNames, claude: bool) -> String {
         match self.copy_mark() {
-            Some(mark) => tools::cloud_guidance(server, names, mark.left_out),
-            None => tools::local_guidance(server, names),
+            Some(mark) => tools::cloud_guidance(server, names, claude, mark.left_out),
+            None => tools::local_guidance(server, names, claude),
         }
     }
 

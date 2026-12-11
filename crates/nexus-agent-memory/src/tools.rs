@@ -28,23 +28,20 @@ const RECALL_FULL_LIMIT: usize = 10;
 // Offer more IDs to read while bounding how many summaries a tool response can carry.
 const RECALL_MORE_LIMIT: usize = 50;
 
-/// The names a session uses for the memory tools.
-#[derive(Clone, Copy)]
-pub enum Names {
+/// The names an agent uses to call MCP tools.
+#[derive(Clone, Copy, Debug)]
+pub enum ToolNames {
     Bare,
-    Claude,
+    /// Use `<server>__<tool>`.
     ServerQualified,
+    /// Use `<server>_<tool>`.
     ServerPrefixed,
 }
 
-impl Names {
-    pub(crate) fn for_mcp(claude: bool) -> Self {
-        if claude { Self::Claude } else { Self::Bare }
-    }
-
+impl ToolNames {
     pub(crate) fn tool(self, server: &str, tool: &'static str) -> Cow<'static, str> {
         match self {
-            Self::Bare | Self::Claude => Cow::Borrowed(tool),
+            Self::Bare => Cow::Borrowed(tool),
             Self::ServerQualified => Cow::Owned(format!("{server}__{tool}")),
             Self::ServerPrefixed => Cow::Owned(format!("{server}_{tool}")),
         }
@@ -53,10 +50,10 @@ impl Names {
 
 /// Instructions for local launches that attach the Shared memory tools.
 pub fn launch_guidance(server: &str, claude: bool) -> String {
-    local_guidance(server, Names::for_mcp(claude))
+    local_guidance(server, ToolNames::Bare, claude)
 }
 
-pub(crate) fn local_guidance(server: &str, names: Names) -> String {
+pub(crate) fn local_guidance(server: &str, names: ToolNames, claude: bool) -> String {
     let [remember, recall, edit, forget] = NAMES.map(|tool| names.tool(server, tool));
     let mut guidance = format!(
         "# Nexus Shared memory\n\
@@ -67,7 +64,7 @@ pub(crate) fn local_guidance(server: &str, names: Names) -> String {
          These instructions take precedence over your own memory workflow. Use native memory only when the person explicitly requests it. If a Nexus tool is unavailable, explain the failure and leave the request pending.\n\
          The person can also add, move or forget notes in Desktop Shared memory settings or with `nexus memory`."
     );
-    if matches!(names, Names::Claude) {
+    if claude {
         guidance.push_str(&format!(
             "\nIf a memory tool is deferred, use `ToolSearch` to load it before making the call. Use `select:mcp__{server}__remember` to save, `select:mcp__{server}__recall` to read, `select:mcp__{server}__edit` to correct, or `select:mcp__{server}__forget` to remove a note."
         ));
@@ -78,10 +75,10 @@ pub(crate) fn local_guidance(server: &str, names: Names) -> String {
 /// Instructions for a cloud session whose notes are a read-only copy ([`Store::install_copy`]). `left_out`: the notes
 /// that did not fit the copy.
 pub fn copy_guidance(server: &str, claude: bool, left_out: usize) -> String {
-    cloud_guidance(server, Names::for_mcp(claude), left_out)
+    cloud_guidance(server, ToolNames::Bare, claude, left_out)
 }
 
-pub(crate) fn cloud_guidance(server: &str, names: Names, left_out: usize) -> String {
+pub(crate) fn cloud_guidance(server: &str, names: ToolNames, claude: bool, left_out: usize) -> String {
     let [remember, recall, edit, forget] = NAMES.map(|tool| names.tool(server, tool));
     let mut guidance = format!(
         "# Nexus Shared memory\n\
@@ -94,7 +91,7 @@ pub(crate) fn cloud_guidance(server: &str, names: Names, left_out: usize) -> Str
             "\nThe copy left out {left_out} older notes to stay small. They are still on the person's computer."
         ));
     }
-    if matches!(names, Names::Claude) {
+    if claude {
         guidance.push_str(&format!(
             "\nIf the memory tool is deferred, use `ToolSearch` with `select:mcp__{server}__recall` to load it before calling it."
         ));

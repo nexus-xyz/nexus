@@ -107,6 +107,8 @@ Return `AppTools::NotOffered` from `app_tools`.
 - Set the ACP `Profile` hooks `mcp_tool_name` and `mcp_tool_output` when the agent wraps or renames tool calls.
 - Pass `ToolNames::ServerQualified` in `Instructions::SessionTools` when the agent calls tools as `<server>__<tool>`.
   Pass `ToolNames::Bare` when the agent uses the tool's own name.
+- Use `Instructions::SessionFile` when the agent reads a startup instruction file.
+  Pass `ToolNames::ServerPrefixed` when its memory tools use `<server>_<tool>`.
 - Update the [MCP delivery guard test](../nexus-workbench/src/harness/mcp_delivery_tests.rs) with the agent's delivery, launcher and app tool choices.
 
 ### 4. Cloud and desktop

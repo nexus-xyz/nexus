@@ -40,6 +40,9 @@ mod claude_trust;
 #[path = "memory_sharing/storage.rs"]
 mod memory_sharing;
 
+#[path = "startup_memory/storage.rs"]
+mod startup_memory;
+
 #[path = "terminal/storage.rs"]
 mod terminal_history;
 
@@ -766,6 +769,7 @@ impl Store {
         db.execute_batch(hooks::SCHEMA).map_err(sql)?;
         db.execute_batch(claude_trust::SCHEMA).map_err(sql)?;
         db.execute_batch(memory_sharing::SCHEMA).map_err(sql)?;
+        db.execute_batch(startup_memory::SCHEMA).map_err(sql)?;
         db.execute_batch(terminal_history::SCHEMA).map_err(sql)?;
         db.execute_batch(crate::project_links::SCHEMA).map_err(sql)?;
         db.execute_batch(cloud_children::SCHEMA).map_err(sql)?;
@@ -1496,6 +1500,7 @@ impl Store {
             .map_err(sql)?;
         tx.execute("delete from events where thread_id = ?1", [id])
             .map_err(sql)?;
+        startup_memory::delete(&tx, id)?;
         tx.execute("delete from threads where id = ?1", [id]).map_err(sql)?;
         tx.commit().map_err(sql)
     }
