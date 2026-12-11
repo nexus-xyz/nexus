@@ -13,6 +13,7 @@ use gpui_kit::*;
 
 use super::code_dock::menu_box;
 use super::gateway_groups::{GATEWAY_KEY, gateway_id};
+use super::gateway_project_delete as delete;
 use super::new_project::{DialogEvent, NewProjectDialog};
 use super::project_import_run::{ImportEvent, ImportSheet};
 use super::project_import_view::{
@@ -218,9 +219,9 @@ impl Workspace {
             rename: Box::new(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.begin_project_rename(&rename_lead, &name, window, cx)
             })),
-            delete: Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.ask_delete_gateway_project(&delete_id, cx)
-            })),
+            delete: Box::new(
+                cx.listener(move |this, _: &ClickEvent, _, cx| delete::GatewayDelete::ask(this, &delete_id, cx)),
+            ),
             can_delete,
             close: Box::new(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                 this.overlay.close_project_menu();

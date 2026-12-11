@@ -1386,7 +1386,7 @@ impl Workspace {
                 // A folder whose Gateway project was deleted says so here (`gateway_project_delete.rs`).
                 .when_some(
                     (!gateway)
-                        .then(|| self.left_tag(project, cx))
+                        .then(|| super::gateway_project_delete::GatewayDelete::tag(self, project, cx))
                         .flatten(),
                     |row, text| row.child(super::gateway_rows::left_tag(text, palette)),
                 )

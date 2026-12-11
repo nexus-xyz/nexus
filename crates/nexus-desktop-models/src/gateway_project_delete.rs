@@ -146,7 +146,9 @@ impl ProjectsMode {
         let project = id.to_string();
         let task = cx.spawn(async move |this, cx| {
             let answer = request.await;
-            let _ = this.update(cx, |this, cx| this.delete_answered(scope.as_deref(), &project, answer, cx));
+            let _ = this.update(cx, |this, cx| {
+                this.delete_answered(scope.as_deref(), &project, answer, cx)
+            });
         });
         self.store.gone.deleting = Some((id.to_string(), Deleting::Sending, Some(task)));
         cx.notify();
@@ -168,7 +170,9 @@ impl ProjectsMode {
             // A read may have dropped it already: it is still the person's delete.
             let project = self.store.remove_listed(id).or_else(|| {
                 let gone = &self.store.gone.left;
-                gone.iter().find(|left| left.project.id == id).map(|left| left.project.clone())
+                gone.iter()
+                    .find(|left| left.project.id == id)
+                    .map(|left| left.project.clone())
             });
             if let Some(project) = project {
                 self.store.gone.left(project, true);
