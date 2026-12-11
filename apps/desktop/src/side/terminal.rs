@@ -13,7 +13,7 @@ pub use run_once::TerminalEvent;
 pub use server_shell::{MachineShells, ServerTarget, ShellHost};
 
 use crate::ui::glass::FloatingGround;
-use crate::workspace::menu_item_hover;
+use crate::ui::menu::menu_item_hover;
 use std::cell::Cell;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};

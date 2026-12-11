@@ -25,7 +25,7 @@ use nexus_desktop_updates::{ChannelChoice, Phase};
 
 use super::{DeviceCtx, palette, row, ui};
 use crate::palette::Palette;
-use crate::workspace::MenuTrigger as _;
+use crate::ui::menu::MenuTrigger as _;
 
 /// Whether the settings nav opens this page here (true) or in the browser.
 pub const NATIVE: bool = true;

@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use crate::gateway::Verb;
 use crate::pages::{Ctx, Load, palette, row, ui};
-use crate::workspace::MenuTrigger as _;
+use crate::ui::menu::MenuTrigger as _;
 
 #[cfg(test)]
 #[path = "default_computer_tests.rs"]

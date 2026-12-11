@@ -20,7 +20,7 @@ use super::ServersPage;
 use super::state::{Facts, RowView, Slot, Tone, row_view};
 use crate::motion::TweenExt as _;
 use crate::palette::Palette;
-use crate::workspace::MenuTrigger as _;
+use crate::ui::menu::MenuTrigger as _;
 
 /// What a row asks once more before it acts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
