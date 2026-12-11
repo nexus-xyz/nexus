@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 
 use super::tools::result;
 use crate::Workbench;
-use crate::app_actions::{self, Action, Notice, Owned, Runs, Tier};
+use crate::app_actions::{self, Action, Owned, Runs, Tier};
 use crate::linked::{OrchCode, OrchError};
 
 pub const FIND: &str = "find_app_action";
@@ -17,16 +17,17 @@ pub const DO: &str = "do_app_action";
 pub const NAMES: [&str; 2] = [FIND, DO];
 
 /// The toolset's line in the server's `instructions`.
-pub const INSTRUCTIONS: &str = "To change the Nexus app for the person (archive, pin, rename or snooze sessions; pin \
-    or archive projects), find the action with find_app_action, then run it with do_app_action.";
+pub const INSTRUCTIONS: &str = "To change the Nexus app for the person (archive, pin, rename, snooze or open sessions; \
+    pin, archive or fold projects; open or change Settings), find the action with find_app_action, then run it with \
+    do_app_action.";
 
 pub(crate) fn definitions() -> Vec<Value> {
     vec![
         json!({
             "name": FIND,
             "title": "Find a Nexus app action",
-            "description": "Finds Nexus app actions on the person's sessions and projects. Returns each id, summary, \
-                            and args schema.",
+            "description": "Finds Nexus app actions on the person's sessions, projects and settings. Returns each id, \
+                            summary, and args schema.",
             "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}, "additionalProperties": false},
             "annotations": {"readOnlyHint": true, "openWorldHint": false},
         }),
@@ -97,27 +98,28 @@ fn run(workbench: &Workbench, caller: &str, args: &Map<String, Value>) -> Result
             _ => return Err(OrchError::new(OrchCode::BadInput, "token is the undo token.")),
         };
         let result = workbench.undo_app_action(token, Some(caller))?;
-        tell(workbench, caller, &title, action, &result, None);
+        workbench.tell_app_action(caller, &title, action, &result, None);
         return Ok(json!({"status": "done", "result": result}));
     }
-    let outcome = app_actions::run_store(workbench, &Owned::new(workbench), action, args)?;
+    if action.tier == Tier::Confirm {
+        // The person answers on a card; the agent hears the answer as a message.
+        return workbench.ask_app_action(caller, action, args.clone());
+    }
+    let targets = Owned::new(workbench);
+    let outcome = match action.runs {
+        // The window that shows the caller runs it; none open answers `ui_unavailable`.
+        Runs::Window(run) => {
+            app_actions::window::run_window(workbench, &targets, caller, run, &app_actions::args_object(args)?)?
+        }
+        _ => app_actions::run_store(workbench, &targets, action, args)?,
+    };
     if action.tier == Tier::Read || outcome.undo.is_empty() {
         // A read, or a change that changed nothing: nothing to show or undo.
         return Ok(json!({"status": "done", "result": outcome.result}));
     }
     let token = workbench.keep_app_undo(caller, outcome.undo);
-    tell(workbench, caller, &title, action, &outcome.result, Some(token.clone()));
+    workbench.tell_app_action(caller, &title, action, &outcome.result, Some(token.clone()));
     Ok(json!({"status": "done", "result": outcome.result, "undo": token}))
-}
-
-/// Shows the person what session `caller` (titled `title`) did, with Undo when `undo` is given.
-fn tell(workbench: &Workbench, caller: &str, title: &str, action: &Action, result: &Value, undo: Option<String>) {
-    workbench.emit_app_action(Notice {
-        thread_id: caller.into(),
-        action: action.id.into(),
-        text: format!("“{title}” {}.", app_actions::done_text(action.id, result)),
-        undo,
-    });
 }
 
 /// The policy gate: the caller is in the signed-in organization, and only reads run in Plan mode. Answers the

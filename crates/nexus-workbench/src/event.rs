@@ -373,6 +373,21 @@ impl Worktree {
         }
         self.pull_request = Some(url.to_string());
     }
+
+    /// Takes `url` off the session's pull requests. The latest becomes the last one left. Whether it had `url`.
+    pub fn remove_pull(&mut self, url: &str) -> bool {
+        if !self.pulls().contains(&url) {
+            return false;
+        }
+        if self.pull_requests.is_empty()
+            && let Some(older) = self.pull_request.take()
+        {
+            self.pull_requests.push(older);
+        }
+        self.pull_requests.retain(|known| known != url);
+        self.pull_request = self.pull_requests.last().cloned();
+        true
+    }
 }
 
 impl ThreadSummary {
@@ -404,6 +419,18 @@ impl ThreadSummary {
             None => {
                 self.pull_requests.retain(|known| known != url);
                 self.pull_requests.push(url.to_string());
+            }
+        }
+    }
+
+    /// Takes `url` off the session's pull requests: its worktree's, else its own. Whether it had `url`.
+    pub fn remove_pull(&mut self, url: &str) -> bool {
+        match self.worktree.as_mut() {
+            Some(worktree) => worktree.remove_pull(url),
+            None => {
+                let before = self.pull_requests.len();
+                self.pull_requests.retain(|known| known != url);
+                self.pull_requests.len() < before
             }
         }
     }
@@ -528,6 +555,10 @@ pub struct ThreadSummary {
     /// Unanswered session-start choices. Live only; a restart never starts pending work.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub start_choices: Vec<crate::session_choice::StartChoice>,
+    /// Its agent's app actions that wait for the person's answer on a card (Confirm-tier, `app_actions::confirm`).
+    /// Live only; a restart drops them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub action_requests: Vec<crate::app_actions::ActionRequest>,
     /// Why it may run no automatic turn (`ThreadRecord::halt`): `person`, `parent` or `fault`. Absent: none. Filled
     /// from the row when the summary is read; never stored from this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -589,6 +620,7 @@ pub struct LiveFields {
     pub waits_on: Vec<String>,
     pub pending_results: u32,
     pub start_choices: Vec<crate::session_choice::StartChoice>,
+    pub action_requests: Vec<crate::app_actions::ActionRequest>,
     pub crew_paused: bool,
     pub crew_tripped: bool,
     pub crew_spend_trip: Option<SpendTrip>,
@@ -621,6 +653,7 @@ impl ThreadSummary {
             waits_on: self.waits_on.clone(),
             pending_results: self.pending_results,
             start_choices: self.start_choices.clone(),
+            action_requests: self.action_requests.clone(),
             crew_paused: self.crew_paused,
             crew_tripped: self.crew_tripped,
             crew_spend_trip: self.crew_spend_trip,
@@ -640,6 +673,7 @@ impl ThreadSummary {
         self.waits_on = live.waits_on.clone();
         self.pending_results = live.pending_results;
         self.start_choices = live.start_choices.clone();
+        self.action_requests = live.action_requests.clone();
         self.crew_paused = live.crew_paused;
         self.crew_tripped = live.crew_tripped;
         self.crew_spend_trip = live.crew_spend_trip;
@@ -649,7 +683,7 @@ impl ThreadSummary {
         self.wake = live.wake.clone();
         self.at_depth_limit = live.at_depth_limit;
         self.opencode_mcp_reads = live.opencode_mcp_reads;
-        if !self.start_choices.is_empty() {
+        if !self.start_choices.is_empty() || !self.action_requests.is_empty() {
             self.status = ThreadStatus::Approval;
         }
     }

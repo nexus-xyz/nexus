@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Owned, Step, action, run_store};
+use super::{Action, Owned, Runs, Step, action, args_object, run_store};
 use crate::Workbench;
 use crate::linked::{OrchCode, OrchError};
 
@@ -89,8 +89,39 @@ pub fn done_text(id: &str, result: &Value) -> String {
         "project.pin" => format!("unpinned {}", some(count("changed"), "project")),
         "project.archive" => format!("archived {}", some(count("archived"), "project")),
         "project.restore" => format!("restored {}", some(count("restored"), "project")),
+        "project.fold" if on("folded") => format!("folded {}", some(count("changed"), "project")),
+        "project.fold" => format!("unfolded {}", some(count("changed"), "project")),
+        "side_pane.toggle" if result["open"].as_bool().unwrap_or(false) => "showed the side pane".to_string(),
+        "side_pane.toggle" => "hid the side pane".to_string(),
+        "session.open" => "opened a session".to_string(),
+        "settings.open" => "opened Settings".to_string(),
+        "session.delete" => format!("deleted “{}”", result["title"].as_str().unwrap_or_default()),
+        "setting.set" => {
+            let value = match &result["value"] {
+                Value::String(value) => value.clone(),
+                value => value.to_string(),
+            };
+            format!("set {} to {value}", result["key"].as_str().unwrap_or("a setting"))
+        }
         UNDO => "undid an earlier change".to_string(),
         id => format!("ran {id}"),
+    }
+}
+
+/// The row an app action leaves in the transcript of the session that ran it: "App action session.archive: archived
+/// 2 sessions (a, b)." The ids name what it touched, since titles change.
+pub fn audit_text(id: &str, result: &Value) -> String {
+    let touched: Vec<&str> = ["archived", "restored", "changed"]
+        .iter()
+        .filter_map(|key| result[*key].as_array())
+        .flatten()
+        .filter_map(Value::as_str)
+        .chain(result["deleted"].as_str())
+        .collect();
+    let what = done_text(id, result);
+    match touched.is_empty() {
+        true => format!("App action {id}: {what}."),
+        false => format!("App action {id}: {what} ({}).", touched.join(", ")),
     }
 }
 
@@ -109,9 +140,26 @@ impl Workbench {
         self.inner.app_undos.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Shows the windows what an agent did ([`Notice`]).
-    pub(crate) fn emit_app_action(&self, notice: Notice) {
-        self.inner.host.emit(crate::Emit::AppAction(notice));
+    /// Shows the person what session `caller` (titled `title`) did with `action`, with Undo when `undo` is given, and
+    /// records it in that session's transcript: the notice goes, the record stays.
+    pub(crate) fn tell_app_action(
+        &self,
+        caller: &str,
+        title: &str,
+        action: &Action,
+        result: &Value,
+        undo: Option<String>,
+    ) {
+        let text = audit_text(action.id, result);
+        if let Err(error) = self.append(caller, crate::event::WbEvent::Notice { text }) {
+            eprintln!("nexus-workbench: {caller}: {error}");
+        }
+        self.inner.host.emit(crate::Emit::AppAction(Notice {
+            thread_id: caller.into(),
+            action: action.id.into(),
+            text: format!("“{title}” {}.", done_text(action.id, result)),
+            undo,
+        }));
     }
 
     /// Keeps `steps`, which undo a change session `caller` made, and answers their token.
@@ -148,7 +196,13 @@ impl Workbench {
         let mut undone = Vec::with_capacity(kept.steps.len());
         for step in &kept.steps {
             let action = action(step.id).ok_or_else(gone)?;
-            let outcome = run_store(self, &targets, action, &step.args)?;
+            // A window step goes back to the window that shows the session that made the change.
+            let outcome = match action.runs {
+                Runs::Window(run) => {
+                    super::window::run_window(self, &targets, &kept.caller, run, &args_object(&step.args)?)?
+                }
+                _ => run_store(self, &targets, action, &step.args)?,
+            };
             undone.push(json!({"id": step.id, "result": outcome.result}));
         }
         Ok(json!({ "undone": undone }))

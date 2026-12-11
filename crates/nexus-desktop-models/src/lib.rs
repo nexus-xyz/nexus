@@ -7,13 +7,17 @@
 #![allow(clippy::manual_split_once, clippy::unnecessary_sort_by)]
 
 pub mod agent;
+pub mod bots;
+pub mod bots_rows;
 pub mod code_blocks;
 pub mod code_sessions;
 pub mod gateway_projects;
+pub mod inbox;
 pub mod inbox_message;
 pub mod local_clone;
 pub mod page_id;
 pub mod plain_project;
+pub mod plan_book;
 pub mod project_create;
 pub mod project_import;
 pub mod project_part_writes;

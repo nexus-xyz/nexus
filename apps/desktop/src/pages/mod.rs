@@ -163,15 +163,7 @@ impl Ctx {
     }
 }
 
-/// Nexus UI's page `path` of the organization `org`: `<site>/app/<org>/<path>`. `ui` may be the site or Nexus UI's URL,
-/// with or without a trailing `/`; `/app` is never doubled.
-pub fn org_url(ui: &str, org: &str, path: &str) -> String {
-    format!(
-        "{}/{}",
-        nexus_desktop_core::web_url::org_base(ui, org),
-        path.trim_start_matches('/')
-    )
-}
+pub use nexus_desktop_core::web_url::org_url;
 
 type Build<C> = fn(PageId, C, &mut Window, &mut App) -> Option<AnyView>;
 type BuildLocked = fn(PageId, &mut Window, &mut App) -> Option<AnyView>;

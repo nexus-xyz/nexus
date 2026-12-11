@@ -108,10 +108,10 @@ impl Shell for GpuiShell {
         Some(&held().watches)
     }
 
-    /// The pull request page reads again when the watch read the pull request (`pull_page.rs`).
+    /// The pull request page reads again when the watch read the pull request ([`watch_read`]).
     /// The windows keep it ([`known`]), and draw again.
     fn emit(&self, state: &PullWatch) {
-        crate::pull_page::watched(&state.thread_id, state.read_at);
+        watched(&state.thread_id, state.read_at);
         put(state.clone());
     }
 
@@ -197,6 +197,28 @@ impl Shell for GpuiShell {
         match service() {
             Some(service) => service.link_pull_request(thread_id, url),
             None => on_workbench::link_pull_request(self.workbench(), thread_id, url),
+        }
+    }
+
+    fn attach_pull_requests(&self, thread_id: &str, urls: &[String]) -> Changed {
+        if let Some(machine) = server_of(thread_id) {
+            let args = json!({ "threadId": thread_id, "urls": urls });
+            return crate::machines::get().pull_change(&machine, "wb_attach_pull_requests", args);
+        }
+        match service() {
+            Some(service) => service.attach_pull_requests(thread_id, urls),
+            None => on_workbench::attach_pull_requests(self.workbench(), thread_id, urls),
+        }
+    }
+
+    fn detach_pull_requests(&self, thread_id: &str, urls: &[String]) -> Changed {
+        if let Some(machine) = server_of(thread_id) {
+            let args = json!({ "threadId": thread_id, "urls": urls });
+            return crate::machines::get().pull_change(&machine, "wb_detach_pull_requests", args);
+        }
+        match service() {
+            Some(service) => service.detach_pull_requests(thread_id, urls),
+            None => on_workbench::detach_pull_requests(self.workbench(), thread_id, urls),
         }
     }
 
@@ -300,6 +322,25 @@ pub fn saw_links(thread: &ThreadSummary) {
     if asked {
         nexus_pull_requests::watch::linked(&GpuiShell, &thread.id);
     }
+}
+
+/// When the watch last read each session's pull request: the page reads again when it moves, as the Nexus app's page
+/// does on `wb:pull`.
+fn reads() -> &'static Mutex<HashMap<String, i64>> {
+    static READS: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
+    READS.get_or_init(Mutex::default)
+}
+
+/// The watch read a session's pull request (`emit`).
+fn watched(thread_id: &str, read_at: Option<i64>) {
+    if let (Some(at), Ok(mut reads)) = (read_at, reads().lock()) {
+        reads.insert(thread_id.to_string(), at);
+    }
+}
+
+/// When the watch last read the session's pull request.
+pub fn watch_read(thread_id: &str) -> Option<i64> {
+    reads().lock().ok()?.get(thread_id).copied()
 }
 
 /// The person looks at the session: its "Needs you" is read.
@@ -420,6 +461,27 @@ pub fn agent_off(thread_id: &str) -> Result<PullWatch, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_watch_keeps_when_it_last_read_a_pull_request_for_the_page() {
+        assert_eq!(watch_read("t-watch-read"), None);
+        watched("t-watch-read", None);
+        assert_eq!(watch_read("t-watch-read"), None, "a read with no time keeps nothing");
+        watched("t-watch-read", Some(1_700));
+        watched("t-watch-read", Some(1_800));
+        assert_eq!(watch_read("t-watch-read"), Some(1_800));
+        assert_eq!(
+            crate::pull_page::watch_read("t-watch-read"),
+            Some(1_800),
+            "the page reads the same time"
+        );
+        watched("t-watch-read", None);
+        assert_eq!(
+            watch_read("t-watch-read"),
+            Some(1_800),
+            "a read with no time keeps the last one"
+        );
+    }
 
     #[test]
     fn the_windows_hear_of_a_watch_only_when_it_changed() {

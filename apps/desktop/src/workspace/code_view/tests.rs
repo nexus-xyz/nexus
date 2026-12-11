@@ -501,6 +501,7 @@ fn session() -> CodeSession {
         agent_started: false,
         crew: Default::default(),
         start_choices: Vec::new(),
+        action_requests: Vec::new(),
         project_id: "project".into(),
         cost_usd: 0.0,
         context: None,

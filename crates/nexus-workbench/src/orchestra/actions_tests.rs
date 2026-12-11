@@ -12,13 +12,42 @@ use crate::{Config, Emit, Host, Launch, LaunchRequest, ProcessEnd};
 
 const SCOPE: &str = "gw|org";
 
-/// Keeps the notices the windows would show.
+/// Keeps the notices the windows would show, and the window commands. No window is open until `window_open`; an open
+/// one answers each command with the command and its caller.
 #[derive(Default)]
 struct Quiet {
     notices: std::sync::Mutex<Vec<crate::app_actions::Notice>>,
+    window_open: std::sync::atomic::AtomicBool,
+    windows: std::sync::Mutex<Vec<crate::app_actions::WindowCall>>,
 }
 
 impl Host for Quiet {
+    fn window(&self, call: crate::app_actions::WindowCall) -> Result<Value, crate::linked::OrchError> {
+        if !self.window_open.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(crate::app_actions::window::unavailable());
+        }
+        self.windows.lock().expect("windows").push(call.clone());
+        // A fold changes every project it names; the side pane always moves.
+        Ok(match &call.command {
+            crate::app_actions::WindowCommand::FoldProjects { project_ids, folded } => {
+                json!({"changed": project_ids, "folded": folded})
+            }
+            crate::app_actions::WindowCommand::SidePane { open } => {
+                json!({"open": open.unwrap_or(true), "changed": true})
+            }
+            // As a managed policy that holds Open at login; every other setting was "system" before.
+            crate::app_actions::WindowCommand::SetSetting { key, .. } if key == "open-at-login" => {
+                return Err(crate::linked::OrchError::new(
+                    crate::linked::OrchCode::PolicyLocked,
+                    "managed",
+                ));
+            }
+            crate::app_actions::WindowCommand::SetSetting { key, value } => {
+                json!({"key": key, "value": value, "was": "system", "changed": true})
+            }
+            _ => json!({ "ran": call.command, "for": call.caller }),
+        })
+    }
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, crate::Result<Launch>> {
         Box::pin(async { Err("no launches here".into()) })
     }
@@ -190,10 +219,162 @@ async fn the_person_sees_a_notice_naming_the_session_and_undoes_it() {
             undo: Some(token.clone()),
         }]
     );
+    // The session that acted keeps a record of it; the sessions it touched don't.
+    assert_eq!(
+        bench.notices("lead"),
+        ["App action session.pin: pinned 2 sessions (other, plan)."]
+    );
+    assert!(bench.notices("other").is_empty());
     let undone = bench.workbench.undo_app_action(&token, None).expect("undone");
     assert_eq!(undone["undone"][0]["id"], "session.pin");
     assert!(!bench.workbench.record("other").expect("a session").summary.pinned);
     assert!(bench.workbench.undo_app_action(&token, None).is_err());
+}
+
+impl Bench {
+    /// The person's answer to `request` of `caller`, on a blocking thread as the app's command runs it.
+    async fn answer(&self, caller: &str, request: &str, approve: bool) -> crate::Result<Value> {
+        let (workbench, caller, request) = (self.workbench.clone(), caller.to_string(), request.to_string());
+        tokio::task::spawn_blocking(move || workbench.answer_app_action(&caller, &request, approve))
+            .await
+            .expect("answered")
+    }
+
+    fn requests(&self, id: &str) -> Vec<crate::app_actions::ActionRequest> {
+        self.workbench.app_action_requests(id)
+    }
+
+    /// The notice rows in session `id`'s log.
+    fn notices(&self, id: &str) -> Vec<String> {
+        self.workbench
+            .store()
+            .events_after(id, 0)
+            .expect("events")
+            .into_iter()
+            .filter_map(|row| match row.event {
+                crate::event::WbEvent::Notice { text } => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delete_waits_for_the_person_and_approve_deletes_it() {
+    let bench = bench();
+    let (failed, answer) = bench
+        .call(
+            "lead",
+            DO,
+            json!({"id": "session.delete", "args": {"session_id": "other"}}),
+        )
+        .await;
+    assert!(!failed, "{answer}");
+    assert_eq!(answer["status"], "pending");
+    let request = answer["request"].as_str().expect("a request id").to_string();
+    let card = bench.requests("lead");
+    assert_eq!(card.len(), 1);
+    assert_eq!(card[0].id, request);
+    assert_eq!(card[0].action, "session.delete");
+    assert_eq!(card[0].question, "Delete “other”?");
+    assert!(bench.workbench.record("other").is_ok(), "nothing is deleted yet");
+    let done = bench.answer("lead", &request, true).await.expect("approved");
+    assert_eq!(done["status"], "done");
+    assert_eq!(done["result"]["deleted"], "other");
+    assert!(bench.workbench.record("other").is_err(), "deleted");
+    assert!(bench.requests("lead").is_empty());
+    // The agent's answer, in its transcript since no agent runs here; the person's notice names the session.
+    assert!(
+        bench
+            .notices("lead")
+            .iter()
+            .any(|text| text.contains(&request) && text.contains("\"done\"")),
+        "{:?}",
+        bench.notices("lead")
+    );
+    let notices = bench.host.notices.lock().expect("notices").clone();
+    assert_eq!(notices.last().map(|n| n.text.as_str()), Some("“lead” deleted “other”."));
+    assert!(notices.last().is_some_and(|n| n.undo.is_none()));
+    // Answered once only.
+    assert!(bench.answer("lead", &request, true).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn decline_refuses_with_declined_and_keeps_the_session() {
+    let bench = bench();
+    let (_, answer) = bench
+        .call(
+            "lead",
+            DO,
+            json!({"id": "session.delete", "args": {"session_id": "other"}}),
+        )
+        .await;
+    let request = answer["request"].as_str().expect("a request id").to_string();
+    // Another session can't answer it, and the person answers only the session that asked.
+    assert!(bench.answer("other", &request, true).await.is_err());
+    let declined = bench.answer("lead", &request, false).await.expect("declined");
+    assert_eq!(declined, json!({"status": "declined"}));
+    assert!(bench.workbench.record("other").is_ok());
+    assert!(
+        bench
+            .notices("lead")
+            .iter()
+            .any(|text| text.contains(&request) && text.contains("\"declined\"")),
+        "{:?}",
+        bench.notices("lead")
+    );
+}
+
+#[tokio::test]
+async fn a_session_can_t_ask_to_delete_itself_or_what_is_not_the_persons_and_asks_are_capped() {
+    let bench = bench();
+    for (target, code) in [("lead", "bad_input"), ("foreign", "not_owned"), ("nope", "bad_input")] {
+        let (failed, answer) = bench
+            .call(
+                "lead",
+                DO,
+                json!({"id": "session.delete", "args": {"session_id": target}}),
+            )
+            .await;
+        assert!(failed, "{target}");
+        assert_eq!(answer["code"], code, "{target}");
+    }
+    assert!(bench.requests("lead").is_empty());
+    // Plan mode refuses it before any card.
+    let (failed, answer) = bench
+        .call(
+            "plan",
+            DO,
+            json!({"id": "session.delete", "args": {"session_id": "other"}}),
+        )
+        .await;
+    assert!(failed);
+    assert_eq!(answer["code"], "plan_mode");
+    for _ in 0..crate::app_actions::MAX_WAITING {
+        let (failed, _) = bench
+            .call(
+                "lead",
+                DO,
+                json!({"id": "session.delete", "args": {"session_id": "other"}}),
+            )
+            .await;
+        assert!(!failed);
+    }
+    let (failed, answer) = bench
+        .call(
+            "lead",
+            DO,
+            json!({"id": "session.delete", "args": {"session_id": "other"}}),
+        )
+        .await;
+    assert!(failed);
+    assert_eq!(answer["code"], "bad_input");
+    assert_eq!(bench.requests("lead").len(), crate::app_actions::MAX_WAITING);
+    // The summary carries them, and the session waits for approval.
+    let mut summary = bench.workbench.record("lead").expect("a session").summary;
+    bench.workbench.fill_live_fields(&mut summary);
+    assert_eq!(summary.action_requests.len(), crate::app_actions::MAX_WAITING);
+    assert_eq!(summary.status, crate::event::ThreadStatus::Approval);
 }
 
 #[tokio::test]
@@ -211,6 +392,10 @@ async fn a_read_or_a_change_that_changed_nothing_has_no_undo_and_no_notice() {
     assert_eq!(restored["result"], json!({"restored": []}));
     assert!(restored.get("undo").is_none());
     assert!(bench.host.notices.lock().expect("notices").is_empty());
+    assert!(
+        bench.notices("lead").is_empty(),
+        "nothing changed, so nothing to record"
+    );
 }
 
 #[tokio::test]
@@ -292,6 +477,240 @@ async fn find_lists_matches_and_do_refuses_an_unknown_id() {
             .await
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn a_window_action_with_no_window_open_answers_ui_unavailable() {
+    let bench = bench();
+    let (failed, answer) = bench.call("lead", DO, json!({"id": "window.read"})).await;
+    assert!(failed);
+    assert_eq!(answer["code"], "ui_unavailable");
+    assert!(bench.host.windows.lock().expect("windows").is_empty());
+    assert!(bench.host.notices.lock().expect("notices").is_empty());
+}
+
+#[tokio::test]
+async fn a_window_action_goes_to_the_host_with_its_caller_and_runs_in_plan_mode_when_it_reads() {
+    let bench = bench();
+    bench.host.window_open.store(true, std::sync::atomic::Ordering::SeqCst);
+    for caller in ["lead", "plan"] {
+        let (failed, answer) = bench.call(caller, DO, json!({"id": "window.read"})).await;
+        assert!(!failed, "{answer}");
+        assert_eq!(answer["status"], "done");
+        assert_eq!(answer["result"], json!({"ran": {"command": "read"}, "for": caller}));
+        assert!(answer.get("undo").is_none(), "a read has no undo");
+    }
+    let calls = bench.host.windows.lock().expect("windows").clone();
+    assert_eq!(
+        calls.iter().map(|call| call.caller.as_str()).collect::<Vec<_>>(),
+        ["lead", "plan"]
+    );
+    // The gate still holds: another organization's session reaches no window.
+    let (failed, answer) = bench.call("foreign", DO, json!({"id": "window.read"})).await;
+    assert!(failed);
+    assert_eq!(answer["code"], "org_mismatch");
+    // Bad arguments are refused before the window.
+    let (failed, answer) = bench
+        .call("lead", DO, json!({"id": "window.read", "args": "all"}))
+        .await;
+    assert!(failed);
+    assert_eq!(answer["code"], "bad_input");
+    assert_eq!(bench.host.windows.lock().expect("windows").len(), 2);
+}
+
+/// A fold and the side pane are changes: the person gets an Undo notice, and the undo goes back to the window. Opening
+/// a session or Settings moves only the view: no undo, no notice. Each checks its targets before the window.
+#[tokio::test]
+async fn window_changes_undo_through_the_window_and_views_have_no_undo() {
+    let bench = bench();
+    bench.host.window_open.store(true, std::sync::atomic::Ordering::SeqCst);
+    let project = bench.workbench.record("other").expect("a session").summary.project_id;
+    let (failed, answer) = bench
+        .call(
+            "lead",
+            DO,
+            json!({"id": "project.fold", "args": {"project_ids": [project]}}),
+        )
+        .await;
+    assert!(!failed, "{answer}");
+    assert_eq!(answer["result"], json!({"changed": [project], "folded": true}));
+    let token = answer["undo"].as_str().expect("an undo token").to_string();
+    assert_eq!(
+        bench
+            .host
+            .notices
+            .lock()
+            .expect("notices")
+            .last()
+            .map(|notice| notice.text.clone()),
+        Some("“lead” folded 1 project.".to_string())
+    );
+    // The person's Undo reaches the window that showed the agent's session, with the fold reversed.
+    bench.workbench.undo_app_action(&token, None).expect("undone");
+    let last = bench
+        .host
+        .windows
+        .lock()
+        .expect("windows")
+        .last()
+        .cloned()
+        .expect("a call");
+    assert_eq!(last.caller, "lead");
+    assert_eq!(
+        last.command,
+        crate::app_actions::WindowCommand::FoldProjects {
+            project_ids: vec![project.clone()],
+            folded: false
+        }
+    );
+
+    let (_, answer) = bench
+        .call("lead", DO, json!({"id": "side_pane.toggle", "args": {"open": true}}))
+        .await;
+    assert_eq!(answer["result"], json!({"open": true, "changed": true}));
+    let token = answer["undo"].as_str().expect("an undo token").to_string();
+    bench.workbench.undo_app_action(&token, Some("lead")).expect("undone");
+    let last = bench
+        .host
+        .windows
+        .lock()
+        .expect("windows")
+        .last()
+        .cloned()
+        .expect("a call");
+    assert_eq!(
+        last.command,
+        crate::app_actions::WindowCommand::SidePane { open: Some(false) }
+    );
+
+    let notices = bench.host.notices.lock().expect("notices").len();
+    for (id, args) in [
+        ("session.open", json!({"session_id": "other"})),
+        ("settings.open", json!({"section": "/settings/computer#servers"})),
+    ] {
+        let (failed, answer) = bench.call("lead", DO, json!({"id": id, "args": args})).await;
+        assert!(!failed, "{answer}");
+        assert!(answer.get("undo").is_none(), "{id}: Back returns, no undo");
+    }
+    assert_eq!(bench.host.notices.lock().expect("notices").len(), notices);
+    let opened: Vec<_> = bench
+        .host
+        .windows
+        .lock()
+        .expect("windows")
+        .iter()
+        .rev()
+        .take(2)
+        .cloned()
+        .collect();
+    assert_eq!(
+        opened[0].command,
+        crate::app_actions::WindowCommand::OpenSettings {
+            section: "computer#servers".into()
+        }
+    );
+    assert_eq!(
+        opened[1].command,
+        crate::app_actions::WindowCommand::OpenSession {
+            session_id: "other".into()
+        }
+    );
+
+    // Refused before the window: another organization's session, a side chat, Plan mode, an empty section.
+    let asked = bench.host.windows.lock().expect("windows").len();
+    for (caller, id, args, code) in [
+        ("lead", "session.open", json!({"session_id": "foreign"}), "not_owned"),
+        ("lead", "session.open", json!({"session_id": "side"}), "not_owned"),
+        ("plan", "side_pane.toggle", json!({}), "plan_mode"),
+        ("lead", "settings.open", json!({"section": " / "}), "bad_input"),
+        ("lead", "side_pane.toggle", json!({"open": "yes"}), "bad_input"),
+    ] {
+        let (failed, answer) = bench.call(caller, DO, json!({"id": id, "args": args})).await;
+        assert!(failed, "{id} {args}");
+        assert_eq!(answer["code"], code, "{id} {args}: {answer}");
+    }
+    assert_eq!(bench.host.windows.lock().expect("windows").len(), asked);
+}
+
+/// Settings run in the window: a read runs in Plan mode, a change shows an Undo notice and its undo sets the value the
+/// window had before. A key off the allowlist, or a value it does not take, never reaches the window; a value managed
+/// policy holds comes back refused, with no notice.
+#[tokio::test]
+async fn settings_read_and_change_in_the_window_and_undo_restores_the_old_value() {
+    let bench = bench();
+    let (failed, answer) = bench.call("lead", DO, json!({"id": "setting.get"})).await;
+    assert!(failed);
+    assert_eq!(answer["code"], "ui_unavailable", "no window, no settings");
+    bench.host.window_open.store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let (failed, answer) = bench
+        .call("plan", DO, json!({"id": "setting.get", "args": {"key": "theme"}}))
+        .await;
+    assert!(!failed, "{answer}");
+    assert_eq!(
+        answer["result"]["ran"],
+        json!({"command": "read_settings", "keys": ["theme"]})
+    );
+
+    let (failed, answer) = bench
+        .call(
+            "lead",
+            DO,
+            json!({"id": "setting.set", "args": {"key": "theme", "value": "Dark"}}),
+        )
+        .await;
+    assert!(!failed, "{answer}");
+    assert_eq!(answer["result"]["value"], "dark");
+    let token = answer["undo"].as_str().expect("an undo token").to_string();
+    assert_eq!(
+        bench
+            .host
+            .notices
+            .lock()
+            .expect("notices")
+            .last()
+            .map(|notice| notice.text.clone()),
+        Some("“lead” set theme to dark.".to_string())
+    );
+    bench.workbench.undo_app_action(&token, Some("lead")).expect("undone");
+    let last = bench
+        .host
+        .windows
+        .lock()
+        .expect("windows")
+        .last()
+        .cloned()
+        .expect("a call");
+    assert_eq!(
+        last.command,
+        crate::app_actions::WindowCommand::SetSetting {
+            key: "theme".into(),
+            value: json!("system")
+        }
+    );
+
+    let asked = bench.host.windows.lock().expect("windows").len();
+    let notices = bench.host.notices.lock().expect("notices").len();
+    for (caller, args, code) in [
+        ("lead", json!({"key": "hooks", "value": []}), "bad_input"),
+        ("lead", json!({"key": "theme", "value": "blue"}), "bad_input"),
+        ("plan", json!({"key": "theme", "value": "dark"}), "plan_mode"),
+    ] {
+        let (failed, answer) = bench.call(caller, DO, json!({"id": "setting.set", "args": args})).await;
+        assert!(failed, "{args}");
+        assert_eq!(answer["code"], code, "{args}: {answer}");
+    }
+    assert_eq!(bench.host.windows.lock().expect("windows").len(), asked);
+    let (failed, answer) = bench
+        .call(
+            "lead",
+            DO,
+            json!({"id": "setting.set", "args": {"key": "open-at-login", "value": true}}),
+        )
+        .await;
+    assert!(failed);
+    assert_eq!(answer["code"], "policy_locked");
+    assert_eq!(bench.host.notices.lock().expect("notices").len(), notices);
 }
 
 /// The toolset's context budget: at most 300 tokens a session (P0 measured about 4 bytes a token for both agents),

@@ -7,8 +7,8 @@ use gpui_kit::SharedString;
 use gpui_kit::assets::IconName as Lucide;
 
 use super::CloudAccount;
-use crate::pages::PageId;
 use crate::setup::{Fix, SetupLine, SignIn, Tone};
+use nexus_desktop_models::page_id::PageId;
 
 /// The blocked action: a cloud start. [`crate::setup::done`] on it once cloud machines are available again.
 pub const KEY: &str = "cloud:unavailable";

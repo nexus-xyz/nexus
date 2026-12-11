@@ -12,7 +12,8 @@ use nexus_workbench::inline_media::{self, Loaded, MediaKind};
 use nexus_workbench::output_media;
 
 use crate::attachments::Attachment;
-use crate::side::server::ServerPlace;
+pub mod server;
+use server::ServerPlace;
 
 pub use crate::models::code_blocks::ToolImage;
 

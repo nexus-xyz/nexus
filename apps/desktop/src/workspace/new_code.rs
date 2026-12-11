@@ -8,6 +8,7 @@
 //! workspace: nothing is cloned. Each pick is remembered per organization, as the Nexus app's `session-defaults.ts`
 //! does, in this build's own settings file.
 
+use crate::agents::modes::{MODES, local_plan_agent, mode_for_agent};
 use crate::workspace::MenuTrigger;
 use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
@@ -25,7 +26,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::code_dock::{EFFORTS, MODES, effort, menu_box, menu_label, menu_row, permission_copy};
+use super::code_dock::{EFFORTS, effort, menu_box, menu_label, menu_row, permission_copy};
 use super::menu_side::Side;
 use super::model_menu::{bottom_fade, harness_mark, maker_mark, provider_model_maker};
 use super::place_links::{LinkNote, MissingRepo};
@@ -1765,6 +1766,10 @@ impl Workspace {
             let current = current.map(|section| section.id.as_str());
             super::section_pick::open_on(&self.groups.section_scroll, sections, current);
         }
+        // "Runs on" says when cloud machines are unavailable before Cloud is picked: their availability is read again.
+        if self.overlay.launch_menu() == Some(LaunchMenu::Machine) && crate::cloud::get().is_some() {
+            self.load_cloud_account(window, cx);
+        }
         // The account menu shows what each account has left: a reading older than a minute is read again.
         if self.overlay.launch_menu() == Some(LaunchMenu::Account) {
             self.probe_plans(cx);
@@ -2229,21 +2234,40 @@ impl Workspace {
                     }
                 })),
             )
-            .child(
-                menu_row(
+            .child(match cloud_closed(self.cloud_ui.account.as_ref()) {
+                // Cloud machines are unavailable: the row stays, greyed and inert, with why. No pick, no repository menu.
+                Some(reason) => v_flex()
+                    .child(
+                        super::code_dock::menu_row_still(
+                            "launch-machine-cloud-off",
+                            "Cloud".into(),
+                            Some(CLOUD_HINT.into()),
+                            false,
+                            palette,
+                        )
+                        .debug_selector(|| "launch-machine-cloud-off".into())
+                        .opacity(super::projects_mode::UNAVAILABLE)
+                        .cursor_default()
+                        .on_click(|_, _, cx| cx.stop_propagation()),
+                    )
+                    .child(cloud_closed_note(reason, palette))
+                    .into_any_element(),
+                None => menu_row(
                     "launch-machine-cloud",
                     "Cloud".into(),
-                    Some("A machine of its own. Keeps running when you close the laptop".into()),
+                    Some(CLOUD_HINT.into()),
                     cloud && following.is_none(),
                     palette,
                 )
+                .debug_selector(|| "launch-machine-cloud".into())
                 .on_click(cx.listener(|this, _, window, cx| {
                     if !this.new_plain() {
                         this.run_picked(true, cx);
                     }
                     this.pick_cloud(window, cx)
-                })),
-            )
+                }))
+                .into_any_element(),
+            })
             // A project's own choice (`projects_mode.rs`, `cloud_default.rs`): greyed while projects are off. Cloud
             // above still runs a repository in the cloud in both modes.
             .children(
@@ -3043,7 +3067,8 @@ impl Workspace {
 
     /// The catalogs `agent` lists under the picker, one per group.
     fn picker_catalogs(&self, agent: SessionAgent) -> Vec<super::code_picker::Catalog<SessionAgent>> {
-        use super::code_picker::{Catalog, Model, takes_auto, with_auto};
+        use super::code_picker::{Catalog, Model, with_auto};
+        use crate::agents::modes::takes_auto;
         let installed = self.picker_agent_installed(agent);
         let auto = self.session_pick().is_none() && self.account_gateway().is_some() && takes_auto(agent);
         self.agent_groups(agent)
@@ -3266,7 +3291,7 @@ impl Workspace {
             && self.harness_machine().is_none()
             && SessionAgent::ALL
                 .into_iter()
-                .filter(|agent| super::code_picker::takes_auto(*agent) && self.picker_agent_installed(*agent))
+                .filter(|agent| crate::agents::modes::takes_auto(*agent) && self.picker_agent_installed(*agent))
                 .count()
                 >= 2
     }
@@ -4055,7 +4080,7 @@ impl Workspace {
             .iter()
             .filter(|(each, ..)| behavior.offered_modes().contains(each))
             .map(|&(each, ..)| {
-                let (name, _) = super::code_dock::mode_words(mode_agent, each);
+                let (name, _) = crate::agents::modes::mode_words(mode_agent, each);
                 let hint = super::code_dock::mode_restart_hint(mode_agent, started, each)
                     .map_or_else(|| SharedString::from(name), SharedString::from);
                 let on = mode == each;
@@ -4074,7 +4099,7 @@ impl Workspace {
                     cx.listener(move |this, _, _, cx| this.pick_panel_mode(row.clone(), each, cx))
                 })
             });
-        let (mode_name, mode_hint) = super::code_dock::mode_words(mode_agent, mode);
+        let (mode_name, mode_hint) = crate::agents::modes::mode_words(mode_agent, mode);
         pane.child(
             v_flex()
                 .gap(px(6.))
@@ -4392,17 +4417,6 @@ fn mode_preference_agent(agent: SessionAgent) -> Option<SessionAgent> {
     EVERY_MODE.iter().any(|mode| !offered.contains(mode)).then_some(agent)
 }
 
-pub(crate) fn mode_for_agent(agent: SessionAgent, picked: Option<PermissionMode>) -> PermissionMode {
-    let behavior = nexus_workbench::harness::harness(agent);
-    picked
-        .filter(|mode| behavior.offered_modes().contains(mode))
-        .unwrap_or_else(|| behavior.default_mode())
-}
-
-pub(crate) fn local_plan_agent(agent: SessionAgent) -> bool {
-    nexus_workbench::harness::harness(agent).offers_local_plan()
-}
-
 pub(super) fn plan_only(agent: SessionAgent) -> bool {
     agent
         .coding()
@@ -4613,8 +4627,8 @@ fn usage_hint(source: nexus_workbench::allowance::Source, read: PlanRead<'_>, no
 }
 
 /// The donut: the share used as an arc over a full track, 2px thick. Low, the arc is the billing amber. Hollow (no
-/// arc) when nothing was read or nothing is used.
-fn usage_donut(used: Option<i64>, low: bool, palette: Palette) -> impl IntoElement {
+/// arc) when nothing was read or nothing is used. The Overview's Context fact uses it as its gauge.
+pub(in crate::workspace) fn usage_donut(used: Option<i64>, low: bool, palette: Palette) -> impl IntoElement {
     let arc = if low { palette.warning } else { palette.muted };
     gpui_kit::canvas(
         |_, _, _| (),
@@ -4781,6 +4795,42 @@ fn payer_name(payer: Payer, agent: SessionAgent, org: &str) -> Option<String> {
         _ if org.is_empty() => Some("Team budget".into()),
         _ => Some(format!("{org} budget")),
     }
+}
+
+/// The Cloud row's hint in "Runs on".
+const CLOUD_HINT: &str = "A machine of its own. Keeps running when you close the laptop";
+
+/// Why Cloud is greyed in "Runs on": the line Settings › Cloud shows (`words::unavailable_line`) when the cloud account
+/// says cloud machines are unavailable. None while the account is not read or its read failed: Cloud stays enabled, and
+/// picking it shows the setup card with its fix (Try again, Sign in).
+pub(super) fn cloud_closed(account: Option<&Result<crate::cloud::CloudAccount, SharedString>>) -> Option<&'static str> {
+    match account? {
+        Ok(account) if !account.availability.available => Some(crate::cloud::words::unavailable_line(
+            account.availability.reason.as_deref(),
+        )),
+        _ => None,
+    }
+}
+
+/// The quiet line under the greyed Cloud row: an info icon and muted text, as the project's cloud default row has it.
+fn cloud_closed_note(reason: &'static str, palette: Palette) -> impl IntoElement {
+    h_flex()
+        .debug_selector(|| "launch-machine-cloud-reason".into())
+        .items_start()
+        .gap(px(8.))
+        .px(px(10.))
+        .pt(px(4.))
+        .pb(px(6.))
+        .text_size(px(12.))
+        .line_height(px(17.))
+        .text_color(palette.muted)
+        .child(
+            div()
+                .flex_none()
+                .pt(px(1.5))
+                .child(Icon::new(Lucide::Info).size(px(14.)).text_color(palette.icon)),
+        )
+        .child(div().flex_1().min_w(px(0.)).child(reason))
 }
 
 #[cfg(test)]
@@ -5578,6 +5628,10 @@ mod new_session_settle_tests;
 #[cfg(test)]
 #[path = "project_picker_tests.rs"]
 mod project_picker_tests;
+
+#[cfg(test)]
+#[path = "runs_on_cloud_tests.rs"]
+mod runs_on_cloud_tests;
 
 #[cfg(test)]
 mod donut_tests {
