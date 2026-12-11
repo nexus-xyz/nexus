@@ -2,9 +2,9 @@
 //! defaults, the login item's name and argument and the policy's refusals come from `nexus_desktop_core::prefs`, so
 //! every app that reads the settings keeps the same choices.
 //!
-//! - The global shortcuts go through the `global-hotkey` crate. The panel's (Alt+Space by default) opens the panel,
-//!   or closes it when it is open (`panel.rs`).
-//!   The screen recording's (Alt+Shift+S, macOS only) starts and stops a recording for an agent (`record.rs`).
+//! - The global shortcuts go through the `global-hotkey` crate. The app says what a press does ([`start`]'s
+//!   `pressed`): the panel's (Alt+Space by default) opens the panel, or closes it when it is open, and the screen
+//!   recording's (Alt+Shift+S, macOS only) starts and stops a recording for an agent.
 //!   On Linux the crate grabs the keys through X11 only. On a Wayland desktop that is XWayland, which sees the keys
 //!   only while an X11 window has focus, or when the compositor passes them on.
 //! - The login item goes through the `auto-launch` crate: a LaunchAgent on macOS, the Run key on Windows, an XDG
@@ -93,8 +93,9 @@ fn launcher() -> Result<AutoLaunch, String> {
         .map_err(|error| error.to_string())
 }
 
-/// At launch: register the saved shortcuts, apply the organization's `LaunchAtLogin`, and run the shortcuts' presses.
-pub fn start(cx: &mut App) {
+/// At launch: register the saved shortcuts, apply the organization's `LaunchAtLogin`, and run `pressed` with the slot
+/// of each shortcut the person presses.
+pub fn start(cx: &mut App, pressed: fn(&mut App, Slot)) {
     let hotkeys = match GlobalHotKeyManager::new() {
         Ok(manager) => Some(manager),
         Err(error) => {
@@ -126,10 +127,10 @@ pub fn start(cx: &mut App) {
     }
     apply_managed_launch_at_login(cx);
 
-    let (pressed, presses) = futures::channel::mpsc::unbounded();
+    let (press, presses) = futures::channel::mpsc::unbounded();
     GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
         if event.state == HotKeyState::Pressed {
-            let _ = pressed.unbounded_send(event.id);
+            let _ = press.unbounded_send(event.id);
         }
     }));
     cx.spawn(async move |cx| {
@@ -138,15 +139,8 @@ pub fn start(cx: &mut App) {
             cx.update(|cx| {
                 let prefs = cx.global::<Prefs>();
                 let is = |slot: Slot| prefs.slot(slot).hotkey.as_ref().map(HotKey::id) == Some(id);
-                if is(Slot::Panel) {
-                    // The Mac chat bar takes the panel's shortcut while it is on (`chat_bar.rs`).
-                    if crate::chat_bar::enabled() {
-                        crate::chat_bar::toggle(cx);
-                    } else {
-                        crate::panel::toggle(cx);
-                    }
-                } else if is(Slot::Record) {
-                    crate::record::toggle(cx);
+                if let Some(slot) = [Slot::Panel, Slot::Record].into_iter().find(|slot| is(*slot)) {
+                    pressed(cx, slot);
                 }
             });
         }
