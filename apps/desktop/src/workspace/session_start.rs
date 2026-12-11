@@ -5,8 +5,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::session_choice::{ChoiceKey, Preference, StartChoice, shortcut};
 
-use super::code_dock::{MODES, agent_name, answer_button, card, card_head};
+use super::code_dock::{agent_name, answer_button, card, card_head};
 use super::{View, Workspace};
+use crate::agents::modes::MODES;
 use crate::palette::Palette;
 
 pub(super) struct StartCard {

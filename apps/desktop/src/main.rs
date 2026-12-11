@@ -208,6 +208,8 @@ fn main() {
     logging::install();
     // The interface keeps its choices (zoom, theme, language, ...) in this app's settings files (`ui/saved.rs`).
     services::ui_saved::install();
+    // Code sessions reach the app's windows and plans through hooks, set before the service path below runs.
+    code_run::app_hooks::install(windows::agent::run, pages::subscriptions::probe_all);
     // Code sessions drop the browser permission requests of ended runs through this hook (`side/browser/agent.rs`).
     side::browser::agent::install_prune();
     // Setup finds a package manager for the GitHub CLI on the agents' `PATH`.

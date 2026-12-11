@@ -6,9 +6,6 @@
 //! the watch's link (`pull_page::session`). While the Nexus app owns it, the session's folder is read from the store and
 //! its pull request is the one the store links. The page works in both, because `gh` writes to GitHub, not the store.
 
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
-
 use nexus_pull_requests::pull_page::{self, ErrorKind, MergeAction, PullError, PullPage, ReviewThread, Session};
 use nexus_pull_requests::stack_actions::{Action, Done, Layer, Stack};
 
@@ -95,24 +92,8 @@ pub fn stack_act(
     done
 }
 
-/// When the watch last read each session's pull request: the page reads again when it moves, as the Nexus app's page
-/// does on `wb:pull`.
-fn reads() -> &'static Mutex<HashMap<String, i64>> {
-    static READS: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
-    READS.get_or_init(Mutex::default)
-}
-
-/// The watch read a session's pull request (`pr_watch.rs`'s `emit`).
-pub fn watched(thread_id: &str, read_at: Option<i64>) {
-    if let (Some(at), Ok(mut reads)) = (read_at, reads().lock()) {
-        reads.insert(thread_id.to_string(), at);
-    }
-}
-
-/// When the watch last read the session's pull request.
-pub fn watch_read(thread_id: &str) -> Option<i64> {
-    reads().lock().ok()?.get(thread_id).copied()
-}
+/// When the watch last read a session's pull request: the page reads again when it moves.
+pub use crate::pr_watch::watch_read;
 
 /// Whether the topbar's pull request link opens this page: a GitHub pull request. A GitLab merge request opens in the
 /// browser, as the Nexus app offers no page for it.
