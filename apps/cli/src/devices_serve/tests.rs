@@ -707,7 +707,7 @@ async fn while_the_desktop_app_answers_here_the_service_stays_out_of_the_list() 
 /// The host's subscription check against a Gateway whose organization settings answer `status` and `body`. Each call
 /// gets its own Gateway: a successful settings read is shared for 30 s by every client of one credential on one Gateway
 /// (`nexus-client`'s `shared_read.rs`), so a second answer on the same Gateway would not be read.
-async fn subscriptions_check_against(status: u16, body: Value) -> Result<bool, String> {
+async fn subscriptions_check_against(status: u16, body: Value) -> std::result::Result<bool, String> {
     use nexus_workbench::api::Machine as _;
 
     let world = World::new();
