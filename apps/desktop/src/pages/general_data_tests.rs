@@ -54,7 +54,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<GeneralPage>, Arc<BackendFixture>
                 code: Rc::new(|_| super::super::CodeAccess::default()),
                 new_code_session: Rc::new(|_, _| {}),
             },
-            gateway: crate::workspace::gateway_access::AccountGateway::fixture(gateway.clone()),
+            gateway: crate::gateway::account::AccountGateway::fixture(gateway.clone()),
             org: "example".into(),
             org_name: "Example".into(),
             email: "a@example.test".into(),
