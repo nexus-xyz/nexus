@@ -232,6 +232,74 @@ fn an_agent_reads_and_sets_a_setting_as_its_settings_control_does(cx: &mut TestA
     });
 }
 
+/// The other keys each go through their Settings control's setter: this build's own file (transparency with its
+/// Fine-tune values, text size, agent logos) and the shared `settings.json`, which changes only while this build owns
+/// the store, and tells the open pages.
+#[gpui_kit::test]
+fn each_key_sets_through_its_own_store(cx: &mut TestAppContext) {
+    use nexus_workbench::linked::OrchCode;
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (workspace, cx) = fixture(cx, &probe);
+    // Transparency redraws every window in the app's registry.
+    register(&workspace, cx, &probe);
+    let set = |key: &str, value: serde_json::Value| WindowCommand::SetSetting { key: key.into(), value };
+    workspace.update_in(cx, |workspace, window, cx| {
+        let policy = crate::managed::tests::policy_of(&[], None);
+        let mut run = |command: &WindowCommand| match command {
+            WindowCommand::SetSetting { key, value } => {
+                super::agent_settings::set(workspace, key, value, &policy, window, cx)
+            }
+            _ => unreachable!(),
+        };
+        let custom = json!({"see_through": 85.0, "blur": 25.0});
+        let tuned = run(&set("transparency", custom.clone())).expect("set");
+        assert_eq!(tuned["value"], custom);
+        assert_eq!(crate::frost::chosen(), crate::frost::Frost::new(85, 25));
+        let back = run(&set("transparency", tuned["was"].clone())).expect("undone");
+        assert_eq!(back["value"], tuned["was"], "the undo's value sets it back");
+
+        let zoomed = run(&set("text-size", json!(1.2))).expect("set");
+        assert_eq!(zoomed["value"], json!(1.2));
+        run(&set("text-size", zoomed["was"].clone())).expect("undone");
+
+        let logos = run(&set("agent-logos", json!(false))).expect("set");
+        assert_eq!(logos["changed"], true);
+        assert!(!crate::paths::agent_logos());
+        run(&set("agent-logos", json!(true))).expect("undone");
+
+        // The Nexus app owns the shared file: nothing changes, and the answer says why.
+        let refused = run(&set("follow-edits", json!(false))).expect_err("refused");
+        assert_eq!(refused.code, OrchCode::Failed);
+        assert!(
+            refused.message.contains(crate::desktop_settings::READ_ONLY),
+            "{}",
+            refused.message
+        );
+    });
+
+    let here = crate::owner::Owner::Unknown.tried(Ok(()), std::time::Instant::now());
+    let published = cx.cx.update(|cx| crate::desktop_settings::Changed::revision(cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        let policy = crate::managed::tests::policy_of(&[], None);
+        let changed =
+            super::agent_settings::set(workspace, "archive-merged", &json!(true), &policy, window, cx).expect("set");
+        assert_eq!(changed["was"], false);
+        assert_eq!(changed["value"], true);
+        assert_eq!(crate::desktop_settings::load().archive_merged, Some(true), "saved");
+        let quiet =
+            super::agent_settings::set(workspace, "notifications", &json!(false), &policy, window, cx).expect("set");
+        assert_eq!(quiet["changed"], true);
+        assert_eq!(crate::desktop_settings::load().session_notifications, Some(false));
+    });
+    assert!(
+        cx.cx.update(|cx| crate::desktop_settings::Changed::revision(cx)) > published,
+        "open pages hear of it"
+    );
+    here.tried(Err(crate::owner::Refused::Busy), std::time::Instant::now());
+}
+
 #[test]
 fn a_settings_view_reads_as_its_address_and_a_page_as_its_path() {
     let computer = super::dispatch::view_state(&View::Settings(SettingsSection::Page(PageId::DesktopApp)));

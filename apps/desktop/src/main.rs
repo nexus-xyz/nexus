@@ -26,14 +26,12 @@ mod gateway;
 mod inbox;
 // The keep-awake worker (`crates/nexus-desktop-keep-awake`), at its old `crate::keep_awake` path.
 pub(crate) use nexus_desktop_keep_awake as keep_awake;
-mod limit_stop;
 mod machines;
 mod onboarding;
 mod outside;
 mod pages;
 mod panel;
 mod path_notices;
-mod pay_notice;
 mod pr_watch;
 mod prefs;
 mod pull_page;
@@ -72,7 +70,7 @@ pub(crate) use services::guest;
 pub(crate) use services::stdio;
 #[allow(unused_imports)]
 pub(crate) use services::touch_id;
-pub(crate) use setup::github_cli;
+pub(crate) use setup::{github_cli, limit_stop, pay_notice};
 pub(crate) use workspace::{key_bindings, project_commands, project_groups};
 #[rustfmt::skip]
 pub(crate) use ui::{appearance, assets, chat_width, file_icons, frost, crew_route, external_link, i18n, machine_view, motion, palette, panel_motion, settings_fields, shortcut_label, snooze, title_bar, tokens, zoom};
@@ -209,6 +207,8 @@ fn main() {
     logging::install();
     // The interface keeps its choices (zoom, theme, language, ...) in this app's settings files (`ui/saved.rs`).
     services::ui_saved::install();
+    // Code sessions reach the app's windows and plans through hooks, set before the service path below runs.
+    code_run::app_hooks::install(windows::agent::run, pages::subscriptions::probe_all);
     // Setup finds a package manager for the GitHub CLI on the agents' `PATH`.
     setup::github_cli::set_agent_path(|| code_run::agent_env().remove("PATH").unwrap_or_default());
     // `NEXUS_FROST_PREVIEW=1`: the windows stay opaque over a painted desktop (`ui/frost.rs`).

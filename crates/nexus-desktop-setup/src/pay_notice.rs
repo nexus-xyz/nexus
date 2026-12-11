@@ -25,7 +25,7 @@ const ADD_ANOTHER_CARD: &str = "Add another card";
 const PAY_INVOICE: &str = "Pay invoice";
 const OPEN_BILLING: &str = "Open billing";
 /// The model menu's line while the free start pays: which models it pays for (Nexus UI's `FREE_START_NOTE`).
-pub(crate) const FREE_START_NOTE: &str =
+pub const FREE_START_NOTE: &str =
     "Your free start pays for Auto and the models marked Free start. Other models need pay as you go.";
 const KEEPS: &str = "Your own keys keep working. Nothing is lost.";
 /// A charge for usage that is still going through, in the billing glossary's words (kit's
@@ -35,7 +35,7 @@ const CHARGING_BODY: &str = "Models Nexus runs on the card are paused until it's
 
 /// Above the chat composer.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PayNotice {
+pub enum PayNotice {
     /// Nexus cannot pay the next call: a card with a title, a body and one action that opens Billing.
     Refused {
         title: String,
@@ -102,7 +102,7 @@ fn ms(at: &str) -> Option<i64> {
 }
 
 /// Whether the free start pays the next call (`nexusPays.payer`): the model menu marks the models it pays for then.
-pub(crate) fn free_start_pays(spend: &Value) -> bool {
+pub fn free_start_pays(spend: &Value) -> bool {
     spend["nexusPays"]["payer"].as_str() == Some("free_start")
 }
 
@@ -113,7 +113,7 @@ fn granted(spend: &Value) -> Option<i64> {
 
 /// What the composer says at `now_ms`, from `GET /v1/spend`; nothing while Nexus pays and nothing is near its end, or
 /// from a Gateway that does not send `nexusPays`.
-pub(crate) fn notice(spend: &Value, now_ms: i64) -> Option<PayNotice> {
+pub fn notice(spend: &Value, now_ms: i64) -> Option<PayNotice> {
     let pays = spend.get("nexusPays")?;
     if pays["pays"].as_bool() == Some(false) {
         let reason = pays["reason"].as_str()?;
@@ -159,7 +159,7 @@ pub(crate) fn notice(spend: &Value, now_ms: i64) -> Option<PayNotice> {
 
 /// The share the quiet line shows on a meter, in percent from 0 to 100: of this month's usage limit while the card pays,
 /// or of the free start while it pays; `None` when the line says no share (kit's `payLineParts`' `usedPercent`).
-pub(crate) fn line_share(spend: &Value) -> Option<i64> {
+pub fn line_share(spend: &Value) -> Option<i64> {
     let pays = spend.get("nexusPays")?;
     if pays["pays"].as_bool() == Some(false) {
         return None;
@@ -254,7 +254,7 @@ fn refused(reason: &str, granted: Option<i64>, changes_at: Option<&str>) -> PayN
 /// A chat refusal in plain words: Gateway's billing codes say what stops and what keeps working, never
 /// the CLI's commands; anything else as Gateway said it. A usage-limit refusal names what the call may cost and what is
 /// left, as Nexus UI does: Gateway refuses a call that MAY cost more than what is left.
-pub(crate) fn refusal(error: &nexus_client::Error) -> String {
+pub fn refusal(error: &nexus_client::Error) -> String {
     let nexus_client::Error::Core(core) = error else {
         return error.to_string();
     };
@@ -341,7 +341,7 @@ fn provider_of(message: &str) -> Option<&str> {
 }
 
 /// The provider a chat refusal says has no key, for the setup line that adds it; `None` for any other refusal.
-pub(crate) fn missing_key(refusal: &str) -> Option<&str> {
+pub fn missing_key(refusal: &str) -> Option<&str> {
     refusal
         .strip_prefix(NO_KEY_HEAD)?
         .strip_suffix(NO_KEY_TAIL)
@@ -364,18 +364,18 @@ fn refusal_title(code: &str, reason: Option<&str>) -> Option<&'static str> {
 }
 
 /// A decimal dollar string as micro-dollars, for another page's words.
-pub(crate) fn micros_text(text: &str) -> Option<i64> {
+pub fn micros_text(text: &str) -> Option<i64> {
     micros(&Value::String(text.into()))
 }
 
 /// A cost to the cent, rounded up.
-pub(crate) fn up_to_cent(micros: i64) -> String {
+pub fn up_to_cent(micros: i64) -> String {
     let cents = (micros + 9_999) / 10_000;
     format!("${}.{:02}", cents / 100, cents % 100)
 }
 
 /// What is left to the cent, rounded down; under a cent says so.
-pub(crate) fn down_to_cent(micros: i64) -> String {
+pub fn down_to_cent(micros: i64) -> String {
     if micros > 0 && micros < 10_000 {
         return "under $0.01".into();
     }
