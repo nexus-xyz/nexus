@@ -15,6 +15,7 @@ pub mod glass;
 pub mod i18n;
 pub mod machine_view;
 pub mod menu;
+pub mod message_text;
 pub mod motion;
 pub mod note_link;
 pub mod os_motion;
