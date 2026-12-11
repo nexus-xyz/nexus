@@ -40,6 +40,9 @@ mod cloud_default;
 #[path = "cloud_default_view_tests.rs"]
 mod cloud_default_view_tests;
 mod cloud_memory;
+#[cfg(test)]
+#[path = "cloud_stale_tests.rs"]
+mod cloud_stale_tests;
 mod cloud_view;
 pub(crate) use crate::ui::code_block;
 mod code_dock;
@@ -955,6 +958,15 @@ impl Workspace {
         // (`chat_skills_typed`); a blink or any other change finds the list read, or no token, and does nothing.
         subscriptions.push(cx.observe(&composer.text, |this, _, cx| this.chat_skills_caret(cx)));
         subscriptions.push(cx.observe_global::<stash::PromptStash>(|_, cx| cx.notify()));
+        // A sign-in saved in Settings › Cloud: the new session's card shows the account the page saved, so a step the
+        // person finished leaves the card without a restart (`pages/cloud.rs`).
+        subscriptions.push(
+            cx.observe_global_in::<crate::pages::CloudAccountSaved>(window, |this, window, cx| {
+                let account = cx.global::<crate::pages::CloudAccountSaved>().account.clone();
+                this.cloud_account_read(Ok(account), window, cx);
+                cx.notify();
+            }),
+        );
         // A notify on the Workspace is what makes `render` bring its derived state up to date (`render_sync.rs`). The
         // composer's draft and placeholder follow the view, the open chat, the turn state and the drafts store (whose
         // changes notify the Workspace, above): they follow them here, after the change, whether or not the window draws.
