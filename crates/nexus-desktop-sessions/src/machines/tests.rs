@@ -19,8 +19,10 @@ pub struct Host {
     pub threads: Vec<Value>,
     /// The texts `wb_send` took, in order.
     pub sent: Vec<String>,
-    /// The next `wb_send` is refused by the host (and not taken).
-    pub refuse_send: bool,
+    /// The arguments each `wb_send_files` took, in order: a message with files.
+    pub files_sent: Vec<Value>,
+    /// The next send is refused by the host (and not taken), after `n` of them are taken.
+    pub refuse_send: Option<u32>,
     /// What `wb_cloud_setup` answers, in turn (the last one stays); none: an older host, which does not know it.
     pub setup: Vec<Value>,
     /// How many `wb_cloud_setup_retry` calls came.
@@ -35,8 +37,11 @@ pub struct Host {
     /// `host_memory` is refused by the host (as an older host, or a failed write), and its copy is not taken.
     pub refuse_memory: bool,
     events: Vec<Value>,
-    /// The connected client's push channel.
+    /// The newest connection's push channel: pushes go here, as to the machine the app talks to now.
     client: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
+    /// The channels of the connections before it, kept open. A connection ends when its channel drops, and one fake
+    /// host serves every machine of a cloud test's device: dropping an older machine's channel would close its relay.
+    before: Vec<tokio::sync::mpsc::UnboundedSender<Value>>,
 }
 
 /// A Nexus host in memory: the cloud machines' tests (`cloud/tests.rs`) reach theirs through it too.
@@ -106,12 +111,28 @@ impl Fake {
     }
 }
 
+/// A session on the fake host, as `wb_overview` lists it.
 fn thread(id: &str, status: &str) -> Value {
     json!({
         "id": id, "projectId": "p1", "title": "Fix the build", "agent": "claude", "model": null,
         "permissionMode": "default", "via": "nexus", "status": status, "costUsd": 0.0, "nexusSessions": [],
         "contextTokens": null, "contextWindow": null, "createdAt": 1, "updatedAt": 2, "archived": false,
     })
+}
+
+/// Whether the host refuses this send: `refuse_send` counts the sends it takes first.
+fn refuses(host: &mut Host) -> bool {
+    match host.refuse_send {
+        None => false,
+        Some(0) => {
+            host.refuse_send = None;
+            true
+        }
+        Some(left) => {
+            host.refuse_send = Some(left - 1);
+            false
+        }
+    }
 }
 
 /// Answers one call as nexus-host's workbench would, for the calls these tests make.
@@ -175,9 +196,13 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
                     .collect(),
             ))
         }
-        "wb_send" if std::mem::take(&mut host.refuse_send) => Err("The host refused the message.".into()),
+        "wb_send" | "wb_send_files" if refuses(&mut host) => Err("The host refused the message.".into()),
         "wb_send" => {
             host.sent.push(args["text"].as_str().unwrap_or_default().to_string());
+            Ok(Value::Null)
+        }
+        "wb_send_files" => {
+            host.files_sent.push(args.clone());
             Ok(Value::Null)
         }
         "wb_project_add" => Ok(json!({
@@ -303,8 +328,10 @@ pub async fn serve(fake: Arc<Fake>, stream: tokio::io::DuplexStream) {
     // Subscribed before the hello is answered, as nexus-host's server is: a push sent once the client reads the hello
     // as connected reaches it.
     let (pushes, mut pushed) = tokio::sync::mpsc::unbounded_channel();
-    if let Ok(mut host) = fake.host.lock() {
-        host.client = Some(pushes);
+    if let Ok(mut host) = fake.host.lock()
+        && let Some(before) = host.client.replace(pushes)
+    {
+        host.before.push(before);
     }
     let _ = ws.send(Message::text(json!({ "hello": info }).to_string())).await;
     let mut held = None;

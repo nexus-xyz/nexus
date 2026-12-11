@@ -335,7 +335,7 @@ impl Workspace {
         let cloud_session = self
             .cloud_machines
             .iter()
-            .any(|machine| machine.info.session_id.as_deref() == Some(view.id.as_str()));
+            .any(|machine| machine.holds_session(&view.id));
         let mut preview = None;
         match result {
             Some(Ok((Some(read), commands)))

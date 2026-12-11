@@ -165,8 +165,8 @@ pub enum StartLine {
 /// The line while it starts.
 const STARTING: &str = "Starting a machine";
 
-/// The line once the machine runs and the session is being made there.
-const CLONING: &str = "Cloning the repository";
+/// The line once the machine runs and Gateway starts the session there.
+const STARTING_SESSION: &str = "Starting the session";
 
 /// The line of a machine on its way (`coming`), in short: the queue's line, a wake or a restart, the step it is at,
 /// or why it failed. None once it runs.
@@ -183,38 +183,14 @@ pub fn machine_line(machine: &CloudView, now: i64) -> Option<StartLine> {
 }
 
 /// The line of a new cloud session while it starts: why its start failed (`failed`), else its machine's line; before
-/// Gateway answered with a machine, that one is on its way, and once it runs, the repository is cloned, with git's
-/// progress (`cloning`: its stage and percent) once the machine said it.
-pub fn start_line(
-    machine: Option<&CloudView>,
-    failed: Option<&str>,
-    cloning: Option<&(String, Option<u8>)>,
-    now: i64,
-) -> StartLine {
+/// Gateway answered with a machine, that one is on its way, and once it runs, Gateway starts the session there.
+pub fn start_line(machine: Option<&CloudView>, failed: Option<&str>, now: i64) -> StartLine {
     if let Some(failed) = failed {
         return StartLine::Failed(failed.to_string());
     }
     match machine {
         None => StartLine::Busy(STARTING.into()),
-        Some(machine) => machine_line(machine, now).unwrap_or_else(|| StartLine::Busy(clone_line(cloning))),
-    }
-}
-
-/// The stage a cloud machine's host says while it takes its saved copy of the repository instead of a clone:
-/// "Starting from a saved copy of acme/web".
-const SAVED_COPY: &str = "Starting from a saved copy of ";
-
-/// The stage a cloud machine's own setup says while the repository's `.agents/setup` runs.
-pub const RUNNING_SETUP: &str = "Running setup";
-
-/// "Cloning the repository · Receiving objects · 43%", the stage alone without a percentage, the title before either.
-/// A saved copy's stage and the setup's are the line alone, so the person sees which path the session took.
-fn clone_line(cloning: Option<&(String, Option<u8>)>) -> String {
-    match cloning {
-        None => CLONING.into(),
-        Some((stage, _)) if stage.starts_with(SAVED_COPY) || stage == RUNNING_SETUP => stage.clone(),
-        Some((stage, None)) => format!("{CLONING} · {stage}"),
-        Some((stage, Some(percent))) => format!("{CLONING} · {stage} · {percent}%"),
+        Some(machine) => machine_line(machine, now).unwrap_or_else(|| StartLine::Busy(STARTING_SESSION.into())),
     }
 }
 
@@ -270,14 +246,26 @@ pub fn checks_for(agent: SessionAgent) -> &'static [Check] {
     cloud_agent(agent).checks()
 }
 
-/// The steps still to do for `agent`, from this computer's account.
-pub fn missing(agent: SessionAgent, claude: bool, github: bool) -> Vec<Check> {
+/// A new cloud session's start, as the steps it needs depend on it: who pays, and whether it has a repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Start {
+    /// Who pays for the session: only the person's own plan sends its sign-in to the machine.
+    pub via: Via,
+    /// Whether the start has a repository: only then does its machine need GitHub.
+    pub repository: bool,
+}
+
+/// The steps still to do for `agent` at `start`, from this computer's account: the agent's own steps, cut to those
+/// this start uses. The plan's sign-in goes only where the person's own plan runs, and GitHub only when the start has a
+/// repository.
+pub fn missing(agent: SessionAgent, start: Start, claude: bool, github: bool) -> Vec<Check> {
+    let plan = start.via == Via::Subscription && cloud_agent(agent).plan_sign_in().is_some();
     checks_for(agent)
         .iter()
         .copied()
         .filter(|check| match check {
-            Check::Claude => !claude,
-            Check::Github => !github,
+            Check::Claude => plan && !claude,
+            Check::Github => start.repository && !github,
         })
         .collect()
 }

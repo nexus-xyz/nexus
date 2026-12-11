@@ -275,7 +275,7 @@ fn a_repository_start_stays_as_it_was_with_projects_on(cx: &mut TestAppContext) 
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, backend, cx) = window(cx);
     gateway_ready(&workspace, &backend, "ok", "ok", cx);
-    // acme/notes is in no project: Cloud runs the repository alone, on /v1/cloud/machines.
+    // acme/notes is in no project: Cloud runs the repository alone, through Gateway's sessions.
     open_in(&workspace, "f-notes", cx);
     assert!(!on_cloud(&workspace, cx), "no project: this computer, as before");
     workspace.update_in(cx, |workspace, window, cx| {

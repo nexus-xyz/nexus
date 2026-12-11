@@ -35,7 +35,7 @@ impl Workbench {
             let at = now_ms();
             let mut taken = Vec::new();
             let mut events = Vec::new();
-            for row in store.inbox_pending(caller_id, limit)? {
+            for row in store.inbox_pullable(caller_id, limit)? {
                 if !store.inbox_set_state(row.id, InboxStatus::Pending, InboxStatus::Delivered, Some(PULLED), None)? {
                     continue;
                 }

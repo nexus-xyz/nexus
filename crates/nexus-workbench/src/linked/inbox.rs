@@ -17,6 +17,7 @@ pub mod frame;
 mod lifecycle;
 mod nudge;
 pub mod pull;
+mod steer_claim;
 
 use serde::Serialize;
 
@@ -54,6 +55,7 @@ pub struct InboxId(pub i64);
 pub(crate) struct Accepted {
     pub id: InboxId,
     pub delivered: bool,
+    pub interrupted: bool,
 }
 
 /// How the inbox holds a message it takes: whether it counted an automatic turn, and the sender's key, if any.
@@ -61,6 +63,7 @@ pub(crate) struct Accepted {
 pub(crate) struct Taken<'a> {
     pub counted: bool,
     pub key: Option<&'a str>,
+    pub next_turn_only: bool,
 }
 
 impl Taken<'_> {
@@ -68,6 +71,7 @@ impl Taken<'_> {
     pub(crate) const NOTICE: Taken<'static> = Taken {
         counted: false,
         key: None,
+        next_turn_only: false,
     };
 }
 
@@ -88,7 +92,7 @@ impl Workbench {
     ///
     /// Refused: the inbox holds [`MAX_PER_SENDER`] of the sender's messages, or [`MAX_PER_TARGET`] in all
     /// (`inbox_full`).
-    pub(crate) async fn inbox_send(
+    pub(super) async fn inbox_send(
         &self,
         sender: &ThreadRecord,
         target: &ThreadRecord,
@@ -108,7 +112,11 @@ impl Workbench {
             &target.summary.id,
             relation(sender, target),
             text,
-            Taken { counted: true, key },
+            Taken {
+                counted: true,
+                key,
+                next_turn_only: false,
+            },
         );
         let id = match accepted {
             Ok(id) => id,
@@ -119,6 +127,16 @@ impl Workbench {
                 return Err(error);
             }
         };
+        Ok(self.inbox_finish_send(sender, target, id, false).await)
+    }
+
+    pub(super) async fn inbox_finish_send(
+        &self,
+        sender: &ThreadRecord,
+        target: &ThreadRecord,
+        id: InboxId,
+        interrupted: bool,
+    ) -> Accepted {
         let delivered = match self.pump_inbox_locked(&target.summary.id).await {
             Ok(ids) => ids.contains(&id.0),
             Err(error) => {
@@ -126,14 +144,18 @@ impl Workbench {
                 false
             }
         };
-        if !delivered {
+        if !delivered && !interrupted {
             let from = Sender::Session {
                 thread_id: sender.summary.id.clone(),
                 title: sender.summary.title.clone(),
             };
             self.nudge_inbox(&target.summary.id, &from);
         }
-        Ok(Accepted { id, delivered })
+        Accepted {
+            id,
+            delivered,
+            interrupted,
+        }
     }
 
     /// A retry: the message `sender_id` already sent `target_id` with `key`, as it stands now. None without a key, or
@@ -160,7 +182,11 @@ impl Workbench {
         target_id: &str,
         relation: InboxRelation,
         text: &str,
-        Taken { counted, key }: Taken<'_>,
+        Taken {
+            counted,
+            key,
+            next_turn_only,
+        }: Taken<'_>,
     ) -> Result<InboxId, OrchError> {
         let at = now_ms();
         let from = Sender::Session {
@@ -184,6 +210,7 @@ impl Workbench {
                 created_at: at,
                 expires_at: at + TTL_MS,
                 counted,
+                next_turn_only,
             })?;
             let sent = store.append(
                 target_id,
@@ -239,6 +266,9 @@ impl Workbench {
     /// At startup: messages whose time ran out expire, and every session with a message or a subscribed result
     /// waiting gets it. A result batch still on its way when the app closed is no longer on its way.
     pub(crate) fn poke_all_inboxes(&self) {
+        if let Err(error) = self.recover_inbox_steers() {
+            eprintln!("nexus-workbench: inbox steers: {error}");
+        }
         self.expire_inbox();
         match self.reader().inbox_recipients() {
             Ok(ids) => ids.iter().for_each(|id| self.poke_inbox(id)),
@@ -264,7 +294,8 @@ impl Workbench {
             if !self.inbox_open(thread_id)? {
                 return Ok(Vec::new());
             }
-            let batch = self.store().inbox_pending(thread_id, BATCH)?;
+            let mut batch = self.store().inbox_pending(thread_id, BATCH)?;
+            batch.sort_unstable_by_key(|row| row.id);
             let Some(first) = batch.first() else {
                 return Ok(Vec::new());
             };
@@ -313,7 +344,10 @@ impl Workbench {
             return Ok(false);
         }
         Ok(match self.live(thread_id) {
-            Some(live) => live.state().idle(),
+            Some(live) => {
+                let state = live.state();
+                state.idle() && !state.settling_turn
+            }
             None => record.summary.status != ThreadStatus::Starting,
         })
     }
