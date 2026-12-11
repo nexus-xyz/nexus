@@ -1188,7 +1188,7 @@ impl Changes {
         let menu = open.then(|| {
             let rows = self.repos.list.iter().enumerate().map(|(n, repo)| {
                 let name = repo.name.clone();
-                crate::workspace::menu_row(
+                crate::ui::menu::menu_row(
                     ("changes-repo-pick", n),
                     repo.name.clone().into(),
                     repo_hint(repo).map(Into::into),
@@ -1250,7 +1250,7 @@ impl Changes {
                         other => crate::ui::menu::menu_label(other, palette).into_any_element(),
                     });
                     let picked = source == self.source;
-                    let row = crate::workspace::menu_row(
+                    let row = crate::ui::menu::menu_row(
                         ("changes-pick", n),
                         self.label(&source).into(),
                         None,
@@ -1593,7 +1593,7 @@ impl Render for Changes {
                         )
                         .child({
                             let write = self.write_refused.is_none() && !self.drafting && !self.committing;
-                            crate::workspace::write_button(
+                            crate::ui::buttons::write_button(
                                 "changes-write",
                                 self.drafting,
                                 write,

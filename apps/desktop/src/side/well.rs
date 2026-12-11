@@ -19,7 +19,7 @@ use super::terminal::{LINE_HEIGHT, PADDING, output_well};
 use crate::motion::{PANEL, SETTLE, ease_height, fade_to};
 use crate::pages::ui;
 use crate::palette::Palette;
-use crate::workspace::glyph;
+use crate::ui::buttons::glyph;
 
 /// A new well's height, in lines, and the shortest a drag leaves it.
 pub(crate) const DEFAULT_LINES: u16 = 12;
