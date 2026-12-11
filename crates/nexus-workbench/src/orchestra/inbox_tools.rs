@@ -19,7 +19,8 @@ const INTERRUPT: &str = "Cancel a direct local child's current turn and deliver 
 #[cfg(test)]
 const INTERRUPTED_MEANING: &str = "Whether this send sent or armed cancellation of the current turn.";
 pub(super) const INTERRUPTED: &str = "The interrupted field says if this send sent or armed cancellation. \
-    For the person's turn or a turn already ending, interrupted is false and the message waits until the turn ends.";
+    For the person's turn or a turn already ending, interrupted is false. \
+    The inbox pump waits for the turn to end. The child can call inbox_read sooner.";
 pub(super) const INTERRUPT_HELP: &str = "Set interrupt to true to cancel a direct local child's current turn. \
     The message starts its next turn. Nexus cancels the approvals asked in that turn.";
 
@@ -280,7 +281,8 @@ mod tests {
             let description = tool["description"].as_str().expect("description");
             assert!(description.contains("Nexus cancels the approvals asked in that turn."));
             assert!(description.contains(
-                "For the person's turn or a turn already ending, interrupted is false and the message waits until the turn ends."
+                "For the person's turn or a turn already ending, interrupted is false. \
+                 The inbox pump waits for the turn to end. The child can call inbox_read sooner."
             ));
         }
         assert_eq!(

@@ -160,3 +160,21 @@ async fn a_checkpoint_held_prompt_goes_out_before_its_interrupt() {
         assert!(matches!(line, Some(Input::Line(line)) if line == expected));
     }
 }
+
+#[tokio::test]
+async fn a_deferred_halt_replaces_a_child_interrupt_and_blocks_steering() {
+    let (wb, live, _) = fixture(TurnPhase::Waiting);
+    live.state().releasing = true;
+    wb.inner
+        .live
+        .lock()
+        .expect("live registry")
+        .insert("child".into(), live.clone());
+    let target = ChildTurn::capture(live.clone()).expect("capture waiting turn");
+    assert!(target.interrupt(&wb, "child"));
+
+    wb.stop_turn("child", InterruptSource::Halt).expect("halt turn");
+    let state = live.state();
+    assert!(matches!(state.interrupt_after_release, Some(InterruptSource::Halt)));
+    assert!(state.blocks_linked_steer());
+}

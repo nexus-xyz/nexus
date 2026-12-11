@@ -183,8 +183,17 @@ async fn a_parent_interrupt_waits_for_the_persons_turn_to_end() {
     })
     .await;
 
+    let (pullable, error) = send_interrupt(&at, 1, "inbox_send", &worker.id, "Context for later").await;
+    assert!(!error, "{pullable}");
+    assert_eq!(pullable["status"], "pending");
+    let pulled = s.workbench.read_inbox(&worker.id, None).expect("read inbox");
+    assert_eq!(
+        pulled.message_ids,
+        [pullable["message_id"].as_i64().expect("message id")]
+    );
+
     let message = "Take the next step";
-    let (sent, error) = send_interrupt(&at, 1, "inbox_send", &worker.id, message).await;
+    let (sent, error) = send_interrupt(&at, 2, "inbox_send", &worker.id, message).await;
     assert!(!error, "{sent}");
     assert_eq!(sent["interrupted"], false);
     assert_eq!(sent["status"], "pending");

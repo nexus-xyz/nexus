@@ -1060,12 +1060,13 @@ impl LiveState {
 
     fn blocks_linked_steer(&self) -> bool {
         self.settling_turn
-            || matches!(&self.interrupt_after_release, Some(source @ InterruptSource::Child(_))
-                if source.applies_to(self.turns.front()))
-            || self
-                .turns
-                .front()
-                .is_some_and(|turn| matches!(turn.phase, TurnPhase::InterruptRequested | TurnPhase::ResultReady))
+            || self.turns.front().is_some_and(|turn| {
+                matches!(turn.phase, TurnPhase::InterruptRequested | TurnPhase::ResultReady)
+                    || self
+                        .interrupt_after_release
+                        .as_ref()
+                        .is_some_and(|source| source.applies_to(Some(turn)))
+            })
     }
 
     /// The last turn's checkpoint while it is being written. Not one whose task is gone (it panicked) without
@@ -7705,7 +7706,10 @@ impl Workbench {
             }
             let turn = state.turns.front().map(|t| t.id.clone());
             let held = state.spawned && turn.is_some() && state.releasing;
-            if held && (state.interrupt_after_release.is_none() || matches!(source, InterruptSource::Person)) {
+            if held
+                && (matches!(state.interrupt_after_release, None | Some(InterruptSource::Child(_)))
+                    || matches!(source, InterruptSource::Person))
+            {
                 state.interrupt_after_release = Some(source.clone());
             }
             state.spend_notice_pending |= matches!(source, InterruptSource::Spend(_));

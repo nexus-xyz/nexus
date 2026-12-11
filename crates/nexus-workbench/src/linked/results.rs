@@ -2480,8 +2480,11 @@ impl Workbench {
         };
         let reserved = interrupt.is_some();
         let interrupted = interrupt.is_some_and(|turn| turn.interrupt(self, child_id));
-        if reserved && !interrupted {
-            self.store().inbox_release_next_turn(id.0)?;
+        if reserved
+            && !interrupted
+            && let Err(error) = self.store().inbox_release_next_turn(id.0)
+        {
+            eprintln!("nexus-workbench: {child_id}: could not release inbox reservation: {error}");
         }
         let delivery = if timing == super::MessageTiming::Interrupt && !interrupted {
             self.child_delivery(&child)?
