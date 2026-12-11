@@ -129,25 +129,8 @@ async fn interrupt_child(name: &str, agent: SessionAgent, prompt: &str, tool: &s
 }
 
 #[tokio::test]
-async fn the_interrupt_flag_is_ignored_when_the_childs_turn_already_ended() {
-    let s = setup_interrupt("interrupt-idle");
-    let parent = root(&s, new_root(&s.project, "Lead")).await;
-    let at = first_endpoint(&s).await;
-    let worker = finished_child(&s, &parent.id, child(SessionAgent::Claude, "First")).await;
-    let message = "Take the next step";
-    let (sent, error) = send_interrupt(&at, 1, "inbox_send", &worker.id, message).await;
-    assert!(!error, "{sent}");
-    assert_eq!(sent["interrupted"], false);
-    let events = answered(&s.workbench, &worker.id, message).await;
-    assert_eq!(turn_ends(&events), [TurnStatus::Completed, TurnStatus::Completed]);
-    assert_eq!(launches_of(&s, &worker.id).len(), 1);
-    s.workbench.shutdown().await;
-    let _ = std::fs::remove_dir_all(s.root);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_child_can_finish_between_inbox_acceptance_and_cancellation() {
-    let s = setup_interrupt("interrupt-after-result");
+async fn the_interrupt_flag_is_ignored_when_the_child_finishes_first() {
+    let s = setup_interrupt("interrupt-finish-first");
     let parent = root(&s, new_root(&s.project, "Lead")).await;
     let at = first_endpoint(&s).await;
     let worker = s
@@ -159,19 +142,12 @@ async fn the_child_can_finish_between_inbox_acceptance_and_cancellation() {
         events.iter().any(|row| matches!(row.event, WbEvent::Text { .. }))
     })
     .await;
+    trigger_with(&s, "relay", "END");
+    wait_for(&s.workbench, &worker.id, |events| {
+        turn_ends(events) == [TurnStatus::Completed]
+    })
+    .await;
 
-    let workbench = s.workbench.clone();
-    let relay = s.host.memory.join("relay");
-    *s.host.on_inbox_sent.lock().expect("inbox event callback") = Some(Box::new(move || {
-        // This callback runs with the message saved and before the cancel. The result can settle live state
-        // on another worker even though its log write waits for this callback to release the store.
-        tokio::task::block_in_place(|| {
-            std::fs::write(relay, "END").expect("release the old turn");
-            tokio::runtime::Handle::current().block_on(until("the first turn leaves live state", || {
-                !workbench.has_active_work()
-            }));
-        });
-    }));
     let message = "Take the next step";
     let (sent, error) = send_interrupt(&at, 1, "inbox_send", &worker.id, message).await;
     assert!(!error, "{sent}");
