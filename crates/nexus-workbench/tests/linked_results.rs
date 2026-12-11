@@ -457,7 +457,7 @@ async fn linked_results_do_not_repeat_after_a_steered_parent_restarts() {
         max_depth: Some(2),
         ..bounded()
     };
-    let s = setup("steered-parent-results-restart", limits.clone());
+    let s = setup("steered-parent-results-restart", limits);
     s.host
         .extra
         .lock()
