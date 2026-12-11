@@ -47,7 +47,7 @@ mod overview;
 mod policy;
 mod privacy;
 mod project_editor;
-pub(crate) mod project_host;
+pub(crate) use nexus_desktop_sessions::project_host;
 /// Settings › Providers, whose rows a setup line opens (`anchor`, `key_added`).
 pub(crate) mod providers;
 mod referrals;
