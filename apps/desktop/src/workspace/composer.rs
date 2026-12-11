@@ -848,8 +848,8 @@ impl Workspace {
         // A queued message rewritten here: Save takes the place of Stop, Send now and Send (`toolbar_slot`), so the box
         // has one primary.
         let editing = self.queued_editing();
-        // Any open session, run here or on another computer: a queued message can be rewritten in either.
-        let open_session = matches!(self.view, View::Code(_));
+        // Any open session, run here or on another computer, or a chat: a queued message can be rewritten in each.
+        let open_session = matches!(self.view, View::Code(_) | View::Chat);
         let home = matches!(self.view, View::NewCode);
         // A session just started trades the home's toolbar chips for its own on the start's clock (`launch_motion.rs`):
         // the home's fade out over the first quarter, then the session's fade in, so the box keeps its size.

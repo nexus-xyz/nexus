@@ -161,6 +161,24 @@ impl SideChat {
                     .map(|_| (index, input.read(cx).value().to_string()))
             })
             .collect();
+        // A rewrite open in the composer: the person's own words and files are kept as the draft, and the rewrite's
+        // words with it. Files attached to the rewrite are not kept.
+        let rewrite = self.rewrite.take().map(|edit| {
+            let words = self.input.read(cx).value().to_string();
+            let seq = edit.seq;
+            let before = edit.before.text.clone();
+            // As before this composer held rewrites: the hold goes with the window, and comes back with it.
+            let mine = edit.cancelled();
+            (seq, before, words, mine)
+        });
+        let (input, draft, rewrite) = match rewrite {
+            Some((seq, before, words, mine)) => (mine.text, mine.draft, Some((seq, before, words))),
+            None => (
+                self.input.read(cx).value().to_string(),
+                std::mem::take(&mut self.draft),
+                None,
+            ),
+        };
         let data = Data {
             summary: self.summary.clone(),
             partial: false,
@@ -168,17 +186,14 @@ impl SideChat {
             source: self.runs.source(),
             events: std::mem::take(&mut self.events),
             history: std::mem::take(&mut self.history),
-            input: self.input.read(cx).value().to_string(),
-            draft: std::mem::take(&mut self.draft),
+            input,
+            draft,
             outbox: std::mem::take(&mut self.outbox),
             uploading: self.uploading.take(),
             echo: std::mem::take(&mut self.echo),
             replies: self.replies.keep(),
             revision: self.draft_revision,
-            rewrite: self
-                .rewrite
-                .take()
-                .map(|rewrite| (rewrite.seq, rewrite.from, rewrite.input.read(cx).value().to_string())),
+            rewrite,
             brought_back: self.brought_back,
             problem: self.problem.take(),
             note: self.note.take(),
@@ -247,10 +262,18 @@ impl SideChat {
             chat.permission_reason
                 .update(cx, |input, cx| input.set_value(data.reason, window, cx));
         }
+        // A rewrite that was open opens again in the composer, its words kept; the person's draft waits in it again.
         if let Some((seq, from, edited)) = data.rewrite {
-            let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).submit_on_enter(false));
-            input.update(cx, |input, cx| input.set_value(edited, window, cx));
-            chat.rewrite = Some(composer::Rewrite::new(&chat, seq, from, input));
+            let mine = composer::Mine {
+                text: chat.input.read(cx).value().to_string(),
+                draft: std::mem::take(&mut chat.draft),
+            };
+            chat.input.update(cx, |input, cx| input.set_value(edited, window, cx));
+            let before = crate::workspace::queued_edit::Before {
+                text: from,
+                files: vec![],
+            };
+            chat.rewrite = Some(composer::Rewrite::new(&chat, seq, before, mine));
         }
         // The list takes the retained rows now, so the reader's row is there to go back to.
         chat.sync_history(

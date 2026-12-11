@@ -171,7 +171,7 @@ fn keycap(key: &'static str, palette: Palette) -> Div {
 
 /// Rewrite queued message `seq` with `text` and what the edit attached: files uploaded as a sent message's are
 /// (`message_editor::upload_files`), then one `wb_queue_edit` that also lets the queue go.
-async fn save_with(runs: Runs, thread: String, seq: i64, text: String, draft: Draft) -> Result<(), String> {
+pub(super) async fn save_with(runs: Runs, thread: String, seq: i64, text: String, draft: Draft) -> Result<(), String> {
     let images = attachments::session_images(&draft);
     let files = message_editor::upload_files(&runs, &thread, &draft).await?;
     runs.call(
@@ -184,9 +184,10 @@ async fn save_with(runs: Runs, thread: String, seq: i64, text: String, draft: Dr
 }
 
 impl Workspace {
-    /// Whether a queued message is being rewritten in the composer.
+    /// Whether a queued message is being rewritten in the composer: a Code session's, or a Gateway chat's
+    /// (`chat_queue.rs`).
     pub(super) fn queued_editing(&self) -> bool {
-        self.queued_edit().is_some()
+        self.queued_edit().is_some() || self.chat_rewriting()
     }
 
     fn queued_edit(&self) -> Option<&QueuedEdit> {
@@ -215,7 +216,7 @@ impl Workspace {
             return;
         }
         // Another row's edit ends first, as its Cancel.
-        if self.queued_editing() {
+        if self.queued_edit().is_some() {
             self.end_queued_edit(Outcome::Cancel, window, cx);
         }
         let View::Code(view) = &self.view else {
@@ -260,8 +261,17 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Enter or Save while a queued message is rewritten. True when an edit was open: the keys were its.
+    /// Enter or Save while a queued message is rewritten, in a Code session or a Gateway chat. True when an edit
+    /// was open: the keys were its.
     pub(super) fn save_queued_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match self.view {
+            View::Code(_) => self.save_code_edit(window, cx),
+            View::Chat => self.save_chat_rewrite(window, cx),
+            _ => false,
+        }
+    }
+
+    fn save_code_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(edit) = self.queued_edit() else {
             return false;
         };
@@ -323,6 +333,9 @@ impl Workspace {
 
     /// Esc, or ✕ on the composer's head or the row. True when an edit was open: the keys were its.
     pub(super) fn cancel_queued_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if matches!(self.view, View::Chat) {
+            return self.cancel_chat_rewrite(window, cx);
+        }
         match self.queued_edit() {
             None => false,
             Some(edit) if edit.saving => true,
@@ -407,44 +420,21 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The composer's head while a queued message is rewritten in it: what the box holds, and how to leave it.
+    /// The composer's head while a queued message is rewritten in it, in a Code session or a Gateway chat.
     pub(super) fn render_queued_edit_head(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.queued_edit()?;
-        let classic = !crate::paths::minimal_composer();
-        Some(
-            h_flex()
-                .id("queued-edit-head")
-                .debug_selector(|| "queued-edit-head".into())
-                .w_full()
-                .pt(px(8.))
-                .pl(px(14.))
-                .pr(px(8.))
-                .gap(px(8.))
-                .text_size(px(12.))
-                .text_color(palette.faint)
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .gap(px(6.))
-                        .text_color(palette.muted)
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(Icon::new(Lucide::Pencil).size(px(13.)).text_color(palette.muted))
-                        .child(tr("Editing a queued message")),
-                )
-                // The classic box has no tray to say the queue waits: its head says it.
-                .when(classic, |head| head.child(tr("· the queue waits")))
-                .child(div().flex_1())
-                .child(keycap("Esc", palette))
-                .child(tr("to cancel"))
-                .child(
-                    code_dock::icon_button("queued-edit-close", Lucide::X, palette)
-                        .tooltip(|window, cx| Tooltip::new(tr("Cancel the edit")).build(window, cx))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.cancel_queued_edit(window, cx);
-                        })),
-                )
-                .into_any_element(),
-        )
+        if !self.queued_editing() {
+            return None;
+        }
+        // A chat's rows are in the box, as the classic composer's: no tray says the queue waits, so the head does.
+        let classic = matches!(self.view, View::Chat) || !crate::paths::minimal_composer();
+        Some(edit_head(
+            "queued-edit",
+            classic,
+            palette,
+            cx.listener(|this, _, window, cx| {
+                this.cancel_queued_edit(window, cx);
+            }),
+        ))
     }
 
     /// Save, in the place of Stop, Send now and Send while a queued message is rewritten: the box's one primary.
@@ -457,39 +447,97 @@ impl Workspace {
             self.composer.state(cx).attaching,
             saving,
         );
-        h_flex()
-            .id("queued-edit-save")
-            .debug_selector(|| "queued-edit-save".into())
-            .h(px(28.))
-            .ml(px(4.))
-            .pl(px(10.))
-            .pr(px(12.))
-            .gap(px(6.))
-            .flex_none()
-            .rounded_full()
-            .bg(palette.primary)
-            .text_color(palette.primary_foreground)
-            .text_size(px(13.))
-            .font_weight(FontWeight::MEDIUM)
-            .when(!enabled, |button| button.opacity(0.4))
-            .when(enabled, |button| {
-                button
-                    .cursor_pointer()
-                    .hover(|style| style.opacity(0.88))
-                    .active(|style| style.opacity(0.72))
-            })
-            .tooltip(|window, cx| Tooltip::new(tr("Save the edit (Enter)")).build(window, cx))
-            .child(
-                Icon::new(Lucide::Check)
-                    .size(px(14.))
-                    .text_color(palette.primary_foreground),
-            )
-            .child(if saving { tr("Saving…") } else { tr("Save") })
-            .on_click(cx.listener(|this, _, window, cx| {
+        save_pill(
+            "queued-edit-save",
+            enabled,
+            saving,
+            palette,
+            cx.listener(|this, _, window, cx| {
                 this.save_queued_edit(window, cx);
-            }))
-            .into_any_element()
+            }),
+        )
     }
+}
+
+/// The head of a composer that holds a queued message's rewrite: what the box holds, and how to leave it. `id` names
+/// the head (`{id}-head`) and its ✕ (`{id}-close`). `classic`: the box has no tray to say the queue waits.
+pub(super) fn edit_head(
+    id: &'static str,
+    classic: bool,
+    palette: Palette,
+    close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let head: SharedString = format!("{id}-head").into();
+    let selector = head.clone();
+    h_flex()
+        .id(ElementId::Name(head))
+        .debug_selector(move || selector.to_string())
+        .w_full()
+        .pt(px(8.))
+        .pl(px(14.))
+        .pr(px(8.))
+        .gap(px(8.))
+        .text_size(px(12.))
+        .text_color(palette.faint)
+        .child(
+            h_flex()
+                .flex_none()
+                .gap(px(6.))
+                .text_color(palette.muted)
+                .font_weight(FontWeight::MEDIUM)
+                .child(Icon::new(Lucide::Pencil).size(px(13.)).text_color(palette.muted))
+                .child(tr("Editing a queued message")),
+        )
+        .when(classic, |head| head.child(tr("· the queue waits")))
+        .child(div().flex_1())
+        .child(keycap("Esc", palette))
+        .child(tr("to cancel"))
+        .child(
+            code_dock::icon_button(SharedString::from(format!("{id}-close")), Lucide::X, palette)
+                .tooltip(|window, cx| Tooltip::new(tr("Cancel the edit")).build(window, cx))
+                .on_click(close),
+        )
+        .into_any_element()
+}
+
+/// Save, filled: the one primary of a box that holds a queued message's rewrite. `id` is also its debug selector.
+pub(super) fn save_pill(
+    id: &'static str,
+    enabled: bool,
+    saving: bool,
+    palette: Palette,
+    save: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    h_flex()
+        .id(id)
+        .debug_selector(move || id.into())
+        .h(px(28.))
+        .ml(px(4.))
+        .pl(px(10.))
+        .pr(px(12.))
+        .gap(px(6.))
+        .flex_none()
+        .rounded_full()
+        .bg(palette.primary)
+        .text_color(palette.primary_foreground)
+        .text_size(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .when(!enabled, |button| button.opacity(0.4))
+        .when(enabled, |button| {
+            button
+                .cursor_pointer()
+                .hover(|style| style.opacity(0.88))
+                .active(|style| style.opacity(0.72))
+        })
+        .tooltip(|window, cx| Tooltip::new(tr("Save the edit (Enter)")).build(window, cx))
+        .child(
+            Icon::new(Lucide::Check)
+                .size(px(14.))
+                .text_color(palette.primary_foreground),
+        )
+        .child(if saving { tr("Saving…") } else { tr("Save") })
+        .on_click(save)
+        .into_any_element()
 }
 
 #[cfg(test)]
