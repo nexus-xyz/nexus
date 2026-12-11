@@ -25,7 +25,7 @@ use nexus_desktop_updates::{ChannelChoice, Phase};
 
 use super::{DeviceCtx, palette, row, ui};
 use crate::palette::Palette;
-use crate::workspace::MenuTrigger as _;
+use crate::ui::menu::MenuTrigger as _;
 
 /// Whether the settings nav opens this page here (true) or in the browser.
 pub const NATIVE: bool = true;
@@ -57,7 +57,17 @@ fn page(ctx: DeviceCtx, panel: bool, cx: &mut App) -> Entity<DesktopAppPage> {
             listening: Slot::Panel,
             channel_menu: false,
             footer_menu: false,
+            _changed: None,
         };
+        // A choice saved elsewhere (an agent's `setting.set`, the Keep awake page) shows here at once.
+        page._changed = Some(
+            cx.observe_global::<crate::desktop_settings::Changed>(|this: &mut DesktopAppPage, cx| {
+                if this.loaded && this.saving.is_none() {
+                    this.settings = cx.global::<crate::desktop_settings::Changed>().settings.clone();
+                    cx.notify();
+                }
+            }),
+        );
         page.load(cx);
         page.watch_updates(cx);
         page
@@ -224,6 +234,8 @@ struct DesktopAppPage {
     channel_menu: bool,
     /// The pull request footer's menu is open.
     footer_menu: bool,
+    /// Follows `desktop_settings::Changed` while the page is open.
+    _changed: Option<Subscription>,
 }
 
 impl Drop for DesktopAppPage {

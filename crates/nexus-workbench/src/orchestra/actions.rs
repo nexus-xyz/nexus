@@ -17,16 +17,17 @@ pub const DO: &str = "do_app_action";
 pub const NAMES: [&str; 2] = [FIND, DO];
 
 /// The toolset's line in the server's `instructions`.
-pub const INSTRUCTIONS: &str = "To change the Nexus app for the person (archive, pin, rename or snooze sessions; pin \
-    or archive projects), find the action with find_app_action, then run it with do_app_action.";
+pub const INSTRUCTIONS: &str = "To change the Nexus app for the person (archive, pin, rename, snooze or open sessions; \
+    pin, archive or fold projects; open or change Settings), find the action with find_app_action, then run it with \
+    do_app_action.";
 
 pub(crate) fn definitions() -> Vec<Value> {
     vec![
         json!({
             "name": FIND,
             "title": "Find a Nexus app action",
-            "description": "Finds Nexus app actions on the person's sessions and projects. Returns each id, summary, \
-                            and args schema.",
+            "description": "Finds Nexus app actions on the person's sessions, projects and settings. Returns each id, \
+                            summary, and args schema.",
             "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}, "additionalProperties": false},
             "annotations": {"readOnlyHint": true, "openWorldHint": false},
         }),
@@ -104,7 +105,14 @@ fn run(workbench: &Workbench, caller: &str, args: &Map<String, Value>) -> Result
         // The person answers on a card; the agent hears the answer as a message.
         return workbench.ask_app_action(caller, action, args.clone());
     }
-    let outcome = app_actions::run_store(workbench, &Owned::new(workbench), action, args)?;
+    let targets = Owned::new(workbench);
+    let outcome = match action.runs {
+        // The window that shows the caller runs it; none open answers `ui_unavailable`.
+        Runs::Window(run) => {
+            app_actions::window::run_window(workbench, &targets, caller, run, &app_actions::args_object(args)?)?
+        }
+        _ => app_actions::run_store(workbench, &targets, action, args)?,
+    };
     if action.tier == Tier::Read || outcome.undo.is_empty() {
         // A read, or a change that changed nothing: nothing to show or undo.
         return Ok(json!({"status": "done", "result": outcome.result}));

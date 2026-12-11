@@ -46,6 +46,13 @@ mod terminal_history;
 #[path = "store/linked_reports.rs"]
 mod linked_reports;
 
+#[path = "store/inbox.rs"]
+mod inbox;
+mod inbox_notes;
+pub(crate) use inbox::{InboxRow, NewInbox};
+pub(crate) use inbox_notes::Note;
+pub use inbox_notes::{InboxKind, InboxNote};
+
 #[path = "linked/cloud/storage.rs"]
 mod cloud_children;
 
@@ -765,6 +772,7 @@ impl Store {
         cloud_children::migrate(&db)?;
         db.execute_batch(local_children::SCHEMA).map_err(sql)?;
         local_children::migrate(&db)?;
+        db.execute_batch(inbox::SCHEMA).map_err(sql)?;
         // Files from before a column existed: it joins them empty (effort: the model's default; worktree: none;
         // account: Claude Code's own login; fork_from, seed: not a fork; the links: a session the person started, with
         // orchestration off and no halt; pinned: not pinned; source_thread_id: not a fork; limit_stop: no limit stop;
@@ -809,6 +817,9 @@ impl Store {
             ("projects", "pinned", "integer not null default 0"),
             ("projects", "archived", "integer not null default 0"),
             ("session_sync_threads", "archived_synced", "integer"),
+            // kind: what an inbox row holds (`store::inbox::InboxKind`); detail: what its kind keeps beside the body.
+            ("inbox", "kind", "text not null default 'message'"),
+            ("inbox", "detail", "text"),
         ] {
             let has: bool = db
                 .query_row(
@@ -2351,6 +2362,7 @@ mod tests {
                 thread_id: old.summary.id.clone(),
                 title: old.summary.title.clone(),
             }),
+            inbox_ids: vec![],
         };
         let before_transfer = store.append("child", next.summary.created_at + 1, &message)?;
         store.replace_for_handoff(&old, &next, None)?;
@@ -2607,6 +2619,7 @@ mod tests {
             text: text.into(),
             images: vec![],
             from: None,
+            inbox_ids: vec![],
         };
         let first = store.append("a", 5, &user("hi"))?;
         let second = store.append(
@@ -2867,6 +2880,7 @@ mod tests {
                     thread_id: "parent".into(),
                     title: "Parent".into(),
                 }),
+                inbox_ids: vec![],
             },
         )?;
         append_malformed(4)?;
@@ -2893,6 +2907,7 @@ mod tests {
             text: text.into(),
             images: vec![],
             from: None,
+            inbox_ids: vec![],
         }
     }
 
@@ -3065,6 +3080,7 @@ mod tests {
                     name: Some("migration.png".into()),
                 }],
                 from: None,
+                inbox_ids: vec![],
             },
             // A linked session's message is not the person's: search leaves it out.
             WbEvent::User {
@@ -3074,6 +3090,7 @@ mod tests {
                     thread_id: "t_lead".into(),
                     title: "Lead".into(),
                 }),
+                inbox_ids: vec![],
             },
             WbEvent::Notice {
                 text: "migration notice".into(),

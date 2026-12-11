@@ -151,10 +151,37 @@ fn every_action_has_a_unique_id_an_object_schema_and_a_tier_that_fits_it() {
         let schema = (action.args)();
         assert_eq!(schema["type"], "object", "{}", action.id);
         assert_eq!(schema["additionalProperties"], false, "{}", action.id);
-        let reads = action.id.ends_with(".list");
+        let reads = [".list", ".read", ".get"].iter().any(|read| action.id.ends_with(read));
         assert_eq!(action.tier == Tier::Read, reads, "{}", action.id);
         assert!(action.summary.len() <= 100, "{}: one short line", action.id);
     }
+}
+
+/// The palette and the shortcuts read the catalog: each shortcut runs one action, and the palette runs as they are
+/// only the window actions with nothing to fill in.
+#[test]
+fn the_palette_and_shortcuts_read_one_entry_per_action() {
+    let mut shortcuts = HashSet::new();
+    for action in CATALOG {
+        let Some(ui) = action.ui else { continue };
+        assert!(!ui.title.is_empty() && !ui.group.is_empty(), "{}", action.id);
+        if let Some(shortcut) = ui.shortcut {
+            assert!(shortcuts.insert(shortcut), "{shortcut} runs two actions");
+            assert_eq!(by_shortcut(shortcut).map(|found| found.id), Some(action.id));
+        }
+    }
+    assert!(by_shortcut("no-such-key").is_none());
+    let bare: Vec<&str> = bare().map(|(action, _)| action.id).collect();
+    assert_eq!(bare, ["side_pane.toggle"]);
+    let side_pane = action("side_pane.toggle").expect("in the catalog");
+    assert_eq!(
+        window::bare_command(side_pane),
+        Some(Ok(WindowCommand::SidePane { open: None }))
+    );
+    // A store action has no window command, and a runner that needs a target finds none.
+    assert_eq!(window::bare_command(action("session.archive").expect("archive")), None);
+    let fold = window::bare_command(action("project.fold").expect("fold")).expect("a window action");
+    assert_eq!(fold.map_err(|error| error.code), Err(OrchCode::BadInput));
 }
 
 #[test]
@@ -327,6 +354,59 @@ fn ids_are_one_to_the_cap_and_arguments_are_one_object() {
     bench
         .run("session.archive", json!({ "session_ids": many }))
         .expect("archived");
+}
+
+/// Every list an action takes is capped at [`MAX_ITEMS`] in its schema, and its runner refuses more, before it looks
+/// anything up.
+#[test]
+fn every_runner_refuses_more_than_the_cap() {
+    let bench = bench();
+    let mut capped = 0;
+    for action in CATALOG {
+        let schema = (action.args)();
+        let Some(properties) = schema["properties"].as_object() else {
+            continue;
+        };
+        for (name, property) in properties {
+            if property["type"] != "array" {
+                continue;
+            }
+            assert_eq!(property["maxItems"], MAX_ITEMS, "{}: {name} has no cap", action.id);
+            let mut args = serde_json::Map::new();
+            for required in schema["required"].as_array().into_iter().flatten() {
+                let required = required.as_str().expect("a name");
+                let value = match properties[required]["type"].as_str() {
+                    Some("boolean") => json!(true),
+                    Some("integer" | "number") => json!(1),
+                    _ => json!("x"),
+                };
+                args.insert(required.into(), value);
+            }
+            // A snooze needs one of minutes or until_ms; neither is required alone.
+            if properties.contains_key("minutes") {
+                args.insert("minutes".into(), json!(1));
+            }
+            let many: Vec<String> = (0..=MAX_ITEMS).map(|n| format!("id{n}")).collect();
+            args.insert(name.clone(), json!(many));
+            let refused = match action.runs {
+                Runs::Store(_) => bench.run(action.id, Value::Object(args)).map(|_| ()),
+                // A window runner refuses before any window is asked.
+                Runs::Window(run) => run(&bench.targets(), &args).map(|_| ()),
+                Runs::Undo => continue,
+            }
+            .expect_err("refused");
+            assert_eq!(refused.code, OrchCode::BadInput, "{}", action.id);
+            assert!(
+                refused.message.contains(&format!("1 to {MAX_ITEMS}")),
+                "{}: {}",
+                action.id,
+                refused.message
+            );
+            capped += 1;
+        }
+    }
+    // session archive, restore, pin, snooze; project pin, archive, restore, fold.
+    assert_eq!(capped, 8);
 }
 
 #[test]

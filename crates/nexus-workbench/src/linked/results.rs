@@ -5,6 +5,11 @@
 //! tool result, or a result message's `Read` or completed turn. What is on its way lives here, in memory, so a restart
 //! leaves every unread result pending. Also `message_child`, `stop_child` and `list_children`, which the app's tools
 //! call.
+//!
+//! Each batch that goes out is also a `result` note in the parent's inbox ([`notes`]): delivered when it goes, read when
+//! the parent read it, cancelled when its way is cut.
+
+mod notes;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, MutexGuard};
@@ -17,7 +22,9 @@ use super::messages::{MessageStatus, SentMessage};
 use super::{Halt, OrchCode, OrchError, refuse};
 use crate::branch_changes::{BranchChanges, DiffStat, tests_line};
 use crate::driver::Say;
-use crate::event::{Sender, SessionAgent, StoredEvent, ThreadStatus, ThreadSummary, TurnStatus, WbEvent};
+use crate::event::{
+    InboxRelation, Sender, SessionAgent, StoredEvent, ThreadStatus, ThreadSummary, TurnStatus, WbEvent,
+};
 use crate::store::ThreadRecord;
 use crate::{Emit, Live, Sending, StartTurn, UpdateActivity, Workbench, short_id};
 
@@ -841,15 +848,20 @@ pub(crate) struct PersonBatch {
 impl PersonBatch {
     /// The person's row is logged as `row`: a `Read` of it, or its turn ending complete, confirms the batch.
     pub(crate) fn logged(&self, row: i64) {
-        let mut links = self.workbench.links();
-        for key in &self.keys {
-            if let Some(carried) = links.carried.get_mut(key)
-                && carried.parent == self.parent
-                && carried.way == Way::Message(0)
-            {
-                carried.way = Way::Message(row);
+        {
+            let mut links = self.workbench.links();
+            for key in &self.keys {
+                if let Some(carried) = links.carried.get_mut(key)
+                    && carried.parent == self.parent
+                    && carried.way == Way::Message(0)
+                {
+                    carried.way = Way::Message(row);
+                }
             }
         }
+        let Sender::Session { thread_id, title } = &self.from;
+        self.workbench
+            .note_results(&self.parent, &Way::Message(row), (thread_id, title), &self.text);
     }
 
     pub(crate) fn keep(mut self) {
@@ -860,16 +872,19 @@ impl PersonBatch {
 impl Drop for PersonBatch {
     fn drop(&mut self) {
         if !self.kept {
-            let mut links = self.workbench.links();
-            for key in &self.keys {
-                if links
-                    .carried
-                    .get(key)
-                    .is_some_and(|carried| carried.parent == self.parent && matches!(carried.way, Way::Message(_)))
-                {
-                    links.carried.remove(key);
+            {
+                let mut links = self.workbench.links();
+                for key in &self.keys {
+                    if links
+                        .carried
+                        .get(key)
+                        .is_some_and(|carried| carried.parent == self.parent && matches!(carried.way, Way::Message(_)))
+                    {
+                        links.carried.remove(key);
+                    }
                 }
             }
+            self.workbench.settle_result_notes(&self.parent);
         }
     }
 }
@@ -898,10 +913,17 @@ impl ResultTurn {
                     thread_id: first.session_id.clone(),
                     title: first.title.clone(),
                 }),
+                inbox_ids: vec![],
             },
         )?;
         self.row = row.seq;
         self.workbench.set_message_row(&self.parent, &self.taken, self.row);
+        self.workbench.note_results(
+            &self.parent,
+            &Way::Message(self.row),
+            (&first.session_id, &first.title),
+            &text,
+        );
         Ok(Say::User { text, images: vec![] })
     }
 }
@@ -917,17 +939,20 @@ impl Drop for ResultTurn {
             {
                 eprintln!("nexus-workbench: {}: {error}", self.parent);
             }
-            let mut links = self.workbench.links();
-            for result in &self.taken {
-                let key = result.key();
-                if links
-                    .carried
-                    .get(&key)
-                    .is_some_and(|carried| carried.parent == self.parent && carried.way == Way::Message(self.row))
-                {
-                    links.carried.remove(&key);
+            {
+                let mut links = self.workbench.links();
+                for result in &self.taken {
+                    let key = result.key();
+                    if links
+                        .carried
+                        .get(&key)
+                        .is_some_and(|carried| carried.parent == self.parent && carried.way == Way::Message(self.row))
+                    {
+                        links.carried.remove(&key);
+                    }
                 }
             }
+            self.workbench.settle_result_notes(&self.parent);
         }
         if self.begun && self.pauses {
             self.workbench.show_result_resume_pause(&self.root);
@@ -1626,6 +1651,9 @@ impl Workbench {
             }
             read
         };
+        if !read.is_empty() {
+            self.read_result_note(parent_id, way);
+        }
         for child in &read {
             self.emit_summary(child);
         }
@@ -1655,6 +1683,7 @@ impl Workbench {
             notify.notify_one();
         }
         if cut {
+            self.settle_result_notes(parent_id);
             self.emit_summary(parent_id);
         }
     }
@@ -1674,20 +1703,24 @@ impl Workbench {
             slot.notify
         };
         notify.notify_one();
+        self.settle_result_notes(parent_id);
         self.emit_summary(parent_id);
     }
 
     /// Ends the wait `id` of `parent_id` if it is still its wait, and puts what it carried back.
     fn close_slot(&self, parent_id: &str, id: u64) {
-        let mut links = self.links();
-        let Some(slot) = links.slots.get(parent_id).filter(|slot| slot.id == id) else {
-            return;
-        };
-        let receipt = Way::Wait(slot.receipt.clone());
-        links.slots.remove(parent_id);
-        links
-            .carried
-            .retain(|_, carried| carried.parent != parent_id || carried.way != receipt);
+        {
+            let mut links = self.links();
+            let Some(slot) = links.slots.get(parent_id).filter(|slot| slot.id == id) else {
+                return;
+            };
+            let receipt = Way::Wait(slot.receipt.clone());
+            links.slots.remove(parent_id);
+            links
+                .carried
+                .retain(|_, carried| carried.parent != parent_id || carried.way != receipt);
+        }
+        self.settle_result_notes(parent_id);
     }
 
     // Hooks: what the session's log and run tell the ways.
@@ -1730,6 +1763,8 @@ impl Workbench {
         self.child_moved(thread_id);
         self.offer_results(thread_id);
         self.peer_turn_ended(thread_id);
+        // The person's queued message, if any, began already: the inbox goes once the run is idle.
+        self.poke_inbox(thread_id);
     }
 
     /// A background sub-agent of the session's agent ended. Claude Code owes a turn of its own to answer one that ends
@@ -1750,6 +1785,7 @@ impl Workbench {
         self.emit_summary(thread_id);
         self.child_moved(thread_id);
         self.peer_turn_ended(thread_id);
+        self.poke_inbox(thread_id);
     }
 
     /// The agent read the message logged as `seq`: the results it carried are confirmed.
@@ -2084,6 +2120,8 @@ impl Workbench {
             );
             (id, notify)
         };
+        // A wait this one replaced put back what it carried.
+        self.settle_result_notes(parent_id);
         let mut guard = WaitGuard {
             workbench: self.clone(),
             parent: parent_id.into(),
@@ -2229,20 +2267,42 @@ impl Workbench {
                 return Ok(Check::Wait);
             }
         }
-        Ok(Check::Due(
-            self.links().answer(parent_id, id, running, blocked, timed_out),
-        ))
+        let answer = self.links().answer(parent_id, id, running, blocked, timed_out);
+        if let Some(first) = answer.results.first()
+            && !answer.superseded
+        {
+            self.note_results(
+                parent_id,
+                &Way::Wait(answer.receipt.clone()),
+                (&first.session_id, &first.title),
+                &batch_text(&answer.results),
+            );
+        }
+        Ok(Check::Due(answer))
     }
 
-    /// Sends a direct child a message from its parent (`message_session`), starting its agent if idle.
-    /// Steers a running child mid-turn when its agent supports `steers_mid_turn` (Claude Code or Codex). Any other
-    /// child at work gets it after its current turn ([`MessageStatus::Queued`]). Counts as one automatic turn in every case.
+    /// Sends a direct child a message from its parent (`message_session`), through its inbox (`linked::inbox`): an
+    /// idle child starts its agent with it at once. Steers a running child mid-turn when its agent supports
+    /// `steers_mid_turn` (Claude Code or Codex). Any other child at work, starting or stopping gets it at its next idle
+    /// point ([`MessageStatus::Queued`]). Counts as one automatic turn in every case.
     ///
     /// Refused: outside this organization (`org_mismatch`); not a direct child (`not_your_session`); parent
     /// orchestration off (`off`) or in Plan only (`plan_mode`); either halted (`halted`); tree paused (`paused`);
-    /// child starting or stopping (`busy`); active children at the limit when waking an idle child
-    /// (`children_limit`); archived child at work, empty or overlong text, or forged header (`bad_input`).
+    /// active children at the limit when waking an idle child (`children_limit`); archived child at work, empty or
+    /// overlong text, or forged header (`bad_input`); a full inbox (`inbox_full`).
     pub async fn message_child(&self, parent_id: &str, child_id: &str, text: &str) -> Result<SentMessage, OrchError> {
+        self.message_child_keyed(parent_id, child_id, text, None).await
+    }
+
+    /// [`Workbench::message_child`] with the sender's optional `key` (`inbox_send`): a key already used for this
+    /// child answers with that message, sending and counting nothing ([`SentMessage::repeat`]).
+    pub(crate) async fn message_child_keyed(
+        &self,
+        parent_id: &str,
+        child_id: &str,
+        text: &str,
+        key: Option<&str>,
+    ) -> Result<SentMessage, OrchError> {
         let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
             return refuse(
                 OrchCode::OrgMismatch,
@@ -2250,6 +2310,10 @@ impl Workbench {
             );
         };
         let child = self.direct_child(parent_id, child_id)?;
+        // A retry is answered before the checks: the first send passed them.
+        if let Some(row) = self.inbox_repeat(parent_id, child_id, key)? {
+            return Ok(SentMessage::repeat(&row));
+        }
         if !self.in_scope(&child.scope) {
             return refuse(
                 OrchCode::OrgMismatch,
@@ -2323,6 +2387,10 @@ impl Workbench {
                 );
             }
         };
+        // A second send with the same key may have waited on this gate for the first one.
+        if let Some(row) = self.inbox_repeat(parent_id, child_id, key)? {
+            return Ok(SentMessage::repeat(&row));
+        }
         let check_children_limit = || -> Result<(), OrchError> {
             if let Some(max) = self.config().orchestration.max_live_children {
                 let children = self.store().children(parent_id)?;
@@ -2347,10 +2415,8 @@ impl Workbench {
             if self.paused_in(&trees, &root) {
                 return refuse(OrchCode::Paused, super::PAUSED);
             }
+            // A child starting or stopping takes the message from its inbox once it is idle.
             let delivery = self.child_delivery(&child)?;
-            if matches!(delivery, super::steer::ChildDelivery::Unavailable) {
-                return refuse(OrchCode::Busy, super::steer::UNAVAILABLE);
-            }
             if !matches!(delivery, super::steer::ChildDelivery::Idle) && child.summary.archived {
                 return refuse(OrchCode::BadInput, super::steer::ARCHIVED);
             }
@@ -2363,63 +2429,81 @@ impl Workbench {
             trees.entry(root.clone()).or_default().auto_turns += 1;
             break (delivery, self.paused_in(&trees, &root));
         };
-        let status = match delivery {
-            super::steer::ChildDelivery::Steer => {
-                match self.steer_running_child(&parent, child_id, text, &root, pauses) {
-                    Ok(seq) => {
-                        return Ok(SentMessage {
-                            message_id: Some(seq),
-                            status: MessageStatus::Steered,
-                        });
-                    }
-                    // Its turn ended or it began to stop meanwhile: the steer gave the turn back. Queue it instead.
-                    Err(error) if error.code == OrchCode::Busy => {
+        let roots = [root.clone()];
+        if matches!(delivery, super::steer::ChildDelivery::Steer) {
+            // The steer carries the inbox message: delivered once the agent took it, else pending for the pump.
+            let id = self.inbox_accept(
+                &parent.summary.id,
+                &parent.summary.title,
+                child_id,
+                InboxRelation::Parent,
+                text,
+                super::inbox::Taken { counted: true, key },
+            );
+            let id = match id {
+                Ok(id) => id,
+                Err(error) => {
+                    self.give_back_turn(&root);
+                    return Err(error);
+                }
+            };
+            // The steer's row and the message's delivery are one write: see `send_parent_steer`.
+            match self.steer_running_child(&parent, child_id, text, &root, pauses, id) {
+                Ok(_) => {
+                    return Ok(SentMessage {
+                        message_id: Some(id.0),
+                        status: MessageStatus::Steered,
+                        repeat: None,
+                    });
+                }
+                // Its turn ended or it began to stop meanwhile: the steer gave the turn back. The message waits in
+                // the inbox, and holds its turn again.
+                Err(error) if error.code == OrchCode::Busy => {
+                    pauses = {
                         let mut trees = self.trees();
                         trees.entry(root.clone()).or_default().auto_turns += 1;
-                        pauses = self.paused_in(&trees, &root);
-                        MessageStatus::Queued
+                        self.paused_in(&trees, &root)
+                    };
+                    let delivered = self.pump_inbox_locked(child_id).await.unwrap_or_default();
+                    if pauses {
+                        self.show_result_resume_pause(&root);
                     }
-                    Err(error) => return Err(error),
+                    return Ok(SentMessage::of(super::inbox::Accepted {
+                        id,
+                        delivered: delivered.contains(&id.0),
+                    }));
+                }
+                Err(error) => {
+                    // Refused (halted): the message is taken back, as its sender is told.
+                    if let Ok(Some(row)) = self.reader().inbox_row(id.0) {
+                        self.inbox_withdraw(&row);
+                    }
+                    return Err(error);
                 }
             }
-            super::steer::ChildDelivery::Queue => MessageStatus::Queued,
-            super::steer::ChildDelivery::Idle | super::steer::ChildDelivery::Unavailable => MessageStatus::Started,
-        };
-        let from = Sender::Session {
-            thread_id: parent.summary.id.clone(),
-            title: parent.summary.title.clone(),
-        };
-        let lead = super::messages::parent_lead(&parent.summary.title);
-        let sent = self
-            .send_logged(
-                child_id,
-                text,
-                vec![],
-                Some(from),
-                false,
-                crate::SendContext {
-                    lead: Some(lead),
-                    ..Default::default()
-                },
-            )
-            .await;
-        let message_id = match sent {
-            Ok(seq) => seq,
+        }
+        // A message that wakes an archived idle child brings it back, as a message from its parent always has. The pump
+        // delivers only to a session that is not archived, so it comes back first, and is archived again when the
+        // inbox refuses the message.
+        let unarchived = child.summary.archived;
+        if unarchived {
+            self.change(child_id, |record| record.summary.archived = false)?;
+        }
+        let child = self.reader().thread(child_id)?.unwrap_or(child);
+        let accepted = match self.inbox_send(&parent, &child, text, &roots, key).await {
+            Ok(accepted) => accepted,
             Err(error) => {
-                self.give_back_turn(&root);
-                // The person stopped or interrupted it after the check above: `start` refused it, and took its row
-                // back.
-                if super::halts::is_refusal(&error) {
-                    return refuse(OrchCode::Halted, error);
+                if unarchived && let Err(failed) = self.change(child_id, |record| record.summary.archived = true) {
+                    eprintln!("nexus-workbench: {child_id}: {failed}");
                 }
-                return Err(error.into());
+                return Err(error);
             }
         };
         // The message that reached the limit pauses the whole tree: every session in it shows the pause.
         if pauses {
             self.show_result_resume_pause(&root);
         }
-        Ok(SentMessage { message_id, status })
+        Ok(SentMessage::of(accepted))
     }
 
     /// Stops a direct child (`stop_session`) as the person's Stop does, with no halt: the child and every session
@@ -2823,6 +2907,7 @@ mod tests {
             text: text.into(),
             images: vec![],
             from,
+            inbox_ids: vec![],
         }
     }
 

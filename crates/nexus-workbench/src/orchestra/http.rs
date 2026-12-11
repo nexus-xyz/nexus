@@ -474,6 +474,14 @@ async fn answer(checked: Checked) -> Response<Body> {
             {
                 return json_response(&rpc_result(&id, result));
             }
+            if grant.toolsets.bots
+                && let Some(result) = super::bots::call(&workbench, &caller, name, arguments).await
+            {
+                if !still_granted(&workbench, &caller, &grant) {
+                    return refuse(StatusCode::UNAUTHORIZED, "Unauthorized.");
+                }
+                return json_response(&rpc_result(&id, result));
+            }
             if tools::NAMES.contains(&name)
                 && let Some(error) = workbench.crew_launch_refusal(&caller)
             {

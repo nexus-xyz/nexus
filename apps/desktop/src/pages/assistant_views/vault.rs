@@ -21,7 +21,7 @@
 
 mod local;
 
-use crate::workspace::glass::FloatingGround;
+use crate::ui::glass::FloatingGround;
 use std::collections::HashMap;
 use std::sync::Arc;
 

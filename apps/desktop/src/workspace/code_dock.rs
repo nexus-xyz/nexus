@@ -30,6 +30,7 @@ use serde_json::{Map, Value};
 use super::code_view::CodeView;
 use super::queue_drag::{QueuedDrag, grip};
 use super::{View, Workspace, glyph, transcript};
+use crate::agents::modes::{MODES, mode_words};
 use crate::code::{Block, CodeSession, Todo, TodoStatus};
 use crate::i18n::tr;
 use crate::motion;
@@ -56,32 +57,6 @@ const QUESTIONS: usize = 4;
 /// What a skipped question tells the agent (`question.tsx`).
 const SKIPPED: &str = "The person skipped the question.";
 
-/// The permission modes in the menu's order, Claude Desktop's, with Claude's
-/// own names and words. Bypass permissions sits after a line. Another agent says some in its own words (`mode_words`).
-pub(crate) const MODES: [(PermissionMode, &str, &str); 5] = [
-    (PermissionMode::Default, "Manual", "Asks before each edit and command."),
-    (
-        PermissionMode::AcceptEdits,
-        "Accept edits",
-        "Edits files on its own. Asks before other commands.",
-    ),
-    (
-        PermissionMode::Plan,
-        "Plan",
-        "Reads and plans. Changes nothing until you approve.",
-    ),
-    (
-        PermissionMode::Auto,
-        "Auto",
-        "Runs without asking. A safety check reviews each action first.",
-    ),
-    (
-        PermissionMode::BypassPermissions,
-        "Bypass permissions",
-        "Never asks. Use it only in a sandbox or a virtual machine.",
-    ),
-];
-
 /// A mode's label and hint for permissions UI that still uses the pre-canon copy (side chat, legacy panels).
 pub(crate) fn permission_copy(agent: SessionAgent, mode: PermissionMode) -> (&'static str, &'static str) {
     agent
@@ -104,31 +79,6 @@ pub(crate) fn unavailable_mode_hint(agent: SessionAgent, mode: PermissionMode) -
     } else {
         None
     }
-}
-
-/// A mode's name and what it does, in the agent's own words where the design gives them
-/// (Codex's), else Claude's (`MODES`).
-pub(crate) fn mode_words(agent: SessionAgent, mode: PermissionMode) -> (&'static str, &'static str) {
-    agent
-        .permission_settings()
-        .map(|settings| (settings, "The agent decides when to ask"))
-        .unwrap_or_else(|| match (agent, mode) {
-            (SessionAgent::Codex, PermissionMode::Default) => (
-                "Ask for approval",
-                "Asks before it edits files outside the project or uses the internet.",
-            ),
-            (SessionAgent::Codex, PermissionMode::Auto) => {
-                ("Approve for me", "Asks only for actions a reviewer flags as unsafe.")
-            }
-            (SessionAgent::Codex, PermissionMode::BypassPermissions) => (
-                "Full access",
-                "Any file on this computer and the internet, without asking.",
-            ),
-            _ => MODES
-                .iter()
-                .find(|(each, ..)| *each == mode)
-                .map_or(("Manual", ""), |&(_, name, hint)| (name, hint)),
-        })
 }
 
 pub(super) fn mode_restart_hint(
@@ -2899,92 +2849,7 @@ fn menu_panel(id: &'static str, width: f32, palette: Palette, cx: &mut Context<W
         .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| this.close_dock_menu(cx)))
 }
 
-/// The button that opens and closes a menu: a press on it toggles the menu.
-///
-/// A menu closes itself on a mouse down outside it (`on_mouse_down_out`, in the capture phase). A press on the
-/// trigger of an open menu has closed it before the trigger hears it, so a toggle on click would open it again. So
-/// the trigger acts on mouse down, and only while the menu is as it was drawn (`open`): open and not closed yet, or
-/// closed. `is_open` reads that state when the press comes; `toggle` opens the menu, or closes it.
-pub(crate) trait MenuTrigger: InteractiveElement + Sized {
-    fn menu_trigger<V: 'static>(
-        self,
-        open: bool,
-        cx: &Context<V>,
-        is_open: impl Fn(&V) -> bool + 'static,
-        toggle: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
-    ) -> Self {
-        self.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                cx.stop_propagation();
-                if is_open(this) == open {
-                    toggle(this, window, cx);
-                }
-            }),
-        )
-    }
-}
-
-impl<E: InteractiveElement> MenuTrigger for E {}
-
-/// A menu's box (`.wb-pop`), for its owner to close.
-pub(crate) fn menu_box(id: impl Into<ElementId>, width: f32, palette: Palette) -> Stateful<Div> {
-    // Never narrower than a sidebar row (`tokens::menu::MIN_WIDTH`), so a menu opened from a row lines up with it.
-    // Its owner gives the width its longest row needs; a fixed width keeps a card's wrapping text in its column.
-    v_flex()
-        .id(id)
-        .occlude()
-        .w(px(width.max(crate::tokens::menu::MIN_WIDTH)))
-        .max_h(px(420.))
-        .overflow_y_scroll()
-        .p(px(4.))
-        .gap(px(1.))
-        .rounded(px(crate::tokens::radius::CARD))
-        .floating_scroll_ground(crate::tokens::radius::CARD, palette.menu, &palette)
-        // The outline sits inside the box, so a 240 menu is 240 with it.
-        .border_1()
-        .border_color(palette.menu_ring())
-        .shadow(palette.pop_drop())
-        .text_color(palette.foreground)
-}
-
-/// `menu_box` for a short menu that never scrolls, on the floating ground (`glass::FloatingGround`): on a see-through
-/// window its `menu` fill lies on the glass's blur, so the text under it blurs instead of reading through, at the
-/// Transparency setting's Blur; on an opaque window the fill is solid. The ground is its first child: add the rows
-/// after it. A menu that can outgrow the window keeps `menu_box`, since the glass cannot scroll with its rows.
-pub(crate) fn glass_menu_box(id: impl Into<ElementId>, width: f32, palette: Palette) -> Stateful<Div> {
-    use super::glass::FloatingGround;
-    v_flex()
-        .id(id)
-        .occlude()
-        .relative()
-        .w(px(width.max(crate::tokens::menu::MIN_WIDTH)))
-        .p(px(4.))
-        .gap(px(1.))
-        .rounded(px(crate::tokens::radius::CARD))
-        .border_1()
-        .border_color(palette.menu_ring())
-        .shadow(palette.pop_drop())
-        .text_color(palette.foreground)
-        .floating_ground(crate::tokens::radius::CARD, palette.menu, true, &palette)
-}
-
-/// The hover of an item in a menu (`menu_box`): the `--nx-fill-strong` fill of Nexus UI's menu items. Use it for
-/// every hover on a menu's background. `palette.hover` is the menu's own color in the dark theme, so it shows nothing.
-pub(crate) fn menu_item_hover(style: StyleRefinement, palette: Palette) -> StyleRefinement {
-    style.bg(palette.menu_hover)
-}
-
-pub(crate) fn menu_label(label: &'static str, palette: Palette) -> impl IntoElement {
-    div()
-        .px(px(10.))
-        .pt(px(6.))
-        .pb(px(2.))
-        .text_size(px(11.5))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(palette.faint)
-        .child(label)
-}
+pub(crate) use crate::ui::menu::{MenuTrigger, glass_menu_box, menu_box, menu_item_hover, menu_label};
 
 /// A menu row: its words, a hint under them, and a check when it is the current one.
 /// The Fast row's hint: what it costs, or, when Claude Code reports fast mode is not serving, why (its

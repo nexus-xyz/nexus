@@ -83,7 +83,7 @@ The rules in `.review-bot/rules/` outside `shared/` belong to this repository.
 ### Where new code goes
 
 - Cloud session code follows a spec that Nexus maintainers keep.
-  It covers `crates/nexus-host`, `crates/nexus-cloud`, `apps/desktop/src/cloud/`, `apps/desktop/src/machines/` and `crates/nexus-workbench/src/cloud_agent/`.
+  It covers `crates/nexus-host`, `crates/nexus-cloud`, `crates/nexus-desktop-sessions/src/cloud/`, `crates/nexus-desktop-sessions/src/machines/` and `crates/nexus-workbench/src/cloud_agent/`.
   Open a GitHub issue before you change that code, so a maintainer can match the change to the spec.
 - Keep sorting, grouping, labels, defaults and parsing in plain functions with unit tests.
   Call these functions from the view.
@@ -94,7 +94,7 @@ The rules in `.review-bot/rules/` outside `shared/` belong to this repository.
 - Split a file when it gains a separate responsibility.
   Move large inline test modules to sibling `*_tests.rs` files.
 - Reuse [`motion`](crates/nexus-desktop-ui/src/motion.rs) for animation.
-  Use [`MenuTrigger::menu_trigger`](apps/desktop/src/workspace/code_dock.rs) for menu triggers.
+  Use [`MenuTrigger::menu_trigger`](crates/nexus-desktop-ui/src/menu.rs) for menu triggers.
   Use [`wakeups::pace`](apps/desktop/src/wakeups.rs) for polling.
   Search for existing formatters before adding one.
 - Define each API path once and use typed request bodies where the client provides them.

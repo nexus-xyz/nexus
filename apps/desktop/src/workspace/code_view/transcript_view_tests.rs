@@ -62,6 +62,7 @@ fn turn(done: bool) -> Transcript {
             text: "Run the tests".into(),
             images: Vec::new(),
             from: None,
+            inbox_ids: vec![],
         },
         WbEvent::TurnStart { turn_id: "turn".into() },
         WbEvent::Tool {

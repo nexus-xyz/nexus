@@ -592,10 +592,25 @@ impl Workspace {
         let expanded = sb.section_show_all.contains(&section.id);
         let (shown, hidden) = self.shown_in_list(&full_tree, filtering || expanded, cx);
         let tree = keep_shown(&full_tree, &shown);
-        // A parent's caret folds its subsessions (`session_tree::drawn`); a search folds nothing.
-        let no_folds = std::collections::HashSet::new();
-        let (tree, summaries) =
-            super::session_tree::drawn(&tree, if filtering { &no_folds } else { &sb.folded_parents });
+        // A parent's caret folds its subsessions (`session_tree::drawn`); a search folds nothing. A parent still
+        // folding keeps them in sight until its motion ends.
+        let folds = if filtering {
+            std::collections::HashSet::new()
+        } else {
+            sb.parents_out_of_sight()
+        };
+        let (tree, summaries) = super::session_tree::drawn(&tree, &folds);
+        let unfolded = |id: &str| if filtering { 1. } else { sb.parent_unfolded(id) };
+        let at: Vec<(&str, usize)> = tree
+            .iter()
+            .map(|(session, depth)| (session.id.as_str(), *depth))
+            .collect();
+        let openness = super::session_tree::openness(&at, unfolded);
+        let folding = !filtering && sb.parents_moving();
+        if folding {
+            window.request_animation_frame();
+        }
+        let reduced = cx.reduce_motion();
         let gliding = sb.hold.moving(&key, moment);
         // A search folds nothing, as in a project.
         let folded = !filtering && sb.folded_sections.contains(&section.id);
@@ -615,17 +630,13 @@ impl Workspace {
         let listed: Option<Rc<[String]>> =
             (!filtering).then(|| active.iter().map(|session| session.id.clone()).collect());
         let place = Place::Section(section.id.clone());
-        let rows = super::sidebar_marks::in_place_while(expansion.moving() || gliding, || {
-            let at: Vec<(&str, usize)> = tree
-                .iter()
-                .map(|(session, depth)| (session.id.as_str(), *depth))
-                .collect();
+        let rows = super::sidebar_marks::in_place_while(expansion.moving() || gliding || folding, || {
             let families = super::session_tree::families(&at);
             let pinned: std::collections::HashMap<&str, bool> = active
                 .iter()
                 .map(|session| (session.id.as_str(), session.pinned))
                 .collect();
-            let rows: Vec<(AnyElement, usize)> = tree
+            let rows: Vec<(AnyElement, usize, super::session_tree::Nested)> = tree
                 .iter()
                 .zip(&families)
                 .zip(&summaries)
@@ -647,7 +658,15 @@ impl Workspace {
                     });
                     let row = self.drag_row(sb, row, session, place.clone(), *depth, slot, palette, cx);
                     let row = sb.hold.draw(&key, &session.id, row, moment, window);
-                    (row, *depth)
+                    let nested = super::session_tree::Nested {
+                        height: sb.row_exits.height(
+                            [(session.id.as_str(), super::session_tree::row_height(session))],
+                            std::time::Instant::now(),
+                            reduced,
+                        ),
+                        unfolded: unfolded(&session.id),
+                    };
+                    (row, *depth, nested)
                 })
                 .collect();
             super::session_tree::nest(rows, palette)
@@ -720,9 +739,11 @@ impl Workspace {
         });
         // The rows fold from their real height, as a project's (`render_projects`): only the rows the limit shows
         // count, with "Show N more" under them, or the empty line.
+        // A row under a folding parent counts as far as it shows (`session_tree::openness`).
         let rows_height = sb.row_exits.height(
             tree.iter()
-                .map(|(session, _)| (session.id.as_str(), super::session_tree::row_height(session))),
+                .zip(&openness)
+                .map(|((session, _), open)| (session.id.as_str(), super::session_tree::row_height(session) * open)),
             std::time::Instant::now(),
             cx.reduce_motion(),
         ) - sb.hold.shortfall(&key, moment);

@@ -139,6 +139,38 @@ fn subsession_settings(mode: &Mode, from_app: Option<nexus_workbench::Subsession
     }
 }
 
+/// The host `serve_as` runs. A server follows its credentials file: a cloud wake writes a fresh token there, and
+/// this process keeps its memory across a wake. The app's own service has no sign-in of its own to follow (the app
+/// hands it one in each hello).
+fn build_host(
+    mode: &Mode,
+    credentials: Option<&Credentials>,
+    paths: &Paths,
+    hub: Hub,
+    shell: Shell,
+    local_providers_opt_in: nexus_workbench::provider::LocalProvidersOptIn,
+) -> Arc<HeadlessHost> {
+    let server = matches!(mode, Mode::Server);
+    let host = Arc::new(HeadlessHost::new(
+        credentials,
+        paths.dir.clone(),
+        hub,
+        shell,
+        server,
+        local_providers_opt_in,
+    ));
+    if server {
+        host.follow_credentials(paths.credentials());
+    }
+    host
+}
+
+/// One heartbeat: a wake's fresh token first, so the next launch and upload use it, then the beat itself.
+async fn beat_once(host: &HeadlessHost, server: &Server, sources: &cloud::Sources) {
+    host.reload_credentials();
+    cloud::beat(server, sources).await;
+}
+
 /// [`serve`] as a server or as the desktop app's service. The service has no sign-in of its own: the app hands it
 /// its own in each hello, and the lost sessions are ended once it has one. It also stops by itself once no app has
 /// been connected and no session has been busy for its `idle_exit`.
@@ -172,14 +204,14 @@ pub async fn serve_as(
         Mode::Server => nexus_workbench::provider::LocalProvidersOptIn::Disabled,
     };
     let hub = Hub::new();
-    let host = Arc::new(HeadlessHost::new(
+    let host = build_host(
+        &mode,
         credentials.as_ref(),
-        paths.dir.clone(),
+        &paths,
         hub.clone(),
         shell.clone(),
-        local.is_none(),
         local_providers_opt_in,
-    ));
+    );
     let store = Store::open(&paths.store())?;
     let org = credentials.as_ref().and_then(|c| c.org.clone());
     let cloud_file = local
@@ -214,7 +246,13 @@ pub async fn serve_as(
         attachments: Some(paths.attachments()),
         instructions: Some(paths.dir.join("instructions")),
         transcripts: Some(paths.dir.join("transcripts")),
-        memory: local.as_ref().and_then(|_| nexus_agent_memory::Store::local().ok()),
+        // The app's service reads the person's store. A cloud machine reads the read-only copy the app sends with a new
+        // session (`host_memory`), if any. A server has none.
+        memory: match (&local, &cloud_file) {
+            (Some(_), _) => nexus_agent_memory::Store::local().ok(),
+            (None, Some(_)) => Some(nexus_agent_memory::Store::new(paths.memory_copy())),
+            (None, None) => None,
+        },
         // The app's service serves its schedules' webhooks, as the app does with the service off. A server has none.
         trigger_port: local
             .as_ref()
@@ -382,7 +420,10 @@ pub async fn serve_as(
         && cloud::CloudFile::load(&paths.cloud()).is_some()
         && let Ok(program) = std::env::current_exe()
     {
-        host.set_cloud_tools(program);
+        host.set_cloud_tools(cloud_tools::CloudHost {
+            program,
+            memory_copy: paths.memory_copy(),
+        });
     }
 
     // The service's own stop, when it has been idle long enough, joins the caller's.
@@ -469,6 +510,7 @@ pub async fn serve_as(
     // A cloud machine's heartbeat. A server without `cloud.json` sends nothing; the app's own service never does.
     let heartbeat = local.is_none().then(|| {
         let server = server.clone();
+        let host = host.clone();
         let sources = cloud::Sources {
             cloud: paths.cloud(),
             credentials: paths.credentials(),
@@ -477,7 +519,9 @@ pub async fn serve_as(
         };
         tokio::spawn(async move {
             loop {
-                cloud::beat(&server, &sources).await;
+                // The heartbeat is the cheap clock that notices a wake's fresh token: agent launches use it from the
+                // next start, and the history and outputs uploads read it for each call of their own.
+                beat_once(&host, &server, &sources).await;
                 tokio::time::sleep(cloud::HEARTBEAT).await;
             }
         })
@@ -566,8 +610,14 @@ pub async fn serve_as(
             eprintln!("{}", session_sync::NOT_SIGNED_IN);
             None
         }
-        (None, true, Some(client)) => {
-            let watcher = tokio::spawn(host.sync().watch(client, paths.clone(), host.scope(), stop.clone()));
+        (None, true, Some(_)) => {
+            // A wake writes a fresh token: each pass takes the host's sign-in again, so sync follows it.
+            let fresh_host = host.clone();
+            let watcher =
+                tokio::spawn(
+                    host.sync()
+                        .watch(move || fresh_host.client(), paths.clone(), host.scope(), stop.clone()),
+                );
             Some((Some(watcher), workbench.clone()))
         }
     }
@@ -642,6 +692,132 @@ pub async fn serve_as(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn saved(token: &str, org: Option<&str>) -> Credentials {
+        Credentials {
+            gateway: "https://gateway.invalid".into(),
+            token: token.into(),
+            org: org.map(String::from),
+            label: "box".into(),
+        }
+    }
+
+    fn test_server(host: Arc<HeadlessHost>, dir: &std::path::Path) -> Server {
+        let workbench =
+            nexus_workbench::Workbench::new(Store::in_memory().expect("store"), host.clone(), Config::default())
+                .expect("workbench");
+        Server {
+            api: Api::new(
+                workbench,
+                Arc::new(HeadlessMachine {
+                    home: dir.to_path_buf(),
+                    host: host.clone(),
+                }),
+            ),
+            hub: Hub::new(),
+            token: "test".into(),
+            info: HostInfo {
+                version: "test".into(),
+                protocol: PROTOCOL,
+                machine: "test".into(),
+                org: None,
+                features: Vec::new(),
+            },
+            local: None,
+            provision: None,
+            shells: None,
+            runners: None,
+            tools_host: None,
+        }
+    }
+
+    /// `serve` gives a server its credentials file to follow, and never the app's own service.
+    #[test]
+    fn a_server_follows_its_credentials_file_and_the_app_service_does_not() {
+        const OLD: &str = "nx_old_machine_token";
+        const FRESH: &str = "nx_fresh_machine_token";
+        let dir = tempfile::tempdir().expect("host folder");
+        let paths = Paths::at(dir.path().join("host"));
+        paths.create().expect("host paths");
+        let old = saved(OLD, Some("acme"));
+        old.save(&paths.credentials()).expect("credentials");
+        let host = build_host(
+            &Mode::Server,
+            Some(&old),
+            &paths,
+            Hub::new(),
+            Shell::sh(),
+            nexus_workbench::provider::LocalProvidersOptIn::Disabled,
+        );
+        saved(FRESH, None)
+            .save(&paths.credentials())
+            .expect("fresh credentials");
+        assert!(host.reload_credentials());
+        assert_eq!(host.token().as_deref(), Some(FRESH));
+        assert_eq!(
+            host.scope(),
+            "https://gateway.invalid|acme",
+            "the scope never changes on a reload"
+        );
+        // Every call reads the file first, so a launch or a heartbeat need not be the thing that notices.
+        saved("nx_newer_machine_token", None)
+            .save(&paths.credentials())
+            .expect("newer credentials");
+        assert!(host.client().is_some());
+        assert_eq!(host.token().as_deref(), Some("nx_newer_machine_token"));
+
+        let local = Mode::Local(local::Options {
+            data: "data".into(),
+            socket: "socket".into(),
+            worktrees: None,
+            reviews: None,
+            idle_exit: local::IDLE_EXIT,
+            app_program: None,
+        });
+        let app = build_host(
+            &local,
+            None,
+            &paths,
+            Hub::new(),
+            Shell::sh(),
+            nexus_workbench::provider::LocalProvidersOptIn::Disabled,
+        );
+        assert!(!app.reload_credentials(), "the app's own service follows no file");
+        assert_eq!(app.token(), None);
+    }
+
+    /// The heartbeat notices a wake's fresh token, so the next launch and upload use it without waiting for a start.
+    #[tokio::test]
+    async fn the_heartbeat_signs_in_again_from_the_credentials_file() {
+        const OLD: &str = "nx_old_machine_token";
+        const FRESH: &str = "nx_fresh_machine_token";
+        let dir = tempfile::tempdir().expect("host folder");
+        let paths = Paths::at(dir.path().join("host"));
+        paths.create().expect("host paths");
+        let old = saved(OLD, Some("acme"));
+        old.save(&paths.credentials()).expect("credentials");
+        let host = build_host(
+            &Mode::Server,
+            Some(&old),
+            &paths,
+            Hub::new(),
+            Shell::sh(),
+            nexus_workbench::provider::LocalProvidersOptIn::Disabled,
+        );
+        let sources = cloud::Sources {
+            // No cloud machine: the beat itself sends nothing, and the reload before it is the point.
+            cloud: dir.path().join("no-cloud.json"),
+            credentials: paths.credentials(),
+            memory_events: dir.path().join("memory.events"),
+            vmstat: dir.path().join("vmstat"),
+        };
+        let server = test_server(host.clone(), dir.path());
+        saved(FRESH, None)
+            .save(&paths.credentials())
+            .expect("fresh credentials");
+        beat_once(&host, &server, &sources).await;
+        assert_eq!(host.token().as_deref(), Some(FRESH));
+    }
 
     /// A standalone host reads no Settings, so its subsessions stop at its own ceiling, spend included. The app's
     /// service follows the app: no limit until the person sets one.

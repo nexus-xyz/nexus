@@ -13,11 +13,18 @@
 //! notice, and `app.undo` replays the steps.
 //!
 //! A Confirm-tier action asks the person first, on a card in the calling session ([`confirm`]).
+//!
+//! A window-backed action runs in a Nexus window ([`window`]); with none open it is refused with `ui_unavailable`.
+//!
+//! Agents read and change only the settings on an allowlist ([`settings`]), in a window too.
 
 mod confirm;
+mod outside;
 mod owned;
+pub mod settings;
 mod store;
 mod undo;
+pub mod window;
 
 use serde_json::{Map, Value, json};
 
@@ -30,6 +37,7 @@ pub use confirm::{ActionRequest, MAX_WAITING};
 pub use owned::Owned;
 pub(crate) use undo::Undos;
 pub use undo::{Notice, UNDO, done_text};
+pub use window::{WindowCall, WindowCommand, WindowRun};
 
 /// The most sessions or projects one call may change.
 pub const MAX_ITEMS: usize = 20;
@@ -63,6 +71,8 @@ pub type StoreRun = fn(&Workbench, &dyn Targets, &Map<String, Value>) -> Result<
 pub enum Runs {
     /// In the process that owns the session store, with no window needed.
     Store(StoreRun),
+    /// In a Nexus window: the runner checks the call and answers the command the window runs ([`window`]).
+    Window(WindowRun),
     /// Replays the undo steps an earlier change kept ([`Workbench::undo_app_action`]): it needs the calling session,
     /// so the tool runs it, not [`run_store`].
     Undo,
@@ -78,6 +88,47 @@ pub struct Action {
     pub args: fn() -> Value,
     pub tier: Tier,
     pub runs: Runs,
+    /// How the person's own surfaces show it: the palette's row and the shortcut. None: agents and the CLI only.
+    pub ui: Option<Ui>,
+}
+
+/// An action as the desktop's palette and keyboard shortcuts show it, so they read one list with the agents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ui {
+    /// The palette row's title: "Toggle workbench".
+    pub title: &'static str,
+    /// More words the palette matches.
+    pub keywords: &'static str,
+    /// The palette group its row joins when it runs with no arguments: "Workbench".
+    pub group: &'static str,
+    /// The keyboard shortcut that runs it: its id in `settings.json`'s `shortcuts` (the Nexus app's table), which
+    /// keeps a person's own key. None: no shortcut.
+    pub shortcut: Option<&'static str>,
+}
+
+impl Ui {
+    const fn row(title: &'static str, keywords: &'static str, group: &'static str) -> Option<Ui> {
+        Some(Ui {
+            title,
+            keywords,
+            group,
+            shortcut: None,
+        })
+    }
+
+    const fn keyed(
+        title: &'static str,
+        keywords: &'static str,
+        group: &'static str,
+        shortcut: &'static str,
+    ) -> Option<Ui> {
+        Some(Ui {
+            title,
+            keywords,
+            group,
+            shortcut: Some(shortcut),
+        })
+    }
 }
 
 impl Action {
@@ -118,6 +169,7 @@ pub const CATALOG: &[Action] = &[
         args: store::session_list_args,
         tier: Tier::Read,
         runs: Runs::Store(store::session_list),
+        ui: None,
     },
     Action {
         id: "project.list",
@@ -125,6 +177,23 @@ pub const CATALOG: &[Action] = &[
         args: store::no_args,
         tier: Tier::Read,
         runs: Runs::Store(store::project_list),
+        ui: None,
+    },
+    Action {
+        id: "window.read",
+        summary: "Read what the person's Nexus window shows: the open session or page, the side pane, the sidebar.",
+        args: window::read_args,
+        tier: Tier::Read,
+        runs: Runs::Window(window::read),
+        ui: None,
+    },
+    Action {
+        id: "setting.get",
+        summary: "Read a Nexus setting agents may change, such as the theme. No key lists them, with values.",
+        args: settings::get_args,
+        tier: Tier::Read,
+        runs: Runs::Window(settings::get),
+        ui: None,
     },
     Action {
         id: "session.archive",
@@ -132,6 +201,7 @@ pub const CATALOG: &[Action] = &[
         args: store::session_ids_args,
         tier: Tier::Reversible,
         runs: Runs::Store(store::session_archive),
+        ui: Ui::keyed("Archive session", "archive hide", "This session", "archive-session"),
     },
     Action {
         id: "session.restore",
@@ -139,6 +209,7 @@ pub const CATALOG: &[Action] = &[
         args: store::session_ids_args,
         tier: Tier::Reversible,
         runs: Runs::Store(store::session_restore),
+        ui: Ui::row("Restore session from the archive", "unarchive restore", "This session"),
     },
     Action {
         id: "session.pin",
@@ -146,6 +217,7 @@ pub const CATALOG: &[Action] = &[
         args: store::session_pin_args,
         tier: Tier::Reversible,
         runs: Runs::Store(store::session_pin),
+        ui: Ui::row("Pin session to the top", "pin top", "This session"),
     },
     Action {
         id: "session.rename",
@@ -153,6 +225,7 @@ pub const CATALOG: &[Action] = &[
         args: store::session_rename_args,
         tier: Tier::Reversible,
         runs: Runs::Store(store::session_rename),
+        ui: Ui::keyed("Rename session", "rename title", "This session", "rename-session"),
     },
     Action {
         id: "session.snooze",
@@ -160,6 +233,12 @@ pub const CATALOG: &[Action] = &[
         args: store::session_snooze_args,
         tier: Tier::Reversible,
         runs: Runs::Store(store::session_snooze),
+        ui: Ui::keyed(
+            "Snooze session",
+            "snooze later remind",
+            "This session",
+            "snooze-session",
+        ),
     },
     Action {
         id: "project.pin",
@@ -167,6 +246,7 @@ pub const CATALOG: &[Action] = &[
         args: store::project_pin_args,
         tier: Tier::Reversible,
         runs: Runs::Store(store::project_pin),
+        ui: Ui::row("Pin project", "pin project top", "Actions"),
     },
     Action {
         id: "project.archive",
@@ -174,6 +254,7 @@ pub const CATALOG: &[Action] = &[
         args: store::project_ids_args,
         tier: Tier::Reversible,
         runs: Runs::Store(store::project_archive),
+        ui: None,
     },
     Action {
         id: "project.restore",
@@ -181,6 +262,52 @@ pub const CATALOG: &[Action] = &[
         args: store::project_ids_args,
         tier: Tier::Reversible,
         runs: Runs::Store(store::project_restore),
+        ui: None,
+    },
+    Action {
+        id: "project.fold",
+        summary: "Fold projects in the sidebar of the person's Nexus window, or unfold them.",
+        args: window::project_fold_args,
+        tier: Tier::Reversible,
+        runs: Runs::Window(window::project_fold),
+        ui: None,
+    },
+    Action {
+        id: "session.open",
+        summary: "Open a session in the person's Nexus window.",
+        args: window::session_open_args,
+        tier: Tier::Reversible,
+        runs: Runs::Window(window::session_open),
+        ui: None,
+    },
+    Action {
+        id: "settings.open",
+        summary: "Open Settings in the person's Nexus window at a page or section (computer#servers).",
+        args: window::settings_open_args,
+        tier: Tier::Reversible,
+        runs: Runs::Window(window::settings_open),
+        ui: None,
+    },
+    Action {
+        id: "side_pane.toggle",
+        summary: "Show, hide or toggle the side pane (workbench) in the person's Nexus window.",
+        args: window::side_pane_args,
+        tier: Tier::Reversible,
+        runs: Runs::Window(window::side_pane),
+        ui: Ui::keyed(
+            "Toggle workbench",
+            "workbench side pane panel show hide",
+            "Workbench",
+            "toggle-side-pane",
+        ),
+    },
+    Action {
+        id: "setting.set",
+        summary: "Change a Nexus setting from setting.get, as its Settings control does.",
+        args: settings::set_args,
+        tier: Tier::Reversible,
+        runs: Runs::Window(settings::set),
+        ui: None,
     },
     Action {
         id: "session.delete",
@@ -188,6 +315,12 @@ pub const CATALOG: &[Action] = &[
         args: store::session_id_args,
         tier: Tier::Confirm,
         runs: Runs::Store(store::session_delete),
+        ui: Ui::keyed(
+            "Delete session…",
+            "delete remove trash",
+            "This session",
+            "delete-session",
+        ),
     },
     Action {
         id: UNDO,
@@ -195,6 +328,7 @@ pub const CATALOG: &[Action] = &[
         args: undo_args,
         tier: Tier::Reversible,
         runs: Runs::Undo,
+        ui: None,
     },
 ];
 
@@ -206,6 +340,26 @@ fn undo_args() -> Value {
 /// The action with this id.
 pub fn action(id: &str) -> Option<&'static Action> {
     CATALOG.iter().find(|action| action.id == id)
+}
+
+/// The action keyboard shortcut `shortcut` (its `settings.json` id) runs, if the catalog has it.
+pub fn by_shortcut(shortcut: &str) -> Option<&'static Action> {
+    CATALOG
+        .iter()
+        .find(|action| action.ui.is_some_and(|ui| ui.shortcut == Some(shortcut)))
+}
+
+/// The actions the palette runs as they are, each a row of its own: a window action the person need not confirm,
+/// with no argument to fill in. The others the palette offers through rows that know their targets (the open
+/// session, its project).
+pub fn bare() -> impl Iterator<Item = (&'static Action, Ui)> {
+    CATALOG.iter().filter_map(|action| {
+        let ui = action.ui?;
+        let required = (action.args)()["required"]
+            .as_array()
+            .is_some_and(|required| !required.is_empty());
+        (matches!(action.runs, Runs::Window(_)) && action.tier != Tier::Confirm && !required).then_some((action, ui))
+    })
 }
 
 /// The actions that match `query`, best first. A word matches when the id or the summary contains it, ignoring case;
@@ -259,10 +413,23 @@ pub fn run_store(
     };
     match action.runs {
         Runs::Store(run) => run(workbench, targets, args),
+        Runs::Window(_) => Err(OrchError::new(
+            OrchCode::BadInput,
+            format!("{} runs in a window, through do_app_action.", action.id),
+        )),
         Runs::Undo => Err(OrchError::new(
             OrchCode::BadInput,
             "app.undo runs only through do_app_action.",
         )),
+    }
+}
+
+/// The arguments as one JSON object: none is an empty one.
+pub(crate) fn args_object(args: &Value) -> Result<Map<String, Value>, OrchError> {
+    match args {
+        Value::Object(args) => Ok(args.clone()),
+        Value::Null => Ok(Map::new()),
+        _ => Err(OrchError::new(OrchCode::BadInput, "The arguments are one JSON object.")),
     }
 }
 

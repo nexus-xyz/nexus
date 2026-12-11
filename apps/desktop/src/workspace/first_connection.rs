@@ -387,3 +387,8 @@ pub(super) fn focusable_connection_control(control: Stateful<Div>, ring: Hsla) -
 #[cfg(test)]
 #[path = "first_connection_tests.rs"]
 pub(crate) mod tests;
+
+/// The signed-out first turns through the background service too (`nexus-desktop-sessions` service tests).
+#[cfg(all(test, target_os = "linux"))]
+#[path = "first_connection_service_tests.rs"]
+mod service_tests;

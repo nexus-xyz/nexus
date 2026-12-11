@@ -9,6 +9,7 @@ mod agents;
 mod analytics;
 mod artifacts;
 mod billing;
+mod bots;
 mod budget;
 mod budgets;
 mod catalog;

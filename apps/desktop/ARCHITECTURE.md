@@ -142,6 +142,7 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
 1. `nexus-desktop-ui` (`crates/nexus-desktop-ui`): done. No app state.
    It reads and writes its saved choices through the `Saved` trait (`saved.rs`), which `main` installs.
    `main.rs` names it `crate::ui`, so the app's paths did not change.
+   `settings_fields` (the Settings search anchors) and the card row corners (`card_edge.rs`) joined it later too.
    `motion` (the shared animations every feature folder draws with) joined it later, with the two things it took
    from the app: `quiet_ink` and the crew `Mark`, both now in `palette.rs`.
 2. `nexus-desktop-services` (`crates/nexus-desktop-services`): done. No views.
@@ -155,6 +156,8 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
    What the models took from the app now comes in as arguments: the agents' `PATH` getter for cloning, and the
    account's ids for the projects mode's key. The few reads only the app's tests use sit behind its `test-support`
    feature.
+   `plan_book` (the limits each login's plan reports) and `inbox` (the Inbox's items and their order) joined it later,
+   at their old paths. `pages::org_url` now lives in `nexus-desktop-core`'s `web_url.rs`, beside `org_base`.
    The models still inside `Workspace` (`ChatList`, `ChatHead`, `ChatEntries`, `PlanProbe`, ...) join it as each one
    stops using app modules. A model's data types go with it. For example `ChatEntries` holds `transcript::Entry`, so
    `Entry` moves out of `workspace/transcript.rs` first.
@@ -184,6 +187,17 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
      small page in a web view. `main.rs` names it `crate::rich_text`. Its page files stay in `apps/desktop/rich-text/`.
    - `nexus-desktop-keep-awake` (`crates/nexus-desktop-keep-awake`): done. What holds the computer awake, and the OS
      inhibitor. `main.rs` names it `crate::keep_awake`. The app hands `start` a function that reads the servers' holds.
+   - `nexus-desktop-setup` (`crates/nexus-desktop-setup`): done. Setup lines: what blocks an action, its fix, and who
+     can fix it. `main.rs` names it `crate::setup` and sets where it reads the agents' `PATH` (`set_agent_path`).
+     The budget and limit stops (`limit_stop.rs`) and the composer's paying words (`pay_notice.rs`) joined it later.
+   - `nexus-desktop-gateway` (`crates/nexus-desktop-gateway`): done. The Gateway calls, their events and the
+     `Backend` the views hold. `main.rs` names it `crate::gateway` and `crate::backend`. Sign-out first runs a hook the
+     app sets at start (`set_before_sign_out`): it revokes the notification device (`path_notices.rs`). The view-test
+     constructors sit behind its `test-support` feature. The `pages` and `side` crates wait on it.
+   - `nexus-desktop-sessions` (`crates/nexus-desktop-sessions`): done. The Code session code: `code`, `code_run`,
+     `machines`, `cloud`, `outside`, `pr_watch`, `pull_page`, `app_socket`, `service` and `code_media`. They import
+     each other, so they move as one crate. `main.rs` re-exports each at its old path. The app reaches back only
+     through function hooks it sets at start (`code_run::app_hooks`). It builds `NEXUS_HOST_VERSION` itself.
 5. The binary keeps `main`, the windows, the tray and the thin `Workspace` shell.
 
 How each move ships:

@@ -58,7 +58,7 @@ static APP_HTTP: AppHttp = AppHttp {
         if spawn.args.iter().any(|arg| arg == SANDBOX_FLAG) {
             AppToolAccess::ReportOnly
         } else {
-            AppToolAccess::SubsessionsOnly
+            AppToolAccess::NoTerminal
         }
     },
     shell: "run_command",

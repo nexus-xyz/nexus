@@ -630,6 +630,10 @@ fn message_body(text: String, color: Hsla) -> Div {
         .child(text)
 }
 
+/// Other sessions' messages in the agent inbox, drawn with this file's row helpers.
+#[path = "agent_messages.rs"]
+mod agent_messages;
+
 #[cfg(test)]
 #[path = "session_message_tests.rs"]
 mod tests;

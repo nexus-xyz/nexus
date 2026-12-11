@@ -328,6 +328,14 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         return crate::sessions::sessions_command(words, ctx, args, json, style);
     }
 
+    // The Nexus app's actions (`nexus app find|do`), through the same outside access: no sign-in. Not `nexus apps`,
+    // which lists the organization's Vercel apps.
+    if command == "app" {
+        let help = ["help".to_string()];
+        let words = if args.has("help") { &help[..] } else { &rest[..] };
+        return crate::app_actions::app_command(words, ctx, json, style);
+    }
+
     if command == "memory" {
         let help = ["help".to_string()];
         let words = if args.has("help") { &help[..] } else { &rest[..] };
@@ -657,6 +665,18 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         }
         return Ok(0);
     }
+    // Bots: hidden unless NEXUS_BOTS is on, the switch the Gateway serves them behind.
+    if command == "bots" && crate::bots::enabled(ctx) && (rest0 == Some("help") || args.has("help")) {
+        if json {
+            return Ok(print(
+                &json!({ "usage": "nexus bots <command>", "commands": crate::bots::bot_command_names() }),
+            ));
+        }
+        for line in crate::bots::bots_help(style) {
+            out(line);
+        }
+        return Ok(0);
+    }
     if command == "slack"
         && (rest0 == Some("help") || rest.get(1).map(String::as_str) == Some("help") || args.has("help"))
     {
@@ -786,6 +806,8 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         "jobs" => return jobs::jobs_command(&rest, &cmd),
         // Routines (W4.1): your routines, such as a morning brief, on a schedule.
         "routines" => return routines::routines_command(&rest, &cmd),
+        // Bots: agents that stick around, Nexus first; hidden unless NEXUS_BOTS is on.
+        "bots" if crate::bots::enabled(ctx) => return crate::bots::bots_command(&rest, &cmd),
         // Nexus Apps: a folder deployed to Vercel on Nexus's team; off unless the Gateway turns it on.
         "apps" => return apps::apps_command(&rest, &cmd),
         // Notifications: your inbox, as Nexus UI's notifications page shows it.
@@ -1522,7 +1544,7 @@ fn auth_help(style: &Style) -> Vec<String> {
 
 /// Commands with a help screen of their own, for `--help` alone or with one argument; `tests/help.rs` runs `--help` on
 /// every command.
-const OWN_HELP: [&str; 31] = [
+const OWN_HELP: [&str; 32] = [
     "auth",
     "team",
     "teams",
@@ -1552,6 +1574,7 @@ const OWN_HELP: [&str; 31] = [
     "memory",
     "sessions",
     "session",
+    "app",
     "completion",
     "update",
 ];

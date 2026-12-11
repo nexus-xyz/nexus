@@ -49,6 +49,7 @@ impl Workbench {
                 text: text.into(),
                 images: images.clone(),
                 from: None,
+                inbox_ids: vec![],
             },
         )?;
         let say = Say::User {

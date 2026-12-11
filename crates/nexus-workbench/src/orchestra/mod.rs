@@ -10,6 +10,8 @@ pub mod actions;
 pub mod grant;
 pub mod http;
 pub(crate) use http::{CREW_INSTRUCTIONS, REPORT_INSTRUCTIONS, TERMINAL_INSTRUCTIONS};
+pub mod bots;
+mod inbox_tools;
 mod list_projects;
 pub mod tools;
 
@@ -31,6 +33,9 @@ pub use grant::{Grant, Toolsets};
 pub const SERVER: &str = "nexus_app";
 /// The variable that carries the run's token to the agent. Never in its arguments.
 pub const TOKEN_VAR: &str = nexus_credentials::loopback_grant::ORCHESTRA_ENV;
+/// The variable that carries the run's send token ([`Grant::send_token`]): in the agent's environment and in each
+/// terminal command the agent wrote. It lets `nexus sessions send` speak as the session, and nothing else.
+pub const SEND_TOKEN_VAR: &str = "NEXUS_SESSION_SEND_TOKEN";
 /// What a host that serves these tools says in its hello (`HostInfo::features`).
 pub const FEATURE: &str = "orchestration";
 /// What a core that sends the crew's controls says beside [`FEATURE`]: each session's halt, its crew's pause, its
@@ -81,10 +86,21 @@ pub fn allowed_tools() -> Vec<String> {
         .collect()
 }
 
+/// The bot tool names as the agent knows them, for Claude Code's `--allowedTools`: all but [`bots::ASKS`].
+fn allowed_bot_tools() -> impl Iterator<Item = String> {
+    bots::NAMES
+        .iter()
+        .filter(|name| !bots::ASKS.contains(name))
+        .map(|name| format!("mcp__{SERVER}__{name}"))
+}
+
 /// Codex's approval of each of [`tools::ASKS`]: the person decides each call.
-fn codex_asks() -> String {
+/// With the bot tools, [`bots::ASKS`] too.
+fn codex_asks(bots: bool) -> String {
+    let bot_asks: &[&str] = if bots { &bots::ASKS } else { &[] };
     let tools: Vec<_> = tools::ASKS
         .iter()
+        .chain(bot_asks)
         .map(|name| format!("{name}={{approval_mode=\"prompt\"}}"))
         .collect();
     format!("tools={{{}}}", tools.join(","))
@@ -95,7 +111,9 @@ fn codex_asks() -> String {
 pub enum AppToolAccess {
     #[default]
     Full,
-    SubsessionsOnly,
+    /// Everything but the Terminal tools: commands stay in the agent's own shell (Antigravity, #638). The app actions
+    /// stay, under the agent's own permission check.
+    NoTerminal,
     ReportOnly,
 }
 
@@ -103,9 +121,8 @@ impl AppToolAccess {
     fn restrict(self, tools: Toolsets) -> Toolsets {
         match self {
             Self::Full => tools,
-            Self::SubsessionsOnly => Toolsets {
+            Self::NoTerminal => Toolsets {
                 terminal: false,
-                app: false,
                 ..tools
             },
             Self::ReportOnly => Toolsets {
@@ -116,10 +133,17 @@ impl AppToolAccess {
     }
 }
 
-/// Whether a run gets the app actions: Claude Code, Codex and the Nexus agent do. The ACP agents (Cursor, Grok,
-/// OpenCode, Antigravity) wait until each one's permission rules are checked for the two tools.
+/// Whether a run gets the app actions: every agent Nexus hands its server to. Claude Code, Codex and the Nexus agent
+/// pre-allow both tools; of the ACP agents ([`AppTools::AcpHttp`]), OpenCode pre-allows them as its rules permit
+/// (`opencode_mcp::app_allows`), Antigravity grants `find_app_action` (`antigravity_grants`) and asks for
+/// `do_app_action` in its own permission mode, and Grok's own mode decides, as for its other app tools (it asks outside
+/// Auto). The policy gate in
+/// `do_app_action` holds for all. A sandboxed Antigravity run gets none ([`AppToolAccess::ReportOnly`]).
 fn grants_app_actions(tools: &AppTools) -> bool {
-    matches!(tools, AppTools::ClaudeOptions { .. } | AppTools::CodexOverride)
+    matches!(
+        tools,
+        AppTools::ClaudeOptions { .. } | AppTools::CodexOverride | AppTools::AcpHttp(_)
+    )
 }
 
 /// The tools available under this run's grant, as listed by the server.
@@ -137,6 +161,9 @@ pub(crate) fn definitions(
     }
     if toolsets.app {
         listed.extend(actions::definitions());
+    }
+    if toolsets.bots {
+        listed.extend(bots::definitions());
     }
     listed
 }
@@ -181,6 +208,9 @@ fn inject_tools(spawn: &mut Spawn, tools: AppTools, grant: &Grant, port: u16) ->
             if grant.toolsets.app {
                 allowed.extend(actions::NAMES.iter().map(|name| format!("mcp__{SERVER}__{name}")));
             }
+            if grant.toolsets.bots {
+                allowed.extend(allowed_bot_tools());
+            }
             spawn.args.push(format!("--allowedTools={}", allowed.join(",")));
             if grant.toolsets.terminal && disallow_native_shell {
                 // Exclusion, unlike pre-approval, removes the provider's native execution path.
@@ -203,7 +233,7 @@ fn inject_tools(spawn: &mut Spawn, tools: AppTools, grant: &Grant, port: u16) ->
                  startup_timeout_sec=10,default_tools_approval_mode=\"approve\",{}}}",
                 Value::from(url),
                 Value::from(TOKEN_VAR),
-                codex_asks(),
+                codex_asks(grant.toolsets.bots),
             );
             let at = spawn
                 .args
@@ -230,6 +260,8 @@ fn inject_tools(spawn: &mut Spawn, tools: AppTools, grant: &Grant, port: u16) ->
     if entry.is_none() {
         spawn.env.insert(TOKEN_VAR.into(), grant.token.clone());
     }
+    // On every route, ACP's too: a command the agent's own shell runs sends as its session.
+    spawn.env.insert(SEND_TOKEN_VAR.into(), grant.send_token.clone());
     // Each keeps its own value, or the other's when it has none, with the loopback added.
     let (upper, lower) = (spawn.env.get("NO_PROXY").cloned(), spawn.env.get("no_proxy").cloned());
     for (name, value) in [
@@ -387,9 +419,11 @@ impl Workbench {
             // The session the person talks to acts on the app, while its orchestration is on; a subsession reports
             // to it instead.
             app: summary.orchestration && summary.parent_thread_id.is_none() && grants_app_actions(&tools),
+            // Only an agent that asks the person per call gets them: create_bot and set_bots_policy always ask first.
+            bots: self.config().bots && grants_app_actions(&tools) && self.inner.host.bots_gateway().is_some(),
             ..Toolsets::default()
         });
-        if !toolsets.crew && !toolsets.report && !toolsets.terminal && !toolsets.app {
+        if !toolsets.crew && !toolsets.report && !toolsets.terminal && !toolsets.app && !toolsets.bots {
             return;
         }
         let notice = |text: String| {
@@ -468,6 +502,25 @@ impl Workbench {
         })
     }
 
+    /// Whether `token` is the send token of session `thread_id`'s current run ([`SEND_TOKEN_VAR`]).
+    pub(crate) fn run_send_token_is(&self, thread_id: &str, token: &str) -> bool {
+        !token.is_empty()
+            && self.live(thread_id).is_some_and(|live| {
+                live.state()
+                    .grant
+                    .as_ref()
+                    .is_some_and(|grant| grant.send_token_is(token))
+            })
+    }
+
+    /// The send token of session `thread_id`'s current run, for a terminal command its agent wrote. None when no run
+    /// holds a grant.
+    pub(crate) fn run_send_token(&self, thread_id: &str) -> Option<String> {
+        let live = self.live(thread_id)?;
+        let state = live.state();
+        state.grant.as_ref().map(|grant| grant.send_token.clone())
+    }
+
     /// The running session whose grant has `agent_id` and `token`, and that grant. Every run is looked at, each
     /// under its own lock, so a stopped or ended run (its grant cleared) is never found.
     pub(crate) fn grant_for(&self, agent_id: &str, token: &str) -> Option<(String, Grant)> {
@@ -526,9 +579,44 @@ mod tests {
             | tools::SUBSCRIBE
             | tools::EDIT_MESSAGE
             | tools::MESSAGE_STATUS
+            | tools::INBOX_SEND
+            | tools::INBOX_STATUS
+            | tools::INBOX_EDIT
+            | tools::INBOX_READ
             | tools::SCHEDULES => false,
             _ => panic!("{name}: say whether it writes what outlasts the crew"),
         }
+    }
+
+    #[test]
+    fn the_bot_tools_that_change_things_always_ask_the_person_and_need_their_toolset() {
+        let mut grant = grant();
+        grant.toolsets = Toolsets {
+            bots: true,
+            ..Toolsets::default()
+        };
+        let mut claude = spawn(&["-p"], &[]);
+        inject(&mut claude, SessionAgent::Claude, &grant, 1);
+        let allowed = claude
+            .args
+            .iter()
+            .find_map(|arg| arg.strip_prefix("--allowedTools="))
+            .expect("Claude Code's allowance");
+        assert!(allowed.split(',').any(|each| each == "mcp__nexus_app__list_bots"));
+        assert!(allowed.split(',').any(|each| each == "mcp__nexus_app__get_bots_policy"));
+        for asks in bots::ASKS {
+            assert!(!allowed.contains(asks), "{allowed}");
+        }
+        let mut codex = spawn(&["app-server"], &[]);
+        inject(&mut codex, SessionAgent::Codex, &grant, 1);
+        for asks in bots::ASKS {
+            assert!(codex.args[1].contains(&format!("{asks}={{approval_mode=\"prompt\"}}")));
+        }
+        let listed = definitions(grant.toolsets, false, crate::linked::SubsessionAgents::all());
+        let names: Vec<_> = listed.iter().filter_map(|tool| tool["name"].as_str()).collect();
+        assert_eq!(names, bots::NAMES);
+        let off = definitions(Toolsets::default(), false, crate::linked::SubsessionAgents::all());
+        assert!(off.is_empty());
     }
 
     #[test]
@@ -580,7 +668,9 @@ mod tests {
                 ),
                 "--allowedTools=mcp__nexus_app__start_session,mcp__nexus_app__message_session,\
                  mcp__nexus_app__wait_sessions,mcp__nexus_app__list_sessions,mcp__nexus_app__list_projects,mcp__nexus_app__stop_session,\
-                 mcp__nexus_app__handoff_session,mcp__nexus_app__archive_session,mcp__nexus_app__subscribe_session,mcp__nexus_app__edit_message,mcp__nexus_app__message_status,mcp__nexus_app__list_schedules"
+                 mcp__nexus_app__handoff_session,mcp__nexus_app__archive_session,mcp__nexus_app__subscribe_session,mcp__nexus_app__edit_message,mcp__nexus_app__message_status,\
+                 mcp__nexus_app__inbox_send,mcp__nexus_app__inbox_status,mcp__nexus_app__inbox_edit,mcp__nexus_app__inbox_read,\
+                 mcp__nexus_app__list_schedules"
                     .to_string(),
             ]
         );
@@ -695,11 +785,25 @@ mod tests {
     }
 
     #[test]
-    fn claude_codex_and_nexus_get_the_app_actions_and_acp_agents_wait() {
-        assert!(grants_app_actions(&harness(SessionAgent::Claude).app_tools()));
-        assert!(grants_app_actions(&harness(SessionAgent::Codex).app_tools()));
-        assert!(grants_app_actions(&harness(SessionAgent::Nexus).app_tools()));
+    fn every_agent_given_the_server_gets_the_app_actions() {
+        for agent in SessionAgent::ALL {
+            let tools = harness(agent).app_tools();
+            assert_eq!(grants_app_actions(&tools), tools.offered(), "{agent:?}");
+        }
+        assert!(grants_app_actions(&harness(SessionAgent::Antigravity).app_tools()));
         assert!(!grants_app_actions(&AppTools::NotOffered));
+        // Antigravity outside its sandbox keeps them without the Terminal tools; in it, it only reports.
+        let all = Toolsets {
+            crew: true,
+            report: true,
+            terminal: true,
+            app: true,
+            ..Toolsets::default()
+        };
+        let kept = AppToolAccess::NoTerminal.restrict(all);
+        assert!(kept.app && kept.crew && !kept.terminal);
+        let sandboxed = AppToolAccess::ReportOnly.restrict(all);
+        assert!(!sandboxed.app && sandboxed.report);
     }
 
     #[test]

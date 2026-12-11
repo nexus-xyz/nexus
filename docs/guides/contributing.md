@@ -33,7 +33,7 @@ The architecture check fails when `Workspace` grows.
 - Name the path once in `crates/nexus-client/src/`, in the module for its area.
   `crates/nexus-client/src/notifications.rs` shows the pattern: a constant or a function per route.
 - Test the path in a sibling `*_tests.rs`, as `crates/nexus-client/src/notifications_tests.rs` does.
-- In the desktop app, call it through `apps/desktop/src/gateway.rs` and the `Backend` trait, or from a page's context.
+- In the desktop app, call it through `crates/nexus-desktop-gateway/src/lib.rs` and the `Backend` trait, or from a page's context.
   Never write a `"/v1/` literal in the app.
 - Check the route in the [Gateway's HTTP contract](https://api.nexus.inc/v1/openapi.json) first.
 
@@ -53,13 +53,13 @@ The architecture check fails when `Workspace` grows.
 
 ## How state moves in the desktop app
 
-1. A view calls a method on the `Backend` (`apps/desktop/src/backend.rs`). The call returns at once.
-2. `apps/desktop/src/gateway.rs` runs the request through `nexus-client` on its own tokio runtime.
+1. A view calls a method on the `Backend` (`crates/nexus-desktop-gateway/src/backend.rs`). The call returns at once.
+2. `crates/nexus-desktop-gateway/src/lib.rs` runs the request through `nexus-client` on its own tokio runtime.
 3. The answer comes back as a `gateway::Event` on a channel. GPUI runs its own executor, so the two meet only there.
 4. The owner of that state updates it and notifies the smallest view that changed.
 
 Code sessions follow the same shape.
-`apps/desktop/src/code_run.rs` drives `nexus-workbench`, and its reports come back as `CodeEvent`s on a channel.
+`crates/nexus-desktop-sessions/src/code_run.rs` drives `nexus-workbench`, and its reports come back as `CodeEvent`s on a channel.
 Tests can put a fake behind `Backend`, so a view's test needs no network.
 
 The rules: one state has one owner, one-of-many state is an enum, and scoped state resets by replacing its owner.

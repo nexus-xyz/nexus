@@ -143,6 +143,7 @@ pub mod send_back;
 pub mod session_choice;
 pub mod session_name;
 pub mod session_notices;
+pub mod session_pulls;
 pub mod session_results;
 pub mod session_scope;
 pub mod session_share;
@@ -156,6 +157,7 @@ pub mod shell_pty;
 pub mod side_chat;
 pub mod snooze;
 pub mod source_host;
+mod start_timing;
 pub mod store;
 pub mod stream_snapshot;
 pub mod subagent;
@@ -220,6 +222,9 @@ pub(crate) struct SendContext<'a> {
     /// not for automated `queue` wakes such as the pull request watcher. Only it resets the watch notice budget.
     typed_by_person: bool,
     admitted_execution: Option<&'a AdmittedExecution>,
+    /// The inbox messages this message carries (`linked::inbox`): its `User` row names them, and they become delivered
+    /// in the transaction that logs it.
+    inbox_ids: Vec<i64>,
 }
 
 /// What a core that pins and archives projects (`wb_project_update`, [`Workbench::update_project`]) says in its
@@ -363,6 +368,10 @@ pub trait Host: Send + Sync + 'static {
         self.while_saved_provider_allowed(&mut || {})
     }
 
+    /// Gateway with the app's sign-in, for the bot tools ([`orchestra::bots`]). None, the default: no bot tools.
+    fn bots_gateway(&self) -> Option<nexus_client::Client> {
+        None
+    }
     /// Gateway's session routes, for a subsession that runs on a cloud machine ([`linked::cloud`]). None, the default:
     /// this host starts no cloud subsessions.
     fn cloud_sessions(&self) -> Option<Arc<dyn linked::cloud::CloudSessions>> {
@@ -392,6 +401,12 @@ pub trait Host: Send + Sync + 'static {
     }
     /// Records the workbench's tool credential for hosts that redact session output.
     fn remember_app_tool_credential(&self, _agent: SessionAgent, _credential: &str) {}
+    /// Runs an agent's window command ([`app_actions::window`]) in the window that shows the calling session, else in
+    /// the window focused last. Blocking: call it off the async workers. Refused with `ui_unavailable` when no window
+    /// is open; no window opens for it. The default has no windows.
+    fn window(&self, _call: app_actions::WindowCall) -> std::result::Result<serde_json::Value, linked::OrchError> {
+        Err(app_actions::window::unavailable())
+    }
     fn emit(&self, emit: Emit);
 }
 
@@ -528,6 +543,9 @@ pub struct Config {
     pub attachments: Option<PathBuf>,
     /// The limits on subsessions ([`linked`]): none by default ([`Limits::default`]).
     pub orchestration: Limits,
+    /// A session at work on an agent that takes steers gets a one-line nudge, with no message text, when another
+    /// session's message reaches its inbox (`linked::inbox`). Off by default.
+    pub inbox_nudge: bool,
     /// Whether a new session gets subsessions when its start does not say ([`Subsessions::on`]). The project's
     /// `orchestration` column is not read.
     pub subsessions: bool,
@@ -547,6 +565,8 @@ pub struct Config {
     pub wake_timing: wake::Timing,
     /// This host offers command PTYs through the session's authenticated app tools.
     pub terminal: bool,
+    /// The bot tools ([`orchestra::bots`]): `NEXUS_BOTS`, off by default, the switch Gateway serves bots behind.
+    pub bots: bool,
     /// How many watched commands can wake one session between messages from the person.
     pub watch_notice_limit: WatchNoticeLimit,
     /// Enables signed pairing invitations and native desktop-to-desktop control.
@@ -589,6 +609,7 @@ impl Default for Config {
             accounts: None,
             attachments: None,
             orchestration: Limits::default(),
+            inbox_nudge: false,
             subsessions: Subsessions::default().on,
             subsessions_first_start: Subsessions::default().first_start,
             cross_agent_off: Subsessions::default().cross_agent_off,
@@ -597,6 +618,7 @@ impl Default for Config {
             orchestra_timing: orchestra::Timing::default(),
             wake_timing: wake::Timing::default(),
             terminal: false,
+            bots: orchestra::bots::enabled_by_env(),
             watch_notice_limit: WatchNoticeLimit::default(),
             remote_pairing_preview: computer::remote_pairing_preview(),
             trigger_port: None,
@@ -2271,6 +2293,8 @@ impl Workbench {
             record.summary.listed_at = Some(now_ms());
             self.store().save_thread(&record)?;
         }
+        // Inbox messages that waited when Nexus closed go out now, with no new send (`linked::inbox`).
+        self.poke_all_inboxes();
         Ok(())
     }
 
@@ -2323,6 +2347,36 @@ impl Workbench {
             self.link_created(thread_id, created);
         }
         Ok(stored)
+    }
+
+    /// [`Workbench::append`] for writes that go together (`linked::inbox`): `write` runs in one store transaction and
+    /// returns the events it appended, in any session's log. They are emitted only once the transaction commits.
+    pub(crate) fn append_atomic<T>(&self, write: impl FnOnce(&Store) -> Result<(T, Vec<StoredEvent>)>) -> Result<T> {
+        let store = self.store();
+        let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
+        let (out, stored) = store.atomically(write)?;
+        for event in &stored {
+            if let Some(live) = lives.get(&event.thread_id) {
+                live.partial
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .event(&event.event);
+            }
+        }
+        drop(lives);
+        for event in &stored {
+            self.note_action(&event.thread_id, false, &event.event);
+            if self.shown(&event.thread_id) {
+                self.inner.host.emit(Emit::Event(event.clone()));
+            }
+        }
+        drop(store);
+        for event in &stored {
+            if let Some(fire) = hooks::fire_for(&event.thread_id, event) {
+                self.fire_hooks(fire);
+            }
+        }
+        Ok(out)
     }
 
     /// Saves the pull requests a finished shell command opened (created_pulls.rs), on another thread: an event may be
@@ -3275,6 +3329,7 @@ impl Workbench {
             .project(&new.project_id)?
             .ok_or_else(|| "That project is no longer open.".to_string())?;
         let id = id.unwrap_or_else(|| format!("t_{}", short_id()));
+        start_timing::name(&id);
         // A crew's lead starting it: one level below the lead.
         let depth = match &new.parent {
             Some(link) => self.record(&link.thread_id)?.summary.depth + 1,
@@ -3284,6 +3339,7 @@ impl Workbench {
             Some(wanted) if new.provider.is_none() => Some(self.make_worktree(&project, &id, &new.text, wanted).await?),
             _ => None,
         };
+        start_timing::mark("worktree");
         self.check_creation_admission(guard.as_ref()).await?;
         let now = now_ms();
         let record = ThreadRecord {
@@ -3371,6 +3427,7 @@ impl Workbench {
         }
         self.register_session_sync(&id, sync_identity.as_ref());
         self.inner.host.emit(Emit::Thread(Box::new(record.summary.clone())));
+        start_timing::mark("saved");
         let outcome = async {
             // A new worktree's setup script runs first: the first message waits for it, without holding this up.
             let admitted = self.check_creation_admission(guard.as_ref()).await?;
@@ -4580,6 +4637,7 @@ impl Workbench {
             creating,
             typed_by_person,
             admitted_execution,
+            inbox_ids,
         } = context;
         let _update_activity = UpdateActivity::begin(self)?;
         let text = text.trim_end();
@@ -4673,17 +4731,22 @@ impl Workbench {
                     text: batch.text.clone(),
                     images: vec![],
                     from: Some(batch.from.clone()),
+                    inbox_ids: vec![],
                 },
             )?;
         }
-        let user = self.append(
-            thread_id,
-            WbEvent::User {
-                text: text.into(),
-                images,
-                from,
-            },
-        )?;
+        let user = WbEvent::User {
+            text: text.into(),
+            images,
+            from,
+            inbox_ids,
+        };
+        // Inbox messages become delivered with the row that carries them, or stay pending (`linked::inbox`).
+        let user = if matches!(&user, WbEvent::User { inbox_ids, .. } if !inbox_ids.is_empty()) {
+            self.log_inbox_delivery(thread_id, user)?
+        } else {
+            self.append(thread_id, user)?
+        };
         if let Some(batch) = &batch {
             batch.logged(user.seq);
         }
@@ -4704,10 +4767,12 @@ impl Workbench {
         }
         // The worktree's setup script runs first (`setup`); the session may have changed while it ran.
         // Messages that waited leave in the order they came: each keeps its place until `start` has handed it over.
+        start_timing::mark("message");
         let (record, _in_line) = match self.wait_for_setup(thread_id).await {
             Some(place) => (self.record(thread_id)?, Some(place)),
             None => (record, None),
         };
+        start_timing::mark("setup");
         // Before the agent touches anything: what the folder looked like, for the first turn's diff. A session whose
         // agent ran before and has no refs was archived (that drops them): its folder now is a base for the next diff,
         // named apart (a letter after the number), and is never "before the first turn", which a fork would take for
@@ -4729,6 +4794,7 @@ impl Workbench {
             })
             .await;
         }
+        start_timing::mark("checkpoint");
         // Boxed: `start` is a large future, and every caller up to a phone's request would carry it inline.
         let started = Box::pin(self.start(record, say, user.seq, StartTurn::message(person), admitted_execution)).await;
         if started.is_ok()
@@ -4891,15 +4957,25 @@ impl Workbench {
             {
                 return Err(refusal.into());
             }
+            let first = state.turns.is_empty();
+            // A paused queue has no turn to steer into: a message joins the queue behind it (`queue_hold.rs`).
+            let steerable = !state.paused;
+            // The person's queue holds only the person's messages. Another session's waits in the inbox
+            // (`linked::inbox`), so no queue control of the person's can send, edit or reorder it.
+            let joins_turn = steerable && matches!(say, Some(Say::Steer { .. }));
+            if !first && !person && seq.is_some() && say.is_some() && !joins_turn {
+                debug_assert!(
+                    !matches!(say, Some(Say::User { .. })),
+                    "a message that is not the person's must not wait in their queue"
+                );
+                return Err(linked::inbox::NOT_QUEUED.into());
+            }
             state.last_activity = Instant::now();
             // The turn Claude Code owes after a background sub-agent ended is one it starts itself; a message's turn
             // takes in whatever it was to answer. A compaction has no `User` event: it is not a message. Nexus's notice
             // (`steer_notice`) has none either, but it is one.
             let message = seq.is_some() || matches!(say, Some(Say::Steer { .. }));
             state.owed = if message { 0 } else { state.owed.saturating_sub(1) };
-            let first = state.turns.is_empty();
-            // A paused queue has no turn to steer into: a message joins the queue behind it (`queue_hold.rs`).
-            let steerable = !state.paused;
             if first && person && seq.is_some() {
                 cleared_halt = self.person_turn_begins(thread_id);
             }
@@ -5269,11 +5345,22 @@ impl Workbench {
             if idle_result {
                 return Ok(false);
             }
-            if self
-                .begin_turn(&thread_id, &existing, true, Some((first.clone(), seq)), person)
-                .map_err(|error| self.not_taken(&thread_id, seq, error))?
-            {
+            // Another session's message never waits in the person's queue: it starts a turn only on an idle run, and
+            // otherwise stays in the inbox (`linked::inbox`).
+            let linked = turn == StartTurn::Linked;
+            let begun = if linked {
+                self.begin_idle_turn(&thread_id, &existing, first.clone(), seq)
+            } else {
+                self.begin_turn(&thread_id, &existing, true, Some((first.clone(), seq)), person)
+            };
+            if begun.map_err(|error| self.not_taken(&thread_id, seq, error))? {
                 return Ok(true);
+            }
+            if linked {
+                let state = existing.state();
+                if !state.done && state.stop.is_none() {
+                    return Err(linked::inbox::BUSY.into());
+                }
             }
         }
         // A linked session runs only in its own worktree, never in the project's folder.
@@ -5353,12 +5440,11 @@ impl Workbench {
         let config = self.config();
         let memory = match (agent_harness.instructions(), &config.memory) {
             (harness::Instructions::All { .. }, Some(store)) => {
-                let guidance = agent_harness.app_tools().offered().then(|| {
-                    nexus_agent_memory::tools::launch_guidance(
-                        mcp_servers::BUILTIN,
-                        record.summary.agent == SessionAgent::Claude,
-                    )
-                });
+                // On a cloud machine the store is a read-only copy, and the guidance says so.
+                let guidance = agent_harness
+                    .app_tools()
+                    .offered()
+                    .then(|| store.launch_guidance(mcp_servers::BUILTIN, record.summary.agent == SessionAgent::Claude));
                 match store.instructions_for(Path::new(&folder), guidance.as_deref(), memory_sharing) {
                     Ok(memory) if !memory.is_empty() => Some(memory),
                     Ok(_) => None,
@@ -5692,6 +5778,7 @@ impl Workbench {
             }
             Err(error) => return fail(self, UNSAVED.into(), Some(error)),
         }
+        start_timing::mark("prepare");
 
         // A stop that came in while the launch was being prepared wins over the launch failing: the session reads as
         // stopped either way, not as an error the person did not cause.
@@ -5751,6 +5838,7 @@ impl Workbench {
                 }
             }
         }
+        start_timing::mark("account");
         live.state().account_dir = request.account_dir.clone();
         let mut launch = match self.inner.host.launch(request).await {
             Ok(launch) => launch,
@@ -5762,6 +5850,7 @@ impl Workbench {
                 return fail(self, error, None);
             }
         };
+        start_timing::mark("launch");
         // OpenCode's limit on the project's own config (claude_trust.rs), over anything the host set.
         launch.spawn.env.extend(trust.env);
         let mut local_run = launch.local_run.take().map(|id| LocalRun {
@@ -5786,6 +5875,7 @@ impl Workbench {
             self.arm(&record, &live, &mut launch.spawn, &mut launch.session_mcp)
                 .await;
         }
+        start_timing::mark("arm");
         // OpenCode reads a mode's permission rules only as it starts (harness/opencode.rs).
         #[cfg(feature = "opencode")]
         if agent == SessionAgent::Opencode {
@@ -5893,6 +5983,7 @@ impl Workbench {
             self.end_unspawned(launch.nexus_session.clone()).await;
             return fail(self, error, None);
         }
+        start_timing::mark("payer check");
         if stopped(&live) {
             drop(local_run.take());
             return self
@@ -5943,6 +6034,7 @@ impl Workbench {
             tied_spawn::spawn_tied(&start)
         };
         drop(start);
+        start_timing::mark("spawn");
         let mut child = match spawned {
             Ok(child) => {
                 if live.saved_provider
@@ -7063,7 +7155,8 @@ impl Workbench {
         // An agent stopped before it was spawned read nothing: no turn was under way, every message is unanswered.
         let mid_turn = spawned && (!turns.is_empty() || cut_short);
         // The person's messages sent behind the turn under way: they show in the session but the agent never answered
-        // them. A linked session's are not theirs to send again.
+        // them. Only the person's wait there: another session's wait in the inbox, which keeps them for the next run.
+        // A run that never spawned may hold another session's turn first: that message is not the person's to resend.
         let unanswered = lined
             + turns
                 .iter()
@@ -8128,6 +8221,8 @@ impl Workbench {
     }
 
     fn on_archived(&self, summary: &ThreadSummary) {
+        // Messages waiting for it never go out: they expire, and their senders are told (`linked::inbox`).
+        self.expire_inbox_of(&summary.id);
         self.drop_checkpoints(summary);
         self.forget_transcripts(&summary.id);
         self.fire_hooks(hooks::Fire::plain(
@@ -8817,6 +8912,7 @@ mod tests {
                     text: "first".into(),
                     images: vec![],
                     from: None,
+                    inbox_ids: vec![],
                 },
             ),
             said(

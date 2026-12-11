@@ -12,8 +12,8 @@ mod server_shell;
 pub use run_once::TerminalEvent;
 pub use server_shell::{MachineShells, ServerTarget, ShellHost};
 
-use crate::workspace::glass::FloatingGround;
-use crate::workspace::menu_item_hover;
+use crate::ui::glass::FloatingGround;
+use crate::ui::menu::menu_item_hover;
 use std::cell::Cell;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};

@@ -43,6 +43,12 @@ pub trait Machine: Send + Sync + 'static {
     /// Whether the organization allows sessions on a person's own subscription (`agentSubscriptions`). False when
     /// it cannot be read.
     fn subscriptions_allowed(&self) -> BoxFuture<'static, bool>;
+    /// [`subscriptions_allowed`](Machine::subscriptions_allowed), or why the check failed: a rate limit or a failed
+    /// read is not the organization's answer. By default it never fails, and false reads as plans turned off.
+    fn subscriptions_check(&self) -> BoxFuture<'static, Result<bool>> {
+        let allowed = self.subscriptions_allowed();
+        Box::pin(async move { Ok(allowed.await) })
+    }
     /// The installed agent's own models ([`crate::agent_models::discover`]); None when discovery fails.
     fn discover_models(
         &self,
@@ -209,6 +215,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_session_start_answer",
     "wb_app_action_undo",
     "wb_app_action_answer",
+    "wb_app_action",
     "wb_project_setup_set",
     "wb_project_scripts",
     "wb_project_scripts_set",
@@ -288,6 +295,8 @@ pub const COMMANDS: &[&str] = &[
     "wb_settle_merged",
     "wb_check_failed",
     "wb_link_pull_request",
+    "wb_attach_pull_requests",
+    "wb_detach_pull_requests",
     "wb_voice_call",
     "wb_receipt",
 ];
@@ -685,6 +694,17 @@ struct SendArgs {
     /// ignores it, and the message joins the turn.
     #[serde(default)]
     queued: bool,
+}
+
+/// `wb_send_as_session`: `nexus sessions send` run by session `from`'s agent, with its run's send token
+/// ([`Workbench::send_as_session`]).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendAsSessionArgs {
+    pub from: String,
+    pub token: String,
+    pub thread_id: String,
+    pub text: String,
 }
 
 #[derive(Deserialize)]
@@ -1244,6 +1264,7 @@ impl Api {
                         .await,
                 )
             }
+            "wb_send_as_session" => json(self.send_as_session(args_of(name, args)?).await),
             "wb_attachment_chunk" => json(self.attachment_chunk(args_of(name, args)?).await),
             "wb_attachment_cancel" => {
                 #[derive(Deserialize)]
@@ -1325,6 +1346,23 @@ impl Api {
                 let wb = self.wb.clone();
                 // Blocking: an approved action may wait on the store or on git.
                 blocking(move || wb.answer_app_action(&a.thread_id, &a.request_id, a.approve)).await
+            }
+            "wb_app_action" => {
+                #[derive(Deserialize)]
+                struct Args {
+                    client: String,
+                    id: String,
+                    #[serde(default)]
+                    args: Value,
+                }
+                let a: Args = args_of(name, args)?;
+                let wb = self.wb.clone();
+                // Blocking: the store, or a wait on the window.
+                blocking(move || {
+                    wb.run_app_action_outside(&a.client, &a.id, &a.args)
+                        .map_err(|error| error.message)
+                })
+                .await
             }
             "wb_approve" => {
                 let a: ApproveArgs = args_of(name, args)?;
@@ -1415,7 +1453,7 @@ impl Api {
                         crate::driver::label(args.target.agent)
                     ));
                 }
-                if args.target.via == Via::Subscription && !self.machine.subscriptions_allowed().await {
+                if args.target.via == Via::Subscription && !self.machine.subscriptions_check().await? {
                     return Err("Your organization has subscription plans turned off.".into());
                 }
                 json(self.wb.switch_agent(&args.thread_id, args.target).await)
@@ -1461,6 +1499,21 @@ impl Api {
                 }
                 let a: Args = args_of(name, args)?;
                 json(self.wb.link_pull_request(&a.thread_id, &a.url))
+            }
+            // The session's agent attached or detached pull requests with its tools (`session_pulls.rs`).
+            "wb_attach_pull_requests" | "wb_detach_pull_requests" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Args {
+                    thread_id: String,
+                    urls: Vec<String>,
+                }
+                let a: Args = args_of(name, args)?;
+                if name == "wb_attach_pull_requests" {
+                    json(self.wb.attach_pull_requests(&a.thread_id, &a.urls))
+                } else {
+                    json(self.wb.detach_pull_requests(&a.thread_id, &a.urls))
+                }
             }
             // A voice call in the session ended: its card goes in the session's log (`voice_call.rs`).
             "wb_voice_call" => {
@@ -2002,7 +2055,26 @@ impl Api {
         )
         .await
     }
+    /// Makes the session, its start timed step by step into the service's log ([`crate::start_timing`]).
     async fn thread_create_guarded(
+        &self,
+        args: CreateArgs,
+        guard: Option<crate::CreationGuard>,
+        expected_scope: Option<&StartAuthority>,
+    ) -> Result<ThreadSummary> {
+        let timing = crate::start_timing::Timing::new();
+        let created = timing
+            .clone()
+            // Boxed: the steps future is large, and inline it overflowed the stack of the CLI's phone-session tests.
+            .scope(Box::pin(self.thread_create_steps(args, guard, expected_scope)))
+            .await;
+        if created.is_err() {
+            timing.failed();
+        }
+        created
+    }
+
+    async fn thread_create_steps(
         &self,
         mut args: CreateArgs,
         guard: Option<crate::CreationGuard>,
@@ -2029,6 +2101,7 @@ impl Api {
         let (text, folder) = self
             .prepare_files(id.as_deref().unwrap_or_default(), &args.text, files)
             .await?;
+        crate::start_timing::mark("files");
         let created = self.thread_create_with(args, text, guard, expected_scope).await;
         // A session that never started has no use for them; one that did may be retried with the same id, which
         // saves its files again.
@@ -2064,6 +2137,7 @@ impl Api {
         } else {
             self.mention_context(PathBuf::from(project.path), &args.text).await
         };
+        crate::start_timing::mark("mentions");
         // A review names only the pull request's number: its URL and the branch it targets come from the GitHub CLI.
         let review = match args
             .worktree
@@ -2090,6 +2164,7 @@ impl Api {
             }
             None => None,
         };
+        crate::start_timing::mark("pull request");
         let new = NewThread {
             project_id: args.project_id,
             agent: parse(&args.agent, SessionAgent::parse, "agent")?,
@@ -2492,6 +2567,17 @@ impl Api {
         files: Vec<FileInput>,
     ) -> Result<()> {
         self.send_files_as(thread_id, text, images, files, false).await
+    }
+
+    /// `nexus sessions send` from inside session `from`: the message goes to the target's inbox as that session's
+    /// ([`Workbench::send_as_session`]). Its `message_id` and `status`, as `inbox_send` gives them.
+    pub async fn send_as_session(&self, args: SendAsSessionArgs) -> Result<serde_json::Value> {
+        let sent = self
+            .wb
+            .send_as_session(&args.from, &args.token, &args.thread_id, &args.text, None)
+            .await
+            .map_err(|error| error.message)?;
+        Ok(serde_json::json!({"messageId": sent.message_id, "status": sent.inbox_state()}))
     }
 
     /// [`Api::send_files`], `queued`: the message waits for the running turn to end, editable and cancellable, rather

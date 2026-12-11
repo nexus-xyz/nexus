@@ -13,11 +13,11 @@ const MAX_LISTED: usize = 200;
 /// The longest snooze, in minutes: 30 days.
 const MAX_SNOOZE_MINUTES: i64 = 30 * 24 * 60;
 
-fn bad(message: impl Into<String>) -> OrchError {
+pub(super) fn bad(message: impl Into<String>) -> OrchError {
     OrchError::new(OrchCode::BadInput, message)
 }
 
-fn ids_schema(what: &str) -> Value {
+pub(super) fn ids_schema(what: &str) -> Value {
     json!({"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": MAX_ITEMS, "description": what})
 }
 
@@ -71,7 +71,7 @@ pub(super) fn project_pin_args() -> Value {
 }
 
 /// The ids under `key`: one to [`MAX_ITEMS`] strings, each once, in their order.
-fn ids(args: &Map<String, Value>, key: &str) -> Result<Vec<String>, OrchError> {
+pub(super) fn ids(args: &Map<String, Value>, key: &str) -> Result<Vec<String>, OrchError> {
     let Some(Value::Array(values)) = args.get(key) else {
         return Err(bad(format!("{key} is a list of ids.")));
     };
@@ -90,7 +90,7 @@ fn ids(args: &Map<String, Value>, key: &str) -> Result<Vec<String>, OrchError> {
     Ok(ids)
 }
 
-fn flag(args: &Map<String, Value>, key: &str, default: bool) -> Result<bool, OrchError> {
+pub(super) fn flag(args: &Map<String, Value>, key: &str, default: bool) -> Result<bool, OrchError> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(default),
         Some(Value::Bool(value)) => Ok(*value),
@@ -98,7 +98,7 @@ fn flag(args: &Map<String, Value>, key: &str, default: bool) -> Result<bool, Orc
     }
 }
 
-fn text<'a>(args: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>, OrchError> {
+pub(super) fn text<'a>(args: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>, OrchError> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(value)) => Ok(Some(value)),
