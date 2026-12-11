@@ -1,4 +1,4 @@
-//! Workbench schedules become local bots' triggers (ENG-31910), behind `NEXUS_BOTS` and its own opt-in,
+//! Workbench schedules become local bots' triggers, behind `NEXUS_BOTS` and its own opt-in,
 //! `NEXUS_BOTS_MOVE_SCHEDULES` ([`enabled_by_env`]), both off by default.
 //!
 //! Each schedule becomes one personal bot that runs `local` (on this computer, through the app), with one trigger.
