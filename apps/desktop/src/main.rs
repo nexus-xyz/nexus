@@ -10,14 +10,14 @@
 mod activity;
 pub(crate) use nexus_desktop_agents as agents;
 // Voice mode (`crates/nexus-desktop-voice`), at its old `crate::voice` path.
+pub(crate) use nexus_desktop_sessions::app_socket;
 pub(crate) use nexus_desktop_voice as voice;
-mod app_socket;
 // The Mac chat bar (`crates/nexus-desktop-chat-bar`), at its old `crate::chat_bar` path.
 pub(crate) use nexus_desktop_chat_bar as chat_bar;
-mod cloud;
-mod code;
-mod code_media;
-mod code_run;
+pub(crate) use nexus_desktop_sessions::cloud;
+pub(crate) use nexus_desktop_sessions::code;
+pub(crate) use nexus_desktop_sessions::code_media;
+pub(crate) use nexus_desktop_sessions::code_run;
 // The command tray (`crates/nexus-desktop-command-tray`), at its old `crate::command_tray` path.
 pub(crate) use nexus_desktop_command_tray as command_tray;
 mod editor_choice;
@@ -25,20 +25,20 @@ pub(crate) use gateway::backend;
 pub(crate) use nexus_desktop_gateway as gateway;
 // The keep-awake worker (`crates/nexus-desktop-keep-awake`), at its old `crate::keep_awake` path.
 pub(crate) use nexus_desktop_keep_awake as keep_awake;
-mod machines;
+pub(crate) use nexus_desktop_sessions::machines;
 mod onboarding;
-mod outside;
+pub(crate) use nexus_desktop_sessions::outside;
 mod pages;
 mod panel;
 mod path_notices;
-mod pr_watch;
+pub(crate) use nexus_desktop_sessions::pr_watch;
 mod prefs;
-mod pull_page;
+pub(crate) use nexus_desktop_sessions::pull_page;
 mod record;
 // Rich Markdown in a web view (`crates/nexus-desktop-rich-text`), at its old `crate::rich_text` path.
 pub(crate) use nexus_desktop_rich_text as rich_text;
 mod selection;
-mod service;
+pub(crate) use nexus_desktop_sessions::service;
 // Setup lines (`crates/nexus-desktop-setup`), at their old `crate::setup` path.
 pub(crate) use nexus_desktop_setup as setup;
 mod side;

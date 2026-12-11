@@ -21,9 +21,10 @@ path = "src/helper.rs"
 [features]
 # Offer Grok on the person's subscription.
 default = ["grok"]
-grok = ["nexus-workbench/grok", "nexus-desktop-agents/grok", "nexus-desktop-setup/grok", "nexus-desktop-models/grok"]
+grok = ["nexus-desktop-sessions/grok", "nexus-workbench/grok", "nexus-desktop-agents/grok", "nexus-desktop-setup/grok", "nexus-desktop-models/grok"]
 
 [dependencies]
+nexus-desktop-sessions = { path = "../../crates/nexus-desktop-sessions" }
 nexus-credentials.workspace = true
 keyring = "=4.2.0"
 # `mcp`: the built-in Nexus MCP server Code sessions get (`crates/nexus-desktop-services/src/mcp.rs`).
@@ -160,6 +161,7 @@ tempfile = "=3.27.0"
 
 # The cloud machines' tests (`src/cloud/tests.rs`): the cloud provider's API and Gateway's `/v1/cloud/machines` in memory.
 [dev-dependencies]
+nexus-desktop-sessions = { path = "../../crates/nexus-desktop-sessions", features = ["test-support"] }
 # The ui crate without reads of this machine's settings, as in its own tests (`frost.rs`).
 nexus-desktop-ui = { path = "../../crates/nexus-desktop-ui", features = ["test-support"] }
 # Stand-in folders, settings and OS calls in the app's tests, as in the crate's own (`paths.rs`).
