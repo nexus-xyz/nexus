@@ -350,6 +350,10 @@ impl SearchPalette {
             Go::ToggleSidebar => Some(toggle_keys.to_string()),
             // The catalog names the shortcut; the keys are the person's (`key_bindings`).
             Go::App(id) => app_keys(id),
+            // With the bottom panel on, ⇧⌃` maximizes it instead.
+            Go::Workbench(Command::NewTerminal) if !crate::services::config::bottom_panel_enabled() => {
+                Some("Ctrl Shift `".to_string())
+            }
             Go::Workbench(Command::Maximize) => Some("Ctrl Shift Enter".to_string()),
             _ => None,
         };

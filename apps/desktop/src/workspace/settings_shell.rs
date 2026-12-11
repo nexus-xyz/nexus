@@ -11,6 +11,7 @@
 //! Keys: Ctrl+, (⌘, on macOS) opens Settings, with the keys in the search field. In the nav, ↑ and ↓ move, Enter opens and / goes to search. In search,
 //! ↑ and ↓ pick a result, Enter opens it and Esc clears the search. Another Esc returns to the app.
 
+use crate::pages::PageExt as _;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};

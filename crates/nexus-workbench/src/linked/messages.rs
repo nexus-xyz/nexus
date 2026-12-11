@@ -477,7 +477,7 @@ impl Workbench {
                 .collect()
         };
         for root in paused {
-            self.emit_tree(&root);
+            self.show_result_resume_pause(&root);
         }
         Ok(seq)
     }

@@ -210,26 +210,62 @@ pub(super) fn drawn<'a>(
         .unzip()
 }
 
-/// Rows drawn in tree order, each with its depth, as nested lists: a row's children hang under it behind a thin line
-/// (`.wb-linked-threads`).
-pub(super) fn nest(rows: Vec<(AnyElement, usize)>, palette: Palette) -> Vec<AnyElement> {
-    level(&mut rows.into_iter().peekable(), 0, palette)
+/// For each row of a tree (its id and depth, in tree order), how far it is in sight while parents fold
+/// (`Sidebar::parent_unfolded`): the product of how far each parent above it is unfolded. A row under no moving fold
+/// is 1; the sidebar scales its height by this, so a project or a section around a folding parent shrinks with it.
+pub(super) fn openness(rows: &[(&str, usize)], unfolded: impl Fn(&str) -> f32) -> Vec<f32> {
+    // The rows above the current one that it sits under, nearest last, each with how far the rows under it show.
+    let mut above: Vec<(usize, f32)> = Vec::new();
+    rows.iter()
+        .map(|(id, depth)| {
+            while above.last().is_some_and(|(at, _)| at >= depth) {
+                above.pop();
+            }
+            let open = above.last().map_or(1., |(_, under)| *under);
+            above.push((*depth, open * unfolded(id)));
+            open
+        })
+        .collect()
 }
 
+/// What [`nest`] needs of a drawn row: its own height, and how far its subsessions are unfolded (1 at rest open).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Nested {
+    pub height: f32,
+    pub unfolded: f32,
+}
+
+/// Rows drawn in tree order, each with its depth, as nested lists: a row's children hang under it behind a thin line
+/// (`.wb-linked-threads`). A parent's children fold as one box: its height and opacity follow how far they are
+/// unfolded, so the rows slide under the parent's row and the line shortens with them.
+pub(super) fn nest(rows: Vec<(AnyElement, usize, Nested)>, palette: Palette) -> Vec<AnyElement> {
+    level(&mut rows.into_iter().peekable(), 0, palette)
+        .into_iter()
+        .map(|(row, _)| row)
+        .collect()
+}
+
+/// The rows of one level, each with the height it takes now, its children included.
 fn level(
-    rows: &mut Peekable<impl Iterator<Item = (AnyElement, usize)>>,
+    rows: &mut Peekable<impl Iterator<Item = (AnyElement, usize, Nested)>>,
     depth: usize,
     palette: Palette,
-) -> Vec<AnyElement> {
+) -> Vec<(AnyElement, f32)> {
     let mut drawn = Vec::new();
-    while let Some((row, _)) = rows.next_if(|(_, at)| *at >= depth) {
-        let next = rows.peek().map(|(_, at)| *at).filter(|at| *at > depth);
+    while let Some((row, _, nested)) = rows.next_if(|(_, at, _)| *at >= depth) {
+        let next = rows.peek().map(|(_, at, _)| *at).filter(|at| *at > depth);
         drawn.push(match next {
             Some(next) => {
-                let children = level(rows, next, palette);
-                v_flex().child(row).child(linked(children, palette)).into_any_element()
+                let (children, heights): (Vec<AnyElement>, Vec<f32>) = level(rows, next, palette).into_iter().unzip();
+                let full: f32 = heights.iter().sum();
+                let shown = full * nested.unfolded;
+                let block = v_flex()
+                    .child(row)
+                    .child(linked(children, full, nested.unfolded, palette))
+                    .into_any_element();
+                (block, nested.height + shown)
             }
-            None => row,
+            None => (row, nested.height),
         });
     }
     drawn
@@ -237,13 +273,20 @@ fn level(
 
 /// A level of linked sessions: the Nexus app's 13px in, 8px padding and its edge line, less the 4px this sidebar's
 /// rows sit further left. Each child joins the line with a short tick at its row's middle, so the eye follows who
-/// started whom.
-fn linked(children: Vec<AnyElement>, palette: Palette) -> impl IntoElement {
+/// started whom. While it folds (`unfolded` under 1) it is `full` times `unfolded` high, clipped and faded.
+fn linked(children: Vec<AnyElement>, full: f32, unfolded: f32, palette: Palette) -> impl IntoElement {
     v_flex()
         .ml(px(9.))
         .pl(px(8.))
         .border_l_1()
         .border_color(palette.border)
+        .when(unfolded < 1., |level| {
+            level
+                .flex_none()
+                .h(px(full * unfolded))
+                .opacity(unfolded)
+                .overflow_hidden()
+        })
         .children(children.into_iter().map(|child| {
             div()
                 .relative()
@@ -347,6 +390,63 @@ mod tests {
             (1, false),
         ];
         assert_eq!(super::unfolded(&rows), [true, false, false, true, true, false, true]);
+    }
+
+    #[test]
+    fn a_folding_parent_scales_every_row_under_it_and_nothing_after_it() {
+        // lead (half folded) > (child (half folded) > grandchild), sibling; then a lone session.
+        let rows = [
+            ("lead", 0),
+            ("child", 1),
+            ("grandchild", 2),
+            ("sibling", 1),
+            ("alone", 0),
+        ];
+        let unfolded = |id: &str| match id {
+            "lead" | "child" => 0.5,
+            _ => 1.,
+        };
+        assert_eq!(super::openness(&rows, unfolded), [1., 0.5, 0.25, 0.5, 1.]);
+        // At rest every row is whole.
+        assert_eq!(super::openness(&rows, |_| 1.), [1.; 5]);
+        assert!(super::openness(&[], |_| 0.).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn a_folding_level_takes_the_height_the_sidebar_counts_for_it(cx: &mut gpui_kit::TestAppContext) {
+        // The block `nest` draws is as tall as the rows `openness` counts, so a project around it fits it.
+        cx.update(|_| {
+            use gpui_kit::IntoElement as _;
+            let rows = [("lead", 0), ("child", 1), ("grandchild", 2), ("sibling", 1)];
+            let unfolded = |id: &str| if id == "lead" { 0.4 } else { 1. };
+            let heights = [32., 48., 32., 32.];
+            let counted: f32 = super::openness(&rows, unfolded)
+                .iter()
+                .zip(heights)
+                .map(|(open, height)| open * height)
+                .sum();
+            let drawn = super::level(
+                &mut rows
+                    .iter()
+                    .zip(heights)
+                    .map(|((id, depth), height)| {
+                        let nested = super::Nested {
+                            height,
+                            unfolded: unfolded(id),
+                        };
+                        (gpui_kit::div().into_any_element(), *depth, nested)
+                    })
+                    .peekable(),
+                0,
+                crate::palette::Palette::for_choice(
+                    crate::palette::ThemeChoice::Dark,
+                    gpui_kit::WindowAppearance::Dark,
+                ),
+            );
+            assert_eq!(drawn.len(), 1);
+            assert!((drawn[0].1 - counted).abs() < 1e-4, "{} != {counted}", drawn[0].1);
+            assert!((counted - (32. + 0.4 * 112.)).abs() < 1e-4);
+        });
     }
 
     #[test]

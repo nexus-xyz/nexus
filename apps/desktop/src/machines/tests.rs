@@ -30,6 +30,8 @@ pub(crate) struct Host {
     pub(crate) project_setup: Option<String>,
     /// The app's hand-offs it took: `host_mcp_servers` and `host_app_reply`, with their arguments.
     pub(crate) handed: Vec<(String, Value)>,
+    /// The notes' copies `host_memory` took, each with how many sessions the host had when it came.
+    pub(crate) memory: Vec<(Value, usize)>,
     events: Vec<Value>,
     /// The connected client's push channel.
     client: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
@@ -263,6 +265,11 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
         }
         "host_mcp_servers" | "host_app_reply" => {
             host.handed.push((call.to_string(), args.clone()));
+            Ok(Value::Null)
+        }
+        nexus_workbench::provision::MEMORY_CALL => {
+            let sessions = host.threads.len();
+            host.memory.push((args.clone(), sessions));
             Ok(Value::Null)
         }
         other => Err(format!("{other} is not served here")),

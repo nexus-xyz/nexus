@@ -90,7 +90,7 @@ fn built(var: &str) -> PathBuf {
 }
 
 /// Gateway's stand-in on a loopback port: every call answered with the same small JSON, except the agent session
-/// token route, which it does not have. Its address.
+/// token route and the agent's tools key route, which it does not have. Its address.
 fn gateway() -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
     let url = format!("http://{}", listener.local_addr().expect("its address"));
@@ -101,7 +101,9 @@ fn gateway() -> String {
             let read = stream.read(&mut buffer).unwrap_or(0);
             let request = String::from_utf8_lossy(&buffer[..read]);
             let line = request.lines().next().unwrap_or_default();
-            let (status, body) = if line.starts_with("POST /v1/agents/sessions/") && line.contains("/token ") {
+            let not_offered = (line.starts_with("POST /v1/agents/sessions/") && line.contains("/token "))
+                || line.starts_with("POST /v1/agents/tools-token ");
+            let (status, body) = if not_offered {
                 (
                     "404 Not Found",
                     r#"{"error":{"message":"no such endpoint","code":"not_found"}}"#,

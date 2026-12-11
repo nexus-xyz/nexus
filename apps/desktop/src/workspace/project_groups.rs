@@ -37,13 +37,7 @@ impl Home {
     }
 }
 
-/// A project the person made with a name and no folder.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PlainProject {
-    pub id: String,
-    pub name: String,
-    pub created_ms: i64,
-}
+pub use crate::models::plain_project::PlainProject;
 
 /// A section the person made in the sidebar (Claude's "New section"): a name, over the projects, that holds the
 /// sessions they move in, from any project. It is this person's and this computer's alone: it is kept here with the

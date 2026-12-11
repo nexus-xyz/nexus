@@ -137,7 +137,7 @@ pub(super) fn start(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Wo
         return;
     };
     let speaker = gateway.voice();
-    let senses: Rc<dyn crate::voice::pane::Senses> = Rc::new(crate::voice::BackendSenses(gateway));
+    let senses: Rc<dyn crate::voice::pane::Senses> = Rc::new(gateway);
     start_with(ws, senses, speaker, window, cx);
 }
 

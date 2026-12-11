@@ -14,9 +14,12 @@
 //! - `crash`: exits with code 3 at once.
 //! - `orphan`: starts a process that outlives it (`sleep 30`, its pid in `orphan.pid` in its folder), then exits with
 //!   code 3; with `holdout`, that process keeps the agent's output open, as a shell it started can; with `detach`
-//!   too, it also leaves the agent's process group (as a process that called `setsid` does), out of the stop's reach.
+//!   too, it also leaves the agent's process group (as a process that called `setsid` does), out of the group's reach;
+//!   its run's mark (`NEXUS_RUN`) still ends it.
 //! - `keepchild`: starts a process that lives as long as it does, as an MCP server or a background shell would
-//!   (`sleep 600`, in its process group), and writes its own pid and that process's to `keepchild.pids` in its folder.
+//!   (`sleep 600`, in its process group), and writes its own pid and that process's to `keepchild.pids` in its folder;
+//!   with `detach`, that process leads a process group of its own (as Codex starts MCP servers), and with `session`
+//!   a session of its own (`setsid`, as OpenCode does).
 //! - `env`: says where its model calls go (`ANTHROPIC_BASE_URL`).
 //! - `tokens`: says whether `CLAUDE_CODE_OAUTH_TOKEN` and `GH_TOKEN` are set in its environment, never their values.
 //! - `bgtask`: reports background work as Claude Code 2.1.287 does: a shell that ends by itself and a sub-agent that is
@@ -657,14 +660,26 @@ fn main() {
                     std::process::exit(3);
                 }
                 if text.contains("keepchild") {
+                    // With `session`, the child leads a session of its own (as OpenCode starts an MCP server);
+                    // with `detach`, a process group of its own (as Codex does).
+                    let session = text.contains("session");
                     // A test stand-in, never shipped: it needs no console rule (clippy.toml).
                     #[allow(clippy::disallowed_methods)]
-                    let spawned = std::process::Command::new("sleep")
+                    let mut command = std::process::Command::new(if session { "setsid" } else { "sleep" });
+                    if session {
+                        command.arg("sleep");
+                    }
+                    command
                         .arg("600")
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .spawn();
+                        .stderr(std::process::Stdio::null());
+                    #[cfg(unix)]
+                    if text.contains("detach") {
+                        use std::os::unix::process::CommandExt;
+                        command.process_group(0);
+                    }
+                    let spawned = command.spawn();
                     if let Ok(child) = spawned {
                         let pids = format!("{} {}", std::process::id(), child.id());
                         let _ = std::fs::write("keepchild.pids", pids);

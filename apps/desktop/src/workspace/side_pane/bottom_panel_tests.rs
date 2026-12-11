@@ -1,4 +1,5 @@
-//! Headless: the bottom panel's transitions on the New session screen, with view-test shells and no shell processes.
+//! Headless: the bottom panel's transitions on the New session screen, with its flag on, view-test shells and no shell
+//! processes.
 //! Its layout file is under the test process's own folder (`paths::test_root`).
 use super::bottom_layout::{Layout, Show};
 use super::*;
@@ -31,6 +32,7 @@ fn screen(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext
         workspace.view = View::NewCode;
         workspace.code_form.project = None;
         workspace.side.terminal_factory = TerminalSet::for_view_test;
+        workspace.side.bottom_beta = true;
         workspace
     });
     cx.update(|_, cx| {

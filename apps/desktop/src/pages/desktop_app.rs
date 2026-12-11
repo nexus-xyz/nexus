@@ -56,6 +56,7 @@ fn page(ctx: DeviceCtx, panel: bool, cx: &mut App) -> Entity<DesktopAppPage> {
             recording: None,
             listening: Slot::Panel,
             channel_menu: false,
+            footer_menu: false,
             _changed: None,
         };
         // A choice saved elsewhere (an agent's `setting.set`, the Keep awake page) shows here at once.
@@ -165,6 +166,8 @@ enum Choice {
     ArchiveMerged,
     /// "Chat bar" (`chat_bar.rs`, macOS). On by default.
     ChatBar,
+    /// "Made with Nexus footer" (a menu, saved by `pr_footer_row`): only marks a save in progress.
+    PrFooter,
 }
 
 impl Choice {
@@ -177,6 +180,7 @@ impl Choice {
             Choice::KeepAwake => settings.keep_awake.unwrap_or(true),
             Choice::ArchiveMerged => settings.archives_merged(),
             Choice::ChatBar => settings.opens_chat_bar(),
+            Choice::PrFooter => false,
         }
     }
 
@@ -199,6 +203,7 @@ impl Choice {
             Choice::KeepAwake => settings.keep_awake = Some(on),
             Choice::ArchiveMerged => settings.archive_merged = Some(on),
             Choice::ChatBar => settings.chat_bar = Some(on),
+            Choice::PrFooter => {}
         }
     }
 }
@@ -227,6 +232,8 @@ struct DesktopAppPage {
     listening: Slot,
     /// The update channel's menu is open.
     channel_menu: bool,
+    /// The pull request footer's menu is open.
+    footer_menu: bool,
     /// Follows `desktop_settings::Changed` while the page is open.
     _changed: Option<Subscription>,
 }
@@ -474,6 +481,80 @@ impl DesktopAppPage {
             ))
         });
         Some((picked.lines(&installed).join("\n"), control.into_any_element()))
+    }
+
+    /// "Made with Nexus footer on pull requests": Off, Own repos or Always (`Settings::pr_footer`), as a menu.
+    fn pr_footer_row(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        use nexus_desktop_core::settings::PrFooterMode;
+        let label = |mode: PrFooterMode| match mode {
+            PrFooterMode::Off => "Off",
+            PrFooterMode::OwnRepos => "My repositories",
+            PrFooterMode::Always => "Always",
+        };
+        let picked = self.settings.pr_footer.unwrap_or_default();
+        let locked = !self.loaded || !crate::desktop_settings::writable() || self.saving.is_some();
+        let open = self.footer_menu && !locked;
+        let mut button = row::select_button("app-pr-footer", "", label(picked), open, palette);
+        if locked {
+            return ui::setting_row(
+                "Made with Nexus footer on pull requests",
+                "Adds a Made with Nexus line to pull requests Nexus opens. Never on repositories you don't own, unless Always.",
+                button.into_any_element(),
+                palette,
+            );
+        }
+        button = button.menu_trigger(
+            open,
+            cx,
+            |this: &Self| this.footer_menu,
+            |this, _, cx| {
+                this.footer_menu = !this.footer_menu;
+                cx.notify();
+            },
+        );
+        let items = [PrFooterMode::Off, PrFooterMode::OwnRepos, PrFooterMode::Always].map(|mode| {
+            let id = SharedString::from(format!("app-pr-footer-{mode:?}"));
+            row::menu_item(id, label(mode), picked == mode, 0, palette).on_click(cx.listener(move |this, _, _, cx| {
+                this.footer_menu = false;
+                if picked != mode && this.saving.is_none() {
+                    this.saving = Some(Choice::PrFooter);
+                    this.error = None;
+                    save_settings(
+                        &this.ctx,
+                        cx,
+                        move |settings| {
+                            settings.pr_footer = Some(mode);
+                            Ok(())
+                        },
+                        |this, saved, _| {
+                            this.saving = None;
+                            match saved {
+                                Ok((settings, ())) => this.settings = settings,
+                                Err(error) => this.error = Some(error.into()),
+                            }
+                        },
+                    );
+                }
+                cx.notify();
+            }))
+        });
+        let control = div().relative().child(button).when(open, |anchor| {
+            anchor.child(row::popover(
+                v_flex()
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.footer_menu = false;
+                        cx.notify();
+                    }))
+                    .children(items),
+                palette,
+            ))
+        });
+        ui::setting_row(
+            "Made with Nexus footer on pull requests",
+            "Adds a Made with Nexus line to pull requests Nexus opens. Never on repositories you don't own, unless Always.",
+            control.into_any_element(),
+            palette,
+        )
     }
 
     /// The page's first card: this build, its version and its updates in one row.
@@ -1070,6 +1151,7 @@ impl Render for DesktopAppPage {
                         .field("commit-co-author", self.co_author.clone(), None, cx)
                         .into_any_element(),
                 ),
+                Some(self.pr_footer_row(palette, cx).into_any_element()),
                 Some(self.keep_awake_row(palette, cx).into_any_element()),
                 Some(
                     ui::setting_row(

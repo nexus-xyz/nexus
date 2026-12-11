@@ -185,6 +185,9 @@ pub(super) struct Sidebar {
     /// Parent sessions whose subsessions the person folded under the parent's row, by the parent's id, kept as
     /// `folded_projects` is (`session_tree::drawn`).
     pub(super) folded_parents: std::collections::HashSet<String>,
+    /// Each parent's subsessions folding under its row or unfolding, over `motion::COLLAPSE` as its caret turns
+    /// (`session_tree::nest`).
+    pub(super) parent_fold_motion: std::collections::HashMap<String, super::folder_motion::Transition>,
     pub(super) project_hover_motion: std::collections::HashMap<String, super::folder_motion::Transition>,
     pub(super) project_fold_motion: std::collections::HashMap<String, super::folder_motion::Transition>,
     /// Deleted sessions' rows leaving the sidebar, or coming back when the delete failed (`row_exit.rs`).
@@ -239,6 +242,7 @@ impl Sidebar {
             folded_sections: Default::default(),
             section_fold_motion: Default::default(),
             folded_parents: Default::default(),
+            parent_fold_motion: Default::default(),
             project_hover_motion: Default::default(),
             project_fold_motion: Default::default(),
             row_exits: Default::default(),
@@ -312,12 +316,50 @@ impl Sidebar {
         cx.notify();
     }
 
-    /// The caret on a parent's row: fold its subsessions under it, or show them again.
+    /// The caret on a parent's row: fold its subsessions under it, or show them again. They fold over
+    /// `motion::COLLAPSE` on the ease-out curve, as the caret turns (`disclosure`) and as a group folds; under less
+    /// motion they go or come at once.
     pub(super) fn toggle_parent_fold(&mut self, id: &str, cx: &mut Context<Sidebar>) {
-        if !self.folded_parents.remove(id) {
+        let open = self.folded_parents.remove(id);
+        if !open {
             self.folded_parents.insert(id.to_string());
         }
+        let target = if open { 1. } else { 0. };
+        let fold = self
+            .parent_fold_motion
+            .entry(id.to_string())
+            .or_insert_with(|| super::folder_motion::Transition::settled(1. - target));
+        if cx.reduce_motion() {
+            *fold = super::folder_motion::Transition::settled(target);
+        } else {
+            fold.retarget(target, motion::COLLAPSE);
+        }
         cx.notify();
+    }
+
+    /// The parents whose subsessions are out of sight (`session_tree::drawn`): folded, and done folding. One still
+    /// folding keeps its rows until its motion ends.
+    pub(super) fn parents_out_of_sight(&self) -> std::collections::HashSet<String> {
+        self.folded_parents
+            .iter()
+            .filter(|id| !self.parent_fold_motion.get(*id).is_some_and(|fold| fold.visible()))
+            .cloned()
+            .collect()
+    }
+
+    /// How far parent `id`'s subsessions are unfolded now: 1 open, 0 folded away.
+    pub(super) fn parent_unfolded(&self, id: &str) -> f32 {
+        self.parent_fold_motion
+            .get(id)
+            .map_or(if self.folded_parents.contains(id) { 0. } else { 1. }, |fold| {
+                fold.current().clamp(0., 1.)
+            })
+    }
+
+    /// Whether a parent's subsessions are folding or unfolding: the sidebar draws each frame until they rest, as
+    /// their heights are added up as it draws.
+    pub(super) fn parents_moving(&self) -> bool {
+        self.parent_fold_motion.values().any(|fold| fold.moving())
     }
 }
 
@@ -1394,68 +1436,88 @@ impl Workspace {
             let expanded = sb.project_show_all.contains(&project.id);
             let (shown, hidden) = self.shown_in_list(&full_tree, filtering || expanded, cx);
             let tree = super::sidebar_sections::keep_shown(&full_tree, &shown);
-            // A parent's caret folds its subsessions (`session_tree::drawn`); a filter shows every match.
-            let no_folds = std::collections::HashSet::new();
-            let (tree, summaries) =
-                super::session_tree::drawn(&tree, if filtering { &no_folds } else { &sb.folded_parents });
+            // A parent's caret folds its subsessions (`session_tree::drawn`); a filter shows every match. A parent
+            // still folding keeps them in sight until its motion ends.
+            let folds = if filtering {
+                std::collections::HashSet::new()
+            } else {
+                sb.parents_out_of_sight()
+            };
+            let (tree, summaries) = super::session_tree::drawn(&tree, &folds);
+            let unfolded = |id: &str| if filtering { 1. } else { sb.parent_unfolded(id) };
+            let at: Vec<(&str, usize)> = tree
+                .iter()
+                .map(|(session, depth)| (session.id.as_str(), *depth))
+                .collect();
+            let openness = super::session_tree::openness(&at, unfolded);
+            let folding = !filtering && sb.parents_moving();
+            if folding {
+                window.request_animation_frame();
+            }
+            let reduced = cx.reduce_motion();
             let gliding = sb.hold.moving(&project.id, moment);
-            let (rows, waiting, chats) = super::sidebar_marks::in_place_while(expansion.moving() || gliding, || {
-                let at: Vec<(&str, usize)> = tree
-                    .iter()
-                    .map(|(session, depth)| (session.id.as_str(), *depth))
-                    .collect();
-                let families = super::session_tree::families(&at);
-                let pinned: std::collections::HashMap<&str, bool> = active
-                    .iter()
-                    .map(|session| (session.id.as_str(), session.pinned))
-                    .collect();
-                let rows: Vec<(AnyElement, usize)> = tree
-                    .iter()
-                    .zip(&families)
-                    .zip(&summaries)
-                    .filter(|_| expansion.visible())
-                    .map(|(((session, depth), (top, last)), family)| {
-                        let row =
-                            self.render_session_row_at(sb, session, *depth, *family, None, now_ms, palette, window, cx);
-                        let open = super::sidebar_filter::Open::Code(session.id.clone());
-                        let row = self.filter_cursor_mark(sb, row, &open, palette);
-                        let slot = listed.clone().map(|listed| super::session_drag::RowSlot {
-                            project: project.id.clone(),
-                            section: None,
-                            members: members.clone(),
-                            listed,
-                            top: top.to_string(),
-                            last: last.to_string(),
-                            pinned: pinned.get(top).copied().unwrap_or(session.pinned),
-                        });
-                        let row = self.drag_row(sb, row, session, place.clone(), *depth, slot, palette, cx);
-                        let row = sb.hold.draw(&project.id, &session.id, row, moment, window);
-                        (row, *depth)
-                    })
-                    .collect();
-                let rows = super::session_tree::nest(rows, palette);
-                let waiting: Vec<AnyElement> = if expansion.visible() && gateway {
-                    // A Gateway group's cloud sessions load on their own: skeleton rows, or one line with Retry.
-                    self.render_waiting_gateway(&project.id, waiting, palette, cx)
-                } else if expansion.visible() {
-                    waiting
-                        .into_iter()
-                        .map(|machine| self.cloud_row(machine, 24., palette, cx).into_any_element())
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                // A project's chats file under its sessions, and fold with them.
-                let chats: Vec<AnyElement> = if expansion.visible() {
-                    filed
+            let (rows, waiting, chats) =
+                super::sidebar_marks::in_place_while(expansion.moving() || gliding || folding, || {
+                    let families = super::session_tree::families(&at);
+                    let pinned: std::collections::HashMap<&str, bool> = active
                         .iter()
-                        .map(|chat| self.render_filed_chat(sb, chat, now_ms, palette, cx))
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                (rows, waiting, chats)
-            });
+                        .map(|session| (session.id.as_str(), session.pinned))
+                        .collect();
+                    let rows: Vec<(AnyElement, usize, super::session_tree::Nested)> = tree
+                        .iter()
+                        .zip(&families)
+                        .zip(&summaries)
+                        .filter(|_| expansion.visible())
+                        .map(|(((session, depth), (top, last)), family)| {
+                            let row = self
+                                .render_session_row_at(sb, session, *depth, *family, None, now_ms, palette, window, cx);
+                            let open = super::sidebar_filter::Open::Code(session.id.clone());
+                            let row = self.filter_cursor_mark(sb, row, &open, palette);
+                            let slot = listed.clone().map(|listed| super::session_drag::RowSlot {
+                                project: project.id.clone(),
+                                section: None,
+                                members: members.clone(),
+                                listed,
+                                top: top.to_string(),
+                                last: last.to_string(),
+                                pinned: pinned.get(top).copied().unwrap_or(session.pinned),
+                            });
+                            let row = self.drag_row(sb, row, session, place.clone(), *depth, slot, palette, cx);
+                            let row = sb.hold.draw(&project.id, &session.id, row, moment, window);
+                            let nested = super::session_tree::Nested {
+                                height: sb.row_exits.height(
+                                    [(session.id.as_str(), super::session_tree::row_height(session))],
+                                    std::time::Instant::now(),
+                                    reduced,
+                                ),
+                                unfolded: unfolded(&session.id),
+                            };
+                            (row, *depth, nested)
+                        })
+                        .collect();
+                    let rows = super::session_tree::nest(rows, palette);
+                    let waiting: Vec<AnyElement> = if expansion.visible() && gateway {
+                        // A Gateway group's cloud sessions load on their own: skeleton rows, or one line with Retry.
+                        self.render_waiting_gateway(&project.id, waiting, palette, cx)
+                    } else if expansion.visible() {
+                        waiting
+                            .into_iter()
+                            .map(|machine| self.cloud_row(machine, 24., palette, cx).into_any_element())
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    // A project's chats file under its sessions, and fold with them.
+                    let chats: Vec<AnyElement> = if expansion.visible() {
+                        filed
+                            .iter()
+                            .map(|chat| self.render_filed_chat(sb, chat, now_ms, palette, cx))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    (rows, waiting, chats)
+                });
             let show_more = (hidden > 0 && expansion.visible()).then(|| {
                 let project_id = project.id.clone();
                 super::sidebar_sections::show_more_link(format!("project-show-more-{}", project_id), palette)
@@ -1468,9 +1530,11 @@ impl Workspace {
             });
             let empty = total == 0 && !filtering;
             // Only the rows the limit shows count, so a folding project with "Show N more" folds from its real height.
+            // A row under a folding parent counts as far as it shows (`session_tree::openness`).
             let sessions_height = sb.row_exits.height(
                 tree.iter()
-                    .map(|(session, _)| (session.id.as_str(), super::session_tree::row_height(session))),
+                    .zip(&openness)
+                    .map(|((session, _), open)| (session.id.as_str(), super::session_tree::row_height(session) * open)),
                 std::time::Instant::now(),
                 cx.reduce_motion(),
             ) - sb.hold.shortfall(&project.id, moment);

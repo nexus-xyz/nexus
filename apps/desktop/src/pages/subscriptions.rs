@@ -70,24 +70,6 @@ pub(crate) fn plan_name(plan: &PlanUsage) -> String {
     crate::agents::ui(plan.agent).plan_name(plan.plan.as_deref())
 }
 
-/// A Codex tier as a person says it: `plus` is Plus, `self_serve_business_prolite` is Business.
-pub(crate) fn tier_name(tier: &str) -> String {
-    let lower = tier.to_lowercase();
-    if lower.contains("business") {
-        return "Business".into();
-    }
-    lower
-        .split('_')
-        .filter(|word| !word.is_empty() && !matches!(*word, "self" | "serve"))
-        .map(|word| {
-            let mut chars = word.chars();
-            let first = chars.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
-            format!("{first}{}", chars.as_str())
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 /// The limit as the design names it: the reader says `Session` and `Weekly`.
 pub(crate) fn limit_label(label: &str) -> String {
     if label == "Session" {
