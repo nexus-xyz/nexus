@@ -862,6 +862,34 @@ pub fn detect_all(env: &dyn Fn(&str) -> Option<String>) -> Vec<LocalAgent> {
 mod tests {
     use super::*;
 
+    /// Claude Code names a project folder after its working folder with links resolved. A `cwd` given through a link
+    /// still finds the conversation and the newest one in it.
+    #[cfg(unix)]
+    #[test]
+    fn claude_transcripts_are_found_through_a_linked_working_folder() -> std::io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let real = tmp.path().join("checkout");
+        std::fs::create_dir(&real)?;
+        let linked = tmp.path().join("linked");
+        std::os::unix::fs::symlink(&real, &linked)?;
+        let home = tmp.path().join("profile");
+        let id = "0b5c3f2e-8a1d-4e6b-9c7d-2f3a4b5c6d7e";
+        let folder = home
+            .join("projects")
+            .join(agents::claude_project_name(&real.canonicalize()?));
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join(format!("{id}.jsonl")), "{}\n")?;
+
+        let claude = agents::local(nexus_agents::Agent::Claude);
+        assert_eq!(
+            claude.transcript(&home, &linked, id),
+            Some(folder.join(format!("{id}.jsonl")))
+        );
+        let since = std::time::SystemTime::UNIX_EPOCH;
+        assert_eq!(claude.newest_conversation(&home, &linked, since).as_deref(), Some(id));
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn login_path_survives_profile_noise_and_inherited_stdout() -> std::io::Result<()> {
