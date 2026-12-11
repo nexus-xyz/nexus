@@ -115,7 +115,7 @@ impl Loops {
             outside_socket: crate::paths::data_dir().and_then(|data| crate::outside::socket_path(&data)),
             keep_running: Arc::new(crate::service::wanted_now),
             local_cache: crate::managed::local_cache(crate::managed::policy()),
-            browser: Arc::new(crate::side::browser::agent::post),
+            browser: Arc::new(crate::services::browser_calls::post),
             pull_watch: true,
         }
     }
@@ -457,7 +457,7 @@ pub(crate) fn plan_mode_error(mode_name: &str) -> String {
 /// This build's hold on the Code sessions: the store's lock, the workbench and the commands over it.
 #[cfg(test)]
 type TerminalFixture =
-    Arc<dyn Fn(String, String, Value, crate::side::shared_terminals::Guard) -> Answer<Value> + Send + Sync>;
+    Arc<dyn Fn(String, String, Value, crate::services::browser_calls::Guard) -> Answer<Value> + Send + Sync>;
 
 pub struct CodeRunner {
     #[cfg(test)]
@@ -630,7 +630,7 @@ fn reload_linked_limits(runtime: &tokio::runtime::Handle, remote: nexus_remote::
 }
 
 /// A process-local continuation guard for `host`'s current scope, with no UI handles.
-fn source_guard(host: &Arc<GpuiHost>) -> crate::side::browser::agent::Guard {
+fn source_guard(host: &Arc<GpuiHost>) -> crate::services::browser_calls::Guard {
     let data = host.data.clone();
     let captured = host.scope.read().ok().map(|scope| {
         (
@@ -674,7 +674,7 @@ impl CodeRunner {
     }
 
     /// A process-local continuation guard for a retained local browser, with no UI handles.
-    pub(crate) fn source_guard(&self) -> crate::side::browser::agent::Guard {
+    pub(crate) fn source_guard(&self) -> crate::services::browser_calls::Guard {
         source_guard(&self.host)
     }
     /// Stable locator for presentation; no runner address or credential.
@@ -1572,7 +1572,7 @@ impl CodeRunner {
     #[cfg(test)]
     pub(crate) fn fixture_terminal(
         &self,
-        handler: impl Fn(String, String, Value, crate::side::shared_terminals::Guard) -> Answer<Value>
+        handler: impl Fn(String, String, Value, crate::services::browser_calls::Guard) -> Answer<Value>
         + Send
         + Sync
         + 'static,
@@ -1587,7 +1587,7 @@ impl CodeRunner {
         thread: String,
         op: String,
         args: Value,
-        valid: crate::side::shared_terminals::Guard,
+        valid: crate::services::browser_calls::Guard,
     ) -> Answer<Value> {
         #[cfg(test)]
         let handler = self.terminal_fixture.lock().unwrap().clone();
@@ -1615,7 +1615,7 @@ impl CodeRunner {
     }
 
     /// A retained browser's Stop must still own its source when its queued command actually runs.
-    pub(crate) fn interrupt_guarded(&self, thread_id: String, valid: crate::side::browser::agent::Guard) {
+    pub(crate) fn interrupt_guarded(&self, thread_id: String, valid: crate::services::browser_calls::Guard) {
         drop(self.interrupt_after(thread_id, valid, std::future::ready(())));
     }
 
@@ -1623,7 +1623,7 @@ impl CodeRunner {
     fn interrupt_after<F>(
         &self,
         thread_id: String,
-        valid: crate::side::browser::agent::Guard,
+        valid: crate::services::browser_calls::Guard,
         ready: F,
     ) -> tokio::task::JoinHandle<bool>
     where
@@ -3151,7 +3151,7 @@ impl ServiceSink {
                 if let Ok(mut ended) = self.ended.lock() {
                     ended.insert(run);
                 }
-                crate::side::browser::agent::REQUESTS.prune_invalid();
+                crate::services::browser_calls::prune_invalid();
             }
         }
     }
@@ -3458,7 +3458,7 @@ pub(crate) fn test_runner(data: PathBuf, scope: &str) -> (CodeRunner, UnboundedR
         outside_socket: None,
         keep_running: Arc::new(|| false),
         local_cache: true,
-        browser: Arc::new(crate::side::browser::agent::post),
+        browser: Arc::new(crate::services::browser_calls::post),
         pull_watch: false,
     };
     CodeRunner::start_in(data, "http://127.0.0.1:9", scope, loops)
@@ -3892,7 +3892,7 @@ mod tests {
             outside_socket: Some(dir.join("run").join("sessions.sock")),
             keep_running: Arc::new(|| false),
             local_cache: true,
-            browser: Arc::new(crate::side::browser::agent::post),
+            browser: Arc::new(crate::services::browser_calls::post),
             pull_watch: false,
         }
     }

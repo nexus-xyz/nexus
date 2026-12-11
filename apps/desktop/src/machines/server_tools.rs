@@ -181,7 +181,7 @@ impl Machines {
                     }
                     held.ended.insert(run);
                 }
-                crate::side::browser::agent::REQUESTS.prune_invalid();
+                crate::services::browser_calls::prune_invalid();
             }
         }
         true

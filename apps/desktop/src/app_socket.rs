@@ -32,7 +32,7 @@ use crate::secret_request::GpuiSecrets;
 pub type Current = Arc<dyn Fn() -> (String, String) + Send + Sync>;
 
 /// Hands a browser call to the windows; false when none takes it. `side::browser::agent::post`, or a test's fake.
-pub type BrowserPost = Arc<dyn Fn(crate::side::browser::agent::Call) -> bool + Send + Sync>;
+pub type BrowserPost = Arc<dyn Fn(crate::services::browser_calls::Call) -> bool + Send + Sync>;
 
 /// The listening socket and its credentials.
 pub struct AppSocket {
@@ -162,7 +162,7 @@ impl AppSocket {
         lock(&self.grants).end_run(run);
         self.links.end_run(run);
         self.secrets.end_run(run);
-        crate::side::browser::agent::REQUESTS.prune_invalid();
+        crate::services::browser_calls::prune_invalid();
     }
 
     /// Stops listening: every credential goes, with each run's open card and files. The runner calls it when it lets
@@ -175,7 +175,7 @@ impl AppSocket {
             self.secrets.end_run(&run);
         }
         self.links.clear();
-        crate::side::browser::agent::REQUESTS.prune_invalid();
+        crate::services::browser_calls::prune_invalid();
         // Wake the accept loop so it sees the flag.
         let _ = TcpStream::connect(self.address);
     }
@@ -258,8 +258,8 @@ pub(crate) fn browser(
 ) -> Value {
     let unavailable = || json!({"jsonrpc":"2.0","id":message["id"],"error":{"code":-32000,"message":"The session browser is unavailable."}});
     let (reply, answer) = std::sync::mpsc::channel();
-    let posted = post(crate::side::browser::agent::Call {
-        origin: crate::side::browser::agent::LocalOrigin {
+    let posted = post(crate::services::browser_calls::Call {
+        origin: crate::services::browser_calls::LocalOrigin {
             data: data.to_path_buf(),
             scope: grant.scope.clone(),
             machine: machine.map(str::to_string),
