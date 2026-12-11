@@ -161,7 +161,7 @@ mod fork_points;
 #[cfg(test)]
 mod fork_tests;
 pub(crate) mod gateway_access;
-pub(crate) mod glass;
+pub(crate) use crate::ui::glass;
 mod harness;
 mod image_viewer;
 mod inbox_marks;

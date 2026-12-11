@@ -31,7 +31,7 @@
 //! Voice mode (A18, A25) is `crate::voice`: a voice button before the send circle opens its pane beside the thread.
 //! When the call ends, its card lands here, then the writes it asked for as approval cards. macOS only for now.
 
-use crate::workspace::glass::FloatingGround;
+use crate::ui::glass::FloatingGround;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 

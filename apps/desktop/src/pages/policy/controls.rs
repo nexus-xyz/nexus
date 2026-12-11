@@ -1,5 +1,5 @@
+use crate::ui::glass::FloatingGround;
 use crate::workspace::MenuTrigger;
-use crate::workspace::glass::FloatingGround;
 use crate::workspace::menu_item_hover;
 
 use gpui_kit::assets::IconName as Lucide;

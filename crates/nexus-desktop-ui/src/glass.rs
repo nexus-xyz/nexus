@@ -14,7 +14,7 @@ use gpui_kit::{
 
 /// Glass under a surface with corners of `radius`: put it first in a `.relative()` box, in place of the box's `bg`.
 /// `tint` is laid over the blur; `ring`, when given, is a 1px edge.
-pub(super) fn glass(radius: f32, tint: Hsla, ring: Option<Hsla>) -> impl IntoElement {
+pub fn glass(radius: f32, tint: Hsla, ring: Option<Hsla>) -> impl IntoElement {
     pane(radius, tint, ring, false)
 }
 
@@ -54,7 +54,7 @@ fn pane(radius: f32, tint: Hsla, ring: Option<Hsla>, pinned: bool) -> impl IntoE
 }
 
 /// The ground of a box that floats over the window (a dialog, a popover, the reply box).
-pub(crate) trait FloatingGround: ParentElement + Styled + Sized {
+pub trait FloatingGround: ParentElement + Styled + Sized {
     /// Fills the box with `fill`. On a see-through window (`palette.frosted`) the floating tier lets what is under the
     /// box through, so the fill lies on glass: the text under the box blurs instead of reading through it. On an
     /// opaque window the fill is the box's own background, solid, and nothing blurs.
