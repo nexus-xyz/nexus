@@ -176,12 +176,15 @@ pub enum ToolNames {
     ServerQualified,
 }
 
+#[derive(Clone, Copy)]
 pub enum Instructions {
     All {
         file: bool,
     },
-    /// Only the guidance for the tools a session-protocol agent gets ([`crate::driver::session_tool_instructions`]).
+    /// Tool guidance passed in the ACP session metadata.
     SessionTools(ToolNames),
+    /// Tool guidance passed in an instruction file.
+    SessionFile(nexus_agent_memory::tools::Names),
     /// The agent builds its prompt itself.
     OwnPrompt,
 }
@@ -193,6 +196,7 @@ impl Instructions {
         match self {
             Self::All { .. } => crate::driver::instructions(),
             Self::SessionTools(names) => crate::driver::session_tool_instructions_with(names),
+            Self::SessionFile(_) => crate::driver::session_tool_instructions(),
             Self::OwnPrompt => String::new(),
         }
     }

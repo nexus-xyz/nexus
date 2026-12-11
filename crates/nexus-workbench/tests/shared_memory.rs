@@ -1,3 +1,5 @@
+#[path = "shared_memory/acp.rs"]
+mod acp;
 mod support;
 
 use nexus_agent_memory::{Scope, Sharing, Source, Store};

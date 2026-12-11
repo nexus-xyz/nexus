@@ -63,7 +63,7 @@ pub struct Profile {
     /// Gateway's refusal, not the agent's missing login, so the agent's own sign-in help would mislead.
     pub gateway_provider: Option<&'static str>,
     pub app_http: Option<&'static AppHttp>,
-    pub meta: fn(PermissionMode, SessionOpen, &crate::mcp_servers::AppServers) -> Value,
+    pub meta: fn(PermissionMode, SessionOpen, &crate::mcp_servers::AppServers, Option<&str>) -> Value,
     pub modes: Option<ModeMapping>,
     pub auto: Option<AutoMode>,
     /// Whether mode evidence updates the workbench's launch settings.
@@ -341,6 +341,7 @@ pub struct Driver {
     context_window: Option<u64>,
     /// The MCP servers the host launched with ([`Protocol::session_mcp`]), sent as the conversation opens.
     mcp: SessionMcp,
+    startup_memory: Option<String>,
     app_http_capability: Option<AppHttpProbe>,
     app_http_discovery: Option<Arc<AtomicBool>>,
     early_app_discovery: Option<(String, AppDiscovery)>,
@@ -402,6 +403,7 @@ impl Driver {
             started: None,
             context_window: None,
             mcp: SessionMcp::default(),
+            startup_memory: start.prompt.map(String::from),
             app_http_capability: None,
             app_http_discovery: None,
             early_app_discovery: None,
@@ -435,7 +437,12 @@ impl Driver {
         } else {
             SessionOpen::New
         };
-        let meta = (self.profile.meta)(self.started_mode, open, &self.mcp.app_servers);
+        let meta = (self.profile.meta)(
+            self.started_mode,
+            open,
+            &self.mcp.app_servers,
+            self.startup_memory.as_deref(),
+        );
         let servers = &self.mcp.servers;
         if self.resume {
             self.loading = true;

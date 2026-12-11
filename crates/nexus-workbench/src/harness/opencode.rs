@@ -58,7 +58,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     sign_in_help: Cow::Borrowed("Configure a provider with `opencode auth login` in a terminal"),
     gateway_provider: Some("nexus"),
     app_http: Some(&APP_HTTP),
-    meta: |_, _, _| json!({}),
+    meta: |_, _, _, _| json!({}),
     modes: Some(ModeMapping {
         native: agent_of,
         observed: |id| match id {
@@ -441,7 +441,7 @@ impl Harness for Opencode {
     }
 
     fn instructions(&self) -> Instructions {
-        Instructions::SessionTools(super::ToolNames::Bare)
+        Instructions::SessionFile(nexus_agent_memory::tools::Names::ServerPrefixed)
     }
 
     fn accounts(&self) -> Option<AccountFolders> {

@@ -1015,6 +1015,56 @@ mod tests {
     }
 
     #[test]
+    fn acp_launchers_deliver_memory_env_to_the_builtin_server() {
+        use nexus_agent_memory::tools::{AGENT_ENV, ROOT_ENV, SESSION_ENV, SHARING_ENV};
+        use nexus_agent_memory::{Sharing, Store};
+
+        let root = std::env::temp_dir().join(format!("nexus-acp-memory-launch-{}", uuid::Uuid::new_v4()));
+        let store = Store::new(root.clone());
+        store.set_enabled(true).expect("enable shared memory");
+        for agent in [
+            SessionAgent::Antigravity,
+            #[cfg(feature = "grok")]
+            SessionAgent::Grok,
+            #[cfg(feature = "opencode")]
+            SessionAgent::Opencode,
+        ] {
+            let (mut server, mut values) =
+                builtin(&[], "/opt/nexus", "https://example.test", "fixture").expect("built-in server");
+            add_memory_env(
+                &mut server,
+                &mut values,
+                agent,
+                "test-session",
+                Sharing::Repository,
+                &store,
+            );
+
+            let servers = session(agent, &[server], &values).expect("ACP server configuration");
+            let entries = session_entries("/opt/nexus", "127.0.0.1:4123", "launch-token", &servers);
+            let [entry] = entries.servers.as_slice() else {
+                panic!("expected one ACP server entry for {agent:?}");
+            };
+            let name = entry["name"].as_str().expect("server name");
+            assert_eq!(name, BUILTIN);
+            assert_eq!(entry["args"], serde_json::json!([launch_arg(name)]));
+            assert_eq!(
+                entry["env"],
+                serde_json::json!([
+                    {"name": APP_ADDRESS_VAR, "value": "127.0.0.1:4123"},
+                    {"name": APP_TOKEN_VAR, "value": "launch-token"},
+                ])
+            );
+            let env = &servers.launchable[name].env;
+            assert_eq!(env[AGENT_ENV], agent.as_str());
+            assert_eq!(env[SESSION_ENV], "test-session");
+            assert_eq!(env[ROOT_ENV], root.to_str().expect("UTF-8 store path"));
+            assert_eq!(env[SHARING_ENV], Sharing::Repository.as_str());
+        }
+        std::fs::remove_dir_all(root).expect("remove fixture");
+    }
+
+    #[test]
     fn configured_servers_keep_secrets_in_the_environment() {
         let mut http = server("remote", true, &["Authorization", "Missing"]);
         http.command = None;

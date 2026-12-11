@@ -481,6 +481,7 @@ pub struct Start<'a> {
     /// [`instructions`] as a file ([`instructions_file`]), for Claude Code; None: they go inline on the command line,
     /// which a batch-file install on Windows can't be started with.
     pub instructions: Option<&'a Path>,
+    /// Inline launch instructions, or startup memory appended to ACP session metadata.
     pub prompt: Option<&'a str>,
     /// The session's name (session_name.rs), which Claude Code gets as `--name`; None: no name.
     pub name: Option<&'a str>,
