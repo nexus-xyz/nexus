@@ -37,7 +37,7 @@ async fn check_parent_steer(agent: SessionAgent, stop: bool) {
             matches!(&event.event, WbEvent::User { inbox_ids, .. } if inbox_ids == &[id])
                 && events
                     .iter()
-                    .any(|read| matches!(read.event, WbEvent::Read { seq } if seq == event.seq))
+                    .any(|steer| matches!(steer.event, WbEvent::QueueSteer { seq } if seq == event.seq))
         })
     })
     .await;
@@ -186,7 +186,7 @@ async fn check_nudge_and_watch(agent: SessionAgent) {
             matches!(&event.event, WbEvent::User { text, .. } if text.contains("waits in your inbox"))
                 && events
                     .iter()
-                    .any(|read| matches!(read.event, WbEvent::Read { seq } if seq == event.seq))
+                    .any(|steer| matches!(steer.event, WbEvent::QueueSteer { seq } if seq == event.seq))
         })
     })
     .await;
@@ -238,7 +238,7 @@ async fn in_flight_steer_blocks_edits_and_newer_steers_from_the_same_parent() {
         )
         .await
         .expect("start OpenCode child");
-    approval(wb, &child.id).await;
+    let request = approval(wb, &child.id).await;
     let send = {
         let (wb, lead, child) = (wb.clone(), lead.id.clone(), child.id.clone());
         tokio::spawn(async move { wb.send_to_session(&lead, &child, "Redirect", Some("first")).await })
@@ -270,7 +270,20 @@ async fn in_flight_steer_blocks_edits_and_newer_steers_from_the_same_parent() {
             .any(|event| { matches!(&event.event, WbEvent::User { inbox_ids, .. } if inbox_ids.contains(&second)) })
     );
 
+    finish_prompt(wb, &child.id, &request).await;
+    let events = wait_for(wb, &child.id, |events| turn_ends(events).len() == 2).await;
+    assert!(
+        users(&events).iter().any(|(text, _)| {
+            text.find("Redirect")
+                .zip(text.find("Check the diff"))
+                .is_some_and(|(first, second)| first < second)
+        }),
+        "the inbox delivers both messages in order after the unanswered steer"
+    );
+    assert_ne!(
+        send.await.expect("join send").expect("settle send").status,
+        MessageStatus::Steered
+    );
     wb.shutdown().await;
-    send.await.expect("join send").expect("settle send");
     let _ = std::fs::remove_dir_all(&s.root);
 }

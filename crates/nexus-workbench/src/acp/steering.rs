@@ -75,7 +75,7 @@ impl Driver {
             return self.steer_refused(origin, text);
         }
         match origin {
-            SteerOrigin::Linked(seq) => vec![Out::LinkedSteer { seq, taken: true }, Out::Taken { texts: vec![text] }],
+            SteerOrigin::Linked(seq) => vec![Out::LinkedSteer { seq, taken: true }],
             SteerOrigin::Notice => Vec::new(),
         }
     }

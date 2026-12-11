@@ -827,6 +827,12 @@ enum TurnPhase {
     ResultReady,
 }
 
+#[derive(PartialEq, Eq)]
+enum SteerSource {
+    Person,
+    Linked,
+}
+
 struct Turn {
     id: String,
     phase: TurnPhase,
@@ -992,7 +998,7 @@ struct LiveState {
     /// event's number and its text.
     unread: VecDeque<(i64, String)>,
     /// Follow-ups sent into the active turn without a read receipt yet.
-    steering: HashSet<i64>,
+    steering: HashMap<i64, SteerSource>,
     linked_steers: HashMap<i64, linked::steer::PendingSteer>,
     /// The run's clean-up began (`finish`, or a failed launch): it takes no more messages, and leaves
     /// [`Inner::live`] once it has written its last event. A message sent meanwhile waits for it.
@@ -5107,7 +5113,12 @@ impl Workbench {
                             turn.person = true;
                         }
                     }
-                    state.steering.insert(seq);
+                    let source = if person {
+                        SteerSource::Person
+                    } else {
+                        SteerSource::Linked
+                    };
+                    state.steering.insert(seq, source);
                     let first_in_line = state.line_up(Some(seq), Say::Steer { text, images, person });
                     (false, false, Some((seq, first_in_line)))
                 }
@@ -5236,10 +5247,12 @@ impl Workbench {
                     return result;
                 };
                 // Noted before it goes out, so an echo that comes back at once finds it.
+                let linked = matches!(say, Say::LinkedSteer { .. });
                 if let (Some(seq), Say::User { text, .. } | Say::Steer { text, .. } | Say::LinkedSteer { text, .. }) =
                     (seq, &mut say)
                 {
-                    if state.spend_notice_pending
+                    if !linked
+                        && state.spend_notice_pending
                         && !state
                             .interrupt_after_release
                             .as_ref()
@@ -5401,7 +5414,7 @@ impl Workbench {
             let Some(Say::User { text, images }) = state.turns.remove(at).and_then(|turn| turn.held) else {
                 return Ok(());
             };
-            state.steering.insert(seq);
+            state.steering.insert(seq, SteerSource::Person);
             state.line_up(
                 Some(seq),
                 Say::Steer {
@@ -5718,7 +5731,7 @@ impl Workbench {
                 spend_notice_pending: linked::spend::notice_pending(&events),
                 unsent: VecDeque::new(),
                 unread: VecDeque::new(),
-                steering: HashSet::new(),
+                steering: HashMap::new(),
                 linked_steers: HashMap::new(),
                 done: false,
                 cursor: None,
@@ -6907,6 +6920,9 @@ impl Workbench {
                         unwritten,
                     )
                 };
+                if let Some(turn) = &turn {
+                    self.decline_unanswered_steers(thread_id, live, &turn.id);
+                }
                 if cleared_halt {
                     self.arm_live_result_resume(thread_id, live);
                 }
@@ -7105,18 +7121,18 @@ impl Workbench {
                 }
             }
             Out::Taken { texts } => {
-                let (read, steered) = {
+                let (read, person_steered) = {
                     let mut state = live.state();
-                    let mut steered = false;
+                    let mut person_steered = false;
                     let read = read_back(&mut state.unread, &texts)
                         .into_iter()
                         .map(|seq| {
                             let linked = state.linked_steers.contains_key(&seq);
-                            steered |= state.steering.remove(&seq) || linked;
+                            person_steered |= state.steering.remove(&seq) == Some(SteerSource::Person);
                             (seq, linked)
                         })
                         .collect::<Vec<_>>();
-                    (read, steered)
+                    (read, person_steered)
                 };
                 for (seq, linked) in read {
                     // A receipt can arrive before the steer request's reply.
@@ -7129,7 +7145,7 @@ impl Workbench {
                 // A message sent into a turn that ended first (the person stopped it, or it had no step left): the
                 // agent answers it in a turn of its own. That turn answers the person, so it begins as theirs, and a
                 // stop's halt does not end it (`linked::halts`). A spend trip still does (`own_turn_begun`).
-                if steered && live.state().turns.is_empty() {
+                if person_steered && live.state().turns.is_empty() {
                     if self.person_turn_begins(thread_id) {
                         self.arm_live_result_resume(thread_id, live);
                     }
@@ -7241,11 +7257,16 @@ impl Workbench {
                 steering,
                 ..
             } = &mut *state;
-            let mut unread = std::mem::take(steering);
+            let mut unread: HashSet<_> = std::mem::take(steering)
+                .into_iter()
+                .filter_map(|(seq, source)| (source == SteerSource::Person).then_some(seq))
+                .collect();
             unread.extend(
                 unsent
                     .drain(..)
-                    .filter(|(seq, _)| !turns.iter().any(|t| seq.is_some() && t.seq == *seq))
+                    .filter(|(seq, say)| {
+                        !matches!(say, Say::LinkedSteer { .. }) && !turns.iter().any(|t| seq.is_some() && t.seq == *seq)
+                    })
                     .filter_map(|(seq, _)| seq),
             );
             let lined = unread.len();

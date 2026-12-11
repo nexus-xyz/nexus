@@ -12,7 +12,7 @@ use tokio::sync::oneshot;
 use crate::driver::Say;
 use crate::event::{Sender, ThreadStatus, WbEvent};
 use crate::store::ThreadRecord;
-use crate::{Live, LiveState, Workbench};
+use crate::{Live, LiveState, SteerSource, Workbench};
 
 /// Refusal text when `message_child` targets an archived child session.
 pub(crate) const ARCHIVED: &str = "That session is archived and cannot take messages. Restore it first, or start a \
@@ -92,17 +92,31 @@ impl Workbench {
             if !taken {
                 state.unread.retain(|(row, _)| *row != seq);
             } else if state.unread.iter().any(|(row, _)| *row == seq) {
-                state.steering.insert(seq);
+                state.steering.insert(seq, SteerSource::Linked);
             }
             pending
         };
         let logged = match (taken, pending.inbox) {
-            (true, Some(id)) => self.settle_inbox_steer(thread_id, id, true),
+            (taken, Some(id)) => self.settle_inbox_steer(thread_id, id, taken),
             (true, None) => self.append(thread_id, WbEvent::QueueSteer { seq }).map(|_| ()),
-            (false, _) => Ok(()),
+            (false, None) => Ok(()),
         };
         let _ = pending.answer.send(taken);
         logged
+    }
+
+    pub(crate) fn decline_unanswered_steers(&self, thread_id: &str, live: &Live, turn: &str) {
+        let seqs: Vec<_> = live
+            .state()
+            .linked_steers
+            .iter()
+            .filter_map(|(&seq, steer)| (steer.turn == turn).then_some(seq))
+            .collect();
+        for seq in seqs {
+            if let Err(error) = self.answer_linked_steer(thread_id, live, seq, false) {
+                eprintln!("nexus-workbench: {thread_id}: {error}");
+            }
+        }
     }
 
     pub(crate) fn begin_linked_steer(
@@ -267,6 +281,13 @@ impl Workbench {
             }
 
             this.settle_inbox_steer(&child_id, id, false)?;
+            if this
+                .reader()
+                .thread(&child_id)?
+                .is_some_and(|record| record.summary.archived)
+            {
+                this.expire_inbox_of(&child_id);
+            }
             if let Err(error) = this.pump_inbox(&child_id).await {
                 eprintln!("nexus-workbench: {child_id}: {error}");
             }

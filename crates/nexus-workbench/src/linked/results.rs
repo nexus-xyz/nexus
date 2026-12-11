@@ -745,6 +745,14 @@ fn read_in<'a>(kept: &[&'a StoredEvent]) -> Vec<(i64, &'a str)> {
             }
         }
     }
+    // A protocol can answer a steer after the next turn starts.
+    let removed: HashSet<_> = kept
+        .iter()
+        .filter_map(|stored| match stored.event {
+            WbEvent::QueueSteer { seq } | WbEvent::QueueCancel { seq } => Some(seq),
+            _ => None,
+        })
+        .collect();
     let mut tools: HashMap<&str, &str> = HashMap::new();
     let mut line: VecDeque<i64> = VecDeque::new();
     let mut taking: Option<i64> = None;
@@ -756,15 +764,15 @@ fn read_in<'a>(kept: &[&'a StoredEvent]) -> Vec<(i64, &'a str)> {
     for stored in kept {
         match &stored.event {
             // A batch that rode with the person's message is said with it, in its turn.
-            WbEvent::User { .. } if !rider.contains_key(&stored.seq) => line.push_back(stored.seq),
+            WbEvent::User { .. } if !rider.contains_key(&stored.seq) && !removed.contains(&stored.seq) => {
+                line.push_back(stored.seq);
+            }
             WbEvent::QueueCancel { seq } => {
-                line.retain(|message| message != seq);
                 taken_back.insert(*seq);
             }
             WbEvent::QueueEdit { seq, .. } => {
                 taken_back.insert(*seq);
             }
-            WbEvent::QueueSteer { seq } => line.retain(|message| message != seq),
             WbEvent::QueueMove { seq, before } => {
                 let mut moved: Vec<i64> = line.drain(..).collect();
                 crate::queued_delivery::move_before(&mut moved, *seq, *before, |message| *message);
@@ -2976,10 +2984,10 @@ mod tests {
             at(1, user("Original prompt", None)),
             at(2, turn(None)),
             at(3, user("Redirect", sender)),
-            at(4, WbEvent::QueueSteer { seq: 3 }),
-            at(5, turn(Some(TurnStatus::Completed))),
-            at(6, batch(9)),
-            at(7, turn(None)),
+            at(4, turn(Some(TurnStatus::Completed))),
+            at(5, batch(9)),
+            at(6, turn(None)),
+            at(7, WbEvent::QueueSteer { seq: 3 }),
             at(8, turn(Some(TurnStatus::Completed))),
         ];
         assert_eq!(sessions(&log), [("t_a".to_string(), 9)]);
