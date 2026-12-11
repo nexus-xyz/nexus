@@ -411,7 +411,7 @@ impl Workbench {
             // The session the person talks to acts on the app, while its orchestration is on; a subsession reports
             // to it instead.
             app: summary.orchestration && summary.parent_thread_id.is_none() && grants_app_actions(&tools),
-            // Only an agent that asks the person per call gets them: create_bot always asks first.
+            // Only an agent that asks the person per call gets them: create_bot and set_bots_policy always ask first.
             bots: self.config().bots && grants_app_actions(&tools) && self.inner.host.bots_gateway().is_some(),
             ..Toolsets::default()
         });
@@ -581,7 +581,7 @@ mod tests {
     }
 
     #[test]
-    fn create_bot_always_asks_the_person_and_the_bot_tools_need_their_toolset() {
+    fn the_bot_tools_that_change_things_always_ask_the_person_and_need_their_toolset() {
         let mut grant = grant();
         grant.toolsets = Toolsets {
             bots: true,
@@ -595,10 +595,15 @@ mod tests {
             .find_map(|arg| arg.strip_prefix("--allowedTools="))
             .expect("Claude Code's allowance");
         assert!(allowed.split(',').any(|each| each == "mcp__nexus_app__list_bots"));
-        assert!(!allowed.contains("create_bot"), "{allowed}");
+        assert!(allowed.split(',').any(|each| each == "mcp__nexus_app__get_bots_policy"));
+        for asks in bots::ASKS {
+            assert!(!allowed.contains(asks), "{allowed}");
+        }
         let mut codex = spawn(&["app-server"], &[]);
         inject(&mut codex, SessionAgent::Codex, &grant, 1);
-        assert!(codex.args[1].contains("create_bot={approval_mode=\"prompt\"}"));
+        for asks in bots::ASKS {
+            assert!(codex.args[1].contains(&format!("{asks}={{approval_mode=\"prompt\"}}")));
+        }
         let listed = definitions(grant.toolsets, false, crate::linked::SubsessionAgents::all());
         let names: Vec<_> = listed.iter().filter_map(|tool| tool["name"].as_str()).collect();
         assert_eq!(names, bots::NAMES);
