@@ -265,6 +265,14 @@ pub const CATALOG: &[Action] = &[
         ui: None,
     },
     Action {
+        id: "project.create",
+        summary: "Create a project, with its repositories (owner/name). Setup is optional: it is ready once made.",
+        args: window::project_create_args,
+        tier: Tier::Reversible,
+        runs: Runs::Window(window::project_create),
+        ui: None,
+    },
+    Action {
         id: "project.fold",
         summary: "Fold projects in the sidebar of the person's Nexus window, or unfold them.",
         args: window::project_fold_args,

@@ -53,6 +53,9 @@ mod code_pages;
 mod code_recovery;
 mod code_scrollback;
 pub(crate) use crate::setup::compaction;
+mod agent_project_create;
+#[cfg(test)]
+mod agent_project_create_tests;
 mod controlled_from;
 mod diff_fold;
 mod gateway_chat;
@@ -68,6 +71,7 @@ mod local_mode_tests;
 mod missing_dialog;
 mod missing_view;
 mod new_project;
+pub(crate) use agent_project_create::Reply as AgentReply;
 mod new_project_clone;
 #[cfg(test)]
 mod new_project_clone_tests;
