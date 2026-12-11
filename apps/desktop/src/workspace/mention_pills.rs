@@ -211,7 +211,8 @@ pub(in crate::workspace) fn display(text: &str) -> (String, Vec<ShownPill>) {
         let glyph_start = shown.len();
         shown.push_str(SHOWN_GLYPH);
         let glyph = glyph_start..shown.len();
-        shown.push_str(&span.label);
+        // A pill is one unit, as in the composer: its label does not break at its spaces.
+        shown.push_str(&span.label.replace(' ', "\u{A0}"));
         shown.push_str(SHOWN_EDGE);
         pills.push(ShownPill {
             range: start..shown.len(),

@@ -84,3 +84,13 @@ fn a_sent_pill_keeps_room_for_its_glyph_before_the_label() {
     assert!(shown[pill.glyph.end..pill.range.end].starts_with("src/"));
     assert_eq!(pill.mentioned, Mentioned::Folder("src/".into()));
 }
+
+#[test]
+fn a_sent_pill_does_not_break_inside_its_label() {
+    let (shown, pills) = display("see [Fix the login](session:t_1)");
+    let [pill] = pills.as_slice() else {
+        panic!("one pill: {pills:?}")
+    };
+    assert!(shown[pill.glyph.end..pill.range.end].starts_with("Fix\u{A0}the\u{A0}login"));
+    assert!(!shown[pill.range.clone()].contains(' '));
+}
