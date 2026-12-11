@@ -1517,6 +1517,20 @@ pub(super) fn nav(visibility: &Visibility) -> Vec<(Group, Vec<Dest>)> {
 mod tests {
     use super::*;
 
+    /// Settings › Privacy labels its account links with the same resolver the Settings navigation uses, through the
+    /// hook `main` installs (`pages::install_settings_resolver`).
+    #[test]
+    fn account_link_labels_follow_the_same_native_resolver_as_navigation() {
+        crate::pages::install_settings_resolver(crate::workspace::settings_path_is_native);
+        for path in crate::pages::admin_account_link_paths() {
+            assert!(resolve(path).is_some(), "{path} must open its native settings page");
+            assert!(
+                crate::pages::settings_path_is_native(path),
+                "{path} must use the native navigation row"
+            );
+        }
+    }
+
     /// Rows this build draws that the Nexus app's nav does not list as its own entries.
     fn only_here(dest: Dest) -> bool {
         matches!(
