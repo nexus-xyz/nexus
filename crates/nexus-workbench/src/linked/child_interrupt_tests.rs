@@ -111,7 +111,11 @@ fn an_interrupt_can_only_target_the_current_linked_turn() {
 
 #[test]
 fn a_next_turn_reservation_requires_interrupt_timing_and_a_busy_delivery() {
-    for delivery in [ChildDelivery::Steer, ChildDelivery::Queue, ChildDelivery::Unavailable] {
+    for delivery in [
+        ChildDelivery::Steer("turn".into()),
+        ChildDelivery::Queue,
+        ChildDelivery::Unavailable,
+    ] {
         assert!(next_turn(MessageTiming::Interrupt, &delivery));
         assert!(!next_turn(MessageTiming::Normal, &delivery));
     }

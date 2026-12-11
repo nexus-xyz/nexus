@@ -17,6 +17,7 @@ pub mod frame;
 mod lifecycle;
 mod nudge;
 pub mod pull;
+mod steer_claim;
 
 use serde::Serialize;
 
@@ -265,6 +266,9 @@ impl Workbench {
     /// At startup: messages whose time ran out expire, and every session with a message or a subscribed result
     /// waiting gets it. A result batch still on its way when the app closed is no longer on its way.
     pub(crate) fn poke_all_inboxes(&self) {
+        if let Err(error) = self.recover_inbox_steers() {
+            eprintln!("nexus-workbench: inbox steers: {error}");
+        }
         self.expire_inbox();
         match self.reader().inbox_recipients() {
             Ok(ids) => ids.iter().for_each(|id| self.poke_inbox(id)),

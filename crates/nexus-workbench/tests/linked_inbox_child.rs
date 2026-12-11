@@ -1,5 +1,4 @@
-//! `message_child` through the inbox when a write fails or the inbox refuses: a steer's row and its message's delivery
-//! are one write, and an archived child stays archived when its message is refused.
+//! `message_child` when the inbox rejects a write or a message.
 mod support;
 use nexus_workbench::event::{SessionAgent, WbEvent};
 use nexus_workbench::{MessageStatus, OrchCode, ThreadPatch};
@@ -10,8 +9,8 @@ fn database(s: &Setup) -> Connection {
     Connection::open(s.root.join("workbench.sqlite3")).expect("the workbench's database")
 }
 
-/// The second write of a steer fails: the message's change to `delivered`. Nothing names the message then: a restart
-/// must not find a row that carries it while it still waits, or the pump delivers it twice.
+/// The carrier row and the claim for a steer commit together. When the claim fails, the message stays in the inbox
+/// and no carrier row names it.
 #[tokio::test]
 async fn a_steer_whose_delivery_fails_writes_no_row_that_names_its_message() {
     let s = setup("inbox-steer-atomic", bounded());
@@ -28,7 +27,7 @@ async fn a_steer_whose_delivery_fails_writes_no_row_that_names_its_message() {
     .await;
     let db = database(&s);
     db.execute_batch(
-        "create trigger fail_delivery before update of state on inbox when new.state = 'delivered' \
+        "create trigger fail_claim before update of delivered_seq on inbox when new.delivered_seq is not null \
          begin select raise(abort, 'the disk went away'); end;",
     )
     .expect("the failing write");
@@ -51,8 +50,7 @@ async fn a_steer_whose_delivery_fails_writes_no_row_that_names_its_message() {
         .query_row("select state from inbox where id = ?1", [id], |row| row.get(0))
         .expect("the message");
     assert_eq!(state, "pending");
-    db.execute_batch("drop trigger fail_delivery;")
-        .expect("the disk is back");
+    db.execute_batch("drop trigger fail_claim;").expect("the disk is back");
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }

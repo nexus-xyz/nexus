@@ -6,7 +6,7 @@ use crate::{DeferredInterrupt, InterruptSource, Live, LiveState, Turn, TurnPhase
 
 pub(super) fn next_turn(timing: MessageTiming, delivery: &ChildDelivery) -> bool {
     match (timing, delivery) {
-        (MessageTiming::Interrupt, ChildDelivery::Steer | ChildDelivery::Queue | ChildDelivery::Unavailable) => true,
+        (MessageTiming::Interrupt, ChildDelivery::Steer(_) | ChildDelivery::Queue | ChildDelivery::Unavailable) => true,
         (MessageTiming::Normal, _) | (MessageTiming::Interrupt, ChildDelivery::Idle) => false,
     }
 }

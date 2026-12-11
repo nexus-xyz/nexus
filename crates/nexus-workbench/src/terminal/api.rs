@@ -1,13 +1,19 @@
 //! The shared terminal API for authenticated agent tools and the app window.
 use super::*;
 use crate::Workbench;
-use crate::harness::harness;
 
 #[cfg(test)]
 #[path = "guarded_tests.rs"]
 mod guarded_tests;
 
 impl Workbench {
+    /// Whether this run can take a notice before its current turn ends.
+    pub(crate) fn live_steering(&self, thread: &str, agent: crate::event::SessionAgent) -> bool {
+        self.live(thread)
+            .and_then(|live| live.protocol().live_steering())
+            .unwrap_or_else(|| crate::harness::harness(agent).session_features().steers_mid_turn)
+    }
+
     /// Native callers pass `human` only after checking the invoking app window. MCP callers always pass false.
     pub async fn terminal(&self, thread: &str, op: &str, args: Value, human: bool) -> Result<Value, String> {
         self.terminal_guarded(thread, op, args, human, &|| true).await
@@ -101,7 +107,7 @@ impl Workbench {
                 if op != "run" {
                     return Err("terminal_invalid_arguments: watch is supported only on terminal_run.".into());
                 }
-                if !human && !harness(record.summary.agent).session_features().steers_mid_turn {
+                if !human && !self.live_steering(thread, record.summary.agent) {
                     return Err(watch::unsupported_error());
                 }
             }
