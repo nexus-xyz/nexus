@@ -566,8 +566,8 @@ impl Gateway {
                 inner.client.lock().ok().map(|client| client.clone())
             },
         ));
-        // The open-source app's daily_active: only with `NEXUS_DESKTOP_DAILY_ACTIVE` on, only while usage
-        // data is on, only to production, never with the account's token; signed out too.
+        // The open-source app's daily_active: only in a beta or with `NEXUS_DESKTOP_DAILY_ACTIVE` on, only while
+        // usage data is on, only to production, never with the account's token; signed out too.
         #[cfg(not(any(test, feature = "test-support")))]
         if nexus_desktop_core::daily_active::enabled()
             && let Some(dir) = crate::paths::own_data_dir()
