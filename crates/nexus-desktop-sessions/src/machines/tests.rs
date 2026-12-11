@@ -37,8 +37,11 @@ pub struct Host {
     /// `host_memory` is refused by the host (as an older host, or a failed write), and its copy is not taken.
     pub refuse_memory: bool,
     events: Vec<Value>,
-    /// The connected client's push channel.
+    /// The newest connection's push channel: pushes go here, as to the machine the app talks to now.
     client: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
+    /// The channels of the connections before it, kept open. A connection ends when its channel drops, and one fake
+    /// host serves every machine of a cloud test's device: dropping an older machine's channel would close its relay.
+    before: Vec<tokio::sync::mpsc::UnboundedSender<Value>>,
 }
 
 /// A Nexus host in memory: the cloud machines' tests (`cloud/tests.rs`) reach theirs through it too.
@@ -325,8 +328,10 @@ pub async fn serve(fake: Arc<Fake>, stream: tokio::io::DuplexStream) {
     // Subscribed before the hello is answered, as nexus-host's server is: a push sent once the client reads the hello
     // as connected reaches it.
     let (pushes, mut pushed) = tokio::sync::mpsc::unbounded_channel();
-    if let Ok(mut host) = fake.host.lock() {
-        host.client = Some(pushes);
+    if let Ok(mut host) = fake.host.lock()
+        && let Some(before) = host.client.replace(pushes)
+    {
+        host.before.push(before);
     }
     let _ = ws.send(Message::text(json!({ "hello": info }).to_string())).await;
     let mut held = None;
