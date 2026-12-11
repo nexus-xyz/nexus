@@ -88,12 +88,9 @@ impl Queue {
             self.handed_off = None;
             return;
         }
-        // A batch of results goes with the message after it. Another session's message queues as the person's does.
-        if let WbEvent::User {
-            from: Some(_), text, ..
-        } = event
-            && crate::session_results::is_result_batch(text)
-        {
+        // Another session's message is never the person's to queue: it waits in the inbox (`linked::inbox`), and its
+        // row is written only when its agent gets it. A batch of results goes with the message after it.
+        if let WbEvent::User { from: Some(_), .. } = event {
             return;
         }
         let change = matches!(
@@ -246,20 +243,23 @@ mod tests {
     fn end() -> Value {
         json!({"kind":"turnEnd","turnId":"t","status":"completed","durationMs":1,"costUsd":null,"error":null})
     }
-    /// Another session's message into a turn waits on the composer as the person's does, and leaves it at the turn's
-    /// end. A batch of results never shows there.
+    /// Another session's message never waits on the composer: no row of another session's, nor any inbox event, is a
+    /// queued message, a delivery note or a cancel. A batch of results never shows there either.
     #[test]
-    fn a_session_message_queues_as_the_persons_does() {
+    fn a_session_message_never_queues_as_the_persons_does() {
         let from = json!({"kind": "session", "threadId": "t_peer", "title": "Peer"});
-        let peer = json!({"kind":"user","text":"Check this","from": from});
-        let queue = fold(json!([user("a"), start(), peer]));
-        assert_eq!(queue.waiting, [(2, "Check this".to_string())]);
-        assert_eq!(queue.delivery[&2], Delivery::Queued);
+        let peer = json!({"kind":"user","text":"Check this","from": from, "inboxIds": [7]});
+        let sent = json!({"kind":"inboxSent","inboxId":7,"from":from,"relation":"peer","text":"Check this","at":1});
+        let state = json!({"kind":"inboxState","inboxId":7,"state":"delivered","deliveredSeq":2});
+        let queue = fold(json!([user("a"), start(), sent, peer, state]));
+        assert!(queue.waiting.is_empty());
+        assert!(queue.delivery.is_empty(), "{:?}", queue.delivery);
         let handed = fold(json!([user("a"), start(), peer, end(), start()]));
-        assert!(handed.waiting.is_empty());
-        assert_eq!(handed.delivery[&2], Delivery::Sent);
+        assert!(handed.waiting.is_empty() && handed.sending.is_empty());
+        assert!(!handed.delivery.contains_key(&2));
+        // A person's queue control naming the row changes nothing.
         let cancelled = fold(json!([user("a"), start(), peer, {"kind":"queueCancel","seq":2}]));
-        assert_eq!(cancelled.cancelled, [2]);
+        assert!(cancelled.cancelled.is_empty());
         let batch_text = format!("{}\nresults", crate::linked::results::RESULTS_HEADER);
         let batch = json!({"kind":"user","text":batch_text,"from": from});
         assert!(fold(json!([user("a"), start(), batch])).waiting.is_empty());

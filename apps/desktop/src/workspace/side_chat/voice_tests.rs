@@ -141,6 +141,7 @@ fn a_spoken_turn_goes_through_the_side_chats_send_and_its_answer_is_said(cx: &mu
                     text: "Why did the test fail?".into(),
                     images: Vec::new(),
                     from: None,
+                    inbox_ids: vec![],
                 },
             ),
             event(

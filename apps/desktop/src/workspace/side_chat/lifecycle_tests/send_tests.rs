@@ -86,6 +86,7 @@ fn a_sent_message_shows_at_once_and_the_landed_send_reads_it(cx: &mut TestAppCon
             text: "show me now".into(),
             from: None,
             images: vec![],
+            inbox_ids: vec![],
         },
     };
     rpc.take("wb_thread_events")

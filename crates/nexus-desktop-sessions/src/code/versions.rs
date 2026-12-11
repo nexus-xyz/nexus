@@ -32,7 +32,7 @@ pub fn message_versions<'a>(events: impl IntoIterator<Item = (i64, &'a WbEvent)>
             }
             // Restore to here takes back whole turns, not one message: what follows is a new message.
             WbEvent::Revert { .. } => open = None,
-            WbEvent::User { text, images, from } if !text.trim().is_empty() || !images.is_empty() => {
+            WbEvent::User { text, images, from, .. } if !text.trim().is_empty() || !images.is_empty() => {
                 // A linked session's message is not the person's edit, and it takes the place the edit would have.
                 if from.is_none()
                     && let Some(at) = open
@@ -57,6 +57,7 @@ mod tests {
             text: text.into(),
             images: Vec::new(),
             from: None,
+            inbox_ids: vec![],
         }
     }
 
@@ -169,6 +170,7 @@ mod tests {
                 thread_id: "t_child".into(),
                 title: "Builder".into(),
             }),
+            inbox_ids: vec![],
         };
         let events = vec![(1, user("one")), (2, rewind(1)), (3, linked), (4, user("two"))];
         assert!(versions(&events).is_empty());

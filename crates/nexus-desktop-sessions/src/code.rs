@@ -860,7 +860,7 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
                     row.apply(&command, status, &output, exit_code, duration_ms);
                 }
             }
-            WbEvent::User { text, from, images } if !text.trim().is_empty() || !images.is_empty() => {
+            WbEvent::User { text, from, images, .. } if !text.trim().is_empty() || !images.is_empty() => {
                 asked = true;
                 let slot = blocks.place(
                     (
@@ -1970,6 +1970,7 @@ mod tests {
                     text: "Start the server".into(),
                     images: Vec::new(),
                     from: None,
+                    inbox_ids: vec![],
                 },
             ),
             (2, 0, WbEvent::TurnStart { turn_id: "t".into() }),
@@ -2029,6 +2030,7 @@ mod tests {
             text: text.into(),
             images: Vec::new(),
             from: None,
+            inbox_ids: vec![],
         };
         let text = |text: &str| WbEvent::Text {
             id: "m".into(),
@@ -2115,6 +2117,7 @@ mod tests {
             text: "go".into(),
             images: Vec::new(),
             from: None,
+            inbox_ids: vec![],
         };
         assert_eq!(footers(vec![ask, start(), end(TurnStatus::Completed, 0., 0)]), vec![0.]);
     }
@@ -2133,6 +2136,7 @@ mod tests {
             text: "go".into(),
             images: Vec::new(),
             from: None,
+            inbox_ids: vec![],
         };
         let task = WbEvent::Task {
             task_id: "a1".into(),
@@ -2349,6 +2353,7 @@ mod tests {
             text: text.into(),
             images: Vec::new(),
             from: None,
+            inbox_ids: vec![],
         };
         let events = vec![
             (1, 0, user("Make a page")),
@@ -2451,6 +2456,7 @@ mod tests {
             text: text.into(),
             images: Vec::new(),
             from: None,
+            inbox_ids: vec![],
         };
         let start = || WbEvent::TurnStart { turn_id: "t".into() };
         let end = || WbEvent::TurnEnd {
@@ -2530,6 +2536,7 @@ mod tests {
                     text: "Fix the build".into(),
                     images: Vec::new(),
                     from: None,
+                    inbox_ids: vec![],
                 },
             ),
             (2, WbEvent::TurnStart { turn_id: "t".into() }),
@@ -2627,6 +2634,7 @@ mod tests {
                     text: "Try again".into(),
                     images: Vec::new(),
                     from: None,
+                    inbox_ids: vec![],
                 },
             ),
             (9, error()),
@@ -2688,6 +2696,7 @@ mod tests {
             text: text.into(),
             images: Vec::new(),
             from: None,
+            inbox_ids: vec![],
         };
         let start = || WbEvent::TurnStart { turn_id: "t".into() };
         let end: WbEvent = serde_json::from_value(json!({
@@ -2761,6 +2770,7 @@ mod tests {
                 text: String::new(),
                 from: None,
                 images: vec![image.clone()],
+                inbox_ids: vec![],
             },
         )]);
         assert!(
@@ -2780,6 +2790,7 @@ mod tests {
                 text: "The work is ready.".into(),
                 images: Vec::new(),
                 from: Some(from.clone()),
+                inbox_ids: vec![],
             },
         )]);
         assert!(matches!(&blocks[..], [Block::User { from: Some(sender), .. }] if *sender == from));
@@ -2791,6 +2802,7 @@ mod tests {
             text: text.into(),
             images: Vec::new(),
             from: None,
+            inbox_ids: vec![],
         };
         let events = vec![
             (1, user("first")),
@@ -2821,6 +2833,7 @@ mod tests {
             text: text.into(),
             images: Vec::new(),
             from: None,
+            inbox_ids: vec![],
         };
         let start = || WbEvent::TurnStart { turn_id: "t".into() };
         let usage = |model: &str, cost: f64, parent: Option<&str>| WbEvent::Usage {
@@ -3014,6 +3027,7 @@ mod tests {
                         text,
                         from: None,
                         images: Vec::new(),
+                        inbox_ids: vec![],
                     },
                 )
                 .unwrap();
@@ -3090,6 +3104,7 @@ mod tests {
                         text: text.into(),
                         from: None,
                         images: Vec::new(),
+                        inbox_ids: vec![],
                     },
                 )
                 .unwrap()
