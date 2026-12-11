@@ -584,8 +584,9 @@ pub fn save_usage_data(on: bool) -> Result<Option<String>, String> {
     Ok(forgotten)
 }
 
-/// Whether to ask the first-start question: `NEXUS_DESKTOP_DAILY_ACTIVE` on, a release build, no choice saved, and no
-/// environment variable that turns usage data off (PRIVACY.md: either variable wins, and the app does not ask).
+/// Whether to ask the first-start question: daily_active on (a beta, or `NEXUS_DESKTOP_DAILY_ACTIVE`), a release
+/// build, no choice saved, and no environment variable that turns usage data off (PRIVACY.md: either variable wins,
+/// and the app does not ask).
 pub fn asks_usage_data() -> bool {
     nexus_desktop_core::daily_active::enabled()
         && crate::channel::RELEASE_BUILD

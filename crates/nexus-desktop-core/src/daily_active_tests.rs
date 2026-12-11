@@ -149,3 +149,23 @@ fn the_flag_is_off_unless_set_to_on() {
         assert!(flag_on(Some(on)), "{on}");
     }
 }
+
+#[test]
+fn unset_the_flag_is_on_in_a_beta_release_build_only() {
+    for beta in ["0.15.0-beta.1", "v0.15.0-beta.2"] {
+        assert!(flag_or_beta(None, Some(beta)), "{beta}");
+        assert!(flag_or_beta(Some(" "), Some(beta)), "empty counts as unset: {beta}");
+    }
+    for other in [Some("0.15.0"), Some("0.15.0-internal.3"), Some("0.15.0-rc.1"), None] {
+        assert!(!flag_or_beta(None, other), "{other:?}");
+    }
+    assert!(
+        !flag_or_beta(Some("off"), Some("0.15.0-beta.1")),
+        "set to off, it is off in a beta too"
+    );
+    assert!(!flag_or_beta(Some("staff"), Some("0.15.0-beta.1")));
+    assert!(
+        flag_or_beta(Some("on"), Some("0.15.0")),
+        "a stable build still turns on with the flag"
+    );
+}
