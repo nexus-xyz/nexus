@@ -24,6 +24,8 @@ pub(super) enum BusyState {
     Idle,
     /// Live process with an active turn or lined-up input, neither done nor stopping.
     ActiveTurn(String),
+    /// A notice can still start a follow-up before the inbox is delivered.
+    NoticeHeld,
     /// Starting, stopping, or exited while still registered.
     Unavailable,
 }
@@ -72,6 +74,7 @@ impl LiveState {
             && self.stop.is_none()
             && !self.paused
             && !self.blocks_linked_steer()
+            && !self.steered_notices.holds()
             && self.linked_steers.get(&seq).is_some_and(|steer| {
                 admits_timing(self, steer.timing)
                     && self
@@ -89,6 +92,10 @@ impl Workbench {
             let Some(pending) = state.linked_steers.remove(&seq) else {
                 return Ok(());
             };
+            if taken && let Some(turn) = state.turns.front_mut().filter(|turn| turn.id == pending.turn) {
+                turn.watch_turn = false;
+                turn.spontaneous = false;
+            }
             if !taken {
                 state.unread.retain(|(row, _)| *row != seq);
             } else if state.unread.iter().any(|(row, _)| *row == seq) {
@@ -150,7 +157,7 @@ impl Workbench {
             Some(seq),
             false,
             |state| admits_timing(state, timing),
-            false,
+            crate::steered_notices::TurnCause::Ordinary,
         );
         if matches!(started, Ok(true)) {
             return Ok(Some(received));
@@ -165,6 +172,9 @@ impl Workbench {
             let state = live.state();
             if state.done || state.stop.is_some() || state.blocks_linked_steer() {
                 return Ok(BusyState::Unavailable);
+            }
+            if state.steered_notices.holds() {
+                return Ok(BusyState::NoticeHeld);
             }
             if let Some(turn) = state.turns.front() {
                 return Ok(BusyState::ActiveTurn(turn.id.clone()));
@@ -193,7 +203,7 @@ impl Workbench {
             BusyState::ActiveTurn(turn) if self.live_steering(&child.summary.id, child.summary.agent) => {
                 ChildDelivery::Steer(turn)
             }
-            BusyState::ActiveTurn(_) => ChildDelivery::Queue,
+            BusyState::ActiveTurn(_) | BusyState::NoticeHeld => ChildDelivery::Queue,
             BusyState::Unavailable => ChildDelivery::Unavailable,
         })
     }
