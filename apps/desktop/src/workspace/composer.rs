@@ -845,6 +845,11 @@ impl Workspace {
             false => self.chat_turns.asking.is_some() || self.code_running(),
         };
         let activity = self.composer_activity();
+        // A queued message rewritten here: Save takes the place of Stop, Send now and Send (`toolbar_slot`), so the box
+        // has one primary.
+        let editing = self.queued_editing();
+        // Any open session, run here or on another computer: a queued message can be rewritten in either.
+        let open_session = matches!(self.view, View::Code(_));
         let home = matches!(self.view, View::NewCode);
         // A session just started trades the home's toolbar chips for its own on the start's clock (`launch_motion.rs`):
         // the home's fade out over the first quarter, then the session's fade in, so the box keeps its size.
@@ -936,6 +941,11 @@ impl Workspace {
                         self.composer.state(cx).owner,
                     ))
                     .w_full()
+                    // A queued message rewritten here: what the box holds and how to leave it (`queued_edit.rs`).
+                    .child(section(
+                        "composer-queued-edit",
+                        self.render_queued_edit_head(palette, cx),
+                    ))
                     .child(section("composer-plans-off", self.render_plans_off(palette, cx)))
                     .child(section(
                         "composer-blockers",
@@ -1062,7 +1072,7 @@ impl Workspace {
                     })
                     .child(toolbar_slot(
                         "stop-slot",
-                        busy && !trading,
+                        busy && !trading && !editing,
                         arriving(self.render_stop(activity, palette, cx).into_any_element()),
                     ))
                     // While a chat answers, the primary becomes Queue, which Enter presses.
@@ -1077,11 +1087,18 @@ impl Workspace {
                     .when(session, |bar| {
                         bar.child(toolbar_slot(
                             "code-queue-slot",
-                            busy && enabled && !trading,
+                            busy && enabled && !trading && !editing,
                             arriving(self.render_code_queue(palette).into_any_element()),
                         ))
                     })
-                    .child(toolbar_slot("send-slot", send || trading, send_button));
+                    .child(toolbar_slot("send-slot", (send || trading) && !editing, send_button))
+                    .when(open_session, |bar| {
+                        bar.child(toolbar_slot(
+                            "queued-save-slot",
+                            editing,
+                            self.render_queued_save(palette, cx),
+                        ))
+                    });
                 shell.child(text).child(toolbar)
             })
             // One line: attach, the text, then the buttons that act on it. Model, effort, mode, usage and stash moved
@@ -1127,7 +1144,7 @@ impl Workspace {
                                 })
                                 .child(toolbar_slot(
                                     "stop-slot",
-                                    busy && !trading,
+                                    busy && !trading && !editing,
                                     arriving(self.render_stop(activity, palette, cx).into_any_element()),
                                 ))
                                 // While a chat answers, the primary becomes Queue, which Enter presses.
@@ -1143,7 +1160,7 @@ impl Workspace {
                                 .when(session, |tools| {
                                     tools.child(toolbar_slot(
                                         "code-queue-slot",
-                                        busy && self.composer_send_enabled(cx) && !trading,
+                                        busy && self.composer_send_enabled(cx) && !trading && !editing,
                                         arriving(self.render_code_queue(palette).into_any_element()),
                                     ))
                                 })
@@ -1163,7 +1180,14 @@ impl Workspace {
                                         enabled,
                                         trading,
                                     );
-                                    tools.child(toolbar_slot("send-slot", shown, button))
+                                    tools.child(toolbar_slot("send-slot", shown && !editing, button))
+                                })
+                                .when(open_session, |tools| {
+                                    tools.child(toolbar_slot(
+                                        "queued-save-slot",
+                                        editing,
+                                        self.render_queued_save(palette, cx),
+                                    ))
                                 }),
                         ),
                 )
@@ -1247,8 +1271,12 @@ impl Workspace {
                     cx.stop_propagation();
                 }
             }))
-            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
-                if this.chat_skill_dismiss(cx) || this.slash_dismiss(cx) || this.mention_dismiss(cx) {
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                if this.chat_skill_dismiss(cx)
+                    || this.slash_dismiss(cx)
+                    || this.mention_dismiss(cx)
+                    || this.cancel_queued_edit(window, cx)
+                {
                     cx.stop_propagation();
                 }
             }))

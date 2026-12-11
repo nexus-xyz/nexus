@@ -135,10 +135,10 @@ pub(super) struct Dock {
     others: Vec<Entity<InputState>>,
     /// The question request whose fields have been cleared and masked.
     questions_for: Option<String>,
-    /// The rewrite of a queued message.
-    edit: Entity<InputState>,
-    /// The queued message being rewritten: the queue holds while it is (`queue_hold.rs`).
-    editing: Option<super::queue_hold::QueueHold>,
+    /// The queued message being rewritten in the composer: the queue holds while it is (`queued_edit.rs`).
+    pub(super) queued_edit: Option<super::queued_edit::QueuedEdit>,
+    /// The queued message whose rewrite was just saved: its row's new words fade in (`motion::fade_in`).
+    pub(super) fresh: Option<i64>,
     /// Queued messages sent now or taken back whose request has not answered: a second press does nothing. A failed
     /// request clears them (`Workspace::on_code_events`).
     pub(super) acting: HashSet<i64>,
@@ -171,7 +171,7 @@ pub(super) struct Dock {
 impl Dock {
     /// The queued message being rewritten, if one is.
     pub(super) fn rewriting(&self) -> Option<i64> {
-        self.editing.as_ref().map(|hold| hold.seq())
+        self.queued_edit.as_ref().map(|edit| edit.seq())
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Dock {
@@ -179,7 +179,6 @@ impl Dock {
             cx.new(|cx| InputState::new(window, cx).placeholder(tr("Tell the agent what to do instead (optional)")));
         let change =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr("Tell the agent what to change (optional)")));
-        let edit = cx.new(|cx| InputState::new(window, cx));
         let others: Vec<_> = (0..QUESTIONS)
             .map(|_| cx.new(|cx| InputState::new(window, cx).placeholder(tr("Write your answer…"))))
             .collect();
@@ -197,11 +196,6 @@ impl Dock {
                     && !state.read(cx).value().trim().is_empty()
                 {
                     this.keep_planning(window, cx);
-                }
-            }),
-            cx.subscribe_in(&edit, window, |this, _, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { shift: false, .. } = event {
-                    this.save_queued(window, cx);
                 }
             }),
         ];
@@ -226,8 +220,8 @@ impl Dock {
             change,
             others,
             questions_for: None,
-            edit,
-            editing: None,
+            queued_edit: None,
+            fresh: None,
             acting: HashSet::new(),
             commands: Vec::new(),
             picked: HashMap::new(),
@@ -1257,49 +1251,6 @@ impl Workspace {
         )
     }
 
-    /// Start rewriting queued message `seq` in place. The queue holds until Save or Cancel (`queue_hold.rs`).
-    fn edit_queued(&mut self, seq: i64, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        let View::Code(view) = &self.view else {
-            return;
-        };
-        let Some(runs) = self.runs(&view.id) else {
-            return;
-        };
-        let thread = view.id.clone();
-        let Some(dock) = self.dock_mut() else {
-            return;
-        };
-        dock.editing = Some(super::queue_hold::QueueHold::new(runs, thread, seq));
-        let edit = dock.edit.clone();
-        edit.update(cx, |state, cx| {
-            state.set_value(text, window, cx);
-            state.focus(window, cx);
-        });
-        cx.notify();
-    }
-
-    /// Save the rewrite of the queued message; an empty one is not saved (take it back instead). Either way the queue
-    /// goes on: the save lets it go, and an unchanged or empty rewrite drops its hold.
-    fn save_queued(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let View::Code(view) = &mut self.view else {
-            return;
-        };
-        let Some(hold) = view.dock.editing.take() else {
-            return;
-        };
-        let seq = hold.seq();
-        let text = view.dock.edit.read(cx).value().to_string();
-        let before = view.blocks.iter().find_map(|block| match block {
-            Block::Queued { seq: queued, text } if *queued == seq => Some(text.clone()),
-            _ => None,
-        });
-        if !text.trim().is_empty() && before.is_some_and(|before| before.trim() != text.trim()) {
-            hold.save(text);
-        }
-        self.focus_composer(window, cx);
-        cx.notify();
-    }
-
     /// Under the session while nothing waits for an answer: the composer, with what waits for the agent at its top
     /// ([`Self::render_code_on_queue`]).
     pub(super) fn render_code_composer(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -1447,52 +1398,31 @@ impl Workspace {
             .into_any_element()
         });
         let thread = view.id.clone();
+        // While one is rewritten in the composer (`queued_edit.rs`), it says so in its place and the others rest: dimmed,
+        // their actions off, until Save or Cancel.
+        let rewriting = view.dock.rewriting();
+        let classic = !crate::paths::minimal_composer();
         let queued_rows = queued.iter().enumerate().map(|(ix, &(seq, text))| {
-            if view.dock.editing.as_ref().is_some_and(|hold| hold.seq() == seq) {
-                return h_flex()
-                    .id(("queued", ix))
-                    .w_full()
-                    .min_h(px(32.))
-                    .gap(px(8.))
-                    .text_size(px(13.5))
-                    // "Paused": nothing in the queue goes while the person rewrites (`queue_hold.rs`).
+            if rewriting == Some(seq) {
+                return super::queued_edit::editing_row(("queued", ix), classic, palette)
                     .child(
-                        div()
-                            .id(("queued-paused", ix))
-                            .child(queue_tag(tr("Paused"), palette))
+                        icon_button(("queued-edit-cancel", ix), Lucide::X, palette)
                             .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(tr(
-                                    "The queue waits while you edit. Save or Cancel lets it go on.",
-                                ))
-                                .build(window, cx)
-                            }),
+                                gpui_kit::component::tooltip::Tooltip::new(tr("Cancel the edit")).build(window, cx)
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.cancel_queued_edit(window, cx);
+                            })),
                     )
-                    // The rewrite's field: a hairline box, so the row reads as one being edited.
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .px(px(8.))
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(palette.faint)
-                            .child(Input::new(&view.dock.edit).appearance(false)),
-                    )
-                    .child(
-                        text_button(("queued-cancel", ix), tr("Cancel"), false, palette).on_click(cx.listener(
-                            |this, _, window, cx| {
-                                if let Some(dock) = this.dock_mut() {
-                                    dock.editing = None;
-                                }
-                                this.focus_composer(window, cx);
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(
-                        text_button(("queued-save", ix), tr("Save"), true, palette)
-                            .on_click(cx.listener(|this, _, window, cx| this.save_queued(window, cx))),
-                    )
+                    .into_any_element();
+            }
+            if rewriting.is_some() {
+                // The row's words, at rest, faded with its neighbours over `motion::HOVER` (`motion::fade_to`).
+                let resting = on_queue_row(("queued", ix), text, None, palette)
+                    .child(text_button(("queued-steer", ix), tr("Send now"), false, palette).cursor_default())
+                    .child(icon_button(("queued-edit", ix), Lucide::Pencil, palette).cursor_default())
+                    .child(icon_button(("queued-take-back", ix), Lucide::X, palette).cursor_default());
+                return motion::fade_to(resting, ("queued-resting", ix), super::queued_edit::RESTING_OPACITY)
                     .into_any_element();
             }
             let (steer, cancel, edit) = (thread.clone(), thread.clone(), text.to_string());
@@ -1508,7 +1438,8 @@ impl Workspace {
                 })
             });
             let target = palette.hover;
-            on_queue_row(("queued", ix), text, drag, palette)
+            let fresh = view.dock.fresh == Some(seq);
+            let row = on_queue_row(("queued", ix), text, drag, palette)
                 .when(acting, |row| row.opacity(0.5))
                 // The row a drop would land on lights up; the dragged row itself does not.
                 .drag_over::<QueuedDrag>(move |style, drag, _, _| {
@@ -1537,9 +1468,7 @@ impl Workspace {
                 .child(
                     icon_button(("queued-edit", ix), Lucide::Pencil, palette)
                         .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(tr("Edit")).build(window, cx))
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| this.edit_queued(seq, edit.clone(), window, cx)),
-                        ),
+                        .on_click(cx.listener(move |this, _, window, cx| this.edit_queued(seq, &edit, window, cx))),
                 )
                 .child(
                     icon_button(("queued-take-back", ix), Lucide::X, palette)
@@ -1556,12 +1485,18 @@ impl Workspace {
                             this.focus_composer(window, cx);
                             cx.notify();
                         })),
-                )
-                .into_any_element()
+                );
+            // A rewrite just saved: the row's new words fade in once (`motion::fade_in`, `motion::UI`).
+            if fresh {
+                motion::fade_in(row, ("queued-fresh", seq as u64)).into_any_element()
+            } else {
+                row.into_any_element()
+            }
         });
         // In a classic box a hairline under the rows parts them from the text; in the minimal composer's tray nothing
-        // is under them. A long queue scrolls (about five rows show), as chat's.
-        let classic = !crate::paths::minimal_composer();
+        // is under them. A long queue scrolls (about five rows show), as chat's. In the tray, a rewrite adds a note that
+        // the queue waits; the classic box says it in the composer's head instead.
+        let held = (rewriting.is_some() && !classic).then(|| super::queued_edit::hold_note(palette));
         Some(
             v_flex()
                 .id("code-on-queue")
@@ -1579,6 +1514,7 @@ impl Workspace {
                         .children(queued_rows)
                         .children(command_rows),
                 )
+                .child(motion::reveal("code-on-queue-held", held.is_some(), held))
                 .into_any_element(),
         )
     }

@@ -322,7 +322,12 @@ impl Workspace {
             return None;
         }
         match &self.view {
-            View::Code(view) => Some(view.id.clone()),
+            // A queued message rewritten in the composer has a key of its own, so the session's draft stays parked
+            // under the session's key until the edit ends (`queued_edit.rs`).
+            View::Code(view) => Some(match view.dock.rewriting() {
+                Some(seq) => super::queued_edit::edit_key(&view.id, seq),
+                None => view.id.clone(),
+            }),
             View::NewCode => {
                 let org = if self.is_local() {
                     nexus_workbench::session_scope::SessionScope::local_text()
@@ -380,7 +385,36 @@ impl Workspace {
             persistent: persisted.is_some() && crate::managed::local_cache(crate::managed::policy()),
         })
     }
-    fn capture_draft(&self, cx: &App) -> ParkedDraft {
+    /// Put `draft` in the composer as the open place's draft, in place of what it shows, and keep it in the store as
+    /// that place's: a queued message being rewritten, or the empty draft its edit leaves (`queued_edit.rs`). With no
+    /// store for the place, the composer alone takes it.
+    pub(super) fn replace_draft(&mut self, draft: ParkedDraft, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(owner) = self.draft_owner(cx) else {
+            self.put_draft_on_screen(draft, window, cx);
+            return;
+        };
+        ensure_scope(&owner, true, cx);
+        let revision = cx.update_global::<ComposerDrafts, _>(|global, _| {
+            global
+                .scopes
+                .get_mut(&owner.scope)
+                .map_or(0, |store| store.put(&owner.key, draft.clone(), false))
+        });
+        self.apply_draft(owner, draft, revision, window, cx);
+    }
+
+    /// Show `draft` in the composer without the store: the place has none (the panel, or no account yet).
+    pub(super) fn put_draft_on_screen(&mut self, draft: ParkedDraft, window: &mut Window, cx: &mut Context<Self>) {
+        self.draft.images = draft.images;
+        self.draft.files = draft.files;
+        let empty = draft.text.trim().is_empty();
+        self.composer.text.update(cx, |state, cx| {
+            state.set_value(super::slash::mention::pills::content(&draft.text), window, cx)
+        });
+        self.composer.edit(cx, |composer, _| composer.empty = empty);
+    }
+
+    pub(super) fn capture_draft(&self, cx: &App) -> ParkedDraft {
         ParkedDraft {
             text: self.composer.text.read(cx).value().to_string(),
             images: self.draft.images.clone(),
