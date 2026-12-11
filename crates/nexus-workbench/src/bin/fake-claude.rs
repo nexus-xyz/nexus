@@ -1054,7 +1054,7 @@ fn main() {
                     interrupted = queue_probe(&rx, &session, replays);
                 }
                 // `slow nostep`: a message that arrived mid-turn, answered as the next turn.
-                let mut deferred: Option<String> = None;
+                let mut deferred = Vec::new();
                 if text.contains("tool") {
                     requests += 1;
                     let tool_id = format!("toolu_{count}");
@@ -1222,7 +1222,14 @@ fn main() {
                                     .and_then(Value::as_str)
                                     .unwrap_or_default();
                                 if text.contains("nostep") {
-                                    deferred = Some(heard.to_string());
+                                    let pair = text.contains("watch-pair");
+                                    if !pair {
+                                        deferred.clear();
+                                    }
+                                    deferred.push(heard.to_string());
+                                    if pair && deferred.len() < 2 {
+                                        continue;
+                                    }
                                     // `hold`: the turn works on until it is stopped, still owing the message.
                                     if text.contains("hold") {
                                         continue;
@@ -1267,6 +1274,13 @@ fn main() {
                                 );
                                 interrupted = true;
                                 break;
+                            }
+                            Ok(notice) if replays && notice.get("type").and_then(Value::as_str) == Some("user") => {
+                                if let Some(text) = notice.pointer("/message/content").and_then(Value::as_str)
+                                    && text.starts_with("The watched command ")
+                                {
+                                    replay(text);
+                                }
                             }
                             Err(mpsc::RecvTimeoutError::Disconnected) => break,
                             _ => {}
@@ -1432,12 +1446,21 @@ fn main() {
                         "result": reply, "session_id": session, "modelUsage": {model.clone(): {"contextWindow": 200000}}}),
                     );
                 }
-                if let Some(heard) = deferred {
+                for (index, heard) in deferred.into_iter().enumerate() {
                     if replays {
                         replay(&heard);
                     }
+                    if text.contains("watch-probe") {
+                        let dir = std::env::var("FAKE_CLAUDE_DIR").expect("watch probe directory");
+                        let gate = std::path::Path::new(&dir).join(format!("watch-answer-{index}"));
+                        let deadline = Instant::now() + Duration::from_secs(15);
+                        while !gate.exists() && Instant::now() < deadline {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        assert!(gate.exists(), "no release for watch answer {index}");
+                    }
                     out(
-                        json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": format!("{message_id}-next"), "content": [{"type": "text", "text": format!("Heard next turn: {heard}")}]}}),
+                        json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": format!("{message_id}-next-{index}"), "content": [{"type": "text", "text": format!("Heard next turn: {heard}")}]}}),
                     );
                     total_cost += 0.01;
                     out(

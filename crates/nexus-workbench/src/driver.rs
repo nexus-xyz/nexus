@@ -351,8 +351,8 @@ pub enum Out {
         parent: Option<String>,
     },
     /// A refused steer will run as another turn. Reserve its place before the active turn ends. `person`: the steer's
-    /// own (`Say::Steer`), so a notice's turn is never the person's.
-    TurnQueued { person: bool },
+    /// own (`Say::Steer`). For a Nexus notice, `notice` identifies the refused steer.
+    TurnQueued { person: bool, notice: Option<String> },
     /// The turn ended. `total_cost_usd` counts every turn of this process so far, when the agent reports it.
     Result {
         total_cost_usd: Option<f64>,

@@ -11,6 +11,9 @@
 
 mod notes;
 
+#[path = "watch_results.rs"]
+mod watch_results;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
@@ -1006,8 +1009,8 @@ impl Workbench {
                 let state = live.state();
                 let owed = state.owed > 0 && state.owed_since.elapsed() < OWED_GRACE;
                 Snapshot {
-                    idle: !state.done && state.turns.is_empty() && state.unsent.is_empty(),
-                    held: state.book.agents_running() || owed,
+                    idle: !state.done && !state.settling_turn && state.turns.is_empty() && state.unsent.is_empty(),
+                    held: state.book.agents_running() || owed || state.steered_notices.holds(),
                     approval: !state.pending.is_empty(),
                 }
             })
@@ -1065,7 +1068,7 @@ impl Workbench {
             return Ok(None);
         };
         let rewound = self.reader().rewound_result(&record.summary.id)?.unwrap_or(0);
-        if self.reply_owed(record, end.seq, rewound)? {
+        if self.reply_owed(record, end, rewound)? {
             return Ok(Some(end.clone()));
         }
         // A subscription names one turn even if the child moved on before the parent read it.
@@ -1082,20 +1085,14 @@ impl Workbench {
     }
 
     /// The first result is owed even for a start without a sender.
-    fn reply_owed(&self, record: &ThreadRecord, end: i64, rewound: i64) -> crate::Result<bool> {
-        let Some(parent) = &record.summary.parent_thread_id else {
-            return Ok(false);
-        };
-        if end <= record.delivered_seq {
+    fn reply_owed(&self, record: &ThreadRecord, end: &End, rewound: i64) -> crate::Result<bool> {
+        if record.summary.parent_thread_id.is_none() || end.seq <= record.delivered_seq {
             return Ok(false);
         }
         let after = record.delivered_seq.max(rewound);
-        Ok(end == rewound
+        Ok(end.seq == rewound
             || after == 0
-            || (end > after
-                && self
-                    .reader()
-                    .has_parent_message(&record.summary.id, parent, after, end)?))
+            || (end.seq > after && self.watch_reply_chain(record, end)?.parent_end.is_some()))
     }
 
     fn pending_of(&self, view: &View) -> crate::Result<Vec<SessionResult>> {
@@ -1147,7 +1144,13 @@ impl Workbench {
             Some(id) => self.reader().has_linked_report(&result.session_id, Some(id)),
             None => {
                 let rewound = self.reader().rewound_result(&result.session_id)?.unwrap_or(0);
-                Ok(self.reply_owed(&child, result.seq, rewound)?
+                let Some(end) = self
+                    .turn_end_through(&result.session_id, result.seq)?
+                    .filter(|end| end.seq == result.seq)
+                else {
+                    return Ok(false);
+                };
+                Ok(self.reply_owed(&child, &end, rewound)?
                     || (result.seq > child.delivered_seq.max(rewound)
                         && self.reader().child_subscription_end(&result.session_id)? == Some(result.seq)))
             }
@@ -1206,24 +1209,13 @@ impl Workbench {
         })
     }
 
-    /// `last`, the answer of the turn that ends at `end`, after the answers of the turns held before it. A turn that no
-    /// parent message started (a watched command's notice did) belongs to the turn before it, since the parent read
-    /// neither: back to the turn its message started, and no further back than the last result it read.
     fn with_held_turns(&self, record: &ThreadRecord, end: &End, last: String) -> crate::Result<String> {
-        let Some(parent) = &record.summary.parent_thread_id else {
-            return Ok(last);
-        };
-        let id = &record.summary.id;
+        let reader = self.reader();
         let mut earlier = Vec::new();
-        let (mut this, mut before) = (end.seq, end.after);
-        while before > record.delivered_seq && !self.reader().has_parent_message(id, parent, before, this)? {
-            let Some(held) = self.turn_end_through(id, before)?.filter(|held| held.seq == before) else {
-                break;
-            };
-            if let Some(text) = self.reader().last_text(id, held.after, held.seq)? {
+        for held in self.watch_reply_chain(record, end)?.earlier {
+            if let Some(text) = reader.last_text(&record.summary.id, held.after, held.seq)? {
                 earlier.push(text);
             }
-            (this, before) = (held.seq, held.after);
         }
         Ok(join_held(earlier, last))
     }
@@ -1894,7 +1886,7 @@ impl Workbench {
                 if expired {
                     state.owed = 0;
                 }
-                expired
+                state.steered_notices.expire(Instant::now()) || expired
             };
             if expired {
                 // It no longer runs in the background: its own summary shows it, and its parent's (in `child_moved`).

@@ -1034,6 +1034,7 @@ export type WbEvent =
   /** A run of the agent process began: its Nexus session, Claude's own session id, the model it resolved. */
   | { kind: "session"; nexusSessionId: string | null; nativeId: string | null; model: string | null; via: Via; resumed: boolean }
   | { kind: "turnStart"; turnId: string }
+  | { kind: "watchTurn"; turnId: string }
   | { kind: "text"; id: string; text: string; parent: string | null }
   | { kind: "thinking"; id: string; text: string; parent: string | null }
   /** A tool call. `parent` is the tool call of the sub-agent (Task) that made it, if any. */

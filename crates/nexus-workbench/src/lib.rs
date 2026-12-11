@@ -160,6 +160,7 @@ pub mod snooze;
 pub mod source_host;
 mod start_timing;
 mod startup_memory;
+mod steered_notices;
 pub mod store;
 pub mod stream_snapshot;
 pub mod subagent;
@@ -848,9 +849,10 @@ struct Turn {
     /// Its message is the person's, not a linked session's (`WbEvent::User::from`): a notice that it went unread is
     /// for them.
     person: bool,
-    /// Reserved for Nexus's notice whose steer the agent refused (`Out::TurnQueued { person: false }`): when it begins,
+    /// Reserved for Nexus's notice whose steer the agent refused (`Out::TurnQueued`): when it begins,
     /// a halt or a spend trip interrupts it at once (`Workbench::notice_turn_begun`).
     notice: bool,
+    watch_turn: bool,
 }
 
 impl LiveState {
@@ -861,6 +863,7 @@ impl LiveState {
             || !self.unsent.is_empty()
             || !self.background.is_empty()
             || self.owed > 0
+            || self.steered_notices.holds()
     }
 }
 
@@ -1017,6 +1020,7 @@ struct LiveState {
     owed: u32,
     /// When it last came to owe one.
     owed_since: Instant,
+    steered_notices: steered_notices::SteeredNotices,
     /// The id of a notice's reserved turn (`Turn::notice`) that just began: checked against halts and spend trips once
     /// the agent's lines that began it are handled (`Workbench::notice_turn_begun`).
     notice_due: Option<String>,
@@ -5029,7 +5033,16 @@ impl Workbench {
         person: bool,
     ) -> Result<bool> {
         let (say, seq) = message.unzip();
-        self.begin_turn_if(thread_id, live, user, say, seq, person, |_| true, false)
+        self.begin_turn_if(
+            thread_id,
+            live,
+            user,
+            say,
+            seq,
+            person,
+            |_| true,
+            steered_notices::TurnCause::Ordinary,
+        )
     }
 
     /// [`Workbench::begin_turn`] for a message that never waits behind another (a linked session's results): false,
@@ -5043,14 +5056,19 @@ impl Workbench {
             Some(seq),
             false,
             LiveState::idle,
-            false,
+            steered_notices::TurnCause::Ordinary,
         )
     }
 
     /// The turn a refused steer runs as (`Out::TurnQueued`), the sender's: the person's, or Nexus's notice
     /// (`Turn::notice`).
-    fn reserve_turn(&self, thread_id: &str, live: &Live, person: bool) -> Result<bool> {
-        self.begin_turn_if(thread_id, live, false, None, None, person, |_| true, !person)
+    fn reserve_turn(&self, thread_id: &str, live: &Live, person: bool, notice: Option<&str>) -> Result<bool> {
+        let cause = if person {
+            steered_notices::TurnCause::Ordinary
+        } else {
+            steered_notices::TurnCause::QueuedNotice(notice)
+        };
+        self.begin_turn_if(thread_id, live, false, None, None, person, |_| true, cause)
     }
 
     /// [`Workbench::begin_turn`], where `say` may have no `User` event (`seq`: none), as a compaction has none.
@@ -5068,8 +5086,9 @@ impl Workbench {
         seq: Option<i64>,
         person: bool,
         admit: impl FnOnce(&LiveState) -> bool,
-        notice: bool,
+        cause: steered_notices::TurnCause<'_>,
     ) -> Result<bool> {
+        use steered_notices::{NoticeKind, TurnCause};
         let turn_id = format!("turn_{}", short_id());
         // Nexus's notice (`steer_notice`): logged as a `Notice` once a turn took it, before the agent gets it. A refused
         // one leaves no row, and the agent's first events come after it.
@@ -5146,11 +5165,10 @@ impl Workbench {
                     let first_in_line = state.line_up(Some(seq), Say::Steer { text, images, person });
                     (false, false, Some((seq, first_in_line)))
                 }
-                // Nexus's notice joins the turn under way as the person's message does, but leaves the turn and the
-                // halt as they are. With no `User` event, `Out::Taken` finds nothing of it in `unread`: a notice that
-                // lands after the turn's last step runs as a turn the agent starts itself (`begin_own_turn`), or as
-                // the one a refused steer reserves (`Out::TurnQueued`, not the person's).
                 (false, false, None, Some(say @ Say::Steer { .. })) if steerable => {
+                    if let (TurnCause::Notice(kind), Some(text)) = (cause, &notice_text) {
+                        state.steered_notices.push(text.clone(), kind, Instant::now());
+                    }
                     let first_in_line = state.line_up(None, say);
                     (false, first_in_line, None)
                 }
@@ -5165,6 +5183,13 @@ impl Workbench {
                         TurnPhase::Active
                     };
                     let (now, held) = if first { (say, None) } else { (None, say) };
+                    let kind = match cause {
+                        TurnCause::Ordinary => None,
+                        TurnCause::Own => state.steered_notices.follow_up(),
+                        TurnCause::Notice(kind) => Some(kind),
+                        TurnCause::QueuedNotice(text) => text.and_then(|text| state.steered_notices.queued(text)),
+                    };
+                    let notice = matches!(cause, TurnCause::QueuedNotice(_));
                     state.turns.push_back(Turn {
                         id: turn_id.clone(),
                         phase,
@@ -5175,6 +5200,7 @@ impl Workbench {
                         seq,
                         person,
                         notice,
+                        watch_turn: kind == Some(NoticeKind::Watch),
                     });
                     if first && notice {
                         state.notice_due = Some(turn_id.clone());
@@ -5223,7 +5249,22 @@ impl Workbench {
 
     /// A lead's first streamed text, usage or turn id starts its spontaneous turn, before its final message arrives.
     fn begin_own_turn(&self, thread_id: &str, live: &Live) -> Result<()> {
-        if live.state().turns.is_empty() && self.begin_turn(thread_id, live, false, None, false)? {
+        self.begin_automatic_turn(thread_id, live, steered_notices::TurnCause::Own)
+    }
+
+    fn begin_automatic_turn(&self, thread_id: &str, live: &Live, cause: steered_notices::TurnCause<'_>) -> Result<()> {
+        if live.state().turns.is_empty()
+            && self.begin_turn_if(
+                thread_id,
+                live,
+                false,
+                None,
+                None,
+                false,
+                |state| state.turns.is_empty(),
+                cause,
+            )?
+        {
             self.wake_turn_began(live);
             self.own_turn_begun(thread_id);
         }
@@ -5283,6 +5324,12 @@ impl Workbench {
                         state.spend_notice_pending = false;
                     }
                     state.unread.push_back((seq, text.clone()));
+                }
+                if let Say::Steer {
+                    text, person: false, ..
+                } = &say
+                {
+                    state.steered_notices.sent(text);
                 }
                 (seq, say)
             };
@@ -5466,6 +5513,10 @@ impl Workbench {
     /// `crew_fold::PROCESS_ENDED` text, the `moving::MOVED` prefix, or the exact
     /// `CLAUDE_COMPACTION_NOTICE` and `CODEX_COMPACTION_NOTICE` texts (`context_breakdown`).
     pub fn steer_notice(&self, thread_id: &str, text: &str) -> Result<()> {
+        self.deliver_notice(thread_id, text, steered_notices::NoticeKind::Other)
+    }
+
+    fn deliver_notice(&self, thread_id: &str, text: &str, kind: steered_notices::NoticeKind) -> Result<()> {
         let text = text.trim_end();
         if text.trim().is_empty() {
             return Ok(());
@@ -5479,7 +5530,16 @@ impl Workbench {
             person: false,
         };
         // `begin_turn_if` logs the `Notice` row once a turn took it.
-        if !self.begin_turn_if(thread_id, &live, true, Some(say), None, false, |_| true, false)? {
+        if !self.begin_turn_if(
+            thread_id,
+            &live,
+            true,
+            Some(say),
+            None,
+            false,
+            |_| true,
+            steered_notices::TurnCause::Notice(kind),
+        )? {
             return Err("The agent is stopping, so the notice can't reach it.".into());
         }
         Ok(())
@@ -5770,6 +5830,7 @@ impl Workbench {
                 task_asks: HashMap::new(),
                 owed: 0,
                 owed_since: Instant::now(),
+                steered_notices: Default::default(),
                 notice_due: None,
                 grant: Some(orchestra::Grant::new()),
                 refused: None,
@@ -6832,8 +6893,8 @@ impl Workbench {
                     self.change(thread_id, |record| due.apply(record))?;
                 }
             }
-            Out::TurnQueued { person } => {
-                self.reserve_turn(thread_id, live, person)?;
+            Out::TurnQueued { person, notice } => {
+                self.reserve_turn(thread_id, live, person, notice.as_deref())?;
             }
             Out::Result {
                 total_cost_usd,
@@ -6847,7 +6908,7 @@ impl Workbench {
                 // A result with no turn open (one a sub-agent's work never opened) still ends one: the pair is logged,
                 // and the turn's checkpoint taken. a private formal model I2.
                 if live.state().turns.is_empty() {
-                    self.begin_turn(thread_id, live, false, None, false)?;
+                    self.begin_own_turn(thread_id, live)?;
                 }
                 let automatic = live.state().turns.front().is_some_and(|turn| !turn.person);
                 // A late success cannot complete a turn forbidden by a halt or spend trip.
@@ -6979,6 +7040,7 @@ impl Workbench {
                             },
                         )?;
                     }
+                    self.record_watch_turn(thread_id, live, turn.as_ref())?;
                     let ended = self.append_from(
                         thread_id,
                         live,
@@ -7137,7 +7199,12 @@ impl Workbench {
                 }
             }
             Out::Taken { texts } => {
-                let read = read_back(&mut live.state().unread, &texts);
+                let read = {
+                    let mut state = live.state();
+                    let turn_open = !state.turns.is_empty();
+                    state.steered_notices.taken(&texts, turn_open);
+                    read_back(&mut state.unread, &texts)
+                };
                 let mut steered = false;
                 for seq in read {
                     steered |= live.state().steering.remove(&seq);
@@ -7151,7 +7218,7 @@ impl Workbench {
                     if self.person_turn_begins(thread_id) {
                         self.arm_live_result_resume(thread_id, live);
                     }
-                    self.begin_own_turn(thread_id, live)?;
+                    self.begin_automatic_turn(thread_id, live, steered_notices::TurnCause::Ordinary)?;
                     if let Some(turn) = live.state().turns.front_mut() {
                         turn.person = true;
                     }
@@ -7248,6 +7315,7 @@ impl Workbench {
             // First: no call from this run is taken from here on.
             state.grant = None;
             state.done = true;
+            state.steered_notices = Default::default();
             // Whoever waits for an answer about a task hears the agent stopped.
             state.task_asks.clear();
             let changes = unanswered_changes(&mut state.changes);
@@ -7343,6 +7411,7 @@ impl Workbench {
                 )?;
             }
             if let Some(turn) = turns.into_iter().next() {
+                self.record_watch_turn(thread_id, live, Some(&turn))?;
                 self.append_from(
                     thread_id,
                     live,
@@ -8495,7 +8564,11 @@ impl Workbench {
                     .wake
                     .as_ref()
                     .is_some_and(|pending| wake::may_come(pending.wake.at, now, grace));
-                let idle = !waking && state.turns.is_empty() && state.pending.is_empty() && quiet >= idle_after;
+                let idle = !waking
+                    && !state.steered_notices.holds()
+                    && state.turns.is_empty()
+                    && state.pending.is_empty()
+                    && quiet >= idle_after;
                 (
                     idle && (state.background.is_empty() || quiet >= idle_after * BACKGROUND_IDLE_FACTOR),
                     quiet,

@@ -86,6 +86,7 @@ pub(crate) fn test_live(protocol: impl Protocol + 'static) -> (Arc<Live>, mpsc::
             task_asks: HashMap::new(),
             owed: 0,
             owed_since: Instant::now(),
+            steered_notices: Default::default(),
             notice_due: None,
             grant: Some(orchestra::Grant::new()),
             refused: None,

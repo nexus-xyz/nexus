@@ -1060,6 +1060,10 @@ pub enum WbEvent {
         mode: PermissionMode,
         text: String,
     },
+    /// A watched terminal exit started this turn.
+    WatchTurn {
+        turn_id: String,
+    },
     TurnStart {
         turn_id: String,
     },

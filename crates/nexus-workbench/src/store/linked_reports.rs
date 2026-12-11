@@ -22,7 +22,8 @@ where p.scope = ?1 and p.idle_reaped = 1 and p.archived = 0 and p.halt is null
             select 1 from events m
             where m.thread_id = c.id and m.seq > c.delivered_seq
               and case when json_valid(m.body) then
-                  json_extract(m.body, '$.kind') = 'user' and json_extract(m.body, '$.from.kind') = 'session'
+                  json_extract(m.body, '$.kind') = 'watchTurn'
+                  or (json_extract(m.body, '$.kind') = 'user' and json_extract(m.body, '$.from.kind') = 'session')
               end
           ))
         and exists (
@@ -90,6 +91,28 @@ impl Reader {
                 .map_err(sql)?
                 .query_row(params![child, parent, after, end], |row| row.get(0))
                 .map_err(sql)
+        })
+    }
+
+    pub(crate) fn is_watch_turn(&self, child: &str, after: i64, end: i64) -> Result<bool> {
+        self.with(|db| {
+            db.prepare_cached(
+                "select exists (
+                    select 1 from events m join events e on e.thread_id = m.thread_id and e.seq = ?3
+                    where m.thread_id = ?1 and m.seq > ?2 and m.seq < ?3
+                      and case when json_valid(m.body) and json_valid(e.body) then
+                          json_extract(m.body, '$.kind') = 'watchTurn'
+                          and json_extract(m.body, '$.turnId') = json_extract(e.body, '$.turnId')
+                      end
+                      and not exists (
+                          select 1 from events r where r.thread_id = m.thread_id and r.seq > ?2 and r.seq < ?3
+                            and case when json_valid(r.body) then json_extract(r.body, '$.kind') end in ('revert', 'rewind')
+                      )
+                )",
+            )
+            .map_err(sql)?
+            .query_row(params![child, after, end], |row| row.get(0))
+            .map_err(sql)
         })
     }
 

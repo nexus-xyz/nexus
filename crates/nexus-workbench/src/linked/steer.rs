@@ -156,7 +156,16 @@ impl Workbench {
             images: vec![],
             person: false,
         };
-        let error = match self.begin_turn_if(child_id, &live, true, Some(say), Some(row.seq), false, admit, false) {
+        let error = match self.begin_turn_if(
+            child_id,
+            &live,
+            true,
+            Some(say),
+            Some(row.seq),
+            false,
+            admit,
+            crate::steered_notices::TurnCause::Ordinary,
+        ) {
             Ok(true) => return Ok(row.seq),
             Ok(false) => BUSY.to_string(),
             Err(error) => error,

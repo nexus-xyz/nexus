@@ -106,7 +106,13 @@ fn grok_bind_error_cancels_the_turn_and_notices_once() {
         text: "Try again".into(),
         images: vec![],
     });
-    assert_eq!(queued, [Out::TurnQueued { person: true }]);
+    assert_eq!(
+        queued,
+        [Out::TurnQueued {
+            person: true,
+            notice: None
+        }]
+    );
     let finished = answer_prompt(&mut driver, &prompt, "cancelled");
     assert_failed_with(&finished, &first_notices[0]);
     assert_eq!(methods(&finished), ["session/prompt"]);

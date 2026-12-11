@@ -84,7 +84,7 @@ impl Workbench {
             Some(row.seq),
             false,
             |state| !state.paused,
-            false,
+            crate::steered_notices::TurnCause::Ordinary,
         ) {
             Ok(taken) => taken,
             Err(error) => {

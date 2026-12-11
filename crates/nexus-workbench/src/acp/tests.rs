@@ -610,7 +610,10 @@ fn messages_wait_for_the_conversation_and_for_the_turn_under_way() {
             text: "two".into(),
             images: Vec::new()
         }),
-        [Out::TurnQueued { person: true }]
+        [Out::TurnQueued {
+            person: true,
+            notice: None
+        }]
     );
     let out = opened(&mut acp);
     let prompt = sent(&out).pop().unwrap_or_default();
@@ -688,8 +691,20 @@ fn a_steer_during_a_turn_reserves_a_turn_for_its_sender() {
         })
         .is_empty()
     );
-    assert_eq!(acp.say(steer("a notice", false)), [Out::TurnQueued { person: false }]);
-    assert_eq!(acp.say(steer("the person's", true)), [Out::TurnQueued { person: true }]);
+    assert_eq!(
+        acp.say(steer("a notice", false)),
+        [Out::TurnQueued {
+            person: false,
+            notice: Some("a notice".into())
+        }]
+    );
+    assert_eq!(
+        acp.say(steer("the person's", true)),
+        [Out::TurnQueued {
+            person: true,
+            notice: None
+        }]
+    );
 }
 
 /// Stop before agy opened the conversation ends that turn; the message queued behind it is the next turn.
@@ -701,7 +716,13 @@ fn interrupt_before_the_conversation_opens_keeps_the_queued_message() {
         images: Vec::new(),
     };
     assert!(acp.say(say("one")).is_empty());
-    assert_eq!(acp.say(say("two")), [Out::TurnQueued { person: true }]);
+    assert_eq!(
+        acp.say(say("two")),
+        [Out::TurnQueued {
+            person: true,
+            notice: None
+        }]
+    );
     let stopped = acp.say(Say::Interrupt { request: "stop".into() });
     assert!(
         matches!(&stopped[..], [Out::Result { interrupted: true, .. }, Out::Ack { .. }]),
