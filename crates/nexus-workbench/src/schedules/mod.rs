@@ -521,7 +521,7 @@ impl Workbench {
     /// ([`to_bots`]) once a process: a schedule left for a refusal is tried again at the next start.
     async fn move_to_bots_once(&self) {
         static TRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !self.config().bots || !to_bots::enabled_by_env() {
+        if !to_bots::enabled_by_env() || !self.bots_on().await {
             return;
         }
         let Some(gateway) = self.inner.host.bots_gateway() else {
