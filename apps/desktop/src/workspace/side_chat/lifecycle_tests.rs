@@ -822,10 +822,7 @@ fn side_chat_pending_queue_rewrite_ack_keeps_newer_edit_after_reopen(cx: &mut Te
         });
         chat.update_in(cx, |chat, window, cx| {
             chat.edit_queued(42, "original".into(), window, cx);
-            chat.rewrite
-                .as_ref()
-                .unwrap()
-                .input
+            chat.input
                 .update(cx, |input, cx| input.set_value("submitted edit", window, cx));
             chat.save_rewrite(window, cx);
         });
@@ -834,10 +831,7 @@ fn side_chat_pending_queue_rewrite_ack_keeps_newer_edit_after_reopen(cx: &mut Te
         assert_eq!(write.args["seq"], 42);
         assert_eq!(write.args["text"], "submitted edit");
         chat.update_in(cx, |chat, window, cx| {
-            chat.rewrite
-                .as_ref()
-                .unwrap()
-                .input
+            chat.input
                 .update(cx, |input, cx| input.set_value("newer edit", window, cx))
         });
         let saved = chat.update_in(cx, |chat, window, cx| {
@@ -853,10 +847,8 @@ fn side_chat_pending_queue_rewrite_ack_keeps_newer_edit_after_reopen(cx: &mut Te
     cx.run_until_parked();
     chat.read_with(cx, |chat, cx| {
         assert!(!chat.sending);
-        assert_eq!(
-            chat.rewrite.as_ref().unwrap().input.read(cx).value().as_ref(),
-            "newer edit"
-        );
+        assert!(chat.rewrite.is_some());
+        assert_eq!(chat.input.read(cx).value().as_ref(), "newer edit");
     });
     for _ in 0..2 {
         chat.update_in(cx, |chat, window, cx| {
@@ -872,6 +864,166 @@ fn side_chat_pending_queue_rewrite_ack_keeps_newer_edit_after_reopen(cx: &mut Te
         assert_eq!(chat.input.read(cx).value().as_ref(), "newer edit");
     });
     assert_eq!(rpc.count("wb_queue_edit"), 1);
+}
+
+/// A side chat with what the person was writing, and message 7 ("old words") on its queue.
+fn queued_side_chat(window: &mut Window, cx: &mut Context<SideChat>, rpc: &Rpc) -> SideChat {
+    let mut chat = SideChat::new(
+        summary("queue-side", "parent"),
+        "Parent".into(),
+        rpc.runs("machine"),
+        window,
+        cx,
+    );
+    chat.blocks = vec![crate::code::Block::Queued {
+        seq: 7,
+        text: "old words".into(),
+    }];
+    chat.input
+        .update(cx, |input, cx| input.set_value("my draft", window, cx));
+    chat
+}
+
+#[gpui_kit::test]
+fn side_chat_pencil_moves_the_message_into_the_composer_and_cancel_brings_the_draft_back(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let rpc = Rpc::default();
+    let (chat, cx) = cx.add_window_view(|window, cx| queued_side_chat(window, cx, &rpc));
+    chat.update_in(cx, |chat, window, cx| {
+        chat.edit_queued(7, "old words".into(), window, cx)
+    });
+    cx.run_until_parked();
+    chat.read_with(cx, |chat, cx| {
+        assert_eq!(chat.input.read(cx).value().as_ref(), "old words");
+        let edit = chat.rewrite.as_ref().expect("the rewrite is open");
+        assert_eq!(edit.seq, 7);
+        assert_eq!(edit.mine.text, "my draft");
+    });
+    // The queue holds while the rewrite is open.
+    assert_eq!(rpc.count("wb_queue_hold"), 1);
+    assert_eq!(rpc.take("wb_queue_hold").args["on"], true);
+    chat.update_in(cx, |chat, window, cx| chat.end_rewrite(false, window, cx));
+    cx.run_until_parked();
+    chat.read_with(cx, |chat, cx| {
+        assert!(chat.rewrite.is_none());
+        assert_eq!(chat.input.read(cx).value().as_ref(), "my draft");
+        assert_eq!(chat.fresh, None);
+    });
+    assert_eq!(rpc.count("wb_queue_edit"), 0);
+    // Cancel lets the queue go on.
+    assert_eq!(rpc.take("wb_queue_hold").args["on"], false);
+}
+
+#[gpui_kit::test]
+fn side_chat_enter_saves_the_rewrite_and_brings_the_draft_back(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let rpc = Rpc::default();
+    let (chat, cx) = cx.add_window_view(|window, cx| queued_side_chat(window, cx, &rpc));
+    chat.update_in(cx, |chat, window, cx| {
+        chat.edit_queued(7, "old words".into(), window, cx);
+        chat.input
+            .update(cx, |input, cx| input.set_value("new words\n", window, cx));
+    });
+    chat.update_in(cx, |chat, _, cx| {
+        chat.input.update(cx, |_, cx| {
+            cx.emit(gpui_kit::component::input::InputEvent::PressEnter {
+                shift: false,
+                secondary: false,
+            })
+        })
+    });
+    cx.run_until_parked();
+    let write = rpc.take("wb_queue_edit");
+    assert_eq!(write.args["seq"], 7);
+    assert_eq!(write.args["text"], "new words");
+    // Nothing was sent: Enter belonged to the rewrite.
+    assert_eq!(rpc.count("wb_send"), 0);
+    chat.read_with(cx, |chat, _| {
+        assert!(chat.rewrite.as_ref().is_some_and(|edit| edit.saving))
+    });
+    write.answer.send(Ok(json!(true))).unwrap();
+    cx.run_until_parked();
+    chat.read_with(cx, |chat, cx| {
+        assert!(chat.rewrite.is_none());
+        assert_eq!(chat.input.read(cx).value().as_ref(), "my draft");
+        assert_eq!(chat.fresh, Some(7));
+    });
+}
+
+#[gpui_kit::test]
+fn side_chat_unchanged_save_only_lets_the_queue_go(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let rpc = Rpc::default();
+    let (chat, cx) = cx.add_window_view(|window, cx| queued_side_chat(window, cx, &rpc));
+    chat.update_in(cx, |chat, window, cx| {
+        chat.edit_queued(7, "old words".into(), window, cx);
+        chat.save_rewrite(window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(rpc.count("wb_queue_edit"), 0);
+    chat.read_with(cx, |chat, cx| {
+        assert!(chat.rewrite.is_none());
+        assert_eq!(chat.input.read(cx).value().as_ref(), "my draft");
+    });
+}
+
+#[gpui_kit::test]
+fn side_chat_empty_rewrite_does_not_save(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let rpc = Rpc::default();
+    let (chat, cx) = cx.add_window_view(|window, cx| queued_side_chat(window, cx, &rpc));
+    chat.update_in(cx, |chat, window, cx| {
+        chat.edit_queued(7, "old words".into(), window, cx);
+        chat.input.update(cx, |input, cx| input.set_value("   ", window, cx));
+        chat.save_rewrite(window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(rpc.count("wb_queue_edit"), 0);
+    chat.read_with(cx, |chat, _| assert!(chat.rewrite.is_some()));
+}
+
+#[gpui_kit::test]
+fn side_chat_rewrite_of_a_message_that_left_the_queue_stays_before_the_draft(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let rpc = Rpc::default();
+    let (chat, cx) = cx.add_window_view(|window, cx| queued_side_chat(window, cx, &rpc));
+    chat.update_in(cx, |chat, window, cx| {
+        chat.edit_queued(7, "old words".into(), window, cx);
+        chat.input
+            .update(cx, |input, cx| input.set_value("new words", window, cx));
+        // Sent now, from another place: message 7 is no longer on the queue.
+        chat.blocks.clear();
+        chat.preserve_gone_rewrite(window, cx);
+    });
+    cx.run_until_parked();
+    chat.read_with(cx, |chat, cx| {
+        assert!(chat.rewrite.is_none());
+        assert_eq!(chat.input.read(cx).value().as_ref(), "new words\n\nmy draft");
+        assert_eq!(chat.note.as_deref(), Some(crate::workspace::queued_edit::LEFT_QUEUE));
+    });
+    assert_eq!(rpc.count("wb_queue_edit"), 0);
+}
+
+#[gpui_kit::test]
+fn side_chat_second_pencil_moves_the_rewrite_and_keeps_the_draft(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let rpc = Rpc::default();
+    let (chat, cx) = cx.add_window_view(|window, cx| queued_side_chat(window, cx, &rpc));
+    chat.update_in(cx, |chat, window, cx| {
+        chat.blocks.push(crate::code::Block::Queued {
+            seq: 8,
+            text: "other words".into(),
+        });
+        chat.edit_queued(7, "old words".into(), window, cx);
+        chat.edit_queued(8, "other words".into(), window, cx);
+    });
+    cx.run_until_parked();
+    chat.read_with(cx, |chat, cx| {
+        let edit = chat.rewrite.as_ref().expect("the rewrite moved");
+        assert_eq!(edit.seq, 8);
+        assert_eq!(edit.mine.text, "my draft");
+        assert_eq!(chat.input.read(cx).value().as_ref(), "other words");
+    });
 }
 
 #[gpui_kit::test]

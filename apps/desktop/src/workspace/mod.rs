@@ -53,10 +53,14 @@ mod code_pages;
 mod code_recovery;
 mod code_scrollback;
 pub(crate) use crate::setup::compaction;
+mod agent_project_create;
+#[cfg(test)]
+mod agent_project_create_tests;
 mod controlled_from;
 mod diff_fold;
 mod gateway_chat;
 mod gateway_groups;
+mod gateway_project_delete;
 mod gateway_rows;
 mod ide;
 mod kept_chats;
@@ -68,6 +72,7 @@ mod local_mode_tests;
 mod missing_dialog;
 mod missing_view;
 mod new_project;
+pub(crate) use agent_project_create::Reply as AgentReply;
 mod new_project_clone;
 #[cfg(test)]
 mod new_project_clone_tests;
@@ -287,6 +292,7 @@ mod offline_strip;
 mod onboarding;
 mod queue_drag;
 mod queue_hold;
+mod queued_edit;
 const REQUIRES_SIGN_IN: &str = "Requires sign-in";
 mod action_card;
 mod chat_voice;
@@ -373,6 +379,7 @@ mod update_toast;
 mod uploads;
 mod write_it;
 pub(crate) use write_it::write_button;
+mod session_accounts;
 mod usage;
 mod usage_meter;
 mod usage_prompt;
@@ -957,6 +964,9 @@ impl Workspace {
         let render_sync_observer = cx.observe_in(&workspace, window, |this, _, window, cx| {
             this.render_sync.changed();
             if !this.panel {
+                // A queued message rewritten in the composer that left the queue another way ends its edit first.
+                this.follow_queued_edit(window, cx);
+                this.follow_chat_rewrite(window, cx);
                 this.sync_draft(window, cx);
                 this.sync_placeholder(window, cx);
             }
@@ -3359,6 +3369,7 @@ impl Render for Workspace {
             .children(self.render_project_dialog())
             .children(self.groups.new_project.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.groups.import_sheet.as_ref().map(|(sheet, _)| sheet.clone()))
+            .children(gateway_project_delete::GatewayDelete::render(self, palette, window, cx))
             .children(self.render_missing_dialog(palette, cx))
             .children(self.render_chat_share(cx))
             .children(self.render_library_dialog(cx))
