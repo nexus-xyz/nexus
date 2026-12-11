@@ -5986,6 +5986,7 @@ dependencies = [
  "keyring",
  "libc",
  "log",
+ "nexus-browser",
  "nexus-client",
  "nexus-desktop-core",
  "nexus-desktop-mcp",
