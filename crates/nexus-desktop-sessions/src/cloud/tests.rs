@@ -568,6 +568,38 @@ async fn the_list_follows_gateway_and_a_session_ends_with_its_machine() {
     assert!(laptop.cloud().is_empty(), "forgotten on the laptop at its next look");
 }
 
+/// A machine that never ran (queued here: Nexus has no room) holds no work. Ending its session deletes it at once,
+/// without waking it to look for unpushed commits, which would wait for a machine that cannot come up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ending_a_queued_session_deletes_its_machine_without_waking_it() {
+    let dir = Scratch::new("end-queued");
+    let boat = FakeBoat::start(Config::default()).await.expect("the fake boat");
+    let gateway = FakeGateway::start(GatewayConfig {
+        tokens: vec![LAPTOP.into()],
+        boat_url: boat.url(),
+        boat_key: "boat_fake".into(),
+        capacity: Some(0),
+    })
+    .await
+    .expect("the fake Gateway");
+    let (machines, _env, cloud, host) = device(dir.path(), &gateway, LAPTOP);
+    let made = cloud
+        .create(SESSION_8, "Waits for room")
+        .await
+        .expect("a queued machine");
+    assert_eq!(made.cloud.as_ref().map(|info| info.state), Some(CloudState::Queued));
+
+    let ended = tokio::time::timeout(
+        Duration::from_secs(10),
+        end_session(&machines, &cloud, &made.machine.id, false),
+    )
+    .await
+    .expect("End does not wait for the machine to wake");
+    assert_eq!(ended, Ok(Ended::Gone));
+    assert!(machines.cloud().is_empty());
+    assert_eq!(host.opened.load(Ordering::SeqCst), 0, "the machine was never reached");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn refusals_and_a_failed_step_say_why_and_try_again_resumes() {
     let dir = Scratch::new("errors");
