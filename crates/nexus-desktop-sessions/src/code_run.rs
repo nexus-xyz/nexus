@@ -289,11 +289,6 @@ impl AgentAccess {
                 .to_string();
             return (Payer::Plan, format!("{plan} plan"));
         }
-        // An agent on its configured provider reaches Gateway through the provider Nexus injects at launch
-        // (OpenCode's `nexus`), so the organization's budget pays. Gateway's answer lists no Gateway route for it.
-        if agent.configured_provider().is_some() {
-            return (Payer::Credits, "Credits".into());
-        }
         let gateway = nexus_client::agent_setup::route_of(&entry, Route::Gateway);
         match gateway.and_then(|view| view["access"].as_str()) {
             Some("byok") => (
@@ -3621,26 +3616,46 @@ pub mod tests {
         assert_eq!(subscription_check(None).await, Ok(false));
     }
 
-    /// Production's answer lists no OpenCode row, so the built-in entry marks its Gateway route unavailable. OpenCode
-    /// still runs on the budget through the provider Nexus injects, so the budget pays, never "no key yet".
+    /// Gateway's answer names who pays for OpenCode on its Gateway route: an own key (`byok`) is the organization's
+    /// key. A route that is not available has no payer, and the app does not guess one.
     #[test]
-    fn the_budget_pays_for_opencode_on_gateway_with_no_opencode_row_in_the_answer() {
-        let access = AgentAccess {
+    fn opencode_on_gateway_takes_its_payer_from_the_answer() {
+        let access = |gateway: serde_json::Value| AgentAccess {
+            subscriptions: true,
+            answer: Some(serde_json::json!({
+                "agentSubscriptions": true,
+                "agents": [{ "agent": "opencode", "routes": [gateway] }],
+            })),
+        };
+        let byok = access(serde_json::json!({ "route": "gateway", "access": "byok", "available": true }));
+        assert_eq!(
+            byok.payer(SessionAgent::Opencode, Via::Nexus, "Acme"),
+            (Payer::Key, "Acme key".into())
+        );
+        assert_eq!(
+            byok.payer(SessionAgent::Opencode, Via::Subscription, "Acme").0,
+            Payer::Plan
+        );
+        let nexus = access(serde_json::json!({ "route": "gateway", "access": "nexus", "available": true }));
+        assert_eq!(
+            nexus.payer(SessionAgent::Opencode, Via::Nexus, "Acme").0,
+            Payer::Credits
+        );
+        let no_key = access(serde_json::json!({ "route": "gateway", "access": null, "available": false }));
+        assert_eq!(no_key.payer(SessionAgent::Opencode, Via::Nexus, "Acme").0, Payer::None);
+        // An older Gateway lists no OpenCode row: the built-in entry has no Gateway route, so nobody pays there.
+        let no_row = AgentAccess {
             subscriptions: true,
             answer: Some(serde_json::json!({ "agentSubscriptions": true, "agents": [] })),
         };
+        assert_eq!(no_row.payer(SessionAgent::Opencode, Via::Nexus, "Acme").0, Payer::None);
+        let unread = AgentAccess {
+            subscriptions: true,
+            answer: None,
+        };
         assert_eq!(
-            access.payer(SessionAgent::Opencode, Via::Nexus, "Acme").0,
-            Payer::Credits
-        );
-        assert_eq!(
-            access.payer(SessionAgent::Opencode, Via::Subscription, "Acme").0,
-            Payer::Plan
-        );
-        assert_eq!(
-            access.payer(SessionAgent::Antigravity, Via::Nexus, "Acme").0,
-            Payer::None,
-            "an agent with no Gateway route still has no payer there"
+            unread.payer(SessionAgent::Opencode, Via::Nexus, "Acme").0,
+            Payer::Checking
         );
     }
 
