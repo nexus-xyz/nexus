@@ -4639,11 +4639,25 @@ pub(super) fn user_bubble(
             }))
             .into_any_element()
     } else if marks.is_empty() {
-        // A sent message's mentions read as the composer drew them: pills with their labels.
+        // A sent message's mentions read as the composer drew them: pills of a glyph and a label.
         let (shown, pills) = super::slash::mention::pills::display(&text);
+        let glyphs = pills
+            .iter()
+            .map(|pill| {
+                (
+                    pill.glyph.clone(),
+                    super::slash::mention::pills::shown_glyph(&pill.mentioned, palette),
+                )
+            })
+            .collect();
+        let ranges = pills.into_iter().map(|pill| pill.range).collect();
         div()
             .min_w(px(0.))
-            .child(super::message_text::MessageText::new("user-text", shown).with_pills(pills, palette.selected))
+            .child(
+                super::message_text::MessageText::new("user-text", shown)
+                    .with_pills(ranges, palette.selected)
+                    .with_pill_glyphs(glyphs),
+            )
             .into_any_element()
     } else {
         div()

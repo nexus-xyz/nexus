@@ -868,6 +868,13 @@ impl LiveState {
             || !self.background.is_empty()
             || self.owed > 0
     }
+
+    /// A sub-agent of the session's agent still runs: the book shows it running and, once the agent sends its own list
+    /// of running tasks, that list still names it ([`TaskBook::agents_running_listed`]).
+    fn agents_running(&self) -> bool {
+        self.book
+            .agents_running_listed(self.listed_background.then_some(&self.background))
+    }
 }
 
 /// A change sent to the running agent, saved to the session once the agent accepts it, or when the agent ends
@@ -933,6 +940,9 @@ struct LiveState {
     /// Work the agent left running past its turn (background shells, sub-agents), by task id: the agent is not idle
     /// while any runs.
     background: HashSet<String>,
+    /// The agent sent its whole list of running tasks (Claude Code's `background_tasks_changed`): `background` is that
+    /// list, and a sub-agent it no longer names has ended ([`LiveState::agents_running`]).
+    listed_background: bool,
     /// The tasks this process reported (agents.rs): what the log says about them.
     book: TaskBook,
     /// The session's cost before this process.
@@ -5381,12 +5391,26 @@ impl Workbench {
 
     /// Rewrites the queued message numbered `seq` before the agent gets it. Its images stay.
     pub fn queue_edit(&self, thread_id: &str, seq: i64, text: &str) -> Result<()> {
-        self.queue_edit_as(thread_id, seq, text, "")
+        self.queue_edit_as(thread_id, seq, text, "", Vec::new())
+    }
+
+    /// [`Workbench::queue_edit`] that also adds `images` to the message's own, as the person attached them while
+    /// rewriting it in the composer.
+    pub fn queue_edit_adding(&self, thread_id: &str, seq: i64, text: &str, images: Vec<Image>) -> Result<()> {
+        self.queue_edit_as(thread_id, seq, text, "", images)
     }
 
     /// [`Workbench::queue_edit`] for another session's message: the agent gets `lead` (who wrote it and how to
-    /// answer) in front of the new text, and the log keeps the text alone, as the first send did.
-    pub(crate) fn queue_edit_as(&self, thread_id: &str, seq: i64, text: &str, lead: &str) -> Result<()> {
+    /// answer) in front of the new text, and the log keeps the text alone, as the first send did. `added` images join
+    /// the message's own.
+    pub(crate) fn queue_edit_as(
+        &self,
+        thread_id: &str,
+        seq: i64,
+        text: &str,
+        lead: &str,
+        added: Vec<Image>,
+    ) -> Result<()> {
         let text = text.trim_end();
         if commands::native_name(text).is_some() {
             return Err("Run slash commands from the composer after the current turn finishes.".into());
@@ -5396,10 +5420,11 @@ impl Workbench {
             let mut state = live.state();
             let at = Self::waiting(&mut state, seq)?;
             if let Some(Say::User { text: said, images }) = &mut state.turns[at].held {
-                if text.trim().is_empty() && images.is_empty() {
+                if text.trim().is_empty() && images.is_empty() && added.is_empty() {
                     return Err("The message is empty. Remove it from the queue instead.".into());
                 }
                 *said = format!("{lead}{text}");
+                images.extend(added);
             }
             // The rewrite is saved: it holds the queue no longer (`queue_hold.rs`).
             state.turns[at].editing = false;
@@ -5751,6 +5776,7 @@ impl Workbench {
                 pending: HashMap::new(),
                 turns: VecDeque::new(),
                 background: HashSet::new(),
+                listed_background: false,
                 book: TaskBook::default(),
                 base_cost: record.summary.cost_usd,
                 confirmed: 0.0,
@@ -7137,7 +7163,10 @@ impl Workbench {
                         Background::Ended(task) => {
                             state.background.remove(&task);
                         }
-                        Background::Now(tasks) => state.background = tasks.into_iter().collect(),
+                        Background::Now(tasks) => {
+                            state.background = tasks.into_iter().collect();
+                            state.listed_background = true;
+                        }
                     }
                     state.background != before && state.turns.is_empty()
                 };

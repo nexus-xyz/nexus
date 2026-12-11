@@ -5,8 +5,8 @@ use crate::palette::Palette;
 use crate::workspace::code_dock::{self, effort, menu_box, menu_label, menu_row};
 use crate::workspace::model_menu::harness_mark;
 use crate::workspace::queue_drag::{QueuedDrag, drop_before, grip};
+use crate::workspace::queued_edit::{self, Before, RESTING_OPACITY, can_save, changed};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::input::Textarea;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use nexus_workbench::event::{Effort, SessionAgent};
@@ -19,24 +19,58 @@ pub(super) enum Section {
     Effort,
 }
 
+/// A queued message rewritten in the side chat's composer, as the session's (`queued_edit.rs`): the composer holds the
+/// message, and the person's own words and files wait here until the rewrite ends.
 pub(super) struct Rewrite {
     pub seq: i64,
-    pub from: String,
-    pub input: Entity<TextareaState>,
+    /// The message as the rewrite found it, to tell an unchanged Save.
+    pub before: Before,
+    /// What the person was writing: it comes back when the rewrite ends.
+    pub mine: Mine,
+    /// A Save is on its way.
+    pub saving: bool,
     /// The side thread's queue holds while the rewrite is open (`queue_hold.rs`). Dropped only once the save
     /// answered, so letting go never races the new text.
     hold: crate::workspace::queue_hold::QueueHold,
 }
 
+/// The person's draft, set aside while the composer holds a rewrite.
+#[derive(Default)]
+pub(super) struct Mine {
+    pub text: String,
+    pub draft: crate::attachments::Draft,
+}
+
 impl Rewrite {
-    pub(super) fn new(chat: &SideChat, seq: i64, from: String, input: Entity<TextareaState>) -> Rewrite {
+    pub(super) fn new(chat: &SideChat, seq: i64, before: Before, mine: Mine) -> Rewrite {
         let hold = crate::workspace::queue_hold::QueueHold::new(chat.runs.clone(), chat.summary.id.clone(), seq);
-        Rewrite { seq, from, input, hold }
+        Rewrite {
+            seq,
+            before,
+            mine,
+            saving: false,
+            hold,
+        }
     }
 
     /// The save answered: `wb_queue_edit` let the queue go, so closing the rewrite says nothing more.
-    pub(super) fn saved(self) {
+    pub(super) fn saved(self) -> Mine {
         self.hold.edited();
+        self.mine
+    }
+
+    /// Cancel: the hold goes, and the queue goes on as it was.
+    pub(super) fn cancelled(self) -> Mine {
+        self.mine
+    }
+}
+
+/// The text the composer shows when the message left the queue: the rewrite first, then the person's own words.
+fn kept_rewrite(edit: &str, mine: &str) -> String {
+    match (edit.trim(), mine.trim()) {
+        (_, "") => edit.to_owned(),
+        ("", _) => mine.to_owned(),
+        _ => format!("{edit}\n\n{mine}"),
     }
 }
 
@@ -59,16 +93,6 @@ fn catalog(value: &Value, agent: SessionAgent) -> Vec<Model> {
             })
         })
         .collect()
-}
-fn kept_rewrite(current: &str, original: &str, edited: &str) -> Option<String> {
-    if edited.trim().is_empty() || edited == original {
-        return None;
-    }
-    Some(if current.trim().is_empty() {
-        edited.to_owned()
-    } else {
-        format!("{current}\n{edited}")
-    })
 }
 impl SideChat {
     /// Open the menu of `section`, or close it when it is open.
@@ -157,57 +181,137 @@ impl SideChat {
         let args = json!({"threadId":self.summary.id,"seq":drag.seq(),"before":before});
         self.command("wb_queue_move", args, false, None, window, cx);
     }
+    /// The pencil on a queued chip: message `seq` (`text`) moves into the composer, its files as the composer's chips.
+    /// What the person was writing is set aside, and comes back when the rewrite ends.
     pub(super) fn edit_queued(&mut self, seq: i64, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.retired || !self.pending.valid() {
+        if self.retired || !self.pending.valid() || self.rewrite.as_ref().is_some_and(|edit| edit.saving) {
             return;
         }
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).submit_on_enter(false));
-        input.update(cx, |input, cx| input.set_value(text.clone(), window, cx));
-        input.focus_handle(cx).focus(window, cx);
-        self.rewrite = Some(Rewrite::new(self, seq, text, input));
+        // Another chip's rewrite ends first, as its Cancel.
+        if self.rewrite.is_some() {
+            self.end_rewrite(false, window, cx);
+        }
+        let mine = Mine {
+            text: self.input.read(cx).value().to_string(),
+            draft: std::mem::take(&mut self.draft),
+        };
+        // Its files come back as chips when they are all still on this computer, as the session's.
+        let (body, files) = crate::workspace::attached_files::restorable(&text, std::path::Path::is_file);
+        let before = Before {
+            text: body.clone(),
+            files: files.iter().map(|file| file.name.clone()).collect(),
+        };
+        self.set_input(body, window, cx);
+        if !files.is_empty() {
+            self.attach_files(files.iter().map(|file| file.incoming()).collect(), cx);
+        }
+        self.rewrite = Some(Rewrite::new(self, seq, before, mine));
+        self.note = None;
+        self.fresh = None;
+        self.input.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
+
+    /// The composer's text, as the person would have typed it.
+    fn set_input(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.input
+            .update(cx, |input, cx| input.set_value(text.clone(), window, cx));
+        self.draft_text = text;
+        self.draft_revision = self.draft_revision.wrapping_add(1);
+    }
+
+    /// Close the rewrite: the composer gives the person's words and files back. `saved`: the save answered.
+    pub(super) fn end_rewrite(&mut self, saved: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.rewrite.take() else {
+            return;
+        };
+        let seq = edit.seq;
+        let mine = if saved { edit.saved() } else { edit.cancelled() };
+        if saved {
+            self.fresh = Some(seq);
+        }
+        self.set_input(mine.text, window, cx);
+        self.draft = mine.draft;
+        self.input.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    /// A rewritten message that left the queue another way (sent, taken back): the rewrite stays in the composer as a
+    /// new message, in front of the person's own words and files, with a note.
     pub(super) fn preserve_gone_rewrite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sending {
             return;
         }
         if !self.rewrite.as_ref().is_some_and(|edit| {
-            !self
-                .blocks
-                .iter()
-                .any(|b| matches!(b,Block::Queued {seq,..} if *seq==edit.seq))
+            !edit.saving
+                && !self
+                    .blocks
+                    .iter()
+                    .any(|b| matches!(b,Block::Queued {seq,..} if *seq==edit.seq))
         }) {
             return;
         }
-        let edit = self.rewrite.take().unwrap();
-        let text = edit.input.read(cx).value().to_string();
-        let current = self.input.read(cx).value().to_string();
-        if let Some(merged) = kept_rewrite(&current, &edit.from, &text) {
-            self.input.update(cx, |input, cx| input.set_value(merged, window, cx));
-            self.note = Some("The message left the queue. Your rewrite is in the composer.".into());
-        }
+        let Some(edit) = self.rewrite.take() else {
+            return;
+        };
+        // Nothing waits under that number: no hold to let go.
+        let mine = edit.saved();
+        let text = kept_rewrite(&self.input.read(cx).value(), &mine.text);
+        self.set_input(text, window, cx);
+        self.draft.images.extend(mine.draft.images);
+        self.draft.files.extend(mine.draft.files);
+        self.note = Some(crate::i18n::tr(crate::workspace::queued_edit::LEFT_QUEUE).into());
+        cx.notify();
     }
-    pub(super) fn save_rewrite(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+
+    /// Enter or Save while a queued message is rewritten in the composer.
+    pub(super) fn save_rewrite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_command() {
             return;
         }
         let Some(edit) = &self.rewrite else { return };
-        let (seq, text) = (edit.seq, edit.input.read(cx).value().to_string());
+        let seq = edit.seq;
+        let text = self.input.read(cx).value().trim().to_string();
+        if !can_save(&text, self.draft.all().count(), 0, edit.saving) {
+            return;
+        }
+        let files: Vec<String> = self.draft.files.iter().map(|file| file.name.clone()).collect();
+        if !changed(&edit.before, &text, &files, self.draft.images.len()) {
+            self.end_rewrite(false, window, cx);
+            return;
+        }
+        if let Some(edit) = &mut self.rewrite {
+            edit.saving = true;
+        }
         let effect = super::operations::Effect::Rewrite {
             seq,
             text: text.clone(),
+        };
+        let draft = crate::attachments::Draft {
+            images: self.draft.images.clone(),
+            files: self.draft.files.clone(),
+            ..Default::default()
         };
         let (runs, thread, permit) = (self.runs.clone(), self.summary.id.clone(), self.pending.permit());
         self.launch(
             effect,
             async move {
                 permit.check()?;
-                runs.call("wb_queue_edit", json!({"threadId":thread,"seq":seq,"text":text}))
+                if draft.is_empty() {
+                    return runs
+                        .call("wb_queue_edit", json!({"threadId":thread,"seq":seq,"text":text}))
+                        .await
+                        .unwrap_or_else(|_| {
+                            Err("The queue edit answer was lost. Read the queue before retrying.".into())
+                        });
+                }
+                crate::workspace::queued_edit::save_with(runs, thread, seq, text, draft)
                     .await
-                    .unwrap_or_else(|_| Err("The queue edit answer was lost. Read the queue before retrying.".into()))
+                    .map(|()| Value::Null)
             },
             cx,
         );
+        cx.notify();
     }
 
     /// The reasoning choices for the model shown in the composer.
@@ -386,53 +490,33 @@ impl SideChat {
         if queued.is_empty() {
             return None;
         }
+        let rewriting = self.rewrite.as_ref().map(|edit| edit.seq);
+        let classic = !crate::paths::minimal_composer();
         let rows = queued.iter().enumerate().map(|(ix, &(seq, text))| {
-            if let Some(edit) = self.rewrite.as_ref().filter(|edit| edit.seq == seq) {
-                return h_flex()
-                    .id(("side-queued", ix))
-                    .w_full()
-                    .min_h(px(34.))
-                    .px(px(10.))
-                    .gap(px(8.))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(p.faint)
-                    .bg(p.raised)
-                    .text_size(px(13.))
-                    // Nothing in the queue goes while the rewrite is open (`queue_hold.rs`).
+            // The message rewritten in the composer keeps its place and says so; its ✕ cancels the rewrite.
+            if rewriting == Some(seq) {
+                return queued_edit::editing_row(("side-queued", ix), classic, p)
                     .child(
-                        div()
-                            .id(("side-queued-paused", ix))
-                            .text_color(p.faint)
-                            .child("Paused")
+                        code_dock::icon_button(("side-queued-cancel", ix), Lucide::X, p)
                             .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(
-                                    "The queue waits while you edit. Save or Cancel lets it go on.",
-                                )
-                                .build(window, cx)
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .child(Textarea::new(&edit.input).appearance(false).bordered(false)),
-                    )
-                    .child(
-                        code_dock::text_button("cancel-side-rewrite", "Cancel", false, p).on_click(cx.listener(
-                            |this, _, window, cx| {
-                                this.rewrite = None;
-                                this.input.focus_handle(cx).focus(window, cx);
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(
-                        code_dock::text_button("save-side-rewrite", "Save", true, p)
-                            .on_click(cx.listener(|this, _, window, cx| this.save_rewrite(window, cx))),
+                                gpui_kit::component::tooltip::Tooltip::new(crate::i18n::tr("Cancel the edit"))
+                                    .build(window, cx)
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.rewrite.as_ref().is_some_and(|edit| !edit.saving) {
+                                    this.end_rewrite(false, window, cx);
+                                }
+                            })),
                     )
                     .into_any_element();
             }
+            // While another message is rewritten, the rest of the queue rests: readable, and still.
+            if rewriting.is_some() {
+                let resting = code_dock::queued_chip_led(("side-queued", ix), ix, text, None, p).cursor_default();
+                return crate::motion::fade_to(resting, ("side-queued-resting", ix), RESTING_OPACITY)
+                    .into_any_element();
+            }
+            let fresh = self.fresh == Some(seq);
             let edit = text.to_string();
             // As the session's queue: with two or more, a row's grip drags it onto another row (`queue_drag.rs`).
             let grip = (queued.len() > 1 && !self.sending).then(|| {
@@ -445,7 +529,7 @@ impl SideChat {
                     .into_any_element()
             });
             let target = p.hover;
-            code_dock::queued_chip_led(("side-queued", ix), ix, text, grip, p)
+            let chip = code_dock::queued_chip_led(("side-queued", ix), ix, text, grip, p)
                 .when(self.sending, |chip| chip.opacity(0.5))
                 // The row a drop would land on lights up; the dragged row itself does not.
                 .drag_over::<QueuedDrag>(
@@ -493,8 +577,12 @@ impl SideChat {
                             this.input.focus_handle(cx).focus(window, cx);
                         }),
                     ),
-                )
-                .into_any_element()
+                );
+            // A message just saved fades its new words in.
+            if fresh {
+                return crate::motion::fade_in(chip, ("side-queued-fresh", seq as usize)).into_any_element();
+            }
+            chip.into_any_element()
         });
         Some(
             v_flex()
@@ -506,6 +594,7 @@ impl SideChat {
                     p,
                 ))
                 .children(rows)
+                .when(rewriting.is_some(), |rows| rows.child(queued_edit::hold_note(p)))
                 .into_any_element(),
         )
     }
@@ -518,11 +607,11 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_consumed_queue_keeps_new_edits_without_replacing_the_composer() {
-        assert_eq!(kept_rewrite("next", "old", "rewritten"), Some("next\nrewritten".into()));
-        assert_eq!(kept_rewrite("", "old", "rewritten"), Some("rewritten".into()));
-        assert_eq!(kept_rewrite("next", "old", "old"), None);
-        assert_eq!(kept_rewrite("next", "old", "  "), None);
+    fn a_message_gone_from_the_queue_keeps_the_rewrite_in_front_of_the_draft() {
+        assert_eq!(kept_rewrite("rewritten", "mine"), "rewritten\n\nmine");
+        assert_eq!(kept_rewrite("rewritten", ""), "rewritten");
+        assert_eq!(kept_rewrite("  ", "mine"), "mine");
+        assert_eq!(kept_rewrite("", ""), "");
     }
     #[test]
     fn catalog_stays_with_its_agent_and_keeps_reported_efforts() {

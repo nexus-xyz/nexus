@@ -10,6 +10,8 @@
 //! the parent read it, cancelled when its way is cut.
 
 mod notes;
+#[cfg(test)]
+mod owed_tests;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, MutexGuard};
@@ -1016,7 +1018,7 @@ impl Workbench {
                 let owed = state.owed > 0 && state.owed_since.elapsed() < OWED_GRACE;
                 Snapshot {
                     idle: !state.done && state.turns.is_empty() && state.unsent.is_empty(),
-                    held: state.book.agents_running() || owed,
+                    held: state.agents_running() || owed,
                     approval: !state.pending.is_empty(),
                 }
             })
@@ -1779,7 +1781,7 @@ impl Workbench {
         }
         let settled = {
             let state = live.state();
-            state.turns.is_empty() && !state.book.agents_running()
+            state.turns.is_empty() && !state.agents_running()
         };
         if settled {
             self.cut_ways(thread_id);
@@ -1800,16 +1802,57 @@ impl Workbench {
                 state.owed += 1;
                 state.owed_since = Instant::now();
             }
-            state.turns.is_empty() && !state.book.agents_running()
+            state.turns.is_empty() && !state.agents_running()
         };
         if settled {
             self.cut_ways(thread_id);
+        }
+        let owed_since = {
+            let state = live.state();
+            (state.owed > 0 && state.turns.is_empty()).then_some(state.owed_since)
+        };
+        if let Some(since) = owed_since {
+            self.expire_owed_at_grace(thread_id, since);
         }
         // Its own summary shows it no longer runs in the background: no turn or status change would show it.
         self.emit_summary(thread_id);
         self.child_moved(thread_id);
         self.peer_turn_ended(thread_id);
         self.poke_inbox(thread_id);
+    }
+
+    /// Gives up on the turn the session owes once [`OWED_GRACE`] has passed since `since`, unless a later sub-agent's
+    /// end renewed it or a turn paid it. The session and its parent stop showing it at work then, not at the next
+    /// minute's [`Workbench::sweep_links`].
+    fn expire_owed_at_grace(&self, thread_id: &str, since: Instant) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let (this, id) = (self.clone(), thread_id.to_string());
+        runtime.spawn(async move {
+            tokio::time::sleep(OWED_GRACE).await;
+            let Some(live) = this.live(&id) else {
+                return;
+            };
+            let expired = {
+                let mut state = live.state();
+                let expired = state.owed > 0 && state.owed_since == since;
+                if expired {
+                    state.owed = 0;
+                }
+                expired
+            };
+            if expired {
+                this.owed_expired(&id);
+            }
+        });
+    }
+
+    /// The session no longer owes a turn: it no longer runs in the background. Its own summary shows it, and its
+    /// parent's (in `child_moved`).
+    fn owed_expired(&self, thread_id: &str) {
+        self.emit_summary(thread_id);
+        self.child_moved(thread_id);
     }
 
     /// The agent read the message logged as `seq`: the results it carried are confirmed.
@@ -1906,9 +1949,7 @@ impl Workbench {
                 expired
             };
             if expired {
-                // It no longer runs in the background: its own summary shows it, and its parent's (in `child_moved`).
-                self.emit_summary(&id);
-                self.child_moved(&id);
+                self.owed_expired(&id);
             }
             self.offer_results(&id);
         }
@@ -2109,7 +2150,7 @@ impl Workbench {
         };
         let working = self.live(parent_id).is_some_and(|live| {
             let state = live.state();
-            !state.done && state.stop.is_none() && (!state.turns.is_empty() || state.book.agents_running())
+            !state.done && state.stop.is_none() && (!state.turns.is_empty() || state.agents_running())
         });
         if !working {
             return refuse(
