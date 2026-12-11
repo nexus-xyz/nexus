@@ -1433,7 +1433,7 @@ impl CodeRunner {
                 let known = installed.read().map(|agents| agents.clone()).unwrap_or_default();
                 let agents: Vec<nexus_workbench::agent_launch::AcrossAgent<'_>> = SessionAgent::ALL
                     .into_iter()
-                    .filter(|agent| crate::workspace::takes_auto(*agent))
+                    .filter(|agent| crate::agents::modes::takes_auto(*agent))
                     .filter_map(|agent| {
                         let coding = agent.coding()?;
                         let program = find(agent)?;
@@ -2661,33 +2661,34 @@ impl Host for GpuiHost {
             let offers_tools = nexus_workbench::harness::harness(request.agent).app_tools().offered() || in_session;
             let launch_env = agent_env();
             let launch_home = Some(home().to_string_lossy().into_owned());
-            let auto = (agents::is_auto_name(request.model.as_deref()) && crate::workspace::takes_auto(request.agent))
-                .then(|| {
-                    let account = request
-                        .account_dir
-                        .as_deref()
-                        .and_then(Path::file_name)
-                        .map(|name| name.to_string_lossy().into_owned());
-                    let plan_limits = crate::plan_book::current(request.agent, &account)
-                        .filter(|plan| plan.error.is_none())
-                        .map(|plan| plan.limits);
-                    let models = installed
-                        .read()
-                        .ok()
-                        .and_then(|agents| {
-                            agents
-                                .iter()
-                                .find(|info| info.agent == request.agent)
-                                .and_then(|info| info.models.clone())
-                        })
-                        .unwrap_or_default();
-                    nexus_workbench::agent_launch::AutoContext {
-                        prices: Some(&known_prices),
-                        installed: models,
-                        plan_limits,
-                        now_ms: crate::code::now_ms(),
-                    }
-                });
+            let auto = (agents::is_auto_name(request.model.as_deref())
+                && crate::agents::modes::takes_auto(request.agent))
+            .then(|| {
+                let account = request
+                    .account_dir
+                    .as_deref()
+                    .and_then(Path::file_name)
+                    .map(|name| name.to_string_lossy().into_owned());
+                let plan_limits = crate::plan_book::current(request.agent, &account)
+                    .filter(|plan| plan.error.is_none())
+                    .map(|plan| plan.limits);
+                let models = installed
+                    .read()
+                    .ok()
+                    .and_then(|agents| {
+                        agents
+                            .iter()
+                            .find(|info| info.agent == request.agent)
+                            .and_then(|info| info.models.clone())
+                    })
+                    .unwrap_or_default();
+                nexus_workbench::agent_launch::AutoContext {
+                    prices: Some(&known_prices),
+                    installed: models,
+                    plan_limits,
+                    now_ms: crate::code::now_ms(),
+                }
+            });
             // The built-in server runs on the agent's tools key where Gateway offers one and this app's socket makes its
             // connector link (`app_socket.rs`): the sign-in otherwise.
             let tools = if offers_tools && app.is_some() {

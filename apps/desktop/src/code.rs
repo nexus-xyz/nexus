@@ -1220,7 +1220,7 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
 
 /// The transcript's one line where a session's mode changed, in the words its picker used: "Mode: Manual".
 pub(crate) fn mode_marker(agent: SessionAgent, mode: PermissionMode) -> String {
-    format!("Mode: {}", crate::workspace::mode_words(agent, mode).0)
+    format!("Mode: {}", crate::agents::modes::mode_words(agent, mode).0)
 }
 
 /// Moves the person's message `seq` to the end of the transcript's top level, where the next block will follow it.
