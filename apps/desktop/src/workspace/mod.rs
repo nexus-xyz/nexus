@@ -287,6 +287,7 @@ mod offline_strip;
 mod onboarding;
 mod queue_drag;
 mod queue_hold;
+mod queued_edit;
 const REQUIRES_SIGN_IN: &str = "Requires sign-in";
 mod action_card;
 mod chat_voice;
@@ -373,6 +374,7 @@ mod update_toast;
 mod uploads;
 mod write_it;
 pub(crate) use write_it::write_button;
+mod session_accounts;
 mod usage;
 mod usage_meter;
 mod usage_prompt;
@@ -957,6 +959,9 @@ impl Workspace {
         let render_sync_observer = cx.observe_in(&workspace, window, |this, _, window, cx| {
             this.render_sync.changed();
             if !this.panel {
+                // A queued message rewritten in the composer that left the queue another way ends its edit first.
+                this.follow_queued_edit(window, cx);
+                this.follow_chat_rewrite(window, cx);
                 this.sync_draft(window, cx);
                 this.sync_placeholder(window, cx);
             }

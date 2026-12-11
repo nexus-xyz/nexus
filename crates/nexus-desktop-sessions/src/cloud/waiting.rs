@@ -1,4 +1,4 @@
-//! The messages a person sends to a new cloud session while its machine starts. They wait here in order, and
+//! The messages a person sends to a new cloud session while it starts. They wait here in order, and
 //! [`super::project_start::start`] sends them once the session is made, each once, each answered before the next.
 //! Ending the session drops them. At most [`MAX_WAITING`] wait: each holds its attachments in memory.
 

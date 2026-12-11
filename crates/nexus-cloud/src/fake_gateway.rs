@@ -1,14 +1,14 @@
 //! Gateway's cloud machines API in memory (feature `fake`), for the app's tests: the calls of
-//! Gateway's API under `/v1/cloud/machines`, answered by doing what Gateway does,
+//! Gateway's API under `/v1/cloud/machines` and `/v1/sessions`, answered by doing what Gateway does,
 //! with Nexus's own boat key, against a [`crate::fake::FakeBoat`] (or any boat API).
 //!
 //! - Every call needs `Authorization: Bearer <token>` with one of [`GatewayConfig::tokens`]: each token is one device
 //!   of the same person, so two app instances see the same machine.
 //! - Gateway's own ids (`cm_…`), never boat's: the app must not mix them up.
-//! - One machine per desktop session: a create names its `sessionId` and `title`, and a create for a
-//!   session that has a live machine answers that machine. A create with an `Idempotency-Key` seen before does too.
-//! - With [`GatewayConfig::capacity`], a create past it is queued (202, `state: queued`, `queuedUntil`); it is made at
-//!   boat once a machine is deleted.
+//! - One machine for each session, made by the session's start and for no other call: `/v1/cloud/machines` has no
+//!   create, so a create there is 404.
+//! - With [`GatewayConfig::capacity`], a machine started past it is queued (`state: queued`, `queuedUntil`); it is
+//!   made at boat once a machine is deleted.
 //! - `POST …/{id}/activity` (the host's heartbeat) answers 204.
 //! - [`FakeGateway::refuse_wakes`] refuses each wake, as Gateway does on a plan's limits (429 `cloud_trial_limit`).
 //! - [`FakeGateway::refuse`] answers every call with a refusal, as Gateway does with no boat key (503
@@ -61,7 +61,8 @@ pub struct GatewayConfig {
 #[derive(Debug, Clone, PartialEq)]
 pub struct GatewayCall {
     pub method: String,
-    /// The path after `/v1/cloud/machines` (`""`, `/cm_1/access`).
+    /// The path after `/v1/cloud/machines` (`""`, `/cm_1/access`), or `/sessions` for `/v1/sessions`
+    /// (`/sessions`, `/sessions/{id}`).
     pub path: String,
     /// The query, without its `?` (`before=41&limit=100`); empty when none.
     pub query: String,
@@ -86,7 +87,6 @@ struct Shared {
     config: GatewayConfig,
     boat: Boat,
     machines: Mutex<BTreeMap<String, Record>>,
-    idempotency: Mutex<HashMap<String, String>>,
     calls: Mutex<Vec<GatewayCall>>,
     refusal: Mutex<Option<(u16, String)>>,
     wake_refusal: Mutex<Option<(u16, String)>>,
@@ -168,7 +168,6 @@ impl FakeGateway {
             config,
             boat,
             machines: Mutex::new(BTreeMap::new()),
-            idempotency: Mutex::new(HashMap::new()),
             calls: Mutex::new(Vec::new()),
             refusal: Mutex::new(None),
             wake_refusal: Mutex::new(None),
@@ -367,7 +366,7 @@ async fn handle(shared: &Shared, request: Request<Incoming>) -> Response<Full<By
     let (status, body) = match (method.as_str(), segments.as_slice()) {
         ("GET", [id, "history", thread, "events"]) => history_page(shared, id, thread, &query),
         _ if sessions.is_some() => session_call(shared, &method, &segments, &body, idempotency_key).await,
-        _ => route_call(shared, &method, &segments, body, idempotency_key).await,
+        _ => route_call(shared, &method, &segments, body).await,
     };
     if status == 204 {
         let mut response = Response::new(Full::new(Bytes::new()));
@@ -462,13 +461,7 @@ async fn make_queued(shared: &Shared) {
     }
 }
 
-async fn route_call(
-    shared: &Shared,
-    method: &str,
-    segments: &[&str],
-    body: Value,
-    idempotency_key: Option<String>,
-) -> (u16, Value) {
+async fn route_call(shared: &Shared, method: &str, segments: &[&str], body: Value) -> (u16, Value) {
     match (method, segments) {
         ("GET", []) => {
             let ids: Vec<String> = shared
@@ -485,7 +478,6 @@ async fn route_call(
             }
             (200, json!({ "machines": machines }))
         }
-        ("POST", []) => create(shared, &body, idempotency_key).await,
         ("GET", [id]) => machine_json(shared, id).await,
         ("DELETE", [id]) => {
             if !shared.machines.lock().is_ok_and(|m| m.contains_key(*id)) {
@@ -633,12 +625,9 @@ fn boat_of(shared: &Shared, id: &str) -> Option<String> {
     shared.machines.lock().ok()?.get(id).and_then(|r| r.boat.clone())
 }
 
-async fn create(shared: &Shared, body: &Value, idempotency_key: Option<String>) -> (u16, Value) {
-    if let Some(key) = &idempotency_key
-        && let Some(id) = shared.idempotency.lock().ok().and_then(|k| k.get(key).cloned())
-    {
-        return machine_json(shared, &id).await;
-    }
+/// The machine of the session a start names: the one it has, else a new one. Gateway makes a machine for no other
+/// call.
+async fn make_machine(shared: &Shared, body: &Value) -> (u16, Value) {
     let Some(session_id) = body
         .get("sessionId")
         .and_then(Value::as_str)
@@ -678,11 +667,6 @@ async fn create(shared: &Shared, body: &Value, idempotency_key: Option<String>) 
                 stop_reason: None,
             },
         );
-    }
-    if let Some(key) = idempotency_key
-        && let Ok(mut keys) = shared.idempotency.lock()
-    {
-        keys.insert(key, id.clone());
     }
     let (status, machine) = machine_json(shared, &id).await;
     if status != 200 {
@@ -763,7 +747,7 @@ async fn session_create(shared: &Shared, body: &Value, idempotency_key: Option<S
     let n = shared.next.fetch_add(1, Ordering::SeqCst);
     let id = format!("cs_{n:040x}");
     let machine = json!({ "sessionId": id, "title": title });
-    let (status, made) = create(shared, &machine, None).await;
+    let (status, made) = make_machine(shared, &machine).await;
     if status != 201 && status != 202 {
         return (status, made);
     }

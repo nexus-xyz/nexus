@@ -6,10 +6,6 @@ use gpui_kit::prelude::*;
 impl SideChat {
     pub(in crate::workspace) fn focused(&self, window: &Window, cx: &App) -> bool {
         self.model_input.focus_handle(cx).contains_focused(window, cx)
-            || self
-                .rewrite
-                .as_ref()
-                .is_some_and(|edit| edit.input.focus_handle(cx).contains_focused(window, cx))
             || self.input.focus_handle(cx).contains_focused(window, cx)
             || self
                 .renaming
@@ -95,7 +91,10 @@ impl Render for SideChat {
                 {
                     this.menu_open = false;
                     this.deleting = false;
-                    this.rewrite = None;
+                    // A rewrite in the composer ends as its Cancel: the person's draft comes back.
+                    if this.rewrite.as_ref().is_some_and(|edit| !edit.saving) {
+                        this.end_rewrite(false, window, cx);
+                    }
                     this.settings = None;
                     this.attach_open = false;
                     this.input.focus_handle(cx).focus(window, cx);

@@ -18,7 +18,7 @@ use crate::store::{InboxRow, ThreadRecord};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageProgress {
-    /// It waits in the recipient's inbox. It can still be edited or cancelled.
+    /// It waits in the recipient's inbox or for a steer to be confirmed.
     Queued,
     /// The recipient's agent has it.
     Delivered,
@@ -80,6 +80,11 @@ impl Workbench {
         };
         if changed {
             Ok(())
+        } else if steer_in_flight(&row) || self.reader().inbox_row(row.id)?.as_ref().is_some_and(steer_in_flight) {
+            refuse(
+                OrchCode::BadInput,
+                "A steer is in flight for this message. Wait for the agent to confirm it.",
+            )
         } else {
             refuse(
                 OrchCode::BadInput,
@@ -151,6 +156,10 @@ impl Workbench {
             ),
         }
     }
+}
+
+fn steer_in_flight(row: &InboxRow) -> bool {
+    row.state == InboxStatus::Pending && row.delivered_seq.is_some()
 }
 
 /// What `message_status` says for an inbox message in `state`; `read`: its agent confirmed the row that carried it.

@@ -3,9 +3,7 @@
 //! end. Only agents that take steers mid-turn get one, and only with [`crate::Config::inbox_nudge`] on.
 
 use crate::Workbench;
-use crate::driver::Say;
 use crate::event::{Sender, WbEvent};
-use crate::harness::harness;
 
 /// The nudge's text for `count` waiting messages, the newest from `title`.
 pub(crate) fn nudge_text(count: usize, title: &str) -> String {
@@ -33,20 +31,23 @@ impl Workbench {
         let Ok(Some(record)) = self.reader().thread(thread_id) else {
             return;
         };
-        if !harness(record.summary.agent).session_features().steers_mid_turn {
+        if !self.live_steering(thread_id, record.summary.agent) {
             return;
         }
-        {
+        let turn = {
             let state = live.state();
             if state.done
                 || state.stop.is_some()
                 || state.paused
+                || state.steered_notices.holds()
                 || state.turns.is_empty()
                 || state.blocks_linked_steer()
             {
                 return;
             }
-        }
+            let Some(turn) = state.turns.front() else { return };
+            turn.id.clone()
+        };
         let count = self
             .store()
             .inbox_pullable(thread_id, super::MAX_PER_TARGET)
@@ -71,30 +72,31 @@ impl Workbench {
                 return;
             }
         };
-        let say = Say::Steer {
-            text,
-            images: vec![],
-            person: false,
-        };
-        let taken = match self.begin_turn_if(
+        let started = self.begin_linked_steer(
             thread_id,
             &live,
-            true,
-            Some(say),
-            Some(row.seq),
-            false,
-            |state| !state.paused,
-            false,
-        ) {
-            Ok(taken) => taken,
-            Err(error) => {
-                self.not_taken(thread_id, row.seq, error);
-                return;
+            crate::linked::steer::SteerCarrier {
+                seq: row.seq,
+                inbox: None,
+            },
+            text,
+            turn,
+            crate::linked::MessageTiming::Normal,
+        );
+        let (this, thread_id) = (self.clone(), thread_id.to_owned());
+        tokio::spawn(async move {
+            let taken = match started {
+                Ok(Some(answer)) => answer.await.unwrap_or(false),
+                Ok(None) => false,
+                Err(error) => {
+                    this.not_taken(&thread_id, row.seq, error);
+                    return;
+                }
+            };
+            if !taken && let Err(error) = this.append(&thread_id, WbEvent::QueueCancel { seq: row.seq }) {
+                eprintln!("nexus-workbench: {thread_id}: {error}");
             }
-        };
-        if !taken && let Err(error) = self.append(thread_id, WbEvent::QueueCancel { seq: row.seq }) {
-            eprintln!("nexus-workbench: {thread_id}: {error}");
-        }
+        });
     }
 }
 

@@ -1,9 +1,12 @@
 //! Mid-turn steers from a parent session to a running direct child through `message_session`.
 //!
-//! Only direct children whose agent supports `steers_mid_turn` (Claude Code or Codex) accept a steer mid-turn.
+//! Only direct children whose agent supports `steers_mid_turn` accept a steer mid-turn.
 //! Every other target in a turn, or starting or stopping, gets the message in its inbox, delivered at its next idle
 //! point (`linked::inbox`).
 
+#[cfg(feature = "opencode")]
+#[path = "linked_steer/acp.rs"]
+mod acp;
 mod support;
 
 use nexus_workbench::event::{PermissionMode, Sender, SessionAgent, StoredEvent, TurnStatus, WbEvent};
@@ -282,13 +285,18 @@ async fn a_running_grok_child_takes_its_inbox_message_after_its_turn() {
 
 #[cfg(feature = "opencode")]
 #[tokio::test]
-async fn a_running_opencode_child_takes_its_inbox_message_after_its_turn() {
+async fn a_running_opencode_child_without_steering_takes_its_inbox_message_after_its_turn() {
     queued_acp_message(SessionAgent::Opencode, "opencode").await;
 }
 
 #[cfg(any(feature = "grok", feature = "opencode"))]
 async fn queued_acp_message(agent: SessionAgent, name: &str) {
     let s = setup(name, bounded());
+    s.host
+        .extra
+        .lock()
+        .expect("fixture environment")
+        .insert("FAKE_OPENCODE_NO_STEERING".into(), "1".into());
     let parent = root(&s, new_root(&s.project, "Lead")).await;
     let child = s
         .workbench
