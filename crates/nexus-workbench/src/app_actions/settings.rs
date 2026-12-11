@@ -78,8 +78,64 @@ pub const KEYS: &[Key] = &[
         custom: &[],
     },
     Key {
+        id: "transparency",
+        summary: "How much of the desktop shows through the window: a preset, or see_through and blur.",
+        scope: Scope::Device,
+        kind: Kind::Choice(&["opaque", "frost", "glass"]),
+        custom: &[("see_through", 0., 100.), ("blur", 0., 100.)],
+    },
+    Key {
+        id: "text-size",
+        summary: "The app's zoom: 1 is 100%, in steps of 0.1.",
+        scope: Scope::Device,
+        kind: Kind::Number { min: 0.5, max: 2. },
+        custom: &[],
+    },
+    Key {
+        id: "reduce-motion",
+        summary: "Show things in place, without animations.",
+        scope: Scope::Device,
+        kind: Kind::Bool,
+        custom: &[],
+    },
+    Key {
+        id: "agent-logos",
+        summary: "Show each session's agent as its logo in the sidebar.",
+        scope: Scope::Device,
+        kind: Kind::Bool,
+        custom: &[],
+    },
+    Key {
+        id: "notifications",
+        summary: "Notify on this computer when a session needs the person.",
+        scope: Scope::Device,
+        kind: Kind::Bool,
+        custom: &[],
+    },
+    Key {
         id: "open-at-login",
         summary: "Open Nexus when the person signs in to this computer.",
+        scope: Scope::Device,
+        kind: Kind::Bool,
+        custom: &[],
+    },
+    Key {
+        id: "follow-edits",
+        summary: "Changes opens each file the agent edits.",
+        scope: Scope::Device,
+        kind: Kind::Bool,
+        custom: &[],
+    },
+    Key {
+        id: "archive-merged",
+        summary: "A session whose pull request merges goes to Archived, not Settled.",
+        scope: Scope::Device,
+        kind: Kind::Bool,
+        custom: &[],
+    },
+    Key {
+        id: "keep-awake",
+        summary: "Keep this computer awake while agents work.",
         scope: Scope::Device,
         kind: Kind::Bool,
         custom: &[],
@@ -267,6 +323,16 @@ mod tests {
         let login = key("open-at-login").expect("open-at-login");
         assert_eq!(login.check(&json!(false)).ok(), Some(json!(false)));
         assert!(login.check(&json!("false")).is_err());
+        let size = key("text-size").expect("text-size");
+        assert_eq!(size.check(&json!(1.2)).ok(), Some(json!(1.2)));
+        assert!(size.check(&json!(0.4)).is_err());
+        let transparency = key("transparency").expect("transparency");
+        assert_eq!(transparency.check(&json!("Glass")).ok(), Some(json!("glass")));
+        assert_eq!(
+            transparency.check(&json!({"see_through": 85, "blur": 25})).ok(),
+            Some(json!({"see_through": 85.0, "blur": 25.0}))
+        );
+        assert!(transparency.check(&json!({"see_through": 85})).is_err());
 
         let size = Key {
             id: "size",

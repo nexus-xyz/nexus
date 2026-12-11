@@ -12,6 +12,7 @@ mod claude;
 mod codex;
 #[cfg(feature = "grok")]
 mod grok;
+pub mod modes;
 mod nexus;
 mod opencode;
 
