@@ -111,20 +111,35 @@ async fn confirm_result(s: &Setup, lead: &str, child: &str, finishes: usize) {
 }
 
 #[tokio::test]
-async fn a_watch_after_delivery_sends_a_second_result_without_repeating_the_first() {
+async fn a_parent_message_and_a_later_watch_each_send_their_own_result() {
     let s = linked_setup("watch-after-delivery");
     let lead = idle_lead(&s).await;
     let child = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Build")).await;
     confirm_result(&s, &lead.id, &child.id, 2).await;
 
-    watch_exit(&s, &child.id, "second-result", 1).await;
+    s.workbench
+        .message_session(&lead.id, &child.id, "Check the build again")
+        .await
+        .expect("parent asks");
     confirm_result(&s, &lead.id, &child.id, 3).await;
+    let parent_end = last_end(&s, &child.id);
     let result = batches(&s.workbench, &lead.id);
     assert_eq!(result.len(), 2, "{result:?}");
-    assert!(result[1].contains("Message 2 of this session."), "{result:?}");
-    assert!(!result[1].contains("Message 1 of this session."), "{result:?}");
+    assert!(result[1].contains(&format!("seq=\"{parent_end}\"")), "{result:?}");
     assert!(
-        result[1].contains(&format!("seq=\"{}\"", last_end(&s, &child.id))),
+        result[1].contains(">Message 2 of this session.</nexus-session-result>"),
+        "{result:?}"
+    );
+
+    watch_exit(&s, &child.id, "watch-result", 1).await;
+    confirm_result(&s, &lead.id, &child.id, 4).await;
+    let watch_end = last_end(&s, &child.id);
+    let result = batches(&s.workbench, &lead.id);
+    assert_eq!(result.len(), 3, "{result:?}");
+    assert!(watch_end > parent_end);
+    assert!(result[2].contains(&format!("seq=\"{watch_end}\"")), "{result:?}");
+    assert!(
+        result[2].contains(">Message 3 of this session.</nexus-session-result>"),
         "{result:?}"
     );
     cross::done(s).await;
