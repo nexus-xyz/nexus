@@ -46,7 +46,7 @@ Read the files themselves for values: this list names them, and the code is the 
 - `setup/`: `SetupLine` and `Fix` for blocked actions. A fix the workbench can run opens there
   (`workspace/setup_fix.rs`, `workspace/side_pane/fix_terminal.rs`).
 - `workspace/notice_host.rs`: the one footer toast, with Undo and Dismiss.
-- `workspace/code_dock.rs` (`menu_box`), `workspace/*_dialog.rs`, `workspace/side_pane.rs` and `side/`.
+- `crates/nexus-desktop-ui/src/menu.rs` (`menu_box`), `workspace/*_dialog.rs`, `workspace/side_pane.rs` and `side/`.
 
 ## Platform and theme
 

@@ -91,7 +91,7 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 - Split a file when a new part appears, not by line count.
   Move a large inline `mod tests` to a sibling `*_tests.rs` file.
 - Reuse `motion::` helpers before you write an animation.
-- Reuse `MenuTrigger::menu_trigger` (`workspace/code_dock.rs`) for a menu trigger.
+- Reuse `MenuTrigger::menu_trigger` (`crates/nexus-desktop-ui/src/menu.rs`) for a menu trigger.
 - Search `crates/nexus-desktop-ui/src/format.rs` before you add a formatter (money, token counts, sizes, durations, ages). Each variant there says where it is used; do not add a near copy.
 - Name a Gateway path once, as a fn in `crates/nexus-client`. Do not write a new `"/v1/` literal in the app.
 - Read a `NEXUS_*` setting in one place. Add an accessor in `crates/nexus-desktop-services/src/config.rs`.
