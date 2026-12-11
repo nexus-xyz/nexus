@@ -1280,9 +1280,22 @@ impl Machine for HeadlessMachine {
         Box::pin(async move {
             match client {
                 Some(client) => subscription_answer(client.get(nexus_client::team::ORG_SETTINGS).await),
-                None => Ok(false),
+                None => Err(format!(
+                    "This machine is not signed in to Nexus, so it can't check whether your organization allows \
+                     subscription plans. Sign it in from Remote servers in the Nexus app's settings, or run `{} \
+                     login` on it.",
+                    host_binary()
+                )),
             }
         })
+    }
+}
+
+/// "Try again in N seconds", in the singular for one.
+fn try_again_in(seconds: u64) -> String {
+    match seconds {
+        1 => "Try again in 1 second.".into(),
+        _ => format!("Try again in {seconds} seconds."),
     }
 }
 
@@ -1301,8 +1314,8 @@ fn subscription_answer(answer: Result<serde_json::Value, nexus_client::Error>) -
             }),
         Err(nexus_client::Error::Core(core)) if core.status == 429 => Err(match core.interval {
             Some(seconds) if seconds > 0.0 => format!(
-                "Nexus Gateway's rate limit refused the subscription check. Try again in {} seconds.",
-                seconds.ceil() as u64
+                "Nexus Gateway's rate limit refused the subscription check. {}",
+                try_again_in(seconds.ceil() as u64)
             ),
             _ => "Nexus Gateway's rate limit refused the subscription check. Try again shortly.".into(),
         }),
@@ -1355,6 +1368,39 @@ mod tests {
         );
         let waited = subscription_answer(refused(429, Some(12.0))).expect_err("a 429 is not the policy");
         assert!(waited.ends_with("Try again in 12 seconds."), "{waited}");
+    }
+
+    #[test]
+    fn a_one_second_wait_reads_in_the_singular() {
+        let waited = subscription_answer(refused(429, Some(1.0))).expect_err("a 429 is not the policy");
+        assert_eq!(
+            waited,
+            "Nexus Gateway's rate limit refused the subscription check. Try again in 1 second."
+        );
+        let rounded = subscription_answer(refused(429, Some(0.4))).expect_err("a 429 is not the policy");
+        assert!(rounded.ends_with("Try again in 1 second."), "{rounded}");
+    }
+
+    #[tokio::test]
+    async fn a_signed_out_host_says_to_sign_in_and_not_that_plans_are_off() {
+        let machine = HeadlessMachine {
+            home: std::env::temp_dir(),
+            host: Arc::new(HeadlessHost::new(
+                None,
+                std::env::temp_dir(),
+                Hub::new(),
+                Shell::sh(),
+                true,
+                LocalProvidersOptIn::Disabled,
+            )),
+        };
+        let error = machine
+            .subscriptions_check()
+            .await
+            .expect_err("no sign-in is not the policy");
+        assert!(error.starts_with("This machine is not signed in to Nexus"), "{error}");
+        assert!(error.contains("login"), "{error}");
+        assert!(!error.contains("turned off"), "{error}");
     }
 
     #[test]

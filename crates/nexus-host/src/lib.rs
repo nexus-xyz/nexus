@@ -129,13 +129,23 @@ pub const SERVER_LIMITS: nexus_workbench::Limits = nexus_workbench::Limits {
 
 /// The subsession settings a host runs with: the app's on its service (the defaults until the app hands them), and
 /// subsessions on with [`SERVER_LIMITS`] on a standalone host.
-fn subsession_settings(mode: &Mode, from_app: Option<nexus_workbench::Subsessions>) -> nexus_workbench::Subsessions {
-    match mode {
+fn subsession_config(mode: &Mode, from_app: Option<nexus_workbench::Subsessions>) -> Config {
+    let settings = match mode {
         Mode::Local(_) => from_app.unwrap_or_default(),
         Mode::Server => nexus_workbench::Subsessions {
             limits: SERVER_LIMITS,
             ..Default::default()
         },
+    };
+    Config {
+        orchestration: settings.limits,
+        watch_notice_limit: settings.watch_notice_limit,
+        subsessions: settings.on,
+        subsessions_first_start: settings.first_start,
+        cross_agent_off: settings.cross_agent_off,
+        cross_project_on: settings.cross_project_on,
+        subsession_agents: settings.agents,
+        ..Config::default()
     }
 }
 
@@ -220,14 +230,7 @@ pub async fn serve_as(
         .flatten();
     // The Desktop service follows the app's settings. A standalone host has none, so it keeps its own ceiling.
     let subsessions = local.as_ref().and_then(|_| local::subsessions());
-    let settings = subsession_settings(&mode, subsessions);
     let config = Config {
-        orchestration: settings.limits,
-        watch_notice_limit: settings.watch_notice_limit,
-        subsessions: settings.on,
-        subsessions_first_start: settings.first_start,
-        cross_agent_off: settings.cross_agent_off,
-        cross_project_on: settings.cross_project_on,
         // As the desktop app scopes its sessions: the Gateway and the organization (the one launches are checked against).
         scope: host.scope(),
         worktrees: Some(
@@ -268,7 +271,7 @@ pub async fn serve_as(
             .as_ref()
             .map(|_| nexus_workbench::session_sync::control_records::cli_records(&|name| std::env::var(name).ok()))
             .unwrap_or_default(),
-        ..Config::default()
+        ..subsession_config(&mode, subsessions)
     };
     if let Some(cloud) = cloud_file {
         store.set_computer_origin(&nexus_workbench::computer::Origin::Cloud {
@@ -823,12 +826,7 @@ mod tests {
     /// service follows the app: no limit until the person sets one.
     #[test]
     fn a_server_host_keeps_a_ceiling_and_the_app_service_follows_the_app() {
-        let server = subsession_settings(&Mode::Server, None);
-        assert!(server.on);
-        assert_eq!(server.limits, SERVER_LIMITS);
-        assert_eq!(server.limits.crew_spend_usd, Some(20.0));
-        assert_eq!(server.limits.max_auto_turns, Some(12));
-
+        use nexus_workbench::event::SessionAgent;
         let local = Mode::Local(local::Options {
             data: "data".into(),
             socket: "socket".into(),
@@ -838,21 +836,33 @@ mod tests {
             app_program: None,
         });
         assert_eq!(
-            subsession_settings(&local, None).limits,
+            subsession_config(&local, None).orchestration,
             nexus_workbench::Limits::default()
         );
+        let saved: nexus_desktop_core::settings::Settings =
+            serde_json::from_str(r#"{"subsessionAgents":{"antigravity":false,"codex":false}}"#)
+                .expect("saved subsession switches");
         let set = nexus_workbench::Subsessions {
             watch_notice_limit: nexus_workbench::WatchNoticeLimit::UNLIMITED,
             limits: nexus_workbench::Limits {
                 max_starts: Some(3),
                 ..Default::default()
             },
-            ..Default::default()
+            ..saved.subsessions()
         };
-        assert_eq!(subsession_settings(&local, Some(set)), set);
-        assert_eq!(
-            subsession_settings(&Mode::Server, Some(set)).watch_notice_limit.cap(),
-            Some(10)
-        );
+        let service = subsession_config(&local, Some(set));
+        assert_eq!(service.orchestration, set.limits);
+        assert_eq!(service.watch_notice_limit, set.watch_notice_limit);
+        assert!(!service.subsession_agents.allows(SessionAgent::Antigravity));
+        assert!(!service.subsession_agents.allows(SessionAgent::Codex));
+        assert!(service.subsession_agents.allows(SessionAgent::Claude));
+
+        let server = subsession_config(&Mode::Server, Some(set));
+        assert!(server.subsessions);
+        assert_eq!(server.orchestration, SERVER_LIMITS);
+        assert_eq!(server.orchestration.crew_spend_usd, Some(20.0));
+        assert_eq!(server.orchestration.max_auto_turns, Some(12));
+        assert_eq!(server.watch_notice_limit.cap(), Some(10));
+        assert_eq!(server.subsession_agents, nexus_workbench::SubsessionAgents::default());
     }
 }

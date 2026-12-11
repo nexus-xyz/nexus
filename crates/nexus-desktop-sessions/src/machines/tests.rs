@@ -32,6 +32,8 @@ pub struct Host {
     pub handed: Vec<(String, Value)>,
     /// The notes' copies `host_memory` took, each with how many sessions the host had when it came.
     pub memory: Vec<(Value, usize)>,
+    /// `host_memory` is refused by the host (as an older host, or a failed write), and its copy is not taken.
+    pub refuse_memory: bool,
     events: Vec<Value>,
     /// The connected client's push channel.
     client: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
@@ -267,6 +269,7 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
             host.handed.push((call.to_string(), args.clone()));
             Ok(Value::Null)
         }
+        nexus_workbench::provision::MEMORY_CALL if host.refuse_memory => Err("Could not keep the notes.".into()),
         nexus_workbench::provision::MEMORY_CALL => {
             let sessions = host.threads.len();
             host.memory.push((args.clone(), sessions));
