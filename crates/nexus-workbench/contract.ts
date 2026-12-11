@@ -1758,6 +1758,12 @@ export interface Commands {
       settled?: boolean;
       /** The session's unique name, or "" to clear it. Refused when invalid or another session's. Claude Code takes it at its next start. */
       name?: string;
+      /**
+       * The plan account picked for this session (ThreadSummary.account), or "" for the agent's own login. The running
+       * agent keeps its account until its turn ends; the next turn starts on the pick. Refused for an agent that keeps
+       * one account per session (Codex), a session not started yet, and an account no longer on this computer.
+       */
+      account?: string;
     };
     result: ThreadSummary;
   };

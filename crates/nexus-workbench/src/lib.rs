@@ -742,6 +742,10 @@ pub struct ThreadPatch {
     /// Some(None): no name again. Claude Code reads it at its next start: a running agent keeps the name it started
     /// with. Not activity, as a pin.
     pub name: Option<Option<String>>,
+    /// The plan account the person picked for this session (Some(None): the agent's own login). A running agent keeps
+    /// its account until its turn ends: the next turn starts on the pick ([`Workbench::must_move`]). Refused for an
+    /// agent that cannot move a started session (`AccountFolders::moves_running_session`). Not activity, as a pin.
+    pub account: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2893,12 +2897,56 @@ impl Workbench {
         }
     }
 
-    /// Whether another account has room before the session's next turn.
+    /// Whether the session's next turn starts on another account: the person picked one for it, or another account
+    /// has room.
     fn must_move(&self, summary: &ThreadSummary, live: &Live) -> bool {
         Self::between_turns(live)
-            && self.live_plan_rotation(summary).is_some_and(|rotation| {
-                rotation.choose_for(&summary.account, false, summary.model.as_deref()) != summary.account
-            })
+            && (Self::picked_elsewhere(summary, live)
+                || self.live_plan_rotation(summary).is_some_and(|rotation| {
+                    rotation.choose_for(&summary.account, false, summary.model.as_deref()) != summary.account
+                }))
+    }
+
+    /// The person picked another account for the session ([`ThreadPatch::account`]) than the one its agent runs on.
+    fn picked_elsewhere(summary: &ThreadSummary, live: &Live) -> bool {
+        Self::plan_accounts(summary).is_some_and(|folders| folders.moves_running_session)
+            && live.state().connection.selected_account != summary.account
+    }
+
+    /// A pick for this session ([`ThreadPatch::account`]): a plan session whose agent can move once started, onto an
+    /// account still on this computer. A session that has not started yet starts on the New session account.
+    fn check_account_pick(&self, summary: &ThreadSummary, account: &Option<String>) -> Result<()> {
+        let Some(folders) = Self::plan_accounts(summary) else {
+            return Err("This session does not run on a plan account.".into());
+        };
+        if !folders.moves_running_session {
+            return Err("This agent keeps one account for the whole session. Pick another for new sessions.".into());
+        }
+        let record = self.record(&summary.id)?;
+        let settled = record.native_started || summary.parent_thread_id.is_some() || summary.source_thread_id.is_some();
+        if !settled {
+            return Err("This session has not started yet: it starts on the account picked for new sessions.".into());
+        }
+        if let Some(id) = account {
+            self.account_dir(summary.agent, id)
+                .map_err(|_| "That account is no longer on this computer.".to_string())?;
+        }
+        Ok(())
+    }
+
+    /// The session log's line when the session's next turn starts on the account the person picked for it.
+    fn picked_notice(&self, summary: &ThreadSummary) -> String {
+        let named = self
+            .rotation_of(summary.agent)
+            .and_then(|rotation| rotation.seen.get(&summary.account).and_then(|seen| seen.email.clone()));
+        let plan = crate::accounts::plan(summary.agent);
+        let name = named.unwrap_or_else(|| match &summary.account {
+            None => Self::plan_accounts(summary)
+                .map_or("the agent's own login", |folders| folders.own_login)
+                .into(),
+            Some(_) => format!("another {plan} account"),
+        });
+        format!("Moved to {name}'s {plan} plan.")
     }
 
     /// The agent is free to stop for a new process: started, with no turn, ask or background work, and not stopping.
@@ -4679,6 +4727,15 @@ impl Workbench {
                 || self.antigravity_args_changed(&summary, &live)
                 || self.opencode_rules_changed(&live)
             {
+                // A pick moves the session where the person said: the log says so, as a rotation's move does.
+                if Self::between_turns(&live) && Self::picked_elsewhere(&summary, &live) {
+                    self.append(
+                        thread_id,
+                        WbEvent::Notice {
+                            text: self.picked_notice(&summary),
+                        },
+                    )?;
+                }
                 self.stop_live(&live, StopReason::Move, None);
             }
         }
@@ -7994,13 +8051,18 @@ impl Workbench {
                 keep_listed: _,
                 settled: _,
                 name: _,
+                account: _,
             }
         ) && (patch.pinned.is_some()
             || patch.continue_at_reset.is_some()
             || patch.snoozed_until.is_some()
             || patch.keep_listed.is_some()
             || patch.settled.is_some()
-            || patch.name.is_some());
+            || patch.name.is_some()
+            || patch.account.is_some());
+        if let Some(account) = &patch.account {
+            self.check_account_pick(&before, account)?;
+        }
         if patch.continue_at_reset == Some(true)
             && self
                 .record(thread_id)?
@@ -8133,6 +8195,9 @@ impl Workbench {
             }
             if let Some(name) = patch.name {
                 record.summary.name = name;
+            }
+            if let Some(account) = patch.account {
+                record.summary.account = account;
             }
         })?;
         // A running agent's mode is marked when it accepts it (`accepted`); this one was saved at once.
