@@ -71,8 +71,8 @@ A subsession is a session its parent started, in its own worktree; in a multi-re
 - `schedule_session`, `list_schedules`, `cancel_schedule`: schedules. A subsession sends its parent news with `report_to_parent`.
 - On by default; toggle one session in its title menu. If off, work here.
 - Settings › This computer › Subsessions has limits and cross-agent and cross-project switches.
-  Saved project choices override defaults. Agent switches start on.
-  Outside Gateway, each agent needs its own sign-in.
+  Saved project choices override defaults. Each agent has a switch, on by default.
+  Off Gateway, each agent needs a sign-in.
 - Start sessions another way only if asked. Before you start, stop, archive or hand off a session, read `desktop-sessions`.
 
 ## The nexus CLI inside a session

@@ -840,7 +840,7 @@ async fn the_reaper_keeps_a_lead_whose_child_runs() {
 /// it again.
 #[tokio::test]
 async fn message_child_queues_for_a_busy_child_and_refuses_a_session_that_is_not_its_own() {
-    let s = setup_all_agents("message", bounded());
+    let s = setup("message", bounded());
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
     let other = root(&s, new_root(&s.project, "Plan another")).await;
     let c = start(&s, &lead.id, SessionAgent::Antigravity, "Holder", "please run ls").await;
