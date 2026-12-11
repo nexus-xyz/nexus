@@ -453,7 +453,11 @@ async fn f7_failed_start_ends_the_wait() {
 
 #[tokio::test]
 async fn linked_results_do_not_repeat_after_a_steered_parent_restarts() {
-    let s = setup("steered-parent-results-restart", bounded());
+    let limits = Limits {
+        max_depth: Some(2),
+        ..bounded()
+    };
+    let s = setup("steered-parent-results-restart", limits.clone());
     s.host
         .extra
         .lock()
@@ -491,7 +495,7 @@ async fn linked_results_do_not_repeat_after_a_steered_parent_restarts() {
     );
     s.workbench.shutdown().await;
 
-    let workbench = reopen(&s, bounded());
+    let workbench = reopen(&s, limits);
     assert!(
         !has_result(&workbench, &parent.id, &child.id),
         "the completed batch must stay read after restart"
