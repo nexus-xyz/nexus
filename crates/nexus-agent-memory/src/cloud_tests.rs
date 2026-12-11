@@ -253,6 +253,30 @@ fn the_copy_is_bounded_and_says_what_it_left_out() {
 }
 
 #[test]
+fn session_recognizes_an_installed_copy_without_the_copy_environment() {
+    let tmp = tempfile::tempdir().unwrap();
+    let local = laptop(tmp.path());
+    local.remember(Scope::Shared, Source::Person, "A local note.").unwrap();
+    let machine = Store::new(tmp.path().join("machine"));
+    machine
+        .install_copy(&local.cloud_notes(None, Sharing::Shared).unwrap().unwrap())
+        .unwrap();
+    let session = tools::Session::with_store(machine, tmp.path(), None, None, Some("shared")).unwrap();
+    let startup = session
+        .store
+        .launch_instructions(tmp.path(), session.sharing, "nexus", tools::ToolNames::Native, false)
+        .unwrap();
+    assert!(startup.contains("read-only copy"));
+    assert!(startup.contains("Use `recall`"));
+    assert!(!startup.contains("MCP server"));
+    assert_eq!(
+        session.call("remember", &json!({"text": "Another note."})),
+        Err(tools::CLOUD_REFUSAL.into())
+    );
+    assert_eq!(session.call("recall", &json!({"query": "local"})).unwrap()["total"], 1);
+}
+
+#[test]
 fn startup_instructions_on_a_copy_show_the_notes_and_say_they_are_read_only() {
     let tmp = tempfile::tempdir().unwrap();
     let store = laptop(tmp.path());

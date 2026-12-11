@@ -934,3 +934,47 @@ fn the_status_says_how_to_start_it_and_when_it_has_no_folder() {
         json!({ "installed": true, "running": true, "folders": 0 })
     );
 }
+
+/// With the switch on, an agent the service starts gets its own empty CLI config in the service's folder, not the
+/// person's that the service itself signs in with. Off, it keeps the service's environment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn with_the_switch_on_an_agent_starts_on_an_empty_cli_config() {
+    let world = World::new();
+    let request = nexus_workbench::LaunchRequest {
+        thread_id: "thread-1".into(),
+        agent: SessionAgent::Claude,
+        cwd: world.root.join("repo"),
+        model: None,
+        via: nexus_workbench::event::Via::Nexus,
+        provider: None,
+        required_payer: None,
+        account_dir: None,
+        args: vec!["--session-id".into(), "s1".into()],
+        scope: world.identity().scope.into(),
+        prompt_counts: None,
+        memory_sharing: Default::default(),
+    };
+    let dir = world.places.dir.join(nexus_workbench::agent_cli_config::DIR);
+
+    let off = nexus_workbench::Host::launch(&world.host().await, request.clone())
+        .await
+        .expect("launched");
+    assert!(!off.spawn.env.contains_key("NEXUS_CONFIG"), "off by default");
+    assert!(!dir.exists());
+
+    let host = world.host().await.with_empty_cli_config(true);
+    let on = nexus_workbench::Host::launch(&host, request).await.expect("launched");
+    assert_eq!(
+        on.spawn.env.get("NEXUS_CONFIG").map(PathBuf::from),
+        Some(dir.join("config.json"))
+    );
+    assert!(dir.is_dir(), "the folder is made");
+    assert!(
+        !dir.join("config.json").exists(),
+        "no config is written: the CLI reads it as signed out"
+    );
+    assert_eq!(
+        on.spawn.env["HOME"], off.spawn.env["HOME"],
+        "the rest of the environment stays"
+    );
+}

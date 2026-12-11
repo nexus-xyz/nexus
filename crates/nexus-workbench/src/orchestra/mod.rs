@@ -31,6 +31,19 @@ pub use grant::{Grant, Toolsets};
 /// The server's name in the agents' configs, and in their tool names (`mcp__nexus_app__start_session`). Settings
 /// refuses a server of its own under it.
 pub const SERVER: &str = "nexus_app";
+
+/// The app tool's bare name in session logs. Older logs can omit the server.
+pub(crate) fn logged_app_tool(name: &str) -> Option<&str> {
+    if let Some(qualified) = name.strip_prefix("mcp__") {
+        let (server, tool) = qualified.split_once("__")?;
+        (server == SERVER).then_some(tool)
+    } else if let Some((server, tool)) = name.split_once(['.', '/']) {
+        (server == SERVER).then_some(tool)
+    } else {
+        Some(name)
+    }
+}
+
 /// The variable that carries the run's token to the agent. Never in its arguments.
 pub const TOKEN_VAR: &str = nexus_credentials::loopback_grant::ORCHESTRA_ENV;
 /// The variable that carries the run's send token ([`Grant::send_token`]): in the agent's environment and in each
@@ -354,6 +367,18 @@ const FOLDER_NAMES_SERVER: &str = "This session starts without Nexus's app tools
                                    nexus_app, the server Nexus keeps for them. Rename that server to use them.";
 
 impl Workbench {
+    /// Whether a session gets the bot tools: never while signed out ([`crate::Host::bots_gateway`]); else as
+    /// `NEXUS_BOTS` forces it ([`crate::Config::bots`]), or, unset, as Gateway says ([`bots::served`]).
+    async fn bots_on(&self) -> bool {
+        let Some(gateway) = self.inner.host.bots_gateway() else {
+            return false;
+        };
+        match self.config().bots {
+            Some(on) => on,
+            None => bots::served(&gateway).await,
+        }
+    }
+
     /// The server's port, bound the first time (a failure is tried again at the next start).
     pub(crate) async fn orchestra(&self) -> Result<u16, String> {
         let timing = self.config().orchestra_timing;
@@ -420,7 +445,7 @@ impl Workbench {
             // to it instead.
             app: summary.orchestration && summary.parent_thread_id.is_none() && grants_app_actions(&tools),
             // Only an agent that asks the person per call gets them: create_bot and set_bots_policy always ask first.
-            bots: self.config().bots && grants_app_actions(&tools) && self.inner.host.bots_gateway().is_some(),
+            bots: grants_app_actions(&tools) && self.bots_on().await,
             ..Toolsets::default()
         });
         if !toolsets.crew && !toolsets.report && !toolsets.terminal && !toolsets.app && !toolsets.bots {

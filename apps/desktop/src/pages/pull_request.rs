@@ -421,7 +421,7 @@ impl PullRequestPage {
         }
         let pulls = self.session_pulls();
         if let Some(note) = nexus_pull_requests::stack::stack_note(&page.status, &pulls) {
-            let warn = crate::workspace::pull_color(Badge::Changes, palette);
+            let warn = crate::pull_badge::pull_color(Badge::Changes, palette);
             card = card.child(
                 h_flex()
                     .items_start()
@@ -572,7 +572,7 @@ impl PullRequestPage {
                 }
                 let pull = row.pull;
                 let badge = Badge::of(pull);
-                let color = crate::workspace::pull_color(badge, palette);
+                let color = crate::pull_badge::pull_color(badge, palette);
                 let current = pull.url == here;
                 let url = pull.url.clone();
                 let open = self.open_other.clone();

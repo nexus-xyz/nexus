@@ -63,7 +63,7 @@ pub struct Profile {
     /// Gateway's refusal, not the agent's missing login, so the agent's own sign-in help would mislead.
     pub gateway_provider: Option<&'static str>,
     pub app_http: Option<&'static AppHttp>,
-    pub meta: fn(PermissionMode, SessionOpen, &crate::mcp_servers::AppServers) -> Value,
+    pub meta: fn(PermissionMode, SessionOpen, &crate::mcp_servers::AppServers, Option<&str>) -> Value,
     pub modes: Option<ModeMapping>,
     pub auto: Option<AutoMode>,
     /// Whether mode evidence updates the workbench's launch settings.
@@ -180,6 +180,15 @@ pub struct McpTool<'a> {
     pub input: Option<Cow<'a, Value>>,
 }
 
+/// Whether a name segment can be used in a qualified MCP tool name.
+pub(crate) fn mcp_name_segment(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains("__")
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
 /// JSON-RPC's code for a method the client does not offer.
 const NO_SUCH_METHOD: i64 = -32601;
 
@@ -262,6 +271,22 @@ struct Call {
     ended: bool,
 }
 
+/// Memory instructions for a conversation opening with the host-provided MCP servers.
+pub enum StartupInstructions {
+    None,
+    Memory(String),
+    IgnoreEarlierMemory,
+}
+
+impl StartupInstructions {
+    fn memory(&self) -> Option<&str> {
+        match self {
+            Self::Memory(text) => Some(text),
+            Self::None | Self::IgnoreEarlierMemory => None,
+        }
+    }
+}
+
 pub struct Driver {
     profile: Profile,
     cwd: String,
@@ -341,6 +366,7 @@ pub struct Driver {
     context_window: Option<u64>,
     /// The MCP servers the host launched with ([`Protocol::session_mcp`]), sent as the conversation opens.
     mcp: SessionMcp,
+    startup_instructions: StartupInstructions,
     app_http_capability: Option<AppHttpProbe>,
     app_http_discovery: Option<Arc<AtomicBool>>,
     early_app_discovery: Option<(String, AppDiscovery)>,
@@ -402,6 +428,7 @@ impl Driver {
             started: None,
             context_window: None,
             mcp: SessionMcp::default(),
+            startup_instructions: StartupInstructions::None,
             app_http_capability: None,
             app_http_discovery: None,
             early_app_discovery: None,
@@ -435,7 +462,12 @@ impl Driver {
         } else {
             SessionOpen::New
         };
-        let meta = (self.profile.meta)(self.started_mode, open, &self.mcp.app_servers);
+        let meta = (self.profile.meta)(
+            self.started_mode,
+            open,
+            &self.mcp.app_servers,
+            self.startup_instructions.memory(),
+        );
         let servers = &self.mcp.servers;
         if self.resume {
             self.loading = true;
@@ -801,6 +833,9 @@ impl Driver {
             .into_iter()
             .map(|image| json!({ "type": "image", "mimeType": image.media_type, "data": image.data }))
             .collect();
+        if !self.first_prompt_sent && matches!(self.startup_instructions, StartupInstructions::IgnoreEarlierMemory) {
+            prompt.push(json!({ "type": "text", "text": "Shared memory is unavailable for this launch. Ignore the earlier notes index." }));
+        }
         prompt.push(json!({ "type": "text", "text": text.clone() }));
         self.prompted = Some(text);
         self.first_prompt_sent = true;
@@ -1214,18 +1249,18 @@ impl Driver {
         format!("{name} is not signed in ({error}). {sign_in_help}, then send again.")
     }
 
-    /// Shell calls use the command, and MCP calls use their qualified name and arguments.
+    /// MCP calls can have kind `execute`. Use their qualified name and arguments before checking the kind.
     fn shown_as(call: &Call, profile: &Profile) -> (String, Value) {
+        if let Some(name) = &call.mcp_name {
+            let input = call.mcp_input.as_ref().unwrap_or(&call.raw_input);
+            return (name.clone(), input.clone());
+        }
         if call.kind == "execute" {
             let command = ["command", "Command", "CommandLine"]
                 .iter()
                 .find_map(|key| call.raw_input.get(*key).and_then(Value::as_str))
                 .unwrap_or(&call.title);
             return ("Bash".into(), json!({ "command": command }));
-        }
-        if let Some(name) = &call.mcp_name {
-            let input = call.mcp_input.as_ref().unwrap_or(&call.raw_input);
-            return (name.clone(), input.clone());
         }
         let diff = call
             .content
@@ -1320,11 +1355,14 @@ impl Driver {
                 call.mcp_name = mcp_tool.as_ref().map(|tool| tool.name.clone());
                 call.mcp_input = mcp_tool.and_then(|tool| tool.input.map(Cow::into_owned));
             }
-        } else if let Some(tool) = mcp_tool
-            && call.mcp_name.get_or_insert_with(|| tool.name.clone()) == &tool.name
-            && let Some(input) = tool.input
-        {
-            call.mcp_input = Some(input.into_owned());
+        } else if let Some(tool) = mcp_tool {
+            if call.mcp_name.as_deref() != Some(&tool.name) {
+                call.mcp_input = None;
+            }
+            call.mcp_name = Some(tool.name);
+            if let Some(input) = tool.input {
+                call.mcp_input = Some(input.into_owned());
+            }
         }
         if let Some(status) = text("status") {
             call.status = status;
@@ -1635,6 +1673,10 @@ impl Protocol for Driver {
 
     fn session_mcp(&mut self, mcp: SessionMcp) {
         self.mcp = mcp;
+    }
+
+    fn startup_instructions(&mut self, instructions: StartupInstructions) {
+        self.startup_instructions = instructions;
     }
 
     fn app_http_capability(&mut self, probe: AppHttpProbe) {

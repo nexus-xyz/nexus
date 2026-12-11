@@ -73,8 +73,8 @@ Do this only when you need the result.
   Never hand it off (`handoff_session`) unless the person says so.
   A saved memory that says to always do so counts. Do not guess.
 - The person may state a standing preference, such as "always archive" or "never archive".
-  Save it with shared memory (`remember`), so every new session follows it.
-  If shared memory is unavailable, say so.
+  Call `remember` when shared memory is available.
+  If the tool is unavailable or refuses the save, tell the person.
 
 Turns the person starts in a subsession stay there. Use `report_to_parent` when the parent needs to know.
 
