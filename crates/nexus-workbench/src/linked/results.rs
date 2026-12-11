@@ -1720,7 +1720,8 @@ impl Workbench {
         self.emit_summary(parent_id);
     }
 
-    /// Ends the wait `id` of `parent_id` if it is still its wait, and puts what it carried back.
+    /// Ends the wait `id` of `parent_id` if it is still its wait, and puts what it carried back. The parent's summary
+    /// goes out again: the app keeps the last `waits_on` it was sent, and would show the wait for good otherwise.
     fn close_slot(&self, parent_id: &str, id: u64) {
         {
             let mut links = self.links();
@@ -1734,6 +1735,7 @@ impl Workbench {
                 .retain(|_, carried| carried.parent != parent_id || carried.way != receipt);
         }
         self.settle_result_notes(parent_id);
+        self.emit_summary(parent_id);
     }
 
     // Hooks: what the session's log and run tell the ways.
