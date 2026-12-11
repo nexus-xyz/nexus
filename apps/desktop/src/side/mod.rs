@@ -11,7 +11,7 @@ pub mod files;
 mod git_identity;
 mod language_server;
 pub mod pdf;
-pub mod server;
+pub use crate::code_media::server;
 pub mod shared_terminals;
 pub mod terminal;
 pub mod terminals;

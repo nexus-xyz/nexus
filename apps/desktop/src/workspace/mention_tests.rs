@@ -163,6 +163,7 @@ fn session(id: &str, title: &str, updated_at: i64, archived: bool) -> CodeSessio
         agent_started: false,
         crew: Default::default(),
         start_choices: Vec::new(),
+        action_requests: Vec::new(),
         project_id: "p".into(),
         pull_request: None,
         review: false,

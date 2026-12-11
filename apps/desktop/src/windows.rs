@@ -30,6 +30,7 @@ use crate::owner::Refused;
 use crate::tray::Command;
 use crate::workspace::{RetainedPrimary, Workspace};
 
+pub(crate) mod agent;
 pub(crate) mod retention;
 #[cfg(test)]
 pub(crate) mod retention_fixtures;
@@ -111,6 +112,17 @@ impl<W: Copy + PartialEq> Registry<W> {
 
     pub fn is_empty(&self) -> bool {
         self.open.is_empty()
+    }
+
+    /// The window an agent's command goes to: of those that `show` its session, the one focused last; else the window
+    /// focused last. None with no window open.
+    pub fn target(&self, show: impl Fn(W) -> bool) -> Option<W> {
+        self.open
+            .iter()
+            .rev()
+            .copied()
+            .find(|window| show(*window))
+            .or_else(|| self.front())
     }
 
     /// The open windows, the one focused last at the end.
@@ -197,6 +209,8 @@ pub fn start(
     watch_identity(cx, true);
     // The agents' browser tools reach the windows from the app's socket (`side/browser/agent.rs`).
     crate::side::browser::agent::install(cx);
+    // And the agents' window commands (`windows/agent.rs`).
+    agent::install(cx);
     // GPUI's default quits on Windows and Linux when the last window closes; with a tray, [`closed`] decides.
     install_close_handler(cx);
     cx.on_action(|_: &NewWindow, cx| {
@@ -655,6 +669,17 @@ pub fn with_workspace(cx: &mut App, f: impl FnOnce(&mut Workspace, &mut Window, 
     });
 }
 
+/// The app window that takes an agent's window command for session `thread` (`windows/agent.rs`): the one that shows
+/// it, else the one focused last. None with no app window open: no window opens for an agent, and the panel takes none.
+pub(crate) fn agent_target(thread: &str, cx: &App) -> Option<(AnyWindowHandle, Entity<Workspace>)> {
+    let shell = cx.try_global::<Shell>()?;
+    let open = |id: WindowId| shell.windows.iter().find(|open| open.window.window_id() == id);
+    let id = shell
+        .order
+        .target(|id| open(id).is_some_and(|open| open.workspace.read(cx).shows_session(thread)))?;
+    open(id).map(|open| (open.window, open.workspace.clone()))
+}
+
 /// The chat the app window focused last shows, for the panel's Move here; none on any other page.
 pub fn app_chat(cx: &App) -> Option<SessionSummary> {
     front(cx)?.workspace.read(cx).shown_chat(cx)
@@ -758,7 +783,7 @@ pub fn run(command: Command, cx: &mut App) {
         // While recording, the item (showing the time) is the stop button.
         Command::TogglePanel if crate::record::is_recording(cx) => crate::record::toggle(cx),
         Command::TogglePanel => crate::panel::toggle(cx),
-        // The result shows in the app window's Settings, at Desktop updates (`workspace/shell.rs`).
+        // The result shows in the app window's Settings, at Desktop updates (`workspace/dispatch.rs`).
         Command::CheckForUpdates => {
             crate::updates::check();
             on_tray(Command::CheckForUpdates, cx);
@@ -1276,6 +1301,24 @@ mod tests {
         // A window not open does not take the front.
         registry.focused(9);
         assert_eq!(registry.front(), Some(1));
+    }
+
+    #[test]
+    fn an_agents_command_goes_to_the_window_showing_its_session_else_the_front_and_none_with_no_window() {
+        let mut registry = Registry::default();
+        assert_eq!(registry.target(|_| true), None, "no window opens for an agent");
+        registry.opened(1);
+        registry.opened(2);
+        registry.opened(3);
+        // Window 1 shows the session: it takes the command, though 3 is in front.
+        assert_eq!(registry.target(|window| window == 1), Some(1));
+        // Two show it: the one focused last of them.
+        registry.focused(1);
+        registry.focused(3);
+        assert_eq!(registry.target(|window| window != 2), Some(3));
+        assert_eq!(registry.target(|window| window == 1 || window == 2), Some(1));
+        // None shows it: the front.
+        assert_eq!(registry.target(|_| false), Some(3));
     }
 
     #[test]

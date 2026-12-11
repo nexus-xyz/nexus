@@ -142,6 +142,7 @@ pub mod send_back;
 pub mod session_choice;
 pub mod session_name;
 pub mod session_notices;
+pub mod session_pulls;
 pub mod session_results;
 pub mod session_scope;
 pub mod session_share;
@@ -155,6 +156,7 @@ pub mod shell_pty;
 pub mod side_chat;
 pub mod snooze;
 pub mod source_host;
+mod start_timing;
 pub mod store;
 pub mod stream_snapshot;
 pub mod subagent;
@@ -365,6 +367,10 @@ pub trait Host: Send + Sync + 'static {
         self.while_saved_provider_allowed(&mut || {})
     }
 
+    /// Gateway with the app's sign-in, for the bot tools ([`orchestra::bots`]). None, the default: no bot tools.
+    fn bots_gateway(&self) -> Option<nexus_client::Client> {
+        None
+    }
     /// Gateway's session routes, for a subsession that runs on a cloud machine ([`linked::cloud`]). None, the default:
     /// this host starts no cloud subsessions.
     fn cloud_sessions(&self) -> Option<Arc<dyn linked::cloud::CloudSessions>> {
@@ -394,6 +400,12 @@ pub trait Host: Send + Sync + 'static {
     }
     /// Records the workbench's tool credential for hosts that redact session output.
     fn remember_app_tool_credential(&self, _agent: SessionAgent, _credential: &str) {}
+    /// Runs an agent's window command ([`app_actions::window`]) in the window that shows the calling session, else in
+    /// the window focused last. Blocking: call it off the async workers. Refused with `ui_unavailable` when no window
+    /// is open; no window opens for it. The default has no windows.
+    fn window(&self, _call: app_actions::WindowCall) -> std::result::Result<serde_json::Value, linked::OrchError> {
+        Err(app_actions::window::unavailable())
+    }
     fn emit(&self, emit: Emit);
 }
 
@@ -549,6 +561,8 @@ pub struct Config {
     pub wake_timing: wake::Timing,
     /// This host offers command PTYs through the session's authenticated app tools.
     pub terminal: bool,
+    /// The bot tools ([`orchestra::bots`]): `NEXUS_BOTS`, off by default, the switch Gateway serves bots behind.
+    pub bots: bool,
     /// How many watched commands can wake one session between messages from the person.
     pub watch_notice_limit: WatchNoticeLimit,
     /// Enables signed pairing invitations and native desktop-to-desktop control.
@@ -599,6 +613,7 @@ impl Default for Config {
             orchestra_timing: orchestra::Timing::default(),
             wake_timing: wake::Timing::default(),
             terminal: false,
+            bots: orchestra::bots::enabled_by_env(),
             watch_notice_limit: WatchNoticeLimit::default(),
             remote_pairing_preview: computer::remote_pairing_preview(),
             trigger_port: None,
@@ -1229,6 +1244,8 @@ struct Inner {
     session_choices: Mutex<session_choice::Choices>,
     /// The undo of each recent change an agent made through an app action, by its token ([`app_actions`]).
     app_undos: Mutex<app_actions::Undos>,
+    /// Agents' Confirm-tier app actions that wait for the person's answer ([`app_actions`]).
+    app_requests: Mutex<app_actions::Requests>,
     /// Where hooks come from ([`hooks`]): set only by the app that owns the store.
     hooks: Mutex<Option<Arc<dyn hooks::Source>>>,
     /// Who hears of each thread's first agent action ([`first_action`]).
@@ -2071,6 +2088,7 @@ impl Workbench {
                 terminals,
                 session_choices: Mutex::new(session_choice::Choices::default()),
                 app_undos: Mutex::default(),
+                app_requests: Mutex::default(),
                 hooks: Mutex::new(None),
                 first_action: Mutex::default(),
                 agy_auto: Mutex::default(),
@@ -3306,6 +3324,7 @@ impl Workbench {
             .project(&new.project_id)?
             .ok_or_else(|| "That project is no longer open.".to_string())?;
         let id = id.unwrap_or_else(|| format!("t_{}", short_id()));
+        start_timing::name(&id);
         // A crew's lead starting it: one level below the lead.
         let depth = match &new.parent {
             Some(link) => self.record(&link.thread_id)?.summary.depth + 1,
@@ -3315,6 +3334,7 @@ impl Workbench {
             Some(wanted) if new.provider.is_none() => Some(self.make_worktree(&project, &id, &new.text, wanted).await?),
             _ => None,
         };
+        start_timing::mark("worktree");
         self.check_creation_admission(guard.as_ref()).await?;
         let now = now_ms();
         let record = ThreadRecord {
@@ -3358,6 +3378,7 @@ impl Workbench {
                 waits_on: vec![],
                 pending_results: 0,
                 start_choices: vec![],
+                action_requests: vec![],
                 halt: None,
                 crew_paused: false,
                 crew_tripped: false,
@@ -3401,6 +3422,7 @@ impl Workbench {
         }
         self.register_session_sync(&id, sync_identity.as_ref());
         self.inner.host.emit(Emit::Thread(Box::new(record.summary.clone())));
+        start_timing::mark("saved");
         let outcome = async {
             // A new worktree's setup script runs first: the first message waits for it, without holding this up.
             let admitted = self.check_creation_admission(guard.as_ref()).await?;
@@ -3574,6 +3596,34 @@ impl Workbench {
     /// a folder while a program holds a file in it open. Returns what stayed, in words for the person.
     pub async fn delete_thread(&self, thread_id: &str) -> Result<Vec<String>> {
         self.delete_thread_with_options(thread_id, false).await
+    }
+
+    /// The app's Delete (`wb_thread_delete`) and an agent's `session.delete`: [`Workbench::delete_thread_with_options`],
+    /// then the session's attached files under `attachments`. None: everything went; else what stayed, in words for
+    /// the person.
+    pub async fn delete_thread_and_attachments(
+        &self,
+        thread_id: &str,
+        discard_uncommitted: bool,
+        attachments: Result<PathBuf>,
+    ) -> Result<Option<String>> {
+        let mut left = self.delete_thread_with_options(thread_id, discard_uncommitted).await?;
+        let id = thread_id.to_string();
+        let attached = match attachments {
+            Ok(root) => tokio::task::spawn_blocking(move || attachments::remove(&root, &id))
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|removed| removed),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = attached {
+            left.push(format!("Its attached files are still there ({error})."));
+        }
+        if left.is_empty() {
+            return Ok(None);
+        }
+        eprintln!("nexus-workbench: {thread_id}: {}", left.join(" "));
+        Ok(Some(format!("The session is deleted. {}", left.join(" "))))
     }
 
     /// With confirmation, remove the entire session worktree. Its local branch stays.
@@ -3858,6 +3908,7 @@ impl Workbench {
                 waits_on: vec![],
                 pending_results: 0,
                 start_choices: vec![],
+                action_requests: vec![],
                 halt: None,
                 crew_paused: false,
                 crew_tripped: false,
@@ -4711,10 +4762,12 @@ impl Workbench {
         }
         // The worktree's setup script runs first (`setup`); the session may have changed while it ran.
         // Messages that waited leave in the order they came: each keeps its place until `start` has handed it over.
+        start_timing::mark("message");
         let (record, _in_line) = match self.wait_for_setup(thread_id).await {
             Some(place) => (self.record(thread_id)?, Some(place)),
             None => (record, None),
         };
+        start_timing::mark("setup");
         // Before the agent touches anything: what the folder looked like, for the first turn's diff. A session whose
         // agent ran before and has no refs was archived (that drops them): its folder now is a base for the next diff,
         // named apart (a letter after the number), and is never "before the first turn", which a fork would take for
@@ -4736,6 +4789,7 @@ impl Workbench {
             })
             .await;
         }
+        start_timing::mark("checkpoint");
         // Boxed: `start` is a large future, and every caller up to a phone's request would carry it inline.
         let started = Box::pin(self.start(record, say, user.seq, StartTurn::message(person), admitted_execution)).await;
         if started.is_ok()
@@ -5381,12 +5435,11 @@ impl Workbench {
         let config = self.config();
         let memory = match (agent_harness.instructions(), &config.memory) {
             (harness::Instructions::All { .. }, Some(store)) => {
-                let guidance = agent_harness.app_tools().offered().then(|| {
-                    nexus_agent_memory::tools::launch_guidance(
-                        mcp_servers::BUILTIN,
-                        record.summary.agent == SessionAgent::Claude,
-                    )
-                });
+                // On a cloud machine the store is a read-only copy, and the guidance says so.
+                let guidance = agent_harness
+                    .app_tools()
+                    .offered()
+                    .then(|| store.launch_guidance(mcp_servers::BUILTIN, record.summary.agent == SessionAgent::Claude));
                 match store.instructions_for(Path::new(&folder), guidance.as_deref(), memory_sharing) {
                     Ok(memory) if !memory.is_empty() => Some(memory),
                     Ok(_) => None,
@@ -5720,6 +5773,7 @@ impl Workbench {
             }
             Err(error) => return fail(self, UNSAVED.into(), Some(error)),
         }
+        start_timing::mark("prepare");
 
         // A stop that came in while the launch was being prepared wins over the launch failing: the session reads as
         // stopped either way, not as an error the person did not cause.
@@ -5779,6 +5833,7 @@ impl Workbench {
                 }
             }
         }
+        start_timing::mark("account");
         live.state().account_dir = request.account_dir.clone();
         let mut launch = match self.inner.host.launch(request).await {
             Ok(launch) => launch,
@@ -5790,6 +5845,7 @@ impl Workbench {
                 return fail(self, error, None);
             }
         };
+        start_timing::mark("launch");
         // OpenCode's limit on the project's own config (claude_trust.rs), over anything the host set.
         launch.spawn.env.extend(trust.env);
         let mut local_run = launch.local_run.take().map(|id| LocalRun {
@@ -5814,6 +5870,7 @@ impl Workbench {
             self.arm(&record, &live, &mut launch.spawn, &mut launch.session_mcp)
                 .await;
         }
+        start_timing::mark("arm");
         // OpenCode reads a mode's permission rules only as it starts (harness/opencode.rs).
         #[cfg(feature = "opencode")]
         if agent == SessionAgent::Opencode {
@@ -5921,6 +5978,7 @@ impl Workbench {
             self.end_unspawned(launch.nexus_session.clone()).await;
             return fail(self, error, None);
         }
+        start_timing::mark("payer check");
         if stopped(&live) {
             drop(local_run.take());
             return self
@@ -5968,6 +6026,7 @@ impl Workbench {
         } else {
             tied_spawn::spawn_tied(&launch.spawn)
         };
+        start_timing::mark("spawn");
         let mut child = match spawned {
             Ok(child) => {
                 if live.saved_provider

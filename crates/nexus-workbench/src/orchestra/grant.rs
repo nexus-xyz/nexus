@@ -51,6 +51,8 @@ pub struct Toolsets {
     pub terminal: bool,
     /// The app actions (`find_app_action` and `do_app_action`, [`super::actions`]).
     pub app: bool,
+    /// The bot tools ([`super::bots`]).
+    pub bots: bool,
 }
 
 /// One run's grant. Clones share its calls in flight and its open waits.

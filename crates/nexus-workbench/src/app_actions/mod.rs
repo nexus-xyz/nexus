@@ -11,10 +11,19 @@
 //!
 //! A change's undo steps stay for a while under a token ([`undo`]): the agent gets the token, the person an Undo
 //! notice, and `app.undo` replays the steps.
+//!
+//! A Confirm-tier action asks the person first, on a card in the calling session ([`confirm`]).
+//!
+//! A window-backed action runs in a Nexus window ([`window`]); with none open it is refused with `ui_unavailable`.
+//!
+//! Agents read and change only the settings on an allowlist ([`settings`]), in a window too.
 
+mod confirm;
 mod owned;
+pub mod settings;
 mod store;
 mod undo;
+pub mod window;
 
 use serde_json::{Map, Value, json};
 
@@ -22,9 +31,12 @@ use crate::Workbench;
 use crate::event::Project;
 use crate::linked::{OrchCode, OrchError};
 use crate::store::ThreadRecord;
+pub(crate) use confirm::Requests;
+pub use confirm::{ActionRequest, MAX_WAITING};
 pub use owned::Owned;
 pub(crate) use undo::Undos;
 pub use undo::{Notice, UNDO, done_text};
+pub use window::{WindowCall, WindowCommand, WindowRun};
 
 /// The most sessions or projects one call may change.
 pub const MAX_ITEMS: usize = 20;
@@ -58,6 +70,8 @@ pub type StoreRun = fn(&Workbench, &dyn Targets, &Map<String, Value>) -> Result<
 pub enum Runs {
     /// In the process that owns the session store, with no window needed.
     Store(StoreRun),
+    /// In a Nexus window: the runner checks the call and answers the command the window runs ([`window`]).
+    Window(WindowRun),
     /// Replays the undo steps an earlier change kept ([`Workbench::undo_app_action`]): it needs the calling session,
     /// so the tool runs it, not [`run_store`].
     Undo,
@@ -122,6 +136,20 @@ pub const CATALOG: &[Action] = &[
         runs: Runs::Store(store::project_list),
     },
     Action {
+        id: "window.read",
+        summary: "Read what the person's Nexus window shows: the open session or page, the side pane, the sidebar.",
+        args: window::read_args,
+        tier: Tier::Read,
+        runs: Runs::Window(window::read),
+    },
+    Action {
+        id: "setting.get",
+        summary: "Read a Nexus setting agents may change, such as the theme. No key lists them, with values.",
+        args: settings::get_args,
+        tier: Tier::Read,
+        runs: Runs::Window(settings::get),
+    },
+    Action {
         id: "session.archive",
         summary: "Archive sessions, in any project. The person can restore them.",
         args: store::session_ids_args,
@@ -176,6 +204,48 @@ pub const CATALOG: &[Action] = &[
         args: store::project_ids_args,
         tier: Tier::Reversible,
         runs: Runs::Store(store::project_restore),
+    },
+    Action {
+        id: "project.fold",
+        summary: "Fold projects in the sidebar of the person's Nexus window, or unfold them.",
+        args: window::project_fold_args,
+        tier: Tier::Reversible,
+        runs: Runs::Window(window::project_fold),
+    },
+    Action {
+        id: "session.open",
+        summary: "Open a session in the person's Nexus window.",
+        args: window::session_open_args,
+        tier: Tier::Reversible,
+        runs: Runs::Window(window::session_open),
+    },
+    Action {
+        id: "settings.open",
+        summary: "Open Settings in the person's Nexus window at a page or section (computer#servers).",
+        args: window::settings_open_args,
+        tier: Tier::Reversible,
+        runs: Runs::Window(window::settings_open),
+    },
+    Action {
+        id: "side_pane.toggle",
+        summary: "Show, hide or toggle the side pane (workbench) in the person's Nexus window.",
+        args: window::side_pane_args,
+        tier: Tier::Reversible,
+        runs: Runs::Window(window::side_pane),
+    },
+    Action {
+        id: "setting.set",
+        summary: "Change a Nexus setting from setting.get, as its Settings control does.",
+        args: settings::set_args,
+        tier: Tier::Reversible,
+        runs: Runs::Window(settings::set),
+    },
+    Action {
+        id: "session.delete",
+        summary: "Delete a session and the worktree Nexus made for it. The person confirms first.",
+        args: store::session_id_args,
+        tier: Tier::Confirm,
+        runs: Runs::Store(store::session_delete),
     },
     Action {
         id: UNDO,
@@ -247,10 +317,23 @@ pub fn run_store(
     };
     match action.runs {
         Runs::Store(run) => run(workbench, targets, args),
+        Runs::Window(_) => Err(OrchError::new(
+            OrchCode::BadInput,
+            format!("{} runs in a window, through do_app_action.", action.id),
+        )),
         Runs::Undo => Err(OrchError::new(
             OrchCode::BadInput,
             "app.undo runs only through do_app_action.",
         )),
+    }
+}
+
+/// The arguments as one JSON object: none is an empty one.
+pub(crate) fn args_object(args: &Value) -> Result<Map<String, Value>, OrchError> {
+    match args {
+        Value::Object(args) => Ok(args.clone()),
+        Value::Null => Ok(Map::new()),
+        _ => Err(OrchError::new(OrchCode::BadInput, "The arguments are one JSON object.")),
     }
 }
 

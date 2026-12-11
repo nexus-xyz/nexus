@@ -284,6 +284,13 @@ pub enum OrchCode {
     NotOwned,
     /// `do_app_action` named no action in the catalog.
     UnknownAction,
+    /// The person declined an app action that asked first (a Confirm-tier one).
+    Declined,
+    /// A window action found no Nexus window open to run in.
+    UiUnavailable,
+    /// An app action would change a setting that managed policy holds on this computer: the person cannot change it
+    /// either.
+    PolicyLocked,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1065,6 +1072,7 @@ impl Workbench {
                 waits_on: vec![],
                 pending_results: 0,
                 start_choices: vec![],
+                action_requests: vec![],
                 halt: None,
                 crew_paused: false,
                 crew_tripped: false,
@@ -1733,6 +1741,9 @@ mod tests {
             (OrchCode::Failed, "failed"),
             (OrchCode::NotOwned, "not_owned"),
             (OrchCode::UnknownAction, "unknown_action"),
+            (OrchCode::Declined, "declined"),
+            (OrchCode::UiUnavailable, "ui_unavailable"),
+            (OrchCode::PolicyLocked, "policy_locked"),
         ] {
             assert_eq!(serde_json::to_value(code).ok(), Some(serde_json::json!(wire)));
         }
