@@ -1753,16 +1753,13 @@ impl Protocol for Driver {
         };
         match say {
             Say::Steer { text, images, person } if self.running => {
-                let notice = (!person).then(|| text.clone());
+                let queued = crate::driver::QueuedTurn::steer(person, &text);
                 self.waiting.push((text, images));
-                vec![Out::TurnQueued { person, notice }]
+                vec![Out::TurnQueued(queued)]
             }
             Say::User { text, images } if self.running => {
                 self.waiting.push((text, images));
-                vec![Out::TurnQueued {
-                    person: true,
-                    notice: None,
-                }]
+                vec![Out::TurnQueued(crate::driver::QueuedTurn::Person)]
             }
             Say::User { text, images } | Say::Steer { text, images, .. } => self.prompt(text, images),
             Say::Interrupt { request } => {

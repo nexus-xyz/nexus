@@ -1063,6 +1063,9 @@ pub enum WbEvent {
     /// A watched terminal exit started this turn.
     WatchTurn {
         turn_id: String,
+        /// The end before the turn whose work the watch continues.
+        #[serde(default)]
+        chain_after: i64,
     },
     TurnStart {
         turn_id: String,

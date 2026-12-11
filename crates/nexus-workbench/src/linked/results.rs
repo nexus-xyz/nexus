@@ -10,8 +10,6 @@
 //! the parent read it, cancelled when its way is cut.
 
 mod notes;
-
-#[path = "watch_results.rs"]
 mod watch_results;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -1009,6 +1007,7 @@ impl Workbench {
                 let state = live.state();
                 let owed = state.owed > 0 && state.owed_since.elapsed() < OWED_GRACE;
                 Snapshot {
+                    // Until TurnEnd is recorded, the previous end can still be a partial answer.
                     idle: !state.done && !state.settling_turn && state.turns.is_empty() && state.unsent.is_empty(),
                     held: state.book.agents_running() || owed || state.steered_notices.holds(),
                     approval: !state.pending.is_empty(),
@@ -1086,13 +1085,19 @@ impl Workbench {
 
     /// The first result is owed even for a start without a sender.
     fn reply_owed(&self, record: &ThreadRecord, end: &End, rewound: i64) -> crate::Result<bool> {
-        if record.summary.parent_thread_id.is_none() || end.seq <= record.delivered_seq {
+        let Some(parent) = &record.summary.parent_thread_id else {
+            return Ok(false);
+        };
+        if end.seq <= record.delivered_seq {
             return Ok(false);
         }
         let after = record.delivered_seq.max(rewound);
+        let id = &record.summary.id;
         Ok(end.seq == rewound
             || after == 0
-            || (end.seq > after && self.watch_reply_chain(record, end)?.parent_end.is_some()))
+            || (end.seq > after
+                && (self.reader().has_parent_message(id, parent, after, end.seq)?
+                    || self.watch_reply_owed(record, end)?)))
     }
 
     fn pending_of(&self, view: &View) -> crate::Result<Vec<SessionResult>> {
@@ -1209,13 +1214,23 @@ impl Workbench {
         })
     }
 
+    /// Join the answers held since the last receipt, back to the turn that took the parent's message.
     fn with_held_turns(&self, record: &ThreadRecord, end: &End, last: String) -> crate::Result<String> {
+        let Some(parent) = &record.summary.parent_thread_id else {
+            return Ok(last);
+        };
         let reader = self.reader();
+        let id = &record.summary.id;
         let mut earlier = Vec::new();
-        for held in self.watch_reply_chain(record, end)?.earlier {
-            if let Some(text) = reader.last_text(&record.summary.id, held.after, held.seq)? {
+        let mut turn = end.clone();
+        while turn.after > record.delivered_seq && !reader.has_parent_message(id, parent, turn.after, turn.seq)? {
+            let Some(previous) = self.turn_end_through(id, turn.after)? else {
+                break;
+            };
+            if let Some(text) = reader.last_text(id, previous.after, previous.seq)? {
                 earlier.push(text);
             }
+            turn = previous;
         }
         Ok(join_held(earlier, last))
     }

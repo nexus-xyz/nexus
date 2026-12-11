@@ -822,13 +822,17 @@ impl Driver {
             },
             // The turn ended first, or can't be steered: the message is not lost, it runs next.
             (Asked::Steer(input, person), Some(_)) => {
-                let notice = if person {
-                    None
-                } else {
-                    input.pointer("/0/text").and_then(Value::as_str).map(str::to_owned)
-                };
+                let queued = crate::driver::QueuedTurn::steer(
+                    person,
+                    input
+                        .as_array()
+                        .and_then(|parts| parts.last())
+                        .and_then(|part| part.get("text"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                );
                 self.queue.push_back(input);
-                let mut out = vec![Out::TurnQueued { person, notice }];
+                let mut out = vec![Out::TurnQueued(queued)];
                 out.extend(self.next_turn());
                 out
             }
@@ -2417,29 +2421,21 @@ mod tests {
                 &[json!({"error":{"code":-32600,"message":"no active turn to steer"},"id":id})],
             )
             .into_iter()
-            .filter(|out| matches!(out, Out::TurnQueued { .. }))
+            .filter(|out| matches!(out, Out::TurnQueued(_)))
             .collect::<Vec<_>>()
         };
         assert_eq!(
             refused(&mut c, 4),
-            [Out::TurnQueued {
-                person: false,
-                notice: Some("before the name".into())
-            }]
+            [Out::TurnQueued(crate::driver::QueuedTurn::Notice(
+                "before the name".into()
+            ))]
         );
-        assert_eq!(
-            refused(&mut c, 5),
-            [Out::TurnQueued {
-                person: true,
-                notice: None
-            }]
-        );
+        assert_eq!(refused(&mut c, 5), [Out::TurnQueued(crate::driver::QueuedTurn::Person)]);
         assert_eq!(
             refused(&mut c, 6),
-            [Out::TurnQueued {
-                person: false,
-                notice: Some("after the name".into())
-            }]
+            [Out::TurnQueued(crate::driver::QueuedTurn::Notice(
+                "after the name".into()
+            ))]
         );
     }
 

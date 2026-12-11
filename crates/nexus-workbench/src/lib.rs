@@ -852,7 +852,10 @@ struct Turn {
     /// Reserved for Nexus's notice whose steer the agent refused (`Out::TurnQueued`): when it begins,
     /// a halt or a spend trip interrupts it at once (`Workbench::notice_turn_begun`).
     notice: bool,
+    /// A terminal watch opened the turn or supplied its first input.
     watch_turn: bool,
+    /// An agent opened the turn without an explicit prompt.
+    spontaneous: bool,
 }
 
 impl LiveState {
@@ -5060,17 +5063,6 @@ impl Workbench {
         )
     }
 
-    /// The turn a refused steer runs as (`Out::TurnQueued`), the sender's: the person's, or Nexus's notice
-    /// (`Turn::notice`).
-    fn reserve_turn(&self, thread_id: &str, live: &Live, person: bool, notice: Option<&str>) -> Result<bool> {
-        let cause = if person {
-            steered_notices::TurnCause::Ordinary
-        } else {
-            steered_notices::TurnCause::QueuedNotice(notice)
-        };
-        self.begin_turn_if(thread_id, live, false, None, None, person, |_| true, cause)
-    }
-
     /// [`Workbench::begin_turn`], where `say` may have no `User` event (`seq`: none), as a compaction has none.
     ///
     /// The first turn's `say` goes in line for the agent (`LiveState::line_up`) in the same hold of the lock that
@@ -5088,7 +5080,7 @@ impl Workbench {
         admit: impl FnOnce(&LiveState) -> bool,
         cause: steered_notices::TurnCause<'_>,
     ) -> Result<bool> {
-        use steered_notices::{NoticeKind, TurnCause};
+        use steered_notices::TurnCause;
         let turn_id = format!("turn_{}", short_id());
         // Nexus's notice (`steer_notice`): logged as a `Notice` once a turn took it, before the agent gets it. A refused
         // one leaves no row, and the agent's first events come after it.
@@ -5157,17 +5149,25 @@ impl Workbench {
                 (false, person, Some(seq), Some(Say::Steer { text, images, .. })) if steerable => {
                     if person {
                         cleared_halt = self.person_turn_begins(thread_id);
-                        if let Some(turn) = state.turns.front_mut() {
-                            turn.person = true;
-                        }
+                    }
+                    if let Some(turn) = state.turns.front_mut() {
+                        turn.person |= person;
+                        turn.watch_turn = false;
+                        turn.spontaneous = false;
                     }
                     state.steering.insert(seq);
                     let first_in_line = state.line_up(Some(seq), Say::Steer { text, images, person });
                     (false, false, Some((seq, first_in_line)))
                 }
+                // A notice joins the running turn without opening a new turn or changing the person's halt.
                 (false, false, None, Some(say @ Say::Steer { .. })) if steerable => {
-                    if let (TurnCause::Notice(kind), Some(text)) = (cause, &notice_text) {
-                        state.steered_notices.push(text.clone(), kind, Instant::now());
+                    if let (TurnCause::Notice(kind), Some(text), Some(turn)) =
+                        (cause, &notice_text, state.turns.front())
+                    {
+                        let steered_turn = turn.id.clone();
+                        state
+                            .steered_notices
+                            .push(text.clone(), kind, steered_turn, Instant::now());
                     }
                     let first_in_line = state.line_up(None, say);
                     (false, first_in_line, None)
@@ -5183,12 +5183,7 @@ impl Workbench {
                         TurnPhase::Active
                     };
                     let (now, held) = if first { (say, None) } else { (None, say) };
-                    let kind = match cause {
-                        TurnCause::Ordinary => None,
-                        TurnCause::Own => state.steered_notices.follow_up(),
-                        TurnCause::Notice(kind) => Some(kind),
-                        TurnCause::QueuedNotice(text) => text.and_then(|text| state.steered_notices.queued(text)),
-                    };
+                    let watch_turn = state.steered_notices.opened(cause);
                     let notice = matches!(cause, TurnCause::QueuedNotice(_));
                     state.turns.push_back(Turn {
                         id: turn_id.clone(),
@@ -5200,7 +5195,8 @@ impl Workbench {
                         seq,
                         person,
                         notice,
-                        watch_turn: kind == Some(NoticeKind::Watch),
+                        watch_turn,
+                        spontaneous: matches!(cause, TurnCause::Own),
                     });
                     if first && notice {
                         state.notice_due = Some(turn_id.clone());
@@ -5245,30 +5241,6 @@ impl Workbench {
             }
         }
         Ok(true)
-    }
-
-    /// A lead's first streamed text, usage or turn id starts its spontaneous turn, before its final message arrives.
-    fn begin_own_turn(&self, thread_id: &str, live: &Live) -> Result<()> {
-        self.begin_automatic_turn(thread_id, live, steered_notices::TurnCause::Own)
-    }
-
-    fn begin_automatic_turn(&self, thread_id: &str, live: &Live, cause: steered_notices::TurnCause<'_>) -> Result<()> {
-        if live.state().turns.is_empty()
-            && self.begin_turn_if(
-                thread_id,
-                live,
-                false,
-                None,
-                None,
-                false,
-                |state| state.turns.is_empty(),
-                cause,
-            )?
-        {
-            self.wake_turn_began(live);
-            self.own_turn_begun(thread_id);
-        }
-        Ok(())
     }
 
     /// Gives the agent `say` (the message numbered `seq`), lined up behind the messages already on their way
@@ -6893,9 +6865,7 @@ impl Workbench {
                     self.change(thread_id, |record| due.apply(record))?;
                 }
             }
-            Out::TurnQueued { person, notice } => {
-                self.reserve_turn(thread_id, live, person, notice.as_deref())?;
-            }
+            Out::TurnQueued(queued) => self.reserve_turn(thread_id, live, queued)?,
             Out::Result {
                 total_cost_usd,
                 duration_ms: _,
@@ -6905,10 +6875,9 @@ impl Workbench {
             } => {
                 // What the tasks did since their last row is in the log before the turn ends (in `recorded`).
                 let held = live.state().book.due(None);
-                // A result with no turn open (one a sub-agent's work never opened) still ends one: the pair is logged,
-                // and the turn's checkpoint taken. a private formal model I2.
+                // A result can complete an automatic turn whose stream never opened one.
                 if live.state().turns.is_empty() {
-                    self.begin_own_turn(thread_id, live)?;
+                    self.open_automatic_turn(thread_id, live, steered_notices::TurnCause::Own)?;
                 }
                 let automatic = live.state().turns.front().is_some_and(|turn| !turn.person);
                 // A late success cannot complete a turn forbidden by a halt or spend trip.
@@ -7201,9 +7170,23 @@ impl Workbench {
             Out::Taken { texts } => {
                 let read = {
                     let mut state = live.state();
-                    let turn_open = !state.turns.is_empty();
-                    state.steered_notices.taken(&texts, turn_open);
-                    read_back(&mut state.unread, &texts)
+                    let LiveState {
+                        turns,
+                        steered_notices,
+                        unread,
+                        ..
+                    } = &mut *state;
+                    let turn = turns.front_mut();
+                    let watch_turn = steered_notices.taken(&texts, turn.as_deref());
+                    let read = read_back(unread, &texts);
+                    if let Some(turn) = turn {
+                        turn.watch_turn |= watch_turn;
+                        if !read.is_empty() {
+                            turn.watch_turn = false;
+                            turn.spontaneous = false;
+                        }
+                    }
+                    read
                 };
                 let mut steered = false;
                 for seq in read {

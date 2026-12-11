@@ -317,6 +317,23 @@ pub enum Say {
     },
 }
 
+/// Who supplied the input that must run in a reserved turn.
+#[derive(Debug, Clone, PartialEq)]
+pub enum QueuedTurn {
+    Person,
+    Notice(String),
+}
+
+impl QueuedTurn {
+    pub(crate) fn steer(person: bool, text: &str) -> Self {
+        if person {
+            Self::Person
+        } else {
+            Self::Notice(text.into())
+        }
+    }
+}
+
 /// What one line of the agent's output means for the session.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Out {
@@ -350,9 +367,8 @@ pub enum Out {
         usage: Usage,
         parent: Option<String>,
     },
-    /// A refused steer will run as another turn. Reserve its place before the active turn ends. `person`: the steer's
-    /// own (`Say::Steer`). For a Nexus notice, `notice` identifies the refused steer.
-    TurnQueued { person: bool, notice: Option<String> },
+    /// The input needs its own turn. Reserve it before the active turn ends.
+    TurnQueued(QueuedTurn),
     /// The turn ended. `total_cost_usd` counts every turn of this process so far, when the agent reports it.
     Result {
         total_cost_usd: Option<f64>,

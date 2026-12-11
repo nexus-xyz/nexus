@@ -70,6 +70,15 @@ async fn steered_watches(name: &str, brief: &str, count: usize) {
         assert!(previous < answer, "{batch}");
         previous = answer;
     }
+    let events = s.workbench.events(&child.id, 0).expect("child events");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|row| { serde_json::to_value(&row.event).expect("event JSON")["kind"] == "watchTurn" })
+            .count(),
+        count,
+        "each follow-up records its watch origin",
+    );
     cross::done(s).await;
 }
 
@@ -80,7 +89,12 @@ async fn a_steered_watch_holds_the_first_answer_until_its_own_turn_ends() {
 
 #[tokio::test]
 async fn two_steered_watches_hold_all_three_answers() {
-    steered_watches("steered-watch-pair", "slow nostep watch-probe watch-pair", 2).await;
+    steered_watches(
+        "steered-watch-pair",
+        "slow nostep watch-probe watch-pair echo-after-open",
+        2,
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -140,6 +154,14 @@ async fn a_parent_message_and_a_later_watch_each_send_their_own_result() {
     assert!(result[2].contains(&format!("seq=\"{watch_end}\"")), "{result:?}");
     assert!(
         result[2].contains(">Message 3 of this session.</nexus-session-result>"),
+        "{result:?}"
+    );
+    watch_exit(&s, &child.id, "another-watch-result", 2).await;
+    confirm_result(&s, &lead.id, &child.id, 5).await;
+    let result = batches(&s.workbench, &lead.id);
+    assert_eq!(result.len(), 4, "{result:?}");
+    assert!(
+        result[3].contains(">Message 4 of this session.</nexus-session-result>"),
         "{result:?}"
     );
     cross::done(s).await;
@@ -266,4 +288,117 @@ async fn reopening_resumes_an_armed_parent_for_a_second_watch_result() {
     .await;
     reopened.shutdown().await;
     cross::done(s).await;
+}
+
+#[derive(Clone, Copy, Debug)]
+enum UnreadFollowUp {
+    Subagent,
+    Leftover,
+    Person,
+}
+
+async fn unread_parent_result(follow_up: UnreadFollowUp) {
+    let s = linked_setup(&format!("unread-{follow_up:?}"));
+    let lead = idle_lead(&s).await;
+    let child = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Build")).await;
+    confirm_result(&s, &lead.id, &child.id, 2).await;
+    s.workbench
+        .send(&lead.id, "slow Lead is busy")
+        .await
+        .expect("busy parent");
+    let prompt = match follow_up {
+        UnreadFollowUp::Subagent => "bgagent Survey it",
+        UnreadFollowUp::Leftover => "relay Build again",
+        UnreadFollowUp::Person => "Build again",
+    };
+    s.workbench
+        .message_session(&lead.id, &child.id, prompt)
+        .await
+        .expect("parent asks");
+
+    let mut leftover = None;
+    match follow_up {
+        UnreadFollowUp::Subagent => {
+            wait_for(&s.workbench, &child.id, |events| turn_ends(events).len() == 2).await;
+            trigger(&s, "bgagent-end");
+            wait_for(&s.workbench, &child.id, |events| {
+                events.iter().any(|event| {
+                    matches!(&event.event, WbEvent::Task {status, ..}
+                    if *status != nexus_workbench::event::TaskStatus::Running)
+                })
+            })
+            .await;
+            trigger(&s, "bgagent-turn");
+        }
+        UnreadFollowUp::Leftover => {
+            wait_for(&s.workbench, &child.id, |events| {
+                events
+                    .iter()
+                    .filter(|row| matches!(&row.event, WbEvent::TurnStart { .. }))
+                    .count()
+                    == 2
+            })
+            .await;
+            let gate = gate(&s);
+            let started = s
+                .workbench
+                .terminal(
+                    &child.id,
+                    "run",
+                    json!({
+                        "command": format!("printf 'probe-ready\n'; {}", gated(&gate, "exit 0")),
+                        "request_id": "leftover",
+                    }),
+                    false,
+                )
+                .await
+                .expect("start leftover");
+            let id = started["id"].as_str().expect("command id").to_owned();
+            output_seen(&s.workbench, &child.id, &id, "probe-ready").await;
+            leftover = Some((gate, id));
+            end_relay(&s, &child.id).await;
+        }
+        UnreadFollowUp::Person => {
+            wait_for(&s.workbench, &child.id, |events| turn_ends(events).len() == 2).await;
+            s.workbench
+                .send(&child.id, "Direct question")
+                .await
+                .expect("person asks");
+        }
+    }
+
+    let events = wait_for(&s.workbench, &child.id, |events| turn_ends(events).len() == 3).await;
+    let latest = turn_end_seqs(&events)[2];
+    assert_eq!(batches(&s.workbench, &lead.id).len(), 1);
+    let answer = wait_on(&s, &lead.id, &child.id, Duration::from_secs(2)).await;
+    let [result] = answer.results.as_slice() else {
+        panic!("{answer:?}")
+    };
+    assert_eq!(result.seq, latest);
+    assert!(result.last_message.contains("Message 2 of this session."), "{result:?}");
+    let last = match follow_up {
+        UnreadFollowUp::Subagent => "The survey is in.",
+        UnreadFollowUp::Leftover | UnreadFollowUp::Person => "Message 3 of this session.",
+    };
+    assert!(result.last_message.contains(last), "{result:?}");
+    if let Some((gate, id)) = leftover {
+        open(&gate);
+        wait_command_ended(&s.workbench, &child.id, &id).await;
+    }
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn an_unread_parent_result_includes_the_subagent_follow_up() {
+    unread_parent_result(UnreadFollowUp::Subagent).await;
+}
+
+#[tokio::test]
+async fn an_unread_parent_result_includes_the_leftover_command_reminder() {
+    unread_parent_result(UnreadFollowUp::Leftover).await;
+}
+
+#[tokio::test]
+async fn an_unread_parent_result_survives_a_person_turn() {
+    unread_parent_result(UnreadFollowUp::Person).await;
 }

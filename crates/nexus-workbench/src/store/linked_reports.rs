@@ -58,9 +58,9 @@ where p.scope = ?1 and p.idle_reaped = 1 and p.archived = 0 and p.halt is null
   )"
 );
 
-pub(super) const IS_WATCH_TURN: &str = concat!(
-    "select exists (
-        select 1 from events n join events e on e.thread_id = n.thread_id and e.seq = ?3
+pub(super) const WATCH_CHAIN_AFTER: &str = concat!(
+    "select json_extract(n.body, '$.chainAfter')
+        from events n join events e on e.thread_id = n.thread_id and e.seq = ?3
         where n.thread_id = ?1 and n.seq > ?2 and n.seq < ?3
           and ",
     watch_turn!("n.body"),
@@ -72,7 +72,7 @@ pub(super) const IS_WATCH_TURN: &str = concat!(
               select 1 from events r where r.thread_id = n.thread_id and r.seq > ?2 and r.seq < ?3
                 and case when json_valid(r.body) then json_extract(r.body, '$.kind') end in ('revert', 'rewind')
           )
-    )",
+        order by n.seq desc limit 1",
 );
 
 pub(super) const HAS_PARENT_MESSAGE: &str = "with recursive parents(id, until) as (
@@ -135,11 +135,13 @@ impl Reader {
         })
     }
 
-    pub(crate) fn is_watch_turn(&self, child: &str, after: i64, end: i64) -> Result<bool> {
+    pub(crate) fn watch_chain_after(&self, child: &str, after: i64, end: i64) -> Result<Option<i64>> {
         self.with(|db| {
-            db.prepare_cached(IS_WATCH_TURN)
+            db.prepare_cached(WATCH_CHAIN_AFTER)
                 .map_err(sql)?
-                .query_row(params![child, after, end], |row| row.get(0))
+                .query_row(params![child, after, end], |row| row.get::<_, Option<i64>>(0))
+                .optional()
+                .map(Option::flatten)
                 .map_err(sql)
         })
     }

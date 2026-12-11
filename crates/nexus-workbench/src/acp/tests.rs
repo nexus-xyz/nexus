@@ -587,10 +587,7 @@ fn deny_reason_is_not_the_adapters_to_send() {
     let ended =
         acp.read(&json!({ "jsonrpc": "2.0", "id": prompt["id"], "result": { "stopReason": "end_turn" } }).to_string());
     assert!(methods(&ended).is_empty(), "{ended:?}");
-    assert!(
-        !ended.iter().any(|out| matches!(out, Out::TurnQueued { .. })),
-        "{ended:?}"
-    );
+    assert!(!ended.iter().any(|out| matches!(out, Out::TurnQueued(_))), "{ended:?}");
 }
 
 #[test]
@@ -610,10 +607,7 @@ fn messages_wait_for_the_conversation_and_for_the_turn_under_way() {
             text: "two".into(),
             images: Vec::new()
         }),
-        [Out::TurnQueued {
-            person: true,
-            notice: None
-        }]
+        [Out::TurnQueued(crate::driver::QueuedTurn::Person)]
     );
     let out = opened(&mut acp);
     let prompt = sent(&out).pop().unwrap_or_default();
@@ -693,17 +687,11 @@ fn a_steer_during_a_turn_reserves_a_turn_for_its_sender() {
     );
     assert_eq!(
         acp.say(steer("a notice", false)),
-        [Out::TurnQueued {
-            person: false,
-            notice: Some("a notice".into())
-        }]
+        [Out::TurnQueued(crate::driver::QueuedTurn::Notice("a notice".into()))]
     );
     assert_eq!(
         acp.say(steer("the person's", true)),
-        [Out::TurnQueued {
-            person: true,
-            notice: None
-        }]
+        [Out::TurnQueued(crate::driver::QueuedTurn::Person)]
     );
 }
 
@@ -718,10 +706,7 @@ fn interrupt_before_the_conversation_opens_keeps_the_queued_message() {
     assert!(acp.say(say("one")).is_empty());
     assert_eq!(
         acp.say(say("two")),
-        [Out::TurnQueued {
-            person: true,
-            notice: None
-        }]
+        [Out::TurnQueued(crate::driver::QueuedTurn::Person)]
     );
     let stopped = acp.say(Say::Interrupt { request: "stop".into() });
     assert!(
@@ -890,10 +875,7 @@ fn own_turn_denial_frees_its_call() {
     assert_eq!(acp.quiet_after(), Some(OWN_TURN_QUIET));
     let ended = acp.quiet();
     assert!(ended.iter().any(|out| matches!(out, Out::Result { .. })), "{ended:?}");
-    assert!(
-        !ended.iter().any(|out| matches!(out, Out::TurnQueued { .. })),
-        "{ended:?}"
-    );
+    assert!(!ended.iter().any(|out| matches!(out, Out::TurnQueued(_))), "{ended:?}");
     assert!(methods(&ended).is_empty(), "{ended:?}");
     assert_eq!(acp.quiet_after(), None);
 }

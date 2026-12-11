@@ -1447,7 +1447,8 @@ fn main() {
                     );
                 }
                 for (index, heard) in deferred.into_iter().enumerate() {
-                    if replays {
+                    let late_echo = text.contains("echo-after-open");
+                    if replays && !late_echo {
                         replay(&heard);
                     }
                     if text.contains("watch-probe") {
@@ -1458,6 +1459,13 @@ fn main() {
                             std::thread::sleep(Duration::from_millis(10));
                         }
                         assert!(gate.exists(), "no release for watch answer {index}");
+                    }
+                    if late_echo {
+                        out(json!({"type": "stream_event", "parent_tool_use_id": null,
+                            "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Working"}}}));
+                        if replays {
+                            replay(&heard);
+                        }
                     }
                     out(
                         json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": format!("{message_id}-next-{index}"), "content": [{"type": "text", "text": format!("Heard next turn: {heard}")}]}}),
