@@ -221,6 +221,9 @@ pub(crate) struct SendContext<'a> {
     /// not for automated `queue` wakes such as the pull request watcher. Only it resets the watch notice budget.
     typed_by_person: bool,
     admitted_execution: Option<&'a AdmittedExecution>,
+    /// The inbox messages this message carries (`linked::inbox`): its `User` row names them, and they become delivered
+    /// in the transaction that logs it.
+    inbox_ids: Vec<i64>,
 }
 
 /// What a core that pins and archives projects (`wb_project_update`, [`Workbench::update_project`]) says in its
@@ -2285,6 +2288,8 @@ impl Workbench {
             record.summary.listed_at = Some(now_ms());
             self.store().save_thread(&record)?;
         }
+        // Inbox messages that waited when Nexus closed go out now, with no new send (`linked::inbox`).
+        self.poke_all_inboxes();
         Ok(())
     }
 
@@ -2337,6 +2342,36 @@ impl Workbench {
             self.link_created(thread_id, created);
         }
         Ok(stored)
+    }
+
+    /// [`Workbench::append`] for writes that go together (`linked::inbox`): `write` runs in one store transaction and
+    /// returns the events it appended, in any session's log. They are emitted only once the transaction commits.
+    pub(crate) fn append_atomic<T>(&self, write: impl FnOnce(&Store) -> Result<(T, Vec<StoredEvent>)>) -> Result<T> {
+        let store = self.store();
+        let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
+        let (out, stored) = store.atomically(write)?;
+        for event in &stored {
+            if let Some(live) = lives.get(&event.thread_id) {
+                live.partial
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .event(&event.event);
+            }
+        }
+        drop(lives);
+        for event in &stored {
+            self.note_action(&event.thread_id, false, &event.event);
+            if self.shown(&event.thread_id) {
+                self.inner.host.emit(Emit::Event(event.clone()));
+            }
+        }
+        drop(store);
+        for event in &stored {
+            if let Some(fire) = hooks::fire_for(&event.thread_id, event) {
+                self.fire_hooks(fire);
+            }
+        }
+        Ok(out)
     }
 
     /// Saves the pull requests a finished shell command opened (created_pulls.rs), on another thread: an event may be
@@ -4597,6 +4632,7 @@ impl Workbench {
             creating,
             typed_by_person,
             admitted_execution,
+            inbox_ids,
         } = context;
         let _update_activity = UpdateActivity::begin(self)?;
         let text = text.trim_end();
@@ -4690,17 +4726,22 @@ impl Workbench {
                     text: batch.text.clone(),
                     images: vec![],
                     from: Some(batch.from.clone()),
+                    inbox_ids: vec![],
                 },
             )?;
         }
-        let user = self.append(
-            thread_id,
-            WbEvent::User {
-                text: text.into(),
-                images,
-                from,
-            },
-        )?;
+        let user = WbEvent::User {
+            text: text.into(),
+            images,
+            from,
+            inbox_ids,
+        };
+        // Inbox messages become delivered with the row that carries them, or stay pending (`linked::inbox`).
+        let user = if matches!(&user, WbEvent::User { inbox_ids, .. } if !inbox_ids.is_empty()) {
+            self.log_inbox_delivery(thread_id, user)?
+        } else {
+            self.append(thread_id, user)?
+        };
         if let Some(batch) = &batch {
             batch.logged(user.seq);
         }
@@ -4911,15 +4952,25 @@ impl Workbench {
             {
                 return Err(refusal.into());
             }
+            let first = state.turns.is_empty();
+            // A paused queue has no turn to steer into: a message joins the queue behind it (`queue_hold.rs`).
+            let steerable = !state.paused;
+            // The person's queue holds only the person's messages. Another session's waits in the inbox
+            // (`linked::inbox`), so no queue control of the person's can send, edit or reorder it.
+            let joins_turn = steerable && matches!(say, Some(Say::Steer { .. }));
+            if !first && !person && seq.is_some() && say.is_some() && !joins_turn {
+                debug_assert!(
+                    !matches!(say, Some(Say::User { .. })),
+                    "a message that is not the person's must not wait in their queue"
+                );
+                return Err(linked::inbox::NOT_QUEUED.into());
+            }
             state.last_activity = Instant::now();
             // The turn Claude Code owes after a background sub-agent ended is one it starts itself; a message's turn
             // takes in whatever it was to answer. A compaction has no `User` event: it is not a message. Nexus's notice
             // (`steer_notice`) has none either, but it is one.
             let message = seq.is_some() || matches!(say, Some(Say::Steer { .. }));
             state.owed = if message { 0 } else { state.owed.saturating_sub(1) };
-            let first = state.turns.is_empty();
-            // A paused queue has no turn to steer into: a message joins the queue behind it (`queue_hold.rs`).
-            let steerable = !state.paused;
             if first && person && seq.is_some() {
                 cleared_halt = self.person_turn_begins(thread_id);
             }
@@ -5289,11 +5340,22 @@ impl Workbench {
             if idle_result {
                 return Ok(false);
             }
-            if self
-                .begin_turn(&thread_id, &existing, true, Some((first.clone(), seq)), person)
-                .map_err(|error| self.not_taken(&thread_id, seq, error))?
-            {
+            // Another session's message never waits in the person's queue: it starts a turn only on an idle run, and
+            // otherwise stays in the inbox (`linked::inbox`).
+            let linked = turn == StartTurn::Linked;
+            let begun = if linked {
+                self.begin_idle_turn(&thread_id, &existing, first.clone(), seq)
+            } else {
+                self.begin_turn(&thread_id, &existing, true, Some((first.clone(), seq)), person)
+            };
+            if begun.map_err(|error| self.not_taken(&thread_id, seq, error))? {
                 return Ok(true);
+            }
+            if linked {
+                let state = existing.state();
+                if !state.done && state.stop.is_none() {
+                    return Err(linked::inbox::BUSY.into());
+                }
             }
         }
         // A linked session runs only in its own worktree, never in the project's folder.
@@ -7085,7 +7147,8 @@ impl Workbench {
         // An agent stopped before it was spawned read nothing: no turn was under way, every message is unanswered.
         let mid_turn = spawned && (!turns.is_empty() || cut_short);
         // The person's messages sent behind the turn under way: they show in the session but the agent never answered
-        // them. A linked session's are not theirs to send again.
+        // them. Only the person's wait there: another session's wait in the inbox, which keeps them for the next run.
+        // A run that never spawned may hold another session's turn first: that message is not the person's to resend.
         let unanswered = lined
             + turns
                 .iter()
@@ -8150,6 +8213,8 @@ impl Workbench {
     }
 
     fn on_archived(&self, summary: &ThreadSummary) {
+        // Messages waiting for it never go out: they expire, and their senders are told (`linked::inbox`).
+        self.expire_inbox_of(&summary.id);
         self.drop_checkpoints(summary);
         self.forget_transcripts(&summary.id);
         self.fire_hooks(hooks::Fire::plain(
@@ -8839,6 +8904,7 @@ mod tests {
                     text: "first".into(),
                     images: vec![],
                     from: None,
+                    inbox_ids: vec![],
                 },
             ),
             said(

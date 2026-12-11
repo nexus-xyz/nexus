@@ -1,11 +1,16 @@
-//! The bot tools: `list_bots`, `create_bot`, `message_bot` and `start_worker`, over Gateway's `/v1/bots` with the app's
-//! sign-in ([`crate::Host::bots_gateway`]). Behind `NEXUS_BOTS` ([`crate::Config::bots`]), off by default.
+//! The bot tools: `list_bots`, `create_bot`, `message_bot` and `start_worker`, over Gateway's `/v1/bots`, and
+//! `get_bots_policy` and `set_bots_policy`, over its `/v1/policies/bots`, with the app's sign-in
+//! ([`crate::Host::bots_gateway`]). Behind `NEXUS_BOTS` ([`crate::Config::bots`]), off by default.
 //!
 //! A bot is an agent that sticks around: a name, a job, its memory and what wakes it. Bots are flat. A new bot belongs
 //! to the person or the company, never to the bot that asked for it, and the person approves every `create_bot` call
 //! ([`ASKS`]): only agents that ask the person per call get these tools. A bot gets work done by messaging another bot
 //! or by starting a worker: a normal session in one project. `start_worker` refuses at the bot's cap on open workers
 //! and when a worker calls it; Gateway checks both again.
+//!
+//! The organization's Bots policy (bots on or off, the trust cap, messaging across owners) is the owners' and admins'
+//! to change: the person approves every `set_bots_policy` call too, Gateway refuses anyone else (`admin_only` here),
+//! and Gateway writes each change to the audit log as the person's, on the `mcp` surface ([`mcp_client`]).
 
 use serde_json::{Map, Value, json};
 
@@ -18,12 +23,25 @@ pub const LIST_BOTS: &str = "list_bots";
 pub const CREATE_BOT: &str = "create_bot";
 pub const MESSAGE_BOT: &str = "message_bot";
 pub const START_WORKER: &str = "start_worker";
+pub const GET_BOTS_POLICY: &str = "get_bots_policy";
+pub const SET_BOTS_POLICY: &str = "set_bots_policy";
 
 /// The tools, in the order `tools/list` gives them.
-pub const NAMES: [&str; 4] = [LIST_BOTS, CREATE_BOT, MESSAGE_BOT, START_WORKER];
+pub const NAMES: [&str; 6] = [
+    LIST_BOTS,
+    CREATE_BOT,
+    MESSAGE_BOT,
+    START_WORKER,
+    GET_BOTS_POLICY,
+    SET_BOTS_POLICY,
+];
 
-/// The tools the person approves at every call: a bot is permanent and costs cloud time.
-pub const ASKS: [&str; 1] = [CREATE_BOT];
+/// The tools the person approves at every call: a bot is permanent and costs cloud time, and the Bots policy is the
+/// organization's.
+pub const ASKS: [&str; 2] = [CREATE_BOT, SET_BOTS_POLICY];
+
+/// The trust levels a policy may cap bots at, as Gateway's ladder names them, lowest first.
+const TRUST_LEVELS: [&str; 4] = ["never", "ask_first", "replies", "trusted"];
 
 /// A bot's open workers unless its owner set another limit, as Gateway's default.
 const DEFAULT_MAX_WORKERS: u64 = 2;
@@ -36,6 +54,7 @@ pub fn enabled_by_env() -> bool {
 
 pub(crate) fn definitions() -> Vec<Value> {
     let bot_id = json!({"type": "string", "description": "A bot's id (bot_…), as list_bots gives it."});
+    let team = json!({"type": "string", "description": "A team's slug or id: that team's own policy instead of the organization's."});
     vec![
         json!({
             "name": LIST_BOTS,
@@ -105,6 +124,37 @@ pub(crate) fn definitions() -> Vec<Value> {
             },
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
         }),
+        json!({
+            "name": GET_BOTS_POLICY,
+            "title": "Read the Bots policy",
+            "description": "Reads the organization's Bots policy, or one team's: whether people's bots are on, the \
+                            highest trust a bot may have (trustCap) and whether bots may message other people's bots \
+                            and sessions (crossOwnerMessaging). `effective` is what applies to the scope's people \
+                            once the organization's policy is combined with the team's; `default` is true while \
+                            nobody has chosen.",
+            "inputSchema": {"type": "object", "properties": {"team": team}, "additionalProperties": false},
+            "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+        }),
+        json!({
+            "name": SET_BOTS_POLICY,
+            "title": "Change the Bots policy",
+            "description": "Changes the organization's Bots policy, or one team's. Only the organization's owners and \
+                            admins can; anyone else is refused. Nexus asks the person first, every time; when they \
+                            decline, nothing changes. A field left out keeps its value. The change is in the \
+                            organization's audit log, as the person's.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "enabled": {"type": "boolean", "description": "Whether people's bots run (Nexus included)."},
+                    "trust_cap": {"type": "string", "enum": TRUST_LEVELS, "description": "The highest trust a bot may have."},
+                    "cross_owner_messaging": {"type": "boolean", "description": "Whether bots may message other people's bots and sessions, asking their owner first."},
+                    "team": team
+                },
+                "minProperties": 1,
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+        }),
     ]
 }
 
@@ -113,8 +163,8 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
     if !NAMES.contains(&name) {
         return None;
     }
-    if name == CREATE_BOT
-        && let Err(error) = create_gate(workbench, caller)
+    if ASKS.contains(&name)
+        && let Err(error) = ask_gate(workbench, caller, name)
     {
         return Some(result(Err(error)));
     }
@@ -122,26 +172,37 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
     call_with(host.bots_gateway(), host.cloud_session(caller), name, arguments).await
 }
 
-/// `create_bot` runs only where the agent asks the person per tool call: not in Plan only, and not in a mode that
+/// One of [`ASKS`] runs only where the agent asks the person per tool call: not in Plan only, and not in a mode that
 /// approves tools without the person (Auto, Allow everything).
-fn create_gate(workbench: &Workbench, caller: &str) -> Result<(), OrchError> {
+fn ask_gate(workbench: &Workbench, caller: &str, name: &str) -> Result<(), OrchError> {
     let record = workbench.record(caller)?;
-    let mode = workbench.check_plan_mutation(&record, "create a bot")?;
-    create_refusal(mode).map_or(Ok(()), Err)
+    let mode = workbench.check_plan_mutation(&record, what(name))?;
+    ask_refusal(name, mode).map_or(Ok(()), Err)
 }
 
-/// Why `create_bot` can't run in `mode`: there the agent would not ask the person first.
-pub(crate) fn create_refusal(mode: PermissionMode) -> Option<OrchError> {
+/// What one of [`ASKS`] does, for a refusal.
+fn what(name: &str) -> &'static str {
+    if name == SET_BOTS_POLICY {
+        "change the Bots policy"
+    } else {
+        "create a bot"
+    }
+}
+
+/// Why `name`, one of [`ASKS`], can't run in `mode`: there the agent would not ask the person first. Its code is
+/// `<name>_needs_ask`.
+pub(crate) fn ask_refusal(name: &str, mode: PermissionMode) -> Option<OrchError> {
     matches!(mode, PermissionMode::Auto | PermissionMode::BypassPermissions).then(|| {
         let mut error = OrchError::new(
             OrchCode::Failed,
             format!(
-                "create_bot asks the person first, and this session's mode ({}) runs tools without asking. Ask the \
-                 person to create the bot, or to switch this session to Default.",
-                mode.as_str()
+                "{name} asks the person first, and this session's mode ({}) runs tools without asking. Ask the \
+                 person to {} themselves, or to switch this session to Default.",
+                mode.as_str(),
+                what(name)
             ),
         );
-        error.gateway_code = Some("create_bot_needs_ask".into());
+        error.gateway_code = Some(format!("{name}_needs_ask"));
         error
     })
 }
@@ -179,9 +240,94 @@ pub(crate) async fn call_with(
             }
             (Err(error), _) | (_, Err(error)) => Err(error),
         },
+        GET_BOTS_POLICY => match team(args) {
+            Ok(team) => {
+                let path = nexus_client::bots::policy(team.as_deref());
+                policy_answer(client.get(&path).await, &format!("GET {path}"))
+            }
+            Err(error) => Err(error),
+        },
+        SET_BOTS_POLICY => match (policy_body(args), team(args)) {
+            (Ok(body), Ok(team)) => {
+                let path = nexus_client::bots::policy(team.as_deref());
+                policy_answer(mcp_client(&client).put(&path, body).await, &format!("PUT {path}"))
+            }
+            (Err(error), _) | (_, Err(error)) => Err(error),
+        },
         _ => start_worker(&client, caller_session.as_deref(), args).await,
     };
     Some(result(answer))
+}
+
+/// The policy tools' optional `team`.
+fn team(args: &Map<String, Value>) -> Result<Option<String>, OrchError> {
+    match args.get("team") {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => string(args, "team").map(Some),
+    }
+}
+
+/// `set_bots_policy`'s arguments as Gateway's `SetBotsPolicy`: at least one field, and no other.
+pub(crate) fn policy_body(args: &Map<String, Value>) -> Result<Value, OrchError> {
+    const KNOWN: [&str; 4] = ["enabled", "trust_cap", "cross_owner_messaging", "team"];
+    if let Some(key) = args.keys().find(|key| !KNOWN.contains(&key.as_str())) {
+        return Err(bad(format!("set_bots_policy does not take {key}.")));
+    }
+    let mut body = Map::new();
+    for (arg, field) in [("enabled", "enabled"), ("cross_owner_messaging", "crossOwnerMessaging")] {
+        match args.get(arg) {
+            None => {}
+            Some(Value::Bool(value)) => {
+                body.insert(field.into(), json!(value));
+            }
+            Some(_) => return Err(bad(format!("{arg} is a boolean."))),
+        }
+    }
+    if let Some(cap) = args.get("trust_cap") {
+        match cap.as_str() {
+            Some(cap) if TRUST_LEVELS.contains(&cap) => {
+                body.insert("trustCap".into(), json!(cap));
+            }
+            _ => return Err(bad(format!("trust_cap is one of {}.", TRUST_LEVELS.join(", ")))),
+        }
+    }
+    if body.is_empty() {
+        return Err(bad("Say what to change: enabled, trust_cap or cross_owner_messaging."));
+    }
+    Ok(Value::Object(body))
+}
+
+/// `client` as the app's MCP tools (`x-nexus-client: <app>-mcp/<version>`): Gateway's audit log then records a change
+/// on the `mcp` surface, made by the person through their agent.
+pub(crate) fn mcp_client(client: &nexus_client::Client) -> nexus_client::Client {
+    let mut options = client.options().clone();
+    let (app, version) = options
+        .client
+        .as_deref()
+        .and_then(|value| value.split_once('/'))
+        .map_or(("app", env!("CARGO_PKG_VERSION")), |(app, version)| {
+            (app.strip_suffix("-host").unwrap_or(app), version)
+        });
+    let app = app.strip_suffix("-mcp").unwrap_or(app);
+    options.client = Some(format!("{app}-mcp/{version}"));
+    nexus_client::Client::with_http(options, client.http().clone())
+}
+
+/// A policy answer as a tool answer: as [`gateway`], with a 403 said plainly. Only owners and admins change the
+/// policy (`admin_only`); an operator grant that would loosen it keeps Gateway's `operator_scope`.
+fn policy_answer(answer: Result<Value, nexus_client::Error>, what: &str) -> Result<Value, OrchError> {
+    let forbidden = matches!(&answer, Err(nexus_client::Error::Core(error))
+        if error.status == 403 && error.code.as_deref() != Some("operator_scope"));
+    gateway(answer, what).map_err(|mut refusal| {
+        if forbidden {
+            refusal.message = "Only the organization's owners and admins change the Bots policy, and the person \
+                               signed in to Nexus is neither. Nothing changed. Tell the person; an owner or an admin \
+                               can make the change."
+                .into();
+            refusal.gateway_code = Some("admin_only".into());
+        }
+        refusal
+    })
 }
 
 fn enc(id: &str) -> String {
@@ -345,13 +491,13 @@ mod tests {
     }
 
     #[test]
-    fn lists_four_tools_and_create_bot_asks() {
+    fn lists_the_tools_and_create_bot_and_set_bots_policy_ask() {
         let names: Vec<String> = definitions()
             .iter()
             .map(|tool| tool["name"].as_str().expect("name").to_string())
             .collect();
         assert_eq!(names, NAMES);
-        assert_eq!(ASKS, [CREATE_BOT]);
+        assert_eq!(ASKS, [CREATE_BOT, SET_BOTS_POLICY]);
         let create = &definitions()[1];
         assert!(
             create["description"]
@@ -360,17 +506,68 @@ mod tests {
                 .contains("asks the person first")
         );
         assert_eq!(definitions()[0]["annotations"]["readOnlyHint"], true);
+        let set = &definitions()[5];
+        assert_eq!(set["name"], SET_BOTS_POLICY);
+        assert!(
+            set["description"]
+                .as_str()
+                .expect("text")
+                .contains("asks the person first")
+        );
+        assert_eq!(definitions()[4]["annotations"]["readOnlyHint"], true);
     }
 
     #[test]
-    fn create_bot_refuses_in_a_mode_that_runs_tools_without_asking() {
-        for mode in [PermissionMode::Auto, PermissionMode::BypassPermissions] {
-            let error = create_refusal(mode).expect("a refusal");
-            assert_eq!(error.gateway_code.as_deref(), Some("create_bot_needs_ask"));
+    fn the_asking_tools_refuse_in_a_mode_that_runs_tools_without_asking() {
+        for name in ASKS {
+            for mode in [PermissionMode::Auto, PermissionMode::BypassPermissions] {
+                let error = ask_refusal(name, mode).expect("a refusal");
+                assert_eq!(error.gateway_code, Some(format!("{name}_needs_ask")));
+            }
+            for mode in [PermissionMode::Default, PermissionMode::AcceptEdits] {
+                assert!(ask_refusal(name, mode).is_none(), "{name} {}", mode.as_str());
+            }
         }
-        for mode in [PermissionMode::Default, PermissionMode::AcceptEdits] {
-            assert!(create_refusal(mode).is_none(), "{}", mode.as_str());
+        let policy = ask_refusal(SET_BOTS_POLICY, PermissionMode::Auto).expect("a refusal");
+        assert!(policy.message.contains("change the Bots policy"), "{}", policy.message);
+    }
+
+    #[test]
+    fn set_bots_policy_sends_only_what_changes() {
+        assert_eq!(
+            policy_body(&args(
+                json!({"enabled": false, "trust_cap": "never", "cross_owner_messaging": true, "team": "eng"})
+            ))
+            .expect("body"),
+            json!({"enabled": false, "trustCap": "never", "crossOwnerMessaging": true})
+        );
+        assert_eq!(
+            policy_body(&args(json!({"trust_cap": "ask_first"}))).expect("body"),
+            json!({"trustCap": "ask_first"})
+        );
+        for refused in [
+            json!({}),
+            json!({"team": "eng"}),
+            json!({"enabled": "off"}),
+            json!({"trust_cap": "admin"}),
+            json!({"trustCap": "never"}),
+        ] {
+            assert!(policy_body(&args(refused.clone())).is_err(), "{refused}");
         }
+    }
+
+    #[test]
+    fn the_policy_change_reads_as_the_mcp_tools_in_the_audit_log() {
+        let mut options = nexus_client::ClientOptions::new("https://gateway.invalid");
+        options.client = Some("desktop-host/0.30.1".into());
+        let client = nexus_client::Client::new(options);
+        assert_eq!(
+            mcp_client(&client).options().client.as_deref(),
+            Some("desktop-mcp/0.30.1")
+        );
+        let bare = nexus_client::Client::new(nexus_client::ClientOptions::new("https://gateway.invalid"));
+        let named = mcp_client(&bare).options().client.clone().expect("a client");
+        assert!(named.starts_with("app-mcp/"), "{named}");
     }
 
     #[test]
@@ -466,6 +663,56 @@ mod tests {
                 .contains("not available yet")
         );
         assert!(call_with(None, None, "start_session", None).await.is_none());
+        server.abort();
+    }
+
+    // A member is refused in words, and nothing is sent twice; an admin's change goes out as the MCP tools.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn set_bots_policy_is_admin_only_and_sent_as_the_mcp_tools() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let (url, server) = crate::agent_launch::tests::fake_gateway(move |path, body| {
+            log.lock().expect("log").push((path.to_string(), body.to_string()));
+            match path {
+                "/v1/policies/bots" => (
+                    403,
+                    json!({"error": {"type": "permission_error", "message": "missing permission policy.manage"}}),
+                ),
+                "/v1/policies/bots?team=eng" => (
+                    200,
+                    json!({"scope": "team", "team": "eng", "enabled": true, "trustCap": "never",
+                           "crossOwnerMessaging": true, "default": false}),
+                ),
+                _ => (404, json!({"error": {"code": "not_found", "message": "No"}})),
+            }
+        })
+        .await;
+        let client = nexus_client::Client::new(nexus_client::ClientOptions::new(&url));
+        let arguments = json!({"enabled": false});
+        let refused = call_with(Some(client.clone()), None, SET_BOTS_POLICY, Some(&arguments))
+            .await
+            .expect("a bot tool");
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert_eq!(text(&refused)["code"], "admin_only");
+        assert!(
+            text(&refused)["message"]
+                .as_str()
+                .expect("message")
+                .contains("owners and admins")
+        );
+        let arguments = json!({"trust_cap": "never", "team": "eng"});
+        let saved = call_with(Some(client), None, SET_BOTS_POLICY, Some(&arguments))
+            .await
+            .expect("a bot tool");
+        assert_eq!(saved["isError"], false, "{saved}");
+        assert_eq!(text(&saved)["trustCap"], "never");
+        let posted = seen.lock().expect("log").clone();
+        assert_eq!(posted.len(), 2, "{posted:?}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&posted[1].1).expect("json"),
+            json!({"trustCap": "never"})
+        );
         server.abort();
     }
 }

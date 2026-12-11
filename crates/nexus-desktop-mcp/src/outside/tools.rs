@@ -610,6 +610,7 @@ mod tests {
                     text: "first".into(),
                     images: vec![],
                     from: None,
+                    inbox_ids: vec![],
                 },
             ),
             event(2, text("a", "thinking aloud")),
@@ -631,6 +632,7 @@ mod tests {
                     text: "second".into(),
                     images: vec![],
                     from: None,
+                    inbox_ids: vec![],
                 },
             ),
         ];

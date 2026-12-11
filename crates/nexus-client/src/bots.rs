@@ -1,4 +1,5 @@
-//! Gateway's bot routes: the bot list, one bot, pause and resume, its runs and its memory, and a new bot.
+//! Gateway's bot routes: the bot list, one bot, pause and resume, its runs and its memory, a new bot, and the
+//! organization's Bots policy.
 //!
 //! Each path is named once here, and each answer has a typed shape, as Gateway's contract defines it. A bot is a
 //! worker that sticks around: a name, a job, its own memory, a model and an owner. Each person has one `nexus` bot per
@@ -16,6 +17,9 @@ use crate::url::{search, segment};
 /// `GET`: the bots this person sees in the organization ([`BotList`]). `POST`: make one ([`CreateBotRequest`]),
 /// answered with the [`Bot`].
 pub const BOTS: &str = "/v1/bots";
+/// `GET`: the organization's Bots policy. `PUT`: change it, a field at a time (owners and admins). Gateway answers
+/// both with the policy.
+pub const POLICY: &str = "/v1/policies/bots";
 /// The id that names the person's own Nexus bot in a path. Gateway makes it on first use.
 pub const NEXUS: &str = "nexus";
 /// The most runs one read returns.
@@ -51,6 +55,12 @@ pub fn memory(id: &str, limit: Option<u32>, query: Option<&str>) -> String {
     let limit = limit.map(|limit| limit.clamp(1, MEMORY_MAX).to_string());
     let query = query.map(str::trim).filter(|query| !query.is_empty()).map(String::from);
     format!("{}/memory{}", one(id), search(&[("limit", limit), ("q", query)]))
+}
+
+/// [`POLICY`] for the organization, or for one of its teams (by slug or id).
+pub fn policy(team: Option<&str>) -> String {
+    let team = team.map(str::trim).filter(|team| !team.is_empty()).map(String::from);
+    format!("{POLICY}{}", search(&[("team", team)]))
 }
 
 /// Whether a bot is the person's own Nexus or one they made.

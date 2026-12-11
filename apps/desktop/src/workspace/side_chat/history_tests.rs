@@ -41,6 +41,7 @@ fn long_history() -> Vec<StoredEvent> {
                         text: format!("Side question {n}"),
                         images: vec![],
                         from: None,
+                        inbox_ids: vec![],
                     },
                 ),
                 event(
