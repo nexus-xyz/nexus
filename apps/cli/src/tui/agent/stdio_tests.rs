@@ -130,7 +130,21 @@ fn answer(mut stream: std::net::TcpStream) {
             "function": { "name": name, "arguments": arguments.to_string() } }] })
     };
     let subagent = body.contains("You are a subagent");
+    let memory_tool = parsed["model"]
+        .as_str()
+        .and_then(|model| model.strip_prefix("test/memory/"));
     let mut events = match step {
+        0 if let Some(tool) = memory_tool => {
+            let id = &messages.last().expect("tool prompt")["content"];
+            let args = match tool {
+                "remember" => json!({"text": "A scripted note."}),
+                "edit" => json!({"id": id, "text": "An edited note."}),
+                "forget" => json!({"id": id}),
+                _ => panic!("unexpected memory tool {tool}"),
+            };
+            chunk(call(tool, args), None) + &chunk(json!({}), Some("tool_calls"))
+        }
+        _ if memory_tool.is_some() => chunk(json!({"content": "Done."}), Some("stop")),
         0 if parsed["model"] == "test/memory" => {
             chunk(call("remember", json!({ "text": "A scripted note." })), None) + &chunk(json!({}), Some("tool_calls"))
         }
@@ -494,6 +508,104 @@ fn plan_refuses_remember_and_runs_recall_without_asking() {
     let output: Value =
         serde_json::from_str(tools[1]["tool"]["output"].as_str().expect("recall output")).expect("recall JSON");
     assert_eq!(output["total"], 0);
+}
+
+fn memory_run(fixture: &super::super::memory::tests::Fixture) -> Run {
+    fixture.store.set_enabled(true).expect("enabled store");
+    let session = fixture.load("shared", false).expect("memory session");
+    Run::with_memory(&gateway(), fixture.workspace(), None, Some(Arc::new(session)))
+}
+
+fn memory_prompt(run: &Run, tool: &str, id: &str) {
+    run.send(json!({"type": "prompt", "text": id, "model": format!("test/memory/{tool}")}));
+}
+
+fn change_approvals(run: &Run, level: &str) {
+    run.send(json!({"type": "approvals", "level": level}));
+}
+
+#[test]
+fn all_memory_writes_follow_stdio_approval_levels() {
+    use nexus_agent_memory::{Scope, Source};
+
+    for (level, asks, writes) in [
+        ("ask", true, true),
+        ("auto-edit", true, true),
+        ("auto", false, true),
+        ("read-only", false, false),
+    ] {
+        let fixture = super::super::memory::tests::Fixture::new();
+        let run = memory_run(&fixture);
+        let seed = fixture
+            .store
+            .remember(Scope::Shared, Source::Person, "A seed note.")
+            .expect("seed note");
+        let id = seed.id.to_string();
+        let mut seen = Vec::new();
+        run.next("ready", &mut seen);
+        change_approvals(&run, level);
+        for tool in ["remember", "edit", "forget"] {
+            seen.clear();
+            memory_prompt(&run, tool, &id);
+            if asks {
+                assert_eq!(run.next("approve", &mut seen)["ask"]["name"], tool);
+                run.send(json!({"type": "decide", "decision": "allow"}));
+            }
+            let action = run.next("tool", &mut seen);
+            run.next("done", &mut seen);
+            assert_eq!(
+                seen.iter().any(|line| line["type"] == "approve"),
+                asks,
+                "{level} {tool}"
+            );
+            if writes {
+                assert_eq!(action["tool"]["name"], tool);
+                assert_eq!(action["tool"]["error"], false);
+            } else {
+                assert_eq!(action["tool"]["what"], format!("call {tool}"));
+                assert_eq!(action["tool"]["error"], "declined");
+            }
+            run.send(json!({"type": "reset"}));
+        }
+    }
+}
+
+#[test]
+fn changing_stdio_approvals_clears_always_for_memory_writes() {
+    for level in ["ask", "auto-edit"] {
+        let fixture = super::super::memory::tests::Fixture::new();
+        let run = memory_run(&fixture);
+        let mut seen = Vec::new();
+        run.next("ready", &mut seen);
+        memory_prompt(&run, "remember", "Save a note.");
+        assert_eq!(run.next("approve", &mut seen)["ask"]["name"], "remember");
+        run.send(json!({"type": "decide", "decision": "always"}));
+        assert_eq!(run.next("tool", &mut seen)["tool"]["error"], false);
+        run.next("done", &mut seen);
+
+        run.send(json!({"type": "reset"}));
+        change_approvals(&run, level);
+        memory_prompt(&run, "remember", "Save another note.");
+        assert_eq!(run.next("approve", &mut seen)["ask"]["name"], "remember", "{level}");
+        run.send(json!({"type": "decide", "decision": "deny"}));
+        run.next("done", &mut seen);
+    }
+}
+
+#[test]
+fn switching_to_plan_denies_a_pending_memory_write() {
+    let fixture = super::super::memory::tests::Fixture::new();
+    let run = memory_run(&fixture);
+    let mut seen = Vec::new();
+    run.next("ready", &mut seen);
+    memory_prompt(&run, "remember", "Save a note.");
+    assert_eq!(run.next("approve", &mut seen)["ask"]["name"], "remember");
+    change_approvals(&run, "read-only");
+    run.send(json!({"type": "decide", "decision": "allow"}));
+    let action = run.next("tool", &mut seen);
+    assert_eq!(action["tool"]["what"], "call remember");
+    assert_eq!(action["tool"]["error"], "declined");
+    run.next("done", &mut seen);
 }
 
 #[test]

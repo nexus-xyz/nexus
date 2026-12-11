@@ -74,10 +74,19 @@ fn tool_list_and_index_follow_the_store_and_sharing_switches() {
 fn desktop_requires_the_memory_launch_marker() {
     let fixture = Fixture::new();
     fixture.store.set_enabled(true).expect("enabled store");
-    let session = load(Host::Desktop, fixture.workspace(), Some("desktop-thread"), &|name| {
-        (name == ROOT_ENV).then(|| fixture.store.root().display().to_string())
-    });
-    assert!(session.is_none());
+    for agent in [None, Some("claude")] {
+        let session = load(
+            Host::Desktop,
+            fixture.workspace(),
+            Some("desktop-thread"),
+            &|name| match name {
+                AGENT_ENV => agent.map(String::from),
+                ROOT_ENV => Some(fixture.store.root().display().to_string()),
+                _ => None,
+            },
+        );
+        assert!(session.is_none(), "{agent:?}");
+    }
 }
 
 #[test]
@@ -100,18 +109,14 @@ fn terminal_uses_its_conversation_id_and_cli_repository_choice() {
         .remember(Scope::Shared, Source::Person, "A shared note.")
         .expect("shared note");
 
-    let session = load(
-        Host::Terminal,
-        fixture.workspace(),
-        Some("terminal-thread"),
-        &|name| match name {
-            ROOT_ENV => Some(fixture.store.root().display().to_string()),
-            AGENT_ENV => Some("claude".into()),
-            SESSION_ENV => Some("inherited-thread".into()),
-            _ => None,
-        },
-    )
-    .expect("terminal memory session");
+    let env = |name: &str| match name {
+        ROOT_ENV => Some(fixture.store.root().display().to_string()),
+        AGENT_ENV => Some("claude".into()),
+        SESSION_ENV => Some("inherited-thread".into()),
+        _ => None,
+    };
+    let terminal = || load(Host::Terminal, fixture.workspace(), Some("terminal-thread"), &env);
+    let session = terminal().expect("terminal memory session");
 
     let (saved, _) = run(&session, "remember", r#"{"text":"A repository note."}"#, &mut |_| {
         Decision::Allow
@@ -131,6 +136,12 @@ fn terminal_uses_its_conversation_id_and_cli_repository_choice() {
         recalled["notes"][0]["source"],
         json!({"kind": "session", "agent": "nexus", "session": "terminal-thread"})
     );
+
+    fixture
+        .store
+        .set_sharing(&repository, Sharing::Off)
+        .expect("memory off");
+    assert!(terminal().is_none());
 }
 
 #[test]
@@ -184,6 +195,26 @@ fn copy_refuses_writes_even_after_approval() {
         let (_, action) = run(&session, tool, "{}", &mut |_| Decision::Allow).expect("memory write tool");
         assert!(matches!(action, Action::Called { error: true, output, .. } if output == CLOUD_REFUSAL));
     }
+}
+
+#[test]
+fn recall_clips_large_notes() {
+    let fixture = Fixture::new();
+    fixture.store.set_enabled(true).expect("enabled store");
+    let body = format!("Start {} End", "note ".repeat(6_000));
+    fixture
+        .store
+        .remember(Scope::Shared, Source::Person, &body)
+        .expect("stored note");
+    let session = fixture.load("shared", false).expect("local memory session");
+    let (recalled, _) = run(&session, "recall", r#"{"query":"Start"}"#, &mut |_| {
+        panic!("recall asked")
+    })
+    .expect("recall tool");
+    assert!(recalled.contains("Start"));
+    assert!(recalled.contains("characters left out"));
+    assert!(recalled.contains("End"));
+    assert!(!recalled.contains(&body));
 }
 
 #[test]

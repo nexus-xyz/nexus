@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::{
     prompt::Host,
-    tools::{Action, Ask, Decision, call_named},
+    tools::{Action, Ask, Decision, call_named, clip},
 };
 
 const AGENT: &str = "nexus";
@@ -78,7 +78,7 @@ pub fn run(
     let spec = DEFINITIONS.iter().find(|spec| spec["name"] == name)?;
     let ask = (spec["annotations"]["readOnlyHint"] != true).then_some(ask);
     Some(call_named(name, arguments, ask, |args| {
-        session.call(name, args).map(|output| output.to_string())
+        session.call(name, args).map(|output| clip(&output.to_string()))
     }))
 }
 

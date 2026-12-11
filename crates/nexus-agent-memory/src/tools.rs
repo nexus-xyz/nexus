@@ -226,21 +226,22 @@ impl Session {
             Some(value) => Sharing::from_env_value(value),
             None => store.sharing_or_repository(repository.as_ref()),
         };
+        let copy = store.copy_mark().is_some();
         Some(Self {
             store,
             repository,
             source,
             sharing,
-            copy: false,
+            copy,
         })
     }
 
     pub fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
-        if self.copy {
-            return self.call_on_copy(name, args);
-        }
         if self.sharing == Sharing::Off {
             return Err(PROJECT_OFF.into());
+        }
+        if self.copy {
+            return self.call_on_copy(name, args);
         }
         let repository = self.repository.as_ref();
         let id = || {

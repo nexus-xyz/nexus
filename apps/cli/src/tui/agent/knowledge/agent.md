@@ -25,7 +25,7 @@ Read this page when the person asks what you can do, or when a tool behaves in a
 | `write_file` | Create a file, or replace a whole file | Yes: they see the diff |
 | `run_command` | Run a shell command in the workspace | Yes: they see the command |
 | `update_plan` | Keep the step list of a longer task | No |
-| `agent` | Hand a self-contained task to a subagent | No, but its edits and commands ask |
+| `agent` | Hand a self-contained task to a subagent | No, but its edits, commands, and memory writes can ask |
 | `nexus_docs` | Read these docs | No |
 | `recall` | Read shared memory | No |
 | `remember`, `edit`, `forget` | Save, change, or delete a shared note | Yes |

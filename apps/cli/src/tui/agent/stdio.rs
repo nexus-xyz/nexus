@@ -5,7 +5,7 @@
 //! - `{"type":"prompt","text":"…","model":"…","images":[{data,name}]}`: start a turn (`model` and `images` optional).
 //! - `{"type":"decide","decision":"allow"|"always"|"deny"}`: answer the approval the agent waits on.
 //! - `{"type":"approvals","level":"read-only"|"ask"|"auto-edit"|"auto"}`: what runs without asking. `read-only`
-//!   (Plan only) refuses every edit, command and MCP call without asking; a build before it reads it as `ask`.
+//!   (Plan only) refuses edits, commands, memory writes, and MCP calls. Changing approvals clears "always" answers.
 //! - `{"type":"stop"}`: stop the running turn. `{"type":"reset"}`: forget the conversation.
 //!
 //! Out (stdout): `ready` first; then for each turn `delta` (text), `tool` (a tool that ran), `approve` (a question
@@ -191,7 +191,7 @@ pub fn serve(
     let mut running: Option<(u64, Sender<Decision>, Arc<AtomicBool>)> = None;
     let mut asking: Option<Ask> = None;
     let (mut always_edits, mut always_commands) = (false, false);
-    // `auto` runs every tool; `always` on a tool's question runs that tool from then on. `read_only` runs none.
+    // Named tools can run under `auto` or an "always" answer. `read_only` refuses all calls that need approval.
     let mut auto = false;
     let mut read_only = false;
     let mut always_tools: Vec<String> = Vec::new();
@@ -271,6 +271,7 @@ pub fn serve(
                     }
                     "approvals" => {
                         let level = command.get("level").and_then(Value::as_str);
+                        always_tools.clear();
                         auto = level == Some("auto");
                         read_only = level == Some("read-only");
                         if read_only

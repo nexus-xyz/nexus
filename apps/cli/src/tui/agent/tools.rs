@@ -779,7 +779,7 @@ fn read_all(pipe: Option<&mut impl std::io::Read>) -> String {
 }
 
 /// At most `MAX_RESULT_CHARS`: the start and the end, with what was left out said in between.
-fn clip(text: &str) -> String {
+pub(super) fn clip(text: &str) -> String {
     let count = text.chars().count();
     if count <= MAX_RESULT_CHARS {
         return text.to_string();

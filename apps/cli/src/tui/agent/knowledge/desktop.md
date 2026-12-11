@@ -44,17 +44,17 @@ Chats restore saved images and files. **Retry attachments** retries missing ones
 
 ## The app's tools
 
-Your prompt lists the MCP servers for this session.
+Your prompt lists your MCP servers.
 
 | Server | Tools | Who gets it |
 | --- | --- | --- |
 | `nexus_app` | Subsessions and schedules (below) | Every agent and you; Antigravity 1.5.24+ (sandbox: `report_to_parent` only) |
 | `nexus_app` | Terminal | Every agent but Antigravity, and you |
 | `nexus_browser` | The Browser tab: `browser_open`, `browser_read`, `browser_click`, `browser_screenshot` and more | Every agent but you |
-| `nexus` | Pages, connectors, and shared memory | Other agents |
+| `nexus` | Pages, connectors, and shared memory on this computer | Other agents |
 | Settings servers | Antigravity, Grok and OpenCode take only local commands. OpenCode skips non-ASCII names | Every agent but you |
 
-- Your native memory tools appear when shared memory is on. Cloud Nexus sessions have no notes yet.
+- Local sessions get native tools when project memory is on. Remote and cloud Nexus sessions have no notes yet.
 - OpenCode asks for Nexus reads in Ask first and Accept edits. Allow them in Settings > Agents > OpenCode.
 - Full tool names are `mcp__<server>__<tool>`: `mcp__nexus_app__terminal_run`.
 - `terminal_run` runs a command in the session's Terminal tab, with its own exit status. Use it for a server that keeps running.
