@@ -33,6 +33,7 @@ pub(crate) fn test_live(protocol: impl Protocol + 'static) -> (Arc<Live>, mpsc::
             pending: HashMap::new(),
             turns: VecDeque::new(),
             background: HashSet::new(),
+            listed_background: false,
             book: TaskBook::default(),
             base_cost: 0.0,
             confirmed: 0.0,
