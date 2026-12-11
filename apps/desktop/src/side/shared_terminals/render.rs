@@ -92,7 +92,7 @@ pub(super) fn command_text(id: &str, command: &str, palette: Palette) -> Statefu
         .font_family(ui::MONO)
         .text_size(px(12.))
         .line_height(px(18.))
-        .child(crate::workspace::message_text::MessageText::new(
+        .child(crate::ui::message_text::MessageText::new(
             SharedString::from(format!("command-text-{id}")),
             command.to_owned(),
         ))

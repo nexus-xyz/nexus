@@ -22,8 +22,8 @@ pub const CALL: &str = "host_provision";
 
 /// `host_memory`: a new cloud session's read-only copy of the person's notes (`nexus_agent_memory::CloudNotes`,
 /// `{ "notes", "leftOut" }`). The app sends it once the machine is connected, before the session takes its first
-/// message, and only while shared memory and the project's Memory are on. The host keeps it in its folder; an empty
-/// copy removes it. The call is idempotent.
+/// message. While shared memory or the project's Memory is off the copy is empty. The host keeps it in its folder; an
+/// empty copy removes it. The call is idempotent.
 pub const MEMORY_CALL: &str = "host_memory";
 
 /// The first line of the app's block in an agent's instructions file. The rest of the file is the person's.

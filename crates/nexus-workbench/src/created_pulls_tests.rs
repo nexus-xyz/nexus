@@ -280,6 +280,7 @@ fn terminal_tools_are_known_by_any_agent_s_name_for_them() {
     for name in [
         "terminal_input",
         "mcp__nexus_app__terminal_open",
+        "mcp__custom__terminal_read",
         "Bash",
         "my_terminal_run",
     ] {

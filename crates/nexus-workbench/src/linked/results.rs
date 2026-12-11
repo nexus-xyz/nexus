@@ -50,7 +50,6 @@ pub(crate) const OWED_GRACE: Duration = Duration::from_secs(60);
 /// What a failed or lost start says, when Nexus closed before a linked session's agent ran.
 const CLOSED_BEFORE_START: &str = "Nexus closed before the session started.";
 const CLOSED_BEFORE_MESSAGE: &str = "Nexus closed before this message reached the agent.";
-/// How the wait tool's name ends in a session's log, whatever its server's prefix (`mcp__nexus_app__wait_sessions`).
 const WAIT_TOOL: &str = "wait_sessions";
 
 /// How a linked session's last turn ended.
@@ -790,7 +789,10 @@ fn read_in<'a>(kept: &[&'a StoredEvent]) -> Vec<(i64, &'a str)> {
                 output,
                 is_error: false,
                 ..
-            } if tools.get(id.as_str()).is_some_and(|name| name.ends_with(WAIT_TOOL))
+            } if tools
+                .get(id.as_str())
+                .and_then(|name| crate::orchestra::logged_app_tool(name))
+                == Some(WAIT_TOOL)
                 && receipt_of(output).is_some() =>
             {
                 read.push((stored.at, output.as_str()));
@@ -3024,6 +3026,8 @@ mod tests {
             at(3, call("failed", "mcp__nexus_app__wait_sessions")),
             at(4, answer("failed", true)),
             at(5, answer("unknown", false)),
+            at(6, call("own", "mcp__custom__wait_sessions")),
+            at(7, answer("own", false)),
         ];
         assert!(sessions(&log).is_empty());
         let log = vec![

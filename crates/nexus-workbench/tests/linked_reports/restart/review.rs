@@ -372,7 +372,7 @@ async fn refunding_a_queued_turn_rearms_the_live_parent_when_the_tree_unpauses()
         max_auto_turns: Some(2),
         ..bounded()
     };
-    let s = setup_all_agents("refund-unpauses-result-resume", limits);
+    let s = setup("refund-unpauses-result-resume", limits);
     let (lead, _) = settled_crew(&s).await;
     s.host
         .extra

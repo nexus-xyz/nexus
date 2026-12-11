@@ -901,7 +901,6 @@ mod tests {
         );
     }
 
-    /// An agent the person turned off for subsessions is not offered: Antigravity by default.
     #[test]
     fn subsession_tools_omit_unsupported_agents() {
         let tools = list(SubsessionAgents::all());
@@ -919,21 +918,31 @@ mod tests {
     }
 
     #[test]
-    fn subsession_tools_leave_out_an_agent_turned_off() {
-        let tools = list(SubsessionAgents::default());
-        for name in [START, HANDOFF, SCHEDULE] {
-            let tool = tools.iter().find(|tool| tool["name"] == name).expect("listed tool");
-            let offered = tool["inputSchema"]["properties"]["agent"]["enum"]
-                .as_array()
-                .expect("an agent enum");
-            assert!(!offered.contains(&json!("antigravity")), "{name}: {offered:?}");
-            assert!(
-                offered.contains(&json!("claude")) && offered.contains(&json!("codex")),
-                "{name}"
-            );
+    fn subsession_tools_offer_antigravity_by_default_and_omit_it_when_turned_off() {
+        let defaults = SubsessionAgents::default();
+        for (agents, antigravity_on) in [
+            (defaults, true),
+            (defaults.with(SessionAgent::Antigravity, false), false),
+        ] {
+            let tools = list(agents);
+            for name in [START, HANDOFF, SCHEDULE] {
+                let tool = tools.iter().find(|tool| tool["name"] == name).expect("listed tool");
+                let offered = tool["inputSchema"]["properties"]["agent"]["enum"]
+                    .as_array()
+                    .expect("an agent enum");
+                assert_eq!(
+                    offered.contains(&json!("antigravity")),
+                    antigravity_on,
+                    "{name}: {offered:?}"
+                );
+                assert!(
+                    offered.contains(&json!("claude")) && offered.contains(&json!("codex")),
+                    "{name}"
+                );
+            }
+            let start = tools[0]["description"].as_str().expect("start description");
+            assert_eq!(start.contains("Antigravity"), antigravity_on, "{start}");
         }
-        let start = tools[0]["description"].as_str().expect("start description");
-        assert!(!start.contains("Antigravity"), "{start}");
         // OpenCode and Grok also run only on the person's own sign-in, when their features are on. With all
         // such agents off, the route sentence ends cleanly.
         let gateway_only = SessionAgent::ALL
