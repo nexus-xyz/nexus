@@ -1,6 +1,6 @@
 //! Primary-window resource ownership, independent of GPUI handles and view lifetimes.
-use crate::gateway::{Account, Event};
 pub(crate) use crate::gateway::identity::Identity;
+use crate::gateway::{Account, Event};
 use std::sync::atomic::Ordering;
 
 /// Account reads use the same epoch/revision envelope as Workspace::handle. A reply may
