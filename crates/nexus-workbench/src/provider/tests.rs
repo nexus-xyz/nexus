@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent_launch::SessionKeyPolicy;
 use crate::agent_launch::{Catalog, model_key, plan_of};
 use nexus_client::auto_route;
 use nexus_local_agents::Login;
@@ -422,7 +423,10 @@ mod launch {
             request,
             LaunchRoute::Gateway(GatewayLaunch {
                 client,
-                session: SessionFacts { usage_data: true },
+                session: SessionFacts {
+                    usage_data: true,
+                    session_key_policy: SessionKeyPolicy::Local,
+                },
                 auto: None,
             }),
             env,
@@ -520,7 +524,7 @@ mod launch {
             for via in [Via::Nexus, Via::Subscription] {
                 let mut launch = request(via);
                 launch.agent = session_agent;
-                let key = crate::agent_launch::agent_session_key(&client, &launch, "sess_1")
+                let key = crate::agent_launch::agent_session_key(&client, &launch, "sess_1", SessionKeyPolicy::Local)
                     .await
                     .expect("a session key");
                 assert_eq!(key, AgentKey::Session("nxa_session.mac".into()));
@@ -539,8 +543,74 @@ mod launch {
         server.abort();
     }
 
-    /// Gateway refuses the key the launch runs on: a cloud machine's key gets 403 `machine_token_scope`, whatever
-    /// the session key setting. The launch keeps that key, as before, and the agent starts.
+    /// OpenCode through Gateway runs on its session key where Gateway's answer says the key reaches the chat route
+    /// (`chatCompletions: true`): the key in its environment, the session in its provider's headers, the sign-in's key
+    /// nowhere. Where the answer says `false`, or names no such field (a Gateway from before), it keeps the sign-in's
+    /// key, as before, so its model calls are never refused.
+    #[cfg(feature = "opencode")]
+    #[tokio::test]
+    async fn opencode_runs_on_its_session_key_only_where_it_reaches_the_chat_route() {
+        nexus_client::install_tls();
+        let mut launch = request(Via::Nexus);
+        launch.agent = SessionAgent::Opencode;
+        let (client, server) = minting((200, json!({ "token": "nxa_session.mac", "chatCompletions": true }))).await;
+        let key = crate::agent_launch::agent_session_key(&client, &launch, "sess_1", SessionKeyPolicy::Local)
+            .await
+            .expect("a session key");
+        assert_eq!(key, AgentKey::Session("nxa_session.mac".into()));
+        server.abort();
+        let credential = credential(
+            Route::Gateway,
+            "https://gateway.invalid",
+            key.key("nx_test"),
+            "sess_1",
+            None,
+        );
+        let env = nexus_client::agents::subscription_launch(
+            nexus_agents::Agent::Opencode,
+            credential,
+            None,
+            Vec::new(),
+            HashMap::new(),
+        )
+        .1;
+        assert_eq!(
+            env.get(nexus_credentials::machine_key::OPENCODE_KEY_ENV)
+                .map(String::as_str),
+            Some("nxa_session.mac")
+        );
+        assert!(
+            !env.values().any(|value| value.contains("nx_test")),
+            "the launch environment"
+        );
+        let config: Value =
+            serde_json::from_str(env.get("OPENCODE_CONFIG_CONTENT").expect("OpenCode's config")).expect("JSON");
+        assert_eq!(
+            config["provider"]["nexus"]["options"]["headers"]["x-nexus-session"],
+            json!("sess_1")
+        );
+
+        for answer in [
+            json!({ "token": "nxa_session.mac", "chatCompletions": false }),
+            json!({ "token": "nxa_session.mac" }),
+        ] {
+            let (client, server) = minting((200, answer.clone())).await;
+            let key = crate::agent_launch::agent_session_key(&client, &launch, "sess_1", SessionKeyPolicy::Local).await;
+            assert_eq!(key, Ok(AgentKey::SignIn), "{answer}");
+            server.abort();
+        }
+        // A Gateway with session keys off (404) keeps the sign-in's key; a 5xx stops the launch, as for the others.
+        let (client, server) = minting((404, json!({}))).await;
+        let key = crate::agent_launch::agent_session_key(&client, &launch, "sess_1", SessionKeyPolicy::Local).await;
+        assert_eq!(key, Ok(AgentKey::SignIn));
+        server.abort();
+        let (client, server) = minting((500, json!({}))).await;
+        let key = crate::agent_launch::agent_session_key(&client, &launch, "sess_1", SessionKeyPolicy::Local).await;
+        assert!(key.is_err());
+        server.abort();
+    }
+
+    /// A local launch keeps its sign-in key when Gateway refuses to mint a session key.
     #[tokio::test]
     async fn a_key_gateway_refuses_to_mint_for_keeps_its_launch() {
         nexus_client::install_tls();
@@ -593,9 +663,14 @@ mod launch {
             (405, json!({})),
         ] {
             let (client, server) = minting(answer).await;
-            let key = crate::agent_launch::agent_session_key(&client, &request(Via::Nexus), "sess_1")
-                .await
-                .expect("the sign-in's key");
+            let key = crate::agent_launch::agent_session_key(
+                &client,
+                &request(Via::Nexus),
+                "sess_1",
+                SessionKeyPolicy::Local,
+            )
+            .await
+            .expect("the sign-in's key");
             server.abort();
             assert_eq!(key, AgentKey::SignIn);
             for env in launch_envs(nexus_agents::Agent::Claude, key.key("nx_test")) {
@@ -649,12 +724,14 @@ mod launch {
         options.api_key = Some("nx_test".into());
         options.retry = false;
         let client = Client::new(options);
-        let launch = crate::agent_launch::agent_session_key(&client, &request(Via::Nexus), "sess_1").await;
+        let launch =
+            crate::agent_launch::agent_session_key(&client, &request(Via::Nexus), "sess_1", SessionKeyPolicy::Local)
+                .await;
         assert!(launch.is_err(), "the launch went on");
     }
 
-    /// OpenCode through Gateway calls a route a session key does not reach, so it keeps the sign-in's key and asks for
-    /// none. Agents on their own login only take no Nexus key at all.
+    /// Agents on their own login only take no Nexus key at all, and ask for none: OpenCode on its own login,
+    /// Antigravity.
     #[tokio::test]
     async fn harnesses_a_session_key_does_not_serve_ask_for_none() {
         nexus_client::install_tls();
@@ -662,17 +739,14 @@ mod launch {
         let (client, server) = minting((500, json!({}))).await;
         #[cfg(feature = "opencode")]
         {
-            let mut launch = request(Via::Nexus);
+            let mut launch = request(Via::Subscription);
             launch.agent = SessionAgent::Opencode;
-            let key = crate::agent_launch::agent_session_key(&client, &launch, "sess_1").await;
-            assert_eq!(key, Ok(AgentKey::SignIn));
-            launch.via = Via::Subscription;
-            let key = crate::agent_launch::agent_session_key(&client, &launch, "sess_1").await;
+            let key = crate::agent_launch::agent_session_key(&client, &launch, "sess_1", SessionKeyPolicy::Local).await;
             assert_eq!(key, Ok(AgentKey::None));
         }
         let mut launch = request(Via::Subscription);
         launch.agent = SessionAgent::Antigravity;
-        let key = crate::agent_launch::agent_session_key(&client, &launch, "sess_1").await;
+        let key = crate::agent_launch::agent_session_key(&client, &launch, "sess_1", SessionKeyPolicy::Local).await;
         assert_eq!(key, Ok(AgentKey::None));
         assert_eq!(AgentKey::None.key("nx_test"), "");
         server.abort();

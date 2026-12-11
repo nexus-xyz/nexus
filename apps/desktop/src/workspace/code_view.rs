@@ -1815,8 +1815,8 @@ impl Workspace {
                 .pt(top)
                 .child(self.render_sign_in_error(ix, error, detail.as_deref(), palette, cx)),
             // The agent is missing or signed out: setup, not a failure.
-            Some(Block::Error(error, _)) if crate::agents::setup::gap(error).is_some() => {
-                let gap = crate::agents::setup::gap(error).unwrap_or(crate::agents::setup::Gap::SignedOut);
+            Some(Block::Error(error, _)) if crate::setup::agent::gap(error).is_some() => {
+                let gap = crate::setup::agent::gap(error).unwrap_or(crate::setup::agent::Gap::SignedOut);
                 column.pt(top).child(self.render_agent_error(gap, palette, cx))
             }
             // A watched command's end reads as its step, not as the sentence the agent got (`watched_row.rs`).
@@ -3125,7 +3125,7 @@ impl Workspace {
                 && let Some(error) = failed.filter(|_| !setup)
             {
                 // An agent that is missing or signed out is setup: its line installs or signs it in, then starts again.
-                tail.push(match crate::agents::setup::gap(&error) {
+                tail.push(match crate::setup::agent::gap(&error) {
                     Some(gap) => self.render_start_setup(&view.id, pending.new.agent, gap, palette, cx),
                     None => self.render_start_failed(error, palette, cx).into_any_element(),
                 });
@@ -3309,18 +3309,22 @@ impl Workspace {
                 activity.set_inline_limit(if priority { crate::command_tray::HEADER } else { limit }, cx)
             });
         }
-        // The scroll box clips to its bounds: `halo_room` keeps the composer's halos inside them. The limit and the
-        // measure are the content's, without that room.
-        let room = 2. * super::composer::HALO_WIDTH;
-        let dock = super::composer::halo_room(
-            div()
-                .id("code-primary-dock")
-                .debug_selector(|| "code-primary-dock".into())
-                .min_h(px(0.))
-                .max_h(px(view.dock.tray_layout.primary_limit(&self.code_pane, groups) + room))
-                .overflow_y_scroll(),
-        )
-        .child(
+        // A composer taller than its limit scrolls. A scroll box clips to its bounds, and that cut the composer's soft
+        // shadow into a dark square around it, so the dock is a plain box until it must scroll. Then `halo_room` keeps
+        // the ring and the shadow's nearest part inside the clip. The limit and the measure are the content's, without
+        // that room.
+        let dock = div()
+            .id("code-primary-dock")
+            .debug_selector(|| "code-primary-dock".into())
+            .min_h(px(0.));
+        let dock = if view.dock.tray_layout.primary_scrolls(&self.code_pane, groups) {
+            let room = 2. * super::composer::HALO_WIDTH;
+            let limit = view.dock.tray_layout.primary_limit(&self.code_pane, groups);
+            super::composer::halo_room(dock.max_h(px(limit + room)).overflow_y_scroll())
+        } else {
+            dock
+        };
+        let dock = dock.child(
             div()
                 .relative()
                 .child(view.dock.tray_layout.measure_composer(cx))

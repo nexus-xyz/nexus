@@ -46,6 +46,10 @@ mod terminal_history;
 #[path = "store/linked_reports.rs"]
 mod linked_reports;
 
+#[path = "store/inbox.rs"]
+mod inbox;
+pub(crate) use inbox::{InboxRow, NewInbox};
+
 #[path = "linked/cloud/storage.rs"]
 mod cloud_children;
 
@@ -155,6 +159,7 @@ create table if not exists threads (
   handoff_from text,
   handoff_at integer,
   cross_project integer not null default 0,
+  -- Durable permission to resume a non-live parent for child results.
   idle_reaped integer not null default 0,
   merged_head text
 );
@@ -231,7 +236,7 @@ create unique index if not exists threads_name_lower on threads (lower(name)) wh
 const PROJECT_BY_ID: &str =
     "select id, name, path, added_at, orchestration, pinned, archived from projects where id = ?1";
 const PROJECT_BY_PATH: &str = "select id from projects where path = ?1";
-const ARCHIVE_PROJECT_THREADS: &str = "update threads set archived = 1 where project_id = ?1";
+const ARCHIVE_PROJECT_THREADS: &str = "update threads set archived = 1, idle_reaped = 0 where project_id = ?1";
 /// After `select <columns> from threads`.
 const THREADS_IN_SCOPE: &str = "where scope = ?1 order by updated_at desc";
 /// After `select <columns> from threads`: a session's linked sessions, oldest first.
@@ -764,6 +769,7 @@ impl Store {
         cloud_children::migrate(&db)?;
         db.execute_batch(local_children::SCHEMA).map_err(sql)?;
         local_children::migrate(&db)?;
+        db.execute_batch(inbox::SCHEMA).map_err(sql)?;
         // Files from before a column existed: it joins them empty (effort: the model's default; worktree: none;
         // account: Claude Code's own login; fork_from, seed: not a fork; the links: a session the person started, with
         // orchestration off and no halt; pinned: not pinned; source_thread_id: not a fork; limit_stop: no limit stop;
@@ -840,6 +846,12 @@ impl Store {
         )
         .map_err(sql)?;
         db.execute_batch(NAME_INDEX).map_err(sql)?;
+        // Older workbenches could archive an idle-reaped session without clearing its mark.
+        db.execute(
+            "update threads set idle_reaped = 0 where idle_reaped = 1 and (archived = 1 or halt is not null)",
+            [],
+        )
+        .map_err(sql)?;
         // Files from before search: the index is made and filled from their logs once, in one go, so a crash midway
         // leaves no half-filled index behind.
         let indexed: bool = db
@@ -1318,7 +1330,7 @@ impl Store {
         let changed = self
             .db
             .execute(
-                "update threads set archived=1, worktree=null, name=null, limit_stop=null, updated_at=?3
+                "update threads set archived=1, idle_reaped=0, worktree=null, name=null, limit_stop=null, updated_at=?3
              where id=?1 and native_id=?2 and archived=0 and orchestration=1 and halt is null",
                 params![old.summary.id, old.native_id, handoff_at],
             )
@@ -1398,7 +1410,7 @@ impl Store {
                    settled_at = ?32, settled_by = ?33, keep_listed = ?34, side_chat = ?35, name = ?36, agent = ?37,
                    pull_requests = ?38, fast = ?39,
                    acted_at = nullif(max(coalesce(?40, 0), coalesce(acted_at, 0)), 0), provider = ?41, handoff_from = ?42,
-                   merged_head = ?43
+                   merged_head = ?43, idle_reaped = case when ?13 or ?26 is not null then 0 else idle_reaped end
                  where id = ?1",
             )
             .map_err(sql)?
@@ -1710,18 +1722,20 @@ impl Store {
         Ok(())
     }
 
-    /// A person's message clears its own halt and inherited halts below it in one write.
-    pub fn clear_halts(&self, id: &str) -> Result<()> {
-        self.db
-            .execute(
+    /// Clears the session's halt and inherited halts below it. Returns the sessions whose halts changed.
+    pub(crate) fn clear_halts(&self, id: &str) -> Result<Vec<String>> {
+        let mut statement = self
+            .db
+            .prepare_cached(
                 "with recursive crew(id) as (select id from threads where id = ?1
              union select t.id from threads t join crew c on t.parent_thread_id = c.id)
-             update threads set halt = null where id = ?1
-             or (id in (select id from crew) and halt = 'parent')",
-                [id],
+             update threads set halt = null where (id = ?1 and halt is not null)
+             or (id in (select id from crew) and halt = 'parent')
+             returning id",
             )
             .map_err(sql)?;
-        Ok(())
+        let rows = statement.query_map([id], |row| row.get(0)).map_err(sql)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(sql)
     }
 
     /// Delete promotes every descendant to a root, with its halt cleared and its worktree kept. A root is no
@@ -2098,7 +2112,8 @@ mod tests {
         let db = Connection::open_in_memory().unwrap_or_else(|e| panic!("{e}"));
         let old_schema = SCHEMA
             .replace(
-                "  archived integer not null default 0,\n  effort text,\n  worktree text,\n  account text,\n  fork_from text,\n  seed text,\n  automatic_title integer not null default 0,\n  parent_thread_id text,\n  spawned_by text,\n  group_id text,\n  depth integer not null default 0,\n  delivered_seq integer not null default 0,\n  orchestration integer not null default 0,\n  halt text,\n  listed_at integer,\n  pinned integer not null default 0,\n  source_thread_id text,\n  limit_stop text,\n  snoozed_until integer,\n  settled_at integer,\n  settled_by integer,\n  keep_listed integer not null default 0,\n  side_chat integer not null default 0,\n  name text,\n  pull_requests text,\n  fast integer not null default 0,\n  acted_at integer,\n  provider text,\n  handoff_from text,\n  handoff_at integer,\n  cross_project integer not null default 0,\n  idle_reaped integer not null default 0,\n  merged_head text\n",
+                "  archived integer not null default 0,\n  effort text,\n  worktree text,\n  account text,\n  fork_from text,\n  seed text,\n  automatic_title integer not null default 0,\n  parent_thread_id text,\n  spawned_by text,\n  group_id text,\n  depth integer not null default 0,\n  delivered_seq integer not null default 0,\n  orchestration integer not null default 0,\n  halt text,\n  listed_at integer,\n  pinned integer not null default 0,\n  source_thread_id text,\n  limit_stop text,\n  snoozed_until integer,\n  settled_at integer,\n  settled_by integer,\n  keep_listed integer not null default 0,\n  side_chat integer not null default 0,\n  name text,\n  pull_requests text,\n  fast integer not null default 0,\n  acted_at integer,\n  provider text,\n  handoff_from text,\n  handoff_at integer,\n  cross_project integer not null default 0,\n  -- Durable permission to resume a non-live parent for child results.
+  idle_reaped integer not null default 0,\n  merged_head text\n",
                 "  archived integer not null default 0\n",
             )
             .replace(
@@ -2341,6 +2356,7 @@ mod tests {
                 thread_id: old.summary.id.clone(),
                 title: old.summary.title.clone(),
             }),
+            inbox_ids: vec![],
         };
         let before_transfer = store.append("child", next.summary.created_at + 1, &message)?;
         store.replace_for_handoff(&old, &next, None)?;
@@ -2597,6 +2613,7 @@ mod tests {
             text: text.into(),
             images: vec![],
             from: None,
+            inbox_ids: vec![],
         };
         let first = store.append("a", 5, &user("hi"))?;
         let second = store.append(
@@ -2810,7 +2827,7 @@ mod tests {
             );
         }
         for query in [
-            linked_reports::IDLE_REAPED_PARENTS_WITH_RESULTS,
+            linked_reports::ARMED_PARENTS_WITH_RESULTS,
             linked_reports::HAS_PARENT_MESSAGE,
         ] {
             let plan = plan(query)?;
@@ -2830,7 +2847,7 @@ mod tests {
         child.summary.parent_thread_id = Some("parent".into());
         child.delivered_seq = 1;
         store.insert_thread(&child)?;
-        assert!(store.mark_idle_reaped("parent")?);
+        assert!(store.arm_result_resume("parent")?);
 
         // The lasting-event index validates JSON. Leave the session-message index in place.
         store
@@ -2857,6 +2874,7 @@ mod tests {
                     thread_id: "parent".into(),
                     title: "Parent".into(),
                 }),
+                inbox_ids: vec![],
             },
         )?;
         append_malformed(4)?;
@@ -2874,7 +2892,7 @@ mod tests {
         )?;
         let reader = store.reader();
         assert!(reader.has_parent_message("child", "parent", 1, 5)?);
-        assert_eq!(reader.idle_reaped_parents_with_results("scope")?, ["parent"]);
+        assert_eq!(reader.armed_parents_with_results("scope")?, ["parent"]);
         Ok(())
     }
 
@@ -2883,6 +2901,7 @@ mod tests {
             text: text.into(),
             images: vec![],
             from: None,
+            inbox_ids: vec![],
         }
     }
 
@@ -3055,6 +3074,7 @@ mod tests {
                     name: Some("migration.png".into()),
                 }],
                 from: None,
+                inbox_ids: vec![],
             },
             // A linked session's message is not the person's: search leaves it out.
             WbEvent::User {
@@ -3064,6 +3084,7 @@ mod tests {
                     thread_id: "t_lead".into(),
                     title: "Lead".into(),
                 }),
+                inbox_ids: vec![],
             },
             WbEvent::Notice {
                 text: "migration notice".into(),

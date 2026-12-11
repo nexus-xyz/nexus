@@ -22,9 +22,6 @@ mod watch;
 pub(crate) use dispatch::Dispatch;
 pub(crate) use retention::RetainedSharedTerminals;
 // The Commands pane's parts, which a session's shells use before it starts (`terminals/commands.rs`).
-pub(crate) use pane::{frame as pane_frame, item as pane_item};
-pub(crate) use rows::{ROW, ROW_RADIUS, folder_slot, row_button};
-pub(crate) type Guard = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 use crate::pages::ui;
 use crate::workspace::glyph;
 use crate::{code_run::CodeRunner, palette::Palette};
@@ -33,6 +30,9 @@ use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+pub(crate) use nexus_desktop_services::browser_calls::Guard;
+pub(crate) use pane::{frame as pane_frame, item as pane_item};
+pub(crate) use rows::{ROW, ROW_RADIUS, folder_slot, row_button};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{

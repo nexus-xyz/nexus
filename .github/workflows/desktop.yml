@@ -20,6 +20,11 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # The app and the desktop crates split out of it, tested on each system. crates.yml tests them on Linux only.
+  DESKTOP_CRATES: >-
+    -p nexus-desktop-gpui -p nexus-desktop-ui -p nexus-desktop-services -p nexus-desktop-models -p nexus-desktop-web
+    -p nexus-desktop-agents -p nexus-desktop-voice -p nexus-desktop-chat-bar -p nexus-desktop-command-tray
+    -p nexus-desktop-rich-text -p nexus-desktop-keep-awake -p nexus-desktop-setup
   # No debuginfo: with it, the test binaries filled the runner's disk and the linker died with SIGBUS (signal 7).
   CARGO_PROFILE_DEV_DEBUG: 0
 
@@ -74,9 +79,11 @@ jobs:
       # Reports warnings without failing: the app still has dead-code warnings, and only the shared crates are held to
       # -D warnings. Tighten to -D warnings once they are gone.
       - name: cargo clippy
-        run: cargo clippy --locked -p nexus-desktop-gpui -p nexus-desktop-ui --all-targets
+        shell: bash # Windows defaults to PowerShell, which would not split $DESKTOP_CRATES
+        run: cargo clippy --locked $DESKTOP_CRATES --all-targets
       - name: cargo nextest
-        run: cargo nextest run --locked -p nexus-desktop-gpui -p nexus-desktop-ui
+        shell: bash # Windows defaults to PowerShell, which would not split $DESKTOP_CRATES
+        run: cargo nextest run --locked $DESKTOP_CRATES
       - name: Linux GPUI notification tests
         if: runner.os == 'Linux'
         run: cargo nextest run --locked -p gpui-pre-linux -E 'test(system_notifications::)'

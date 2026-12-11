@@ -142,8 +142,8 @@ An agent also needs a half on the server, which Nexus maintains outside this rep
 - the stored rows and synced sessions that name it.
 
 Say in your pull request that the agent needs its server half, or open an issue that names the agent.
-Nexus adds that half and then refreshes `nexus-client`'s `contract/` folder, a byte-for-byte copy of the server's
-API contract. Do not edit `contract/` by hand. An agent does not ship until its server half does.
+After Nexus adds the server half, follow the [MCP contract refresh steps](../../docs/openapi/README.md#refresh-the-mcp-contract).
+An agent does not ship until its server half does.
 
 ## Checks
 

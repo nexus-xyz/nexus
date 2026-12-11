@@ -30,6 +30,7 @@ use serde_json::{Map, Value};
 use super::code_view::CodeView;
 use super::queue_drag::{QueuedDrag, grip};
 use super::{View, Workspace, glyph, transcript};
+use crate::agents::modes::{MODES, mode_words};
 use crate::code::{Block, CodeSession, Todo, TodoStatus};
 use crate::i18n::tr;
 use crate::motion;
@@ -56,32 +57,6 @@ const QUESTIONS: usize = 4;
 /// What a skipped question tells the agent (`question.tsx`).
 const SKIPPED: &str = "The person skipped the question.";
 
-/// The permission modes in the menu's order, Claude Desktop's, with Claude's
-/// own names and words. Bypass permissions sits after a line. Another agent says some in its own words (`mode_words`).
-pub(crate) const MODES: [(PermissionMode, &str, &str); 5] = [
-    (PermissionMode::Default, "Manual", "Asks before each edit and command."),
-    (
-        PermissionMode::AcceptEdits,
-        "Accept edits",
-        "Edits files on its own. Asks before other commands.",
-    ),
-    (
-        PermissionMode::Plan,
-        "Plan",
-        "Reads and plans. Changes nothing until you approve.",
-    ),
-    (
-        PermissionMode::Auto,
-        "Auto",
-        "Runs without asking. A safety check reviews each action first.",
-    ),
-    (
-        PermissionMode::BypassPermissions,
-        "Bypass permissions",
-        "Never asks. Use it only in a sandbox or a virtual machine.",
-    ),
-];
-
 /// A mode's label and hint for permissions UI that still uses the pre-canon copy (side chat, legacy panels).
 pub(crate) fn permission_copy(agent: SessionAgent, mode: PermissionMode) -> (&'static str, &'static str) {
     agent
@@ -104,31 +79,6 @@ pub(crate) fn unavailable_mode_hint(agent: SessionAgent, mode: PermissionMode) -
     } else {
         None
     }
-}
-
-/// A mode's name and what it does, in the agent's own words where the design gives them
-/// (Codex's), else Claude's (`MODES`).
-pub(crate) fn mode_words(agent: SessionAgent, mode: PermissionMode) -> (&'static str, &'static str) {
-    agent
-        .permission_settings()
-        .map(|settings| (settings, "The agent decides when to ask"))
-        .unwrap_or_else(|| match (agent, mode) {
-            (SessionAgent::Codex, PermissionMode::Default) => (
-                "Ask for approval",
-                "Asks before it edits files outside the project or uses the internet.",
-            ),
-            (SessionAgent::Codex, PermissionMode::Auto) => {
-                ("Approve for me", "Asks only for actions a reviewer flags as unsafe.")
-            }
-            (SessionAgent::Codex, PermissionMode::BypassPermissions) => (
-                "Full access",
-                "Any file on this computer and the internet, without asking.",
-            ),
-            _ => MODES
-                .iter()
-                .find(|(each, ..)| *each == mode)
-                .map_or(("Manual", ""), |&(_, name, hint)| (name, hint)),
-        })
 }
 
 pub(super) fn mode_restart_hint(
@@ -1370,7 +1320,15 @@ impl Workspace {
             .children(self.render_continue_bar(view, palette, cx))
             .children(self.render_waiting_messages(palette, cx))
             .children(self.render_usage_warning(palette, cx))
-            .child(self.composer.element())
+            // Cached on a frame where it did not change, as in the chat's dock (`composer_cache.rs`): the session's
+            // output draws its transcript and not the composer. Its looping marks paint over it from their own view
+            // (`composer_marks.rs`); the box holds both, so the dock's gap stays one.
+            .child(
+                div()
+                    .w_full()
+                    .child(self.composer.cached_element())
+                    .child(self.composer.marks_element()),
+            )
             .into_any_element()
     }
 
@@ -1601,15 +1559,16 @@ impl Workspace {
                 )
                 .into_any_element()
         });
-        // A hairline under the rows parts them from the text. A long queue scrolls (about five rows show), as chat's.
+        // In a classic box a hairline under the rows parts them from the text; in the minimal composer's tray nothing
+        // is under them. A long queue scrolls (about five rows show), as chat's.
+        let classic = !crate::paths::minimal_composer();
         Some(
             v_flex()
                 .id("code-on-queue")
                 .mx(px(12.))
                 .pt(px(8.))
                 .pb(px(4.))
-                .border_b_1()
-                .border_color(palette.border)
+                .when(classic, |rows| rows.border_b_1().border_color(palette.border))
                 .child(
                     v_flex()
                         .id("code-on-queue-rows")

@@ -284,10 +284,14 @@ pub(super) const GROUPS: [(&str, &[Entry]); 2] = [("Actions", ACTIONS), ("Workbe
 /// Group `group`'s rows: the catalog's actions that run as they are first (`app_actions::bare`), then the palette's
 /// own. A new catalog action with a palette title shows here with no other change.
 pub(super) fn entries(group: &str) -> Vec<Entry> {
-    let own = GROUPS
-        .iter()
-        .find(|(name, _)| *name == group)
-        .map_or(&[][..], |(_, own)| *own);
+    let own = match group {
+        // Without the bottom panel, Workbench has no Reset layout ([`workbench`]).
+        "Workbench" => workbench(),
+        _ => GROUPS
+            .iter()
+            .find(|(name, _)| *name == group)
+            .map_or(&[][..], |(_, own)| *own),
+    };
     app_actions::bare()
         .filter(|(_, ui)| ui.group == group)
         .map(|(action, ui)| entry(ui.title, None, ui.keywords, app_icon(action.id), Go::App(action.id)))
@@ -320,6 +324,20 @@ pub(super) fn app_title(id: &'static str) -> &'static str {
 pub(super) fn app_keys(id: &str) -> Option<String> {
     let shortcut = app_actions::action(id)?.ui?.shortcut?;
     crate::key_bindings::keystroke(shortcut).map(|keys| crate::shortcut_label::keys(&keys).join(" "))
+}
+
+/// [`WORKBENCH`] as this launch has it: Reset layout, the last entry, is the bottom panel's, so it goes when that panel
+/// is off.
+fn workbench() -> &'static [Entry] {
+    match WORKBENCH.split_last() {
+        Some((last, rest))
+            if !crate::services::config::bottom_panel_enabled()
+                && matches!(last.go, Go::Workbench(Command::ResetLayout)) =>
+        {
+            rest
+        }
+        _ => WORKBENCH,
+    }
 }
 
 const fn entry(title: &'static str, sub: Option<&'static str>, keywords: &'static str, icon: Lucide, go: Go) -> Entry {

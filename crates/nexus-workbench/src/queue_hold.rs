@@ -32,7 +32,7 @@ impl Workbench {
     /// A paused queue moves on: its first message starts, unless a message is still being rewritten (`force`: the
     /// person sent the first one now). With nothing left in it, the run is idle.
     pub(crate) fn resume_queue(&self, thread_id: &str, live: &Live, force: bool) -> Result<()> {
-        let (turn_id, first) = {
+        let (turn_id, first, cleared_halt) = {
             let mut state = live.state();
             if !state.paused || state.done || state.stop.is_some() {
                 return Ok(());
@@ -43,17 +43,20 @@ impl Workbench {
             state.paused = false;
             let Some(turn) = state.turns.front_mut() else {
                 drop(state);
+                // The person's queue is empty: the inbox may go (`linked::inbox`).
+                self.poke_inbox(thread_id);
                 return self.refresh_status(thread_id, live);
             };
             turn.started = Instant::now();
             let (turn_id, seq, held, person) = (turn.id.clone(), turn.seq, turn.held.take(), turn.person);
             // The person's message begins its turn, as at a turn's end: an Interrupt since it was sent holds no longer.
-            if person {
-                self.person_turn_begins(thread_id);
-            }
+            let cleared_halt = person && self.person_turn_begins(thread_id);
             let first = held.is_some_and(|say| state.line_up(seq, say));
-            (turn_id, first)
+            (turn_id, first, cleared_halt)
         };
+        if cleared_halt {
+            self.arm_live_result_resume(thread_id, live);
+        }
         // Sent even when the log write fails: left at the front of the line, it would hold every later message back.
         let started = self
             .append(thread_id, WbEvent::TurnStart { turn_id })

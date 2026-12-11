@@ -313,7 +313,7 @@ mod tests {
         let approved = connect(&outside, &fake, "read", Some(Scope::Act));
         assert_eq!(approved["scope"], "read");
         let token = approved["token"].as_str().expect("token").to_string();
-        for name in [tools::START, tools::SEND, tools::STOP, tools::NAME] {
+        for name in [tools::START, tools::SEND, tools::STOP, tools::NAME, tools::ADD_PROJECT] {
             let reply = outside.handle(&*fake, &call(&token, name));
             assert_eq!(reply["result"]["isError"], true, "{name}");
         }

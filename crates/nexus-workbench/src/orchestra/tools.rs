@@ -294,7 +294,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             "name": EDIT_MESSAGE,
             "title": "Edit a queued message",
             "description": "Rewrites a message this session sent with message_session (give text), or takes it back \
-                            (cancel true), while it waits in that session's queue. Once its agent has the message, \
+                            (cancel true), while it waits in that session's inbox. Once its agent has the message, \
                             it can't change: send a new message instead. A cancelled message gives back its \
                             automatic turn.",
             "inputSchema": {
@@ -314,9 +314,10 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             "name": MESSAGE_STATUS,
             "title": "Check a message",
             "description": "Says how far a message this session sent with message_session got: queued (it waits \
-                            behind that session's turn, and edit_message can still change it), delivered, read, \
-                            cancelled, or dropped (that session stopped first). Its answer arrives as a message: \
-                            never poll this to wait for it.",
+                            in that session's inbox, and edit_message can still change it), delivered, read, \
+                            cancelled, or expired (nobody took it within 24 hours, or that session was archived; \
+                            this session also gets a notice). Its answer arrives as a message: never poll this to \
+                            wait for it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

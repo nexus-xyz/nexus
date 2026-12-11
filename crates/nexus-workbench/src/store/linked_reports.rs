@@ -9,7 +9,7 @@ pub(crate) struct LinkedReport {
     pub text: String,
 }
 
-pub(super) const IDLE_REAPED_PARENTS_WITH_RESULTS: &str = "select p.id from threads p
+pub(super) const ARMED_PARENTS_WITH_RESULTS: &str = "select p.id from threads p
 where p.scope = ?1 and p.idle_reaped = 1 and p.archived = 0 and p.halt is null
   and exists (
     select 1 from threads c where c.parent_thread_id = p.id and (
@@ -61,7 +61,8 @@ select exists (
 )";
 
 impl Reader {
-    pub(crate) fn was_idle_reaped(&self, id: &str) -> Result<bool> {
+    /// Whether a non-live parent may be resumed for pending child results.
+    pub(crate) fn result_resume_armed(&self, id: &str) -> Result<bool> {
         self.with(|db| {
             db.prepare_cached("select idle_reaped from threads where id = ?1")
                 .map_err(sql)?
@@ -72,11 +73,11 @@ impl Reader {
         })
     }
 
-    /// Idle-reaped parents with a queued report or a possible owed turn.
+    /// Armed parents with a queued report or a possible owed turn.
     /// The result view checks the sender, rewinds and background holds.
-    pub(crate) fn idle_reaped_parents_with_results(&self, scope: &str) -> Result<Vec<String>> {
+    pub(crate) fn armed_parents_with_results(&self, scope: &str) -> Result<Vec<String>> {
         self.with(|db| {
-            let mut query = db.prepare_cached(IDLE_REAPED_PARENTS_WITH_RESULTS).map_err(sql)?;
+            let mut query = db.prepare_cached(ARMED_PARENTS_WITH_RESULTS).map_err(sql)?;
             let rows = query.query_map([scope], |row| row.get(0)).map_err(sql)?;
             rows.collect::<rusqlite::Result<_>>().map_err(sql)
         })
@@ -162,7 +163,8 @@ impl Reader {
 }
 
 impl Store {
-    pub(crate) fn mark_idle_reaped(&self, id: &str) -> Result<bool> {
+    /// Enables automatic result resume for an unhalted, unarchived session with children.
+    pub(crate) fn arm_result_resume(&self, id: &str) -> Result<bool> {
         self.db
             .execute(
                 "update threads set idle_reaped = 1 where id = ?1 and halt is null and archived = 0
@@ -173,11 +175,25 @@ impl Store {
             .map_err(sql)
     }
 
-    pub(crate) fn clear_idle_reaped(&self, id: &str) -> Result<()> {
+    /// Leaves pending results for the next person message or successful run.
+    pub(crate) fn disarm_result_resume(&self, id: &str) -> Result<()> {
         self.db
             .execute(
                 "update threads set idle_reaped = 0 where id = ?1 and idle_reaped = 1",
                 [id],
+            )
+            .map(|_| ())
+            .map_err(sql)
+    }
+
+    /// Revokes result resume throughout a paused tree in one write.
+    pub(crate) fn disarm_tree_result_resumes(&self, root: &str) -> Result<()> {
+        self.db
+            .execute(
+                "with recursive crew(id) as (values (?1)
+                 union select t.id from threads t join crew c on t.parent_thread_id = c.id)
+                 update threads set idle_reaped = 0 where idle_reaped = 1 and id in (select id from crew)",
+                [root],
             )
             .map(|_| ())
             .map_err(sql)
@@ -239,6 +255,7 @@ mod tests {
                 thread_id: "parent".into(),
                 title: "Lead".into(),
             }),
+            inbox_ids: vec![],
         };
         for (child, exclusion) in [
             ("cancel", WbEvent::QueueCancel { seq: 1 }),

@@ -154,6 +154,8 @@ pub async fn serve_as(
     paths.create()?;
     let _lock = Lock::take(&paths.lock())?;
     let _ownership = nexus_workbench::owner::StoreOwner::take(&paths.dir)?;
+    // End what the agent runs of a host that crashed, or was killed, left running. Runs of a host that still runs stay.
+    nexus_workbench::run_mark::end_orphaned_runs_in_background();
     let token = files::token(&paths.token())?;
     let local = match &mode {
         Mode::Local(options) => Some(options.clone()),
@@ -212,7 +214,13 @@ pub async fn serve_as(
         attachments: Some(paths.attachments()),
         instructions: Some(paths.dir.join("instructions")),
         transcripts: Some(paths.dir.join("transcripts")),
-        memory: local.as_ref().and_then(|_| nexus_agent_memory::Store::local().ok()),
+        // The app's service reads the person's store. A cloud machine reads the read-only copy the app sends with a new
+        // session (`host_memory`), if any. A server has none.
+        memory: match (&local, &cloud_file) {
+            (Some(_), _) => nexus_agent_memory::Store::local().ok(),
+            (None, Some(_)) => Some(nexus_agent_memory::Store::new(paths.memory_copy())),
+            (None, None) => None,
+        },
         // The app's service serves its schedules' webhooks, as the app does with the service off. A server has none.
         trigger_port: local
             .as_ref()
@@ -348,6 +356,19 @@ pub async fn serve_as(
                 }
                 Err(error) => return Err(error),
             };
+            // A built-in server on the agent's tools key that Gateway refused its own connector link asks this socket for
+            // it: made here with this host's own key, which never reaches the agent.
+            if let Some(relay) = &relay {
+                let (signed_in, runtime) = (Arc::downgrade(&host), tokio::runtime::Handle::current());
+                relay.make_links_with(Arc::new(move |method, path, body| {
+                    let client = signed_in.upgrade().and_then(|host| host.client()).ok_or_else(|| {
+                        nexus_client::Error::from(nexus_client::Transport::Other(
+                            "This Nexus host is not signed in.".into(),
+                        ))
+                    })?;
+                    runtime.block_on(client.call(method, path, body))
+                }));
+            }
             // A server's agents read `request_secret`'s files here; the app's service's read them where the app is.
             if local.is_none()
                 && let Some(relay) = &relay
@@ -367,7 +388,10 @@ pub async fn serve_as(
         && cloud::CloudFile::load(&paths.cloud()).is_some()
         && let Ok(program) = std::env::current_exe()
     {
-        host.set_cloud_tools(program);
+        host.set_cloud_tools(cloud_tools::CloudHost {
+            program,
+            memory_copy: paths.memory_copy(),
+        });
     }
 
     // The service's own stop, when it has been idle long enough, joins the caller's.

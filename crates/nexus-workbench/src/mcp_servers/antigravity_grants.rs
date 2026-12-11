@@ -100,7 +100,6 @@ mod tests {
             "mcp(nexus_app/message_status)",
             "mcp(nexus_browser/browser_console)",
             "mcp(nexus_browser/browser_read)",
-            "mcp(nexus_browser/browser_screenshot)",
             "mcp(nexus_browser/browser_tabs)",
         ];
 
