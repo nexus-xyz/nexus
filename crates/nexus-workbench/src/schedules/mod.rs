@@ -12,6 +12,7 @@
 //! the schedule says. A schedule starts at most `maxRunsPerDay` runs a local calendar day, whatever started them.
 
 pub mod agents;
+pub mod local_bots;
 pub mod to_bots;
 pub mod trigger;
 pub mod when;
@@ -476,6 +477,7 @@ impl Workbench {
     pub async fn run_schedules(&self, now: i64) {
         self.serve_triggers().await;
         self.move_to_bots_once().await;
+        self.run_local_bots().await;
         let scope = self.config().scope;
         let steps = {
             let store = self.store();

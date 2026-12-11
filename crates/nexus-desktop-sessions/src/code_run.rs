@@ -778,6 +778,7 @@ impl CodeRunner {
         let config = Config {
             scope: scope.to_string(),
             terminal: true,
+            local_bot_runs: true,
             memory: nexus_agent_memory::Store::local().ok(),
             orchestration: settings.linked_limits(),
             watch_notice_limit: settings.watch_notice_limit,
