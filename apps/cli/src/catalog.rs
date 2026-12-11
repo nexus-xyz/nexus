@@ -776,6 +776,19 @@ pub const ROUTINE_COMMANDS: Rows = &[
     ("delete <id>", "Delete a routine and its schedule"),
 ];
 
+/// Under `nexus instructions`.
+pub const INSTRUCTION_COMMANDS: Rows = &[
+    (
+        "show [--project <id>]",
+        "Your instructions, or a project's, as new agent sessions get them",
+    ),
+    (
+        "set [--project <id>] (--file <path> | --text <text> | -)",
+        "Save your instructions, or a project's (project admins); - reads standard input. At most 64 KiB",
+    ),
+    ("clear [--project <id>]", "Remove your instructions, or a project's"),
+];
+
 pub const APP_COMMANDS: Rows = &[
     (
         "deploy [dir] [--name N] [--framework F]",
@@ -2917,6 +2930,24 @@ pub fn command_catalog(version: &str) -> Value {
                     "nexus routines list",
                     "nexus routines pause rtn_…",
                     "nexus routines resume rtn_…",
+                ],
+            )
+        }),
+        command(Literal {
+            flags: Some(vec![]),
+            after: vec![(
+                "subcommands",
+                subcommands(merge_rows("instructions", INSTRUCTION_COMMANDS)),
+            )],
+            ..lit(
+                "instructions",
+                "nexus instructions <command> [options]",
+                "Instructions: yours, and a project's, that Nexus gives every cloud agent session it starts for you. Yours go into the agent's own instructions file; a project's into CLAUDE.md and AGENTS.md beside its repositories",
+                &[
+                    "nexus instructions show",
+                    "nexus instructions set --file ~/my-instructions.md",
+                    "nexus instructions set --project prj_… --text 'Run the tests before you push.'",
+                    "nexus instructions clear",
                 ],
             )
         }),

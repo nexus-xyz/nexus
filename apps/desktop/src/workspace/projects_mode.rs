@@ -147,16 +147,19 @@ pub(super) fn cloud_default_row(cloud: Option<Cloud>, row: Option<DefaultRow>, p
     )
 }
 
-/// A project row's setup status chip (design board CHIP). Cloud ready is a quiet cloud; Needs setup an outlined word;
+/// A project row's setup status chip (design board CHIP). Cloud ready is a quiet cloud; Not checked an outlined word;
 /// Verifying an arc and a word; Failed a red dot and a word on a faint red fill. Hover says what it means; a click
 /// opens the page on Setup. Nothing shows until the status is read, and nothing shows in Local mode.
+///
+/// A project with no setup shows nothing: setup is optional, so a new project is ready as it is and nothing asks the
+/// person to set it up (`has_setup`).
 pub(super) fn status_slot(link: Option<CloudLink>, palette: Palette) -> Option<AnyElement> {
     let link = link?;
     if link.cloud.unavailable().is_some() {
         return None;
     }
     let id = SharedString::from(format!("project-status-{}", link.row));
-    let setup = link.setup?;
+    let setup = link.setup.filter(has_setup)?;
     let status = setup.status?;
     let tip = chip_tip(&setup);
     let chip = h_flex()
@@ -179,7 +182,7 @@ pub(super) fn status_slot(link: Option<CloudLink>, palette: Palette) -> Option<A
                 .px(px(6.))
                 .border_1()
                 .border_color(palette.border)
-                .child("Needs setup"),
+                .child("Not checked"),
             SetupStatus::Verifying => chip
                 .px(px(6.))
                 .child(Icon::new(Lucide::LoaderCircle).size(px(12.)).text_color(palette.muted))
@@ -200,11 +203,17 @@ pub(super) fn status_slot(link: Option<CloudLink>, palette: Palette) -> Option<A
     Some(chip.into_any_element())
 }
 
+/// Whether the project has a setup of its own to show a status for: one saved, or one the Gateway checked. A project
+/// with none runs each repository's own setup, if any, and needs nothing more.
+pub(super) fn has_setup(setup: &Setup) -> bool {
+    setup.current_version.is_some() || setup.status.is_some_and(|status| status != SetupStatus::Unknown)
+}
+
 /// The chip's debug name, for tests.
 fn chip_key(status: SetupStatus) -> &'static str {
     match status {
         SetupStatus::Ok => "ready",
-        SetupStatus::Unknown => "needs-setup",
+        SetupStatus::Unknown => "not-checked",
         SetupStatus::Verifying => "verifying",
         SetupStatus::Failed => "failed",
     }
@@ -219,7 +228,7 @@ pub(super) fn chip_tip(setup: &Setup) -> SharedString {
         .map(|verified| format!(" Cloud sessions use version {verified}."));
     let line = match setup.status {
         Some(SetupStatus::Ok) => "New cloud sessions start set up.".to_string(),
-        Some(SetupStatus::Unknown) | None => "No checked setup yet.".to_string(),
+        Some(SetupStatus::Unknown) | None => "The saved setup isn't checked yet.".to_string(),
         Some(SetupStatus::Verifying) => format!("Checking {}.", current.unwrap_or_else(|| "the setup".into())),
         Some(SetupStatus::Failed) => {
             let step = setup

@@ -53,6 +53,9 @@ mod code_pages;
 mod code_recovery;
 mod code_scrollback;
 pub(crate) use crate::setup::compaction;
+mod agent_project_create;
+#[cfg(test)]
+mod agent_project_create_tests;
 mod controlled_from;
 mod diff_fold;
 mod gateway_chat;
@@ -69,6 +72,7 @@ mod local_mode_tests;
 mod missing_dialog;
 mod missing_view;
 mod new_project;
+pub(crate) use agent_project_create::Reply as AgentReply;
 mod new_project_clone;
 #[cfg(test)]
 mod new_project_clone_tests;
@@ -3369,8 +3373,8 @@ impl Render for Workspace {
             .children(self.render_project_dialog())
             .children(self.groups.new_project.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.groups.import_sheet.as_ref().map(|(sheet, _)| sheet.clone()))
-            .children(gateway_project_delete::GatewayDelete::render(self, palette, window, cx))
             .children(project_clone_here::CloneHere::render(self))
+            .children(gateway_project_delete::GatewayDelete::render(self, palette, window, cx))
             .children(self.render_missing_dialog(palette, cx))
             .children(self.render_chat_share(cx))
             .children(self.render_library_dialog(cx))
