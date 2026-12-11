@@ -69,7 +69,7 @@ impl Workspace {
             && !self.cloud_ui.on
             && self.harness_machine().is_none()
             && self.code_form.model.as_deref() == Some(super::code_picker::AUTO)
-            && super::code_picker::takes_auto(self.code_form.agent)
+            && crate::agents::modes::takes_auto(self.code_form.agent)
     }
 
     /// Ask Gateway again when the sign-in, the form's agent, its payer or the plan's reading changed. Called from the

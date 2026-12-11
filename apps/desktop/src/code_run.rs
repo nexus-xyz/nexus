@@ -395,6 +395,7 @@ where
     answered
 }
 
+pub(crate) mod app_hooks;
 mod projects;
 pub(crate) mod secret_request;
 mod service_handoff;
@@ -2412,7 +2413,7 @@ impl Host for GpuiHost {
         &self,
         call: nexus_workbench::app_actions::WindowCall,
     ) -> Result<serde_json::Value, nexus_workbench::linked::OrchError> {
-        crate::windows::agent::run(call)
+        app_hooks::run_window(call)
     }
 
     fn tool_path(&self) -> String {
@@ -2536,7 +2537,7 @@ impl Host for GpuiHost {
     /// auto-rotation has nowhere to move.
     fn plans(&self) -> BoxFuture<'static, Vec<nexus_workbench::plans::PlanUsage>> {
         Box::pin(async {
-            tokio::task::spawn_blocking(crate::pages::subscriptions::probe_all)
+            tokio::task::spawn_blocking(app_hooks::read_plans)
                 .await
                 .ok()
                 .and_then(Result::ok)
@@ -2866,10 +2867,22 @@ impl Host for GpuiHost {
         };
         Box::pin(async move {
             let mut launch = launched.await?;
-            // With the switch on, a coding agent's `nexus` does not use the person's CLI sign-in.
+            // With the switch on, an agent's `nexus` does not use the person's CLI sign-in; Nexus's own agent takes its
+            // conversation along, a file copy, so off the async workers.
             if nexus_desktop_core::agent_cli_config::enabled() {
-                let dir = crate::paths::own_data_dir().map(|dir| dir.join("agent-cli"));
-                nexus_desktop_core::agent_cli_config::apply(&mut launch.spawn.env, agent_kind, dir.as_deref());
+                launch = tokio::task::spawn_blocking(move || {
+                    let dir = crate::paths::own_data_dir().map(|dir| dir.join("agent-cli"));
+                    let spawn = &mut launch.spawn;
+                    nexus_desktop_core::agent_cli_config::apply(
+                        &mut spawn.env,
+                        &spawn.args,
+                        agent_kind,
+                        dir.as_deref(),
+                    );
+                    launch
+                })
+                .await
+                .map_err(|e| e.to_string())?;
             }
             Ok(launch)
         })
@@ -3118,7 +3131,7 @@ impl ServiceSink {
                 let runtime = self.runtime.clone();
                 std::thread::spawn(move || {
                     let answer = if relayed.scope == host.scope() {
-                        crate::windows::agent::run(relayed.call.clone())
+                        app_hooks::run_window(relayed.call.clone())
                     } else {
                         Err(nexus_workbench::app_actions::window::unavailable())
                     };

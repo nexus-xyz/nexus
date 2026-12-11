@@ -101,12 +101,12 @@ pub fn start() -> UnboundedReceiver<Shown> {
 }
 
 /// The workspace of `window` drew `on_screen` (a Code session's id, or None), in a window that has the focus or not.
-pub fn viewing(window: u64, focused: bool, on_screen: Option<&str>) {
+/// Returns the session the person now looks at, when that changed: the caller marks it seen (`pr_watch::seen`).
+#[must_use]
+pub fn viewing(window: u64, focused: bool, on_screen: Option<&str>) -> Option<String> {
     #[cfg(test)]
     TOLD.with(|told| told.borrow_mut().push((window, on_screen.map(String::from))));
-    if let Some(thread_id) = STATE.get().and_then(|state| state.viewing(window, focused, on_screen)) {
-        crate::pr_watch::seen(&thread_id);
-    }
+    STATE.get().and_then(|state| state.viewing(window, focused, on_screen))
 }
 
 #[cfg(test)]
