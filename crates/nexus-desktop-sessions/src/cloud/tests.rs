@@ -651,10 +651,13 @@ async fn ending_a_queued_session_deletes_its_machine_without_waking_it() {
     .await
     .expect("the fake Gateway");
     let (machines, _env, cloud, host) = device(dir.path(), &gateway, LAPTOP);
+    let queued = start(SESSION_8);
     let made = cloud
-        .create(SESSION_8, "Waits for room")
+        .start_session(&project_start::ask(&queued, &queued.run))
         .await
-        .expect("a queued machine");
+        .expect("a queued session")
+        .machine
+        .expect("its machine");
     assert_eq!(made.cloud.as_ref().map(|info| info.state), Some(CloudState::Queued));
 
     let ended = tokio::time::timeout(
