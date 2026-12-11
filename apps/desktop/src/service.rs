@@ -113,7 +113,7 @@ pub fn serve() -> Option<i32> {
         // The service's rotation reads the plans as Settings does: it skips a signed-out account and moves near a
         // limit.
         nexus_host::local::set_plans(std::sync::Arc::new(|| {
-            crate::pages::subscriptions::probe_all().unwrap_or_default()
+            crate::code_run::app_hooks::read_plans().unwrap_or_default()
         }));
         Some(nexus_host::local::main(&args))
     }
