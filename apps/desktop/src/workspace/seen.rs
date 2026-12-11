@@ -156,11 +156,13 @@ impl Workspace {
             let machine = self.session_by_id(id).and_then(|session| session.machine.as_deref());
             crate::notify::screen_key(machine, id)
         });
-        crate::notify::viewing(
+        if let Some(thread_id) = crate::notify::viewing(
             window.window_handle().window_id().as_u64(),
             window.is_window_active(),
             on_screen.as_deref(),
-        );
+        ) {
+            crate::pr_watch::seen(&thread_id);
+        }
     }
 
     /// What the window shows changed: the notifier hears it after this update. `set_view` and the Code list landing

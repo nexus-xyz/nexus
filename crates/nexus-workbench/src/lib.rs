@@ -364,6 +364,10 @@ pub trait Host: Send + Sync + 'static {
         self.while_saved_provider_allowed(&mut || {})
     }
 
+    /// Gateway with the app's sign-in, for the bot tools ([`orchestra::bots`]). None, the default: no bot tools.
+    fn bots_gateway(&self) -> Option<nexus_client::Client> {
+        None
+    }
     /// Gateway's session routes, for a subsession that runs on a cloud machine ([`linked::cloud`]). None, the default:
     /// this host starts no cloud subsessions.
     fn cloud_sessions(&self) -> Option<Arc<dyn linked::cloud::CloudSessions>> {
@@ -554,6 +558,8 @@ pub struct Config {
     pub wake_timing: wake::Timing,
     /// This host offers command PTYs through the session's authenticated app tools.
     pub terminal: bool,
+    /// The bot tools ([`orchestra::bots`]): `NEXUS_BOTS`, off by default, the switch Gateway serves bots behind.
+    pub bots: bool,
     /// How many watched commands can wake one session between messages from the person.
     pub watch_notice_limit: WatchNoticeLimit,
     /// Enables signed pairing invitations and native desktop-to-desktop control.
@@ -604,6 +610,7 @@ impl Default for Config {
             orchestra_timing: orchestra::Timing::default(),
             wake_timing: wake::Timing::default(),
             terminal: false,
+            bots: orchestra::bots::enabled_by_env(),
             watch_notice_limit: WatchNoticeLimit::default(),
             remote_pairing_preview: computer::remote_pairing_preview(),
             trigger_port: None,

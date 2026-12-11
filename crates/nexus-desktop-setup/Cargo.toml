@@ -25,7 +25,10 @@ nexus-desktop-models = { path = "../nexus-desktop-models" }
 nexus-desktop-agents = { path = "../nexus-desktop-agents" }
 nexus-pull-requests = { path = "../nexus-pull-requests" }
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
+nexus-client = { path = "../nexus-client", features = ["mcp"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+# Dates in the paying words (`pay_notice.rs`) and the limits' resets (`limit_stop.rs`).
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 log = { version = "=0.4.35", features = ["std"] }
 
 [dev-dependencies]

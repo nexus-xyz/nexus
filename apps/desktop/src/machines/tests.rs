@@ -868,7 +868,7 @@ async fn a_servers_session_reads_its_changes_and_files_there() {
     let machines = machines(&fake);
     machines.sync(&settings(&[("m1", "me@box")]));
     until("connected", || matches!(status(&machines), Status::Connected { .. })).await;
-    let place = crate::side::server::ServerPlace {
+    let place = crate::code_media::server::ServerPlace {
         machines: machines.clone(),
         machine: "m1".into(),
         thread: Some("t1".into()),
@@ -914,7 +914,7 @@ async fn a_servers_session_reads_its_changes_and_files_there() {
         .map(serde_json::from_value::<nexus_workbench::GitState>);
     assert!(matches!(committed, Some(Ok(_))), "{committed:?}");
     // A project there lists its files, and its changes show in its sessions.
-    let project = crate::side::server::ServerPlace {
+    let project = crate::code_media::server::ServerPlace {
         thread: None,
         project: Some("p1".into()),
         ..place
@@ -937,7 +937,7 @@ async fn a_servers_file_previews_there_in_pieces() {
     let machines = machines(&fake);
     machines.sync(&settings(&[("m1", "me@box")]));
     until("connected", || matches!(status(&machines), Status::Connected { .. })).await;
-    let place = crate::side::server::ServerPlace {
+    let place = crate::code_media::server::ServerPlace {
         machines: machines.clone(),
         machine: "m1".into(),
         thread: Some("t1".into()),
@@ -957,7 +957,7 @@ async fn a_servers_file_previews_there_in_pieces() {
     let whole = self::machines(&fake);
     whole.sync(&settings(&[("m1", "me@box")]));
     until("connected", || matches!(status(&whole), Status::Connected { .. })).await;
-    let place = crate::side::server::ServerPlace {
+    let place = crate::code_media::server::ServerPlace {
         machines: whole.clone(),
         ..place
     };

@@ -76,7 +76,8 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   It never calls Gateway, and it cannot import the app.
   It reads and writes the choices it keeps (zoom, theme, language, chat width) through `ui::saved::saved()`.
   The app installs the store behind it (`services/ui_saved.rs`).
-- `src/gateway.rs` and `src/backend.rs`: Gateway calls and the events they send back.
+- `crates/nexus-desktop-gateway` (`crate::gateway` and `crate::backend` in the app): Gateway calls and the events
+  they send back.
 - `crates/nexus-client`: the typed Gateway client. Every `/v1/` path is named here.
 - `src/code.rs` and `src/code_run.rs`: Code sessions.
 - `crates/nexus-desktop-ui/src/motion.rs` and `motion/` next to it: animation helpers (`crate::motion` in the app).

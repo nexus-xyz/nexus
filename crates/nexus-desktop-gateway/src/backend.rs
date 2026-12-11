@@ -1,6 +1,6 @@
 //! What the UI asks of Nexus, as one interface: the workspace and its views hold a [`Backend`], not the Gateway
 //! client itself. Each call starts the work and returns at once; the answer comes back later as a
-//! [`crate::gateway::Event`] on the channel the backend was made with. So the views depend on these calls and those
+//! [`crate::Event`] on the channel the backend was made with. So the views depend on these calls and those
 //! events only, and something other than `nexus-client` over HTTP can stand behind them: a fake that answers from
 //! fixtures in a view's test, or a local engine process later (as Zeron's UI talks to its daemon). The calls are
 //! grouped by the region of the UI that makes them.
@@ -8,7 +8,7 @@
 use crate::dictation::Dictation;
 use serde_json::Value;
 
-use crate::gateway::{Gateway, Verb};
+use crate::{Gateway, Verb};
 
 /// The agent API through a backend, as [`crate::agent::Asks`]: at the base URL the settings name, read at each call
 /// as the Assistant's thread reads it.
@@ -25,7 +25,7 @@ impl crate::agent::Asks for AgentApi {
 pub fn agent_base() -> Option<String> {
     nexus_desktop_core::agent::base_url(
         crate::desktop_settings::load().agents_api_url.as_deref(),
-        &crate::gateway::app_gateway_url(),
+        &crate::app_gateway_url(),
     )
 }
 
@@ -36,13 +36,13 @@ pub struct ExecutionAuthority {
     expected: u64,
 }
 impl ExecutionAuthority {
-    pub(crate) fn from_read(epoch: std::sync::Arc<std::sync::atomic::AtomicU64>, expected: u64) -> Self {
+    pub fn from_read(epoch: std::sync::Arc<std::sync::atomic::AtomicU64>, expected: u64) -> Self {
         Self { epoch, expected }
     }
-    pub(crate) fn current(&self) -> bool {
+    pub fn current(&self) -> bool {
         self.epoch.load(std::sync::atomic::Ordering::SeqCst) == self.expected
     }
-    pub(crate) fn matches(&self, epoch: &std::sync::Arc<std::sync::atomic::AtomicU64>) -> bool {
+    pub fn matches(&self, epoch: &std::sync::Arc<std::sync::atomic::AtomicU64>) -> bool {
         std::sync::Arc::ptr_eq(&self.epoch, epoch) && self.current()
     }
 }
@@ -50,7 +50,8 @@ impl ExecutionAuthority {
 #[derive(Clone)]
 pub enum AccountCredential {
     SignedIn(ExecutionAuthority),
-    #[cfg(test)]
+    /// A view test's account. Only the test constructors make it (`test-support`). The variant itself always
+    /// exists: the app builds with and without that feature in one run, and its matches must agree.
     Fixture,
 }
 
@@ -59,7 +60,7 @@ pub use crate::services::gateway_call::{DetailedRequest, Request};
 pub type SessionClient = std::sync::Arc<dyn Fn() -> Option<nexus_client::Client> + Send + Sync>;
 
 /// A saved-provider child starts or takes input before or after a token change.
-pub(crate) static SESSION_AUTH_TRANSITION: std::sync::RwLock<()> = std::sync::RwLock::new(());
+pub static SESSION_AUTH_TRANSITION: std::sync::RwLock<()> = std::sync::RwLock::new(());
 /// A page query's saved answer and its independent background refresh.
 pub struct Query {
     pub cached: Option<Value>,
@@ -124,9 +125,9 @@ pub trait Backend: Send + Sync {
     fn marker(&self) -> Option<String>;
     /// The live credential generation captured by UI account contexts.
     fn account_credential(&self) -> Option<AccountCredential> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         return Some(AccountCredential::Fixture);
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         None
     }
     /// Share the active sign-in with the session runner, including later sign-outs and token changes.
@@ -145,7 +146,7 @@ pub trait Backend: Send + Sync {
     }
 
     /// Read-only team-session events. Backends without a live transport can omit it.
-    fn session_stream(&self, _thread: &str) -> Option<crate::gateway::team_sessions::SessionStream> {
+    fn session_stream(&self, _thread: &str) -> Option<crate::team_sessions::SessionStream> {
         None
     }
 
@@ -240,7 +241,7 @@ pub trait Backend: Send + Sync {
         url: &str,
     ) -> (
         std::sync::Arc<dyn Backend>,
-        futures::channel::mpsc::UnboundedReceiver<crate::gateway::Event>,
+        futures::channel::mpsc::UnboundedReceiver<crate::Event>,
     );
     /// Mark a newly chosen, signed-out Gateway as resolved before sharing it with any windows.
     fn resolve_signed_out(&self) {}
@@ -250,7 +251,7 @@ pub trait Backend: Send + Sync {
         &self,
     ) -> (
         std::sync::Arc<dyn Backend>,
-        futures::channel::mpsc::UnboundedReceiver<crate::gateway::Event>,
+        futures::channel::mpsc::UnboundedReceiver<crate::Event>,
     );
     /// A dedicated chat execution side bound to the authority at creation. Unlike a UI window, it must
     /// never adopt replacement credentials for queued follow-ups. Refuse stale or foreign Account-read authority.
@@ -259,7 +260,7 @@ pub trait Backend: Send + Sync {
         _authority: &ExecutionAuthority,
     ) -> Option<(
         std::sync::Arc<dyn Backend>,
-        futures::channel::mpsc::UnboundedReceiver<crate::gateway::Event>,
+        futures::channel::mpsc::UnboundedReceiver<crate::Event>,
     )> {
         None
     }
@@ -320,7 +321,7 @@ pub trait Backend: Send + Sync {
         prompt: String,
         model: Option<String>,
         attachments: crate::attachments::Draft,
-        choices: crate::gateway::ChatChoices,
+        choices: crate::ChatChoices,
     );
     /// Stop turn `turn`, if it is still answering.
     fn stop(&self, turn: u64);
@@ -386,7 +387,7 @@ pub trait Backend: Send + Sync {
 
 /// The real backend: Nexus Gateway over HTTP, through `nexus-client`.
 impl Backend for Gateway {
-    fn session_stream(&self, thread: &str) -> Option<crate::gateway::team_sessions::SessionStream> {
+    fn session_stream(&self, thread: &str) -> Option<crate::team_sessions::SessionStream> {
         Some(Gateway::session_stream(self, thread))
     }
     fn skill_catalog(&self) -> Request {
@@ -463,7 +464,7 @@ impl Backend for Gateway {
         url: &str,
     ) -> (
         std::sync::Arc<dyn Backend>,
-        futures::channel::mpsc::UnboundedReceiver<crate::gateway::Event>,
+        futures::channel::mpsc::UnboundedReceiver<crate::Event>,
     ) {
         let (gateway, events) = Gateway::switched(self, url);
         (std::sync::Arc::new(gateway), events)
@@ -475,7 +476,7 @@ impl Backend for Gateway {
         &self,
     ) -> (
         std::sync::Arc<dyn Backend>,
-        futures::channel::mpsc::UnboundedReceiver<crate::gateway::Event>,
+        futures::channel::mpsc::UnboundedReceiver<crate::Event>,
     ) {
         let (gateway, events) = Gateway::window(self);
         (std::sync::Arc::new(gateway), events)
@@ -485,7 +486,7 @@ impl Backend for Gateway {
         authority: &ExecutionAuthority,
     ) -> Option<(
         std::sync::Arc<dyn Backend>,
-        futures::channel::mpsc::UnboundedReceiver<crate::gateway::Event>,
+        futures::channel::mpsc::UnboundedReceiver<crate::Event>,
     )> {
         Gateway::execution_window(self, authority)
             .map(|(gateway, events)| (std::sync::Arc::new(gateway) as std::sync::Arc<dyn Backend>, events))
@@ -560,7 +561,7 @@ impl Backend for Gateway {
         prompt: String,
         model: Option<String>,
         attachments: crate::attachments::Draft,
-        choices: crate::gateway::ChatChoices,
+        choices: crate::ChatChoices,
     ) {
         Gateway::ask(self, turn, session, prompt, model, attachments, choices)
     }

@@ -7,21 +7,21 @@ use futures::{
 use serde_json::Value;
 
 #[derive(Debug)]
-pub(crate) enum News {
+pub enum News {
     Open,
     Event(Value),
     Closed,
     Denied,
 }
 
-pub(crate) struct SessionStream {
+pub struct SessionStream {
     pub events: UnboundedReceiver<News>,
     stop: Option<tokio::task::AbortHandle>,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl SessionStream {
     /// A transport-free stream for the native viewer's asynchronous lifecycle fixtures.
-    pub(crate) fn fixture(events: UnboundedReceiver<News>) -> Self {
+    pub fn fixture(events: UnboundedReceiver<News>) -> Self {
         Self { events, stop: None }
     }
 }
@@ -35,7 +35,7 @@ impl Drop for SessionStream {
 }
 
 impl Gateway {
-    pub(crate) fn session_stream(&self, thread: &str) -> SessionStream {
+    pub fn session_stream(&self, thread: &str) -> SessionStream {
         let client = self.client();
         let path = nexus_client::team::thread_stream(thread);
         let (out, events) = unbounded();
