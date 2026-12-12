@@ -1,5 +1,5 @@
 use super::*;
-use crate::workspace::mic::Field;
+use crate::voice::mic::Field;
 
 impl Workspace {
     pub(in crate::workspace) fn open_side_chat(&self) -> Option<Entity<SideChat>> {
@@ -198,7 +198,7 @@ impl Workspace {
         &self,
         chat: EntityId,
         field: Field,
-    ) -> Option<(SharedString, Option<crate::workspace::mic::NoteLink>)> {
+    ) -> Option<(SharedString, Option<crate::voice::mic::NoteLink>)> {
         let note = self
             .mic_note
             .clone()
@@ -245,7 +245,7 @@ impl Workspace {
             handle.cancel();
         }
         if self.dictation.busy() {
-            self.dictation.mic = crate::workspace::mic::Mic::Idle;
+            self.dictation.mic = crate::voice::mic::Mic::Idle;
         }
         self.mic_note = None;
         self.notify_dictating_side(cx);
