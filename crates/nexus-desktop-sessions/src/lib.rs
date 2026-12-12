@@ -11,6 +11,7 @@ pub mod code;
 pub mod code_media;
 pub mod code_run;
 pub mod editor_choice;
+pub mod machine_source;
 pub mod machines;
 pub mod outside;
 pub mod pr_watch;
@@ -18,6 +19,8 @@ pub mod project_commands;
 pub mod project_host;
 pub mod pull_badge;
 pub mod pull_page;
+pub mod queue_hold;
+pub mod runs;
 pub mod service;
 
 // The app's names for the base and feature crates, so the moved code keeps its paths.
