@@ -3,10 +3,10 @@
 //! (`workspace.rs`).
 use super::*;
 use crate::palette::Palette;
+use crate::voice::mic::Field;
+use crate::voice::mic_view::{disabled_mic, render_mic};
 use crate::workspace::message_editor;
-use crate::workspace::mic::Field;
 use crate::workspace::mic_actions::side_actions;
-use crate::workspace::mic_view::{disabled_mic, render_mic};
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 

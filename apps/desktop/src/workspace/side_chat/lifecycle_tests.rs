@@ -1000,7 +1000,7 @@ fn side_chat_rewrite_of_a_message_that_left_the_queue_stays_before_the_draft(cx:
     chat.read_with(cx, |chat, cx| {
         assert!(chat.rewrite.is_none());
         assert_eq!(chat.input.read(cx).value().as_ref(), "new words\n\nmy draft");
-        assert_eq!(chat.note.as_deref(), Some(crate::workspace::queued_edit::LEFT_QUEUE));
+        assert_eq!(chat.note.as_deref(), Some(crate::models::queued_edit::LEFT_QUEUE));
     });
     assert_eq!(rpc.count("wb_queue_edit"), 0);
 }
@@ -1355,7 +1355,7 @@ fn side_chat_beside_its_session_takes_the_session_file_chips(cx: &mut TestAppCon
 #[gpui_kit::test]
 fn escape_in_a_dictating_side_editor_stops_the_dictation_then_leaves_the_editor(cx: &mut TestAppContext) {
     use crate::code::Block;
-    use crate::workspace::mic::{Field, Mic};
+    use crate::voice::mic::{Field, Mic};
     let _agents = crate::code_run::fixture_agents(vec![]);
     cx.update(gpui_kit::init);
     let rpc = Rpc::default();
