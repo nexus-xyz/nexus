@@ -5777,9 +5777,12 @@ version = "0.1.0"
 dependencies = [
  "gpui-kit",
  "gpui-pre",
+ "log",
  "nexus-desktop-models",
+ "nexus-desktop-services",
  "nexus-desktop-ui",
  "nexus-workbench",
+ "serde_json",
 ]
 
 [[package]]

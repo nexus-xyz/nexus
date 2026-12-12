@@ -5,8 +5,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::{Context, Modifiers, MouseButton, TestAppContext, Window, WindowAppearance, div, px};
 
 use super::{OpenFile, Shown, sent_files};
-use crate::palette::{Palette, ThemeChoice};
-use crate::workspace::attached_files::SentFile;
+use nexus_desktop_models::attached_files::SentFile;
+use nexus_desktop_ui::palette::{Palette, ThemeChoice};
 
 const PATH: &str = "/home/a/.local/share/xyz.nexus.desktop/attachments/t_1/b/1-Proposta_TCC.pdf";
 
