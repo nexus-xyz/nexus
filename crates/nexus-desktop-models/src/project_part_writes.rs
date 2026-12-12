@@ -57,6 +57,10 @@ pub struct PageWrites {
     pub(super) base_task: Option<Task<()>>,
     /// The bases saved here, by the repository's Gateway key (None: cleared), until the project's answer says them.
     pub bases: HashMap<String, Option<String>>,
+    /// The repository being added or removed (`project_repo_edit.rs`), and why the last one did not save.
+    pub repo_change: Option<super::project_repo_edit::RepoChange>,
+    pub(super) repo_task: Option<Task<()>>,
+    pub repos_line: Option<String>,
     /// Why the instructions did not save.
     pub instructions_line: Option<String>,
     instructions_task: Option<Task<()>>,
