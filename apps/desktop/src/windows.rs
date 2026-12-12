@@ -34,7 +34,11 @@ pub(crate) mod agent;
 pub(crate) mod retention;
 #[cfg(test)]
 pub(crate) mod retention_fixtures;
+mod runner_start;
 use retention::{Identity, IdentityEvent, Primary};
+#[cfg(test)]
+pub(crate) use runner_start::test_start;
+pub(crate) use runner_start::{Runner, starting as runner_starting};
 
 // New Window and, on macOS, Help › Send Feedback… (`main.rs`).
 actions!(nexus, [NewWindow, SendFeedback, CheckForUpdates]);
@@ -172,6 +176,8 @@ struct Shell {
     runner: Option<Rc<CodeRunner>>,
     /// Reads the runner's events and hands them to the windows.
     _code_events: Option<Task<()>>,
+    /// Whether the runner's start is in progress on the background executor (`windows/runner_start.rs`).
+    starting: bool,
     /// The panel's window while it is open, and what it keeps between its windows (`panel.rs`).
     panel: Option<Open>,
     panel_state: crate::panel::PanelState,
@@ -203,6 +209,7 @@ pub fn start(
         events: Some(events),
         runner: None,
         _code_events: None,
+        starting: false,
         panel: None,
         panel_state: Default::default(),
     });
@@ -994,52 +1001,29 @@ fn closed(cx: &mut App, id: WindowId) {
     maybe_quit(cx);
 }
 
-/// The Code sessions' runner on `scope` (`<gateway>|<org>`): the one this build holds, or a new one when the store's
-/// lock is free. A new one is handed to every open window, and its events reach them all ([`dispatch`]). Refused while
-/// another app holds the lock.
+/// The Code sessions' runner on `scope` (`<gateway>|<org>`): the one this build holds, or [`Runner::Opening`] while
+/// it starts on the background executor (`windows/runner_start.rs`). The windows get the start's result later: the
+/// runner (`Workspace::adopt_runner`), or the refusal when another app holds the lock (`Workspace::runner_refused`).
+/// With no app shell (some tests), the start runs here and a refusal comes back at once.
 pub fn runner(
     cx: &mut App,
     gateway: &str,
     scope: &str,
     client: crate::backend::SessionClient,
-) -> Result<Rc<CodeRunner>, Refused> {
+) -> Result<Runner, Refused> {
     let local_providers_opt_in = crate::local_providers_opt_in::get(cx).clone();
     if !cx.has_global::<Shell>() {
-        return CodeRunner::start(gateway, scope, client, local_providers_opt_in).map(|(runner, _)| Rc::new(runner));
+        return CodeRunner::start(gateway, scope, client, local_providers_opt_in)
+            .map(|(runner, _)| Runner::Ready(Rc::new(runner)));
     }
     if let Some(runner) = &cx.global::<Shell>().runner {
         runner.set_gateway(gateway, client);
         runner.set_scope(scope);
-        return Ok(runner.clone());
+        return Ok(Runner::Ready(runner.clone()));
     }
-    let (runner, events) = CodeRunner::start(gateway, scope, client, local_providers_opt_in)?;
-    let runner = Rc::new(runner);
-    crate::keep_awake::runner(runner.awake_engine());
-    let reader = cx.spawn(async move |cx| {
-        let mut events = events;
-        while let Some(first) = events.next().await {
-            // A busy agent writes many events at once: each window reads the store once for all that came in.
-            let mut batch = vec![first];
-            while let Ok(more) = events.try_recv() {
-                batch.push(more);
-            }
-            cx.update(|cx| dispatch(batch, cx));
-        }
-    });
-    let shell = cx.global_mut::<Shell>();
-    shell.runner = Some(runner.clone());
-    shell._code_events = Some(reader);
-    // The asking window is being updated now: the others take the runner once it is done.
-    let shared = runner.clone();
-    cx.defer(move |cx| {
-        for (window, workspace) in windows(cx) {
-            let runner = shared.clone();
-            let _ = window.update(cx, |_, window, cx| {
-                workspace.update(cx, |workspace, cx| workspace.adopt_runner(runner, window, cx))
-            });
-        }
-    });
-    Ok(runner)
+    // The store's open can wait for the write lock of another process. So the open never runs on this thread.
+    runner_start::begin(gateway, scope, client, local_providers_opt_in, cx);
+    Ok(Runner::Opening)
 }
 
 /// Give every main window the chosen transparency's background now (`frost::apply`). The panel and the detached

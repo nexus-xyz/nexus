@@ -728,7 +728,10 @@ impl Workspace {
             Some(runner) => runner.set_scope(scope.as_str()),
             None => self.try_run_code(window, cx),
         }
+        // While the runner's start opens the store, the start brings the schema up to date. A second writer here
+        // would only wait for its lock. A refused start does the migration then (`windows/runner_start.rs`).
         if self.runner.is_none()
+            && !crate::windows::runner_starting(cx)
             && let Some(data) = crate::paths::data_dir()
         {
             cx.background_spawn(async move { crate::local_store::migrate(&data) })
@@ -753,7 +756,8 @@ impl Workspace {
         self.refresh_code(cx);
     }
 
-    /// Try the store's lock once, and run the Code sessions here when it is taken.
+    /// Try the store's lock once, and run the Code sessions here when it is taken. With the app shell, the store opens
+    /// on the background executor: this window is read-only (`Owner::Opening`) until it adopts the runner.
     pub(super) fn try_run_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(scope) = self.code_scope.clone() else {
             return;
@@ -763,29 +767,22 @@ impl Workspace {
         if self.byo_entry() && self.local_mode.isolated {
             return;
         }
-        // The runner another window, or a closed one, holds (`windows.rs`), else the store's lock.
-        let (result, started) =
-            match crate::windows::runner(cx, self.gateway.url(), &scope, self.gateway.runner_sign_in()) {
-                Ok(runner) => (Ok(()), Some(runner)),
-                Err(refused) => (Err(refused), None),
-            };
-        self.owner = self.owner.tried(result, std::time::Instant::now());
-        let Some(runner) = started else {
-            // Read only: the agents' models still come from this computer, so the chips name them.
-            if self.code_agents.is_empty() {
-                let agents = crate::code_run::read_agents();
-                cx.spawn(async move |this, cx| {
-                    if let Ok(agents) = agents.await {
-                        let _ = this.update(cx, |this, cx| {
-                            if this.code_agents.is_empty() {
-                                this.code_agents = agents;
-                                cx.notify();
-                            }
-                        });
-                    }
-                })
-                .detach();
+        // The runner another window, or a closed one, holds (`windows.rs`), else a start on the background executor.
+        let started = match crate::windows::runner(cx, self.gateway.url(), &scope, self.gateway.runner_sign_in()) {
+            Ok(crate::windows::Runner::Ready(runner)) => Ok(runner),
+            Ok(crate::windows::Runner::Opening) => {
+                // Read-only until the store opens: the window adopts the runner then (`adopt_runner`).
+                self.owner = self.owner.opening();
+                return;
             }
+            Err(refused) => Err(refused),
+        };
+        self.owner = self.owner.tried(
+            started.as_ref().map(|_| ()).map_err(Clone::clone),
+            std::time::Instant::now(),
+        );
+        let Ok(runner) = started else {
+            self.read_agents_here(cx);
             return;
         };
         self.runner = Some(runner);
@@ -823,7 +820,42 @@ impl Workspace {
         if let Some(scope) = self.code_scope.clone() {
             self.open_code_scope(scope.into(), window, cx);
         }
+        // The new session form asked for this before the runner was here (`open_new_code_form`).
+        self.refresh_auto_route(cx);
+        self.update_code_blocker();
         cx.notify();
+    }
+
+    /// The runner's start on the background executor was refused (`windows/runner_start.rs`): read-only here.
+    pub(crate) fn runner_refused(&mut self, refused: crate::owner::Refused, cx: &mut Context<Self>) {
+        // A window with no Code scope did not ask for the runner. A window opened during the start did, by its scope.
+        if self.runner.is_some() || self.code_scope.is_none() {
+            return;
+        }
+        // A take-over keeps its wait: its next poll tries the lock again (`take_over`).
+        self.owner = self.owner.tried(Err(refused), std::time::Instant::now());
+        self.read_agents_here(cx);
+        self.update_code_blocker();
+        cx.notify();
+    }
+
+    /// Read only: the agents' models still come from this computer, so the chips name them.
+    fn read_agents_here(&mut self, cx: &mut Context<Self>) {
+        if !self.code_agents.is_empty() {
+            return;
+        }
+        let agents = crate::code_run::read_agents();
+        cx.spawn(async move |this, cx| {
+            if let Ok(agents) = agents.await {
+                let _ = this.update(cx, |this, cx| {
+                    if this.code_agents.is_empty() {
+                        this.code_agents = agents;
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     /// Whether this window waits for `event`, a reply to what it asked (`windows::Reach::Waiting`): a session it is
