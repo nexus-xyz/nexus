@@ -79,7 +79,7 @@ pub(super) struct SideChat {
     permissions_collapsed: bool,
     working_since: Option<std::time::Instant>,
     history: history::History,
-    dock_height: super::floating_dock::DockHeight,
+    dock_height: crate::ui::floating_dock::DockHeight,
     models: Vec<Model>,
     model_input: Entity<InputState>,
     models_loading: bool,
@@ -110,7 +110,7 @@ pub(super) struct SideChat {
     /// Wakes the read loop at once, as a send lands.
     wake: Option<futures::channel::mpsc::UnboundedSender<()>>,
     /// Up and Down's walk through what was sent (`keys.rs`).
-    recall: Option<super::prompt_history::Walk>,
+    recall: Option<crate::models::prompt_history::Walk>,
     /// Files are dragged over the window, and a drop attaches them here (`Workspace::show_file_drag`).
     file_drag: bool,
     /// The used-up budget's line for this side chat's payer (`budget.rs`).

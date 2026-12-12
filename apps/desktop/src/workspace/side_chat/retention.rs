@@ -251,7 +251,7 @@ impl SideChat {
         chat.working_since = data.working_since;
         chat.model_input
             .update(cx, |input, cx| input.set_value(data.model, window, cx));
-        chat.dock_height = super::super::floating_dock::DockHeight::from_room(data.dock);
+        chat.dock_height = crate::ui::floating_dock::DockHeight::from_room(data.dock);
         chat.follow_request(window, cx);
         if chat.request == data.request {
             for (index, text) in data.answers {

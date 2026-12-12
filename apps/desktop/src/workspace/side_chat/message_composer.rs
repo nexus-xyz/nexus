@@ -113,7 +113,7 @@ impl SideChat {
                 .rounded(px(8.))
                 .cursor_pointer()
                 .hover(|style| style.bg(p.menu_hover))
-                .child(crate::workspace::glyph(icon, p.icon).size(px(15.)))
+                .child(crate::ui::buttons::glyph(icon, p.icon).size(px(15.)))
                 .child(div().flex_1().child(label))
                 .when_some(keys, |row, keys| {
                     row.child(div().text_size(px(12.)).text_color(p.faint).child(keys))

@@ -1,7 +1,7 @@
 //! The side composer's keys, as the session composer's (`composer.rs`): Up and Down in an empty composer walk back
 //! through what was sent in the side chat (`prompt_history.rs`), and Shift+Enter continues a Markdown list or quote.
 use super::*;
-use crate::workspace::prompt_history::{self, Caret};
+use crate::models::prompt_history::{self, Caret};
 use gpui_kit::component::input::{Enter, MoveDown, MoveUp};
 
 impl SideChat {

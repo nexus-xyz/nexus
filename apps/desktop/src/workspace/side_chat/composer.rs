@@ -3,8 +3,8 @@
 use super::*;
 use crate::agents::agent_maker;
 use crate::palette::Palette;
+use crate::ui::queue_drag::{QueuedDrag, drop_before, grip};
 use crate::workspace::code_dock::{self, effort, menu_box, menu_label, menu_row};
-use crate::workspace::queue_drag::{QueuedDrag, drop_before, grip};
 use crate::workspace::queued_edit::{self, Before, RESTING_OPACITY, can_save, changed};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
@@ -31,7 +31,7 @@ pub(super) struct Rewrite {
     pub saving: bool,
     /// The side thread's queue holds while the rewrite is open (`queue_hold.rs`). Dropped only once the save
     /// answered, so letting go never races the new text.
-    hold: crate::workspace::queue_hold::QueueHold,
+    hold: nexus_desktop_sessions::queue_hold::QueueHold,
 }
 
 /// The person's draft, set aside while the composer holds a rewrite.
@@ -43,7 +43,7 @@ pub(super) struct Mine {
 
 impl Rewrite {
     pub(super) fn new(chat: &SideChat, seq: i64, before: Before, mine: Mine) -> Rewrite {
-        let hold = crate::workspace::queue_hold::QueueHold::new(chat.runs.clone(), chat.summary.id.clone(), seq);
+        let hold = nexus_desktop_sessions::queue_hold::QueueHold::new(chat.runs.clone(), chat.summary.id.clone(), seq);
         Rewrite {
             seq,
             before,
@@ -196,7 +196,7 @@ impl SideChat {
             draft: std::mem::take(&mut self.draft),
         };
         // Its files come back as chips when they are all still on this computer, as the session's.
-        let (body, files) = crate::workspace::attached_files::restorable(&text, std::path::Path::is_file);
+        let (body, files) = crate::models::attached_files::restorable(&text, std::path::Path::is_file);
         let before = Before {
             text: body.clone(),
             files: files.iter().map(|file| file.name.clone()).collect(),

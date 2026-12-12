@@ -2,8 +2,9 @@
 use super::*;
 use crate::motion;
 use crate::palette::Palette;
+use crate::ui::buttons::glyph;
 use crate::workspace::MenuTrigger;
-use crate::workspace::{answer_footer, code_dock, code_view, glyph};
+use crate::workspace::{answer_footer, code_dock, code_view};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, h_flex, v_flex};
@@ -63,7 +64,7 @@ impl SideChat {
                     row.cursor_pointer().hover(|style| code_dock::menu_item_hover(style, p))
                 })
                 .children(icon.map(|icon| {
-                    crate::workspace::glyph(icon, if destructive { p.destructive } else { p.icon }).size(px(16.))
+                    crate::ui::buttons::glyph(icon, if destructive { p.destructive } else { p.icon }).size(px(16.))
                 }))
                 .child(div().flex_1().truncate().child(label))
         };
