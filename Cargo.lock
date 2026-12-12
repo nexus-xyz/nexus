@@ -5772,6 +5772,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-desktop-composer"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "gpui-pre",
+ "nexus-desktop-models",
+ "nexus-desktop-ui",
+ "nexus-workbench",
+]
+
+[[package]]
 name = "nexus-desktop-core"
 version = "0.1.0"
 dependencies = [
@@ -5854,6 +5865,7 @@ dependencies = [
  "nexus-desktop-agents",
  "nexus-desktop-chat-bar",
  "nexus-desktop-command-tray",
+ "nexus-desktop-composer",
  "nexus-desktop-core",
  "nexus-desktop-gateway",
  "nexus-desktop-keep-awake",

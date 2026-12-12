@@ -4,6 +4,7 @@
 use super::glass::FloatingGround;
 use super::{View, Workspace};
 use crate::palette::Palette;
+pub(super) use crate::ui::bounds::{BoundsCell, bounds_probe};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TextSelection;
 use gpui_kit::component::tooltip::Tooltip;
@@ -11,7 +12,7 @@ use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::cite;
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::time::Duration;
 
 /// The toolbar sits over the line the selection ended on: its bottom this far above the anchor, which is 6px under
 /// the release.
@@ -19,7 +20,6 @@ const TOOLBAR_LIFT: f32 = 24.;
 /// About the toolbar's width, so it stays inside the transcript.
 const TOOLBAR_WIDTH: f32 = 248.;
 
-pub(super) type BoundsCell = Rc<Cell<Option<Bounds<Pixels>>>>;
 #[derive(Clone, PartialEq)]
 struct Selection {
     source: EntityId,
@@ -63,14 +63,6 @@ impl CiteState {
             window_size,
         }
     }
-}
-
-/// Canvas reports the painted bounds without adding a second layout participant.
-pub(super) fn bounds_probe(cell: BoundsCell) -> impl IntoElement {
-    canvas(move |bounds, _, _| cell.set(Some(bounds)), |_, _, _, _| {})
-        .absolute()
-        .inset_0()
-        .size_full()
 }
 
 impl Workspace {

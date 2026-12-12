@@ -30,7 +30,7 @@ const ROUNDING: Pixels = px(1.);
 /// The composer's height as it last drew, the height it was laid out at when it drew cached, and the width of its
 /// place as it last drew.
 #[derive(Default)]
-pub(super) struct Sizing {
+pub struct Sizing {
     measured: Cell<Option<Pixels>>,
     cached_at: Cell<Option<Pixels>>,
     width: Cell<Option<Pixels>>,
@@ -43,7 +43,7 @@ impl Sizing {
     ///
     /// Laid out on its own, its height may round a pixel apart from its height in place. Within that, the height it
     /// drew in place stays: taking the other would resize the cached layout, and the two would trade every frame.
-    pub(super) fn measured(&self, height: Pixels) -> bool {
+    pub fn measured(&self, height: Pixels) -> bool {
         match self.cached_at.take() {
             Some(at) if (at - height).abs() <= ROUNDING => false,
             Some(_) => {
@@ -64,27 +64,27 @@ impl Sizing {
 }
 
 /// The composer's view, cached when it did not change (see the module's note).
-pub(super) struct CachedComposer {
+pub struct CachedComposer {
     view: AnyView,
     sizing: Rc<Sizing>,
-    marks: Rc<super::composer_marks::Marks>,
+    marks: Rc<nexus_desktop_ui::composer_marks::Marks>,
 }
 
 impl CachedComposer {
-    pub(super) fn new(view: AnyView, sizing: Rc<Sizing>, marks: Rc<super::composer_marks::Marks>) -> Self {
+    pub fn new(view: AnyView, sizing: Rc<Sizing>, marks: Rc<nexus_desktop_ui::composer_marks::Marks>) -> Self {
         CachedComposer { view, sizing, marks }
     }
 }
 
 /// The composer drawn as a plain child, where it draws its own looping marks (`composer_marks.rs`). It says so as it
 /// lays out, just before the composer draws: a view that only builds it and drops it changes nothing.
-pub(super) struct PlainComposer {
+pub struct PlainComposer {
     view: AnyView,
-    marks: Rc<super::composer_marks::Marks>,
+    marks: Rc<nexus_desktop_ui::composer_marks::Marks>,
 }
 
 impl PlainComposer {
-    pub(super) fn new(view: AnyView, marks: Rc<super::composer_marks::Marks>) -> Self {
+    pub fn new(view: AnyView, marks: Rc<nexus_desktop_ui::composer_marks::Marks>) -> Self {
         PlainComposer { view, marks }
     }
 }
@@ -165,7 +165,7 @@ impl IntoElement for CachedComposer {
 }
 
 /// How a cached composer laid its view out this frame.
-pub(super) enum Laid {
+pub enum Laid {
     /// In its place: cached at a fixed height, or a plain child before it ever drew.
     InPlace(AnyElement),
     /// On its own, at the width it last drew at: its size then.
