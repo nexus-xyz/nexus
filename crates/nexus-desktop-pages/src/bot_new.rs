@@ -23,6 +23,15 @@ pub const AGENTS: [(&str, &str); 2] = [("claude", "Claude Code"), ("codex", "Cod
 
 const WIDTH: f32 = 620.;
 const SHEET: f32 = 300.;
+/// Between the dialog and the Add menu or a trigger sheet, and from them to the window's edges.
+const GAP: f32 = 12.;
+const MARGIN: f32 = 16.;
+
+/// Whether the Add menu and the trigger sheets fit beside the dialog in a window `width` wide. Then the dialog and the
+/// panel center together as one row; else the panel opens over the dialog's right side, so it is never cut off.
+pub fn pop_beside(width: f32) -> bool {
+    width >= WIDTH + GAP + SHEET + 2. * MARGIN
+}
 
 /// This computer's time zone, as an IANA name; UTC when it can't be read.
 pub fn local_timezone() -> String {
@@ -86,6 +95,8 @@ pub struct NewBotForm {
     private: bool,
     triggers: Vec<TriggerDraft>,
     adding: Adding,
+    /// The last frame's [`pop_beside`].
+    beside: bool,
     every: Every,
     event: GithubEvent,
     sheet: SheetFields,
@@ -161,6 +172,7 @@ impl NewBotForm {
             private: false,
             triggers: Vec::new(),
             adding: Adding::None,
+            beside: true,
             every: Every::default(),
             event: GithubEvent::default(),
             sheet,
@@ -410,7 +422,9 @@ impl NewBotForm {
                 .child(ui::two_lines(kind.label(), kind.detail(), palette))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_sheet(kind, window, cx)))
         });
-        side_pop("new-bot-add-menu", palette).p(px(6.)).children(rows)
+        side_pop("new-bot-add-menu", self.beside, palette)
+            .p(px(6.))
+            .children(rows)
     }
 
     fn render_sheet(&self, kind: AddKind, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -471,7 +485,7 @@ impl NewBotForm {
             AddKind::Slack => v_flex().child(ui::field("Channel", ui::input_box(&fields.channel, palette), palette)),
             AddKind::Webhook => v_flex().child(ui::footnote("Its URL and secret show once, after Create.", palette)),
         };
-        side_pop("new-bot-sheet", palette)
+        side_pop("new-bot-sheet", self.beside, palette)
             .p(px(14.))
             .gap(px(12.))
             .child(
@@ -634,15 +648,16 @@ fn field_of(line: &str) -> &'static str {
     }
 }
 
-/// A small floating panel beside the dialog: the Add menu, or a trigger's sheet.
-fn side_pop(id: &'static str, palette: Palette) -> Stateful<Div> {
-    v_flex()
-        .id(id)
-        .occlude()
-        .absolute()
-        .top(px(220.))
-        .left(px(WIDTH + 12.))
-        .w(px(SHEET))
+/// A small floating panel by the dialog: the Add menu, or a trigger's sheet. `beside`: in the row next to the dialog,
+/// 220 px below the dialog's top; else at the same height over the dialog's right side, inside its bounds.
+fn side_pop(id: &'static str, beside: bool, palette: Palette) -> Stateful<Div> {
+    let pop = v_flex().id(id).occlude();
+    let pop = if beside {
+        pop.flex_none().mt(px(220.))
+    } else {
+        pop.absolute().top(px(220.)).right(px(GAP))
+    };
+    pop.w(px(SHEET))
         .rounded(px(12.))
         .floating_ground(12., palette.pop, false, &palette)
         .shadow(palette.pop_shadow(palette.border))
@@ -650,8 +665,9 @@ fn side_pop(id: &'static str, palette: Palette) -> Stateful<Div> {
 }
 
 impl Render for NewBotForm {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
+        self.beside = pop_beside(f32::from(window.viewport_size().width));
         let creating = self.bots.read(cx).creating().clone();
         let busy = self.sent && creating == WriteState::Sending;
         // A failure from Gateway (a taken name, an outage) sits over the footer.
@@ -716,7 +732,7 @@ impl Render for NewBotForm {
             .occlude()
             .relative()
             .w(px(WIDTH))
-            .max_h(relative(0.9))
+            .max_h_full()
             .rounded(px(14.))
             .floating_ground(14., palette.pop, false, &palette)
             .shadow(palette.pop_shadow(palette.border))
@@ -748,17 +764,26 @@ impl Render for NewBotForm {
             .when_some(failed, |dialog, line| {
                 dialog.child(div().px(px(18.)).pb(px(8.)).child(ui::error_line(line, palette)))
             })
-            .child(foot)
-            .when(self.adding == Adding::Menu, |dialog| {
-                dialog.child(self.render_menu(palette, cx))
-            })
-            .when_some(
-                match self.adding {
-                    Adding::Sheet(kind) => Some(kind),
-                    _ => None,
-                },
-                |dialog, kind| dialog.child(self.render_sheet(kind, palette, cx)),
-            );
+            .child(foot);
+        let pop = match self.adding {
+            Adding::Menu => Some(self.render_menu(palette, cx).into_any_element()),
+            Adding::Sheet(kind) => Some(self.render_sheet(kind, palette, cx).into_any_element()),
+            Adding::None => None,
+        };
+        // Beside: the dialog and the panel center together, so neither runs past the window. Narrow: over the dialog.
+        let (dialog, beside) = match pop {
+            Some(pop) if self.beside => (dialog, Some(pop)),
+            Some(pop) => (dialog.child(pop), None),
+            None => (dialog, None),
+        };
+        // The row holds the height the dialog may take (a definite height, so the dialog's `max_h_full` resolves and
+        // its body scrolls). It catches no clicks itself: one beside the dialog still reaches the scrim and closes.
+        let row = h_flex()
+            .h(relative(0.9))
+            .items_start()
+            .gap(px(GAP))
+            .child(dialog)
+            .children(beside);
         div()
             .id("new-bot-overlay")
             .absolute()
@@ -772,6 +797,22 @@ impl Render for NewBotForm {
             .justify_center()
             .pt(px(56.))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close(cx)))
-            .child(dialog)
+            .child(row)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The e2e run found the Add menu cut off at a 1280 px window: it hung past the dialog's centered edge.
+    // The std attribute by path: `gpui_kit::*` brings GPUI's own `test` into scope.
+    #[::core::prelude::v1::test]
+    fn the_panel_goes_beside_only_when_both_fit() {
+        let need = WIDTH + GAP + SHEET + 2. * MARGIN;
+        assert!(pop_beside(1280.));
+        assert!(pop_beside(need));
+        assert!(!pop_beside(need - 1.));
+        assert!(!pop_beside(800.));
     }
 }
