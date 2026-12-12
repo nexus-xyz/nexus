@@ -68,6 +68,11 @@ pub fn default_label(runs: Option<&str>) -> String {
     }
 }
 
+/// Claude Code's own "Default (recommended)" entry: the picker's "Default" row already stands for it.
+pub fn is_default_entry(model: &nexus_workbench::agent_models::Model) -> bool {
+    model.id == "default"
+}
+
 /// The model id of the Auto row: Gateway's router picks the model when the session starts, the person's plan first.
 pub const AUTO: &str = "auto";
 
