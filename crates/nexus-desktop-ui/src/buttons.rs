@@ -1,6 +1,7 @@
 //! The page buttons and their parts: the control height, the focus ring, the soft lift and the three button kinds
 //! (filled, secondary, quiet). Settings, the command tray and every other page draw their buttons with these.
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
@@ -148,4 +149,19 @@ pub fn write_button(
         })
         .tooltip(move |window, cx| Tooltip::new(reason.unwrap_or(TITLE)).build(window, cx))
         .child(if drafting { BUSY } else { LABEL })
+}
+
+/// A 22 px square ✕ or pencil on a dock row, as the queue's rows and the queued-edit head draw it.
+pub fn small_icon_button(id: impl Into<ElementId>, icon: Lucide, palette: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(22.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|style| style.bg(palette.hover))
+        .child(Icon::new(icon).size(px(13.)).text_color(palette.muted))
 }
