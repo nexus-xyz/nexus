@@ -7,6 +7,7 @@
 #![allow(clippy::manual_split_once, clippy::unnecessary_sort_by)]
 
 pub mod agent;
+pub mod attached_files;
 pub mod bots;
 pub mod bots_rows;
 pub mod code_blocks;
@@ -29,5 +30,6 @@ pub mod project_repo_edit;
 pub mod project_store;
 pub mod project_writes;
 pub mod projects_mode;
+pub mod prompt_history;
 pub mod subagent_rows;
 pub mod voice_summary;
