@@ -1,10 +1,10 @@
 //! The side chat reads the window only through its host: a fake host drives it with no workspace.
-use super::super::{SideChat, SideEvent};
+use crate::{SideChat, SideEvent};
 use super::SideHost;
 use crate::code::CodeSession;
 use crate::gateway::account::AccountGateway;
-use crate::voice::mic::{Field, NoteLink};
-use crate::voice::mic_view::{MicActions, MicLook};
+use nexus_desktop_voice::mic::{Field, NoteLink};
+use nexus_desktop_voice::mic_view::{MicActions, MicLook};
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::{App, Entity, EntityId, SharedString, TestAppContext, WeakEntity};
 use nexus_desktop_sessions::runs::Runs;

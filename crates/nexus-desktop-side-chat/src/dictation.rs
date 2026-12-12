@@ -3,9 +3,9 @@
 //! (`workspace.rs`).
 use super::*;
 use crate::palette::Palette;
-use crate::voice::mic::Field;
-use crate::voice::mic_view::{disabled_mic, render_mic};
-use crate::workspace::message_editor;
+use nexus_desktop_voice::mic::Field;
+use nexus_desktop_voice::mic_view::{disabled_mic, render_mic};
+use nexus_desktop_composer::message_editor;
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 

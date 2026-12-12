@@ -119,7 +119,7 @@ impl Workspace {
         let workspace = cx.weak_entity();
         chat.update(cx, |chat, _| {
             chat.authority(guard);
-            chat.bind_workspace(workspace);
+            chat.bind_host(std::rc::Rc::new(workspace));
         });
         let closing = side_id.clone();
         let subscription = cx.subscribe_in(&chat, window, move |this, chat, event: &SideEvent, window, cx| {
