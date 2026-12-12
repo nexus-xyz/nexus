@@ -184,7 +184,7 @@ mod limit_line;
 mod link_menu;
 mod logo;
 mod machine_retry;
-mod machine_source;
+use nexus_desktop_sessions::machine_source;
 mod measure_send;
 mod menu_side;
 mod message_actions;
