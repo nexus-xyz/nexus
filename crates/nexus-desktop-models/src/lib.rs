@@ -26,6 +26,7 @@ pub mod project_part_writes;
 pub mod project_parts;
 pub mod project_parts_parse;
 pub mod project_repo_base;
+pub mod project_repo_edit;
 pub mod project_store;
 pub mod project_writes;
 pub mod projects_mode;

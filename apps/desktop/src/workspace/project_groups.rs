@@ -407,6 +407,13 @@ impl Groups {
         self.gateway_links.insert(local.to_string(), gateway.to_string());
     }
 
+    /// Make `local` Gateway project `gateway`'s one copy here: any other folder put in it before leaves it.
+    pub fn replace_gateway_link(&mut self, local: &str, gateway: &str) {
+        self.gateway_links
+            .retain(|other, linked| linked != gateway || other == local);
+        self.set_gateway_link(local, gateway);
+    }
+
     /// Whether account `scope` dismissed the offer to import this computer's projects.
     pub fn import_dismissed(&self, scope: &str) -> bool {
         self.import_dismissed.contains(scope)

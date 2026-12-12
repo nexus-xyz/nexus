@@ -136,6 +136,11 @@ impl ProjectStore {
         self.list.as_ref()?.projects.iter().find(|project| project.id == id)
     }
 
+    /// A listed project by id, to change it after a write (`project_repo_edit.rs`).
+    pub(super) fn listed_project_mut(&mut self, id: &str) -> Option<&mut ProjectSummary> {
+        self.list.as_mut()?.projects.iter_mut().find(|project| project.id == id)
+    }
+
     /// The name a project shows: the one being saved, else the Gateway's.
     fn name_of(&self, project: &ProjectSummary) -> String {
         self.renames

@@ -314,7 +314,7 @@ impl ComposerFrame {
 /// its host. It names no host type: the host is any entity, and `draw` reads it.
 pub(super) struct ComposerView {
     /// Draws the composer from its host's data, or nothing once the host is gone.
-    draw: Box<dyn Fn(&mut Window, &mut App) -> Option<AnyElement>>,
+    draw: DrawComposer,
     /// Its height as it last drew (`composer_cache.rs`).
     sizing: Rc<super::composer_cache::Sizing>,
     /// Where it left its looping marks, when the chat's dock paints them (`composer_marks.rs`).
@@ -324,6 +324,9 @@ pub(super) struct ComposerView {
     /// it.
     _host_changed: Subscription,
 }
+
+/// How a composer view draws its contents from its host: `None` once the host is gone.
+type DrawComposer = Box<dyn Fn(&mut Window, &mut App) -> Option<AnyElement>>;
 
 impl ComposerView {
     /// The composer drawn by `draw` on `host`, again whenever `host` or `state` changes.
