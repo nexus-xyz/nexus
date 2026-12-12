@@ -65,6 +65,8 @@ gpui-pre = { version = "=0.3.11", features = ["test-support"] }
 # A server shell over an in-memory host (`terminal/server_shell_tests.rs`).
 nexus-remote = { path = "../nexus-remote" }
 
+# The activity pill's window grows and shrinks with AppKit's animation (`browser/activity/placement.rs`).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.3"
-objc2-app-kit = { version = "0.3.2", features = ["NSAnimationContext", "NSView"] }
+objc2-app-kit = { version = "0.3.2", features = ["NSAnimation", "NSAnimationContext", "NSResponder", "NSView", "NSWindow"] }
+raw-window-handle = "0.6"
