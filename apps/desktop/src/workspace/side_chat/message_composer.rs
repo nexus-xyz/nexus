@@ -339,15 +339,15 @@ impl SideChat {
         let rewriting = self.rewrite.is_some();
         let saving = self.rewrite.as_ref().is_some_and(|edit| edit.saving);
         let save_enabled =
-            crate::workspace::queued_edit::can_save(&self.input.read(cx).value(), self.draft.all().count(), 0, saving);
-        let mut save = Some(crate::workspace::queued_edit::save_pill(
+            crate::models::queued_edit::can_save(&self.input.read(cx).value(), self.draft.all().count(), 0, saving);
+        let mut save = Some(crate::ui::queued_edit::save_pill(
             "side-queued-save",
             save_enabled,
             saving,
             p,
             cx.listener(|this, _, window, cx| this.save_rewrite(window, cx)),
         ));
-        let head = crate::workspace::queued_edit::edit_head(
+        let head = crate::ui::queued_edit::edit_head(
             "side-queued-edit",
             !minimal,
             p,

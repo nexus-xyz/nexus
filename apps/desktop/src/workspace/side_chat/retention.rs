@@ -269,7 +269,7 @@ impl SideChat {
                 draft: std::mem::take(&mut chat.draft),
             };
             chat.input.update(cx, |input, cx| input.set_value(edited, window, cx));
-            let before = crate::workspace::queued_edit::Before {
+            let before = crate::models::queued_edit::Before {
                 text: from,
                 files: vec![],
             };

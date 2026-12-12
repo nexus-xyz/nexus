@@ -1000,7 +1000,7 @@ fn side_chat_rewrite_of_a_message_that_left_the_queue_stays_before_the_draft(cx:
     chat.read_with(cx, |chat, cx| {
         assert!(chat.rewrite.is_none());
         assert_eq!(chat.input.read(cx).value().as_ref(), "new words\n\nmy draft");
-        assert_eq!(chat.note.as_deref(), Some(crate::workspace::queued_edit::LEFT_QUEUE));
+        assert_eq!(chat.note.as_deref(), Some(crate::models::queued_edit::LEFT_QUEUE));
     });
     assert_eq!(rpc.count("wb_queue_edit"), 0);
 }
