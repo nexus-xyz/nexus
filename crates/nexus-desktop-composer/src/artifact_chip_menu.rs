@@ -17,47 +17,47 @@ use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Entity, SharedString, Window, div, px};
 
-use super::sent_files::{Shown, set_shown};
-use crate::artifact_refs::ArtifactRef;
-use crate::i18n::tr;
-use crate::library::{Action, Row};
-use crate::motion;
-use crate::palette::Palette;
+use crate::sent_files::{Shown, set_shown};
+use nexus_desktop_services::artifact_refs::ArtifactRef;
+use nexus_desktop_services::library::{Action, Row};
+use nexus_desktop_ui::i18n::tr;
+use nexus_desktop_ui::motion;
+use nexus_desktop_ui::palette::Palette;
 
 /// Opens an artifact beside the chat, at the version it was added at.
-pub(super) type OpenArtifact = Rc<dyn Fn(ArtifactRef, &mut Window, &mut App)>;
+pub type OpenArtifact = Rc<dyn Fn(ArtifactRef, &mut Window, &mut App)>;
 
 /// Builds a chip's menu for its artifact. It runs when the menu opens, never while the chip draws.
-pub(super) type BuildMenu = Rc<dyn Fn(PopupMenu, &ArtifactRef, &mut Window, &mut App) -> PopupMenu>;
+pub type BuildMenu = Rc<dyn Fn(PopupMenu, &ArtifactRef, &mut Window, &mut App) -> PopupMenu>;
 
 /// The ⋯'s side: the chip is 26 high, so it fits inside the ring with 3 px to spare.
-pub(super) const MORE: f32 = 18.;
+pub const MORE: f32 = 18.;
 
 /// What a chip does with its artifact. The composer's chip only opens it (its ✕ removes it); a sent message's chip
 /// also has the ⋯ menu.
 #[derive(Clone)]
-pub(super) struct ArtifactActions {
+pub struct ArtifactActions {
     pub open: OpenArtifact,
     pub menu: Option<ChipMenu>,
 }
 
 /// A sent chip's menu, and what the pointer resting on the chip does first.
 #[derive(Clone)]
-pub(super) struct ChipMenu {
+pub struct ChipMenu {
     pub build: BuildMenu,
     /// Reads the Library when it has not been read, so the menu has the Artifact's rows when it opens.
     pub warm: Rc<dyn Fn(&mut App)>,
 }
 
 impl ArtifactActions {
-    pub(super) fn open_only(open: OpenArtifact) -> Self {
+    pub fn open_only(open: OpenArtifact) -> Self {
         Self { open, menu: None }
     }
 }
 
 /// The Library's actions a chip's menu lists for `row`, after its own Open in Workbench: what the row allows, less
 /// Open (the chip's row opens the attached version) and what ends access, in their groups' order.
-pub(super) fn chip_actions(row: &Row, admin: bool) -> Vec<Action> {
+pub fn chip_actions(row: &Row, admin: bool) -> Vec<Action> {
     const SKIP: [Action; 3] = [Action::Open, Action::Revoke, Action::Delete];
     let mut actions: Vec<Action> = row
         .actions(admin)
@@ -70,7 +70,7 @@ pub(super) fn chip_actions(row: &Row, admin: bool) -> Vec<Action> {
 
 /// A sent message's Artifact chip, with its ⋯. `chip` draws the chip around the slot it is given.
 #[derive(IntoElement)]
-pub(super) struct SentArtifactChip {
+pub struct SentArtifactChip {
     pub key: SharedString,
     pub reference: Arc<ArtifactRef>,
     pub palette: Palette,
@@ -120,7 +120,7 @@ fn version_slot(
         .ghost()
         .w(px(MORE))
         .h(px(MORE))
-        .rounded(px(crate::tokens::radius::INLINE))
+        .rounded(px(nexus_desktop_ui::tokens::radius::INLINE))
         .accessibility_label(label.clone())
         .tooltip(label)
         .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |popup, window, cx| {
