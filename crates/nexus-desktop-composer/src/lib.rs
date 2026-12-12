@@ -4,6 +4,7 @@
 
 pub mod cache;
 mod frame;
+pub mod menu;
 pub mod picker;
 pub mod strip;
 
