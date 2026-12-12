@@ -2,7 +2,7 @@
 use crate::machines::Machines;
 use std::sync::Arc;
 
-pub(super) struct MachineSource {
+pub struct MachineSource {
     pub machines: Arc<Machines>,
     pub restore_sign_in: bool,
 }
@@ -13,7 +13,8 @@ impl MachineSource {
             restore_sign_in: true,
         }
     }
-    #[cfg(test)]
+    /// For the app's tests: a registry that panics on any remote connect, and no saved sign-in.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn isolated() -> Self {
         Self {
             machines: Machines::new(
