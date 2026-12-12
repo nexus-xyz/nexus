@@ -3,7 +3,22 @@ use nexus_workbench::agent_models::Model;
 use nexus_workbench::event::{Effort, SessionAgent, Via};
 use nexus_workbench::harness::harness;
 
-use super::{EFFORTS, raw_id};
+/// The reasoning levels (`contract.ts`'s `EFFORTS`), without the model's default.
+pub const EFFORTS: [(Effort, &str); 8] = [
+    (Effort::Disabled, "None"),
+    (Effort::Minimal, "Minimal"),
+    (Effort::Low, "Low"),
+    (Effort::Medium, "Medium"),
+    (Effort::High, "High"),
+    (Effort::Xhigh, "XHigh"),
+    (Effort::Max, "Max"),
+    (Effort::Ultra, "Ultra"),
+];
+
+/// A model id without its maker's prefix (`anthropic/claude-opus-5-5` as `claude-opus-5-5`).
+pub fn raw_id(id: &str) -> &str {
+    id.rsplit('/').next().unwrap_or(id)
+}
 
 /// The catalog's entry for `selected`, by its id or the id it resolves to. For None, the Default entry, else the first:
 /// Codex has no Default entry, and the composer names its first model.
@@ -24,7 +39,7 @@ fn entry<'a>(models: &'a [Model], selected: Option<&str>) -> Option<&'a Model> {
             }),
         None => models
             .iter()
-            .find(|model| crate::code::is_default_entry(model))
+            .find(|model| crate::code_picker::is_default_entry(model))
             .or_else(|| models.first()),
     }
 }
@@ -32,7 +47,7 @@ fn entry<'a>(models: &'a [Model], selected: Option<&str>) -> Option<&'a Model> {
 /// Whether `selected` (None: what Default runs) has a fast speed in a session of `agent` paid `via`
 /// (`driver::fast_allowed`). Claude Code reports no speeds, so its fast models are a list (`claude::supports_fast`);
 /// Codex reports a `priority` tier per model.
-pub(in crate::workspace) fn has_fast(agent: SessionAgent, via: Via, models: &[Model], selected: Option<&str>) -> bool {
+pub fn has_fast(agent: SessionAgent, via: Via, models: &[Model], selected: Option<&str>) -> bool {
     if !nexus_workbench::driver::fast_allowed(agent, via) {
         return false;
     }
@@ -46,11 +61,7 @@ pub(in crate::workspace) fn has_fast(agent: SessionAgent, via: Via, models: &[Mo
     }
 }
 
-pub(in crate::workspace) fn options(
-    agent: SessionAgent,
-    models: &[Model],
-    selected: Option<&str>,
-) -> Vec<(Effort, &'static str)> {
+pub fn options(agent: SessionAgent, models: &[Model], selected: Option<&str>) -> Vec<(Effort, &'static str)> {
     if selected.is_some_and(is_auto) || !harness(agent).session_features().effort_selection {
         return Vec::new();
     }
@@ -65,18 +76,18 @@ pub(in crate::workspace) fn options(
         .collect()
 }
 
-pub(in crate::workspace) fn is_auto(model: &str) -> bool {
-    matches!(model, super::super::code_picker::AUTO | crate::model::AUTO)
+pub fn is_auto(model: &str) -> bool {
+    matches!(model, crate::code_picker::AUTO | nexus_desktop_services::model::AUTO)
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::workspace) enum ModelEffort {
+pub enum ModelEffort {
     Unlinked(Option<Effort>),
     Linked(Option<Effort>),
 }
 
 impl ModelEffort {
-    pub(in crate::workspace) fn for_session(parent: Option<&str>, shown: Option<Effort>) -> Self {
+    pub fn for_session(parent: Option<&str>, shown: Option<Effort>) -> Self {
         if parent.is_some() {
             Self::Linked(shown)
         } else {
@@ -87,7 +98,7 @@ impl ModelEffort {
 
 /// Keep a supported level or use Default. For a linked session with an explicit level, prefer the highest
 /// supported level at or below it. If all listed levels are higher, let Workbench check the lowest one.
-pub(in crate::workspace) fn effort_after_model_change(
+pub fn effort_after_model_change(
     agent: SessionAgent,
     models: &[Model],
     model: Option<&str>,
@@ -111,13 +122,13 @@ pub(in crate::workspace) fn effort_after_model_change(
         .or_else(|| options.into_iter().map(|(level, _)| level).min())
 }
 
-pub(in crate::workspace) struct EffortState {
+pub struct EffortState {
     pub confirmed: Option<Effort>,
     pub shown: Option<Effort>,
 }
 
 /// Reapply explicit levels after selecting the model. Reset if either the saved or the pending choice is explicit.
-pub(in crate::workspace) fn model_effort_update(next: Option<Effort>, current: EffortState) -> Option<Option<Effort>> {
+pub fn model_effort_update(next: Option<Effort>, current: EffortState) -> Option<Option<Effort>> {
     (next.is_some() || current.confirmed.is_some() || current.shown.is_some()).then_some(next)
 }
 
