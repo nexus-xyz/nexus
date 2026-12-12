@@ -14,6 +14,7 @@ pub mod message_editor;
 pub mod picker;
 pub mod sent_files;
 pub mod strip;
+pub mod tool_rows;
 
 pub use frame::{ComposerEvent, ComposerFrame, ComposerLayout, ComposerState, ComposerView};
 
