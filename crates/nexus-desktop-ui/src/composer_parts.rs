@@ -357,3 +357,50 @@ pub fn composer_note_line(note: SharedString, link: Option<impl IntoElement>, pa
         .child(crate::message_text::MessageText::new("composer-note", note))
         .children(link)
 }
+
+/// `.composer-drop`: what a drop does, over a composer's box while files are dragged over the window, and what it
+/// takes ([`drop_hint`]). It fades in (`motion::fade_in`). The session's and the side chat's composers draw the same one.
+pub fn drop_overlay(label: impl Into<SharedString>, hint: SharedString, palette: Palette) -> impl IntoElement {
+    let overlay = v_flex()
+        .absolute()
+        .inset_0()
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(palette.foreground)
+        .bg(palette.raised.opacity(0.92))
+        .items_center()
+        .justify_center()
+        .gap(px(2.))
+        .child(
+            div()
+                .text_size(px(13.5))
+                .text_color(palette.foreground)
+                .child(label.into()),
+        )
+        .child(div().text_size(px(12.)).text_color(palette.muted).child(hint));
+    crate::motion::fade_in(overlay, "composer-drop")
+}
+
+/// A button that comes and goes in a composer's toolbar (Stop, Queue, Send): it opens and closes in width
+/// (`motion::reveal_width`), so Stop slides in where Send slides out. While it leaves it takes no clicks.
+pub fn toolbar_slot(id: &'static str, shown: bool, button: impl IntoElement) -> impl IntoElement {
+    let button = if shown {
+        button.into_any_element()
+    } else {
+        div()
+            .relative()
+            .child(button)
+            .child(div().id("leaving").absolute().inset_0().occlude())
+            .into_any_element()
+    };
+    crate::motion::reveal_width(id, shown, Some(button))
+}
+
+/// Cmd+Enter: the keys that send a Code session's message into its running turn (and a chat's next message now).
+pub fn queue_keys() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌘↩"
+    } else {
+        "Ctrl+Enter"
+    }
+}
