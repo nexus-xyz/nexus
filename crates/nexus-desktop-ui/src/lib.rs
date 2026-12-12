@@ -6,6 +6,7 @@ pub mod art_glass;
 pub mod assets;
 pub mod bounds;
 pub mod buttons;
+pub mod card_buttons;
 pub mod card_edge;
 pub mod chat_width;
 pub mod code_block;
