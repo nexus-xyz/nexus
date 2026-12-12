@@ -35,6 +35,7 @@ use crate::code::{Block, CodeSession, Todo, TodoStatus};
 use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
+pub(super) use crate::ui::menu::menu_layer;
 
 #[path = "effort.rs"]
 pub(super) mod effort;
@@ -2757,26 +2758,6 @@ pub(super) fn mode_menu(
 /// A hairline between a menu's groups.
 pub(super) fn menu_divider(palette: Palette) -> Div {
     div().mx(px(6.)).my(px(4.)).h(px(1.)).bg(palette.border)
-}
-
-/// A menu, above everything, from its button: its bottom 8px over the button's top.
-pub(super) fn menu_layer(menu: AnyElement, anchor: Anchor) -> impl IntoElement {
-    let corner = div().absolute().top_0();
-    let corner = if anchor == Anchor::BottomRight {
-        corner.right_0()
-    } else {
-        corner.left_0()
-    };
-    corner.child(
-        deferred(
-            anchored()
-                .anchor(anchor)
-                .offset(point(px(0.), px(-8.)))
-                .snap_to_window_with_margin(px(12.))
-                .child(menu),
-        )
-        .with_priority(1),
-    )
 }
 
 /// A menu's box (`.wb-pop`). A click outside closes it.

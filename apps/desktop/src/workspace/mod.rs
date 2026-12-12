@@ -195,7 +195,7 @@ pub(crate) use crate::ui::message_text;
 mod message_versions;
 mod mic;
 mod mic_actions;
-mod mic_view;
+use crate::voice::mic_view;
 mod minimap;
 mod missing_agents;
 mod model_menu;
