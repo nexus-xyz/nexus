@@ -1,9 +1,9 @@
 //! Side-chat settings and queue rewrites stay scoped to the side thread. Their menus and queued chips are the session
 //! composer's (`code_dock.rs`).
 use super::*;
+use crate::agents::agent_maker;
 use crate::palette::Palette;
 use crate::workspace::code_dock::{self, effort, menu_box, menu_label, menu_row};
-use crate::workspace::model_menu::harness_mark;
 use crate::workspace::queue_drag::{QueuedDrag, drop_before, grip};
 use crate::workspace::queued_edit::{self, Before, RESTING_OPACITY, can_save, changed};
 use gpui_kit::assets::IconName as Lucide;
@@ -381,7 +381,7 @@ impl SideChat {
                     "Default".into(),
                     None,
                     selected.is_none(),
-                    Some(harness_mark(agent)),
+                    Some(agent_maker(agent)),
                     p,
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.pick_model(None, window, cx))),
@@ -393,7 +393,7 @@ impl SideChat {
                     model.name.clone().into(),
                     None,
                     selected == Some(id.as_str()),
-                    Some(harness_mark(agent)),
+                    Some(agent_maker(agent)),
                     p,
                 )
                 .on_click(cx.listener(move |this, _, window, cx| this.pick_model(Some(&id), window, cx)))

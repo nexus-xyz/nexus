@@ -34,6 +34,7 @@ pub(super) use super::project_menu::ProjectPick;
 use super::project_menu::{Badge, pick_row};
 use super::usage_meter::{PlanRead, composer_plan_source, unreported_plan_note};
 use super::{Auth, Place, View, Workspace, glyph};
+pub(super) use crate::agents::agent_maker;
 use crate::code_run::{AgentAccess, NewSession, Payer};
 use crate::i18n::tr;
 use crate::motion::{self, TweenExt as _};
@@ -4453,11 +4454,6 @@ pub(super) fn plan_only(agent: SessionAgent) -> bool {
         && nexus_workbench::cloud_agent::cloud_agent(agent)
             .refused(Via::Nexus)
             .is_some()
-}
-
-/// Which brand mark stands for an agent.
-pub(super) fn agent_maker(agent: SessionAgent) -> &'static str {
-    crate::agents::ui(agent).brand_slug()
 }
 
 /// The usage gauge's parts (`Workspace::usage_parts`): the donut (or the Gateway's gauge), the 5-hour number, and the

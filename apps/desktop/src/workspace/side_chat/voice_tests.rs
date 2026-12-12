@@ -57,7 +57,7 @@ type Calls = Arc<Mutex<Vec<(&'static str, Value, oneshot::Sender<Result<Value, S
 fn recording(calls: &Calls) -> Runs {
     let calls = calls.clone();
     Runs::deferred_source(
-        crate::workspace::runs::Source::Machine("machine".into()),
+        nexus_desktop_sessions::runs::Source::Machine("machine".into()),
         Arc::new(move |name, args| {
             let (answer, read) = oneshot::channel();
             calls.lock().unwrap().push((name, args, answer));

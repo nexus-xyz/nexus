@@ -236,9 +236,9 @@ impl SideChat {
     ) {
         // A spoken turn hears that it did not go (`voice.rs`).
         self.voice_unsent(cx);
-        self.draft = super::super::uploads::ahead(draft, std::mem::take(&mut self.draft));
+        self.draft = crate::services::put_back::ahead(draft, std::mem::take(&mut self.draft));
         let typed = self.input.read(cx).value().to_string();
-        if let Some(value) = super::super::uploads::restored(&text, &typed) {
+        if let Some(value) = crate::services::put_back::restored(&text, &typed) {
             self.input.update(cx, |input, cx| input.set_value(value, window, cx));
         }
         if error == CANCELLED {

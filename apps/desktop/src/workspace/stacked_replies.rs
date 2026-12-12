@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use super::cite_selection::{BoundsCell, bounds_probe};
 use super::glass::FloatingGround;
 use super::{View, Workspace};
-pub(super) use crate::models::stacked_replies::{Reply, chip_label, message, segments};
+pub(super) use crate::models::stacked_replies::{Reply, chip_fill, chip_label, message, segments};
 use crate::palette::Palette;
 
 /// The reply box open over a passage: its session, the passage, and where it opened.
@@ -89,12 +89,6 @@ impl Replies {
         self.hovered = None;
         self.editing = None;
     }
-}
-
-/// A chip's fill: the person's own messages' (`bubble`), so a stacked reply reads as their words, apart from the
-/// composer's raised box in both themes. The hover fill read as the composer's own (#232325 on #212123 in dark).
-pub(super) fn chip_fill(palette: Palette) -> Hsla {
-    palette.bubble
 }
 
 impl Workspace {

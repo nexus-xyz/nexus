@@ -1,12 +1,12 @@
 //! A long side chat lays out only the rows near the screen, and keeps its place across a primary close and reopen.
 use super::SideChat;
 use crate::code::Block;
-use crate::workspace::runs::Runs;
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::{
     AppContext, Context, Entity, IntoElement, ListOffset, ParentElement, Render, Styled, TestAppContext,
     VisualTestContext, Window, div, px,
 };
+use nexus_desktop_sessions::runs::Runs;
 use nexus_workbench::event::{StoredEvent, ThreadSummary, TurnStatus, WbEvent};
 
 const TURNS: usize = 120;

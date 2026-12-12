@@ -3,8 +3,8 @@
 //! the composer as a chip, and more can stack. The next send goes once: each passage quoted, its reply under it, then
 //! what the composer holds (`stacked_replies::message`). The person's bubble draws the quotes with a bar.
 use super::*;
+use crate::models::stacked_replies::{self, Reply};
 use crate::workspace::cite_selection::BoundsCell;
-use crate::workspace::stacked_replies::{self, Reply};
 use gpui_kit::base::TextSelection;
 use nexus_workbench::cite;
 

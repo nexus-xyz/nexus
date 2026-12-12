@@ -167,7 +167,7 @@ impl SideChat {
         let p = self
             .scroll
             .palette
-            .unwrap_or_else(|| Palette::for_choice(super::super::settings_view::saved_theme(), window.appearance()));
+            .unwrap_or_else(|| Palette::for_choice(crate::palette::ThemeChoice::saved(), window.appearance()));
         let row = div().w_full().px(px(16.)).when(ix == 0, |row| row.pt(px(20.)));
         if let Some(Row { place, version, .. }) = self.scroll.places.get(ix).filter(|_| ix < self.blocks.len()) {
             // A row of an edited message's version not shown takes no room (`message_versions.rs`).
