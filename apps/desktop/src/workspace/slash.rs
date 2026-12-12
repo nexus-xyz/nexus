@@ -41,8 +41,8 @@ pub(super) use crate::models::slash::{
     session_rules, slash_at, slash_commands, slash_query, submission,
 };
 use crate::models::slash::{UI_COMMANDS, no_session};
-pub(super) use nexus_desktop_composer::menu::{Glyph, MenuLook, MenuRow, RowKind, menu_row_child, render_menu};
 use mention::MentionState;
+pub(super) use nexus_desktop_composer::menu::{Glyph, MenuLook, MenuRow, RowKind, menu_row_child, render_menu};
 
 /// What `/context` says: the share of the window the session uses, as the top bar's meter reads it.
 pub(super) fn context_note(context: Option<(u64, u64)>) -> String {
