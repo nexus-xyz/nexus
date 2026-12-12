@@ -35,6 +35,7 @@ use crate::code::{Block, CodeSession, Todo, TodoStatus};
 use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
+pub(super) use crate::ui::buttons::small_icon_button as icon_button;
 
 #[path = "effort.rs"]
 pub(super) mod effort;
@@ -2582,20 +2583,6 @@ pub(super) fn action_button(
             }))
         })
         .child(label)
-}
-
-pub(super) fn icon_button(id: impl Into<ElementId>, icon: Lucide, palette: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .size(px(22.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(6.))
-        .cursor_pointer()
-        .hover(|style| style.bg(palette.hover))
-        .child(Icon::new(icon).size(px(13.)).text_color(palette.muted))
 }
 
 /// The model in a session's toolbar, with its mark and name.
