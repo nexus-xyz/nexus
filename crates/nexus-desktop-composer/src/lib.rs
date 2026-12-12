@@ -7,6 +7,7 @@ pub mod attachment_chips;
 pub mod cache;
 pub mod file_card;
 mod frame;
+pub mod marks;
 pub mod mention;
 pub mod menu;
 pub mod message_editor;
