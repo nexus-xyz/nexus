@@ -61,6 +61,9 @@ pub struct PageWrites {
     pub repo_change: Option<super::project_repo_edit::RepoChange>,
     pub(super) repo_task: Option<Task<()>>,
     pub repos_line: Option<String>,
+    /// Why the instructions did not save.
+    pub instructions_line: Option<String>,
+    instructions_task: Option<Task<()>>,
 }
 
 impl PageWrites {
@@ -78,6 +81,10 @@ impl PageWrites {
 
     pub fn setup_busy(&self) -> bool {
         self.setup_task.is_some()
+    }
+
+    pub fn instructions_busy(&self) -> bool {
+        self.instructions_task.is_some()
     }
 }
 
@@ -373,6 +380,35 @@ impl ProjectsMode {
             let writes = &mut self.page_mut(id).writes;
             writes.setup_line = None;
             writes.setup_task = Some(task);
+            cx.notify();
+        }
+    }
+
+    /// Save `text` as project `id`'s instructions, which every new agent session in it gets. Empty clears them.
+    pub fn save_instructions(&mut self, id: &str, project: &str, text: String, cx: &mut Context<Self>) {
+        if self.page_mut(id).writes.instructions_busy() {
+            return;
+        }
+        let path = nexus_client::projects::instructions(id);
+        let (project_id, project) = (id.to_string(), project.to_string());
+        let body = Some(json!({ "text": text }));
+        let task = self.send(Verb::Put, path, body, new_key(), cx, move |this, answer, cx| {
+            let page = this.page_mut(&project_id);
+            page.writes.instructions_task = None;
+            match answer {
+                Ok(_) => page.writes.instructions_line = None,
+                Err(error) => {
+                    let (line, refused) = refusal(&error, &project);
+                    page.writes.demoted |= refused;
+                    page.writes.instructions_line = Some(format!("The instructions weren't saved. {line}"));
+                }
+            }
+            this.load_part(&project_id, Which::Instructions, cx);
+        });
+        if let Some(task) = task {
+            let writes = &mut self.page_mut(id).writes;
+            writes.instructions_line = None;
+            writes.instructions_task = Some(task);
             cx.notify();
         }
     }

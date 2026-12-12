@@ -208,7 +208,7 @@ pub fn start(
     });
     watch_identity(cx, true);
     // The agents' browser tools reach the windows from the app's socket (`side/browser/agent.rs`).
-    crate::side::browser::agent::install(cx);
+    crate::side::browser::agent::install(agent_browser, cx);
     // And the agents' window commands (`windows/agent.rs`).
     agent::install(cx);
     // GPUI's default quits on Windows and Linux when the last window closes; with a tray, [`closed`] decides.
@@ -461,13 +461,11 @@ fn maybe_quit(cx: &mut App) {
     }
 }
 
+pub(crate) use crate::side::browser::agent::AdmittedBrowser;
+
 /// The window and browser that take an agent's call for the session `thread`: the window that holds its browser, else
-/// the window focused last, which makes one in the background.
-pub(crate) type AdmittedBrowser = (
-    AnyWindowHandle,
-    Entity<crate::side::browser::Browser>,
-    crate::side::browser::agent::Guard,
-);
+/// the window focused last, which makes one in the background. The browser's tools reach it through
+/// `side::browser::agent::install`.
 pub fn agent_browser(
     origin: &crate::side::browser::agent::LocalOrigin,
     thread: &str,

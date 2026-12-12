@@ -12,20 +12,10 @@ use unicode_normalization::char::canonical_combining_class;
 use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
 
 use super::find_bar::find_ranges;
+pub(crate) use crate::ui::find_bar::FindOptions;
 
 /// The largest compiled regular expression find builds, so a pattern typed by mistake cannot use much memory.
 const REGEX_SIZE_LIMIT: usize = 1 << 20;
-
-/// The find bar's toggles. The default (all off) is the chat's rule: any case, any part of a word, the text as typed.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub(crate) struct FindOptions {
-    /// Match case (Aa).
-    pub case: bool,
-    /// Whole word (ab): the match's neighbours are not letters, digits or `_`.
-    pub word: bool,
-    /// Regular expression (.*).
-    pub regex: bool,
-}
 
 /// A compiled query.
 #[derive(Debug, Clone, Default)]

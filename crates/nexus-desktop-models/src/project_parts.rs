@@ -83,6 +83,22 @@ fn read_error(error: &nexus_client::Error) -> String {
     }
 }
 
+/// A project's instructions from its read. A Gateway without them answers as for a path it has no route for (404, or
+/// 405 where another route's pattern matches): `None`, so the tab says they are not on rather than failing.
+fn instructions_of(answer: nexus_client::Result<Value>) -> nexus_client::Result<Option<String>> {
+    match answer {
+        Ok(value) => Ok(Some(
+            value
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        )),
+        Err(nexus_client::Error::Core(core)) if core.status == 404 || core.status == 405 => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// A project's setup and its versions, read together.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SetupRead {
@@ -96,6 +112,9 @@ pub struct Page {
     pub members: Part<Vec<MemberRow>>,
     pub secrets: Part<Vec<SecretRow>>,
     pub setup: Part<SetupRead>,
+    /// The project's instructions: what every agent session in it reads (`CLAUDE.md`, `AGENTS.md`). `None` when the
+    /// Gateway keeps none for any project: the routes are not on there.
+    pub instructions: Part<Option<String>>,
     pub writes: PageWrites,
 }
 
@@ -118,6 +137,7 @@ pub enum Which {
     Members,
     Secrets,
     Setup,
+    Instructions,
 }
 
 impl ProjectsMode {
@@ -189,6 +209,7 @@ impl ProjectsMode {
             Which::Members => page.members.reading(),
             Which::Secrets => page.secrets.reading(),
             Which::Setup => page.setup.reading(),
+            Which::Instructions => page.instructions.reading(),
         };
         if busy {
             return;
@@ -232,12 +253,25 @@ impl ProjectsMode {
                     let _ = this.update(cx, |this, cx| this.setup_read(&scope, &project, answer, cx));
                 })
             }
+            Which::Instructions => {
+                let request = gateway.read(&nexus_client::projects::instructions(id));
+                cx.spawn(async move |this, cx| {
+                    let answer = instructions_of(request.await);
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(page) = this.page_for(&scope, &project) {
+                            page.instructions.take(answer);
+                            cx.notify();
+                        }
+                    });
+                })
+            }
         };
         let page = self.store.parts.pages.entry(id.to_string()).or_default();
         match which {
             Which::Members => page.members.task = Some(task),
             Which::Secrets => page.secrets.task = Some(task),
             Which::Setup => page.setup.task = Some(task),
+            Which::Instructions => page.instructions.task = Some(task),
         }
         cx.notify();
     }
@@ -400,5 +434,34 @@ impl ProjectsMode {
     /// A chip's status without a read, for the view tests.
     pub fn set_setup_for_test(&mut self, id: &str, setup: Setup) {
         self.store.parts.statuses.insert(id.to_string(), setup);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::instructions_of;
+    use serde_json::json;
+
+    fn refused(status: u16) -> nexus_client::Error {
+        nexus_client::Error::Core(Box::new(nexus_client::CoreError {
+            status,
+            code: None,
+            message: "no".into(),
+            interval: None,
+            details: None,
+        }))
+    }
+
+    #[test]
+    fn a_gateway_without_project_instructions_is_not_a_failure() {
+        assert_eq!(
+            instructions_of(Ok(json!({ "text": "Use pnpm." }))).ok(),
+            Some(Some("Use pnpm.".to_string()))
+        );
+        assert_eq!(instructions_of(Ok(json!({}))).ok(), Some(Some(String::new())));
+        assert_eq!(instructions_of(Err(refused(404))).ok(), Some(None));
+        assert_eq!(instructions_of(Err(refused(405))).ok(), Some(None));
+        assert!(instructions_of(Err(refused(403))).is_err());
+        assert!(instructions_of(Err(refused(500))).is_err());
     }
 }

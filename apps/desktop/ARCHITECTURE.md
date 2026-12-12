@@ -30,7 +30,7 @@ One struct that owns everything causes four kinds of bugs.
 
 Some code already follows the target shape.
 
-- `crates/nexus-desktop-pages/` and `src/side/` hold self-contained views. They never add fields to `Workspace`.
+- `crates/nexus-desktop-pages/` and `crates/nexus-desktop-side/` hold self-contained views. They never add fields to `Workspace`.
 - `src/workspace/overlay.rs` keeps the open menu or dialog in one `Option<Overlay>`.
   Esc closes every overlay through one path.
 
@@ -203,6 +203,9 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
      shadow the app's names for those crates, so it names them in full. Settings › Privacy reads the Settings
      navigation's resolver through a hook the app sets at start (`pages::install_settings_resolver`). Test helpers the
      app's tests use sit behind its `test-support` feature.
+   - `nexus-desktop-side` (`crates/nexus-desktop-side`): done. Changes, Files, Terminal and Browser. `main.rs` names
+     it `crate::side`. The shell hands the browser its window finder at start (`browser::agent::install`). Test
+     helpers the app's tests use sit behind its `test-support` feature.
 5. The binary keeps `main`, the windows, the tray and the thin `Workspace` shell.
 
 How each move ships:

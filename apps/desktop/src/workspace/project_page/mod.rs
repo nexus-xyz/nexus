@@ -1,9 +1,9 @@
 //! Project settings (design `pag_8x0WthVvlrT8`, after `pag_tDBaexRkQGdx`'s P-PAGE): one page in the main area with the
-//! project's name, its repositories, five tabs (General, Members, Setup, Secrets, and This computer apart on the
-//! right) and a close button. Esc or the X closes it, and the session that was open shows again. Each tab loads when
-//! first opened (`models/project_parts.rs`) and keeps what it read until the account changes; the writes wait for the
-//! Gateway (`models/project_part_writes.rs`). General and the organization's tabs change only for a project admin;
-//! This computer is the person's own (`project_settings_here.rs`), so the window answers it.
+//! project's name, its repositories, six tabs (General, Members, Setup, Secrets, Instructions, and This computer apart
+//! on the right) and a close button. Esc or the X closes it, and the session that was open shows again. Each tab
+//! loads when first opened (`models/project_parts.rs`) and keeps what it read until the account changes; the writes
+//! wait for the Gateway (`models/project_part_writes.rs`). General and the organization's tabs change only for a
+//! project admin; This computer is the person's own (`project_settings_here.rs`), so the window answers it.
 //!
 //! Local mode shows the same page with every write off and the unavailable line: Members lists the organization's
 //! people and teams, read-only; Setup and Secrets show only the reason. It reads no project route.
@@ -13,6 +13,7 @@
 mod computer;
 mod dialogs;
 mod general;
+mod instructions;
 mod members;
 mod secrets;
 mod setup;
@@ -37,6 +38,7 @@ pub(super) enum Tab {
     Members,
     Setup,
     Secrets,
+    Instructions,
     /// This computer's settings for the project.
     Computer,
 }
@@ -49,6 +51,7 @@ impl Tab {
             Tab::Members | Tab::General => Which::Members,
             Tab::Setup | Tab::Computer => Which::Setup,
             Tab::Secrets => Which::Secrets,
+            Tab::Instructions => Which::Instructions,
         }
     }
 }
@@ -134,6 +137,8 @@ pub(super) struct ProjectPage {
     pub dialog: Option<Dialog>,
     /// Setup's script, being edited.
     pub editor: Option<Entity<TextareaState>>,
+    /// The project's instructions, being edited.
+    pub instructions_editor: Option<Entity<TextareaState>>,
     /// General's name field.
     pub name_field: Entity<InputState>,
     /// The name General last sent, and when the project first showed it saved: its Saved mark counts from there.
@@ -201,6 +206,7 @@ impl ProjectPage {
             picker: None,
             dialog: None,
             editor: None,
+            instructions_editor: None,
             name_field,
             name_sent: None,
             host,
@@ -283,6 +289,7 @@ impl ProjectPage {
                 Which::Members => page.members.value.is_some(),
                 Which::Secrets => page.secrets.value.is_some(),
                 Which::Setup => page.setup.value.is_some(),
+                Which::Instructions => page.instructions.value.is_some(),
             });
             // A personal project has no member rows to read.
             if !read && !(tab.which() == Which::Members && personal) {
@@ -426,7 +433,7 @@ impl ProjectPage {
         if self.menu.take().is_some() || self.picker.take().is_some() {
         } else if self.dialog.is_some() {
             self.close_dialog(cx);
-        } else if self.editor.take().is_some() {
+        } else if self.editor.take().is_some() || self.instructions_editor.take().is_some() {
         } else {
             self.close(window, cx);
             return;

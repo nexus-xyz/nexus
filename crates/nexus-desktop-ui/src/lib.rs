@@ -1,5 +1,6 @@
 //! Widgets, tokens, motion and formatting. No app state lives here.
 
+pub mod actions;
 pub mod appearance;
 pub mod assets;
 pub mod buttons;
@@ -9,6 +10,7 @@ pub mod code_block;
 pub mod crew_route;
 pub mod external_link;
 pub mod file_icons;
+pub mod find_bar;
 pub mod format;
 pub mod frost;
 pub mod glass;

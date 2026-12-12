@@ -660,6 +660,7 @@ fn the_menu_row_opens_settings_on_general(cx: &mut TestAppContext) {
         "project-tab-members",
         "project-tab-setup",
         "project-tab-secrets",
+        "project-tab-instructions",
         "project-tab-computer",
         "project-general-name",
         "project-repo-0",
