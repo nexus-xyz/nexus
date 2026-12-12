@@ -1,5 +1,5 @@
 //! The dictation control's look, shared by the session composer and the side chat's composer: the mic button with
-//! its microphone chevron and menu, and the listening pill. The state lives in the workspace (`mic.rs`); each
+//! its microphone chevron and menu, and the listening pill. The state is [`crate::mic`], run by the app's workspace (`mic.rs`); each
 //! composer draws a snapshot of it ([`MicLook`]) and hands its presses back through [`MicActions`] (`mic_actions.rs`).
 
 use std::collections::VecDeque;
@@ -12,10 +12,12 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::mic::{BARS, Field, Mic, MicState};
-use crate::microphones::{Choice, Kind, Microphones};
-use crate::motion::{self, TweenExt as _};
-use crate::palette::Palette;
+use crate::mic::{BARS, Field, Mic, MicState};
+use nexus_desktop_services::microphones::{Choice, Kind, Microphones};
+use nexus_desktop_ui::buttons::glyph;
+use nexus_desktop_ui::menu::{menu_box, menu_item_hover, menu_layer};
+use nexus_desktop_ui::motion::{self, TweenExt as _};
+use nexus_desktop_ui::palette::Palette;
 
 /// The pill's width while listening, and how long it takes to grow from the button.
 const PILL: f32 = 188.;
@@ -24,23 +26,24 @@ const GROW: Duration = Duration::from_millis(600);
 const MENU_WIDTH: f32 = 264.;
 
 /// A press the control hands back to the workspace.
-pub(super) type Act = Rc<dyn Fn(&mut Window, &mut App)>;
+pub type Act = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// What the control's presses do, for the composer that draws it.
 #[derive(Clone)]
-pub(super) struct MicActions {
+pub struct MicActions {
     /// Start dictating here, or stop when this composer listens.
     pub toggle: Act,
     pub stop: Act,
     pub open_menu: Act,
     /// Closes the menu on a press outside it. None where the window's backdrop does it (the session composer's).
     pub close_menu: Option<Act>,
+    #[allow(clippy::type_complexity)]
     pub choose: Rc<dyn Fn(Option<Choice>, &mut Window, &mut App)>,
     pub sound_settings: Act,
 }
 
 /// The dictation as one composer shows it.
-pub(super) struct MicLook {
+pub struct MicLook {
     /// The field that draws it: a view with a composer and an editor keeps each one's pill and menu motion apart.
     pub field: Field,
     /// The dictation is this composer's, and listens or starts: the pill shows here.
@@ -56,10 +59,10 @@ pub(super) struct MicLook {
     pub microphones: Option<Microphones>,
 }
 
-impl MicState {
+impl<S: 'static> MicState<S> {
     /// The dictation as `field` shows it, in the side chat `chat` or, with None, in the session. `menu_open` says
     /// whether that view's microphone menu is open; it shows at the field that opened it.
-    pub(super) fn look(&self, chat: Option<EntityId>, field: Field, menu_open: bool) -> MicLook {
+    pub fn look(&self, chat: Option<EntityId>, field: Field, menu_open: bool) -> MicLook {
         let mine = self.owns(chat, field);
         MicLook {
             field,
@@ -85,7 +88,7 @@ fn motion_key(field: Field, name: &'static str) -> SharedString {
 }
 
 /// The mic while the account cannot dictate: crossed out, and the hover says why.
-pub(super) fn disabled_mic(reason: &'static str, palette: Palette) -> AnyElement {
+pub fn disabled_mic(reason: &'static str, palette: Palette) -> AnyElement {
     div()
         .id("mic")
         .size(px(30.))
@@ -100,7 +103,7 @@ pub(super) fn disabled_mic(reason: &'static str, palette: Palette) -> AnyElement
 
 /// The mic button, or the pill while this composer listens. A dictation that ends folds its pill back into the button
 /// and fades out, as a menu leaves, instead of vanishing; the button then fades back in.
-pub(super) fn render_mic<V: 'static>(
+pub fn render_mic<V: 'static>(
     look: &MicLook,
     actions: &MicActions,
     palette: Palette,
@@ -201,7 +204,7 @@ fn render_split<V: 'static>(
             motion::presence(motion_key(look.field, "mic-menu"), open, cx),
             |frame, phase| {
                 let menu = phase.menu("mic-menu", 4., render_menu(look, actions, palette));
-                frame.child(super::code_dock::menu_layer(menu, Anchor::BottomRight))
+                frame.child(menu_layer(menu, Anchor::BottomRight))
             },
         )
         .into_any_element()
@@ -228,14 +231,14 @@ fn render_menu(look: &MicLook, actions: &MicActions, palette: Palette) -> impl I
             .gap(px(8.))
             .rounded(px(8.))
             .cursor_pointer()
-            .hover(|style| super::code_dock::menu_item_hover(style, palette))
+            .hover(|style| menu_item_hover(style, palette))
             .child(
                 div()
                     .w(px(15.))
                     .flex_none()
-                    .children(checked.then(|| super::glyph(Lucide::Check, palette.foreground).size(px(15.)))),
+                    .children(checked.then(|| glyph(Lucide::Check, palette.foreground).size(px(15.)))),
             )
-            .child(super::glyph(icon, palette.icon).size(px(15.)))
+            .child(glyph(icon, palette.icon).size(px(15.)))
             .child(
                 v_flex()
                     .flex_1()
@@ -261,7 +264,7 @@ fn render_menu(look: &MicLook, actions: &MicActions, palette: Palette) -> impl I
         .as_ref()
         .and_then(|microphones| microphones.default.clone())
         .map(SharedString::from);
-    let mut menu = super::code_dock::menu_box("mic-menu", MENU_WIDTH, palette)
+    let mut menu = menu_box("mic-menu", MENU_WIDTH, palette)
         .text_size(px(13.))
         .when_some(actions.close_menu.clone(), |menu, close| {
             menu.on_mouse_down_out(move |_, window, cx| close(window, cx))
@@ -359,7 +362,7 @@ fn render_pill(look: &MicLook, actions: &MicActions, leaving: bool, palette: Pal
                     ("mic-breathe", ix),
                     Animation::new(Duration::from_millis(1200))
                         .repeat()
-                        .with_max_fps(crate::motion::LOOP_FPS),
+                        .with_max_fps(motion::LOOP_FPS),
                     move |bar, delta| {
                         let phase = (delta + ix as f32 / BARS as f32) * std::f32::consts::TAU;
                         bar.h(px(3. + (phase.sin() + 1.) * 2.5))
@@ -379,7 +382,7 @@ fn render_pill(look: &MicLook, actions: &MicActions, leaving: bool, palette: Pal
             "mic-dot",
             Animation::new(Duration::from_millis(1600))
                 .repeat()
-                .with_max_fps(crate::motion::LOOP_FPS),
+                .with_max_fps(motion::LOOP_FPS),
             |dot, delta| dot.opacity(if delta < 0.5 { 1. } else { 0.35 }),
         );
     let stop = actions.stop.clone();
