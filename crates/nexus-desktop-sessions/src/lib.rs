@@ -18,6 +18,7 @@ pub mod project_commands;
 pub mod project_host;
 pub mod pull_badge;
 pub mod pull_page;
+pub mod queue_hold;
 pub mod runs;
 pub mod service;
 
