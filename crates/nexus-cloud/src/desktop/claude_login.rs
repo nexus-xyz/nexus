@@ -7,6 +7,8 @@
 //! else are unset, so the login lands on the person's own Claude plan.
 
 use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use nexus_desktop_core::sign_in_link::{find_url, strip_ansi, vetted};
@@ -26,13 +28,39 @@ const STOP_LIMIT: Duration = Duration::from_secs(5);
 
 /// Claude Code's own sign-in on the machine, with nothing that bills elsewhere in its environment, no color, and no
 /// browser there: the person opens the link this app shows. Its output goes to stdout, prompt included.
+///
+/// The login ends at its deadline (`timeout`), and with the person's window: a reader passes the pasted code in, then
+/// stops the login a grace after this script's stdin closes. Nothing here keeps the code.
 const LOGIN: &str = r#"PATH="$PATH:$HOME/.local/bin:$HOME/.claude/local:$HOME/.npm-global/bin:/usr/local/bin"
 export PATH
 unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL ANTHROPIC_CUSTOM_HEADERS CLAUDE_CODE_USE_BEDROCK
-unset CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_OAUTH_TOKEN
+unset CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CONFIG_DIR
 unset OPENAI_API_KEY OPENAI_BASE_URL OPENAI_ORG_ID OPENAI_ORGANIZATION OPENAI_PROJECT_ID
 export BROWSER=true NO_COLOR=1 TERM=dumb
-exec claude auth login --claudeai 2>&1
+limit=${NEXUS_CLAUDE_LOGIN_LIMIT:-905}
+grace=${NEXUS_CLAUDE_LOGIN_GRACE:-60}
+dir=${TMPDIR:-/tmp}/nexus-claude-login-$$
+(umask 077 && mkdir "$dir") || exit 1
+fifo=$dir/code
+mkfifo "$fifo" || { rmdir "$dir"; exit 1; }
+exec 3<&0
+login=
+cleanup() { rm -rf "$dir"; }
+end() { if [ -n "$login" ]; then kill -TERM "$login" 2>/dev/null; fi; cleanup; exit 1; }
+trap end HUP INT TERM
+trap cleanup EXIT
+if command -v timeout >/dev/null 2>&1; then
+  timeout -k 5 "$limit" claude auth login --claudeai < "$fifo" 2>&1 &
+else
+  claude auth login --claudeai < "$fifo" 2>&1 &
+fi
+login=$!
+{ cat <&3 > "$fifo"; sleep "$grace"; kill -TERM "$login" 2>/dev/null; } >/dev/null 2>&1 &
+reader=$!
+wait "$login"
+status=$?
+kill -TERM "$reader" 2>/dev/null
+exit "$status"
 "#;
 
 /// The machine's own Claude sign-in, asked without anything that would bill elsewhere (the host may hand a session a
@@ -40,7 +68,7 @@ exec claude auth login --claudeai 2>&1
 const STATUS: &str = r#"PATH="$PATH:$HOME/.local/bin:$HOME/.claude/local:$HOME/.npm-global/bin:/usr/local/bin"
 export PATH
 unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL ANTHROPIC_CUSTOM_HEADERS CLAUDE_CODE_USE_BEDROCK
-unset CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_OAUTH_TOKEN
+unset CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CONFIG_DIR
 unset OPENAI_API_KEY OPENAI_BASE_URL OPENAI_ORG_ID OPENAI_ORGANIZATION OPENAI_PROJECT_ID
 export NO_COLOR=1 TERM=dumb
 exec claude auth status --json 2>/dev/null
@@ -95,6 +123,14 @@ pub fn parse_line(line: &str) -> Option<Said> {
     }
 }
 
+/// Whether `line` says Claude would not take the code: the person can paste another one.
+pub fn code_refused(line: &str) -> bool {
+    let line = line.to_ascii_lowercase();
+    ["doesn't look like", "invalid", "expired"]
+        .iter()
+        .any(|said| line.contains(said))
+}
+
 /// What a sign-in tells the app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Report {
@@ -123,7 +159,35 @@ impl Report {
 /// One sign-in on a machine: Claude Code's process and the stdin the code goes to.
 pub struct Login {
     child: tokio::process::Child,
-    stdin: Option<tokio::process::ChildStdin>,
+    stdin: Option<CodeInput>,
+    /// A code went in, so Claude can refuse it.
+    sent: Arc<AtomicBool>,
+}
+
+/// The sign-in's stdin, for the one code the person pastes. It says when a code went in, so a refusal from Claude can
+/// end the sign-in at once.
+pub struct CodeInput {
+    stdin: tokio::process::ChildStdin,
+    sent: Arc<AtomicBool>,
+}
+
+impl CodeInput {
+    /// Writes `code` and a newline, once. The bytes are zeroed after the write.
+    pub async fn send(mut self, code: String) -> Result<(), String> {
+        let mut bytes = code.into_bytes();
+        while bytes.last().is_some_and(u8::is_ascii_whitespace) {
+            bytes.pop();
+        }
+        bytes.push(b'\n');
+        self.sent.store(true, Ordering::SeqCst);
+        let written = async {
+            self.stdin.write_all(&bytes).await?;
+            self.stdin.flush().await
+        }
+        .await;
+        bytes.fill(0);
+        written.map_err(|_| "Claude's sign-in did not take the code. Try again.".to_string())
+    }
 }
 
 impl Login {
@@ -137,43 +201,65 @@ impl Login {
         let mut child = command
             .spawn()
             .map_err(|e| format!("Could not run ssh: {e}. Is OpenSSH installed?"))?;
-        let stdin = child.stdin.take();
-        Ok(Login { child, stdin })
+        let sent = Arc::new(AtomicBool::new(false));
+        let stdin = child.stdin.take().map(|stdin| CodeInput {
+            stdin,
+            sent: sent.clone(),
+        });
+        Ok(Login { child, stdin, sent })
     }
 
     /// Its stdin, for the code the person pastes. Taken once, so a code goes there once.
-    pub fn code_input(&mut self) -> Option<tokio::process::ChildStdin> {
+    pub fn code_input(&mut self) -> Option<CodeInput> {
         self.stdin.take()
     }
 
     /// Reads it to its end, then asks the machine whether Claude is signed in. `report` hears a link once, then `done`
-    /// or `failed`. `deadline` bounds the wait for the person.
+    /// or `failed`. `deadline` bounds the wait for the person. A code Claude refuses ends the sign-in at once, with
+    /// Claude's line; the deadline reports Claude's last line when it said one.
     pub async fn run(mut self, target: &Target, deadline: Duration, report: impl Fn(Report)) {
         let mut last = String::new();
         let mut linked = false;
-        let read = match self.child.stdout.take() {
+        let refused = match self.child.stdout.take() {
             Some(out) => {
                 let mut lines = tokio::io::BufReader::new(out).lines();
-                tokio::time::timeout(deadline, async {
+                match tokio::time::timeout(deadline, async {
                     while let Ok(Some(line)) = lines.next_line().await {
                         match parse_line(&line) {
                             Some(Said::Link(link)) if !linked => {
                                 linked = true;
                                 report(Report::Link(link));
                             }
-                            Some(Said::Line(line)) => last = line,
+                            Some(Said::Line(line)) => {
+                                last = line.clone();
+                                if self.sent.load(Ordering::SeqCst) && code_refused(&line) {
+                                    return Some(line);
+                                }
+                            }
                             _ => {}
                         }
                     }
+                    None
                 })
                 .await
-                .is_ok()
+                {
+                    Ok(refused) => refused,
+                    Err(_) => {
+                        self.stop().await;
+                        report(Report::Failed(if last.is_empty() {
+                            "The Claude sign-in expired.".into()
+                        } else {
+                            last
+                        }));
+                        return;
+                    }
+                }
             }
-            None => true,
+            None => None,
         };
-        if !read {
+        if let Some(line) = refused {
             self.stop().await;
-            report(Report::Failed("The Claude sign-in expired.".into()));
+            report(Report::Failed(line));
             return;
         }
         let ended = matches!(
@@ -205,10 +291,16 @@ impl Login {
 /// `claude auth status --json` on the machine.
 pub async fn status(target: &Target) -> Result<ClaudeOnMachine, String> {
     let output = target.run(STATUS, &[], None, STATUS_LIMIT).await?;
-    if !output.ok {
+    read_status(&output.stdout)
+}
+
+/// Its answer, whatever its exit status: Claude exits 1 when it is signed out. Only output that is not JSON is an
+/// error.
+fn read_status(stdout: &str) -> Result<ClaudeOnMachine, String> {
+    if serde_json::from_str::<Value>(stdout.trim()).is_err() {
         return Err("Claude Code is not installed on this machine, or did not answer.".into());
     }
-    Ok(parse_status(&output.stdout))
+    Ok(parse_status(stdout))
 }
 
 impl Cloud {
@@ -265,22 +357,10 @@ impl Cloud {
         if !running {
             return Err("Claude's sign-in on this machine is not waiting for a code.".into());
         }
-        let Some(mut stdin) = live.claude_code.lock().await.take() else {
+        let Some(input) = live.claude_code.lock().await.take() else {
             return Err("This sign-in already got a code.".into());
         };
-        let mut bytes = code.into_bytes();
-        while bytes.last().is_some_and(u8::is_ascii_whitespace) {
-            bytes.pop();
-        }
-        bytes.push(b'\n');
-        let written = async {
-            stdin.write_all(&bytes).await?;
-            stdin.flush().await
-        }
-        .await;
-        bytes.fill(0);
-        drop(stdin);
-        written.map_err(|_| "Claude's sign-in did not take the code. Try again.".to_string())?;
+        input.send(code).await?;
         self.inner.still(owner)?;
         Ok(())
     }

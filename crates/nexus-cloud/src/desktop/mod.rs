@@ -58,6 +58,7 @@ pub mod history;
 pub mod sessions;
 
 pub use claude_login::ClaudeOnMachine;
+use claude_login::CodeInput;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -479,7 +480,7 @@ struct Live {
     /// The Claude sign-in on its way.
     claude: Mutex<Option<tokio::task::AbortHandle>>,
     /// The Claude sign-in's stdin: the pasted code goes there once.
-    claude_code: tokio::sync::Mutex<Option<tokio::process::ChildStdin>>,
+    claude_code: tokio::sync::Mutex<Option<CodeInput>>,
     /// Through Gateway or over SSH; decided again after a wake.
     way: Mutex<Way>,
 }
