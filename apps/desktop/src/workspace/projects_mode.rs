@@ -13,6 +13,7 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::cloud_default::{Why, why_action, why_line};
 use super::project_page::Tab;
 use crate::gateway::Account;
 use crate::models::project_parts_parse::Setup;
@@ -24,6 +25,10 @@ use crate::palette::Palette;
 pub(super) const UNAVAILABLE: f32 = 0.4;
 /// The setup line key of the unavailable note: nobody in the app can fix it, so nothing waits on it.
 const NOTE_KEY: &str = "projects:off";
+/// The line under the project's row in Runs on while its default can't apply (setup not checked, offline).
+const BLOCKED_KEY: &str = "launch-cloud-default-blocked";
+/// The button under that line: the project's page on Setup.
+const SETUP_BUTTON: &str = "launch-cloud-default-setup";
 const CLOUD_DEFAULT: &str = "Cloud by default for this project";
 const CLOUD_DEFAULT_HINT: &str = "New sessions here start in the cloud";
 
@@ -126,14 +131,19 @@ pub(super) fn cloud_parts(link: Option<CloudLink>, palette: Palette) -> Option<A
     )
 }
 
+/// What a row in Runs on does when it is picked.
+pub(super) type RowAction = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// The project's row in Gateway mode, in a Gateway project (`cloud_default.rs`).
 pub(super) struct DefaultRow {
     /// The new session follows the project's cloud default.
     pub checked: bool,
     /// Why the cloud default can't apply now (setup not checked, offline): the row is greyed with this line.
-    pub blocked: Option<&'static str>,
+    pub blocked: Option<Why>,
+    /// Opens the project's page on Setup, under the line while its setup is not checked.
+    pub open_setup: Option<RowAction>,
     /// Picks the project's default.
-    pub pick: Rc<dyn Fn(&mut Window, &mut App)>,
+    pub pick: RowAction,
 }
 
 /// The run-location menu's "Cloud by default for this project" row. In Local mode it is greyed with the line. In
@@ -151,15 +161,35 @@ pub(super) fn cloud_default_row(cloud: Option<Cloud>, row: Option<DefaultRow>, p
         .on_click(|_, _, cx| cx.stop_propagation())
     };
     if let Some(line) = cloud?.unavailable() {
-        return Some(v_flex().child(still()).child(note(line, palette)).into_any_element());
-    }
-    let row = row?;
-    if let Some(blocked) = row.blocked {
         return Some(
             v_flex()
                 .child(still())
-                .child(note(blocked.into(), palette))
+                .child(note(NOTE_KEY, line, palette))
                 .into_any_element(),
+        );
+    }
+    let row = row?;
+    if let Some(why) = row.blocked {
+        let line = v_flex()
+            .child(still())
+            .child(note(BLOCKED_KEY, why_line(why).into(), palette));
+        // Why it runs here, and the one way to change it: the project's own setup. Offline has no page to open.
+        let (Some(label), Some(open)) = (why_action(why), row.open_setup) else {
+            return Some(line.into_any_element());
+        };
+        return Some(
+            line.child(
+                h_flex().px(px(10.)).pb(px(6.)).child(
+                    crate::pages::ui::ghost_button(SETUP_BUTTON, label, palette)
+                        .debug_selector(|| SETUP_BUTTON.into())
+                        .text_size(px(12.))
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            open(window, cx);
+                        }),
+                ),
+            )
+            .into_any_element(),
         );
     }
     let pick = row.pick;
@@ -281,9 +311,9 @@ pub(super) fn chip_tip(setup: &Setup) -> SharedString {
 
 /// The quiet line under unavailable parts: an info icon and muted text, no button, as the team sessions' line. A menu
 /// is too narrow for the setup line's card, which puts its icon on a row of its own there.
-fn note(line: SharedString, palette: Palette) -> impl IntoElement {
+fn note(key: &'static str, line: SharedString, palette: Palette) -> impl IntoElement {
     h_flex()
-        .debug_selector(|| NOTE_KEY.into())
+        .debug_selector(move || key.into())
         .items_start()
         .gap(px(8.))
         .px(px(10.))
