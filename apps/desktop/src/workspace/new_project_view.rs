@@ -634,7 +634,7 @@ impl NewProjectDialog {
                             .text_color(palette.foreground)
                             .cursor_pointer()
                             .child("Connect")
-                            .on_click(cx.listener(|this, _, window, cx| this.open_settings(PageId::Cloud, window, cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.connect_github(cx))),
                     )
                     .into_any_element(),
                 );

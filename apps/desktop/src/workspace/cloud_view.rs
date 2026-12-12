@@ -61,6 +61,11 @@ pub(super) struct CloudUi {
     pub github_all: bool,
     /// The person's cloud setup on this computer (`cloud_account`).
     pub account: Option<Result<CloudAccount, SharedString>>,
+    /// The GitHub connector's sign-in is open in the browser, and this waits for the account it makes
+    /// (`Workspace::connect_github`).
+    pub github_connecting: bool,
+    /// That wait; a second Connect replaces it.
+    pub github_watch: Option<Task<()>>,
     /// The question before a machine goes with commits that are on no remote.
     pub question: Option<Question>,
     /// The new cloud session starting now, one at a time: ending it drops its waiting messages.
@@ -74,6 +79,16 @@ pub(super) struct CloudUi {
     /// it, or its wake fails (`settle_wakes`).
     sending: HashSet<String>,
     _search: Subscription,
+}
+
+/// The setup card's action: Connect GitHub starts the GitHub connector's sign-in when GitHub is all that is missing;
+/// any other missing step goes to Settings › Cloud.
+pub(super) fn setup_action(missing: &[Check]) -> &'static str {
+    if missing == [Check::Github] {
+        "Connect GitHub"
+    } else {
+        "Open Cloud settings"
+    }
 }
 
 /// The words of a cloud start that failed: its first message and the ones that waited behind it, with their files.
@@ -154,6 +169,8 @@ impl CloudUi {
             scope: Default::default(),
             github_all: false,
             account: None,
+            github_connecting: false,
+            github_watch: None,
             question: None,
             starting: None,
             kept: None,
@@ -439,6 +456,14 @@ impl Workspace {
     /// `CloudSetupCard`: what is missing, and the way there.
     fn render_setup_card(&self, missing: &[Check], palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let names: Vec<&str> = missing.iter().map(|check| check.name()).collect();
+        let action = if missing == [Check::Github] {
+            ui::primary_button("cloud-connect-github", setup_action(missing), palette)
+                .on_click(cx.listener(|this, _, window, cx| this.connect_github(window, cx)))
+        } else {
+            ui::primary_button("cloud-open-settings", setup_action(missing), palette).on_click(
+                cx.listener(|this, _, window, cx| this.open_settings(SettingsSection::Page(PageId::Cloud), window, cx)),
+            )
+        };
         card(palette)
             .child(
                 h_flex()
@@ -467,13 +492,7 @@ impl Workspace {
                         ui::button("cloud-run-here", "Run on this computer", palette)
                             .on_click(cx.listener(|this, _, _, cx| this.leave_cloud(cx))),
                     )
-                    .child(
-                        ui::primary_button("cloud-open-settings", "Open Cloud settings", palette).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.open_settings(SettingsSection::Page(PageId::Cloud), window, cx)
-                            }),
-                        ),
-                    ),
+                    .child(action),
             )
     }
 
@@ -1326,11 +1345,24 @@ fn delivering(machine: &CloudView) -> bool {
 mod tests {
     use std::collections::HashSet;
 
-    use super::{delivering, keep_start, new_owner, take_wake};
+    use super::{Check, delivering, keep_start, new_owner, setup_action, take_wake};
     use crate::cloud::CloudStart;
     use crate::cloud::waiting::{Message, Push, Waiting};
     use crate::code_run::NewSession;
     use nexus_workbench::event::{SessionAgent, Via};
+
+    /// The setup card's one action: Connect GitHub starts the connector's sign-in when GitHub is all that is left.
+    #[test]
+    fn the_setup_card_connects_github_when_it_is_all_that_is_left() {
+        assert_eq!(setup_action(&[Check::Github]), "Connect GitHub");
+        assert_eq!(
+            setup_action(&[Check::Claude, Check::Github]),
+            "Open Cloud settings",
+            "Claude still needs the page"
+        );
+        assert_eq!(setup_action(&[Check::Claude]), "Open Cloud settings");
+        assert_eq!(setup_action(&[]), "Open Cloud settings");
+    }
 
     /// A start that fails while another session is open still has its typed messages.
     #[test]

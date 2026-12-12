@@ -108,8 +108,8 @@ fn reserved_port(port: u16) -> bool {
 pub const ASLEEP: &str = "Asleep";
 
 /// What [`Cloud::repos`] answers without a GitHub sign-in to list them with: the app shows the GitHub step for it,
-/// not an error.
-pub const GITHUB_NOT_CONNECTED: &str = "Connect GitHub in Settings › Cloud to pick a repository.";
+/// not an error. The sign-in is the GitHub connector's, so it names the connector, not a Settings page.
+pub const GITHUB_NOT_CONNECTED: &str = "Connect the GitHub connector to pick a repository.";
 
 /// How many pages of the person's repositories [`Cloud::repos`] reads: as many as it read from GitHub's API.
 pub const REPO_PAGES: usize = 2;

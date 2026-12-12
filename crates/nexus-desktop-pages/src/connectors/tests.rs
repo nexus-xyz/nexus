@@ -477,4 +477,6 @@ fn a_setup_line_waits_for_a_usable_account_and_its_oauth_page() {
     );
     assert!(authorize_url(Ok(json!({}))).is_err());
     assert_eq!(row_anchor("linear"), Some("connector-linear"));
+    assert_eq!(row_anchor("github"), Some("connector-github"));
+    assert_eq!(row_anchor("slack"), None);
 }

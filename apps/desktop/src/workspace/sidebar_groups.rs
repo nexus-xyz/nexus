@@ -530,6 +530,8 @@ impl Workspace {
                     }
                     this.open_settings(SettingsSection::Page(*page), window, cx);
                 }
+                // The dialog stays: it marks the repositories as read once the connection lands.
+                DialogEvent::ConnectGithub => this.connect_github(window, cx),
             }
             cx.notify();
         });

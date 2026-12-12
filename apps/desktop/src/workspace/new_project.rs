@@ -78,6 +78,9 @@ pub(super) enum DialogEvent {
     OpenProject(String),
     /// A Settings page opens; the dialog closed unless it saves.
     OpenSettings { page: PageId, closed: bool },
+    /// The person asked for GitHub: the window starts the GitHub connector's sign-in, and the dialog reads the
+    /// repositories again once the account lands (`read_seen_again`).
+    ConnectGithub,
     /// Local mode's "Make it on this computer": the window adds `folder` as a Code project, then calls `made_here`, or
     /// `folder_refused` with why it could not.
     MakeHere(PathBuf),
@@ -280,10 +283,25 @@ impl NewProjectDialog {
         true
     }
 
-    /// Close (unless it saves), then open a Settings page: Repositories, or Cloud to connect GitHub.
+    /// Close (unless it saves), then open a Settings page: Repositories, when the organization has none linked.
     pub fn open_settings(&mut self, page: PageId, window: &mut Window, cx: &mut Context<Self>) {
         let closed = self.let_go(window, cx);
         cx.emit(DialogEvent::OpenSettings { page, closed });
+    }
+
+    /// Go to GitHub: the window starts the GitHub connector's sign-in, as Settings › Connections does. The dialog stays,
+    /// and marks the repositories once the connection lands.
+    pub fn connect_github(&mut self, cx: &mut Context<Self>) {
+        cx.emit(DialogEvent::ConnectGithub);
+    }
+
+    /// GitHub is connected: read the person's repositories again, so the picker marks the ones they can read.
+    pub fn read_seen_again(&mut self, cx: &mut Context<Self>) {
+        if let Some(read) = read_seen(cx) {
+            self.seen = None;
+            self._tasks.push(read);
+        }
+        cx.notify();
     }
 
     pub fn set_owner(&mut self, owner: Owner, cx: &mut Context<Self>) {

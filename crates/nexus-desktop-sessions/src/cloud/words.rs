@@ -300,6 +300,16 @@ pub fn refused(error: &nexus_cloud::Error) -> String {
     }
 }
 
+/// Settings › Cloud's GitHub step once it is done, before its dates: through the person's GitHub connector, or the
+/// sign-in this computer saved (`CloudAccount.github.via`).
+pub fn github_step_line(user: Option<&str>, via: Option<&str>) -> String {
+    let who = user.unwrap_or("you");
+    match via {
+        Some("connector") => format!("Connected through the GitHub connector as @{who}"),
+        _ => format!("Signed in as @{who}"),
+    }
+}
+
 /// The one line Settings › Cloud shows instead of the checklist when cloud machines are unavailable.
 pub fn unavailable_line(reason: Option<&str>) -> &'static str {
     match reason {

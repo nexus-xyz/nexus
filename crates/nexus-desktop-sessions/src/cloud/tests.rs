@@ -1147,6 +1147,37 @@ fn the_setup_the_repositories_and_the_endings_read_as_in_the_nexus_app() {
     );
 }
 
+/// The GitHub step is done once the person connected the `github` connector: no token is kept on this computer, and
+/// Settings › Cloud says where the sign-in lives.
+#[test]
+fn a_person_who_connected_the_github_connector_has_the_github_step_done() {
+    let connection = nexus_client::connectors::Connection {
+        name: Some("ada".into()),
+        ..nexus_client::connectors::Connection::default()
+    };
+    let account = nexus_cloud::desktop::github_account(false, None, None, Some(&connection));
+    assert!(account.connected, "the connection alone connects it");
+    assert_eq!(
+        words::github_step_line(account.user.as_deref(), account.via.as_deref()),
+        "Connected through the GitHub connector as @ada"
+    );
+    let start = words::Start {
+        via: Via::Nexus,
+        repository: true,
+    };
+    assert_eq!(
+        words::missing(SessionAgent::Codex, start, false, account.connected),
+        vec![],
+        "a start with a repository needs no GitHub step"
+    );
+    // A sign-in this computer saved reads as it always did.
+    assert_eq!(
+        words::github_step_line(Some("octo"), Some("local")),
+        "Signed in as @octo"
+    );
+    assert_eq!(words::github_step_line(None, None), "Signed in as @you");
+}
+
 /// The setup card asks only for the sign-ins this start needs: Claude when the person's own plan sends its token to the
 /// machine, GitHub when the start has a repository.
 #[test]

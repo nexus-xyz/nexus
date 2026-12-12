@@ -111,10 +111,11 @@ pub fn usable_accounts(answer: &Value, connector: &str) -> usize {
 }
 
 /// The Settings anchor of a connector's row on both connectors pages (`Fix::open_at`), for the connectors a setup line
-/// opens. Add one here when a new line needs it.
+/// opens. Add one here when a new line needs it: the cloud's GitHub step opens the GitHub connector this way.
 pub fn row_anchor(connector: &str) -> Option<&'static str> {
     match connector {
         "linear" => Some("connector-linear"),
+        "github" => Some("connector-github"),
         _ => None,
     }
 }
