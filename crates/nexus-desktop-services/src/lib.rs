@@ -62,6 +62,7 @@ pub mod outbox;
 pub mod owner;
 pub mod paths;
 pub mod prefs;
+pub mod put_back;
 pub mod redact;
 pub mod resources;
 pub mod revoked;
