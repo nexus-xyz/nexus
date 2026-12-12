@@ -233,8 +233,8 @@ fn offline_the_saved_list_shows_with_its_line_and_writes_are_off(cx: &mut TestAp
         workspace.open_overlay(Overlay::ProjectMenu("gw:web".into()));
         cx.notify();
     });
-    assert!(drawn(cx, "project-members"));
-    assert!(!drawn(cx, "projects:off"), "no note: the rows open the page");
+    assert!(drawn(cx, "project-settings"));
+    assert!(!drawn(cx, "projects:off"), "no note: the row opens the page");
     // It tries again (`refresh_after`, soon offline), and the line goes when the Gateway answers.
     workspace.update_in(cx, |workspace, _, cx| workspace.projects_refresh(cx));
     answer(&backend, Ok(seeded()), cx);
@@ -266,7 +266,7 @@ fn an_offline_start_with_no_account_read_draws_the_last_account_s_list(cx: &mut 
         workspace.open_overlay(Overlay::ProjectMenu("gw:web".into()));
         cx.notify();
     });
-    assert!(drawn(cx, "project-members"));
+    assert!(drawn(cx, "project-settings"));
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.overlay.close_project_menu();
         cx.notify();
