@@ -18,6 +18,7 @@ pub mod inbox;
 pub mod inbox_message;
 pub mod local_clone;
 pub mod page_id;
+pub mod permission_rules;
 pub mod plain_project;
 pub mod plan_book;
 pub mod project_create;
