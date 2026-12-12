@@ -4,6 +4,7 @@
 //! request to use a tool. While the Nexus app runs them, the session is read-only here and follows the store, polled.
 
 use crate::ui::format;
+pub(super) use crate::ui::glass::jump_circle;
 use crate::ui::short_links::short_links;
 use crate::workspace::glass::FloatingGround;
 use gpui_kit::assets::IconName as Lucide;
@@ -3842,43 +3843,6 @@ pub(super) fn working_line(
             palette.foreground,
         )))
         .into_any_element()
-}
-
-/// The jump button's corner: half its 32 px height, so the circle and the wider "N new" pill share it.
-const JUMP_RADIUS: f32 = 16.;
-
-/// The round arrow that brings a transcript back to its end.
-///
-/// It floats over the transcript, so it lies on the floating ground (`glass::FloatingGround`): solid on an opaque
-/// window, a backdrop blur at the Transparency setting's Blur on Frost and Glass. Its tint is the card tier
-/// (`palette.raised`, the composer's fill), clear enough that the blurred text under it shows. A hover adds the hover
-/// ink on a layer of its own, over the ground: setting the box's own `bg` on hover put the 5% ink in place of the
-/// ground, and the text under the button read through it, sharp.
-pub(super) fn jump_circle(id: &'static str, palette: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
-        .group(id)
-        .relative()
-        .size(px(32.))
-        .rounded_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .border_1()
-        .border_color(palette.border)
-        .shadow_md()
-        .floating_ground(JUMP_RADIUS, palette.raised, true, &palette)
-        .child(
-            div()
-                .debug_selector(|| "jump-hover-tint".into())
-                .absolute()
-                .inset_0()
-                .rounded_full()
-                .group_hover(id, |style| style.bg(palette.hover)),
-        )
-        .cursor_pointer()
-        .active(|style| style.opacity(0.8))
-        .child(glyph(gpui_kit::component::IconName::ArrowDown, palette.foreground))
 }
 
 /// What the agent asks to do, as the card's title says it (`askVerb`).
