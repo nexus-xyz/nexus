@@ -298,7 +298,7 @@ mod local_mode;
 mod offline_strip;
 mod onboarding;
 mod queue_drag;
-mod queue_hold;
+use nexus_desktop_sessions::queue_hold;
 mod queued_edit;
 const REQUIRES_SIGN_IN: &str = "Requires sign-in";
 mod action_card;
