@@ -47,8 +47,8 @@ pub(super) use crate::models::agent_questions::{
 pub(super) use crate::ui::card_buttons::{answer_button, answer_button_with, reason_field, text_button};
 pub(super) use crate::ui::dock_pieces::{action_button, effort_chip, queue_line, queued_chip, queued_header};
 
-#[path = "effort.rs"]
-pub(super) mod effort;
+use crate::models::effort::raw_id;
+pub(super) use crate::models::effort::{self, EFFORTS};
 
 /// The canon's answers to a plan (`canon_transcript.py`, Claude's plan approval), each with the mode it sets. The first
 /// is the primary one.
@@ -90,18 +90,6 @@ pub(super) fn next_prompt_mode(current: PermissionMode, offered: &[PermissionMod
     // The shared cycle wraps back to `current` when it is the only mode offered: then there is nowhere to move.
     nexus_workbench::cycle::next_mode(current, offered).filter(|next| *next != current)
 }
-
-/// The reasoning levels (`contract.ts`'s `EFFORTS`), without the model's default.
-pub(super) const EFFORTS: [(Effort, &str); 8] = [
-    (Effort::Disabled, "None"),
-    (Effort::Minimal, "Minimal"),
-    (Effort::Low, "Low"),
-    (Effort::Medium, "Medium"),
-    (Effort::High, "High"),
-    (Effort::Xhigh, "XHigh"),
-    (Effort::Max, "Max"),
-    (Effort::Ultra, "Ultra"),
-];
 
 /// The dock's menus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -489,11 +477,6 @@ fn tidy_path(content: &str) -> String {
 /// The Stop button's tooltip while a turn runs (`interrupt.ts`'s `interruptTitle`).
 pub(super) fn interrupt_title(agent: SessionAgent) -> &'static str {
     crate::agents::ui(agent).interrupt_title()
-}
-
-/// A model id without its maker's prefix (`anthropic/claude-opus-5-5` as `claude-opus-5-5`).
-fn raw_id(id: &str) -> &str {
-    id.rsplit('/').next().unwrap_or(id)
 }
 
 /// The chip label for a session's model: match the agent's catalog by id or resolved id so a routed provider id like
