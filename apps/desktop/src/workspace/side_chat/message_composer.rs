@@ -6,8 +6,9 @@ use super::*;
 use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
+use crate::ui::menu::menu_box;
 use crate::workspace::MenuTrigger;
-use crate::workspace::code_dock::{self, EFFORTS, menu_box, menu_layer};
+use crate::workspace::code_dock::{self, EFFORTS, menu_layer};
 use crate::workspace::composer::{
     LINE_TOOL_LIFT, attach_ring, classic_input, classic_toolbar, composer_frame, composer_line, composer_line_input,
     composer_line_tools, composer_shell, queue_pill, send_circle, stop_ring, toolbar_slot,
@@ -113,7 +114,7 @@ impl SideChat {
                 .rounded(px(8.))
                 .cursor_pointer()
                 .hover(|style| style.bg(p.menu_hover))
-                .child(crate::workspace::glyph(icon, p.icon).size(px(15.)))
+                .child(crate::ui::buttons::glyph(icon, p.icon).size(px(15.)))
                 .child(div().flex_1().child(label))
                 .when_some(keys, |row, keys| {
                     row.child(div().text_size(px(12.)).text_color(p.faint).child(keys))
@@ -165,7 +166,7 @@ impl SideChat {
             .unwrap_or_else(|| nexus_workbench::driver::label(self.summary.agent).to_string())
             .into();
         let efforts = self.efforts();
-        let (mode, _) = code_dock::permission_copy(self.summary.agent, self.summary.permission_mode);
+        let (mode, _) = crate::agents::modes::permission_copy(self.summary.agent, self.summary.permission_mode);
         let effort: SharedString = if efforts.is_empty() {
             mode.into()
         } else {
@@ -219,7 +220,7 @@ impl SideChat {
                 div()
                     .relative()
                     .child(
-                        code_dock::effort_chip(
+                        crate::ui::dock_pieces::effort_chip(
                             "side-effort",
                             effort,
                             open == Some(Section::Effort),
@@ -319,7 +320,7 @@ impl SideChat {
                 .debug_selector(|| "side-stop".into())
                 // The session's Stop title: what stopping does to this agent (`interrupt_title`).
                 .tooltip({
-                    let title = code_dock::interrupt_title(self.summary.agent);
+                    let title = crate::agents::ui(self.summary.agent).interrupt_title();
                     move |window, cx| Tooltip::new(title).build(window, cx)
                 })
                 .on_click(cx.listener(|this, _, window, cx| {

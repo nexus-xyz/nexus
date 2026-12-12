@@ -3,8 +3,9 @@
 use super::*;
 use crate::agents::agent_maker;
 use crate::palette::Palette;
-use crate::workspace::code_dock::{self, effort, menu_box, menu_label, menu_row};
-use crate::workspace::queue_drag::{QueuedDrag, drop_before, grip};
+use crate::ui::menu::{menu_box, menu_label, menu_row};
+use crate::ui::queue_drag::{QueuedDrag, drop_before, grip};
+use crate::workspace::code_dock::{self, effort};
 use crate::workspace::queued_edit::{self, Before, RESTING_OPACITY, can_save, changed};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
@@ -31,7 +32,7 @@ pub(super) struct Rewrite {
     pub saving: bool,
     /// The side thread's queue holds while the rewrite is open (`queue_hold.rs`). Dropped only once the save
     /// answered, so letting go never races the new text.
-    hold: crate::workspace::queue_hold::QueueHold,
+    hold: nexus_desktop_sessions::queue_hold::QueueHold,
 }
 
 /// The person's draft, set aside while the composer holds a rewrite.
@@ -43,7 +44,7 @@ pub(super) struct Mine {
 
 impl Rewrite {
     pub(super) fn new(chat: &SideChat, seq: i64, before: Before, mine: Mine) -> Rewrite {
-        let hold = crate::workspace::queue_hold::QueueHold::new(chat.runs.clone(), chat.summary.id.clone(), seq);
+        let hold = nexus_desktop_sessions::queue_hold::QueueHold::new(chat.runs.clone(), chat.summary.id.clone(), seq);
         Rewrite {
             seq,
             before,
@@ -196,7 +197,7 @@ impl SideChat {
             draft: std::mem::take(&mut self.draft),
         };
         // Its files come back as chips when they are all still on this computer, as the session's.
-        let (body, files) = crate::workspace::attached_files::restorable(&text, std::path::Path::is_file);
+        let (body, files) = crate::models::attached_files::restorable(&text, std::path::Path::is_file);
         let before = Before {
             text: body.clone(),
             files: files.iter().map(|file| file.name.clone()).collect(),
@@ -423,14 +424,13 @@ impl SideChat {
                     .px(px(6.))
                     .py(px(4.))
                     .gap(px(6.))
-                    .child(code_dock::reason_field(&self.model_input, p))
+                    .child(crate::ui::card_buttons::reason_field(&self.model_input, p))
                     .child(
-                        code_dock::answer_button("side-custom-model", "Use", false, !self.sending, p).on_click(
-                            cx.listener(|this, _, window, cx| {
+                        crate::ui::card_buttons::answer_button("side-custom-model", "Use", false, !self.sending, p)
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 let model = this.model_input.read(cx).value().trim().to_owned();
                                 this.pick_model((!model.is_empty()).then_some(model.as_str()), window, cx);
-                            }),
-                        ),
+                            })),
                     ),
             )
             .into_any_element()
@@ -464,10 +464,10 @@ impl SideChat {
                 .child(div().h(px(8.)));
         }
         // A side chat only reads: its mode is Plan only and can't change (`nexus_workbench::side_chat::MODE`).
-        let (label, _) = code_dock::permission_copy(self.summary.agent, nexus_workbench::side_chat::MODE);
+        let (label, _) = crate::agents::modes::permission_copy(self.summary.agent, nexus_workbench::side_chat::MODE);
         let hint = "A side chat only reads.";
         menu.child(menu_label("Permissions", p))
-            .child(code_dock::menu_row_still(
+            .child(crate::ui::menu::menu_row_still(
                 "side-mode",
                 label.into(),
                 Some(hint.into()),
@@ -497,7 +497,7 @@ impl SideChat {
             if rewriting == Some(seq) {
                 return queued_edit::editing_row(("side-queued", ix), classic, p)
                     .child(
-                        code_dock::icon_button(("side-queued-cancel", ix), Lucide::X, p)
+                        crate::ui::buttons::small_icon_button(("side-queued-cancel", ix), Lucide::X, p)
                             .tooltip(|window, cx| {
                                 gpui_kit::component::tooltip::Tooltip::new(crate::i18n::tr("Cancel the edit"))
                                     .build(window, cx)
@@ -512,7 +512,8 @@ impl SideChat {
             }
             // While another message is rewritten, the rest of the queue rests: readable, and still.
             if rewriting.is_some() {
-                let resting = code_dock::queued_chip_led(("side-queued", ix), ix, text, None, p).cursor_default();
+                let resting =
+                    crate::ui::dock_pieces::queued_chip_led(("side-queued", ix), ix, text, None, p).cursor_default();
                 return crate::motion::fade_to(resting, ("side-queued-resting", ix), RESTING_OPACITY)
                     .into_any_element();
             }
@@ -520,7 +521,12 @@ impl SideChat {
             let edit = text.to_string();
             // As the session's queue: with two or more, a row's grip drags it onto another row (`queue_drag.rs`).
             let grip = (queued.len() > 1 && !self.sending).then(|| {
-                let drag = QueuedDrag::new(self.summary.id.clone(), seq, code_dock::queue_line(text).into(), p);
+                let drag = QueuedDrag::new(
+                    self.summary.id.clone(),
+                    seq,
+                    crate::ui::dock_pieces::queue_line(text).into(),
+                    p,
+                );
                 grip(("side-queued-grip", ix), drag, p)
                     .debug_selector(move || format!("side-grip-{seq}"))
                     .tooltip(|window, cx| {
@@ -529,7 +535,7 @@ impl SideChat {
                     .into_any_element()
             });
             let target = p.hover;
-            let chip = code_dock::queued_chip_led(("side-queued", ix), ix, text, grip, p)
+            let chip = crate::ui::dock_pieces::queued_chip_led(("side-queued", ix), ix, text, grip, p)
                 .when(self.sending, |chip| chip.opacity(0.5))
                 // The row a drop would land on lights up; the dragged row itself does not.
                 .drag_over::<QueuedDrag>(
@@ -541,42 +547,53 @@ impl SideChat {
                     cx.listener(move |this, drag: &QueuedDrag, window, cx| this.drop_queued(drag, seq, window, cx)),
                 )
                 .child(
-                    code_dock::text_button(SharedString::from(format!("side-steer-{seq}")), "Send now", false, p)
-                        .debug_selector(move || format!("side-steer-{seq}"))
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new("Send now: the agent reads it at its next step")
-                                .build(window, cx)
-                        })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.command(
-                                "wb_queue_steer",
-                                json!({"threadId":this.summary.id,"seq":seq}),
-                                false,
-                                None,
-                                window,
-                                cx,
-                            )
-                        })),
+                    crate::ui::card_buttons::text_button(
+                        SharedString::from(format!("side-steer-{seq}")),
+                        "Send now",
+                        false,
+                        p,
+                    )
+                    .debug_selector(move || format!("side-steer-{seq}"))
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new("Send now: the agent reads it at its next step")
+                            .build(window, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.command(
+                            "wb_queue_steer",
+                            json!({"threadId":this.summary.id,"seq":seq}),
+                            false,
+                            None,
+                            window,
+                            cx,
+                        )
+                    })),
                 )
                 .child(
-                    code_dock::icon_button(SharedString::from(format!("side-edit-{seq}")), Lucide::Pencil, p).on_click(
-                        cx.listener(move |this, _, window, cx| this.edit_queued(seq, edit.clone(), window, cx)),
-                    ),
+                    crate::ui::buttons::small_icon_button(
+                        SharedString::from(format!("side-edit-{seq}")),
+                        Lucide::Pencil,
+                        p,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| this.edit_queued(seq, edit.clone(), window, cx))),
                 )
                 .child(
-                    code_dock::icon_button(SharedString::from(format!("side-cancel-{seq}")), Lucide::X, p).on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            this.command(
-                                "wb_queue_cancel",
-                                json!({"threadId":this.summary.id,"seq":seq}),
-                                false,
-                                None,
-                                window,
-                                cx,
-                            );
-                            this.input.focus_handle(cx).focus(window, cx);
-                        }),
-                    ),
+                    crate::ui::buttons::small_icon_button(
+                        SharedString::from(format!("side-cancel-{seq}")),
+                        Lucide::X,
+                        p,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.command(
+                            "wb_queue_cancel",
+                            json!({"threadId":this.summary.id,"seq":seq}),
+                            false,
+                            None,
+                            window,
+                            cx,
+                        );
+                        this.input.focus_handle(cx).focus(window, cx);
+                    })),
                 );
             // A message just saved fades its new words in.
             if fresh {
@@ -588,7 +605,7 @@ impl SideChat {
             v_flex()
                 .w_full()
                 .gap(px(4.))
-                .child(code_dock::queued_header(
+                .child(crate::ui::dock_pieces::queued_header(
                     queued.len(),
                     "sent in order when this turn ends",
                     p,

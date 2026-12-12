@@ -2,8 +2,9 @@
 use super::*;
 use crate::motion;
 use crate::palette::Palette;
+use crate::ui::buttons::glyph;
 use crate::workspace::MenuTrigger;
-use crate::workspace::{answer_footer, code_dock, code_view, glyph};
+use crate::workspace::{answer_footer, code_view};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, h_flex, v_flex};
@@ -60,14 +61,15 @@ impl SideChat {
                 .when(destructive, |row| row.text_color(p.destructive))
                 .when(!enabled, |row| row.opacity(0.4))
                 .when(enabled, |row| {
-                    row.cursor_pointer().hover(|style| code_dock::menu_item_hover(style, p))
+                    row.cursor_pointer()
+                        .hover(|style| crate::ui::menu::menu_item_hover(style, p))
                 })
                 .children(icon.map(|icon| {
-                    crate::workspace::glyph(icon, if destructive { p.destructive } else { p.icon }).size(px(16.))
+                    crate::ui::buttons::glyph(icon, if destructive { p.destructive } else { p.icon }).size(px(16.))
                 }))
                 .child(div().flex_1().truncate().child(label))
         };
-        let menu = code_dock::menu_box("side-chat-menu", 240., p)
+        let menu = crate::ui::menu::menu_box("side-chat-menu", 240., p)
             .text_size(px(13.))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.menu_open = false;
@@ -164,7 +166,7 @@ impl SideChat {
                         div()
                             .text_size(px(12.))
                             .text_color(p.muted)
-                            .child(super::super::code_dock::agent_name(self.summary.agent)),
+                            .child(crate::agents::agent_name(self.summary.agent)),
                     )
                     .child(
                         div()

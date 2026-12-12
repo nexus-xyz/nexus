@@ -3,8 +3,8 @@
 use super::edit::{Editing, Rewinding, edit_attachments};
 use super::*;
 use crate::palette::Palette;
-use crate::workspace::code_dock::answer_button;
-use crate::workspace::glass::FloatingGround;
+use crate::ui::card_buttons::answer_button;
+use crate::ui::glass::FloatingGround;
 use crate::workspace::message_editor;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;

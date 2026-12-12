@@ -8,7 +8,7 @@
 //! The rules (state, lines, actions) are `rules.rs`'s. Every action goes through one place,
 //! `Workspace::subsession_card_action` (`session_message.rs`). The results that come back update the cards, so the
 //! transcript shows no separate "Received results from subsessions" fold for them, and the rows of waiting on and
-//! messaging a subsession give way to its card (`rules::said_by_card`).
+//! messaging a subsession give way to its card (`sessions::code_folds::said_by_card`).
 //!
 //! What a live child does now and what it asks are read from its own log while its card is on screen ([`poll`]), with
 //! the same fold the Agents tab reads a session with (`nexus_workbench::crew_fold`).

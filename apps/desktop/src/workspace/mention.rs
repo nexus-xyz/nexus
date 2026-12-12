@@ -4,7 +4,7 @@
 //! repository's open pull requests. The words after the sign narrow the list. Up and Down move, Enter or a click puts
 //! the pick in place of what was typed, Tab on a folder lists what it holds instead, Esc closes the menu for that
 //! text. While a folder's files are read the menu shows still placeholder rows, and a word that matches nothing says
-//! so. The rows are drawn by the composer menus' popup (`composer_menu.rs`), so all three menus look and behave the
+//! so. The rows are drawn by the composer menus' popup (`nexus_desktop_composer::menu`), so all three menus look and behave the
 //! same.
 //!
 //! A pick is plain text, as the Nexus app inserts it: `@src/app.ts` (`@"my notes.md"` with a space), a folder as

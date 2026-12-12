@@ -45,13 +45,12 @@ impl Render for SideChat {
             .bottom(self.dock_height.room() + px(12.))
             .justify_center()
             .child(
-                super::super::code_view::jump_circle("side-jump-latest", p).on_click(cx.listener(|this, _, _, cx| {
+                crate::ui::glass::jump_circle("side-jump-latest", p).on_click(cx.listener(|this, _, _, cx| {
                     this.scroll.to_end();
                     cx.notify();
                 })),
             );
-        let dock =
-            super::super::floating_dock::floating_dock(dock, self.dock_height.clone(), p, cx, |_, cx| cx.notify());
+        let dock = crate::ui::floating_dock::floating_dock(dock, self.dock_height.clone(), p, cx, |_, cx| cx.notify());
         v_flex()
             .size_full()
             .min_h(px(0.))
@@ -113,7 +112,7 @@ impl Render for SideChat {
                     .w_full()
                     .flex()
                     .child(body)
-                    .child(super::super::transcript::top_fade(p))
+                    .child(crate::ui::frost::top_fade(p))
                     .child(dock)
                     .when(!self.scroll.at_end(), |pane| pane.child(jump))
                     // A voice call's pane in the log's and composer's place, under the head (`voice.rs`).

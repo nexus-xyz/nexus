@@ -85,7 +85,7 @@ fn workspace(
         events,
         arrivals,
         false,
-        crate::workspace::machine_source::MachineSource::isolated(),
+        nexus_desktop_sessions::machine_source::MachineSource::isolated(),
         window,
         cx,
     );
@@ -1169,7 +1169,7 @@ fn approval(id: &str, seq: i64, request: &str) -> StoredEvent {
         event: WbEvent::Approval {
             request_id: request.into(),
             tool_use_id: None,
-            tool: crate::workspace::code_dock::QUESTION_TOOL.into(),
+            tool: crate::models::agent_questions::QUESTION_TOOL.into(),
             input: json!({"questions":[{"id":"normal","question":"Choose a color"},{"id":"masked","question":"Private answer","isSecret":true}]}),
             description: None,
             suggestions: vec![],

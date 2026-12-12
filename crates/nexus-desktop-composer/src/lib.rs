@@ -2,9 +2,14 @@
 //! the strip under the box. What it draws comes from its host (the app's `Workspace::render_composer`), so nothing here
 //! names a window type.
 
+pub mod artifact_chip_menu;
+pub mod attachment_chips;
 pub mod cache;
+pub mod file_card;
 mod frame;
+pub mod menu;
 pub mod picker;
+pub mod sent_files;
 pub mod strip;
 
 pub use frame::{ComposerEvent, ComposerFrame, ComposerLayout, ComposerState, ComposerView};

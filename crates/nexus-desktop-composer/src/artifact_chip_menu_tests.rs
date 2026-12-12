@@ -6,10 +6,10 @@ use gpui_kit::{Context, Modifiers, MouseButton, TestAppContext, Window, WindowAp
 use serde_json::json;
 
 use super::{ArtifactActions, ChipMenu, chip_actions};
-use crate::artifact_refs::{ArtifactRef, Target};
-use crate::attachments::{Attachment, Draft};
-use crate::library::{Action, Lists};
-use crate::palette::{Palette, ThemeChoice};
+use nexus_desktop_services::artifact_refs::{ArtifactRef, Target};
+use nexus_desktop_services::attachments::{Attachment, Draft};
+use nexus_desktop_services::library::{Action, Lists};
+use nexus_desktop_ui::palette::{Palette, ThemeChoice};
 
 /// The chip has no Open or Share buttons of its own, so its menu keeps Share; like a page card's, it never ends access.
 #[test]
@@ -47,7 +47,7 @@ struct Chips {
 impl Render for Chips {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::for_choice(ThemeChoice::Dark, WindowAppearance::Dark);
-        div().w(px(640.)).child(super::super::composer::artifact_chips(
+        div().w(px(640.)).child(crate::attachment_chips::artifact_chips(
             "sent-1",
             &self.draft,
             palette,

@@ -140,7 +140,7 @@ fn a_used_up_budget_holds_the_send_until_it_is_raised(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_queued_message_dropped_on_another_moves_there(cx: &mut TestAppContext) {
     use crate::code::Block;
-    use crate::workspace::queue_drag::QueuedDrag;
+    use crate::ui::queue_drag::QueuedDrag;
     let rpc = Rpc::default();
     let (chat, cx) = chat(cx, &rpc);
     chat.update_in(cx, |chat, window, cx| {

@@ -156,7 +156,8 @@ use crate::models::attached_files;
 pub(crate) use crate::models::code_picker;
 mod docs_view;
 mod feedback_dialog;
-mod file_card;
+#[cfg(test)]
+mod file_card_tests;
 mod file_chips;
 mod file_open;
 mod file_peek;
@@ -208,12 +209,12 @@ pub(crate) mod nexus_sign_in;
 mod no_key;
 #[cfg(test)]
 mod notify_allow_tests;
-mod sent_files;
+use nexus_desktop_composer::sent_files;
 mod session_picker;
 pub(crate) use crate::agents::modes::{local_plan_agent, mode_for_agent};
 #[cfg(test)]
 mod agent_window_tests;
-mod artifact_chip_menu;
+use nexus_desktop_composer::artifact_chip_menu;
 mod artifact_list;
 mod artifact_media;
 mod artifact_slots;

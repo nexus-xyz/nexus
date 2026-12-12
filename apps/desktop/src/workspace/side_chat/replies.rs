@@ -4,7 +4,7 @@
 //! what the composer holds (`stacked_replies::message`). The person's bubble draws the quotes with a bar.
 use super::*;
 use crate::models::stacked_replies::{self, Reply};
-use crate::workspace::cite_selection::BoundsCell;
+use crate::ui::bounds::BoundsCell;
 use gpui_kit::base::TextSelection;
 use nexus_workbench::cite;
 
@@ -188,7 +188,7 @@ impl SideChat {
         if quote.trim().is_empty() {
             return;
         }
-        let agent = crate::workspace::code_dock::agent_name(self.summary.agent);
+        let agent = crate::agents::agent_name(self.summary.agent);
         let placeholder: SharedString = format!("Reply to {agent}").into();
         self.replies.composing = Some(quote);
         self.replies.input.update(cx, |input, cx| {
