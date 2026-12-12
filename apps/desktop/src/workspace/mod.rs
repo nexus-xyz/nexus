@@ -391,7 +391,7 @@ mod usage_prompt;
 mod usage_warning;
 mod watched_row;
 mod web_sources;
-mod where_fit;
+pub(crate) use crate::ui::where_fit;
 mod working_times;
 mod write_it;
 

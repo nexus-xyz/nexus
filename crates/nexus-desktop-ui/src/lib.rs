@@ -34,4 +34,5 @@ pub mod shortcut_label;
 pub mod snooze;
 pub mod title_bar;
 pub mod tokens;
+pub mod where_fit;
 pub mod zoom;
