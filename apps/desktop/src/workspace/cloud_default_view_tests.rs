@@ -11,6 +11,9 @@ use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
 
 use super::cloud_default::{InProject, RunDefault, Why};
+use super::new_code::LaunchMenu;
+use super::overlay::{Overlay, OverlaySlot as _};
+use super::project_page::Tab;
 use super::{View, Workspace};
 use crate::cloud::CloudRepo;
 use crate::code::CodeProject;
@@ -100,6 +103,54 @@ fn chip(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<Str
     })
 }
 
+/// A project whose setup is not checked: Runs on says where its new sessions run until it is, and offers the button
+/// to its setup page. The button's click is the row's own action, invoked here as the click would
+/// (`project_page_tests.rs`): a test frame gives the menu's anchored layer no place a synthetic click finds.
+#[gpui_kit::test]
+fn a_setup_not_checked_says_where_new_sessions_run_and_offers_its_setup(cx: &mut TestAppContext) {
+    // A fixed agent catalog: New session reads none from the code thread.
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = window(cx);
+    gateway_ready(&workspace, &backend, "ok", "unknown", cx);
+    open_in(&workspace, "f-pay", cx);
+    reread(&backend, "pay", "unknown", cx);
+    // The runs-on chip's menu, drawn settled: a test frame has no animation to run.
+    workspace.update_in(cx, |workspace, _, cx| {
+        cx.set_reduce_motion(true);
+        workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Machine));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    // A menu opens below its chip on its first frame and takes its measured side after (`menu_side.rs`).
+    for _ in 0..3 {
+        draw(cx);
+        cx.run_until_parked();
+    }
+    assert!(
+        cx.debug_bounds("launch-cloud-default-blocked").is_some(),
+        "the line says new sessions run on this computer until the setup is checked"
+    );
+    assert!(
+        cx.debug_bounds("launch-cloud-default-setup").is_some(),
+        "the button to the project's setup"
+    );
+    let open = workspace
+        .update(cx, |workspace, cx| {
+            workspace.default_row(cx).and_then(|row| row.open_setup)
+        })
+        .expect("the line's button");
+    cx.update(|window, cx| open(window, cx));
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(
+            workspace.overlay.launch_menu().is_none(),
+            "the page takes the main area, so Runs on closes"
+        );
+        let page = workspace.org_scope.project_ui.page().expect("the project's page");
+        assert_eq!(page.read(cx).tab, Tab::Setup, "the button opens Setup");
+    });
+}
+
 #[gpui_kit::test]
 fn a_cloud_ready_project_starts_in_the_cloud_with_no_choice(cx: &mut TestAppContext) {
     // A fixed agent catalog: New session reads none from the code thread.
@@ -153,6 +204,7 @@ fn each_status_but_ready_runs_here(cx: &mut TestAppContext) {
                 .default_row(mode, &workspace.groups.groups)
                 .expect("the project's row");
             assert!(row.1.is_some(), "{state}: the row is greyed with why");
+            assert_eq!(row.1, Some(why), "{state}: why it runs here");
         });
     }
 }
