@@ -30,6 +30,7 @@ pub mod palette;
 pub mod panel_motion;
 pub mod prose;
 pub mod queue_drag;
+pub mod queued_edit;
 pub mod saved;
 pub mod settings_fields;
 pub mod short_links;
