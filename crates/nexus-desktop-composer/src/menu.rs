@@ -14,15 +14,15 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::code::Status;
-use crate::file_icons::FileIcon;
-use crate::palette::Palette;
-use crate::workspace::glass::FloatingGround;
-use crate::workspace::menu_item_hover;
+use nexus_desktop_models::code_sessions::Status;
+use nexus_desktop_ui::file_icons::FileIcon;
+use nexus_desktop_ui::glass::FloatingGround;
+use nexus_desktop_ui::menu::menu_item_hover;
+use nexus_desktop_ui::palette::Palette;
 
 /// What a row is: a pick, a line of text, or a still placeholder while the list loads.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(in crate::workspace) enum RowKind {
+pub enum RowKind {
     #[default]
     Pick,
     Note,
@@ -31,7 +31,7 @@ pub(in crate::workspace) enum RowKind {
 
 /// One row of a composer menu (slash or mention): its group's label, glyph, name, and the hint after it.
 #[derive(Clone, Default)]
-pub(in crate::workspace) struct MenuRow {
+pub struct MenuRow {
     pub group: &'static str,
     pub icon: Glyph,
     pub name: SharedString,
@@ -50,7 +50,7 @@ pub(in crate::workspace) struct MenuRow {
 /// A menu row's glyph: a Lucide icon in the row's text color, a file's type icon in its own colors, or a session's state
 /// as the sidebar's dot.
 #[derive(Clone, Copy, Default)]
-pub(in crate::workspace) enum Glyph {
+pub enum Glyph {
     #[default]
     None,
     Icon(Lucide),
@@ -66,7 +66,7 @@ impl From<Lucide> for Glyph {
 
 /// How wide a menu is and which keys its footer names.
 #[derive(Clone, Copy)]
-pub(in crate::workspace) struct MenuLook {
+pub struct MenuLook {
     pub width: f32,
     pub footer: &'static [(&'static str, &'static str)],
 }
@@ -84,7 +84,7 @@ impl MenuLook {
 
 /// The child index of row `active` in a menu's list, its group headers counted (a header starts each run of rows of
 /// one group).
-pub(in crate::workspace) fn menu_row_child<G: PartialEq>(groups: impl Iterator<Item = G>, active: usize) -> usize {
+pub fn menu_row_child<G: PartialEq>(groups: impl Iterator<Item = G>, active: usize) -> usize {
     let mut child = 0;
     let mut last = None;
     for (ix, group) in groups.enumerate() {
@@ -181,13 +181,13 @@ fn footer(keys: &[(&'static str, &'static str)], palette: Palette) -> Div {
 /// `pick` with its index. It rises from the composer (or drops toward a new session's box) and leaves the same way, as
 /// `phase` says.
 #[allow(clippy::too_many_arguments)]
-pub(in crate::workspace) fn render_menu<T: 'static>(
+pub fn render_menu<T: 'static>(
     id: &'static str,
     scroll: &ScrollHandle,
     rows: Vec<MenuRow>,
     active: usize,
     below: bool,
-    phase: crate::motion::Phase,
+    phase: nexus_desktop_ui::motion::Phase,
     palette: Palette,
     look: MenuLook,
     pick: impl Fn(&mut T, usize, &mut Window, &mut Context<T>) + 'static,
@@ -251,13 +251,16 @@ pub(in crate::workspace) fn render_menu<T: 'static>(
         .into_any_element()
 }
 
+/// What a click on row `ix` does, shared by every row of one menu.
+type PickFn<T> = Rc<dyn Fn(&mut T, usize, &mut Window, &mut Context<T>)>;
+
 fn pick_row<T: 'static>(
     id: &'static str,
     ix: usize,
     on: bool,
     row: MenuRow,
     palette: Palette,
-    pick: Rc<dyn Fn(&mut T, usize, &mut Window, &mut Context<T>)>,
+    pick: PickFn<T>,
     cx: &mut Context<T>,
 ) -> Stateful<Div> {
     let name = name(&row, palette);
