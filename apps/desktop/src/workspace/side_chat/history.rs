@@ -2,9 +2,10 @@
 //! heads and rails, thoughts, tool rows, answers, messages and turn footers. Folds survive polling and tab switches.
 use super::*;
 use crate::palette::Palette;
+use crate::ui::buttons::glyph;
 use crate::ui::format;
 use crate::workspace::code_folds::{self, Head, INDENT, Key, Place};
-use crate::workspace::{answer_footer, code_view, glyph, message_actions, message_editor, message_versions, tool_body};
+use crate::workspace::{answer_footer, code_view, message_actions, message_editor, message_versions, tool_body};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
@@ -368,7 +369,7 @@ impl SideChat {
     pub(super) fn history_block(&self, ix: usize, block: &Block, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         match block {
             Block::Text(_) => {
-                let link: crate::workspace::link_menu::LinkHandler =
+                let link: crate::ui::external_link::LinkHandler =
                     Arc::new(|href, _, _, cx| crate::external_link::open(href, cx));
                 let files = self.files.clone().map(|files| files.in_palette(p));
                 code_view::render_block(ix, block, self.texts.get(&ix).cloned(), None, None, p, link, files)
@@ -684,7 +685,7 @@ impl SideChat {
             row
         } else {
             row.cursor_pointer()
-                .child(crate::workspace::disclosure("disclosure", open, p.faint))
+                .child(crate::ui::buttons::disclosure("disclosure", open, p.faint))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if !this.history.open.remove(&id) {
                         this.history.open.insert(id.clone());
@@ -744,7 +745,7 @@ impl SideChat {
                 .when(!open, |slot| {
                     slot.opacity(0.).group_hover(group.clone(), |style| style.opacity(1.))
                 })
-                .child(crate::workspace::disclosure("disclosure", open, p.faint)),
+                .child(crate::ui::buttons::disclosure("disclosure", open, p.faint)),
         )
         .on_click(cx.listener(move |this, _, _, cx| {
             if !this.history.open.remove(&id) {

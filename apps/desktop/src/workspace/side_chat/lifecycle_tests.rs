@@ -85,7 +85,7 @@ fn workspace(
         events,
         arrivals,
         false,
-        crate::workspace::machine_source::MachineSource::isolated(),
+        nexus_desktop_sessions::machine_source::MachineSource::isolated(),
         window,
         cx,
     );
