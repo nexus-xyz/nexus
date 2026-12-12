@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::Workspace;
 use super::project_page::{Dialog, ProjectPage, Tab};
+use super::project_settings_here::Here;
 use crate::gateway::Verb;
 use crate::models::project_create::{Candidate, MemberRole, Subject};
 use crate::models::project_parts_parse::{MemberRow, Setup};
@@ -634,6 +635,188 @@ fn the_four_chips_show_and_a_folded_project_keeps_failed(cx: &mut TestAppContext
         tip.as_ref(),
         "Setup version 5 failed at pnpm db:migrate. Cloud sessions use version 4. Click to open Setup."
     );
+}
+
+/// The project's answer after a repository change: `web` with `repos`.
+fn web_with(repos: &[(&str, &str)]) -> Value {
+    let repos: Vec<Value> = repos
+        .iter()
+        .map(|(key, name)| json!({"repoKey": key, "fullName": name}))
+        .collect();
+    json!({"id": "web", "name": "Web App", "role": "admin", "ownerKind": "org", "repos": repos})
+}
+
+#[gpui_kit::test]
+fn the_menu_row_opens_settings_on_general(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    let link = workspace.update(cx, |workspace, cx| {
+        workspace.project_link("gw:web", cx).expect("a link")
+    });
+    cx.update(|window, cx| (link.open)(Tab::General, window, cx));
+    cx.run_until_parked();
+    for selector in [
+        "project-tab-general",
+        "project-tab-members",
+        "project-tab-setup",
+        "project-tab-secrets",
+        "project-tab-instructions",
+        "project-tab-computer",
+        "project-general-name",
+        "project-repo-0",
+        "project-repo-1",
+        "project-repos-add",
+        "project-general-belongs",
+        "project-general-danger",
+    ] {
+        assert!(drawn(cx, selector), "{selector} draws");
+    }
+    assert!(
+        !drawn(cx, "project-general-lock"),
+        "an admin's General has no lock line"
+    );
+}
+
+#[gpui_kit::test]
+fn an_admin_adds_and_removes_a_repository_and_the_list_follows(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    let page = open(&workspace, "gw:web", Tab::General, cx);
+    let checkout = crate::models::project_create::LinkedRepo {
+        key: "github:7".into(),
+        full_name: "acme/checkout".into(),
+        private: true,
+    };
+    page.update(cx, |page, cx| page.add_repo(checkout, cx));
+    cx.run_until_parked();
+    assert!(drawn(cx, "project-repo-adding"), "the row says it is being added");
+    let added = nexus_client::projects::repo("web", "github:7");
+    write(
+        &backend,
+        &added,
+        Ok(web_with(&[
+            ("github:1", "acme/web"),
+            ("github:5", "acme/shared-ui"),
+            ("github:7", "acme/checkout"),
+        ])),
+        cx,
+    );
+    assert!(drawn(cx, "project-repo-2"), "the project's answer is the list now");
+    // Remove asks first, then sends the DELETE.
+    let shared = page.read_with(cx, |page, cx| page.project(cx).unwrap().repos[1].clone());
+    page.update(cx, |page, cx| page.open_dialog(Dialog::RemoveRepo(shared.clone()), cx));
+    assert!(project_writes(&backend).is_empty(), "nothing sent before the confirm");
+    page.update(cx, |page, cx| page.remove_repo(shared, cx));
+    cx.run_until_parked();
+    delete(
+        &backend,
+        &nexus_client::projects::repo("web", "github:5"),
+        Ok(web_with(&[("github:1", "acme/web"), ("github:7", "acme/checkout")])),
+        cx,
+    );
+    let repos = page.read_with(cx, |page, cx| {
+        page.project(cx)
+            .unwrap()
+            .repos
+            .into_iter()
+            .map(|repo| repo.full_name)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(repos, ["acme/web", "acme/checkout"]);
+}
+
+#[gpui_kit::test]
+fn a_refused_repository_change_says_why_and_a_403_demotes(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    let page = open(&workspace, "gw:web", Tab::General, cx);
+    let web = page.read_with(cx, |page, cx| page.project(cx).unwrap().repos[0].clone());
+    page.update(cx, |page, cx| page.remove_repo(web, cx));
+    cx.run_until_parked();
+    delete(
+        &backend,
+        &nexus_client::projects::repo("web", "github:1"),
+        refused(403, "forbidden"),
+        cx,
+    );
+    assert!(drawn(cx, "project-repos-refused"));
+    assert!(
+        drawn(cx, "project-general-lock"),
+        "no longer an admin: the lock line, controls off"
+    );
+    assert!(drawn(cx, "project-repo-1"), "nothing left the list");
+}
+
+#[gpui_kit::test]
+fn a_member_reads_general_with_the_lock_line_and_no_delete(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    let list = json!({"data": [{"id": "web", "name": "Web App", "role": "member", "ownerKind": "org",
+        "repos": [{"repoKey": "github:1", "fullName": "acme/web"}]}]});
+    gateway_with(&workspace, &backend, "acme", list, cx);
+    open(&workspace, "gw:web", Tab::General, cx);
+    assert!(drawn(cx, "project-general-lock"));
+    assert!(drawn(cx, "project-general-name-read"));
+    assert!(!drawn(cx, "project-general-name"));
+    assert!(!drawn(cx, "project-repos-add"));
+    assert!(!drawn(cx, "project-general-danger"));
+}
+
+#[gpui_kit::test]
+fn this_computer_offers_to_set_up_a_project_with_no_copy_here(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    // A folder here only shares a repository: it is not this project's copy.
+    workspace.update(cx, |workspace, _| {
+        workspace.projects = vec![folder("other", Some("git@github.com:acme/web.git"))]
+    });
+    gateway(&workspace, &backend, "acme", cx);
+    open(&workspace, "gw:web", Tab::Computer, cx);
+    assert!(drawn(cx, "project-here-none"));
+    assert!(drawn(cx, "project-here-set-up"));
+    assert!(drawn(cx, "project-here-pin-row") && drawn(cx, "project-here-hide-row"));
+    assert!(!drawn(cx, "project-here-trust-row"), "no folder: nothing to trust");
+}
+
+#[gpui_kit::test]
+fn this_computer_shows_the_own_copy_and_its_run_place(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    // After the organization's groups read: they would replace the link.
+    workspace.update(cx, |workspace, _| {
+        workspace.projects = vec![folder("mine", Some("git@github.com:acme/web.git"))];
+        workspace.groups.groups.set_gateway_link("mine", "web");
+        workspace.save_groups();
+    });
+    let linked = workspace.read_with(cx, |workspace, _| {
+        workspace.groups.groups.gateway_link("mine").map(str::to_string)
+    });
+    assert_eq!(linked.as_deref(), Some("web"), "the link holds before the page opens");
+    let page = open(&workspace, "gw:web", Tab::Computer, cx);
+    let projects = workspace.read_with(cx, |workspace, _| {
+        let ids: Vec<String> = workspace.projects.iter().map(|project| project.id.clone()).collect();
+        (ids, workspace.groups.groups.gateway_link("mine").map(str::to_string))
+    });
+    assert_eq!(
+        projects,
+        (vec!["mine".to_string()], Some("web".to_string())),
+        "projects and link after opening"
+    );
+    let here = page.read_with(cx, |page, cx| page.here(cx).unwrap());
+    assert_eq!(here.locals, ["mine"], "the linked folder is the project's copy here");
+    assert!(drawn(cx, "project-here-runs"));
+    // No checked setup yet: new sessions run here, and the cloud waits for one.
+    assert!(drawn(cx, "project-here-runs-here-on"));
+    assert_eq!(
+        here.runs.and_then(|runs| runs.blocked),
+        Some("In the cloud needs a checked setup. Set it up in Setup.")
+    );
+    // Pinning goes to this computer's groups.
+    page.update_in(cx, |page, window, cx| {
+        page.here_do(window, cx, |workspace, row, gateway, _, cx| {
+            Here::set_pinned(workspace, row, gateway, true, cx)
+        })
+    });
+    let pinned = workspace.read_with(cx, |workspace, _| workspace.groups.groups.gateway_pin("web"));
+    assert_eq!(pinned, Some(true));
 }
 
 #[gpui_kit::test]
