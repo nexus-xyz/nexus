@@ -22,6 +22,12 @@
 # private nexus-xyz/nexus-brand, which holds Nexus's app icons (the tree carries them too, TRADEMARKS.md). A rehearsal
 # builds with the tree's icons.
 #
+# Windows signing is off until the repository variable DESKTOP_WINDOWS_SIGNING is `true`. Off, the Windows installer
+# and the exe in it are unsigned (Authenticode), as before. On, the Windows build leaves as binaries, as macOS does, and
+# the `sign-windows` job signs the exe, packages it and signs the installer with Azure Artifact Signing, then checks
+# both signatures. It runs in `release` and signs in to Azure with the run's own GitHub identity, so it reads no
+# signing secret. The job that compiles never gets that identity: a dependency's build script could use it.
+#
 # What a release publishes, in this order:
 #   1. `<folder>/<version>/` on the downloads bucket: the packages, the hosts, each file's `.sig`, that version's own
 #      `latest.json`, and `SHA256SUMS` last, which marks the folder complete. Each object is written only if it does
@@ -127,6 +133,9 @@ jobs:
       # The release's tag: the pushed tag, or the one a beta or stable request creates in its `publish` job. Empty for
       # a requested rehearsal.
       tag: ${{ steps.request.outputs.tag }}
+      # `true` signs the Windows app and installer in `sign-windows`. Read once here, so the jobs below agree even if
+      # the variable changes during the run.
+      windows_signing: ${{ vars.DESKTOP_WINDOWS_SIGNING == 'true' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -293,7 +302,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   # The app, unsigned. Linux and Windows leave here as packages. macOS leaves as binaries: its package is signed
-  # while it is built, so `release` makes it.
+  # while it is built, so `release` makes it. With Windows signing on, Windows leaves as binaries too, and
+  # `sign-windows` makes its package.
   build:
     needs: plan
     if: needs.plan.outputs.build == 'true'
@@ -318,7 +328,8 @@ jobs:
             runner: windows-2022
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
-    # Only for BRAND_ASSETS_KEY, and only where this job packages (macOS is packaged in `release`).
+    # Only for BRAND_ASSETS_KEY, and only on Linux and Windows (macOS is packaged in `release`). The Windows exe embeds
+    # two of its icons (src/tray.rs), so its build reads the key even when `sign-windows` packages it.
     environment: ${{ needs.plan.outputs.publish == 'true' && matrix.platform != 'macos' && needs.plan.outputs.environment || '' }}
     permissions:
       contents: read
@@ -391,13 +402,36 @@ jobs:
           mkdir -p "$RUNNER_TEMP/out"
           mv "apps/desktop/target/package/nexus-desktop-$NEXUS_DESKTOP_BUILD_VERSION-linux-x86_64.tar.xz" "$RUNNER_TEMP/out/"
       - name: Package (Windows)
-        if: matrix.platform == 'windows'
+        if: matrix.platform == 'windows' && needs.plan.outputs.windows_signing != 'true'
         shell: pwsh
         run: |
           ./apps/desktop/packaging/package.ps1
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\out" | Out-Null
           # Full path: package.ps1 runs in this shell and leaves it in apps\desktop, so a relative path would miss.
           Move-Item "$env:GITHUB_WORKSPACE\apps\desktop\target\package\nexus-desktop-$env:NEXUS_DESKTOP_BUILD_VERSION-windows-x86_64.exe" "$env:RUNNER_TEMP\out\"
+      # With Windows signing on, the exe leaves unsigned, and `sign-windows` signs it before package.ps1 puts it in the
+      # installer. The build is package.ps1's own cargo build.
+      - name: Build (Windows, for sign-windows)
+        if: matrix.platform == 'windows' && needs.plan.outputs.windows_signing == 'true'
+        working-directory: apps/desktop
+        shell: pwsh
+        run: |
+          cargo build --profile dist --locked --bin nexus-desktop-gpui --timings
+          if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+      # What package.ps1 reads with NO_BUILD: the exe and CEF. The artifact's root is target/, so it holds dist/ and
+      # cef/. CEF's .lib files are for linking only, and package.ps1 never copies one.
+      - name: Hand the Windows binaries to sign-windows
+        if: matrix.platform == 'windows' && needs.plan.outputs.windows_signing == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-windows
+          path: |
+            apps/desktop/target/dist/nexus-desktop-gpui.exe
+            apps/desktop/target/cef
+            !apps/desktop/target/cef/**/*.lib
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
       # tar keeps the framework's symbolic links and the binaries' modes. An artifact alone drops both. A cross build
       # (matrix.target) writes target/<target>/dist, where package.sh reads it through CARGO_BUILD_TARGET.
       - name: Build (macOS)
@@ -438,7 +472,8 @@ jobs:
             echo "::error::The x86_64 app did not start under Rosetta (exit $status)."
             exit 1
           fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: matrix.platform != 'windows' || needs.plan.outputs.windows_signing != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.platform == 'macos' && format('unsigned-macos-{0}', matrix.arch) || format('package-{0}', matrix.platform) }}
           path: ${{ runner.temp }}/out/*
@@ -606,11 +641,166 @@ jobs:
             echo "::warning title=No Slack notice::Slack did not take the notice (${error:-no answer}). The release is not affected."
           fi
 
+  # Signs the Windows app and its installer when Windows signing is on (DESKTOP_WINDOWS_SIGNING). It compiles nothing:
+  # it takes the `build` job's exe and CEF, signs the exe, packages it with package.ps1, and signs the installer, with
+  # Microsoft's Artifact Signing action. It signs in to Azure with this run's GitHub identity, which Azure trusts for
+  # this repository's `release` environment only, so no signing secret exists. Its only secret is BRAND_ASSETS_KEY, for
+  # the installer's icon, as the `build` job reads it when it packages. The `release` job then signs the installer for
+  # the updater, as it does every file.
+  sign-windows:
+    needs: [plan, build]
+    if: needs.plan.outputs.build == 'true' && needs.plan.outputs.windows_signing == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    # `release`, for every run that builds.
+    environment: ${{ needs.plan.outputs.environment }}
+    permissions:
+      contents: read
+      id-token: write # the sign-in to Azure
+    env:
+      NEXUS_DESKTOP_BUILD_VERSION: ${{ needs.plan.outputs.version }}
+      # Where the `build` job's exe and CEF are unpacked, and where package.ps1 reads them.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/apps/desktop/target
+      CEF_PATH: ${{ github.workspace }}/apps/desktop/target/cef
+    steps:
+      # The Azure values are variables of `release`, not secrets: the trust is in Azure, for this environment only.
+      - name: Check the environment
+        shell: bash
+        env:
+          HAS_AZURE: >-
+            ${{ vars.AZURE_CLIENT_ID != '' && vars.AZURE_TENANT_ID != '' && vars.AZURE_SUBSCRIPTION_ID != ''
+            && vars.AZURE_SIGNING_ENDPOINT != '' && vars.AZURE_SIGNING_ACCOUNT != '' && vars.AZURE_SIGNING_PROFILE != '' }}
+        run: |
+          if [[ "$HAS_AZURE" != true ]]; then
+            echo "::error::DESKTOP_WINDOWS_SIGNING is true, but the release environment lacks one of AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID, AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT and AZURE_SIGNING_PROFILE. Nothing was signed or published."
+            exit 1
+          fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.plan.outputs.candidate }}
+          persist-credentials: false
+      # Nexus's app icons, as the `build` job takes them when it packages: the installer's icon.
+      - name: Check the brand key
+        if: needs.plan.outputs.publish == 'true'
+        shell: bash
+        env:
+          SET_BRAND_ASSETS_KEY: ${{ secrets.BRAND_ASSETS_KEY != '' }}
+        run: |
+          if [[ "$SET_BRAND_ASSETS_KEY" != true ]]; then
+            echo "::error::The release environment lacks BRAND_ASSETS_KEY. Nothing was built with Nexus's icons."
+            exit 1
+          fi
+      - name: Check out Nexus's icons
+        if: needs.plan.outputs.publish == 'true'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: nexus-xyz/nexus-brand
+          ssh-key: ${{ secrets.BRAND_ASSETS_KEY }}
+          persist-credentials: false
+          path: .nexus-brand
+      - name: Use Nexus's icons
+        if: needs.plan.outputs.publish == 'true'
+        shell: bash
+        run: |
+          mkdir -p apps/desktop/assets/icons
+          cp .nexus-brand/desktop/* apps/desktop/assets/icons/
+          rm -rf .nexus-brand
+          # The files the packaging scripts read (package.sh, package.ps1), each beside the stand-in it replaces.
+          for pair in 128x128@2x.png:app-icon.png icon.icns:app-icon.icns icon.ico:app-icon.ico; do
+            icon="apps/desktop/assets/icons/${pair%%:*}"
+            if [[ ! -s "$icon" ]] || cmp -s "$icon" "apps/desktop/assets/held/${pair#*:}"; then
+              echo "::error::$icon is not Nexus's icon. Nothing was packaged."
+              exit 1
+            fi
+          done
+      # target/dist/nexus-desktop-gpui.exe and target/cef/.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-windows
+          path: ${{ github.workspace }}/apps/desktop/target
+      - name: Sign in to Azure
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      # The exe first, because package.ps1 copies it into the installer. Each signature carries a timestamp from
+      # Microsoft's server (the action's default), so it stays valid after the certificate expires: Artifact
+      # Signing's certificates last three days. The action signs in only with the Azure CLI's sign-in above. Its cache
+      # stays off, because a release does not trust one.
+      - name: Sign the app
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\apps\desktop\target\dist\nexus-desktop-gpui.exe
+          description: Nexus
+          description-url: https://nexus.inc
+          exclude-environment-credential: true
+          cache-dependencies: false
+      # package.ps1 with NO_BUILD stages the signed exe beside CEF's files and makes the installer, as the `build` job
+      # does when Windows signing is off.
+      - name: Package (Windows)
+        shell: pwsh
+        run: |
+          $env:NO_BUILD = '1'
+          ./apps/desktop/packaging/package.ps1
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\out" | Out-Null
+          # Full path: package.ps1 runs in this shell and leaves it in apps\desktop, so a relative path would miss.
+          Move-Item "$env:GITHUB_WORKSPACE\apps\desktop\target\package\nexus-desktop-$env:NEXUS_DESKTOP_BUILD_VERSION-windows-x86_64.exe" "$env:RUNNER_TEMP\out\"
+      - name: Sign the installer
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+          files: ${{ runner.temp }}\out\nexus-desktop-${{ needs.plan.outputs.version }}-windows-x86_64.exe
+          description: Nexus
+          description-url: https://nexus.inc
+          exclude-environment-credential: true
+          cache-dependencies: false
+      # Both signatures must verify as Windows checks them: a chain to a root Windows trusts, and a timestamp. The exe
+      # checked is the staged copy, the file the installer holds. The summary names the signer.
+      - name: Check the signatures
+        shell: pwsh
+        run: |
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object FullName | Select-Object -Last 1
+          if (-not $signtool) { throw "no signtool.exe in the runner's Windows SDK" }
+          $name = "nexus-desktop-$env:NEXUS_DESKTOP_BUILD_VERSION-windows-x86_64"
+          $files = @(
+            "$env:GITHUB_WORKSPACE\apps\desktop\target\package\$name\nexus-desktop-gpui.exe",
+            "$env:RUNNER_TEMP\out\$name.exe"
+          )
+          foreach ($file in $files) {
+            # /pa: the Authenticode policy. /tw: a signature with no timestamp is a warning, and exit code 2.
+            & $signtool.FullName verify /pa /tw $file
+            if ($LASTEXITCODE -ne 0) { throw "${file}: signtool verify failed (exit $LASTEXITCODE)" }
+            $signature = Get-AuthenticodeSignature -LiteralPath $file
+            if ($signature.Status -ne 'Valid') { throw "${file}: the signature is $($signature.Status)" }
+            if (-not $signature.TimeStamperCertificate) { throw "${file}: the signature has no timestamp" }
+            $line = "- $(Split-Path -Leaf $file): signed by $($signature.SignerCertificate.Subject), with a timestamp."
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $line
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-windows
+          path: ${{ runner.temp }}/out/*
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
   # Signs. The only job that reads a signing secret: the Developer ID, the updater keys and the brand key, all in
   # `release`. It runs on macOS because Apple's signing tools do. Each step gets only the secrets it names. It gets
   # no cloud identity and writes nothing: the `publish` job does.
   release:
-    needs: [plan, build, host]
+    needs: [plan, build, host, sign-windows]
+    # After `sign-windows` when Windows signing is on. Off, `sign-windows` is skipped and this job runs without it.
+    if: >-
+      ${{ !cancelled() && needs.build.result == 'success' && needs.host.result == 'success'
+      && (needs.sign-windows.result == 'success'
+      || needs.plan.outputs.windows_signing != 'true' && needs.sign-windows.result == 'skipped') }}
     runs-on: macos-26
     timeout-minutes: 90
     # `release`, for every run that builds.
