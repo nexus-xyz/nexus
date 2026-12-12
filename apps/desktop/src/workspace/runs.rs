@@ -53,8 +53,6 @@ impl Workspace {
     }
 }
 
-
-
 /// Opening the Code store, and running its sessions in this window when the Nexus app does not.
 impl Workspace {
     /// Open the Code sessions store for this Gateway and `org`, as the Nexus app scopes them (`<gateway>|<org>`).
