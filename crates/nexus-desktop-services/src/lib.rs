@@ -73,6 +73,7 @@ pub mod sounds;
 #[cfg(unix)]
 pub mod stdio;
 pub mod stream;
+pub mod text_paste;
 pub mod touch_id;
 pub mod ui_saved;
 pub mod ui_thread;
