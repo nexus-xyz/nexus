@@ -377,6 +377,23 @@ impl Workspace {
         Some(deferred(open.entity.clone()).with_priority(3).into_any_element())
     }
 
+    /// While New bot is open it takes every key, so no window shortcut fires under it, and Escape goes to the form:
+    /// it closes the Add menu or a trigger sheet first, then the dialog. `false` when the dialog is closed.
+    pub(super) fn new_bot_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let Some(entity) = self.overlay.new_bot().map(|open| open.entity.clone()) else {
+            return false;
+        };
+        if key.key == "escape" && !key.modifiers.modified() {
+            let closed_panel = entity.update(cx, |form, cx| form.close_panel(cx));
+            if !closed_panel && !entity.read(cx).busy(cx) {
+                self.overlay.close_new_bot();
+                cx.notify();
+            }
+            cx.stop_propagation();
+        }
+        true
+    }
+
     /// Whether the window shows bots now: the model exists (`NEXUS_UI_BOTS`) and entered an organization, which it does
     /// only where bots are on for the sign-in ([`Workspace::sync_bots`]).
     pub(super) fn bots_shown(&self, cx: &App) -> bool {

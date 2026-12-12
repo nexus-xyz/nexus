@@ -194,6 +194,27 @@ fn esc_closes_every_overlay_before_it_stops_the_answer(cx: &mut TestAppContext) 
     });
 }
 
+/// New bot's Add menu and trigger sheets sit beside the dialog, outside it: the first Esc closes only the panel
+/// (the e2e run found one Esc closing the whole dialog), the second closes the dialog.
+#[gpui_kit::test]
+fn esc_closes_the_new_bot_panel_before_the_dialog(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        let open = crate::workspace::org_scope::NewBotOpen::sample(window, cx);
+        let form = open.entity.clone();
+        workspace.open_overlay(Overlay::NewBot(open));
+        form.update(cx, |form, cx| form.open_add_menu(cx));
+        workspace.on_keystroke(&escape(), window, cx);
+        assert!(!form.read(cx).panel_open(), "the first Esc closes the Add menu");
+        assert!(workspace.overlay.new_bot().is_some(), "and leaves the dialog open");
+        workspace.on_keystroke(&escape(), window, cx);
+        assert!(
+            workspace.overlay.new_bot().is_none(),
+            "the second Esc closes the dialog"
+        );
+    });
+}
+
 #[gpui_kit::test]
 fn opening_an_overlay_closes_the_one_before_it(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(cx);

@@ -206,13 +206,36 @@ impl NewBotForm {
         self.name.update(cx, |state, cx| state.focus(window, cx));
     }
 
+    /// Escape's first step: closes the Add menu or a trigger sheet. `false` when neither is open, so the window closes
+    /// the dialog itself (`Workspace::new_bot_key`).
+    pub fn close_panel(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.adding == Adding::None {
+            return false;
+        }
+        self.adding = Adding::None;
+        cx.notify();
+        true
+    }
+
+    /// Whether the Add menu or a trigger sheet is open.
+    pub fn panel_open(&self) -> bool {
+        self.adding != Adding::None
+    }
+
+    /// Opens the Add menu, as its button does.
+    pub fn open_add_menu(&mut self, cx: &mut Context<Self>) {
+        self.adding = Adding::Menu;
+        cx.notify();
+    }
+
     fn close(&mut self, cx: &mut Context<Self>) {
         if !self.busy(cx) {
             cx.emit(NewBotEvent::Close);
         }
     }
 
-    fn busy(&self, cx: &App) -> bool {
+    /// Create was pressed and the bot is being made: the dialog stays until Gateway answers.
+    pub fn busy(&self, cx: &App) -> bool {
         self.sent && *self.bots.read(cx).creating() == WriteState::Sending
     }
 
@@ -767,22 +790,10 @@ impl Render for NewBotForm {
         };
         // The row holds the height the dialog may take (a definite height, so the dialog's `max_h_full` resolves and
         // its body scrolls). It catches no clicks itself: one beside the dialog still reaches the scrim and closes.
-        // Escape is handled here, over both the dialog and a panel beside it: the first closes the panel only.
         let row = h_flex()
             .h(relative(0.9))
             .items_start()
             .gap(px(GAP))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    if this.adding != Adding::None {
-                        this.adding = Adding::None;
-                        cx.notify();
-                    } else {
-                        this.close(cx);
-                    }
-                    cx.stop_propagation();
-                }
-            }))
             .child(dialog)
             .children(beside);
         div()

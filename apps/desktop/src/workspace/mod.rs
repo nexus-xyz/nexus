@@ -2484,6 +2484,9 @@ impl Workspace {
         if self.project_dialog_key(keystroke, window, cx) {
             return;
         }
+        if self.new_bot_key(keystroke, cx) {
+            return;
+        }
         if self.new_project_key(keystroke, window, cx) || self.import_sheet_key(keystroke, window, cx) {
             return;
         }
