@@ -21,7 +21,7 @@ impl SideChat {
 
 impl Render for SideChat {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = Palette::for_choice(super::super::settings_view::saved_theme(), window.appearance());
+        let p = Palette::for_choice(crate::palette::ThemeChoice::saved(), window.appearance());
         // The now line's clock runs from when the side agent started working.
         match (self.summary.status.busy(), self.working_since) {
             (true, None) => self.working_since = Some(std::time::Instant::now()),

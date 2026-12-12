@@ -31,7 +31,7 @@ impl SideChat {
             return false;
         }
         let Some(file) =
-            crate::workspace::text_paste::pasted_text_file(item, self.draft.all().map(|file| file.name.as_str()))
+            crate::services::text_paste::pasted_text_file(item, self.draft.all().map(|file| file.name.as_str()))
         else {
             return false;
         };
@@ -45,7 +45,7 @@ impl SideChat {
 
     /// Claim literal paste before the textarea's platform paste action can turn it into a file.
     pub(super) fn paste_as_text(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !crate::workspace::text_paste::paste_as_text_key(key)
+        if !crate::services::text_paste::paste_as_text_key(key)
             || !self.can_compose()
             || self.request.is_some()
             || self.secret_id.is_some()
@@ -190,7 +190,7 @@ impl SideChat {
                     .child(
                         code_dock::chip(
                             "side-model",
-                            Some(crate::workspace::model_menu::harness_mark(self.summary.agent)),
+                            Some(crate::agents::agent_maker(self.summary.agent)),
                             model,
                             open == Some(Section::Model),
                             p,

@@ -16,7 +16,7 @@ struct Data {
     summary: ThreadSummary,
     partial: bool,
     parent_title: String,
-    source: crate::workspace::runs::Source,
+    source: nexus_desktop_sessions::runs::Source,
     events: Vec<StoredEvent>,
     history: history::History,
     input: String,
@@ -24,7 +24,7 @@ struct Data {
     outbox: std::collections::VecDeque<operations::Outgoing>,
     uploading: Option<crate::attachments::Draft>,
     echo: Vec<echo::Echo>,
-    replies: (Vec<crate::workspace::stacked_replies::Reply>, u64),
+    replies: (Vec<crate::models::stacked_replies::Reply>, u64),
     revision: u64,
     rewrite: Option<(i64, String, String)>,
     brought_back: bool,
@@ -53,7 +53,7 @@ impl RetainedChat {
     pub(super) fn created(
         summary: ThreadSummary,
         parent_title: String,
-        source: crate::workspace::runs::Source,
+        source: nexus_desktop_sessions::runs::Source,
         input: String,
         sent: Option<String>,
         problem: Option<String>,
@@ -105,7 +105,7 @@ impl RetainedChat {
                 result: Err(_),
             }) = completion
             {
-                if let Some(value) = crate::workspace::uploads::restored(text, &input) {
+                if let Some(value) = crate::services::put_back::restored(text, &input) {
                     input = value;
                 }
                 files = draft
@@ -120,7 +120,7 @@ impl RetainedChat {
     pub(in crate::workspace) fn parent(&self) -> Option<&str> {
         self.data.as_ref()?.summary.source_thread_id.as_deref()
     }
-    pub(in crate::workspace) fn source(&self) -> &crate::workspace::runs::Source {
+    pub(in crate::workspace) fn source(&self) -> &nexus_desktop_sessions::runs::Source {
         &self.data.as_ref().expect("retained side chat").source
     }
     pub(in crate::workspace) fn valid(&self) -> bool {
@@ -277,7 +277,7 @@ impl SideChat {
         }
         // The list takes the retained rows now, so the reader's row is there to go back to.
         chat.sync_history(
-            crate::palette::Palette::for_choice(super::super::settings_view::saved_theme(), window.appearance()),
+            crate::palette::Palette::for_choice(crate::palette::ThemeChoice::saved(), window.appearance()),
             cx,
         );
         if !data.tail {

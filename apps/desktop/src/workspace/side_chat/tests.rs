@@ -1,10 +1,10 @@
 use super::{SideChat, own_blocks, side_question};
 use crate::code::Block;
-use crate::workspace::runs::Runs;
 use gpui_kit::{
     AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, Modifiers, MouseButton, MouseDownEvent,
     MouseUpEvent, ParentElement, Render, Styled, TestAppContext, VisualTestContext, Window, div, px,
 };
+use nexus_desktop_sessions::runs::Runs;
 use nexus_workbench::event::{StoredEvent, ThreadSummary, WbEvent};
 
 fn summary() -> ThreadSummary {
@@ -427,7 +427,7 @@ fn command_permission_uses_a_card_and_keeps_the_draft(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("side-allow").is_some());
     assert!(cx.debug_bounds("side-deny").is_some());
     assert_eq!(
-        crate::workspace::permission_queue::payload("Bash", &serde_json::json!({"command":"cargo test\n--workspace"})),
+        crate::models::permission_rules::payload("Bash", &serde_json::json!({"command":"cargo test\n--workspace"})),
         "cargo test\n--workspace"
     );
     chat.read_with(cx, |chat, cx| {

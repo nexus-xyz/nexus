@@ -1,8 +1,9 @@
 //! Real deferred Workbench replies cross native-window destruction without retaining UI entities.
 use super::{SideChat, Workspace};
-use crate::workspace::{View, code_view::CodeView, runs::Runs};
+use crate::workspace::{View, code_view::CodeView};
 use futures::channel::oneshot;
 use gpui_kit::{AppContext, Context, Task, TestAppContext, Window};
+use nexus_desktop_sessions::runs::Runs;
 use nexus_workbench::event::{StoredEvent, ThreadSummary, WbEvent};
 use serde_json::{Value, json};
 use std::{
@@ -23,9 +24,9 @@ struct Rpc {
 }
 impl Rpc {
     fn runs(&self, source: &str) -> Runs {
-        self.runs_at(crate::workspace::runs::Source::Machine(source.into()))
+        self.runs_at(nexus_desktop_sessions::runs::Source::Machine(source.into()))
     }
-    fn runs_at(&self, source: crate::workspace::runs::Source) -> Runs {
+    fn runs_at(&self, source: nexus_desktop_sessions::runs::Source) -> Runs {
         let rpc = self.clone();
         Runs::deferred_source(
             source,
@@ -1256,7 +1257,7 @@ fn side_chat_local_store_locator_requires_matching_data_path_and_scope(cx: &mut 
     cx.update(gpui_kit::init);
     let rpc = Rpc::default();
     let valid = Rc::new(Cell::new(true));
-    let source = |data: &str, scope: &str| crate::workspace::runs::Source::Local {
+    let source = |data: &str, scope: &str| nexus_desktop_sessions::runs::Source::Local {
         data: data.into(),
         scope: scope.into(),
     };

@@ -2,6 +2,8 @@
 //! sent message cut back into its quotes and its text. The app's `workspace/stacked_replies.rs` keeps the reply box
 //! and the chips.
 
+use gpui_kit::Hsla;
+use nexus_desktop_ui::palette::Palette;
 use nexus_workbench::cite;
 
 /// A passage of an answer and the person's reply to it, waiting over the composer.
@@ -18,6 +20,12 @@ pub fn chip_label(quote: &str) -> String {
         "\u{201c}{}\u{201d}",
         quote.split_whitespace().collect::<Vec<_>>().join(" ")
     )
+}
+
+/// A chip's fill: the person's own messages' (`bubble`), so a stacked reply reads as their words, apart from the
+/// composer's raised box in both themes. The hover fill read as the composer's own (#232325 on #212123 in dark).
+pub fn chip_fill(palette: Palette) -> Hsla {
+    palette.bubble
 }
 
 /// The message the stack and the composer's text send: each passage as a Markdown quote with its reply under it, then

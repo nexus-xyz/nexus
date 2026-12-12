@@ -191,7 +191,7 @@ fn stacked_replies_go_with_the_next_send(cx: &mut TestAppContext) {
         assert_eq!(chat.replies.stack.len(), 1);
     });
     let expected = chat.read_with(cx, |chat, _| {
-        crate::workspace::stacked_replies::message(&chat.replies.stack, "and this")
+        crate::models::stacked_replies::message(&chat.replies.stack, "and this")
     });
     assert!(expected.starts_with("> the passage"), "{expected}");
     type_and_send(&chat, cx, "and this", false);
