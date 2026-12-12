@@ -12,10 +12,8 @@ use std::rc::Rc;
 
 use gpui_kit::*;
 
-use super::Workspace;
-
 /// The strip's spacer between its halves, at its narrowest (`Workspace::strip`).
-pub(super) const SPACER_MIN: f32 = 8.;
+pub const SPACER_MIN: f32 = 8.;
 /// Extra room a name needs to come back.
 const SLACK: f32 = 8.;
 /// A where chip at its widest, and as its icon alone (`where_chip`).
@@ -28,41 +26,41 @@ const CHEVRON: f32 = 6. + 14.;
 
 /// How many names the where line has shed: none, the machine's, then the section's too.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Step(u8);
+pub struct Step(u8);
 
 impl Step {
-    pub(super) const FULL: Step = Step(0);
-    pub(super) const MACHINE: Step = Step(1);
-    pub(super) const SECTION: Step = Step(2);
+    pub const FULL: Step = Step(0);
+    pub const MACHINE: Step = Step(1);
+    pub const SECTION: Step = Step(2);
 
     /// The machine chip shows its icon alone.
-    pub(super) fn machine_icon(self) -> bool {
+    pub fn machine_icon(self) -> bool {
         self >= Self::MACHINE
     }
 
     /// The section chip shows its icon alone.
-    pub(super) fn section_icon(self) -> bool {
+    pub fn section_icon(self) -> bool {
         self >= Self::SECTION
     }
 }
 
 /// What naming each chip adds, over its icon alone: the machine's, then the section's. Zero for a chip the line lacks.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct Extras {
-    pub(super) machine: f32,
-    pub(super) section: f32,
+pub struct Extras {
+    pub machine: f32,
+    pub section: f32,
 }
 
 /// What naming a chip adds to the line, over its icon alone: `text` is its name's shaped width, `menu` whether it has a
 /// chevron.
-pub(super) fn name_width(text: f32, menu: bool) -> f32 {
+pub fn name_width(text: f32, menu: bool) -> f32 {
     let named = (NAMED_CHROME + text + if menu { CHEVRON } else { 0. }).min(CHIP_MAX);
     (named - ICON_CHIP).max(0.)
 }
 
 /// The step after `step`, from the last layout: `spare` is what the strip's spacer had past its minimum. A full line
 /// sheds one more name; a line with room for the last name shed, and [`SLACK`] more, takes it back.
-pub(super) fn next(step: Step, spare: f32, extras: Extras) -> Step {
+pub fn next(step: Step, spare: f32, extras: Extras) -> Step {
     if spare <= 0.5 {
         return Step((step.0 + 1).min(Step::SECTION.0));
     }
@@ -76,19 +74,19 @@ pub(super) fn next(step: Step, spare: f32, extras: Extras) -> Step {
 
 /// The where line's step, and what naming its chips adds, as the frames measure them.
 #[derive(Clone, Default)]
-pub(super) struct WhereFit {
+pub struct WhereFit {
     step: Rc<Cell<Step>>,
     extras: Rc<Cell<Extras>>,
 }
 
 impl WhereFit {
-    pub(super) fn step(&self) -> Step {
+    pub fn step(&self) -> Step {
         self.step.get()
     }
 
     /// A layer in the where line that shapes the names that may go and records what naming them adds: the `machine`
     /// names (each with whether its chip has a chevron) and the `section`'s.
-    pub(super) fn measure_names(
+    pub fn measure_names(
         &self,
         machine: Vec<(SharedString, bool)>,
         section: Option<SharedString>,
@@ -116,18 +114,18 @@ impl WhereFit {
 
     /// A layer in the strip's spacer that measures its room, steps the line, and draws the window again when the step
     /// changed. It draws after the where line, so this frame's names are shaped.
-    pub(super) fn measure_spare(&self, cx: &mut Context<Workspace>) -> impl IntoElement {
+    pub fn measure_spare<V: 'static>(&self, cx: &mut Context<V>) -> impl IntoElement {
         let fit = self.clone();
-        let workspace = cx.weak_entity();
+        let view = cx.weak_entity();
         canvas(
             move |bounds, _, cx| {
                 let spare = f32::from(bounds.size.width) - SPACER_MIN;
                 let step = next(fit.step.get(), spare, fit.extras.get());
                 if step != fit.step.get() {
                     fit.step.set(step);
-                    let workspace = workspace.clone();
+                    let view = view.clone();
                     cx.defer(move |cx| {
-                        let _ = workspace.update(cx, |_, cx| cx.notify());
+                        let _ = view.update(cx, |_, cx| cx.notify());
                     });
                 }
             },
