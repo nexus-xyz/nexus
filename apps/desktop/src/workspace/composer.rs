@@ -238,12 +238,18 @@ impl ComposerFrame {
         let sizing = Rc::new(super::composer_cache::Sizing::default());
         let marks = Rc::new(super::composer_marks::Marks::default());
         let marks_view = cx.new(|_| super::composer_marks::MarksView::new(marks.clone()));
-        let view = cx.new(|cx| ComposerView {
-            workspace: workspace.downgrade(),
-            sizing: sizing.clone(),
-            marks: marks.clone(),
-            _state: cx.observe(&model, |_, _, cx| cx.notify()),
-            _workspace_changed: cx.observe(workspace, |_, _, cx| cx.notify()),
+        let view = cx.new(|cx| {
+            ComposerView::new(
+                workspace,
+                &model,
+                |workspace: &mut Workspace, window, cx| {
+                    let palette = Palette::for_choice(workspace.theme, window.appearance());
+                    workspace.render_composer(palette, cx).into_any_element()
+                },
+                sizing.clone(),
+                marks.clone(),
+                cx,
+            )
         });
         ComposerFrame {
             model,
@@ -303,19 +309,47 @@ impl ComposerFrame {
     }
 }
 
-/// The composer's view: it draws the box, its rows, its toolbar and its menus from the Workspace's data and the
-/// composer's state (`Workspace::render_composer`). Typing notifies the text box and the composer's state, so it draws
-/// this view and not the Workspace.
+/// The composer's view: it draws the box, its rows, its toolbar and its menus with the `draw` its host gave it (the
+/// Workspace's `render_composer`). Typing notifies the text box and the composer's state, so it draws this view and not
+/// its host. It names no host type: the host is any entity, and `draw` reads it.
 pub(super) struct ComposerView {
-    workspace: WeakEntity<Workspace>,
+    /// Draws the composer from its host's data, or nothing once the host is gone.
+    draw: DrawComposer,
     /// Its height as it last drew (`composer_cache.rs`).
     sizing: Rc<super::composer_cache::Sizing>,
     /// Where it left its looping marks, when the chat's dock paints them (`composer_marks.rs`).
     marks: Rc<super::composer_marks::Marks>,
     _state: Subscription,
-    /// It draws from the Workspace's data, and a cached composer draws again only when told: any change to the
-    /// Workspace tells it.
-    _workspace_changed: Subscription,
+    /// It draws from its host's data, and a cached composer draws again only when told: any change to the host tells
+    /// it.
+    _host_changed: Subscription,
+}
+
+/// How a composer view draws its contents from its host: `None` once the host is gone.
+type DrawComposer = Box<dyn Fn(&mut Window, &mut App) -> Option<AnyElement>>;
+
+impl ComposerView {
+    /// The composer drawn by `draw` on `host`, again whenever `host` or `state` changes.
+    pub(super) fn new<H: 'static>(
+        host: &Entity<H>,
+        state: &Entity<ComposerState>,
+        draw: impl Fn(&mut H, &mut Window, &mut Context<H>) -> AnyElement + 'static,
+        sizing: Rc<super::composer_cache::Sizing>,
+        marks: Rc<super::composer_marks::Marks>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let weak = host.downgrade();
+        ComposerView {
+            draw: Box::new(move |window, cx| {
+                let host = weak.upgrade()?;
+                Some(host.update(cx, |host, cx| draw(host, window, cx)))
+            }),
+            sizing,
+            marks,
+            _state: cx.observe(state, |_, _, cx| cx.notify()),
+            _host_changed: cx.observe(host, |_, _, cx| cx.notify()),
+        }
+    }
 }
 
 impl Render for ComposerView {
@@ -323,14 +357,10 @@ impl Render for ComposerView {
         #[cfg(test)]
         super::pane::drawn::record(super::pane::Region::Composer);
         let _timed = crate::measure::renders::composer();
-        let Some(workspace) = self.workspace.upgrade() else {
+        self.marks.begin();
+        let Some(composer) = (self.draw)(window, cx) else {
             return div().into_any_element();
         };
-        self.marks.begin();
-        let composer = workspace.update(cx, |workspace, cx| {
-            let palette = Palette::for_choice(workspace.theme, window.appearance());
-            workspace.render_composer(palette, cx).into_any_element()
-        });
         // Its height as drawn, for the next cached frame. Drawn cached at another height (its text wrapped to a new
         // width), it draws once more to fit.
         let sizing = self.sizing.clone();
