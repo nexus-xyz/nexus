@@ -185,6 +185,8 @@ impl Workspace {
     pub(super) fn leave_org(&mut self, cx: &mut Context<Self>) {
         self.dismiss_delete_notice(cx);
         self.cancel_live_chats(cx);
+        // A voice call speaks for the old organization's session (`session_voice.rs`).
+        self.code_state.voice.end_call(cx);
         self.chat_share = None;
         self.forget_org_pays(cx);
         // Auto's preview and its pending answer were the old sign-in's.

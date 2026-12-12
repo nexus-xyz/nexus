@@ -11,6 +11,10 @@
 //! ends what it said and the call thinks ([`Call::paused`]); the next prose starts the voice again. A card the agent
 //! waits on is said once ([`Call::waits`]), and the turn's end says its last line ([`Call::relay_ended`]).
 //!
+//! Words the person says while a relayed turn's agent works are a steer, never dropped: they go to the place as the
+//! next turn, as the composer sends a typed follow-up, and Nexus says [`STEERED`] so the person knows it heard them.
+//! The call then follows the steer's answer. The acknowledgement is for the ear only: the record leaves it out.
+//!
 //! The web's engine calls its ears, voice and timers itself. This one says what to do as [`Command`]s, and the pane
 //! (`pane.rs`) does it and reports back: the ears opened or failed, a turn was heard, the agent answered, the voice
 //! finished, a timer fired. Each answer, word and timer carries the turn or the timer it belongs to, so a late one
@@ -73,6 +77,9 @@ pub const ECHO_TAIL_MS: i64 = 2_500;
 /// The turn the ears had open while Nexus spoke keeps the answer as its echo until it ends, but never longer than this
 /// after the voice stops: a turn that never ends does not keep filtering the person's words.
 pub const ECHO_TURN_MS: i64 = 8_000;
+
+/// What Nexus says when it took words spoken while the agent works ([`Call::steer`]). It stays out of the record.
+pub const STEERED: &str = "Got it.";
 
 /// The pane adds its offer, "Switch to text?".
 pub const POOR_CONNECTION: &str = "Connection is weak.";
@@ -210,6 +217,9 @@ pub struct Call {
     after: Vec<String>,
     /// The words of `said` before the voice's utterance now: its progress counts from there.
     base: usize,
+    /// The words at the start of `said` that are the acknowledgement of a steer ([`STEERED`]), which the record leaves
+    /// out.
+    ack_words: usize,
     last_sound: i64,
     timers: u64,
     yield_timer: Option<(u64, u64)>,
@@ -252,6 +262,7 @@ impl Call {
             paused: false,
             after: Vec::new(),
             base: 0,
+            ack_words: 0,
             last_sound: now,
             timers: 0,
             yield_timer: None,
@@ -437,6 +448,7 @@ impl Call {
         self.paused = false;
         self.after.clear();
         self.base = 0;
+        self.ack_words = 0;
         self.problem = None;
         self.set(VoiceState::Thinking);
         self.asking.push(self.turn);
@@ -444,6 +456,31 @@ impl Call {
             turn: self.turn,
             words: said,
         });
+    }
+
+    /// Words the person said or typed while the relayed turn's agent works: a steer. Kept as the next turn, which the
+    /// place sends as a typed follow-up; what the voice said of the turn before stays in the record. Spoken words are
+    /// acknowledged with [`STEERED`]; typed ones are seen in the box, and nothing is said.
+    fn steer(&mut self, words: String, typed: bool, now: i64) {
+        self.keep_said();
+        self.answer(words, now);
+        if !typed {
+            let turn = self.turn;
+            self.utter(turn, STEERED);
+            self.close_utterance(turn);
+            self.ack_words = word_count(STEERED);
+        }
+    }
+
+    /// `text`, the start of `said`, without the acknowledgement it starts with.
+    fn without_ack<'a>(&self, text: &'a str) -> &'a str {
+        if self.ack_words == 0 {
+            return text;
+        }
+        if word_count(text) < self.ack_words {
+            return "";
+        }
+        text[said_through(text, self.ack_words).len()..].trim_start()
     }
 
     fn keep(&mut self, say: &str, messages: Vec<Message>, now: i64) {
@@ -597,7 +634,7 @@ impl Call {
                 say.trim().to_string()
             }
         };
-        let mut whole = self.said.clone();
+        let mut whole = self.without_ack(&self.said).to_string();
         for line in self.after.iter().chain(Some(&tail).filter(|tail| !tail.is_empty())) {
             if !whole.is_empty() {
                 whole.push(' ');
@@ -786,7 +823,7 @@ impl Call {
     /// A relayed turn still under way, cut short: its record keeps what the voice said of it.
     fn keep_said(&mut self) {
         if self.relay && self.voiced && self.asking.contains(&self.turn) {
-            let said = self.spoken_part().to_string();
+            let said = self.without_ack(self.spoken_part()).to_string();
             let at = self.turns.last().map_or(self.started_at, |turn| turn.at);
             self.keep(&said, Vec::new(), at);
         }
@@ -870,6 +907,11 @@ impl Call {
                 self.interrupt();
             }
             VoiceState::Interrupted => self.pending = Some(words.to_string()),
+            // The relayed turn's agent works: the words steer it.
+            VoiceState::Thinking if self.relay && self.asking.contains(&self.turn) => {
+                self.steer(words.to_string(), typed, now)
+            }
+            // The Assistant's ask cannot take more words until it answers.
             VoiceState::Thinking => {}
             _ => self.answer(words.to_string(), now),
         }

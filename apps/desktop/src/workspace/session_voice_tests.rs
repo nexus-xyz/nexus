@@ -12,7 +12,7 @@ use core::prelude::v1::test;
 use nexus_workbench::event::{VoiceCall, WbEvent};
 use std::sync::Arc;
 
-const SESSION: &str = "voice-card";
+pub(super) const SESSION: &str = "voice-card";
 
 fn summary() -> VoiceSummary {
     VoiceSummary {
@@ -224,7 +224,7 @@ fn a_spoken_turn_is_followed_unless_the_composer_refused_it() {
 }
 
 /// Fake ears and voice: the tests type the turns (`VoicePane::type_words`).
-struct Quiet;
+pub(super) struct Quiet;
 
 impl crate::voice::pane::Senses for Quiet {
     fn hear(&self) -> crate::voice::Hearing {
@@ -248,9 +248,9 @@ impl crate::voice::speaker::Speaker for Quiet {
     }
 }
 
-type Calls = std::sync::Arc<std::sync::Mutex<Vec<(&'static str, serde_json::Value)>>>;
+pub(super) type Calls = std::sync::Arc<std::sync::Mutex<Vec<(&'static str, serde_json::Value)>>>;
 
-fn recording(calls: &Calls) -> crate::workspace::runs::Runs {
+pub(super) fn recording(calls: &Calls) -> crate::workspace::runs::Runs {
     let sent = calls.clone();
     crate::workspace::runs::Runs::deferred(
         "test-machine",
@@ -263,7 +263,7 @@ fn recording(calls: &Calls) -> crate::workspace::runs::Runs {
     )
 }
 
-fn open_call(workspace: &Entity<Workspace>, cx: &mut gpui_kit::VisualTestContext) -> Entity<VoicePane> {
+pub(super) fn open_call(workspace: &Entity<Workspace>, cx: &mut gpui_kit::VisualTestContext) -> Entity<VoicePane> {
     workspace.update_in(cx, |workspace, window, cx| {
         start_with(workspace, Rc::new(Quiet), Box::new(Quiet), window, cx);
         workspace.code_state.voice.call.as_ref().expect("a call").pane.clone()
@@ -410,9 +410,10 @@ fn a_new_sessions_call_moves_into_the_session_its_first_turn_starts(cx: &mut Tes
             workspace.code_state.voice.call.as_ref().unwrap().place,
             Place::Session("made".into())
         );
-        // Another view ends it.
+        // Another view does not end it: the call goes on away from its session.
         workspace.set_view(View::Chat, cx);
-        assert!(workspace.code_state.voice.call.is_none());
+        assert_eq!(workspace.code_state.voice.away_session(), Some("made"));
+        assert!(!pane.read(cx).ended());
     });
 }
 

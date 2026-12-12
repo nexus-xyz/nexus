@@ -201,3 +201,151 @@ fn talking_over_nexus_stops_the_voice_drops_the_queue_and_relays_the_next_turn()
     assert!(h.run().is_empty());
     assert!(!h.call.waits_for(1));
 }
+
+fn turn_of(command: &Command) -> Option<u64> {
+    match command {
+        Command::Ask { turn, .. }
+        | Command::Speak { turn, .. }
+        | Command::More { turn, .. }
+        | Command::Finish { turn } => Some(*turn),
+        _ => None,
+    }
+}
+
+/// Thinking --spoken turn, the agent at work--> Speaking the acknowledgement: the words go to the session as turn 2.
+#[test]
+fn speech_while_the_agent_works_is_a_steer_and_is_acknowledged() {
+    let mut h = Harness::asked();
+    h.call.paused(1);
+    h.run();
+    h.call.heard_turn("Use Postgres instead.", T0 + 1_000);
+    assert_eq!(
+        h.run(),
+        [
+            Command::Ask {
+                turn: 2,
+                words: "Use Postgres instead.".into()
+            },
+            Command::Speak {
+                turn: 2,
+                text: STEERED.into()
+            },
+            Command::Finish { turn: 2 },
+        ],
+        "kept, sent, and acknowledged"
+    );
+    assert_eq!(h.call.state(), VoiceState::Speaking);
+    assert!(h.call.waits_for(2), "the steer's answer is followed");
+    // Speaking the acknowledgement --spoken, the agent still at work--> Thinking.
+    h.call.spoken(2, T0 + 1_500);
+    assert_eq!(h.call.state(), VoiceState::Thinking);
+    // The steer's answer is said as it streams, after the acknowledgement.
+    h.call.streamed(2, "Switched to Postgres.");
+    assert_eq!(
+        h.run(),
+        [Command::Speak {
+            turn: 2,
+            text: "Switched to Postgres.".into()
+        }]
+    );
+}
+
+/// The acknowledgement is for the ear only: the record keeps the person's words and the agent's answer.
+#[test]
+fn the_acknowledgement_stays_out_of_the_record() {
+    let mut h = Harness::asked();
+    h.sentence("Looking at the parser.");
+    h.call.paused(1);
+    h.run();
+    h.call.spoken(1, T0 + 500);
+    h.call.heard_turn("Check the lexer too.", T0 + 1_000);
+    h.run();
+    // The place stops following turn 1 once the steer goes out (`session_voice.rs`).
+    h.call.relay_ended(1, VoiceReply::unanswered(), T0 + 1_000);
+    h.call.spoken(2, T0 + 1_500);
+    h.call.streamed(2, "The lexer is fine.");
+    h.call.relay_ended(2, Harness::said(""), T0 + 2_000);
+    h.run();
+    h.call.spoken(2, T0 + 2_500);
+    h.call.end(T0 + 3_000);
+    let record = h.call.record().expect("nothing is still coming");
+    let turns: Vec<(Who, &str)> = record.turns.iter().map(|turn| (turn.who, turn.text.as_str())).collect();
+    assert_eq!(
+        turns,
+        [
+            (Who::You, "Fix the test."),
+            (Who::Nexus, "Looking at the parser."),
+            (Who::You, "Check the lexer too."),
+            (Who::Nexus, "The lexer is fine."),
+        ]
+    );
+}
+
+/// Talked over while it says the acknowledgement: the record still leaves it out.
+#[test]
+fn an_acknowledgement_talked_over_stays_out_of_the_record() {
+    let mut h = Harness::asked();
+    h.call.paused(1);
+    h.call.heard_turn("Use Postgres.", T0 + 1_000);
+    h.run();
+    h.call.relay_ended(1, VoiceReply::unanswered(), T0 + 1_000);
+    h.call.progress(2, 2);
+    h.call.heard_words("and add an index", T0 + 1_200);
+    assert!(h.run().contains(&Command::Hush));
+    h.call.end(T0 + 2_000);
+    h.call.relay_ended(2, VoiceReply::unanswered(), T0 + 2_000);
+    let record = h.call.record().expect("nothing is still coming");
+    assert!(
+        record
+            .turns
+            .iter()
+            .all(|turn| turn.text != STEERED && turn.who == Who::You),
+        "{:?}",
+        record.turns
+    );
+}
+
+/// The acknowledgement heard back through the microphone is not a second steer.
+#[test]
+fn the_acknowledgement_heard_back_is_not_a_steer() {
+    let mut h = Harness::asked();
+    h.call.paused(1);
+    h.call.heard_turn("Use Postgres.", T0 + 1_000);
+    h.run();
+    h.call.spoken(2, T0 + 1_500);
+    h.call.heard_turn("Got it.", T0 + 2_000);
+    assert!(h.run().is_empty(), "the echo is dropped");
+    assert!(!h.call.waits_for(3));
+}
+
+/// Thinking --typed turn, the agent at work--> Thinking: typed words are a steer too, with nothing said.
+#[test]
+fn typed_words_while_the_agent_works_are_a_steer_said_nothing() {
+    let mut h = Harness::asked();
+    h.call.type_words("Skip the slow tests.", T0 + 1_000);
+    let commands = h.run();
+    assert_eq!(
+        commands,
+        [Command::Ask {
+            turn: 2,
+            words: "Skip the slow tests.".into()
+        }]
+    );
+    assert_eq!(h.call.state(), VoiceState::Thinking);
+    assert!(commands.iter().all(|command| turn_of(command) == Some(2)));
+}
+
+/// The Assistant's own ask cannot take a steer: speech while it thinks is still not a turn.
+#[test]
+fn the_assistants_call_takes_no_steer_while_it_thinks() {
+    let mut call = Call::new(T0);
+    call.start();
+    call.take_commands();
+    call.ears_opened(1, T0);
+    call.heard_turn("What's the weather?", T0);
+    call.take_commands();
+    assert_eq!(call.state(), VoiceState::Thinking);
+    call.heard_turn("And tomorrow?", T0 + 500);
+    assert!(call.take_commands().is_empty());
+    assert_eq!(call.state(), VoiceState::Thinking);
+}
