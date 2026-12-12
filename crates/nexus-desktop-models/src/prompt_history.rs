@@ -66,13 +66,7 @@ fn caret_on_last_line(text: &str, caret: usize) -> bool {
 /// key is not a step, and the text moves the caret as usual: a selection; text the person typed or edited; the caret
 /// below the first line (Up) or above the last (Down) of a recalled message; nothing older to recall; Down with no
 /// walk.
-pub fn recall(
-    down: bool,
-    text: &str,
-    selected: Range<usize>,
-    entries: &[String],
-    walk: Option<&Walk>,
-) -> Option<Step> {
+pub fn recall(down: bool, text: &str, selected: Range<usize>, entries: &[String], walk: Option<&Walk>) -> Option<Step> {
     if !selected.is_empty() {
         return None;
     }
@@ -118,7 +112,6 @@ fn show(entries: &[String], index: usize, caret: Caret) -> Option<Step> {
         caret,
     })
 }
-
 
 #[cfg(test)]
 mod tests {
