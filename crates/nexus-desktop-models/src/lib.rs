@@ -11,6 +11,7 @@ pub mod attached_files;
 pub mod bots;
 pub mod bots_rows;
 pub mod code_blocks;
+pub mod code_picker;
 pub mod code_sessions;
 pub mod gateway_project_delete;
 pub mod gateway_projects;
