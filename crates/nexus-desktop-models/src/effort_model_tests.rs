@@ -73,7 +73,7 @@ fn model_ids_with_the_same_leaf_keep_their_own_levels() {
 
 #[test]
 fn auto_does_not_inherit_usual_levels() {
-    for auto in ["auto", crate::model::AUTO] {
+    for auto in ["auto", nexus_desktop_services::model::AUTO] {
         assert_eq!(
             effort_after_model_change(
                 SessionAgent::Codex,

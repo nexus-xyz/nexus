@@ -1356,10 +1356,7 @@ pub fn age(updated_at_ms: i64, now_ms: i64) -> String {
 
 pub use crate::services::clock::now_ms;
 
-/// Claude Code's own "Default (recommended)" entry: the picker's "Default" row already stands for it.
-pub fn is_default_entry(model: &nexus_workbench::agent_models::Model) -> bool {
-    model.id == "default"
-}
+pub use crate::models::code_picker::is_default_entry;
 
 /// The model "Default" runs, by name ("Opus 5.5"), as the Nexus app's chip shows it: what the agent's default entry
 /// resolves to, else the agent's first model. A resolved id the agent also lists under its own name keeps that name
