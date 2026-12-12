@@ -738,17 +738,6 @@ impl Render for NewBotForm {
             .shadow(palette.pop_shadow(palette.border))
             .text_color(palette.foreground)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    if this.adding != Adding::None {
-                        this.adding = Adding::None;
-                        cx.notify();
-                    } else {
-                        this.close(cx);
-                    }
-                    cx.stop_propagation();
-                }
-            }))
             .child(head)
             .child(
                 div()
@@ -778,10 +767,22 @@ impl Render for NewBotForm {
         };
         // The row holds the height the dialog may take (a definite height, so the dialog's `max_h_full` resolves and
         // its body scrolls). It catches no clicks itself: one beside the dialog still reaches the scrim and closes.
+        // Escape is handled here, over both the dialog and a panel beside it: the first closes the panel only.
         let row = h_flex()
             .h(relative(0.9))
             .items_start()
             .gap(px(GAP))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    if this.adding != Adding::None {
+                        this.adding = Adding::None;
+                        cx.notify();
+                    } else {
+                        this.close(cx);
+                    }
+                    cx.stop_propagation();
+                }
+            }))
             .child(dialog)
             .children(beside);
         div()
