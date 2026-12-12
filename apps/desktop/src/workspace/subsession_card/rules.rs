@@ -6,12 +6,8 @@ use nexus_workbench::linked::results::ResultStatus;
 
 use crate::code::{Mark, Status};
 
-/// The nexus_app tools whose rows the card says instead: waiting on a subsession and messaging it. Their calls always
-/// concern the caller's own subsessions, so the row needs no reading of its input.
-pub fn said_by_card(tool: &str) -> bool {
-    let tool = tool.strip_prefix("mcp__nexus_app__").unwrap_or(tool);
-    matches!(tool, "wait_sessions" | "message_session")
-}
+/// The nexus_app tools whose rows the card says instead (`sessions::code_folds`).
+pub use nexus_desktop_sessions::code_folds::said_by_card;
 
 /// Where a subsession stands, as its card says it: Running → Needs you → Completed, Failed or Stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

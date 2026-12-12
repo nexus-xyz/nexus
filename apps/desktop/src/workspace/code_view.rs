@@ -4348,13 +4348,8 @@ pub(super) fn tool_verb(name: &str) -> SharedString {
     }
 }
 
-/// Tools whose calls take no row. `ToolSearch` is the agent's plumbing: it loads a deferred tool's definition (its
-/// summary reads `select:mcp__nexus__createPage`), and the tool's own call follows, and shows. A question's call is
-/// said by its "Asked you a question" line, as the Nexus app places no row for it (`timeline.ts`).
-/// Waiting on and messaging a subsession are said by its card (`subsession_card.rs`), which updates in place.
-pub(super) fn hidden_tool(name: &str) -> bool {
-    matches!(name, "ToolSearch" | QUESTION_TOOL) || super::subsession_card::rules::said_by_card(name)
-}
+/// Tools whose calls take no row (`sessions::code_folds`).
+pub(super) use nexus_desktop_sessions::code_folds::hidden_tool;
 
 /// An app an MCP server talks to (`mcp-apps.ts`'s `APPS`): its name, and the names its servers go by (lowercase,
 /// without `_` and `-`). Nexus's own built-in server first.

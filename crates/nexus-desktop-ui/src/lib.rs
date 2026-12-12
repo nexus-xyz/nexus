@@ -16,6 +16,7 @@ pub mod external_link;
 pub mod file_icons;
 pub mod find_bar;
 pub mod floating_dock;
+pub mod fold_rows;
 pub mod format;
 pub mod frost;
 pub mod glass;
