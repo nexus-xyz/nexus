@@ -34,12 +34,10 @@ use crate::code::CodeProject;
 use crate::palette::Palette;
 
 // Declared here, not in `workspace/mod.rs`.
-#[path = "composer_menu.rs"]
-mod composer_menu;
 #[path = "mention.rs"]
 pub(super) mod mention;
-pub(super) use composer_menu::{Glyph, MenuLook, MenuRow, RowKind, menu_row_child, render_menu};
 use mention::{MentionQuery, MentionState};
+pub(super) use nexus_desktop_composer::menu::{Glyph, MenuLook, MenuRow, RowKind, menu_row_child, render_menu};
 
 /// What a Nexus command opens.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
