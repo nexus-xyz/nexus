@@ -32,7 +32,7 @@ use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
 #[rustfmt::skip]
-pub(super) use crate::ui::composer_parts::{RADIUS, HALO_WIDTH, halo_room, composer_fill, composer_shadow, composer_ring, composer_frame, composer_tray, composer_shell, LINE_TOOL_LIFT, composer_line, composer_line_input, composer_line_tools, classic_input, classic_toolbar, attach_ring, send_circle, queue_pill, stop_ring, composer_note_line};
+pub(super) use crate::ui::composer_parts::{drop_overlay, queue_keys, toolbar_slot, HALO_WIDTH, halo_room, composer_fill, composer_shadow, composer_ring, composer_frame, composer_tray, composer_shell, LINE_TOOL_LIFT, composer_line, composer_line_input, composer_line_tools, classic_input, classic_toolbar, attach_ring, send_circle, queue_pill, stop_ring, composer_note_line};
 
 /// Whether the composer's session works or waits on the person.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,6 +121,7 @@ pub(super) fn agent_activity(status: nexus_workbench::crew_fold::AgentStatus) ->
     }
 }
 
+pub(super) use crate::attachments::drop_hint;
 pub(super) use nexus_desktop_composer::{ComposerEvent, ComposerFrame, ComposerLayout};
 
 impl Workspace {
@@ -1127,62 +1128,10 @@ impl Workspace {
     }
 }
 
-/// `.composer-drop`: what a drop does, over a composer's box while files are dragged over the window, and what it
-/// takes ([`drop_hint`]). It fades in (`motion::fade_in`). The session's and the side chat's composers draw the same one.
-pub(super) fn drop_overlay(label: impl Into<SharedString>, hint: SharedString, palette: Palette) -> impl IntoElement {
-    let overlay = v_flex()
-        .absolute()
-        .inset_0()
-        .rounded(px(RADIUS))
-        .border_1()
-        .border_color(palette.foreground)
-        .bg(palette.raised.opacity(0.92))
-        .items_center()
-        .justify_center()
-        .gap(px(2.))
-        .child(
-            div()
-                .text_size(px(13.5))
-                .text_color(palette.foreground)
-                .child(label.into()),
-        )
-        .child(div().text_size(px(12.)).text_color(palette.muted).child(hint));
-    motion::fade_in(overlay, "composer-drop")
-}
-
-/// What a drop takes, under its label: a chat images and data files; a session any file, within its limits.
-pub(super) fn drop_hint(target: Target) -> SharedString {
-    match target {
-        Target::Chat => tr("Images, CSV, JSON, text and Excel files"),
-        Target::Code => tr("Up to {count} files · {size} each")
-            .replace("{count}", &nexus_workbench::attachments::MAX_FILES.to_string())
-            .replace(
-                "{size}",
-                &format::attachment_size(nexus_workbench::attachments::MAX_FILE_BYTES),
-            )
-            .into(),
-    }
-}
-
 /// A row over the composer's text (a note, the queue, the attachments): it opens and closes in height
 /// (`motion::reveal`). Its content is gone as it closes, so it closes as space.
 fn section(id: &'static str, content: Option<AnyElement>) -> impl IntoElement {
     motion::reveal(id, content.is_some(), content)
-}
-
-/// A button that comes and goes in a composer's toolbar (Stop, Queue, Send): it opens and closes in width
-/// (`motion::reveal_width`), so Stop slides in where Send slides out. While it leaves it takes no clicks.
-pub(super) fn toolbar_slot(id: &'static str, shown: bool, button: impl IntoElement) -> impl IntoElement {
-    let button = if shown {
-        button.into_any_element()
-    } else {
-        div()
-            .relative()
-            .child(button)
-            .child(div().id("leaving").absolute().inset_0().occlude())
-            .into_any_element()
-    };
-    motion::reveal_width(id, shown, Some(button))
 }
 
 /// Attachment cards (`file_card.rs`): an image's thumbnail or the file's kind ("PDF") on a tile, the name, the kind and
@@ -1733,15 +1682,6 @@ mod activity_tests {
                 );
             }
         }
-    }
-}
-
-/// Cmd+Enter: the keys that send a Code session's message into its running turn (and a chat's next message now).
-pub(super) fn queue_keys() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "⌘↩"
-    } else {
-        "Ctrl+Enter"
     }
 }
 
