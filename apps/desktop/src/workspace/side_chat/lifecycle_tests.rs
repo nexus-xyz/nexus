@@ -1355,7 +1355,7 @@ fn side_chat_beside_its_session_takes_the_session_file_chips(cx: &mut TestAppCon
 #[gpui_kit::test]
 fn escape_in_a_dictating_side_editor_stops_the_dictation_then_leaves_the_editor(cx: &mut TestAppContext) {
     use crate::code::Block;
-    use crate::workspace::mic::{Field, Mic};
+    use crate::voice::mic::{Field, Mic};
     let _agents = crate::code_run::fixture_agents(vec![]);
     cx.update(gpui_kit::init);
     let rpc = Rpc::default();
