@@ -188,7 +188,7 @@ impl SideChat {
         if quote.trim().is_empty() {
             return;
         }
-        let agent = crate::workspace::code_dock::agent_name(self.summary.agent);
+        let agent = crate::agents::agent_name(self.summary.agent);
         let placeholder: SharedString = format!("Reply to {agent}").into();
         self.replies.composing = Some(quote);
         self.replies.input.update(cx, |input, cx| {

@@ -13,6 +13,7 @@ pub mod code_block;
 pub mod composer_marks;
 pub mod composer_parts;
 pub mod crew_route;
+pub mod dock_pieces;
 pub mod external_link;
 pub mod file_icons;
 pub mod find_bar;

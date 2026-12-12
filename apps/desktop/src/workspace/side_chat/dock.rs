@@ -2,7 +2,7 @@
 //! the composer.
 use super::*;
 use crate::palette::Palette;
-use crate::workspace::code_dock::{self, answer_button, reason_field};
+use crate::ui::card_buttons::{answer_button, reason_field};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 impl SideChat {
@@ -67,8 +67,8 @@ impl SideChat {
                 ),
             );
         } else if let Some(block @ Block::Approval { tool, .. }) = code::pending_approval(&self.blocks)
-            && tool != code_dock::QUESTION_TOOL
-            && tool != code_dock::PLAN_TOOL
+            && tool != crate::models::agent_questions::QUESTION_TOOL
+            && tool != crate::models::agent_questions::PLAN_TOOL
         {
             let composer = self.render_message_composer(window, p, cx).into_any_element();
             dock = dock
@@ -81,7 +81,7 @@ impl SideChat {
             ..
         }) = code::pending_approval(&self.blocks)
         {
-            let question = tool == code_dock::QUESTION_TOOL;
+            let question = tool == crate::models::agent_questions::QUESTION_TOOL;
             let mut card = v_flex()
                 .w_full()
                 .p(px(12.))
@@ -101,7 +101,7 @@ impl SideChat {
                     }),
                 ));
             if question {
-                for (ix, question) in code_dock::questions_of(input).iter().enumerate() {
+                for (ix, question) in crate::models::agent_questions::questions_of(input).iter().enumerate() {
                     card = card.child(div().text_color(p.foreground).child(question.question.clone()));
                     if let Some(field) = self.answers.get(ix) {
                         for (option, description) in &question.options {
@@ -109,7 +109,7 @@ impl SideChat {
                             let field = field.clone();
                             let multi = question.multi;
                             card = card.child(
-                                code_dock::menu_row(
+                                crate::ui::menu::menu_row(
                                     SharedString::from(format!("side-question-{ix}-{option}")),
                                     option.clone().into(),
                                     description.clone().map(Into::into),
@@ -135,8 +135,12 @@ impl SideChat {
                         card = card.child(h_flex().child(reason_field(field, p)));
                     }
                 }
-            } else if tool == code_dock::PLAN_TOOL {
-                card = card.child(div().text_color(p.muted).child(code_dock::plan_of(input).to_string()));
+            } else if tool == crate::models::agent_questions::PLAN_TOOL {
+                card = card.child(
+                    div()
+                        .text_color(p.muted)
+                        .child(crate::models::agent_questions::plan_of(input).to_string()),
+                );
             } else {
                 card = card.child(div().text_color(p.muted).child(input.to_string()));
             }

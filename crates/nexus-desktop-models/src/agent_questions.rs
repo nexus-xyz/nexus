@@ -6,6 +6,8 @@ use serde_json::{Map, Value};
 
 /// The tool whose approval carries the agent's questions.
 pub const QUESTION_TOOL: &str = "AskUserQuestion";
+/// The tool whose approval asks to leave plan mode with a plan.
+pub const PLAN_TOOL: &str = "ExitPlanMode";
 /// One question the agent asks (`questions.ts`'s `Question`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Question {
@@ -143,3 +145,8 @@ pub fn receipt_rows(questions: &[Question], message: &str) -> Option<Vec<(String
 #[cfg(test)]
 #[path = "agent_questions_tests.rs"]
 mod tests;
+
+/// The plan's Markdown in a call's input (`planOf`).
+pub fn plan_of(input: &Value) -> &str {
+    input.get("plan").and_then(Value::as_str).unwrap_or("")
+}
