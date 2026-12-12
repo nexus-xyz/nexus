@@ -20,6 +20,7 @@ pub mod slash_menu;
 pub mod status_marks;
 pub mod strip;
 pub mod tool_rows;
+pub mod transcript_lines;
 
 pub use frame::{ComposerEvent, ComposerFrame, ComposerLayout, ComposerState, ComposerView};
 
