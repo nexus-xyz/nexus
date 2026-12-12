@@ -1,0 +1,21 @@
+# Nexus Desktop's composer: its state, its view, its cached drawing, the model panel's state and the strip's rules
+# (`apps/desktop/ARCHITECTURE.md`, step 8). The app draws its contents through a hook. Every dependency at the app's
+# versions.
+[package]
+name = "nexus-desktop-composer"
+description = "Nexus Desktop's composer: its state, view and cached drawing."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[dependencies]
+gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+nexus-desktop-models = { path = "../nexus-desktop-models" }
+nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
+
+[dev-dependencies]
+# GPUI's test platform for the cached composer's tests.
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }
