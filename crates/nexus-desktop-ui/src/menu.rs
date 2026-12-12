@@ -168,3 +168,23 @@ fn menu_row_content(
             row.child(Icon::new(Lucide::Check).size(px(14.)).text_color(palette.foreground))
         })
 }
+
+/// A menu, above everything, from its button: its bottom 8px over the button's top.
+pub fn menu_layer(menu: AnyElement, anchor: Anchor) -> impl IntoElement {
+    let corner = div().absolute().top_0();
+    let corner = if anchor == Anchor::BottomRight {
+        corner.right_0()
+    } else {
+        corner.left_0()
+    };
+    corner.child(
+        deferred(
+            anchored()
+                .anchor(anchor)
+                .offset(point(px(0.), px(-8.)))
+                .snap_to_window_with_margin(px(12.))
+                .child(menu),
+        )
+        .with_priority(1),
+    )
+}
