@@ -86,11 +86,7 @@ impl WhereFit {
 
     /// A layer in the where line that shapes the names that may go and records what naming them adds: the `machine`
     /// names (each with whether its chip has a chevron) and the `section`'s.
-    pub fn measure_names(
-        &self,
-        machine: Vec<(SharedString, bool)>,
-        section: Option<SharedString>,
-    ) -> impl IntoElement {
+    pub fn measure_names(&self, machine: Vec<(SharedString, bool)>, section: Option<SharedString>) -> impl IntoElement {
         let extras = self.extras.clone();
         canvas(
             move |_, window, _| {
