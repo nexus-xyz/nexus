@@ -38,11 +38,15 @@ use crate::palette::Palette;
 pub(super) use crate::ui::buttons::small_icon_button as icon_button;
 pub(super) use crate::ui::menu::menu_layer;
 
+pub(super) use crate::agents::agent_name;
+pub(super) use crate::models::agent_questions::{
+    QUESTION_TOOL, Question, next_step, question_answers, question_receipt, question_values, questions_of, receipt_rows,
+};
+pub(super) use crate::ui::card_buttons::{answer_button, answer_button_with, reason_field, text_button};
+
 #[path = "effort.rs"]
 pub(super) mod effort;
 
-/// The tool whose approval carries the agent's questions.
-pub(super) const QUESTION_TOOL: &str = "AskUserQuestion";
 /// The tool whose approval asks to leave plan mode with a plan.
 pub(super) const PLAN_TOOL: &str = "ExitPlanMode";
 /// The canon's answers to a plan (`canon_transcript.py`, Claude's plan approval), each with the mode it sets. The first
@@ -281,140 +285,6 @@ impl Dock {
     }
 }
 
-/// One question the agent asks (`questions.ts`'s `Question`).
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct Question {
-    /// Codex's stable id; Claude Code's questions have none and are keyed by their text.
-    pub(super) id: Option<String>,
-    pub(super) question: String,
-    /// Claude Code's short tab label for the question.
-    pub(super) header: Option<String>,
-    pub(super) multi: bool,
-    pub(super) secret: bool,
-    pub(super) options: Vec<(String, Option<String>)>,
-}
-
-impl Question {
-    fn key(&self) -> &str {
-        self.id.as_deref().unwrap_or(&self.question)
-    }
-}
-
-/// The questions in a request's input (`questionsOf`).
-pub(super) fn questions_of(input: &Value) -> Vec<Question> {
-    let Some(list) = input.get("questions").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    list.iter()
-        .filter_map(|item| {
-            let question = item.get("question")?.as_str()?.to_string();
-            let options = item
-                .get("options")
-                .and_then(Value::as_array)
-                .map(|options| {
-                    options
-                        .iter()
-                        .filter_map(|option| {
-                            let label = option.get("label")?.as_str()?.to_string();
-                            let description = option.get("description").and_then(Value::as_str).map(String::from);
-                            Some((label, description))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            Some(Question {
-                id: item.get("id").and_then(Value::as_str).map(String::from),
-                question,
-                header: item.get("header").and_then(Value::as_str).map(String::from),
-                multi: item.get("multiSelect").and_then(Value::as_bool) == Some(true),
-                secret: item.get("isSecret").and_then(Value::as_bool) == Some(true),
-                options,
-            })
-        })
-        .collect()
-}
-
-/// A question's answer: the options picked, then your own words (`questionValues`). One pick alone drops the options
-/// when your own words are picked.
-fn question_values(question: &Question, picked: &[String], custom: bool, other: &str) -> Vec<String> {
-    let mut values = if !question.multi && custom {
-        Vec::new()
-    } else {
-        picked.to_vec()
-    };
-    let other = other.trim();
-    if custom && !other.is_empty() {
-        values.push(other.to_string());
-    }
-    values
-}
-
-/// The answers the agent reads (`questionAnswers`): Claude Code's by question text with the labels joined, Codex's by
-/// id as a list.
-pub(super) fn question_answers(questions: &[Question], values: &[Vec<String>]) -> Map<String, Value> {
-    questions
-        .iter()
-        .zip(values)
-        .map(|(question, values)| {
-            let value = match question.id {
-                None => Value::String(values.join(", ")),
-                Some(_) => Value::Array(values.iter().cloned().map(Value::String).collect()),
-            };
-            (question.key().to_string(), value)
-        })
-        .collect()
-}
-
-/// The receipt the log keeps (`questionReceipt`).
-fn question_receipt(questions: &[Question], values: &[Vec<String>]) -> String {
-    questions
-        .iter()
-        .zip(values)
-        .map(|(question, values)| {
-            let answer = if question.secret {
-                "Private answer submitted".to_string()
-            } else {
-                values.join(", ")
-            };
-            if questions.len() == 1 {
-                answer
-            } else {
-                format!("{}\n{answer}", question.question)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n")
-}
-
-/// Next goes to the first unanswered question after `from`, else to the review (`nextStep`).
-fn next_step(values: &[Vec<String>], from: usize) -> usize {
-    (from + 1..values.len())
-        .find(|ix| values[*ix].is_empty())
-        .unwrap_or(values.len())
-}
-
-/// The receipt read back as one row per question (`receiptRows`), or None when it does not match the questions.
-pub(super) fn receipt_rows(questions: &[Question], message: &str) -> Option<Vec<(String, String)>> {
-    match questions {
-        [] => None,
-        [only] => Some(vec![(only.question.clone(), message.to_string())]),
-        _ => {
-            let blocks: Vec<&str> = message.split("\n\n").collect();
-            if blocks.len() != questions.len() {
-                return None;
-            }
-            questions
-                .iter()
-                .zip(blocks)
-                .map(|(question, block)| {
-                    let answer = block.strip_prefix(question.question.as_str())?.strip_prefix('\n')?;
-                    Some((question.question.clone(), answer.to_string()))
-                })
-                .collect()
-        }
-    }
-}
-
 /// The plan's Markdown in a call's input (`planOf`).
 pub(super) fn plan_of(input: &Value) -> &str {
     input.get("plan").and_then(Value::as_str).unwrap_or("")
@@ -633,11 +503,6 @@ fn tidy_path(content: &str) -> String {
         };
     }
     if bare.is_empty() { "/".into() } else { bare.into() }
-}
-
-/// The agent's name on the cards.
-pub(super) fn agent_name(agent: SessionAgent) -> &'static str {
-    crate::agents::ui(agent).short_name()
 }
 
 /// The Stop button's tooltip while a turn runs (`interrupt.ts`'s `interruptTitle`).
@@ -2228,23 +2093,6 @@ pub(super) fn card_head(icon: Lucide, title: String, palette: Palette) -> impl I
         .child(title)
 }
 
-/// The optional text sent with Deny or No, keep planning (`.wb-reason`).
-pub(super) fn reason_field(state: &Entity<InputState>, palette: Palette) -> impl IntoElement {
-    div()
-        .flex_1()
-        .min_w(px(0.))
-        .h(px(30.))
-        .px(px(10.))
-        .flex()
-        .items_center()
-        .rounded(px(8.))
-        .border_1()
-        .border_color(palette.border)
-        .bg(palette.background)
-        .text_size(px(13.))
-        .child(Input::new(state).appearance(false))
-}
-
 /// An option's number key, which is also its mark: filled when picked, round for one choice, square for many.
 fn keycap(n: usize, on: bool, multi: bool, palette: Palette) -> impl IntoElement {
     div()
@@ -2372,65 +2220,6 @@ pub(super) fn receipt_row(ix: usize, question: &str, answer: Option<String>, num
         )
 }
 
-/// A card's button (`.head-action`): plain, or filled for the main answer; faded while it cannot answer.
-pub(super) fn answer_button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    primary: bool,
-    enabled: bool,
-    palette: Palette,
-) -> Stateful<Div> {
-    answer_button_with(id, None, label, primary, enabled, palette)
-}
-
-/// `answer_button` with a glyph before its words, such as the editor's Stop and send (`message_editor.rs`).
-pub(super) fn answer_button_with(
-    id: impl Into<ElementId>,
-    lead: Option<AnyElement>,
-    label: impl Into<SharedString>,
-    primary: bool,
-    enabled: bool,
-    palette: Palette,
-) -> Stateful<Div> {
-    let label: SharedString = label.into();
-    h_flex()
-        .id(id)
-        .flex_none()
-        .h(px(30.))
-        .px(px(12.))
-        .gap(px(4.))
-        .rounded(px(8.))
-        .text_size(px(13.))
-        .font_weight(FontWeight::MEDIUM)
-        .map(|button| {
-            if primary {
-                button.bg(palette.primary).text_color(palette.primary_foreground)
-            } else {
-                button
-                    .border_1()
-                    .border_color(palette.border)
-                    .text_color(palette.foreground)
-            }
-        })
-        .map(|button| {
-            if !enabled {
-                button.opacity(0.4)
-            } else if primary {
-                button
-                    .cursor_pointer()
-                    .hover(|style| style.opacity(0.88))
-                    .active(|style| style.opacity(0.72))
-            } else {
-                button
-                    .cursor_pointer()
-                    .hover(|style| style.bg(palette.hover))
-                    .active(|style| style.opacity(0.72))
-            }
-        })
-        .children(lead)
-        .child(label)
-}
-
 /// A row of the composer's queue: its grip when it can move, the "On queue" tag and the message's first words, or
 /// "Image". Its actions follow.
 fn on_queue_row(id: impl Into<ElementId>, text: &str, grip: Option<Stateful<Div>>, palette: Palette) -> Stateful<Div> {
@@ -2522,28 +2311,6 @@ pub(super) fn queued_chip_led(
                 .child((ix + 1).to_string()),
         )
         .child(div().flex_1().min_w(px(0.)).truncate().child(line))
-}
-
-/// A small text button on a queued chip.
-pub(super) fn text_button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    primary: bool,
-    palette: Palette,
-) -> Stateful<Div> {
-    let label: SharedString = label.into();
-    div()
-        .id(id)
-        .flex_none()
-        .px(px(6.))
-        .py(px(2.))
-        .rounded(px(6.))
-        .text_size(px(12.5))
-        .text_color(if primary { palette.foreground } else { palette.muted })
-        .when(primary, |button| button.font_weight(FontWeight::MEDIUM))
-        .cursor_pointer()
-        .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
-        .child(label)
 }
 
 /// A labelled button with an optional icon before it, as the Nexus app's `head-action`; `primary` is its strong one.

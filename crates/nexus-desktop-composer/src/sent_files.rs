@@ -18,20 +18,20 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ClipboardItem, Div, ElementId, Entity, SharedString, Window, div, px};
 
-use super::attached_files::SentFile;
-use super::file_card::{FileCard, file_card};
-use crate::i18n::tr;
-use crate::motion;
-use crate::palette::Palette;
+use crate::file_card::{FileCard, file_card};
+use nexus_desktop_models::attached_files::SentFile;
+use nexus_desktop_ui::i18n::tr;
+use nexus_desktop_ui::motion;
+use nexus_desktop_ui::palette::Palette;
 
 /// Opens a sent file, by its path on the session's computer, in the Workbench.
-pub(super) type OpenFile = Rc<dyn Fn(String, &mut Window, &mut App)>;
+pub type OpenFile = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
 /// The ⋯ button's side.
 const MORE: f32 = 24.;
 
 /// The cards for `files`. `on_open` opens a file in the Workbench; without it a click opens the file's app.
-pub(super) fn sent_files(id: &str, files: &[SentFile], palette: Palette, on_open: Option<OpenFile>) -> Div {
+pub fn sent_files(id: &str, files: &[SentFile], palette: Palette, on_open: Option<OpenFile>) -> Div {
     h_flex()
         .w_full()
         .flex_wrap()
@@ -51,13 +51,13 @@ pub(super) fn sent_files(id: &str, files: &[SentFile], palette: Palette, on_open
 /// Whether a card's ⋯ shows: the pointer is over the card, or its menu is open. A sent Artifact chip's ⋯ follows the
 /// same rule (`artifact_chip_menu.rs`).
 #[derive(Default, Clone, Copy)]
-pub(super) struct Shown {
+pub struct Shown {
     pub hovered: bool,
     pub menu: bool,
 }
 
 impl Shown {
-    pub(super) fn visible(self) -> bool {
+    pub fn visible(self) -> bool {
         self.hovered || self.menu
     }
 }
@@ -166,7 +166,7 @@ impl RenderOnce for SentFileCard {
     }
 }
 
-pub(super) fn set_shown(shown: &Entity<Shown>, cx: &mut App, change: impl FnOnce(&mut Shown)) {
+pub fn set_shown(shown: &Entity<Shown>, cx: &mut App, change: impl FnOnce(&mut Shown)) {
     shown.update(cx, |shown, cx| {
         let before = shown.visible();
         change(shown);
@@ -185,7 +185,7 @@ fn more_button(key: &SharedString, actions: Actions, shown: Entity<Shown>, visib
         .ghost()
         .w(px(MORE))
         .h(px(MORE))
-        .rounded(px(crate::tokens::radius::CONTROL))
+        .rounded(px(nexus_desktop_ui::tokens::radius::CONTROL))
         .accessibility_label(label.clone())
         .tooltip(label)
         .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| actions.menu(menu))

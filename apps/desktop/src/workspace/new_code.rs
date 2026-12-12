@@ -39,6 +39,7 @@ use crate::code_run::{AgentAccess, NewSession, Payer};
 use crate::i18n::tr;
 use crate::motion::{self, TweenExt as _};
 use crate::palette::Palette;
+pub(super) use crate::ui::card_buttons::mode_icon;
 
 mod who_pays;
 
@@ -4566,17 +4567,6 @@ fn menu_beside(side: Side, menu: impl IntoElement) -> impl IntoElement {
 /// How far a menu travels as it opens: away from its chip, so down under it and up over it.
 fn drop_for(side: Side) -> f32 {
     if side.above { -DROP } else { DROP }
-}
-
-/// The permission mode's icon in the effort menu's row.
-pub(super) fn mode_icon(mode: PermissionMode) -> Lucide {
-    match mode {
-        PermissionMode::Default => Lucide::Lock,
-        PermissionMode::AcceptEdits => Lucide::Pencil,
-        PermissionMode::Auto => Lucide::ShieldCheck,
-        PermissionMode::Plan => Lucide::Map,
-        PermissionMode::BypassPermissions => Lucide::ShieldOff,
-    }
 }
 
 /// The limit the donut shows: the plan's 5-hour limit, else the tightest one the session's `model` works against. None
