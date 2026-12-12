@@ -12,6 +12,7 @@ pub mod composer_marks;
 pub mod composer_parts;
 pub mod crew_route;
 pub mod external_link;
+pub mod facet;
 pub mod file_icons;
 pub mod find_bar;
 pub mod format;
