@@ -8,7 +8,7 @@ use gpui_kit::*;
 use nexus_workbench::link_menu::{LinkMenu, Preview, Session};
 use std::sync::Arc;
 
-pub(super) type LinkHandler = Arc<dyn Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync>;
+pub(super) use crate::ui::external_link::LinkHandler;
 pub(super) struct LinkPopup {
     menu: Entity<PopupMenu>,
     position: Point<Pixels>,

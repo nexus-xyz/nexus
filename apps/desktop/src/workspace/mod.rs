@@ -3472,19 +3472,7 @@ impl Workspace {
     }
 }
 
-pub(crate) use crate::ui::buttons::glyph;
-
-/// The chevron of a group that folds: pointing right while closed, turning down as it opens (Zeron's `COLLAPSE`).
-/// `id` keeps its turn across frames; it is local to the row it sits in.
-pub(super) fn disclosure(id: impl Into<ElementId>, open: bool, color: Hsla) -> impl IntoElement {
-    use crate::motion::{self, TweenExt as _};
-    glyph(Lucide::ChevronRight, color).with_tween(
-        id,
-        if open { 1. } else { 0. },
-        motion::Tween::new(motion::COLLAPSE, motion::ease_out),
-        |icon, turn| icon.rotate(radians(std::f32::consts::FRAC_PI_2 * turn)),
-    )
-}
+pub(crate) use crate::ui::buttons::{disclosure, glyph};
 
 /// Back or forward: faint, and inert, when there is nowhere to go.
 fn nav_button(id: &'static str, icon: Lucide, enabled: bool, palette: Palette) -> Stateful<Div> {

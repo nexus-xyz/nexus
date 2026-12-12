@@ -105,6 +105,18 @@ pub fn glyph(name: impl Into<Icon>, color: Hsla) -> Icon {
     Icon::new(name).size(px(14.)).text_color(color)
 }
 
+/// The chevron of a group that folds: pointing right while closed, turning down as it opens (Zeron's `COLLAPSE`).
+/// `id` keeps its turn across frames; it is local to the row it sits in.
+pub fn disclosure(id: impl Into<ElementId>, open: bool, color: Hsla) -> impl IntoElement {
+    use crate::motion::{self, TweenExt as _};
+    glyph(gpui_kit::assets::IconName::ChevronRight, color).with_tween(
+        id,
+        if open { 1. } else { 0. },
+        motion::Tween::new(motion::COLLAPSE, motion::ease_out),
+        |icon, turn| icon.rotate(radians(std::f32::consts::FRAC_PI_2 * turn)),
+    )
+}
+
 /// What "Write it" says on its button, while it writes, and in its tooltip: the Nexus app's `WRITE_IT`.
 pub const LABEL: &str = "Write it";
 pub const BUSY: &str = "Writing…";
