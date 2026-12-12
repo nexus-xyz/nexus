@@ -18,6 +18,7 @@ pub mod project_commands;
 pub mod project_host;
 pub mod pull_badge;
 pub mod pull_page;
+pub mod runs;
 pub mod service;
 
 // The app's names for the base and feature crates, so the moved code keeps its paths.
