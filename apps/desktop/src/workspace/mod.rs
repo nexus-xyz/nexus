@@ -151,7 +151,7 @@ mod agent_switch;
 mod base_pick;
 mod code_picker;
 pub(crate) use crate::agents::modes::takes_auto;
-mod attached_files;
+use crate::models::attached_files;
 mod docs_view;
 mod feedback_dialog;
 mod file_card;
