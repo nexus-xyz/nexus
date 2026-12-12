@@ -149,7 +149,7 @@ mod send_now;
 pub(crate) use drafts::flush as flush_composer_drafts;
 mod agent_switch;
 mod base_pick;
-mod code_picker;
+pub(crate) use crate::models::code_picker;
 pub(crate) use crate::agents::modes::takes_auto;
 mod attached_files;
 mod docs_view;

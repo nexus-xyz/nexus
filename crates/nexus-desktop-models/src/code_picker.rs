@@ -2,19 +2,19 @@
 //! session, with or without a project: it lists models by source, and the source decides the agent that runs them.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Row<A> {
+pub struct Row<A> {
     pub agent: A,
     /// None selects the agent's own default model.
     pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Section<A> {
+pub enum Section<A> {
     Favorites,
     Agent(A),
 }
 
-pub(crate) struct Model {
+pub struct Model {
     pub id: String,
     pub name: String,
 }
@@ -23,14 +23,14 @@ pub(crate) struct Model {
 /// everything else runs the Nexus agent through Gateway. The organization's keys have no group yet: the desktop does
 /// not read them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Source {
+pub enum Source {
     Plans,
     Gateway,
 }
 
 impl Source {
     /// The group's label in the picker.
-    pub(crate) fn heading(self) -> &'static str {
+    pub fn heading(self) -> &'static str {
         match self {
             Source::Plans => "Your plans",
             Source::Gateway => "Gateway",
@@ -38,7 +38,7 @@ impl Source {
     }
 
     /// A vendor's coding agent runs on that vendor's plan; Nexus's own agent runs on Gateway.
-    pub(crate) fn of(agent: nexus_workbench::event::SessionAgent) -> Source {
+    pub fn of(agent: nexus_workbench::event::SessionAgent) -> Source {
         if agent.coding().is_some() {
             Source::Plans
         } else {
@@ -47,7 +47,7 @@ impl Source {
     }
 }
 
-pub(crate) struct Catalog<A> {
+pub struct Catalog<A> {
     pub agent: A,
     /// The group it lists under. Catalogs are listed by source, Your plans first (`order_by_source`).
     pub source: Source,
@@ -61,7 +61,7 @@ pub(crate) struct Catalog<A> {
 
 /// The name of an agent's Default row and of the chip when no model is picked: the model the default runs, without a
 /// suffix ("Opus 5.5"). The detail pane says the agent's configuration picks it. "Agent model" when the model is unknown.
-pub(crate) fn default_label(runs: Option<&str>) -> String {
+pub fn default_label(runs: Option<&str>) -> String {
     match runs {
         Some(model) => model.into(),
         None => "Agent model".into(),
@@ -69,11 +69,11 @@ pub(crate) fn default_label(runs: Option<&str>) -> String {
 }
 
 /// The model id of the Auto row: Gateway's router picks the model when the session starts, the person's plan first.
-pub(crate) const AUTO: &str = "auto";
+pub const AUTO: &str = "auto";
 
-/// An agent's rows with Auto first, when `offered`: a new session of an agent that [`takes_auto`](crate::agents::modes::takes_auto). An open session
+/// An agent's rows with Auto first, when `offered`: a new session of an agent that `takes_auto` (the agents crate). An open session
 /// keeps its model, so it never offers Auto.
-pub(crate) fn with_auto(offered: bool, models: Vec<Model>) -> Vec<Model> {
+pub fn with_auto(offered: bool, models: Vec<Model>) -> Vec<Model> {
     if !offered {
         return models;
     }
@@ -86,7 +86,7 @@ pub(crate) fn with_auto(offered: bool, models: Vec<Model>) -> Vec<Model> {
 }
 
 /// An existing local session stays local even when the new-session form remembers a server.
-pub(crate) fn target_machine(
+pub fn target_machine(
     in_session: bool,
     session_machine: Option<String>,
     new_project_machine: Option<&str>,
@@ -99,12 +99,7 @@ pub(crate) fn target_machine(
 }
 
 /// Clicks, keyboard picks and favorite shortcuts use the same current catalog and readiness check.
-pub(crate) fn can_pick<A: Copy + Eq>(
-    catalogs: &[Catalog<A>],
-    ready: bool,
-    session_agent: Option<A>,
-    row: &Row<A>,
-) -> bool {
+pub fn can_pick<A: Copy + Eq>(catalogs: &[Catalog<A>], ready: bool, session_agent: Option<A>, row: &Row<A>) -> bool {
     ready
         && session_agent.is_none_or(|agent| agent == row.agent)
         && catalogs.iter().any(|catalog| {
@@ -118,7 +113,7 @@ pub(crate) fn can_pick<A: Copy + Eq>(
 }
 
 /// Search spans installed agents for a new session, but never changes an existing session's agent.
-pub(crate) fn rows<A: Copy + Eq>(
+pub fn rows<A: Copy + Eq>(
     catalogs: &[Catalog<A>],
     ready: bool,
     session_agent: Option<A>,
@@ -204,7 +199,7 @@ fn catalog_rows<A: Copy + Eq>(catalog: &Catalog<A>, query: &str) -> Vec<Row<A>> 
 
 /// The group a listed row belongs to: the source of the catalog that lists it. A Default row belongs to the catalog
 /// that has one, as OpenCode's Gateway set lists models only.
-pub(crate) fn source_of<A: Copy + Eq>(catalogs: &[Catalog<A>], row: &Row<A>) -> Option<Source> {
+pub fn source_of<A: Copy + Eq>(catalogs: &[Catalog<A>], row: &Row<A>) -> Option<Source> {
     catalogs
         .iter()
         .find(|catalog| {
@@ -221,7 +216,7 @@ pub(crate) fn source_of<A: Copy + Eq>(catalogs: &[Catalog<A>], row: &Row<A>) -> 
 /// adds every installed agent's rows, Your plans first, without the favorites, so a favorite shows once. With no
 /// favorite there is nothing to be calm about, so the panel browses at once. A search or an open session lists as
 /// `rows` does.
-pub(crate) struct Panel<A> {
+pub struct Panel<A> {
     pub rows: Vec<Row<A>>,
     /// Each group's heading, in list order: its source and the index of the first row under it. Favorites list first,
     /// under Pinned, and have none.
@@ -232,7 +227,7 @@ pub(crate) struct Panel<A> {
     pub calm: bool,
 }
 
-pub(crate) fn panel_rows<A: Copy + Eq>(
+pub fn panel_rows<A: Copy + Eq>(
     catalogs: &[Catalog<A>],
     ready: bool,
     session_agent: Option<A>,
@@ -294,7 +289,7 @@ pub(crate) fn panel_rows<A: Copy + Eq>(
 
 /// A heading over the panel's rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Heading {
+pub enum Heading {
     /// The heading over "Auto · any agent".
     Auto,
     /// The heading over the pinned models, and over an empty Pinned.
@@ -306,7 +301,7 @@ pub(crate) enum Heading {
 /// One item of the panel's list, in the order it draws. Headings and the rows around the models are items too, so the
 /// list counts its items without building them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PanelItem {
+pub enum PanelItem {
     /// "No model matches." and its kin.
     Empty,
     Heading(Heading),
@@ -330,7 +325,7 @@ pub(crate) enum PanelItem {
 
 /// What the panel draws around its rows, as the window reads it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct PanelExtras {
+pub struct PanelExtras {
     /// Nothing is listed, so the panel says so.
     pub empty: bool,
     /// "Auto · any agent" is offered above the rows.
@@ -346,7 +341,7 @@ pub(crate) struct PanelExtras {
 }
 
 /// The panel's list: its items in drawing order, and the item that shows each place the cursor can be.
-pub(crate) struct PanelList {
+pub struct PanelList {
     pub items: Vec<PanelItem>,
     /// For each cursor place, its item: the model rows in order, then "More models" or the rows under the models.
     cursor_items: Vec<usize>,
@@ -354,23 +349,28 @@ pub(crate) struct PanelList {
 
 impl PanelList {
     /// How many items the list draws.
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.items.len()
     }
 
+    /// Whether the list draws nothing.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
     /// The item at `ix`.
-    pub(crate) fn item(&self, ix: usize) -> Option<PanelItem> {
+    pub fn item(&self, ix: usize) -> Option<PanelItem> {
         self.items.get(ix).copied()
     }
 
     /// The item that shows the row at `cursor`, for the list to scroll to.
-    pub(crate) fn item_of_cursor(&self, cursor: usize) -> Option<usize> {
+    pub fn item_of_cursor(&self, cursor: usize) -> Option<usize> {
         self.cursor_items.get(cursor).copied()
     }
 }
 
 /// The panel's items, from its rows and what the window draws around them.
-pub(crate) fn panel_list<A>(panel: &Panel<A>, extras: PanelExtras) -> PanelList {
+pub fn panel_list<A>(panel: &Panel<A>, extras: PanelExtras) -> PanelList {
     let rows = panel.rows.len();
     let mut items = Vec::with_capacity(rows + extras.missing + extras.blocked + 8);
     let mut cursor_items = Vec::with_capacity(rows + extras.missing + usize::from(panel.calm));
@@ -418,17 +418,13 @@ pub(crate) fn panel_list<A>(panel: &Panel<A>, extras: PanelExtras) -> PanelList 
 }
 
 /// Lists the catalogs by source, Your plans first, keeping each source's own order.
-pub(crate) fn order_by_source<A>(catalogs: &mut [Catalog<A>]) {
+pub fn order_by_source<A>(catalogs: &mut [Catalog<A>]) {
     catalogs.sort_by_key(|catalog| catalog.source);
 }
 
 /// The favorites the panel lists, in order: once each, only those that can be picked now. Their places are the
 /// Ctrl+1 to Ctrl+9 shortcuts, for the badges and the keys alike.
-pub(crate) fn listed_favorites<A: Copy + Eq>(
-    catalogs: &[Catalog<A>],
-    ready: bool,
-    favorites: &[Row<A>],
-) -> Vec<Row<A>> {
+pub fn listed_favorites<A: Copy + Eq>(catalogs: &[Catalog<A>], ready: bool, favorites: &[Row<A>]) -> Vec<Row<A>> {
     rows(catalogs, ready, None, Section::Favorites, favorites, "")
 }
 
