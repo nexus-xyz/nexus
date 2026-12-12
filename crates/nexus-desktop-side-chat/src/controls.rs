@@ -4,11 +4,11 @@ use crate::motion;
 use crate::palette::Palette;
 use crate::ui::buttons::glyph;
 use crate::ui::menu::MenuTrigger;
-use nexus_desktop_composer::answer_footer;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
+use nexus_desktop_composer::answer_footer;
 
 impl SideChat {
     pub(super) fn is_empty(&self) -> bool {

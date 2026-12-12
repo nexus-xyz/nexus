@@ -2,16 +2,10 @@
 //! message, the budget's line shows over it, and the message goes once the budget is raised or the payer changes. The
 //! window reads the budget; it hands each side chat the line for that side chat's own payer.
 use super::*;
-use nexus_workbench::event::Via;
 
 impl SideChat {
     /// The used-up budget's line for this side chat's payer, or None: a send held for it goes now.
-    pub fn set_budget(
-        &mut self,
-        line: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_budget(&mut self, line: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.budget == line {
             return;
         }

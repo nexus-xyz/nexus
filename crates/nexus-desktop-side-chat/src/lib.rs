@@ -10,6 +10,8 @@ mod dock;
 mod echo;
 mod edit;
 mod edit_view;
+#[cfg(any(test, feature = "test-support"))]
+pub mod fakes;
 mod history;
 pub mod host;
 mod keys;
@@ -25,10 +27,10 @@ mod replies_view;
 mod retention;
 mod uploads;
 mod voice;
-use nexus_desktop_sessions::code::{self, Block};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::*;
+use nexus_desktop_sessions::code::{self, Block};
 use nexus_desktop_sessions::runs::Runs;
 use nexus_workbench::agent_models::Model;
 use nexus_workbench::event::{StoredEvent, ThreadSummary};
@@ -41,8 +43,6 @@ use std::time::Duration;
 #[rustfmt::skip]
 #[allow(unused_imports)]
 use nexus_desktop_ui::{external_link, i18n, motion, palette};
-#[allow(unused_imports)]
-use nexus_desktop_services::{attachments, model, paths, stream};
 use nexus_desktop_agents as agents;
 use nexus_desktop_command_tray as command_tray;
 use nexus_desktop_gateway as gateway;
@@ -52,6 +52,8 @@ use nexus_desktop_models::agent;
 #[cfg(test)]
 use nexus_desktop_pages as pages;
 use nexus_desktop_services as services;
+#[allow(unused_imports)]
+use nexus_desktop_services::{attachments, model, paths, stream};
 use nexus_desktop_side as side;
 use nexus_desktop_ui as ui;
 
@@ -163,7 +165,7 @@ pub struct SideChat {
 }
 
 impl SideChat {
-    fn new(
+    pub fn new(
         summary: ThreadSummary,
         parent_title: String,
         runs: Runs,
@@ -608,6 +610,53 @@ fn own_versions(events: &[StoredEvent], since: i64) -> Vec<Vec<i64>> {
     code::versions::message_versions(events.iter().filter(|s| s.at >= since).map(|s| (s.seq, &s.event)))
 }
 
+/// What the window reads and sets on a side chat it shows.
+impl SideChat {
+    /// The thread's summary as last read.
+    pub fn summary(&self) -> &ThreadSummary {
+        &self.summary
+    }
+
+    /// The composer's field.
+    pub fn input(&self) -> &Entity<TextareaState> {
+        &self.input
+    }
+
+    /// The parent session's file chips, while the side chat shows beside it.
+    pub fn set_files(&mut self, files: Option<nexus_desktop_side::file_chips::FileChips>) {
+        self.files = files;
+    }
+}
+
+/// What the app's window tests read and set inside a side chat (`workspace/side_chat/window_tests.rs`).
+#[cfg(feature = "test-support")]
+impl SideChat {
+    pub fn test_ready(&self) -> (bool, bool) {
+        (self.ready, self.allow_partial_stream)
+    }
+    pub fn test_draft(&self) -> &crate::attachments::Draft {
+        &self.draft
+    }
+    pub fn test_draft_mut(&mut self) -> &mut crate::attachments::Draft {
+        &mut self.draft
+    }
+    pub fn test_open_rows(&self) -> &HashSet<String> {
+        &self.history.open
+    }
+    pub fn test_open_rows_mut(&mut self) -> &mut HashSet<String> {
+        &mut self.history.open
+    }
+    pub fn test_set_blocks(&mut self, blocks: Vec<Block>) {
+        self.blocks = blocks;
+    }
+    pub fn test_has_files(&self) -> bool {
+        self.files.is_some()
+    }
+    pub fn test_editor(&self) -> Option<Entity<TextareaState>> {
+        self.editing.as_ref().map(|editing| editing.input.clone())
+    }
+}
+
 /// Recognize only complete command names; /sideways is an agent message.
 pub fn side_question(prompt: &str) -> Option<&str> {
     let (command, rest) = prompt.split_once(char::is_whitespace).unwrap_or((prompt, ""));
@@ -619,3 +668,5 @@ mod tests;
 
 #[cfg(test)]
 mod history_tests;
+#[cfg(test)]
+mod lifecycle_tests;

@@ -5,16 +5,16 @@ use crate::palette::Palette;
 use crate::ui::buttons::glyph;
 use crate::ui::fold_rows::{self, INDENT};
 use crate::ui::format;
-use nexus_desktop_composer::status_marks::agent_mark;
-use nexus_desktop_composer::transcript_block::render_block;
-use nexus_desktop_sessions::code_folds::hidden_tool;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
+use nexus_desktop_composer::status_marks::agent_mark;
+use nexus_desktop_composer::transcript_block::render_block;
 use nexus_desktop_composer::{
     answer_footer, message_actions, message_editor, message_versions, tool_input, user_message,
 };
+use nexus_desktop_sessions::code_folds::hidden_tool;
 use nexus_desktop_sessions::code_folds::{self, Head, Key, Place};
 use nexus_desktop_sessions::now_line;
 use nexus_workbench::tool_rows;

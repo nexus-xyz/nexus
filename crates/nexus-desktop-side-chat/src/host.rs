@@ -4,10 +4,10 @@
 use super::SideChat;
 use crate::code::CodeSession;
 use crate::gateway::account::AccountGateway;
-use nexus_desktop_voice::mic::{Field, NoteLink};
-use nexus_desktop_voice::mic_view::{MicActions, MicLook};
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::*;
+use nexus_desktop_voice::mic::{Field, NoteLink};
+use nexus_desktop_voice::mic_view::{MicActions, MicLook};
 use std::path::PathBuf;
 
 pub trait SideHost {

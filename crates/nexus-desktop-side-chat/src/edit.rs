@@ -171,7 +171,7 @@ impl SideChat {
 
     /// Edit message `seq` in place: its text goes in an editor where the message was. It opens while the agent runs
     /// too; its primary then stops the turn before it sends (`stop_and_send`).
-    pub(super) fn start_edit(&mut self, seq: i64, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn start_edit(&mut self, seq: i64, window: &mut Window, cx: &mut Context<Self>) {
         let Some((text, images)) = self.user_message(seq) else {
             return;
         };

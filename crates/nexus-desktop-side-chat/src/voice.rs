@@ -7,10 +7,10 @@
 //! goes in the side chat's log as a typed event (`wb_voice_call`), and the log draws it at its place (`history.rs`).
 use super::*;
 use crate::palette::Palette;
+use gpui_kit::prelude::*;
 use nexus_desktop_voice::call::VoiceReply;
 use nexus_desktop_voice::relay::{Relay, session_message};
 use nexus_desktop_voice::{VoiceEvent, VoicePane};
-use gpui_kit::prelude::*;
 use std::rc::Rc;
 
 /// What the voice calls the side chat, where the rest of an answer is.

@@ -8,11 +8,16 @@ mod retention;
 mod workspace;
 use super::{View, Workspace};
 pub(in crate::workspace) use creation::Creation;
+use gpui_kit::component::input::TextareaState;
 use gpui_kit::*;
+use nexus_desktop_sessions::runs::Runs;
 use nexus_desktop_side_chat::host::SideHost;
+use nexus_desktop_side_chat::operations;
 pub(in crate::workspace) use nexus_desktop_side_chat::{RetainedChat, SideChat, SideEvent, side_question};
+use nexus_workbench::event::ThreadSummary;
 pub(in crate::workspace) use retention::RetainedSides;
+use serde_json::json;
 use std::collections::HashMap;
 
 #[cfg(test)]
-mod lifecycle_tests;
+mod window_tests;

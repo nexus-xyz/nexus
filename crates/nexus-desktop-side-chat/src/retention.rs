@@ -44,7 +44,7 @@ impl Drop for RetainedChat {
 impl RetainedChat {
     /// A side chat just made. `sent`: the first message, which landed: it shows before the first read.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn created(
+    pub fn created(
         summary: ThreadSummary,
         parent_title: String,
         source: nexus_desktop_sessions::runs::Source,
@@ -207,12 +207,7 @@ impl SideChat {
             pending: self.pending.clone(),
         }
     }
-    pub fn restore(
-        mut saved: RetainedChat,
-        runs: Runs,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn restore(mut saved: RetainedChat, runs: Runs, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let data = saved.data.take().expect("retained side chat adopted once");
         let mut chat = Self::new(data.summary, data.parent_title, runs, window, cx);
         chat._completion = None;

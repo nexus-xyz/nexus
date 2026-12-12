@@ -1,6 +1,7 @@
 //! The window's side of a side chat's budget (`nexus_desktop_side_chat::budget`): it reads the budget and hands
 //! each side chat the line for its own payer.
 use super::*;
+use nexus_workbench::event::Via;
 
 impl Workspace {
     /// Hand each side chat the budget's line for its payer. Deferred, because a lifted budget sends a held message.
@@ -10,7 +11,7 @@ impl Workspace {
             .side_chats
             .values()
             .map(|(chat, _)| {
-                let gateway = chat.read(cx).summary.via == Via::Nexus;
+                let gateway = chat.read(cx).summary().via == Via::Nexus;
                 (chat.clone(), self.budget_line_for(gateway, cx))
             })
             .collect();

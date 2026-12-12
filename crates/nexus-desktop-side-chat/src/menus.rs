@@ -6,13 +6,13 @@
 //! tools (browser, terminal, status, MCP, help) open in the workspace (`SideEvent::Slash`). `/name` and `/btw` are
 //! not listed: a side chat has no unique name and no side chat of its own. `/context` and `/clear` are not listed
 //! either: they act on the session, and the side chat's own commands do not queue behind its turn.
+use super::composer::Section;
+use super::*;
+use crate::palette::Palette;
 use nexus_desktop_composer::mention::{self, Choice, MentionQuery};
 use nexus_desktop_composer::menu::{MenuLook, render_menu};
 use nexus_desktop_composer::slash_menu::menu_rows;
 use nexus_desktop_models::slash::{Action, SlashAt, SlashCommand, Submission, rows_for, slash_commands, submission};
-use super::composer::Section;
-use super::*;
-use crate::palette::Palette;
 use nexus_workbench::event::WbEvent;
 use std::sync::Arc;
 

@@ -1,6 +1,5 @@
 //! The window's side of retention: it keeps its side chats across a window's closure and adopts them back.
 use super::*;
-use std::rc::Rc;
 
 pub(in crate::workspace) struct RetainedSides {
     pub(in crate::workspace) chats: HashMap<String, RetainedChat>,
