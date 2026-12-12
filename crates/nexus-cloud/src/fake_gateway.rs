@@ -24,6 +24,10 @@
 //!   answers the session as Gateway does; `GET /v1/sessions/{id}` names the thread on its machine at the first read
 //!   ([`FakeGateway::thread`]), and `POST /v1/sessions/{id}/stop` stops it. A start with no `prompt`, or with a
 //!   project (the fake has none), is refused as Gateway refuses it.
+//! - The connector routes: `GET /v1/connections` lists the person's connected accounts
+//!   ([`FakeGateway::set_connections`]), and `GET /v1/connections/github/repositories` pages their own repositories
+//!   ([`FakeGateway::set_own_repositories`]). Without a connection the route is 409 `github_connection_required`, as
+//!   a sign-in with none gets; an older Gateway is 404 ([`FakeGateway::set_own_repositories_missing`]).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::convert::Infallible;
@@ -61,8 +65,9 @@ pub struct GatewayConfig {
 #[derive(Debug, Clone, PartialEq)]
 pub struct GatewayCall {
     pub method: String,
-    /// The path after `/v1/cloud/machines` (`""`, `/cm_1/access`), or `/sessions` for `/v1/sessions`
-    /// (`/sessions`, `/sessions/{id}`).
+    /// The path after `/v1/cloud/machines` (`""`, `/cm_1/access`), `/sessions` for `/v1/sessions` (`/sessions`,
+    /// `/sessions/{id}`), or `/connections` for `/v1/connections` (`/connections`,
+    /// `/connections/github/repositories`).
     pub path: String,
     /// The query, without its `?` (`before=41&limit=100`); empty when none.
     pub query: String,
@@ -70,6 +75,8 @@ pub struct GatewayCall {
     /// The bearer token it came with.
     pub token: Option<String>,
     pub idempotency_key: Option<String>,
+    /// The person's own GitHub token, when the call carried one ([`nexus_credentials::person_github::TOKEN_HEADER`]).
+    pub github_token: Option<String>,
 }
 
 struct Record {
@@ -103,6 +110,24 @@ struct Shared {
     sessions: Mutex<BTreeMap<String, SessionRecord>>,
     /// A start's idempotency key, and its session.
     session_keys: Mutex<HashMap<String, String>>,
+    /// The person's connected accounts, as `GET /v1/connections` lists them.
+    connections: Mutex<Vec<Value>>,
+    /// What `GET /v1/connections/github/repositories` answers.
+    own_repos: Mutex<OwnRepositories>,
+}
+
+/// What the fake Gateway's own-repository route answers.
+#[derive(Debug, Clone, Default)]
+pub enum OwnRepositories {
+    /// The sign-in has no own live `github` connection: 409 `github_connection_required`.
+    #[default]
+    NoConnection,
+    /// The pages, in order: each is one page's rows, and the route's cursor is the next page's index.
+    Pages(Vec<Vec<Value>>),
+    /// A Gateway from before the route: 404.
+    Missing,
+    /// GitHub did not answer for any of the person's accounts: 502 `github_unavailable`.
+    Unavailable,
 }
 
 /// One session the fake started: its machine, what it was started from, and its thread.
@@ -178,6 +203,8 @@ impl FakeGateway {
             history_off: AtomicBool::new(false),
             sessions: Mutex::new(BTreeMap::new()),
             session_keys: Mutex::new(HashMap::new()),
+            connections: Mutex::new(Vec::new()),
+            own_repos: Mutex::new(OwnRepositories::default()),
         });
         let serving = shared.clone();
         let task = tokio::spawn(async move {
@@ -287,6 +314,43 @@ impl FakeGateway {
             .get(session)
             .and_then(|record| record.thread.clone())
     }
+
+    /// The person's connected accounts, as `GET /v1/connections` lists them (`{connector, scope, status, name, …}`).
+    pub fn set_connections(&self, rows: Vec<Value>) {
+        if let Ok(mut connections) = self.shared.connections.lock() {
+            *connections = rows;
+        }
+    }
+
+    /// The person's own GitHub repositories, page by page, as the `github` connection reaches them: each page's rows
+    /// are `{fullName, url, private, pushedAt}`, and the route's cursor names the next page.
+    pub fn set_own_repositories(&self, pages: Vec<Vec<Value>>) {
+        if let Ok(mut own) = self.shared.own_repos.lock() {
+            *own = OwnRepositories::Pages(pages);
+        }
+    }
+
+    /// The sign-in has no own live `github` connection: the route answers 409 `github_connection_required` (its
+    /// state at start).
+    pub fn set_no_github_connection(&self) {
+        if let Ok(mut own) = self.shared.own_repos.lock() {
+            *own = OwnRepositories::NoConnection;
+        }
+    }
+
+    /// A Gateway from before the own-repository route: it answers 404.
+    pub fn set_own_repositories_missing(&self) {
+        if let Ok(mut own) = self.shared.own_repos.lock() {
+            *own = OwnRepositories::Missing;
+        }
+    }
+
+    /// GitHub did not answer for any of the person's accounts: the route answers 502 `github_unavailable`.
+    pub fn set_own_repositories_unavailable(&self) {
+        if let Ok(mut own) = self.shared.own_repos.lock() {
+            *own = OwnRepositories::Unavailable;
+        }
+    }
 }
 
 fn reply(status: u16, body: Value) -> Response<Full<Bytes>> {
@@ -311,6 +375,7 @@ async fn handle(shared: &Shared, request: Request<Incoming>) -> Response<Full<By
     };
     let token = header("authorization").and_then(|a| a.strip_prefix("Bearer ").map(str::to_string));
     let idempotency_key = header("idempotency-key");
+    let github_token = header(nexus_credentials::person_github::TOKEN_HEADER);
     let body = match Limited::new(request.into_body(), 1 << 20).collect().await {
         Ok(collected) => collected.to_bytes(),
         Err(_) => return reply(413, refusal(413, "body_too_large", "Too large.").1),
@@ -318,14 +383,16 @@ async fn handle(shared: &Shared, request: Request<Incoming>) -> Response<Full<By
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let machines = path.strip_prefix("/v1/cloud/machines");
     let sessions = path.strip_prefix("/v1/sessions");
-    let Some(route) = machines.or(sessions) else {
+    let connections = path.strip_prefix("/v1/connections");
+    let Some(route) = machines.or(sessions).or(connections) else {
         return reply(404, refusal(404, "not_found", "No such route.").1);
     };
-    // A session's calls are recorded under `/sessions`, so they are told apart from a machine's (`""`, `/{id}`).
-    let recorded = if sessions.is_some() {
-        format!("/sessions{route}")
-    } else {
-        route.to_string()
+    // A session's calls are recorded under `/sessions` and a connector's under `/connections`, so they are told
+    // apart from a machine's (`""`, `/{id}`).
+    let recorded = match (sessions.is_some(), connections.is_some()) {
+        (true, _) => format!("/sessions{route}"),
+        (false, true) => format!("/connections{route}"),
+        _ => route.to_string(),
     };
     if let Ok(mut calls) = shared.calls.lock() {
         calls.push(GatewayCall {
@@ -335,6 +402,7 @@ async fn handle(shared: &Shared, request: Request<Incoming>) -> Response<Full<By
             body: body.clone(),
             token: token.clone(),
             idempotency_key: idempotency_key.clone(),
+            github_token: github_token.clone(),
         });
     }
     let delay = shared.delay.lock().ok().and_then(|d| *d);
@@ -355,8 +423,9 @@ async fn handle(shared: &Shared, request: Request<Incoming>) -> Response<Full<By
         return reply(status, refusal(status, &code, message).1);
     }
     if stranger {
-        // Another person: none of the machines or sessions here are theirs.
+        // Another person: none of the machines, sessions or connections here are theirs.
         return match (method.as_str(), route.trim_matches('/')) {
+            ("GET", "") if connections.is_some() => reply(200, json!({ "connections": [] })),
             ("GET", "") if sessions.is_none() => reply(200, json!({ "machines": [] })),
             ("GET", "") => reply(200, json!({ "sessions": [] })),
             _ => reply(404, refusal(404, "not_found", "No such cloud machine.").1),
@@ -365,6 +434,7 @@ async fn handle(shared: &Shared, request: Request<Incoming>) -> Response<Full<By
     let segments: Vec<&str> = route.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
     let (status, body) = match (method.as_str(), segments.as_slice()) {
         ("GET", [id, "history", thread, "events"]) => history_page(shared, id, thread, &query),
+        _ if connections.is_some() => connections_call(shared, &method, route, &query),
         _ if sessions.is_some() => session_call(shared, &method, &segments, &body, idempotency_key).await,
         _ => route_call(shared, &method, &segments, body).await,
     };
@@ -374,6 +444,44 @@ async fn handle(shared: &Shared, request: Request<Incoming>) -> Response<Full<By
         return response;
     }
     reply(status, body)
+}
+
+/// Gateway's connector routes: the person's connected accounts (`GET /v1/connections`), and their own GitHub
+/// repositories through the `github` connection (`GET /v1/connections/github/repositories`).
+fn connections_call(shared: &Shared, method: &str, route: &str, query: &str) -> (u16, Value) {
+    match (method, route.trim_matches('/')) {
+        ("GET", "") => (
+            200,
+            json!({ "connections": shared.connections.lock().map(|c| c.clone()).unwrap_or_default() }),
+        ),
+        ("GET", "github/repositories") => own_repositories_page(shared, query),
+        _ => refusal(404, "not_found", "No such route."),
+    }
+}
+
+/// One page of the person's own repositories. The cursor is the page after this one, as the route's own cursor is
+/// opaque to the app.
+fn own_repositories_page(shared: &Shared, query: &str) -> (u16, Value) {
+    let answer = shared.own_repos.lock().map(|a| a.clone()).unwrap_or_default();
+    match answer {
+        OwnRepositories::NoConnection => refusal(
+            409,
+            "github_connection_required",
+            "Connect your GitHub account in Nexus to list its repositories.",
+        ),
+        OwnRepositories::Missing => refusal(404, "not_found", "No such route."),
+        OwnRepositories::Unavailable => refusal(502, "github_unavailable", "GitHub did not answer."),
+        OwnRepositories::Pages(pages) => {
+            let page = query
+                .split('&')
+                .find_map(|pair| pair.strip_prefix("cursor="))
+                .and_then(|cursor| cursor.parse::<usize>().ok())
+                .unwrap_or(0);
+            let rows = pages.get(page).cloned().unwrap_or_default();
+            let next = (page + 1 < pages.len()).then(|| (page + 1).to_string());
+            (200, json!({ "repositories": rows, "nextCursor": next }))
+        }
+    }
 }
 
 /// Gateway's machine: `{id, name, sessionId, title, provider, size, state, error, createdAt, sleepingSince,

@@ -119,6 +119,7 @@ pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String
             }
         }
     }
+    let mut token: Option<String> = None;
     if let Some(github) = &provision.github {
         let line = |value: &Option<String>| {
             value
@@ -133,15 +134,10 @@ pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String
         if let Some(email) = line(&github.email) {
             said("gitEmail", git_config(places, "user.email", &email));
         }
-        let token = line(&github.token).filter(|token| !token.chars().any(char::is_whitespace));
-        if let Some(token) = token.as_deref()
-            && use_helper
-        {
-            for (key, outcome) in helper_only(places, token) {
-                said(key, outcome);
-            }
-        } else if let Some(token) = token {
-            let (github, setup_git) = gh_login(places, &token);
+        token = line(&github.token).filter(|token| !token.chars().any(char::is_whitespace));
+        // The helper is git's way in: a `gh` sign-in stays out of it.
+        if let Some(token) = token.as_deref().filter(|_| !use_helper) {
+            let (github, setup_git) = gh_login(places, token);
             said("github", github);
             if let Some(setup_git) = setup_git {
                 said("setupGit", setup_git);
@@ -149,6 +145,9 @@ pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String
         }
     }
     if use_helper {
+        for (key, outcome) in helper_only(places, token.as_deref()) {
+            said(key, outcome);
+        }
         let outcome = crate::git_push::install_gh(&crate::files::Paths::at(places.root.clone()), &places.home);
         said("ghCredential", if outcome.is_ok() { "set" } else { "failed" });
     }
@@ -431,13 +430,13 @@ fn has_push_grant(places: &Places) -> bool {
     crate::cloud::CloudFile::load(&places.root.join("cloud.json")).is_some_and(|file| file.push.is_some())
 }
 
-/// The GitHub token kept off the disk ([`HostProvision::git_credential`]): `gh` is not signed in, and is signed out
-/// when it holds this same token (the app signed it in before); git's helper for github.com is this binary, in place
-/// of every other one (`gh auth setup-git` left two). Reports `github=helper`, `githubLogout` and `gitHelper`.
-fn helper_only(places: &Places, token: &str) -> Vec<(&'static str, &'static str)> {
+/// The GitHub token kept off the disk ([`HostProvision::git_credential`]): `gh` is not signed in, and a sign-in it
+/// has goes ([`sign_out`]); git's helper for github.com is this binary, in place of every other one (`gh auth
+/// setup-git` left two). Reports `github=helper`, `githubLogout` and `gitHelper`.
+fn helper_only(places: &Places, token: Option<&str>) -> Vec<(&'static str, &'static str)> {
     let mut report = vec![("github", "helper")];
     if let Some((true, current)) = run(github_token_command(&places.home), None)
-        && current.trim() == token
+        && sign_out(token, &current)
     {
         let logout = gh_command(&places.home, &["auth", "logout", "--hostname", crate::git_push::HOST]);
         let outcome = match run(logout, None) {
@@ -460,6 +459,15 @@ fn helper_only(places: &Places, token: &str) -> Vec<(&'static str, &'static str)
     };
     report.push(("gitHelper", helper));
     report
+}
+
+/// Whether the machine's `gh` sign-in `current` goes when the host's helper is the only way in: a sign-in with this
+/// app's `token`, or one left over when the app has none (nothing made it in this connect, so `gh` would keep using
+/// it instead of asking the host). A sign-in with another token stays: it may be the person's own, made on the
+/// machine. PREPARE's shell reads the same rule (`nexus-cloud`'s src/link.rs).
+fn sign_out(token: Option<&str>, current: &str) -> bool {
+    let current = current.trim();
+    !current.is_empty() && token.is_none_or(|token| token == current)
 }
 
 /// An agent's first-run marks ([`FirstRun`], from its `CloudAgent`) in `~/<file>` (through a symlink), the rest kept.
@@ -730,6 +738,31 @@ mod tests {
             assert!(git.contains("git-credential") && git.contains("useHttpPath"), "{git}");
             assert!(!git.contains("gho_kept_off_disk"), "{git}");
         }
+        // No token from the app at all: the helper still is git's way in, and `gh` is signed in nowhere.
+        let no_token = HostProvision {
+            github: Some(Github {
+                token: None,
+                name: None,
+                email: None,
+            }),
+            git_credential: true,
+            ..HostProvision::default()
+        };
+        let report = apply(&places, &no_token).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(report["github"], "helper");
+        assert!(!dir.join(".config/gh/hosts.yml").exists(), "gh was not signed in");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// With the helper on, `gh` is signed in nowhere: a sign-in with the app's token goes, and so does one left over
+    /// when the app has none, since `gh` would keep using it instead of asking the host. The person's own token
+    /// stays.
+    #[test]
+    fn the_helper_signs_out_a_sign_in_the_app_did_not_make_now() {
+        assert!(sign_out(Some("gho_1"), "gho_1\n"));
+        assert!(sign_out(None, "gho_left\n"), "a leftover, with no token here");
+        assert!(!sign_out(Some("gho_1"), "gho_person"), "made on the machine");
+        assert!(!sign_out(None, ""), "nothing to sign out");
+        assert!(!sign_out(None, "  \n"));
     }
 }

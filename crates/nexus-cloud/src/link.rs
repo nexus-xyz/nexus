@@ -417,7 +417,11 @@ if [ -z "$helper" ]; then
 fi
 if [ -n "$helper" ]; then
   export GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
-  if [ -n "$github" ] && command -v gh >/dev/null 2>&1 && [ "$(gh auth token --hostname github.com 2>/dev/null)" = "$github" ]; then
+  # `gh` is signed in nowhere here: the host's wrapper asks Gateway for a token at every call, and a sign-in keeps it
+  # from doing so. A sign-in with the app's token goes; with no token here, nothing made one, so a leftover goes too.
+  # A sign-in with another token stays: it may be the person's own, made on the machine.
+  if command -v gh >/dev/null 2>&1 && gh auth token --hostname github.com >/dev/null 2>&1 \
+    && { [ -z "$github" ] || [ "$(gh auth token --hostname github.com 2>/dev/null)" = "$github" ]; }; then
     gh auth logout --hostname github.com >/dev/null 2>&1 && echo "githubLogout=yes" || echo "githubLogout=failed"
   fi
   hb=""
@@ -776,6 +780,22 @@ mod tests {
             serde_json::json!("preparing")
         );
         assert_eq!(alias("bx_23456789"), "nexus-cloud-bx_23456789");
+    }
+
+    /// With the switch on and a push grant, `gh` gets no sign-in to lean on: the wrapper asks the host for a token at
+    /// every call. A sign-in with the app's token goes, and one left over goes when the app has no token.
+    #[test]
+    fn prepare_signs_gh_out_for_the_hosts_helper() {
+        let script = prepare();
+        assert_eq!(script.matches("githubLogout=").count(), 2, "yes and failed");
+        assert!(
+            script.contains(
+                "[ -z \"$github\" ] || [ \"$(gh auth token --hostname github.com 2>/dev/null)\" = \"$github\" ]"
+            ),
+            "a leftover when the app has no token, and the app's own sign-in"
+        );
+        // The probe's answer goes nowhere: no token of GitHub's reaches the machine's output.
+        assert!(script.contains("gh auth token --hostname github.com >/dev/null 2>&1"));
     }
 
     /// PREPARE sets each agent's first-run marks where its `CloudAgent` says: Claude Code's, in `~/.claude.json`.

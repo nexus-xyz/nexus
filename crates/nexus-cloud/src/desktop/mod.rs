@@ -61,6 +61,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
+use nexus_client::connectors::Connection;
 use nexus_credentials::machine_ssh_key::KEY_FILE;
 use nexus_credentials::person_github::KEYCHAIN_ACCOUNT as GITHUB_ACCOUNT;
 use nexus_credentials::plan_sign_in::{ANTHROPIC_ACCOUNT as CLAUDE_ACCOUNT, looks_like_setup_token};
@@ -82,7 +83,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use crate::keys::{self, KeyPair};
 use crate::link::{CloudLink, PLAYWRIGHT_MCP, Progress, Provision, WAKE_DEADLINE, provision, wake_up};
 use crate::{Error as CloudError, Machine, Provider, State as ProviderState, wait_ready};
-use gateway::{GatewayCloud, GatewayMachine, Unavailable};
+use gateway::{GatewayCloud, GatewayMachine, Unavailable, no_github_connection, own_github};
 
 pub use nexus_desktop_core::cloud::hint;
 
@@ -109,6 +110,9 @@ pub const ASLEEP: &str = "Asleep";
 /// What [`Cloud::repos`] answers without a GitHub sign-in to list them with: the app shows the GitHub step for it,
 /// not an error.
 pub const GITHUB_NOT_CONNECTED: &str = "Connect GitHub in Settings › Cloud to pick a repository.";
+
+/// How many pages of the person's repositories [`Cloud::repos`] reads: as many as it read from GitHub's API.
+pub const REPO_PAGES: usize = 2;
 
 /// How long after a machine is ready its host has to come online at Gateway before the app reaches it over SSH.
 pub const HOST_ONLINE_WAIT: Duration = Duration::from_secs(30);
@@ -253,13 +257,16 @@ pub struct CloudAccount {
     pub github: GithubAccount,
 }
 
-/// `CloudGithubAccount`: the GitHub token every new machine gets.
+/// `CloudGithubAccount`: which GitHub every new machine gets.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GithubAccount {
     pub connected: bool,
     pub user: Option<String>,
     pub saved_at: Option<i64>,
+    /// `local` for a token kept on this computer (`saved_at`), `connector` for the person's own `github` connection
+    /// in Nexus; null when neither. See [`github_account`].
+    pub via: Option<String>,
 }
 
 /// `CloudAvailability`: whether this Nexus offers cloud machines to the person, as Gateway last answered.
@@ -286,6 +293,43 @@ pub struct ClaudeAccount {
     pub connected: bool,
     pub hint: Option<String>,
     pub saved_at: Option<i64>,
+}
+
+/// The login a `github` connection row names: its `name`, else the identity it was connected with, else its account
+/// id. None for a row that names none.
+fn connection_user(connection: &Connection) -> Option<String> {
+    [&connection.name, &connection.identity, &connection.account]
+        .into_iter()
+        .filter_map(|value| value.as_deref().map(str::trim))
+        .find(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// The account's GitHub step: a token kept on this computer (`local`, with its `user` and `saved_at`), or the
+/// person's own live `github` connection ([`own_github`]). The token kept here is the one a machine signs in with,
+/// so the local one is what `via` names when both exist. A connection alone is connected too: a machine gets the
+/// person's token from its host for every `gh` call.
+pub fn github_account(
+    local: bool,
+    user: Option<String>,
+    saved_at: Option<i64>,
+    connection: Option<&Connection>,
+) -> GithubAccount {
+    let via = match (local, connection) {
+        (true, _) => Some("local"),
+        (false, Some(_)) => Some("connector"),
+        (false, None) => None,
+    };
+    GithubAccount {
+        connected: via.is_some(),
+        user: if local {
+            user
+        } else {
+            connection.and_then(connection_user)
+        },
+        saved_at: saved_at.filter(|_| local),
+        via: via.map(str::to_string),
+    }
 }
 
 /// A step of creating or waking a machine (`CloudStep`).
@@ -582,6 +626,10 @@ struct Inner {
     generation: AtomicU64,
     /// Why cloud machines are unavailable, as Gateway last answered; None: available.
     unavailable: Mutex<Option<Unavailable>>,
+    /// The person's own live `github` connection as `GET /v1/connections` last answered, with the sign-in's
+    /// [`fingerprint`] it was read for. None until the first read; a failed read keeps it, and another sign-in gets
+    /// none of it.
+    github: Mutex<Option<(u64, Option<Connection>)>>,
     loops: Mutex<Vec<tokio::task::AbortHandle>>,
     /// [`HOST_ONLINE_WAIT`], in milliseconds; shorter in tests ([`Cloud::set_host_online_wait`]).
     host_wait: AtomicU64,
@@ -858,6 +906,7 @@ impl Cloud {
                 bound: Mutex::new(None),
                 generation: AtomicU64::new(0),
                 unavailable: Mutex::new(None),
+                github: Mutex::new(None),
                 loops: Mutex::new(Vec::new()),
                 host_wait: AtomicU64::new(millis(HOST_ONLINE_WAIT)),
                 me: me.clone(),
@@ -1055,18 +1104,22 @@ impl Cloud {
 
     // ---- The account ----
 
-    /// Whether cloud machines are available (asked again when the last answer is stale), and the Claude token.
+    /// Whether cloud machines are available (asked again when the last answer is stale), the Claude token, and the
+    /// GitHub step: a token here, or the person's own `github` connection in Nexus.
     pub async fn account(&self) -> CloudAccount {
         if self.inner.stale() {
             let _ = self.inner.sync().await;
         }
+        self.inner.read_github_connection().await;
         self.account_now()
     }
 
     /// The account as the sign-in now sees it: signed out, or for another sign-in's secrets, nothing is connected.
     fn account_now(&self) -> CloudAccount {
         let inner = &self.inner;
-        let secrets = inner.owner().and_then(|owner| inner.secrets(owner)).unwrap_or_default();
+        let owner = inner.owner().ok();
+        let secrets = owner.and_then(|owner| inner.secrets(owner).ok()).unwrap_or_default();
+        let connection = owner.and_then(|owner| inner.github_connection(owner));
         let saved = secrets.account;
         let claude = secrets.claude.is_some();
         let github = secrets.github.is_some();
@@ -1077,11 +1130,12 @@ impl Cloud {
                 hint: saved.claude_hint.filter(|_| claude),
                 saved_at: saved.claude_saved_at.filter(|_| claude),
             },
-            github: GithubAccount {
-                connected: github,
-                user: saved.github_user.filter(|_| github),
-                saved_at: saved.github_saved_at.filter(|_| github),
-            },
+            github: github_account(
+                github,
+                saved.github_user.filter(|_| github),
+                saved.github_saved_at.filter(|_| github),
+                connection.as_ref(),
+            ),
         }
     }
 
@@ -1530,10 +1584,18 @@ impl Cloud {
         Ok(())
     }
 
-    /// The repositories the person's GitHub sees, newest push first: with the token the sign-in saved, from GitHub's
-    /// API (no machine needed, for a new session); else through `gh` on machine `id`. Signed out, none.
+    /// The repositories the person's GitHub sees, newest push first. First through the `github` connection they
+    /// connected in Nexus (Gateway reads its token, so this app holds none): up to [`REPO_PAGES`] pages. Without one
+    /// (409 `github_connection_required`), or on a Gateway from before that route (404), with the token the sign-in
+    /// saved, from GitHub's API (no machine needed, for a new session); else through `gh` on machine `id`. Signed
+    /// out, none.
     pub async fn repos(&self, id: Option<&str>) -> Result<Vec<CloudRepo>, String> {
         let owner = self.inner.owner()?;
+        if let Some(repos) = self.connector_repos(owner).await? {
+            // A list that arrives after the sign-in changed goes nowhere.
+            self.inner.still(owner)?;
+            return Ok(repos);
+        }
         if let Some(token) = self.inner.secrets(owner)?.github {
             let mut repos = Vec::new();
             for page in 1..=2 {
@@ -1565,6 +1627,30 @@ impl Cloud {
                 }));
         }
         Ok(parse_repos(&output.stdout))
+    }
+
+    /// The person's repositories through their own live `github` connection, page by page. None when Gateway cannot
+    /// list them that way: their sign-in has no own connection (409), or the Gateway is older than the route (404).
+    /// [`Cloud::repos`] lists them its own way then.
+    async fn connector_repos(&self, owner: Owner) -> Result<Option<Vec<CloudRepo>>, String> {
+        let owned = self.inner.provider(owner)?;
+        let gateway = owned.gateway()?;
+        let mut repos = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..REPO_PAGES {
+            match gateway.own_repos(cursor.as_deref()).await {
+                Ok(page) => {
+                    repos.extend(page.repos);
+                    cursor = page.next;
+                    if cursor.is_none() {
+                        return Ok(Some(repos));
+                    }
+                }
+                Err(error) if no_github_connection(&error) => return Ok(None),
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        Ok(Some(repos))
     }
 
     /// The ports something listens on, on the machine.
@@ -1995,6 +2081,39 @@ impl Inner {
         if let Some(unavailable) = Unavailable::of(error) {
             self.set_unavailable(Some(unavailable));
         }
+    }
+
+    // ---- The person's GitHub connection ----
+
+    /// Asks Gateway which connectors the person connected, and keeps their own live `github` connection for
+    /// [`Cloud::account_now`]. Read at [`Cloud::account`] time, for the sign-in it answers for: a failed read keeps
+    /// the last answer, and another sign-in gets none of it.
+    async fn read_github_connection(&self) {
+        let Ok(owner) = self.owner() else {
+            return;
+        };
+        let Some(gateway) = self.client_of(owner).and_then(GatewayCloud::new) else {
+            return;
+        };
+        let Ok(connections) = gateway.connections().await else {
+            return;
+        };
+        let connection = own_github(&connections);
+        self.while_owner(owner, || {
+            if let Ok(mut cached) = self.github.lock() {
+                *cached = Some((owner.key, connection));
+            }
+        });
+    }
+
+    /// The person's own live `github` connection as Gateway last said it, for sign-in `owner`; None when it was not
+    /// read for this one.
+    fn github_connection(&self, owner: Owner) -> Option<Connection> {
+        let cached = self.github.lock().ok()?;
+        cached
+            .as_ref()
+            .filter(|(key, _)| *key == owner.key)
+            .and_then(|(_, connection)| connection.clone())
     }
 
     /// The sign-in now, as its [`fingerprint`]; None when signed out.

@@ -226,3 +226,389 @@ fn the_device_sign_in_keeps_no_github_token_on_disk_with_the_switch() {
     assert!(!home.join(".config/gh").exists(), "nothing in the machine's home");
     std::fs::remove_dir_all(&root).expect("clean up");
 }
+
+/// This crate's GitHub and account tests: the app around the cloud machines with settings in memory, a memory
+/// keychain and a sign-in to the fake Gateway, and no machine.
+mod github_connection {
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    use futures::future::BoxFuture;
+    use nexus_client::{Client, ClientOptions};
+    use nexus_desktop_core::settings::Settings;
+    use nexus_remote::client::Pushed;
+    use nexus_remote::install::{Fetch, Installer, Source};
+    use nexus_remote::machine::{Opened, Sink};
+    use nexus_remote::ssh::Target;
+    use serde_json::{Value, json};
+
+    use crate::fake_gateway::{FakeGateway, GatewayCall, GatewayConfig};
+    use crate::link::Provision;
+
+    use super::*;
+
+    const TOKEN: &str = "nxd_test";
+
+    struct TestEnv {
+        settings: Mutex<Settings>,
+        vault: Vault,
+        gateway: Mutex<Option<Client>>,
+        events: Mutex<Vec<String>>,
+        data: PathBuf,
+    }
+
+    impl CloudEnv for TestEnv {
+        fn settings(&self) -> Settings {
+            self.settings.lock().map(|s| s.clone()).unwrap_or_default()
+        }
+
+        fn update_settings(&self, change: &mut dyn FnMut(&mut Settings)) -> Result<(), String> {
+            let mut settings = self.settings.lock().map_err(|e| e.to_string())?;
+            change(&mut settings);
+            Ok(())
+        }
+
+        fn vault(&self) -> Vault {
+            self.vault.clone()
+        }
+
+        fn gateway(&self) -> Option<Client> {
+            self.gateway.lock().ok().and_then(|g| g.clone())
+        }
+
+        fn emit(&self, event: &str, _payload: Value) {
+            if let Ok(mut events) = self.events.lock() {
+                events.push(event.to_string());
+            }
+        }
+
+        fn sink(&self, _machine: &str) -> Arc<dyn Sink> {
+            Arc::new(NoSink)
+        }
+
+        fn source(&self) -> Source {
+            Source::Local {
+                path: self.data.join("unused"),
+            }
+        }
+
+        fn fetch(&self) -> Option<Fetch> {
+            None
+        }
+
+        fn data_dir(&self) -> PathBuf {
+            self.data.clone()
+        }
+
+        /// No machine is ever reached: these tests read Gateway only.
+        fn provision<'a>(
+            &'a self,
+            _target: &'a Target,
+            _setup: &'a Provision,
+        ) -> BoxFuture<'a, Result<HashMap<String, String>, crate::Error>> {
+            Box::pin(async { Ok(HashMap::new()) })
+        }
+
+        fn open_host(&self, _installer: Installer) -> BoxFuture<'static, Result<Opened, String>> {
+            Box::pin(async { Err("no machine in these tests".into()) })
+        }
+    }
+
+    struct NoSink;
+
+    impl Sink for NoSink {
+        fn push(&self, _push: &Pushed) {}
+        fn status(&self, _status: &Status) {}
+    }
+
+    /// The fake Gateway on its own: its boat is never called, since these tests start no machine.
+    async fn fake() -> FakeGateway {
+        FakeGateway::start(GatewayConfig {
+            tokens: vec![TOKEN.into()],
+            boat_url: "http://127.0.0.1:1".into(),
+            boat_key: "boat_fake".into(),
+            capacity: None,
+        })
+        .await
+        .expect("the fake Gateway")
+    }
+
+    /// The app around the fake Gateway, signed in as the person.
+    async fn cloud(gateway: &FakeGateway) -> (Arc<TestEnv>, Cloud) {
+        let mut options = ClientOptions::new(&gateway.url());
+        options.api_key = Some(TOKEN.into());
+        let env = Arc::new(TestEnv {
+            settings: Mutex::new(Settings::default()),
+            vault: Vault::Memory(Default::default()),
+            gateway: Mutex::new(Some(Client::new(options))),
+            events: Mutex::new(Vec::new()),
+            data: std::env::temp_dir(),
+        });
+        let cloud = Cloud::new(env.clone(), Options::default());
+        (env, cloud)
+    }
+
+    /// A GitHub token kept on this computer, for the sign-in now: the keychain entry and settings' tag of it.
+    fn keep_token(env: &TestEnv) {
+        let client = env.gateway().expect("signed in");
+        env.vault.set(GITHUB_ACCOUNT, "gho_local").expect("the memory vault");
+        env.update_settings(&mut |settings| {
+            settings.cloud = Some(CloudAccountSetting {
+                owner: Some(owner_tag(&client)),
+                github_user: Some("me".into()),
+                github_saved_at: Some(1),
+                ..CloudAccountSetting::default()
+            });
+        })
+        .expect("settings");
+    }
+
+    fn calls_to(gateway: &FakeGateway, path: &str) -> Vec<GatewayCall> {
+        gateway.calls().into_iter().filter(|call| call.path == path).collect()
+    }
+
+    #[tokio::test]
+    async fn lists_the_persons_repositories_from_the_github_connection_two_pages() {
+        let gateway = fake().await;
+        gateway.set_own_repositories(vec![
+            vec![
+                json!({ "fullName": "acme/web", "url": "https://github.com/acme/web", "private": true,
+                "pushedAt": "2026-11-01T12:00:00Z" }),
+            ],
+            vec![
+                json!({ "fullName": "ada/notes", "url": "https://github.com/ada/notes", "private": false,
+                "pushedAt": null }),
+            ],
+        ]);
+        let (_env, cloud) = cloud(&gateway).await;
+        let repos = cloud.repos(None).await.expect("the repositories");
+        assert_eq!(
+            repos.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["acme/web", "ada/notes"]
+        );
+        assert!(repos[0].private && !repos[1].private);
+        assert_eq!(repos[0].pushed_at, parse_time("2026-11-01T12:00:00Z"));
+        assert_eq!(repos[1].pushed_at, None);
+        assert_eq!(repos[0].url, "https://github.com/acme/web");
+        // The second page was asked for with the first one's cursor, and no page after the last.
+        let pages: Vec<String> = calls_to(&gateway, "/connections/github/repositories")
+            .into_iter()
+            .map(|call| call.query)
+            .collect();
+        assert_eq!(pages, ["", "cursor=1"]);
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_without_a_connection_lists_them_the_old_way() {
+        let gateway = fake().await;
+        // The route's state at start: no own live `github` connection, 409.
+        let (_env, cloud) = cloud(&gateway).await;
+        // Nothing kept here and no machine to ask: today's path ends at the GitHub step.
+        assert_eq!(cloud.repos(None).await, Err(GITHUB_NOT_CONNECTED.to_string()));
+    }
+
+    #[tokio::test]
+    async fn an_older_gateway_lists_them_the_old_way() {
+        let gateway = fake().await;
+        gateway.set_own_repositories_missing();
+        let (_env, cloud) = cloud(&gateway).await;
+        assert_eq!(cloud.repos(None).await, Err(GITHUB_NOT_CONNECTED.to_string()));
+    }
+
+    #[tokio::test]
+    async fn github_failing_for_every_account_is_an_error_not_a_fallback() {
+        let gateway = fake().await;
+        gateway.set_own_repositories_unavailable();
+        let (_env, cloud) = cloud(&gateway).await;
+        let error = cloud.repos(None).await.expect_err("no list");
+        assert!(error.contains("GitHub"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_persons_own_github_connection_counts_as_connected() {
+        let gateway = fake().await;
+        gateway.set_connections(vec![
+            json!({ "connector": "github", "scope": "org", "account": "org-1", "name": "acme",
+                "status": "active" }),
+            json!({ "connector": "github", "scope": "user", "account": "a1", "name": "ada", "status": "active" }),
+        ]);
+        let (_env, cloud) = cloud(&gateway).await;
+        let account = cloud.account().await;
+        assert!(account.github.connected, "the connection alone connects it");
+        assert_eq!(
+            account.github.user.as_deref(),
+            Some("ada"),
+            "not the organization's account"
+        );
+        assert_eq!(account.github.via.as_deref(), Some("connector"));
+        assert_eq!(account.github.saved_at, None);
+        assert_eq!(
+            calls_to(&gateway, "/connections").len(),
+            1,
+            "read at account() time, through the one connections route"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_organizations_github_account_is_not_a_connection() {
+        let gateway = fake().await;
+        gateway.set_connections(vec![
+            json!({ "connector": "github", "scope": "org", "account": "org-1", "name": "acme",
+                "status": "active" }),
+            json!({ "connector": "github", "scope": "user", "account": "a1", "name": "ada",
+                "status": "needs_reconnect" }),
+        ]);
+        let (_env, cloud) = cloud(&gateway).await;
+        let account = cloud.account().await;
+        assert!(!account.github.connected);
+        assert_eq!(account.github.via, None);
+        assert_eq!(account.github.user, None);
+    }
+
+    #[tokio::test]
+    async fn a_token_kept_here_is_the_local_github_and_wins_over_the_connection() {
+        let gateway = fake().await;
+        gateway.set_connections(vec![
+            json!({ "connector": "github", "scope": "user", "account": "a1", "name": "ada", "status": "active" }),
+        ]);
+        let (env, cloud) = cloud(&gateway).await;
+        keep_token(&env);
+        let account = cloud.account().await;
+        assert!(account.github.connected);
+        assert_eq!(account.github.via.as_deref(), Some("local"));
+        assert_eq!(account.github.user.as_deref(), Some("me"));
+        assert_eq!(account.github.saved_at, Some(1));
+    }
+
+    #[tokio::test]
+    async fn a_failed_connections_read_keeps_the_last_answer() {
+        let gateway = fake().await;
+        gateway.set_connections(vec![
+            json!({ "connector": "github", "scope": "user", "account": "a1", "name": "ada", "status": "active" }),
+        ]);
+        let (_env, cloud) = cloud(&gateway).await;
+        assert!(cloud.account().await.github.connected);
+        gateway.refuse(Some((503, "provider_down")));
+        let account = cloud.account().await;
+        assert!(account.github.connected, "the last answer stays");
+        assert_eq!(account.github.user.as_deref(), Some("ada"));
+    }
+
+    /// The person's own GitHub token is the only one a start sends: without one kept here, Gateway lists the
+    /// repositories through the connection instead, and no token of the person's goes to the machine from here.
+    #[tokio::test]
+    async fn a_start_sends_no_github_token_kept_nowhere() {
+        let gateway = fake().await;
+        let (env, cloud) = cloud(&gateway).await;
+        // A project start: the fake refuses it before any machine, so only the call itself is read here.
+        let start = start();
+        let _ = cloud.start_session(&start).await;
+        let sent = calls_to(&gateway, "/sessions").into_iter().next().expect("a start");
+        assert_eq!(sent.github_token, None);
+        keep_token(&env);
+        let _ = cloud.start_session(&start).await;
+        let sent = calls_to(&gateway, "/sessions")
+            .into_iter()
+            .nth(1)
+            .expect("another start");
+        assert_eq!(sent.github_token.as_deref(), Some("gho_local"));
+    }
+
+    /// A project start Gateway refuses before any machine (the fake has no projects): only the call itself is read
+    /// here.
+    fn start() -> sessions::SessionStart {
+        sessions::SessionStart {
+            target: sessions::Target::Project("prj_abcdefabcdef".into()),
+            agent: "claude".into(),
+            model: None,
+            permission_mode: "plan".into(),
+            effort: None,
+            prompt: "Fix the login".into(),
+            title: "Fix the login".into(),
+            key: "req-1".into(),
+            payer: "nexus",
+        }
+    }
+
+    /// The connector's own rows: a `github` row that is the person's, and one that is another connector's.
+    #[test]
+    fn reads_the_persons_own_live_github_connection() {
+        use nexus_client::connectors::{Connection, Connections};
+        let row = |connector: &str, scope: &str, status: &str| Connection {
+            connector: Some(connector.into()),
+            scope: Some(scope.into()),
+            status: Some(status.into()),
+            name: Some("ada".into()),
+            ..Connection::default()
+        };
+        let connections = |rows: Vec<Connection>| Connections { connections: rows };
+        assert_eq!(
+            own_github(&connections(vec![row("github", "user", "active")]))
+                .and_then(|c| c.name)
+                .as_deref(),
+            Some("ada")
+        );
+        for rows in [
+            vec![row("github", "org", "active")],
+            vec![row("github", "user", "needs_reconnect")],
+            vec![row("linear", "user", "active")],
+            vec![],
+        ] {
+            assert_eq!(own_github(&connections(rows)), None);
+        }
+    }
+
+    #[test]
+    fn only_a_missing_connection_or_route_falls_back() {
+        use crate::Error;
+        let api = |status: u16, code: &str| Error::Api {
+            status,
+            code: code.into(),
+            message: String::new(),
+        };
+        assert!(no_github_connection(&api(409, "github_connection_required")));
+        assert!(no_github_connection(&Error::NotFound));
+        assert!(!no_github_connection(&api(502, "github_unavailable")));
+        assert!(!no_github_connection(&api(409, "snapshot_data_expired")));
+        assert!(!no_github_connection(&Error::Network("reset".into())));
+    }
+
+    #[test]
+    fn the_accounts_github_step_names_where_it_connects() {
+        use nexus_client::connectors::Connection;
+        let connection = Connection {
+            name: Some("ada".into()),
+            ..Connection::default()
+        };
+        assert_eq!(
+            github_account(false, None, None, None),
+            GithubAccount {
+                connected: false,
+                user: None,
+                saved_at: None,
+                via: None,
+            }
+        );
+        let connector = github_account(false, None, None, Some(&connection));
+        assert_eq!(
+            (connector.connected, connector.user.as_deref(), connector.via.as_deref()),
+            (true, Some("ada"), Some("connector"))
+        );
+        let local = github_account(true, Some("me".into()), Some(7), Some(&connection));
+        assert_eq!(
+            (
+                local.connected,
+                local.user.as_deref(),
+                local.saved_at,
+                local.via.as_deref()
+            ),
+            (true, Some("me"), Some(7), Some("local"))
+        );
+        assert_eq!(
+            serde_json::to_value(&local).unwrap_or_default()["via"],
+            json!("local"),
+            "the screens read the same field"
+        );
+    }
+}
