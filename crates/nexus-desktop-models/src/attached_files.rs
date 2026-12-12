@@ -22,10 +22,10 @@ impl SentFile {
     }
 
     /// The saved file, to attach again under the name the person gave it (the saved one starts with its place).
-    pub fn incoming(&self) -> crate::attachments::Incoming {
-        crate::attachments::Incoming {
+    pub fn incoming(&self) -> nexus_desktop_services::attachments::Incoming {
+        nexus_desktop_services::attachments::Incoming {
             name: self.name.clone(),
-            ..crate::attachments::from_path(Path::new(&self.path))
+            ..nexus_desktop_services::attachments::from_path(Path::new(&self.path))
         }
     }
 }
@@ -80,7 +80,10 @@ pub fn split(text: &str) -> (String, Vec<SentFile>) {
 
 /// The files a person attached, without the sources of the artifacts the message referenced: those were sent as files
 /// too (`attachments::Draft::take_artifacts`), and show as the artifacts' own chips.
-pub fn without_artifact_sources(files: Vec<SentFile>, refs: &[crate::artifact_refs::ArtifactRef]) -> Vec<SentFile> {
+pub fn without_artifact_sources(
+    files: Vec<SentFile>,
+    refs: &[nexus_desktop_services::artifact_refs::ArtifactRef],
+) -> Vec<SentFile> {
     files
         .into_iter()
         .filter(|file| !refs.iter().any(|reference| reference.source_file() == file.name))
@@ -210,7 +213,7 @@ mod tests {
     /// An artifact's source went to the agent as a file too; its chip shows it, so it gets no card.
     #[test]
     fn an_artifacts_source_is_not_a_file_card() {
-        use crate::artifact_refs::{self, ArtifactRef, Reader, Target};
+        use nexus_desktop_services::artifact_refs::{self, ArtifactRef, Reader, Target};
         let plan = ArtifactRef {
             title: "Plan".into(),
             kind: "Doc".into(),
