@@ -31,5 +31,6 @@ pub mod project_store;
 pub mod project_writes;
 pub mod projects_mode;
 pub mod prompt_history;
+pub mod stacked_replies;
 pub mod subagent_rows;
 pub mod voice_summary;
