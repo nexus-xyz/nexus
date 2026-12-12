@@ -7,7 +7,7 @@
 
 /// Which strip the composer draws, by the view it serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum StripKind {
+pub enum StripKind {
     /// A new session's Home: the where line, then the launch chips (account, model, effort, mode) and usage.
     Home { plain: bool },
     /// An empty chat on its own screen: "No project" and the machine, then the chat's model chips.
@@ -22,7 +22,7 @@ pub(super) enum StripKind {
 
 /// The facts the strip's kind follows from, read from the Workspace (`Workspace::strip_facts`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct StripFacts {
+pub struct StripFacts {
     pub view: StripView,
     /// Home with no project: the where line reads "No project".
     pub plain: bool,
@@ -34,7 +34,7 @@ pub(super) struct StripFacts {
 
 /// The views a composer serves, as the strip tells them apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum StripView {
+pub enum StripView {
     Home,
     Chat,
     Code,
@@ -42,7 +42,7 @@ pub(super) enum StripView {
 }
 
 /// The strip a composer draws.
-pub(super) fn strip_kind(facts: StripFacts) -> StripKind {
+pub fn strip_kind(facts: StripFacts) -> StripKind {
     match facts.view {
         StripView::Home => StripKind::Home { plain: facts.plain },
         StripView::Chat if facts.empty_chat && !facts.panel => StripKind::NewChat,
@@ -54,7 +54,7 @@ pub(super) fn strip_kind(facts: StripFacts) -> StripKind {
 
 /// The strip that leaves while a session just started trades the home's chips for its own: a chat's start leaves the
 /// new chat's strip, a Code session's start the home's.
-pub(super) fn leaving_kind(arriving: StripKind, plain: bool) -> StripKind {
+pub fn leaving_kind(arriving: StripKind, plain: bool) -> StripKind {
     match arriving {
         StripKind::Chat | StripKind::NewChat => StripKind::NewChat,
         _ => StripKind::Home { plain },
@@ -65,7 +65,7 @@ pub(super) fn leaving_kind(arriving: StripKind, plain: bool) -> StripKind {
 /// reply, a diff comment), as Claude's composer does; it may still be faded then (a block or a budget, which its
 /// tooltip names). While a turn runs, a Code session's Send queues, so it shows once it can send; a chat's Queue
 /// stands in its place. A session just started keeps the home's Send while the home's chips leave (`trading`).
-pub(super) fn send_shown(has_draft: bool, busy: bool, code: bool, enabled: bool, trading: bool) -> bool {
+pub fn send_shown(has_draft: bool, busy: bool, code: bool, enabled: bool, trading: bool) -> bool {
     trading || if busy { code && enabled } else { has_draft }
 }
 
@@ -73,7 +73,7 @@ pub(super) fn send_shown(has_draft: bool, busy: bool, code: bool, enabled: bool,
 /// name keeps its icon and its tooltip, and the effort lives on in the model panel. Both halves truncate, so a chip
 /// is never drawn over another.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct StripTier {
+pub struct StripTier {
     /// The section and machine chips show their icon only (box under 600px).
     pub where_icons: bool,
     /// The plan chip drops its chevron (box under 600px).
@@ -87,7 +87,7 @@ pub(super) struct StripTier {
 }
 
 /// The tier for a box `width` px wide.
-pub(super) fn strip_tier(width: f32) -> StripTier {
+pub fn strip_tier(width: f32) -> StripTier {
     StripTier {
         where_icons: width < 600.,
         plan_chevron: width >= 600.,
@@ -98,9 +98,5 @@ pub(super) fn strip_tier(width: f32) -> StripTier {
 }
 
 #[cfg(test)]
-#[path = "composer_strip_tests.rs"]
+#[path = "strip_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "composer_strip_layout_tests.rs"]
-mod layout_tests;

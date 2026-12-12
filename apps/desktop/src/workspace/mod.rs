@@ -126,10 +126,12 @@ mod code_view;
 pub(crate) mod commands_detach;
 mod compare_card;
 mod composer;
-mod composer_cache;
+pub(crate) use nexus_desktop_composer::cache as composer_cache;
 mod composer_indent;
 pub(crate) use crate::ui::composer_marks;
-mod composer_strip;
+pub(crate) use nexus_desktop_composer::strip as composer_strip;
+#[cfg(test)]
+mod composer_strip_layout_tests;
 #[cfg(test)]
 mod composer_switch_tests;
 #[cfg(test)]
@@ -461,7 +463,7 @@ const INBOX_COUNT_POLL: Duration = Duration::from_secs(60);
 const INBOX_LIST_POLL: Duration = Duration::from_secs(8);
 /// The interface font, bundled with the app (main.rs).
 const FONT: &str = "DM Sans";
-const PLACEHOLDER: &str = "Build anything, / for skills, @ for context";
+use nexus_desktop_composer::PLACEHOLDER;
 const FIND_HINT: &str = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" };
 const BACK_HINT: &str = if cfg!(target_os = "macos") { "⌘[" } else { "Alt ←" };
 const FORWARD_HINT: &str = if cfg!(target_os = "macos") { "⌘]" } else { "Alt →" };
@@ -873,7 +875,20 @@ impl Workspace {
         let org = cx.new(|_| org_scope::OrgScope::default());
         // The organization's bots, only behind their switch (`models/bots.rs`).
         let bots = crate::services::config::bots_enabled().then(|| cx.new(|_| crate::models::bots::Bots::default()));
-        let composer = composer::ComposerFrame::new(&cx.entity(), composer, model_search.clone(), window, cx);
+        let composer = composer::ComposerFrame::new(
+            &cx.entity(),
+            |workspace: &mut Workspace, window, cx| {
+                #[cfg(test)]
+                pane::drawn::record(pane::Region::Composer);
+                let _timed = crate::measure::renders::composer();
+                let palette = Palette::for_choice(workspace.theme, window.appearance());
+                workspace.render_composer(palette, cx).into_any_element()
+            },
+            composer,
+            model_search.clone(),
+            window,
+            cx,
+        );
         let mut subscriptions = vec![
             // What the composer asks for: send, stop, a model (`composer.rs`).
             cx.subscribe_in(&composer.model, window, |this, _, event, window, cx| {

@@ -1,0 +1,16 @@
+//! The composer: the prompt box's state, its view and its cached drawing, the model panel's state, and the rules for
+//! the strip under the box. What it draws comes from its host (the app's `Workspace::render_composer`), so nothing here
+//! names a window type.
+
+pub mod cache;
+mod frame;
+pub mod picker;
+pub mod strip;
+
+pub use frame::{ComposerEvent, ComposerFrame, ComposerLayout, ComposerState, ComposerView};
+
+/// The composer's placeholder when nothing better is suggested.
+pub const PLACEHOLDER: &str = "Build anything, / for skills, @ for context";
+
+/// A row of the model panel: an agent and its model.
+pub type LaunchRow = nexus_desktop_models::code_picker::Row<nexus_workbench::event::SessionAgent>;
