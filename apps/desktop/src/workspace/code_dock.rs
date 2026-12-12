@@ -39,16 +39,17 @@ pub(super) use crate::ui::buttons::small_icon_button as icon_button;
 pub(super) use crate::ui::menu::menu_layer;
 
 pub(super) use crate::agents::agent_name;
+pub(crate) use crate::agents::modes::permission_copy;
 pub(super) use crate::models::agent_questions::{
-    QUESTION_TOOL, Question, next_step, question_answers, question_receipt, question_values, questions_of, receipt_rows,
+    PLAN_TOOL, QUESTION_TOOL, Question, next_step, plan_of, question_answers, question_receipt, question_values,
+    questions_of, receipt_rows,
 };
 pub(super) use crate::ui::card_buttons::{answer_button, answer_button_with, reason_field, text_button};
+pub(super) use crate::ui::dock_pieces::{action_button, effort_chip, queue_line, queued_chip, queued_header};
 
 #[path = "effort.rs"]
 pub(super) mod effort;
 
-/// The tool whose approval asks to leave plan mode with a plan.
-pub(super) const PLAN_TOOL: &str = "ExitPlanMode";
 /// The canon's answers to a plan (`canon_transcript.py`, Claude's plan approval), each with the mode it sets. The first
 /// is the primary one.
 pub(super) const PLAN_ANSWERS: [(&str, PermissionMode); 3] = [
@@ -62,21 +63,6 @@ pub(super) const KEEP_PLANNING: &str = "No, keep planning";
 const QUESTIONS: usize = 4;
 /// What a skipped question tells the agent (`question.tsx`).
 const SKIPPED: &str = "The person skipped the question.";
-
-/// A mode's label and hint for permissions UI that still uses the pre-canon copy (side chat, legacy panels).
-pub(crate) fn permission_copy(agent: SessionAgent, mode: PermissionMode) -> (&'static str, &'static str) {
-    agent
-        .permission_settings()
-        .map(|settings| (settings, "The agent decides when to ask"))
-        .unwrap_or_else(|| {
-            let (_, label, hint) = MODES
-                .iter()
-                .copied()
-                .find(|(each, ..)| *each == mode)
-                .unwrap_or(MODES[0]);
-            (label, hint)
-        })
-}
 
 /// The hint for a visible Auto row that the agent cannot run.
 pub(crate) fn unavailable_mode_hint(agent: SessionAgent, mode: PermissionMode) -> Option<&'static str> {
@@ -283,11 +269,6 @@ impl Dock {
             self.plan = None;
         }
     }
-}
-
-/// The plan's Markdown in a call's input (`planOf`).
-pub(super) fn plan_of(input: &Value) -> &str {
-    input.get("plan").and_then(Value::as_str).unwrap_or("")
 }
 
 /// The plan's first heading, or its first line, without the Markdown (`planTitle`).
@@ -2235,12 +2216,6 @@ fn on_queue_row(id: impl Into<ElementId>, text: &str, grip: Option<Stateful<Div>
         .child(div().flex_1().min_w(px(0.)).truncate().child(queue_line(text)))
 }
 
-/// A queued message's first words on one line, or "Image" when it has no text.
-pub(super) fn queue_line(text: &str) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.is_empty() { tr("Image").to_string() } else { line }
-}
-
 /// "On queue": a small hairline pill, so the row reads as waiting, not as typed text.
 fn on_queue_tag(palette: Palette) -> Div {
     queue_tag(tr("On queue"), palette)
@@ -2261,95 +2236,6 @@ fn queue_tag(label: SharedString, palette: Palette) -> Div {
         .text_size(px(11.5))
         .font_weight(FontWeight::MEDIUM)
         .text_color(palette.muted)
-        .child(label)
-}
-
-/// "Queued · 2", then when they go.
-pub(super) fn queued_header(count: usize, when: &'static str, palette: Palette) -> Div {
-    h_flex()
-        .gap(px(6.))
-        .text_size(px(12.))
-        .text_color(palette.muted)
-        .child(glyph(Lucide::ListOrdered, palette.faint))
-        .child(tr("Queued · {count}").replace("{count}", &count.to_string()))
-        .child(div().text_color(palette.faint).child(when))
-}
-
-/// A queued message's chip: its place in the queue and its first words. Its actions follow.
-pub(super) fn queued_chip(id: impl Into<ElementId>, ix: usize, text: &str, palette: Palette) -> Stateful<Div> {
-    queued_chip_led(id, ix, text, None, palette)
-}
-
-/// A queued chip with `lead` before its number: the side chat's reorder grip (`queue_drag::grip`).
-pub(super) fn queued_chip_led(
-    id: impl Into<ElementId>,
-    ix: usize,
-    text: &str,
-    lead: Option<AnyElement>,
-    palette: Palette,
-) -> Stateful<Div> {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let line = if line.is_empty() { tr("Image").to_string() } else { line };
-    h_flex()
-        .id(id)
-        .w_full()
-        .h(px(32.))
-        .px(px(10.))
-        .gap(px(8.))
-        .rounded(px(10.))
-        .border_1()
-        .border_color(palette.border)
-        .bg(palette.raised)
-        .text_size(px(13.))
-        .children(lead)
-        .child(
-            div()
-                .flex_none()
-                .font_family("Geist Mono")
-                .text_size(px(11.5))
-                .text_color(palette.faint)
-                .child((ix + 1).to_string()),
-        )
-        .child(div().flex_1().min_w(px(0.)).truncate().child(line))
-}
-
-/// A labelled button with an optional icon before it, as the Nexus app's `head-action`; `primary` is its strong one.
-pub(super) fn action_button(
-    id: impl Into<ElementId>,
-    icon: Option<Lucide>,
-    label: impl Into<SharedString>,
-    primary: bool,
-    palette: Palette,
-) -> Stateful<Div> {
-    let label: SharedString = label.into();
-    h_flex()
-        .id(id)
-        .flex_none()
-        .gap(px(5.))
-        .px(px(8.))
-        .py(px(3.))
-        .rounded(px(6.))
-        .text_size(px(12.5))
-        .cursor_pointer()
-        .when(primary, |button| {
-            button
-                .bg(palette.primary)
-                .text_color(palette.primary_foreground)
-                .font_weight(FontWeight::MEDIUM)
-                .hover(|style| style.opacity(0.9))
-        })
-        .when(!primary, |button| {
-            button
-                .text_color(palette.muted)
-                .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
-        })
-        .when_some(icon, |button, icon| {
-            button.child(Icon::new(icon).size(px(13.)).text_color(if primary {
-                palette.primary_foreground
-            } else {
-                palette.muted
-            }))
-        })
         .child(label)
 }
 
@@ -2378,34 +2264,6 @@ pub(super) fn chip(
         .hover(|style| style.bg(palette.hover))
         .when(open, |chip| chip.bg(palette.hover))
         .child(div().min_w_0().max_w(px(160.)).truncate().child(label))
-}
-
-/// The effort after the model: its word alone, in the faint ink.
-pub(super) fn effort_chip(
-    id: &'static str,
-    label: SharedString,
-    open: bool,
-    compact: bool,
-    icon: Lucide,
-    palette: Palette,
-) -> Stateful<Div> {
-    h_flex()
-        .id(id)
-        .h(px(26.))
-        .px(px(3.))
-        .rounded(px(6.))
-        .text_size(px(13.))
-        .text_color(if open { palette.foreground } else { palette.faint })
-        .cursor_pointer()
-        .hover(|style| style.text_color(palette.foreground))
-        .role(Role::Button)
-        .aria_label(label.clone())
-        .when(compact, |chip| {
-            chip.w(px(28.)).justify_center().child(Icon::new(icon).size(px(13.)))
-        })
-        .when(!compact, |chip| {
-            chip.child(div().max_w(px(160.)).truncate().child(label))
-        })
 }
 
 /// The permission mode's chip after the effort (`composer-foot`'s `mode`): a quiet shield at the agent's default, the

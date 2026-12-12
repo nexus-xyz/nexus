@@ -73,7 +73,7 @@ impl SideChat {
                     .map(|reason| queue::request_reason(request_id, reason, p)),
             )
             .child(queue::exact_request(request_id, queue::payload(tool, input), p))
-            .child(code_dock::reason_field(&self.permission_reason, p));
+            .child(crate::ui::card_buttons::reason_field(&self.permission_reason, p));
         let mut remembered = None;
         if self.remember_open {
             let mut list = v_flex().w_full().gap(px(6.));
@@ -87,7 +87,7 @@ impl SideChat {
                 list = list.child(queue::remember_rule(
                     title,
                     rule.scope,
-                    code_dock::answer_button(
+                    crate::ui::card_buttons::answer_button(
                         SharedString::from(format!("side-rule-{index}")),
                         "Allow and remember",
                         false,
