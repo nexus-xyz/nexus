@@ -128,7 +128,7 @@ mod compare_card;
 mod composer;
 mod composer_cache;
 mod composer_indent;
-mod composer_marks;
+pub(crate) use crate::ui::composer_marks;
 mod composer_strip;
 #[cfg(test)]
 mod composer_switch_tests;

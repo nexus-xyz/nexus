@@ -8,6 +8,8 @@ pub mod buttons;
 pub mod card_edge;
 pub mod chat_width;
 pub mod code_block;
+pub mod composer_marks;
+pub mod composer_parts;
 pub mod crew_route;
 pub mod external_link;
 pub mod file_icons;

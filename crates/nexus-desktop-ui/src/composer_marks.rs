@@ -16,11 +16,11 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 /// Stop's arc turns once in this time (`composer::stop_ring`).
-pub(super) const ARC_TURN: Duration = Duration::from_millis(1100);
+pub const ARC_TURN: Duration = Duration::from_millis(1100);
 
 /// Which looping mark a place is for.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub(super) enum Mark {
+pub enum Mark {
     /// The activity pill's dot, breathing (`motion::BREATHE`).
     Dot,
     /// Stop's arc, turning (`ARC_TURN`).
@@ -38,7 +38,7 @@ struct Place {
 
 /// The composer's marks, shared by the composer's view and `MarksView`.
 #[derive(Default)]
-pub(super) struct Marks {
+pub struct Marks {
     /// Whether the composer is in the chat's dock, beside `MarksView`, so it leaves the marks to it.
     overlaid: Cell<bool>,
     /// Whether the composer last drew its marks' places (true) or the marks themselves (false).
@@ -49,23 +49,23 @@ pub(super) struct Marks {
 
 impl Marks {
     /// The composer is placed in the chat's dock (true) or anywhere else (false).
-    pub(super) fn set_overlaid(&self, overlaid: bool) {
+    pub fn set_overlaid(&self, overlaid: bool) {
         self.overlaid.set(overlaid);
     }
 
     /// Whether the composer leaves its looping marks to `MarksView` on this draw.
-    pub(super) fn overlaid(&self) -> bool {
+    pub fn overlaid(&self) -> bool {
         self.overlaid.get()
     }
 
     /// Whether the composer's last draw matches where it is placed now. A cached composer that drew its own marks, or
     /// only their places, must draw again when that changes.
-    pub(super) fn drawn_as_placed(&self) -> bool {
+    pub fn drawn_as_placed(&self) -> bool {
         self.drawn_overlaid.get() == Some(self.overlaid.get())
     }
 
     /// The composer starts a draw: the places it notes in it replace the last ones.
-    pub(super) fn begin(&self) {
+    pub fn begin(&self) {
         self.drawn_overlaid.set(Some(self.overlaid.get()));
         self.dot.set(None);
         self.arc.set(None);
@@ -80,7 +80,7 @@ impl Marks {
 
     /// An empty box where `mark` goes: it notes its place, its clip and its opacity as it is laid out, and
     /// `MarksView` paints the mark there. `content` sizes and places the box as the mark's own element would.
-    pub(super) fn place(self: &Rc<Self>, mark: Mark, tone: Hsla, content: Div) -> Div {
+    pub fn place(self: &Rc<Self>, mark: Mark, tone: Hsla, content: Div) -> Div {
         let marks = self.clone();
         content.child(
             canvas(
@@ -100,14 +100,14 @@ impl Marks {
     }
 
     /// Whether `mark` has a place on screen, for the tests.
-    #[cfg(test)]
-    pub(super) fn placed(&self, mark: Mark) -> Option<Bounds<Pixels>> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn placed(&self, mark: Mark) -> Option<Bounds<Pixels>> {
         self.slot(mark).get().map(|place| place.bounds)
     }
 }
 
 /// The view that paints the composer's looping marks where it noted them (see the module's note).
-pub(super) struct MarksView {
+pub struct MarksView {
     marks: Rc<Marks>,
     /// The marks' clock.
     since: Instant,
@@ -116,7 +116,7 @@ pub(super) struct MarksView {
 }
 
 impl MarksView {
-    pub(super) fn new(marks: Rc<Marks>) -> Self {
+    pub fn new(marks: Rc<Marks>) -> Self {
         MarksView {
             marks,
             since: Instant::now(),
@@ -138,13 +138,13 @@ impl Render for MarksView {
 }
 
 /// The opacity of the breathing dot `at` its clock, as `composer::render_activity` animates it.
-pub(super) fn breath(at: Duration) -> f32 {
+pub fn breath(at: Duration) -> f32 {
     let delta = (at.as_secs_f32() / crate::motion::BREATHE.as_secs_f32()).fract();
     pulsating_between(0.62, 1.0)(delta)
 }
 
 /// How far round Stop's arc is `at` its clock, as a share of a turn.
-pub(super) fn turn(at: Duration) -> f32 {
+pub fn turn(at: Duration) -> f32 {
     (at.as_secs_f32() / ARC_TURN.as_secs_f32()).fract()
 }
 
