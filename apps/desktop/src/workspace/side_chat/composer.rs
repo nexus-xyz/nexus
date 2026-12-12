@@ -2,11 +2,12 @@
 //! composer's (`code_dock.rs`).
 use super::*;
 use crate::agents::agent_maker;
+use crate::models::queued_edit::{Before, can_save, changed};
 use crate::palette::Palette;
 use crate::ui::menu::{menu_box, menu_label, menu_row};
 use crate::ui::queue_drag::{QueuedDrag, drop_before, grip};
+use crate::ui::queued_edit::{self as queued_edit_look, RESTING_OPACITY};
 use crate::workspace::code_dock::{self, effort};
-use crate::workspace::queued_edit::{self, Before, RESTING_OPACITY, can_save, changed};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -261,7 +262,7 @@ impl SideChat {
         self.set_input(text, window, cx);
         self.draft.images.extend(mine.draft.images);
         self.draft.files.extend(mine.draft.files);
-        self.note = Some(crate::i18n::tr(crate::workspace::queued_edit::LEFT_QUEUE).into());
+        self.note = Some(crate::i18n::tr(crate::models::queued_edit::LEFT_QUEUE).into());
         cx.notify();
     }
 
@@ -495,7 +496,7 @@ impl SideChat {
         let rows = queued.iter().enumerate().map(|(ix, &(seq, text))| {
             // The message rewritten in the composer keeps its place and says so; its ✕ cancels the rewrite.
             if rewriting == Some(seq) {
-                return queued_edit::editing_row(("side-queued", ix), classic, p)
+                return queued_edit_look::editing_row(("side-queued", ix), classic, p)
                     .child(
                         crate::ui::buttons::small_icon_button(("side-queued-cancel", ix), Lucide::X, p)
                             .tooltip(|window, cx| {
@@ -611,7 +612,7 @@ impl SideChat {
                     p,
                 ))
                 .children(rows)
-                .when(rewriting.is_some(), |rows| rows.child(queued_edit::hold_note(p)))
+                .when(rewriting.is_some(), |rows| rows.child(queued_edit_look::hold_note(p)))
                 .into_any_element(),
         )
     }

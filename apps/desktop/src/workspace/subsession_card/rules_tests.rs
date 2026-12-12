@@ -3,6 +3,7 @@ use nexus_workbench::linked::results::ResultStatus;
 use super::SubsessionCardAction::*;
 use super::*;
 use crate::code::Status;
+use nexus_desktop_sessions::code_folds::said_by_card;
 
 #[test]
 fn only_waiting_and_messaging_a_subsession_hide_their_rows() {

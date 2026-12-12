@@ -4,7 +4,7 @@
 //! repository's open pull requests. The words after the sign narrow the list. Up and Down move, Enter or a click puts
 //! the pick in place of what was typed, Tab on a folder lists what it holds instead, Esc closes the menu for that
 //! text. While a folder's files are read the menu shows still placeholder rows, and a word that matches nothing says
-//! so. The rows are drawn by the composer menus' popup (`composer_menu.rs`), so all three menus look and behave the
+//! so. The rows are drawn by the composer menus' popup (`nexus_desktop_composer::menu`), so all three menus look and behave the
 //! same.
 //!
 //! A pick is plain text, as the Nexus app inserts it: `@src/app.ts` (`@"my notes.md"` with a space), a folder as
@@ -56,31 +56,7 @@ const FILES_FRESH: Duration = Duration::from_secs(10);
 /// And its pull requests (the core keeps them 30s).
 const PRS_FRESH: Duration = Duration::from_secs(30);
 
-/// The mention word the caret is in, in bytes of the composer's text: from the sign to the caret, and what follows the
-/// sign.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::workspace) struct MentionQuery {
-    pub query: String,
-    pub start: usize,
-    pub end: usize,
-}
-
-/// Where the word the caret ends starts: after the last whitespace before it.
-pub(in crate::workspace) fn word_start(text: &str, end: usize) -> usize {
-    text[..end]
-        .char_indices()
-        .rev()
-        .find(|(_, c)| c.is_whitespace())
-        .map_or(0, |(ix, c)| ix + c.len_utf8())
-}
-
-pub(in crate::workspace) fn clamp(text: &str, caret: usize) -> usize {
-    let mut end = caret.min(text.len());
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    end
-}
+pub(in crate::workspace) use crate::models::mention_text::{MentionQuery, clamp, word_start};
 
 /// The "@" mention being typed at `caret` (`mentionQuery`), or None. The "@" must start the text or follow a space or
 /// a line break, so an email address opens nothing; `@"` (a quoted path typed by hand) is left alone.
