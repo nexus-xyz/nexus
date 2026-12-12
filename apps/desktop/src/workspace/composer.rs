@@ -186,7 +186,6 @@ impl Workspace {
     }
 }
 
-
 impl Workspace {
     pub(super) fn render_composer(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         // Dragged files go to the side chat while it shows: its composer draws the outline then (`show_file_drag`).

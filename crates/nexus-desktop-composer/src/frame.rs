@@ -125,16 +125,7 @@ impl ComposerFrame {
         let sizing = Rc::new(crate::cache::Sizing::default());
         let marks = Rc::new(nexus_desktop_ui::composer_marks::Marks::default());
         let marks_view = cx.new(|_| nexus_desktop_ui::composer_marks::MarksView::new(marks.clone()));
-        let view = cx.new(|cx| {
-            ComposerView::new(
-                host,
-                &model,
-                draw,
-                sizing.clone(),
-                marks.clone(),
-                cx,
-            )
-        });
+        let view = cx.new(|cx| ComposerView::new(host, &model, draw, sizing.clone(), marks.clone(), cx));
         ComposerFrame {
             model,
             view,
@@ -269,7 +260,6 @@ impl Render for ComposerView {
             .into_any_element()
     }
 }
-
 
 /// Container breakpoints, based on this composer's measured width.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
