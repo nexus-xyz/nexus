@@ -5779,6 +5779,7 @@ dependencies = [
  "gpui-pre",
  "log",
  "nexus-desktop-agents",
+ "nexus-desktop-core",
  "nexus-desktop-models",
  "nexus-desktop-services",
  "nexus-desktop-sessions",

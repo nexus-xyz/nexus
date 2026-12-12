@@ -12,6 +12,7 @@ pub mod marks;
 pub mod mention;
 pub mod menu;
 pub mod message_actions;
+pub mod message_editor;
 pub mod message_versions;
 pub mod picker;
 pub mod sent_files;
