@@ -3383,6 +3383,7 @@ impl Render for Workspace {
             .child(self.prompts.usage_prompt.clone())
             .children(self.render_link_menu())
             .children(self.render_feedback())
+            .children(self.render_new_bot())
             .children(self.render_project_dialog())
             .children(self.groups.new_project.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.groups.import_sheet.as_ref().map(|(sheet, _)| sheet.clone()))

@@ -124,6 +124,8 @@ pub(super) enum SidebarEvent {
     OpenLibrary,
     /// A bot's row (`sidebar_bots.rs`), by the bot's id.
     OpenBot(String),
+    /// The Bots group's "+", or its "Make a bot" row: the New bot dialog.
+    NewBot,
     /// A chat's row.
     OpenChat(crate::model::SessionSummary),
     /// The pointer rests on a chat's row: read the chat ahead.
@@ -417,6 +419,7 @@ impl Workspace {
             SidebarEvent::OpenInbox => self.open_inbox(window, cx),
             SidebarEvent::OpenLibrary => self.open_library(window, cx),
             SidebarEvent::OpenBot(id) => self.open_bot(id, cx),
+            SidebarEvent::NewBot => self.open_new_bot(window, cx),
             SidebarEvent::OpenChat(chat) => self.open(chat, window, cx),
             SidebarEvent::PreloadChat(id) => self.preload_chat(id, cx),
             SidebarEvent::LoadArchived => self.load_archived(cx),
