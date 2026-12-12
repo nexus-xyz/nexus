@@ -9,6 +9,7 @@ pub mod file_card;
 mod frame;
 pub mod mention;
 pub mod menu;
+pub mod message_editor;
 pub mod picker;
 pub mod sent_files;
 pub mod strip;
