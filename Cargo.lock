@@ -6144,6 +6144,7 @@ dependencies = [
  "nexus-pull-requests",
  "nexus-remote",
  "nexus-workbench",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",
