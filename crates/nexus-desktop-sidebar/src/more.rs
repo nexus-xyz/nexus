@@ -1,12 +1,19 @@
 //! The sidebar's More place, last under Artifacts: a menu of the sidebar's less used tools, so they need no row of
+<<<<<<<< HEAD:crates/nexus-desktop-sidebar/src/more.rs
 //! their own. Today it holds Find a session, the filter that narrows the list (`filter.rs`, also `/`), and New section,
 //! a section under all the others with its name to type (the app's `sidebar_sections.rs`). Find only narrows: picking
 //! sessions starts from a session's ⋯ menu (Select) or Ctrl-click (the app's `sidebar_select.rs`).
+========
+//! their own. Today it holds Find a session, the filter that narrows the list (`sidebar_filter.rs`, also `/`), and New
+//! section, a section under all the others with its name to type (`sidebar_sections.rs`). Find only narrows: picking
+//! sessions starts from a session's ⋯ menu (Select) or Ctrl-click (`sidebar_select.rs`). The menu's state and its row's
+//! drawing are the sidebar crate's (`more.rs`).
+>>>>>>>> origin/main:apps/desktop/src/workspace/sidebar_more.rs
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+<<<<<<<< HEAD:crates/nexus-desktop-sidebar/src/more.rs
 use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::menu::menu_box;
@@ -63,6 +70,20 @@ pub fn more_item(id: &'static str, icon: Lucide, label: SharedString, palette: P
 impl Sidebar {
     /// The More place and, while open, its menu under it.
     pub fn render_more_row(&self, palette: Palette) -> AnyElement {
+========
+pub(super) use nexus_desktop_sidebar::more::MoreMenu;
+use nexus_desktop_sidebar::more::more_item;
+
+use super::code_dock::menu_box;
+use super::sidebar::{ROW, ROW_TEXT, Sidebar, SidebarEvent, place_row, shortcut_hint};
+use super::sidebar_filter::Scope;
+use crate::i18n::tr;
+use crate::palette::Palette;
+
+impl Sidebar {
+    /// The More place and, while open, its menu under it.
+    pub(super) fn render_more_row(&self, palette: Palette) -> AnyElement {
+>>>>>>>> origin/main:apps/desktop/src/workspace/sidebar_more.rs
         let open = self.more.is_open();
         let menu = open.then(|| {
             let body = menu_box("sidebar-more-menu", nexus_desktop_ui::tokens::menu::MIN_WIDTH, palette)
@@ -120,7 +141,11 @@ impl Sidebar {
     }
 
     /// Esc closes the More menu first. Whether it was open.
+<<<<<<<< HEAD:crates/nexus-desktop-sidebar/src/more.rs
     pub fn close_more(&mut self, cx: &mut Context<Self>) -> bool {
+========
+    pub(super) fn close_more(&mut self, cx: &mut Context<Self>) -> bool {
+>>>>>>>> origin/main:apps/desktop/src/workspace/sidebar_more.rs
         if !self.more.close() {
             return false;
         }
