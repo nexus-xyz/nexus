@@ -5885,6 +5885,7 @@ dependencies = [
  "nexus-desktop-setup",
  "nexus-desktop-side",
  "nexus-desktop-side-chat",
+ "nexus-desktop-sidebar",
  "nexus-desktop-ui",
  "nexus-desktop-updates",
  "nexus-desktop-voice",
@@ -6230,6 +6231,22 @@ dependencies = [
  "nexus-desktop-side",
  "nexus-desktop-ui",
  "nexus-desktop-voice",
+ "nexus-workbench",
+ "serde_json",
+]
+
+[[package]]
+name = "nexus-desktop-sidebar"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "gpui-pre",
+ "nexus-desktop-agents",
+ "nexus-desktop-composer",
+ "nexus-desktop-models",
+ "nexus-desktop-services",
+ "nexus-desktop-sessions",
+ "nexus-desktop-ui",
  "nexus-workbench",
  "serde_json",
 ]
