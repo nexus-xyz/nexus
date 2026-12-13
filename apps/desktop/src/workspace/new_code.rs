@@ -23,7 +23,7 @@ use nexus_workbench::event::{Effort, PermissionMode, SessionAgent, Via};
 use nexus_workbench::project_defaults::{ProjectDefaults, Workspace as WorksIn};
 use serde_json::{Value, json};
 
-use super::code_dock::{effort, menu_box, menu_label, menu_row};
+use super::code_dock::{effort, menu_box, menu_row};
 use super::menu_side::Side;
 use super::model_menu::{bottom_fade, harness_mark, maker_mark, provider_model_maker};
 use super::place_links::{LinkNote, MissingRepo};
