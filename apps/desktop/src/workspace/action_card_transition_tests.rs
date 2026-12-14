@@ -248,8 +248,11 @@ fn escape_held_in_composer_cannot_decline_a_card(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn focus_loss_does_not_leave_a_stuck_key(cx: &mut TestAppContext) {
+fn native_focus_loss_does_not_leave_a_stuck_key(cx: &mut TestAppContext) {
     let answers = with_card(cx, |workspace, cx| {
+        workspace.update(cx, |workspace, _| {
+            workspace.code_state.card_input.repeat = Repeat::Native
+        });
         fresh_down(cx);
         cx.deactivate_window();
         replace_request(&workspace, cx);
@@ -342,7 +345,7 @@ fn a_returning_card_needs_presentation_and_a_fresh_press(cx: &mut TestAppContext
     );
 }
 
-fn consumed_composer_binding(cx: &mut TestAppContext, key: &'static str, repeat: &str) {
+fn consumed_composer_binding(cx: &mut TestAppContext, key: &'static str, repeat: &str, blur: bool) {
     let answers = with_runner(cx, false, |workspace, cx, sent| {
         let request = workspace.update(cx, |workspace, _| {
             workspace.projects[0].sessions[0].action_requests.pop().unwrap()
@@ -366,6 +369,13 @@ fn consumed_composer_binding(cx: &mut TestAppContext, key: &'static str, repeat:
         });
         cx.simulate_keystrokes(key);
         assert!(consumed.get(), "the slash picker handled the {key} binding");
+        if blur {
+            cx.deactivate_window();
+            cx.update(|window, _| assert!(!window.is_window_active()));
+            workspace.update_in(cx, |_, window, _| window.activate_window());
+            cx.run_until_parked();
+            cx.update(|window, _| assert!(window.is_window_active()));
+        }
         workspace.update(cx, |workspace, _| {
             workspace.projects[0].sessions[0].action_requests.push(request)
         });
@@ -387,22 +397,16 @@ fn consumed_composer_binding(cx: &mut TestAppContext, key: &'static str, repeat:
 
 #[gpui_kit::test]
 fn consumed_composer_binding_escape(cx: &mut TestAppContext) {
-    consumed_composer_binding(cx, "escape", "escape");
+    consumed_composer_binding(cx, "escape", "escape", false);
 }
 
 #[gpui_kit::test]
 fn consumed_composer_binding_enter(cx: &mut TestAppContext) {
-    consumed_composer_binding(cx, "enter", "ctrl-enter");
+    consumed_composer_binding(cx, "enter", "ctrl-enter", false);
 }
 
 #[gpui_kit::test]
 fn another_windows_enter_does_not_block_a_fresh_answer(cx: &mut TestAppContext) {
-    struct Other;
-    impl Render for Other {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-        }
-    }
     let answers = with_card(cx, |_, cx| {
         let other = cx.cx.add_window(|_, _| Other);
         cx.cx.simulate_keystrokes(other.into(), "enter");
@@ -411,5 +415,64 @@ fn another_windows_enter_does_not_block_a_fresh_answer(cx: &mut TestAppContext) 
     assert_eq!(
         answers,
         vec![json!({"threadId":"lead","requestId":"r_1","approve":true})]
+    );
+}
+
+#[gpui_kit::test]
+fn held_escape_from_picker_survives_blur(cx: &mut TestAppContext) {
+    consumed_composer_binding(cx, "escape", "escape", true);
+}
+
+#[gpui_kit::test]
+fn held_enter_from_picker_survives_blur(cx: &mut TestAppContext) {
+    consumed_composer_binding(cx, "enter", "ctrl-enter", true);
+}
+
+struct Other;
+impl Render for Other {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+#[gpui_kit::test]
+fn release_in_another_window_keeps_only_that_key_blocked(cx: &mut TestAppContext) {
+    let answers = with_runner(cx, false, |workspace, cx, sent| {
+        fresh_down(cx);
+        cx.deactivate_window();
+        let other = cx.cx.add_window(|_, _| Other);
+        let mut away = VisualTestContext::from_window(other.into(), &cx.cx);
+        away.update(|window, _| window.activate_window());
+        away.simulate_event(KeyUpEvent {
+            keystroke: Keystroke::parse("enter").unwrap(),
+        });
+        replace_request(&workspace, cx);
+        workspace.update_in(cx, |_, window, _| window.activate_window());
+        draw(cx);
+        // The first press back looks like a repeat. Escape remains available.
+        fresh_down(cx);
+        cx.run_until_parked();
+        assert_eq!(
+            sent(),
+            vec![json!({"threadId":"lead","requestId":"r_1","approve":true})]
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.simulate_event(KeyUpEvent {
+            keystroke: Keystroke::parse("enter").unwrap(),
+        });
+        workspace.update(cx, |workspace, _| {
+            workspace.projects[0].sessions[0].action_requests[0].id = "r_3".into()
+        });
+        draw(cx);
+        fresh_down(cx);
+    });
+    assert_eq!(
+        answers,
+        vec![
+            json!({"threadId":"lead","requestId":"r_1","approve":true}),
+            json!({"threadId":"lead","requestId":"r_2","approve":false}),
+            json!({"threadId":"lead","requestId":"r_3","approve":true})
+        ]
     );
 }

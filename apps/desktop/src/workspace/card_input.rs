@@ -42,7 +42,11 @@ impl CardInput {
     }
 
     pub(super) fn blur(&mut self) {
-        self.keys = Keys::default();
+        // Blur does not prove a release. On X11 a release elsewhere can cost the first press back.
+        self.keys.fresh = false;
+        if self.repeat == Repeat::Native {
+            self.keys = Keys::default();
+        }
     }
 
     // Observe physical keys before the composer or a menu handles them. Modifiers may change mid-press.
