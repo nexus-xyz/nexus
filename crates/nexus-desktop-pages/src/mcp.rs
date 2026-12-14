@@ -1,14 +1,13 @@
-//! Settings › MCP servers (the Nexus app's `mcp-settings.tsx`): the servers every Code session gets, on top of the
-//! agent's own, from the Nexus app's `settings.json` (`mcpServers`), as `src/services/mcp.rs` passes them to this build's
-//! sessions. Each row says what is known without starting the server: Off, Needs a value (a variable or header with
-//! nothing in the keychain), or Ready. Values are never read into the page, only which names have one.
+//! Settings shows each MCP server's configuration without starting it.
+//! Reserved names mark inactive servers. Other rows show Off, Needs a value, or Ready.
+//! The page receives the names of saved credentials and never displays their values.
 //!
 //! Two settings cards: Included with Nexus (the built-in server and the way to Connectors), then the person's servers,
 //! where Edit opens the editor in the row's place and Remove sits in the editor's footer.
 //!
 //! Add, Edit, Remove and the switch save the list as the Nexus app does (`wb_mcp_servers_set`), while this build owns
 //! the store: `nexus-desktop-mcp`'s `mcp::check` first, then the keychain entry with `mcp::merge` (an empty value
-//! keeps the saved one), then `settings.json`. A change reaches a session the next time its agent starts.
+//! keeps the saved one under the same name), then `settings.json`. A change reaches a session the next time its agent starts.
 //!
 //! Under the list, while this build owns the store: Outside access, as the Nexus app has it on this page
 //! (`outside_access.rs`).
@@ -21,6 +20,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::settings::Settings;
+use nexus_workbench::mcp_servers::CustomName;
 
 use super::desktop_app::{off_thread, read_only_note};
 use super::{DeviceCtx, Load, palette, ui};
@@ -30,7 +30,7 @@ use nexus_desktop_services::mcp::{McpServer, VAULT_ACCOUNT, Values};
 /// Whether the settings nav opens this page here (true) or in the browser.
 pub const NATIVE: bool = true;
 
-/// The server every session gets from the app itself, unless one of the person's has its name (`mcp::builtin`).
+/// The built-in server shown in Settings.
 const BUILTIN: &str = "nexus";
 
 pub fn build(ctx: DeviceCtx, _window: &mut Window, cx: &mut App) -> Option<AnyView> {
@@ -53,6 +53,7 @@ pub fn build(ctx: DeviceCtx, _window: &mut Window, cx: &mut App) -> Option<AnyVi
 /// What a row says (`mcpStatus`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Status {
+    Reserved,
     Off,
     NeedsValue,
     Configured,
@@ -61,6 +62,7 @@ enum Status {
 impl Status {
     fn label(self) -> &'static str {
         match self {
+            Status::Reserved => "Inactive",
             Status::Off => "Off",
             Status::NeedsValue => "Needs a value",
             Status::Configured => "Ready",
@@ -72,7 +74,7 @@ impl Status {
     fn color(self, palette: Palette) -> Hsla {
         match self {
             Status::Off => palette.icon,
-            Status::NeedsValue => palette.waiting(),
+            Status::Reserved | Status::NeedsValue => palette.waiting(),
             Status::Configured => Palette::success(),
         }
     }
@@ -87,7 +89,9 @@ struct Row {
 
 impl Row {
     fn status(&self) -> Status {
-        if !self.server.enabled {
+        if CustomName::reserved(&self.server.name) {
+            Status::Reserved
+        } else if !self.server.enabled {
             Status::Off
         } else if self.missing().is_empty() {
             Status::Configured
@@ -150,7 +154,7 @@ struct Draft {
     /// One argument per line.
     args: String,
     url: String,
-    /// Each variable's (or header's) name, and a value typed now; empty keeps the saved one.
+    /// Each variable's (or header's) name, and a value typed now; empty keeps the saved one under the same name.
     secrets: Vec<(String, String)>,
 }
 
@@ -238,8 +242,6 @@ fn with_server(servers: &[McpServer], index: Option<usize>, server: McpServer) -
 
 /// Keep exact legacy rows during unrelated changes. Each persisted row can match only once.
 fn apply(settings: &mut Settings, servers: Vec<McpServer>) -> Result<Vec<McpServer>, String> {
-    use nexus_workbench::mcp_servers::CustomName;
-
     let mut conflicts: Vec<_> = settings
         .mcp_servers
         .iter()
@@ -410,9 +412,11 @@ impl Editor {
             })
         };
         let value = cx.new(|cx| {
-            InputState::new(window, cx)
-                .masked(true)
-                .placeholder(if saved { "Saved; type to replace" } else { "Value" })
+            InputState::new(window, cx).masked(true).placeholder(if saved {
+                "Saved. Re-enter if renamed"
+            } else {
+                "Value"
+            })
         });
         self.secrets.push((name_field, value, saved));
     }
@@ -585,7 +589,9 @@ impl McpPage {
                     .truncate()
                     .child(row.line()),
             );
-        if status == Status::NeedsValue {
+        if status == Status::Reserved {
+            line = line.child(div().flex_none().child("· Reserved name. Rename or remove."));
+        } else if status == Status::NeedsValue {
             line = line.child(
                 div()
                     .flex_none()
@@ -813,10 +819,8 @@ impl McpPage {
             .child(footer)
     }
 
-    /// The Included with Nexus card: the built-in server, or the note that a server of the person's replaces it, and
-    /// the row that opens Connectors, where Nexus's own tools are managed.
-    fn render_builtin(&self, rows: &[Row], palette: Palette) -> Div {
-        let replaced = rows.iter().any(|row| row.server.name.eq_ignore_ascii_case(BUILTIN));
+    /// The built-in server and the link to Connectors.
+    fn render_builtin(&self, palette: Palette) -> Div {
         let builtin = ui::card_row()
             .child(ui::mark_tile(crate::assets::APP_MARK, None, palette))
             .child(
@@ -824,19 +828,14 @@ impl McpPage {
                     .flex_1()
                     .min_w(px(0.))
                     .gap(px(2.))
-                    .when(replaced, |column| column.opacity(0.6))
                     .child(
                         h_flex()
                             .gap(px(6.))
                             .child(div().text_size(px(13.)).text_color(palette.strong).child(BUILTIN))
-                            .child(ui::pill(if replaced { "Replaced" } else { "Built in" }, palette)),
+                            .child(ui::pill("Built in", palette)),
                     )
                     .child(ui::setting_detail(
-                        if replaced {
-                            "Your server named nexus replaces it. Its configuration decides which Nexus tools your agents receive."
-                        } else {
-                            "Nexus tools and connectors, signed in as this app."
-                        },
+                        "Nexus tools and connectors, signed in as this app.",
                         palette,
                     )),
             );
@@ -948,7 +947,7 @@ impl Render for McpPage {
                             .into_any_element(),
                     ));
                 }
-                page.child(self.render_builtin(rows, palette))
+                page.child(self.render_builtin(palette))
                     .child(servers_head(Some(rows.len()), cx))
                     .child(ui::group(items, palette))
                     .children(
@@ -957,8 +956,7 @@ impl Render for McpPage {
                             .map(|error| ui::error_line(error, palette).mt(px(8.))),
                     )
                     .child(ui::footnote(
-                        "Saved values stay in the OS credential store and are never shown again. A server named nexus \
-                         replaces the built-in one.",
+                        "Saved values stay in the OS credential store. If you rename a server, enter its values again.",
                         palette,
                     ))
             }
@@ -980,7 +978,7 @@ fn values_note(remote: bool) -> &'static str {
     if remote {
         "The coding agent sends these headers itself. Commands it runs can read their values."
     } else {
-        "Values go to the keychain. An empty field keeps the saved value."
+        "An empty field keeps the saved value for the same server and field names. After a rename, enter the value again."
     }
 }
 
@@ -998,6 +996,29 @@ mod tests {
             args: "-y\n\nlinear-mcp\n".into(),
             url: String::new(),
             secrets: vec![("LINEAR_KEY".into(), "s3cret".into()), (" ".into(), String::new())],
+        }
+    }
+
+    #[test]
+    fn reserved_names_are_inactive_even_when_enabled_or_missing_values() {
+        for name in [
+            "NEXUS",
+            "nexus_app",
+            "nexus_browser",
+            "nexus__alias",
+            "nexus_app_terminal",
+        ] {
+            let mut server = linear().server(true);
+            server.name = name.into();
+            let mut row = Row {
+                server,
+                saved: BTreeSet::new(),
+            };
+            assert_eq!(row.status(), Status::Reserved);
+            row.saved.insert("LINEAR_KEY".into());
+            assert_eq!(row.status().label(), "Inactive");
+            row.server.enabled = false;
+            assert_eq!(row.status(), Status::Reserved);
         }
     }
 
