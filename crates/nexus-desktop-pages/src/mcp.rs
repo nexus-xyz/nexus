@@ -333,6 +333,7 @@ fn save<'a>(
     // The settings lock covers validation, vault access and the file write.
     let servers = change.resolve(&settings.mcp_servers)?;
     let mut previous = apply(settings, servers)?;
+    let first_setup = previous.is_empty();
     for name in given.keys() {
         CustomName::parse(name)?;
         if settings
@@ -358,17 +359,34 @@ fn save<'a>(
         .map(|text| serde_json::from_str(text).map_err(|_| UNREADABLE))
         .transpose()?
         .unwrap_or_default();
-    // Only previously declared keys at the exact persisted name can survive a save.
+    // Only previously declared keys at the exact persisted name can supply an editor value.
     let existing = nexus_desktop_mcp::mcp::merge(&previous, &saved, &Values::new());
     let kept = nexus_desktop_mcp::mcp::merge(&settings.mcp_servers, &existing, given);
-    let changed = kept != saved;
+    // A missing settings file gives no authority to delete unrelated vault entries.
+    // Keep those entries out of the editor and never attach them to newly declared servers.
+    let managed: BTreeSet<_> = previous
+        .iter()
+        .chain(&settings.mcp_servers)
+        .map(|server| server.name.to_ascii_lowercase())
+        .collect();
+    let mut persisted = kept.clone();
+    for (name, values) in &saved {
+        if !managed.contains(&name.to_ascii_lowercase()) {
+            persisted.insert(name.clone(), values.clone());
+        } else if first_setup {
+            return Err(
+                "Saved credentials already use this name. Restore your settings or choose another server name.".into(),
+            );
+        }
+    }
+    let changed = persisted != saved;
     if changed {
-        if kept.is_empty() {
+        if persisted.is_empty() {
             vault.delete(VAULT_ACCOUNT)?;
         } else {
             vault.set(
                 VAULT_ACCOUNT,
-                &serde_json::to_string(&kept).map_err(|_| "Could not encode MCP credentials.")?,
+                &serde_json::to_string(&persisted).map_err(|_| "Could not encode MCP credentials.")?,
             )?;
         }
     }

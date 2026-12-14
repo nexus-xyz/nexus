@@ -435,3 +435,41 @@ fn repairing_a_plugin_origin_cannot_inherit_credentials_at_the_same_name() {
         .unwrap();
     assert!(values(&vault).is_empty());
 }
+
+#[test]
+fn malformed_settings_stop_a_secretless_append_before_either_store_changes() {
+    let (file, vault) = fixture("invalid-settings-append");
+    let before = vault.try_get(VAULT_ACCOUNT).unwrap();
+    let malformed = br#"{"mcpServers":"private-marker"}"#;
+    std::fs::write(file.path(), malformed).unwrap();
+    let mut added = server("extra");
+    added.secrets.clear();
+    let result = file.update_with_rollback(|s| save(s, Change::Append(vec![added]), &Values::new(), &vault));
+    assert_eq!(std::fs::read(file.path()).unwrap(), malformed);
+    assert_eq!(vault.try_get(VAULT_ACCOUNT).unwrap(), before);
+    let error = result.unwrap_err();
+    assert!(error.contains("settings") && !error.contains("private-marker"));
+}
+
+#[test]
+fn missing_settings_allow_append_without_losing_unrelated_credentials() {
+    let file = TempFile::new("missing-settings-append");
+    let vault = Vault::Memory(Default::default());
+    let original = r#"{ "lost": {"KEY":"keep"} }"#;
+    vault.set(VAULT_ACCOUNT, original).unwrap();
+    let conflict = file.update_with_rollback(|s| save(s, Change::Append(vec![server("lost")]), &Values::new(), &vault));
+    assert!(conflict.is_err());
+    assert!(!file.path().exists());
+    assert_eq!(
+        vault.try_get(VAULT_ACCOUNT).expect("read original entry").as_deref(),
+        Some(original)
+    );
+    for name in ["first", "second"] {
+        let mut added = server(name);
+        added.secrets.clear();
+        file.update_with_rollback(|s| save(s, Change::Append(vec![added]), &Values::new(), &vault))
+            .unwrap();
+        assert_eq!(vault.try_get(VAULT_ACCOUNT).unwrap().as_deref(), Some(original));
+    }
+    assert_eq!(settings::load(file.path()).mcp_servers.len(), 2);
+}

@@ -532,7 +532,7 @@ mod tests {
                 VAULT_ACCOUNT,
                 r#"{"nexus":{"LINEAR_KEY":"legacy"},"linear":{"LINEAR_KEY":"ok"}}"#,
             )
-            .unwrap();
+            .expect("seed test credentials");
         let legacy = McpServer {
             name: "nexus".into(),
             ..local()
@@ -556,9 +556,9 @@ mod tests {
                 VAULT_ACCOUNT,
                 r#"{"linear":{"LINEAR_KEY":"settings"},"off":{"LINEAR_KEY":"disabled"}}"#,
             )
-            .unwrap();
+            .expect("seed test credentials");
         vault.set(nexus_desktop_core::plugins::session::VAULT_ACCOUNT,
-            r#"{"linear":{"LINEAR_KEY":"stale"},"notes":{"LINEAR_KEY":"plugin"},"nexus":{"LINEAR_KEY":"reserved"}}"#).unwrap();
+            r#"{"linear":{"LINEAR_KEY":"stale"},"notes":{"LINEAR_KEY":"plugin"},"nexus":{"LINEAR_KEY":"reserved"}}"#).expect("seed test credentials");
         let plugin = McpServer {
             name: "notes".into(),
             plugin: Some("/notes".into()),

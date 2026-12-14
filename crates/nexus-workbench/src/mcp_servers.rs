@@ -932,7 +932,8 @@ mod tests {
         for name in ["nexus", "Nexus.App", "nexus_browser", "nexus_app__x", "nexus__x"] {
             let servers = [server(name, true, &["KEY"]), server("ok", true, &[])];
             let values = Values::from([(name.into(), BTreeMap::from([("KEY".into(), "sentinel".into())]))]);
-            let old: Handed = serde_json::from_value(serde_json::json!({"servers":servers,"values":values})).unwrap();
+            let old: Handed = serde_json::from_value(serde_json::json!({"servers":servers,"values":values}))
+                .expect("decode legacy handoff");
             for clean in [old, handed(&servers, &values)] {
                 assert_eq!(clean.servers, servers[1..]);
                 assert!(clean.values.is_empty());

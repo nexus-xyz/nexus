@@ -101,18 +101,17 @@ fn write_at<T, F: FnOnce() -> Result<(), String>>(
         return Err(READ_ONLY.into());
     }
     let _one = WRITES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let _held = match policy {
-        LockPolicy::BestEffort => hold(file).ok(),
+    let (_held, mut settings) = match policy {
+        LockPolicy::BestEffort => (hold(file).ok(), settings::load(file)),
         LockPolicy::Required => {
             if let Some(parent) = file.parent() {
-                std::fs::create_dir_all(parent).map_err(|error| {
-                    format!("Could not create the settings folder. Check folder permissions and retry. {error}")
-                })?;
+                nexus_client::config::create_private_dir(parent)
+                    .map_err(|_| "Could not create the settings folder. Check folder permissions and retry.")?;
             }
-            Some(hold(file)?)
+            let held = hold(file)?;
+            (Some(held), settings::read_for_update(file)?)
         }
     };
-    let mut settings = settings::load(file);
     let (answer, rollback) = change(&mut settings)?;
     if let Err(error) = settings::save(file, &settings) {
         let mut message = format!("Could not save the settings: {error}");
@@ -207,6 +206,36 @@ impl Drop for TempFile {
 mod tests {
     use super::*;
     use nexus_desktop_core::settings::{McpServer, WorktreeRoot};
+
+    #[test]
+    fn unreadable_settings_abort_before_the_change() {
+        let file = TempFile::new("settings-read-error");
+        std::fs::create_dir_all(file.path()).unwrap();
+        let mut entered = false;
+        let result = file.update_with_rollback(|_| {
+            entered = true;
+            Ok(((), || Ok(())))
+        });
+        assert!(result.is_err());
+        assert!(!entered);
+    }
+
+    #[test]
+    fn rejected_change_defers_the_gateway_migration_until_success() {
+        let file = TempFile::new("defer-migration");
+        std::fs::create_dir_all(file.path().parent().unwrap()).unwrap();
+        let original = br#"{"gatewayUrl":"https://api.nexus.xyz"}"#;
+        std::fs::write(file.path(), original).unwrap();
+        let result = file.update_with_rollback(|settings| {
+            assert_eq!(settings.gateway_url.as_deref(), Some(settings::DEFAULT_GATEWAY));
+            Err::<((), fn() -> Result<(), String>), _>("rejected".into())
+        });
+        assert_eq!(result.unwrap_err(), "rejected");
+        assert_eq!(std::fs::read(file.path()).unwrap(), original);
+        file.update_with_rollback(|_| Ok(((), || Ok(())))).unwrap();
+        let saved: Settings = serde_json::from_slice(&std::fs::read(file.path()).unwrap()).unwrap();
+        assert_eq!(saved.gateway_url.as_deref(), Some(settings::DEFAULT_GATEWAY));
+    }
 
     #[test]
     fn first_rollback_write_creates_the_folder_and_locks_before_change() {
