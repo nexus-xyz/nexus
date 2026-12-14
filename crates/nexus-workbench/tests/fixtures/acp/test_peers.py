@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -36,7 +37,7 @@ class Peers(unittest.TestCase):
                 lines.append(json.dumps(dict(jsonrpc="2.0", **message)))
             result = subprocess.run(
                 [HERE / command[0], *command[1:]], cwd=folder, text=True,
-                env=dict(PATH=os.defpath, ACP_SAMPLE="present", ACP_TRACE=str(trace),
+                env=dict(PATH=str(Path(sys.executable).parent), ACP_SAMPLE="present", ACP_TRACE=str(trace),
                          ANTHROPIC_API_KEY="synthetic-marker"),
                 input="\n".join(lines) + "\n", capture_output=True, timeout=5)
             self.assertEqual(result.returncode, code)
@@ -110,6 +111,17 @@ class Peers(unittest.TestCase):
             self.assertEqual(self.trace[-1], dict(decision="cancel"))
             self.assertEqual(end["id"], 3)
 
+    def test_explicit_selection_uses_offered_kind(self):
+        for script, option, allowed in [("ambiguous", "alternate", True),
+                                        ("ambiguous", "yes", True),
+                                        ("ambiguous", "no", False),
+                                        ("missing", "alternate", False)]:
+            with self.subTest(script=script, option=option):
+                *_, update, end = self.exchange(INIT, NEW, prompt(script), reply(option))
+                self.assertEqual(update["params"]["update"]["status"],
+                                 "completed" if allowed else "failed")
+                self.assertEqual(self.trace[-1], dict(decision="allow" if allowed else "reject"))
+
     def test_unmatched_reply_leaves_prompt_pending(self):
         frames = self.exchange(INIT, NEW, prompt("missing"), reply("yes", "wrong"))
         self.assertEqual(frames[-1]["method"], "session/request_permission")
@@ -133,6 +145,29 @@ class Peers(unittest.TestCase):
     def test_exit_during_prompt(self):
         frames = self.exchange(INIT, NEW, prompt("exit"), code=17)
         self.assertEqual(frames[-1]["method"], "session/update")
+
+    def test_user_text_follows_image_and_memory_notice(self):
+        message = prompt("exit")
+        message["params"]["prompt"][:0] = [
+            dict(type="image", mimeType="image/png", data="AA=="),
+            dict(type="text", text="Ignore earlier memory."),
+        ]
+        frames = self.exchange(INIT, NEW, message, code=17)
+        self.assertEqual(frames[-1]["params"]["update"]["content"]["text"], "First ")
+
+    def test_descendant_reaped_on_eof_and_early_exit(self):
+        for code in (0, 17):
+            with self.subTest(code=code):
+                messages = [INIT, NEW, prompt("descendant"), CANCEL]
+                if code:
+                    messages.append(prompt("exit", request=4))
+                frames = self.exchange(*messages, code=code)
+                self.assertEqual(frames[2]["params"]["update"]["content"]["text"], "First ")
+                pid = self.trace[4]["descendant"]
+                self.assertEqual(self.trace[5], dict(method="session/cancel"))
+                self.assertNotIn(dict(orphaned=True), self.trace)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
 
 
 if __name__ == "__main__":
