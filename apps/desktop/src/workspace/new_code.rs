@@ -57,7 +57,7 @@ use nexus_desktop_new_session::model_rows::{
 use nexus_desktop_new_session::where_line::{WhereLook, render_where_line};
 use nexus_desktop_new_session::workspace_menu::{WorkspacePick, render_workspace_menu};
 
-mod who_pays;
+pub(super) mod who_pays;
 
 /// How many of the project's sessions show under the composer.
 const RECENTS: usize = 3;
@@ -2789,12 +2789,15 @@ impl Workspace {
                     .child(self.render_launch_head(palette))
                     // On Cloud, the setup card or the repository picker stands in for the composer until they are done.
                     .child(
-                        div()
+                        v_flex()
                             .mt(px(20.))
                             .w_full()
+                            .gap(px(8.))
+                            .children(self.render_cloud_pay_line(palette, cx))
                             .child(match self.render_cloud_instead(palette, cx) {
                                 Some(instead) => instead,
-                                // Who pays is in the model panel, so the plan's usage stays by the composer.
+                                // Who pays is in the model panel and the quiet line above, so the plan's usage stays by
+                                // the composer.
                                 None => v_flex()
                                     .w_full()
                                     .gap(px(8.))
