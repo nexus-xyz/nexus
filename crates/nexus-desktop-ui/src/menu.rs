@@ -84,6 +84,9 @@ pub fn menu_item_hover(style: StyleRefinement, palette: Palette) -> StyleRefinem
     style.bg(palette.menu_hover)
 }
 
+/// The opacity of a part that is drawn but unavailable, as other unavailable controls in the app.
+pub const UNAVAILABLE: f32 = 0.4;
+
 pub fn menu_label(label: &'static str, palette: Palette) -> impl IntoElement {
     div()
         .px(px(10.))
@@ -192,4 +195,20 @@ pub fn menu_layer(menu: AnyElement, anchor: Anchor) -> impl IntoElement {
 /// A hairline between a menu's groups. Moved from the app's Code dock (`workspace/code_dock.rs`).
 pub fn menu_divider(palette: Palette) -> Div {
     div().mx(px(6.)).my(px(4.)).h(px(1.)).bg(palette.border)
+}
+
+/// A 16px fade into the menu's fill at the foot of a scrolling list, so a row the edge cuts reads as "more below"
+/// rather than as clipped.
+pub fn bottom_fade(color: Hsla) -> impl IntoElement {
+    div()
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .right_0()
+        .h(px(16.))
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(color.opacity(0.), 0.),
+            linear_color_stop(color, 1.),
+        ))
 }
