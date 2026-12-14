@@ -94,3 +94,19 @@ fn rows_nexus_already_has_start_unpicked() {
     };
     assert_eq!(default_picks(&found, &existing), BTreeSet::from(["a".to_string()]));
 }
+
+#[test]
+fn reserved_identity_rejects_setup_and_install_at_the_save_boundary() {
+    let draft = McpDraft {
+        name: "nexus".into(),
+        command: Some("nexus".into()),
+        args: vec!["mcp".into()],
+        url: None,
+        secrets: vec![],
+    };
+    let manifest = json!({"server":{"name":"Nexus_Browser","transport":"stdio","command":"browser"}});
+    let offer = nexus_importers::catalog::mcp_item(&manifest, &Existing::default()).expect("offer");
+    for candidate in [draft, offer.to_add()] {
+        assert!(nexus_desktop_mcp::mcp::check(&[server(candidate)]).is_err());
+    }
+}
