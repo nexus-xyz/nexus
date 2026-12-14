@@ -177,3 +177,36 @@ fn absent_launcher_never_starts_settings_directly() {
     assert!(result.env.is_empty());
     assert!(result.args.is_empty());
 }
+
+#[test]
+fn codex_replaces_inherited_grants_even_with_no_local_servers() {
+    let (servers, values) = duplicate_tokens();
+    for (entries, grant) in [(&servers[..], true), (&servers[..], false), (&[][..], false)] {
+        let launched = through_launcher_or_builtin(
+            SessionAgent::Codex,
+            "launcher",
+            entries,
+            &values,
+            Default::default(),
+            |_| grant.then(|| ("current-address".into(), "current-token".into())),
+        )
+        .unwrap();
+        let mut env: std::collections::HashMap<String, String> = [
+            LAUNCH_ADDRESS_VAR,
+            LAUNCH_TOKEN_VAR,
+            APP_ADDRESS_VAR,
+            APP_TOKEN_VAR,
+            BROWSER_TOKEN_VAR,
+            BROWSER_ADDRESS_VAR,
+        ]
+        .into_iter()
+        .map(|name| (name.into(), "stale-parent".into()))
+        .collect();
+        install_run_env(&mut env, launched.env);
+        assert!(env.values().all(|value| value != "stale-parent"));
+        assert_eq!(
+            env.get(LAUNCH_TOKEN_VAR).map(String::as_str),
+            grant.then_some("current-token")
+        );
+    }
+}

@@ -12,6 +12,7 @@ use crate::event::SessionAgent;
 use crate::harness::{LauncherDelivery, McpDelivery, harness};
 
 mod codex_delivery;
+pub(crate) mod codex_fallback;
 pub mod codex_memory;
 
 /// By server, then by variable or header name.
@@ -327,8 +328,15 @@ pub struct LauncherLaunch {
     pub left_out: Vec<String>,
 }
 
+/// Replace grants inherited from a parent process before installing the current run's credentials.
+pub fn install_run_env(env: &mut std::collections::HashMap<String, String>, current: Vec<(String, String)>) {
+    crate::agent_launch::remove_mcp_grants(env);
+    env.extend(current);
+}
+
 /// Prepare the run's servers. Codex starts app-provided servers directly and needs a grant for other local servers.
 /// Claude uses a grant for all local servers and falls back to its built-in server.
+/// Other agents use their own delivery paths and receive None.
 pub fn through_launcher_or_builtin(
     agent: SessionAgent,
     program: &str,
@@ -413,7 +421,7 @@ pub fn configure_local(
         });
         launch.session_mcp.left_out = configured.left_out;
         launch.spawn.args.splice(0..0, configured.args);
-        launch.spawn.env.extend(configured.env);
+        install_run_env(&mut launch.spawn.env, configured.env);
         return;
     }
     let config = launcher_config(agent, exe, servers, values);
