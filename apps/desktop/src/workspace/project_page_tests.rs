@@ -121,6 +121,36 @@ fn members_load_when_the_tab_opens_and_name_each_row(cx: &mut TestAppContext) {
     assert!(!drawn(cx, "project-page"));
 }
 
+/// The page fills the main area over a session. The closed Workbench's overview sits in a conversation's right gutter,
+/// so it goes while the page is open, rather than lie over the page's head.
+#[gpui_kit::test]
+fn the_page_over_a_session_hides_the_workbench_overview(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        let mut view = super::code_view::CodeView::new("s1".into(), window, cx);
+        view.loaded = true;
+        workspace.view = super::View::Code(view);
+        workspace.side.fixture_session("s1");
+        workspace.side.open = false;
+    });
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1920.), gpui_kit::px(1080.)));
+    cx.run_until_parked();
+    assert!(
+        drawn(cx, "workbench-overview-terminal"),
+        "the session shows the overview"
+    );
+    let page = open(&workspace, "gw:web", Tab::Setup, cx);
+    assert!(drawn(cx, "project-page"));
+    assert!(!drawn(cx, "workbench-overview-terminal"), "the page hides it");
+    page.update_in(cx, |page, window, cx| page.escape(window, cx));
+    cx.run_until_parked();
+    assert!(
+        drawn(cx, "workbench-overview-terminal"),
+        "closing the page brings it back"
+    );
+}
+
 #[gpui_kit::test]
 fn an_organization_admin_with_a_row_gets_a_tag_and_no_control(cx: &mut TestAppContext) {
     let (workspace, backend, cx) = fixture(cx);
@@ -513,6 +543,36 @@ fn each_setup_state_draws(cx: &mut TestAppContext) {
     assert!(drawn(cx, "project-setup-status"), "what it showed stays");
 }
 
+/// A check that found no script at all: no secret fixes that, so an admin is offered Write a setup, which opens the
+/// editor, and a failed script keeps its fixes with Edit beside them.
+#[gpui_kit::test]
+fn a_check_that_found_no_script_offers_to_write_one(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    let none = json!({"projectId": "web", "status": "failed", "currentVersion": null, "script": null,
+        "failedStep": "No setup script: add .agents/setup to acme/web, or save a setup for the project"});
+    answer(&backend, &setup("web"), Ok(none.clone()), cx);
+    let page = open(&workspace, "gw:web", Tab::Setup, cx);
+    answer(&backend, &setup("web"), Ok(none), cx);
+    answer(&backend, &setup_versions("web"), Ok(json!({"data": []})), cx);
+    assert!(drawn(cx, "project-setup-failed"));
+    assert!(drawn(cx, "project-setup-write"), "Write a setup is offered");
+    assert!(!drawn(cx, "project-setup-add-secret"), "no secret is suggested");
+    page.update_in(cx, |page, window, cx| page.edit_setup(String::new(), window, cx));
+    assert!(drawn(cx, "project-setup-editor"));
+    // A saved script that failed: the secret, the session, Edit and Check again.
+    page.update(cx, |page, cx| {
+        page.editor = None;
+        page.retry(cx);
+    });
+    cx.run_until_parked();
+    answer(&backend, &setup("web"), Ok(setup_answer("failed", Some(5))), cx);
+    answer(&backend, &setup_versions("web"), Ok(versions()), cx);
+    assert!(drawn(cx, "project-setup-add-secret"));
+    assert!(drawn(cx, "project-setup-edit"), "a failed script can be edited");
+    assert!(!drawn(cx, "project-setup-write"));
+}
+
 #[gpui_kit::test]
 fn a_new_setup_version_starts_a_check_and_the_status_follows(cx: &mut TestAppContext) {
     let (workspace, backend, cx) = fixture(cx);
@@ -567,6 +627,50 @@ fn writes_are_off_offline_and_nothing_is_queued(cx: &mut TestAppContext) {
         project_writes(&backend).is_empty(),
         "no write is sent or queued offline"
     );
+}
+
+/// The Verifying chip's arc turns: it is a running mark over the sidebar's list, as a running session's. It was a
+/// still icon.
+#[gpui_kit::test]
+fn the_verifying_chips_arc_turns(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    answer(&backend, &setup("web"), Ok(setup_answer("verifying", Some(5))), cx);
+    assert!(drawn(cx, "project-status-verifying"));
+    let shown = workspace.read_with(cx, |workspace, cx| workspace.sidebar.state(cx).marks.shown());
+    assert!(
+        shown
+            .iter()
+            .any(|(id, status)| id.starts_with("project-setup-") && *status == crate::code::Status::Running),
+        "the chip's arc moves over the list: {shown:?}"
+    );
+}
+
+/// A status read that fails while a check runs keeps the poll: the next one reads again, and the chip follows the
+/// check to its end. A failed read stopped the poll, and the chip stayed on Verifying.
+#[gpui_kit::test]
+fn a_failed_status_read_keeps_polling_a_running_check(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    answer(&backend, &setup("web"), Ok(setup_answer("verifying", Some(5))), cx);
+    let mode = workspace.read_with(cx, |workspace, _| workspace.org_scope.projects_mode.clone());
+    // The poll's timer fires (the clock is not moved: other polls would fire too).
+    mode.update(cx, |mode, cx| mode.poll_now_for_test(cx));
+    cx.run_until_parked();
+    assert!(waits(&backend, &setup("web")), "the poll reads a running check again");
+    answer(&backend, &setup("web"), offline(), cx);
+    assert!(
+        mode.read_with(cx, |mode, _| mode.polling_for_test()),
+        "a failed read keeps the poll"
+    );
+    mode.update(cx, |mode, cx| mode.poll_now_for_test(cx));
+    cx.run_until_parked();
+    answer(&backend, &setup("web"), Ok(setup_answer("ok", Some(5))), cx);
+    let status = workspace.read_with(cx, |workspace, cx| {
+        workspace.org_scope.projects_mode.read(cx).setup_status("web")
+    });
+    assert_eq!(status, Some(SetupStatus::Ok));
+    assert!(drawn(cx, "project-status-ready"));
 }
 
 #[gpui_kit::test]

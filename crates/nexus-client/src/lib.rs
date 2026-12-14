@@ -88,6 +88,7 @@ pub mod ops;
 pub mod org_teams;
 pub mod page_comments;
 pub mod policies;
+pub mod profile;
 pub mod projects;
 pub mod providers;
 pub mod qr;

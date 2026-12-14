@@ -25,7 +25,7 @@ use gpui_kit::*;
 
 use super::overlay::OverlaySlot;
 use super::settings_registry::{Dest, NavItem, Part, Visibility, layout, nav_items};
-use super::settings_results::{NARROW_WIDTH, page_title, settings_gutter};
+use super::settings_results::{NARROW_WIDTH, SETTINGS_TOP, page_title, settings_gutter};
 use super::settings_search::{Hit, search};
 use super::settings_view::SettingsSection;
 use super::{Place, View, Workspace, glyph, settings_registry};
@@ -951,6 +951,7 @@ impl Workspace {
                         cx.notify();
                     }))
                     .px(settings_gutter(narrow))
+                    .pt(px(SETTINGS_TOP))
                     .pb(px(64.))
                     .child(
                         v_flex()
@@ -969,6 +970,10 @@ impl Workspace {
     /// Computer's banner while the Nexus app owns the shared store: its local settings are read-only here. Take over
     /// waits for the Nexus app to quit and never takes the lock from it (`services/owner.rs`). Gateway settings stay usable.
     fn render_ownership_banner(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        // This build's own store still opens: no other app owns it, and nobody needs to quit anything.
+        if self.owner.is_opening() {
+            return None;
+        }
         let note = self.owner.note()?;
         let taking_over = self.owner.polling();
         let action: Option<AnyElement> = if self.owner.can_take_over() {
