@@ -6025,6 +6025,7 @@ dependencies = [
  "futures",
  "gpui-kit",
  "gpui-pre",
+ "iana-time-zone",
  "libc",
  "log",
  "nexus-agent-memory",
@@ -6450,8 +6451,11 @@ dependencies = [
 name = "nexus-importers"
 version = "0.1.0"
 dependencies = [
+ "percent-encoding",
+ "serde",
  "serde_json",
  "toml 1.1.8+spec-1.1.0",
+ "url",
 ]
 
 [[package]]
