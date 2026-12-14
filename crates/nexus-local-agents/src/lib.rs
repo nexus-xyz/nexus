@@ -1,8 +1,5 @@
-//! What this machine has of each coding agent `nexus` launches (Claude Code, Codex, Antigravity): whether it is
-//! installed, its version, and how it is signed in, from the agent's own status command (`claude auth status --json`,
-//! `codex login status`, `agy -p "/usage" --output-format json`). The same checks as the TypeScript CLI's `access.ts`
-//! for Claude Code and Codex; the answer has the shape of `@nexus/kit`'s `LocalAgentStatus`, so Nexus for desktop hands
-//! it to Nexus UI's pages as it is.
+//! Which coding agents this machine has installed, their versions, and how they signed in.
+//! Sign-in checks run the agent's own status command.
 //!
 //! Only the sign-in method and the plan's name go into a [`LocalAgent`]; the account's organization is never read, and
 //! its email only by [`login_with`], for the line `nexus claude` prints before it starts. Each command runs
@@ -22,7 +19,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::Value;
 
-use nexus_agents::{Agent, AgentEntry};
+use nexus_agents::{Agent, AgentEntry, sets_up_locally};
 
 pub mod agents;
 pub mod antigravity_models;
@@ -831,16 +828,18 @@ pub fn local_with(agent: Agent, bin: Option<&Path>, env: &HashMap<String, String
     }
 }
 
-/// What this machine has of each agent Nexus can launch. An agent missing from `PATH` and the common folders is looked for once more
-/// on the login shell's `PATH`, for an app that started without one.
+/// What this machine has of the agents Nexus sets up locally.
+/// Retry missing agents on the login shell's PATH if a CLI launcher is missing.
 pub fn detect_all(env: &dyn Fn(&str) -> Option<String>) -> Vec<LocalAgent> {
     let mut dirs = search_path(env);
-    let launchers: Vec<Agent> = Agent::ALL
+    let mut agents: Vec<_> = Agent::ALL
         .into_iter()
-        .filter(|agent| agent.entry().session.has_cli_launcher())
+        .filter(|agent| sets_up_locally(agent.entry()))
+        .map(|agent| (agent, detect_in(agent, &dirs, env)))
         .collect();
-    let mut agents: Vec<LocalAgent> = launchers.iter().map(|&agent| detect_in(agent, &dirs, env)).collect();
-    if agents.iter().any(|agent| !agent.installed)
+    if agents
+        .iter()
+        .any(|(agent, local)| agent.entry().session.has_cli_launcher() && !local.installed)
         && let Some(shell_path) = login_shell_path(env)
     {
         let before = dirs.len();
@@ -850,17 +849,73 @@ pub fn detect_all(env: &dyn Fn(&str) -> Option<String>) -> Vec<LocalAgent> {
             }
         }
         if dirs.len() > before {
-            for (local, agent) in agents.iter_mut().zip(launchers).filter(|(local, _)| !local.installed) {
-                *local = detect_in(agent, &dirs, env);
+            for (agent, local) in agents.iter_mut().filter(|(_, local)| !local.installed) {
+                *local = detect_in(*agent, &dirs, env);
             }
         }
     }
-    agents
+    agents.into_iter().map(|(_, local)| local).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn detect_all_includes_opencode_without_requiring_a_login_shell() {
+        use std::cell::Cell;
+
+        let root = tempfile::tempdir().expect("test directory");
+        let path = root.path().join("bin");
+        let shell_path = root.path().join("shell-bin");
+        std::fs::create_dir(&path).expect("PATH folder");
+        std::fs::create_dir(&shell_path).expect("login PATH folder");
+        let missing_launcher = Agent::Claude;
+        let stand_in = "#!/bin/sh\nprintf '2.5.1\\n'\n";
+        for agent in Agent::ALL
+            .into_iter()
+            .filter(|agent| agent.entry().session.has_cli_launcher() && *agent != missing_launcher)
+        {
+            crate::output::write_fake_script(&path.join(agent.command()), stand_in);
+        }
+        for agent in [missing_launcher, Agent::Opencode] {
+            crate::output::write_fake_script(&shell_path.join(agent.command()), stand_in);
+        }
+        let shell = root.path().join("shell");
+        crate::output::write_fake_script(
+            &shell,
+            &format!(
+                "#!/bin/sh\nprintf '__NEXUS_PATH__{}__NEXUS_PATH__\\n'\n",
+                shell_path.display()
+            ),
+        );
+        let shell_lookups = Cell::new(0);
+        let env = |name: &str| match name {
+            "HOME" => Some(root.path().display().to_string()),
+            "PATH" => Some(path.display().to_string()),
+            "SHELL" => {
+                shell_lookups.set(shell_lookups.get() + 1);
+                Some(shell.display().to_string())
+            }
+            _ => None,
+        };
+
+        let retried = detect_all(&env);
+        assert_eq!(shell_lookups.get(), 1);
+        assert!(retried.iter().any(|agent| agent.agent == "claude" && agent.installed));
+
+        crate::output::write_fake_script(&path.join(missing_launcher.command()), stand_in);
+        let detected = detect_all(&env);
+        assert_eq!(shell_lookups.get(), 1);
+        assert!(
+            detected
+                .iter()
+                .any(|agent| agent.agent == "opencode" && !agent.installed)
+        );
+        assert!(retried.iter().any(|agent| agent.agent == "opencode" && agent.installed));
+        assert!(!Agent::commands("|").split('|').any(|command| command == "opencode"));
+    }
 
     #[cfg(unix)]
     #[test]

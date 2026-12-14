@@ -455,6 +455,57 @@ pub(crate) async fn check_spawn_payer(
 mod tests {
     use super::*;
 
+    #[cfg(all(unix, feature = "opencode"))]
+    #[tokio::test]
+    async fn opencode_stored_sign_in_enables_the_plan_route_on_a_linked_computer() {
+        let root = std::env::temp_dir().join(format!("nexus-opencode-choices-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).expect("test directory");
+        let program = root.join("opencode");
+        crate::process::write_fake_script(
+            &program,
+            r#"#!/bin/sh
+case "$*" in
+    "auth list --format json") printf '%s\n' '[{"name":"OpenCode","connections":[{"label":"Nexus Labs","method":"api-key"}]}]' ;;
+    "api GET /api/model") printf '%s\n' '{"data":[{"providerID":"local","id":"model"}]}' ;;
+    "api GET /api/model/default") printf '%s\n' '{"data":{"providerID":"local","id":"model"}}' ;;
+    *) exit 1 ;;
+esac
+"#,
+        );
+        let (choices, login) = agent_choices(
+            AgentInfo {
+                agent: SessionAgent::Opencode,
+                path: Some(program.display().to_string()),
+                version: Some("2.5.1".into()),
+                models: None,
+                problem: None,
+            },
+            &GatewayChoices {
+                access: Some(serde_json::json!({"agentSubscriptions": true})),
+                policy: None,
+                catalog: None,
+            },
+            &HashMap::from([("HOME".into(), root.display().to_string())]),
+            &AccountProfiles::default(),
+        )
+        .await;
+        std::fs::remove_dir_all(&root).expect("cleanup test directory");
+        assert_eq!(login, Login::Plan);
+        let direct_routes: Vec<_> = choices
+            .routes
+            .iter()
+            .filter(|route| route.via == Via::Subscription)
+            .map(|route| (route.payer, route.state))
+            .collect();
+        assert_eq!(
+            direct_routes,
+            [
+                (BillingPayer::Plan, Availability::Usable),
+                (BillingPayer::ApiKey, Availability::Unavailable),
+            ]
+        );
+    }
+
     #[test]
     fn choices_apply_only_the_requested_agent_profile() {
         let env = HashMap::from([("PATH".into(), "bin".into())]);
