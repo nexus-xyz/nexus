@@ -120,17 +120,36 @@ impl Row {
     }
 }
 
-/// Which names have a value, from the keychain entry's `{"<server>": {"<name>": "<value>"}}`: the values are dropped.
-fn saved_names(values: &Values, server: &str) -> BTreeSet<String> {
-    values
-        .get(server)
-        .map(|names| names.keys().cloned().collect())
-        .unwrap_or_default()
+/// The editor can show saved fields for disabled servers without enabling them for sessions.
+fn shows_saved_fields(server: &McpServer) -> bool {
+    !server.secrets.is_empty()
+        && matches!(
+            settings_eligibility(server),
+            SettingsEligibility::Active | SettingsEligibility::Off
+        )
+}
+
+fn saved_names(values: &Values, server: &McpServer) -> BTreeSet<String> {
+    if !shows_saved_fields(server) {
+        return BTreeSet::new();
+    }
+    let Some(saved) = values.get(&server.name) else {
+        return BTreeSet::new();
+    };
+    server
+        .secrets
+        .iter()
+        .filter(|name| saved.get(*name).is_some_and(|value| !value.is_empty()))
+        .cloned()
+        .collect()
 }
 
 fn settings_rows(settings: Settings, vault: &nexus_desktop_core::secrets::Vault) -> Vec<Row> {
-    let active = nexus_desktop_services::mcp::settings_servers(&settings);
-    let values = nexus_desktop_mcp::mcp::saved_for(&active, vault);
+    let values = if settings.mcp_servers.iter().any(shows_saved_fields) {
+        nexus_desktop_mcp::mcp::values(vault)
+    } else {
+        Values::new()
+    };
     rows(settings.mcp_servers, &values)
 }
 
@@ -138,7 +157,7 @@ fn rows(servers: Vec<McpServer>, values: &Values) -> Vec<Row> {
     servers
         .into_iter()
         .map(|server| Row {
-            saved: saved_names(values, &server.name),
+            saved: saved_names(values, &server),
             server,
         })
         .collect()
@@ -304,10 +323,11 @@ fn save<'a>(
     for name in given.keys() {
         nexus_workbench::mcp_servers::CustomName::parse(name)?;
     }
-    let original = vault.try_get(VAULT_ACCOUNT)?;
+    const UNREADABLE: &str = "Nexus could not read the saved MCP credentials. It stopped the save to preserve them.";
+    let original = vault.try_get(VAULT_ACCOUNT).map_err(|_| UNREADABLE)?;
     let saved: Values = original
         .as_deref()
-        .map(|text| serde_json::from_str(text).map_err(|_| "Could not read the saved MCP credentials."))
+        .map(|text| serde_json::from_str(text).map_err(|_| UNREADABLE))
         .transpose()?
         .unwrap_or_default();
     // Only previously declared keys at the exact persisted name can survive a save.

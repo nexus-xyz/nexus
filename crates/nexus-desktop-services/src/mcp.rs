@@ -46,7 +46,7 @@ pub fn settings_eligibility(server: &McpServer) -> SettingsEligibility {
         SettingsEligibility::PluginOrigin
     } else if server.active_custom() {
         SettingsEligibility::Active
-    } else if !server.enabled && !CustomName::reserved(&server.name) {
+    } else if !server.enabled && CustomName::parse(&server.name).is_ok() {
         SettingsEligibility::Off
     } else {
         SettingsEligibility::InvalidName

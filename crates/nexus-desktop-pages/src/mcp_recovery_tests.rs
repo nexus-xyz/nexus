@@ -274,3 +274,78 @@ fn held_settings_lock_prevents_vault_changes_until_retry() {
     assert_eq!(settings::load(file.path()).mcp_servers, [server("Docs")]);
     assert_eq!(values(&vault)["Docs"]["KEY"], "fresh");
 }
+
+#[test]
+fn disabled_settings_markers_match_after_save_without_runtime_values() {
+    let file = TempFile::new("disabled-markers");
+    let vault = Vault::Memory(Default::default());
+    let mut off = server("Docs");
+    off.enabled = false;
+    off.secrets.extend(["EMPTY".into(), "OTHER".into()]);
+    let (settings, ()) = file
+        .update(|s| {
+            s.mcp_servers.push(off.clone());
+            Ok(())
+        })
+        .unwrap();
+    vault
+        .set(
+            VAULT_ACCOUNT,
+            r#"{"Docs":{"KEY":"saved","EMPTY":"","other":"wrong","EXTRA":"unused"},"docs":{"OTHER":"wrong"}}"#,
+        )
+        .unwrap();
+    let before = super::settings_rows(settings, &vault);
+    assert_eq!(before[0].saved, ["KEY".to_string()].into());
+    assert_eq!(before[0].status(), super::Status::Off);
+    assert!(nexus_desktop_mcp::mcp::saved_for(&[off.clone()], &vault).is_empty());
+    let (settings, kept) = file
+        .update_with_rollback(|s| edit(s, vec![off], &Values::new(), &vault))
+        .unwrap();
+    assert_eq!(before, super::rows(settings.mcp_servers, &kept));
+}
+
+#[test]
+fn invalid_disabled_and_plugin_rows_never_show_saved_markers() {
+    let mut invalid = server("bad name");
+    invalid.enabled = false;
+    let mut forged = server("Docs");
+    forged.plugin = Some("/plugin".into());
+    let saved = serde_json::from_str(r#"{"bad name":{"KEY":"invalid"},"Docs":{"KEY":"saved"}}"#).unwrap();
+    let rows = super::rows(vec![invalid, forged, server("Docs")], &saved);
+    assert_eq!(rows[0].status().label(), "Inactive");
+    assert!(rows[0].saved.is_empty());
+    assert!(rows[1].saved.is_empty());
+    assert!(rows[2].saved.contains("KEY"));
+}
+
+#[test]
+fn malformed_credentials_stop_the_save_without_changing_either_store() {
+    let (file, vault) = fixture("malformed-credentials");
+    let before = std::fs::read(file.path()).unwrap();
+    let malformed = r#"{"Docs":{"KEY":false}}"#;
+    vault.set(VAULT_ACCOUNT, malformed).unwrap();
+    let given = serde_json::from_str(r#"{"Docs":{"KEY":"replacement"}}"#).unwrap();
+    let error = file
+        .update_with_rollback(|s| edit(s, vec![server("Docs")], &given, &vault))
+        .unwrap_err();
+    assert_eq!(vault.try_get(VAULT_ACCOUNT).unwrap().as_deref(), Some(malformed));
+    assert_eq!(std::fs::read(file.path()).unwrap(), before);
+    assert!(error.contains("preserve"), "{error}");
+}
+
+#[test]
+fn unreadable_vault_stays_intact_when_saving_new_values() {
+    let file = TempFile::new("unreadable-mcp-vault");
+    file.update(|_| Ok(())).unwrap();
+    let before = std::fs::read(file.path()).unwrap();
+    let path = file.path().with_extension("vault");
+    std::fs::write(&path, b"unreadable").unwrap();
+    let vault = Vault::File(path.clone());
+    let given = serde_json::from_str(r#"{"Docs":{"KEY":"replacement"}}"#).unwrap();
+    let error = file
+        .update_with_rollback(|s| edit(s, vec![server("Docs")], &given, &vault))
+        .unwrap_err();
+    assert!(error.contains("preserve"), "{error}");
+    assert_eq!(std::fs::read(path).unwrap(), b"unreadable");
+    assert_eq!(std::fs::read(file.path()).unwrap(), before);
+}
