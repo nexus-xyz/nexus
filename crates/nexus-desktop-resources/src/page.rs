@@ -100,7 +100,16 @@ impl ResourcesPage {
             _holds: None,
             _list: None,
         };
-        this.refresh_sessions(cx);
+        // The first reads wait until whoever builds the page is done: a host behind an entity (the window's
+        // `Workspace`) is mid-update while it opens the page, and reading it then panics.
+        let page = cx.weak_entity();
+        cx.defer(move |cx| {
+            page.update(cx, |this, cx| {
+                this.refresh_sessions(cx);
+                this.rescan(cx);
+            })
+            .ok();
+        });
         this._holds = Some(cx.spawn(async move |this, cx| {
             loop {
                 let Ok(reply) = this.update(cx, |this, cx| this.host.idle_holds(cx)) else {
@@ -121,7 +130,6 @@ impl ResourcesPage {
                     .await;
             }
         }));
-        this.rescan(cx);
         this
     }
 
