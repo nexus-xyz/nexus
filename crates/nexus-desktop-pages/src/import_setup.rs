@@ -314,6 +314,14 @@ fn selected_plan(found: &[Found], picked: &BTreeSet<String>, existing: &Existing
         }
     }
     let mut plan = nexus_importers::plan(found, &selected, existing);
+    // A source suffix can push an otherwise valid name past the harness limit.
+    plan.mcp_servers.retain(|draft| {
+        if let Err(reason) = nexus_workbench::mcp_servers::CustomName::parse(&draft.name) {
+            skipped.push((draft.name.clone(), reason));
+            return false;
+        }
+        true
+    });
     plan.skipped.extend(skipped);
     plan
 }

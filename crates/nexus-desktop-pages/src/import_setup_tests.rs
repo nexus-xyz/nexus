@@ -136,3 +136,38 @@ fn reserved_import_excludes_cli_and_aliases_even_when_selected() {
     assert_eq!(plan.mcp_servers[0].name, "notes");
     assert_eq!(default_picks(&found, &existing), BTreeSet::from(["notes".into()]));
 }
+
+#[test]
+fn allocated_suffix_keeps_valid_siblings_at_the_name_limit() {
+    for len in [57, 58, 64] {
+        let name = "a".repeat(len);
+        let found = [name.as_str(), name.as_str(), "notes"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| Found {
+                key: i.to_string(),
+                source: nexus_importers::Source::ClaudeCode,
+                scope: nexus_importers::Scope::You,
+                name: name.into(),
+                origin: "fixture".into(),
+                notes: vec![],
+                picked: true,
+                item: nexus_importers::Item::Mcp(McpDraft {
+                    name: name.into(),
+                    command: Some("srv".into()),
+                    args: vec![],
+                    secrets: vec![],
+                    url: None,
+                }),
+            })
+            .collect::<Vec<_>>();
+        let existing = Existing::default();
+        let plan = super::selected_plan(&found, &default_picks(&found, &existing), &existing);
+        let servers: Vec<_> = plan.mcp_servers.into_iter().map(server).collect();
+        nexus_desktop_mcp::mcp::check(&servers).expect("the whole batch must save");
+        assert_eq!(servers[0].name, name);
+        assert_eq!(servers.last().unwrap().name, "notes");
+        assert_eq!(servers.len(), if len == 57 { 3 } else { 2 });
+        assert_eq!(plan.skipped.len(), if len == 57 { 0 } else { 1 });
+    }
+}
