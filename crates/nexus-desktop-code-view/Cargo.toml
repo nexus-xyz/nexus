@@ -20,8 +20,6 @@ nexus-desktop-sessions = { path = "../nexus-desktop-sessions" }
 nexus-desktop-composer = { path = "../nexus-desktop-composer" }
 # A turn's changed files (`answer_files.rs`).
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
-# The dock's tool requests: question and plan tools, a request's id (`permission_queue.rs`).
-nexus-desktop-models = { path = "../nexus-desktop-models" }
 # An agent's request for a secret (`secret_card.rs`).
 nexus-desktop-mcp = { path = "../nexus-desktop-mcp" }
 # The automatic Browser's rules (`auto_browser.rs`).
@@ -31,11 +29,14 @@ tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "p
 regex = "=1.13.1"
 unicode-normalization = "=0.1.26"
 smallvec = "1"
+# The approval answers' words and session rule (`subsession_card`); question and plan tools, a request's id
+# (`permission_queue.rs`).
+nexus-desktop-models = { path = "../nexus-desktop-models" }
+# A `start_session` call's input (`subsession_card/block.rs`).
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 # A move that waited on a page that never came.
 log = { version = "=0.4.35", features = ["std"] }
 
 [dev-dependencies]
-# Blocks built in find's tests (`find.rs`).
-serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 # GPUI's test platform for the pinned prompt's drawing test (`scrollback.rs`).
 gpui-pre = { version = "=0.3.11", features = ["test-support"] }
