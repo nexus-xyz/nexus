@@ -506,7 +506,10 @@ impl NewBotForm {
                     palette,
                 )),
             AddKind::Slack => v_flex().child(ui::field("Channel", ui::input_box(&fields.channel, palette), palette)),
-            AddKind::Webhook => v_flex().child(ui::footnote("Its URL and secret show once, after Create.", palette)),
+            AddKind::Webhook => v_flex().child(ui::footnote(
+                "Nexus saves it, but does not give webhook URLs yet. Nothing can call it until it does.",
+                palette,
+            )),
         };
         side_pop("new-bot-sheet", self.beside, palette)
             .p(px(14.))
