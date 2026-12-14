@@ -36,7 +36,10 @@ async fn check_in(spawn: &Spawn, skipped: &[String], root: &Path) -> Result<(), 
         if key.trim().trim_start_matches(['\"', '\'']).starts_with("mcp_servers") {
             // Codex accepts bare strings. Only parse the value if the key can affect a skipped name.
             let path = format!("{key}=true").parse::<toml::Table>().map_err(|_| UNCHECKED)?;
-            if let Some(servers) = path.get("mcp_servers").and_then(toml::Value::as_table)
+            let Some(root) = path.get("mcp_servers") else {
+                continue;
+            };
+            if let Some(servers) = root.as_table()
                 && !skipped.iter().any(|name| servers.contains_key(name))
             {
                 continue;

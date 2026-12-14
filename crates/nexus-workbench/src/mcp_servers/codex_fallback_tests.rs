@@ -100,6 +100,8 @@ async fn disabled_servers_do_not_hide_active_or_uncertain_layers() {
 #[tokio::test]
 async fn bare_cli_values_only_block_matching_names() {
     let mut f = Fixture::new();
+    f.spawn.args = vec!["-c".into(), "mcp_servers_extra.mode=custom".into()];
+    f.check().await.expect("unrelated configuration root");
     for name in ["other", "db2", "'other.name'"] {
         f.spawn.args = vec!["-c".into(), format!("mcp_servers.{name}.command=other-mcp")];
         f.check().await.expect("unrelated bare value");
