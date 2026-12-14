@@ -343,7 +343,9 @@ pub(crate) fn pill(
         .text_size(px(12.5))
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
-        .when(primary, |pill| pill.bg(palette.strong).text_color(palette.background))
+        .when(primary, |pill| {
+            pill.bg(palette.primary).text_color(palette.primary_foreground)
+        })
         .when(!primary, |pill| {
             pill.border_1()
                 .border_color(palette.border)
