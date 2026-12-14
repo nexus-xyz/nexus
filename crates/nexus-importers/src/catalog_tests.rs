@@ -124,10 +124,10 @@ fn an_mcp_item_is_one_server_with_names_to_fill() {
     assert_eq!(offer.notes.len(), 1, "{:?}", offer.notes);
     assert!(offer.notes.iter().all(|note| !note.starts_with("Needs a value")));
 
-    let remote = json!({ "server": { "name": "linear", "transport": "http", "url": "https://mcp.linear.app/mcp", "env": ["Authorization"] } });
+    let remote = json!({ "server": { "name": "docs", "transport": "http", "url": "https://mcp.example.com/mcp", "env": ["Authorization"] } });
     let offer = mcp_item(&remote, &Existing::default()).expect("test value");
-    assert_eq!(offer.detail, "https://mcp.linear.app/mcp");
-    assert_eq!(offer.draft.url.as_deref(), Some("https://mcp.linear.app/mcp"));
+    assert_eq!(offer.detail, "https://mcp.example.com/mcp");
+    assert_eq!(offer.draft.url.as_deref(), Some("https://mcp.example.com/mcp"));
     assert_eq!(offer.draft.secrets, ["Authorization"]);
 
     assert!(mcp_item(&json!({ "skills": [] }), &Existing::default()).is_none());
