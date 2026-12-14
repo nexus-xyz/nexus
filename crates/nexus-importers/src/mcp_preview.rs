@@ -38,9 +38,7 @@ impl std::fmt::Display for Error {
             Self::ConflictingFields => "Use command and env for stdio or URL and headers for HTTP.",
             Self::InvalidCommand => "Check the command and its arguments for empty commands or control characters.",
             Self::InvalidUrl => "Use an absolute HTTP or HTTPS URL.",
-            Self::UnsupportedReference => {
-                "Command arguments cannot expand variable references. Use environment names instead."
-            }
+            Self::UnsupportedReference => "Nexus cannot expand variable references in commands, arguments or URLs.",
             Self::PossibleSecret => "Remove credentials from commands, arguments and URLs before importing.",
             Self::InvalidCredentialName => {
                 "Check environment variable and header names for invalid characters or duplicates."
