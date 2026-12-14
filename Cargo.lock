@@ -5763,12 +5763,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-desktop-code-view"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "gpui-pre",
+ "log",
+ "nexus-desktop-command-tray",
+ "nexus-desktop-composer",
+ "nexus-desktop-mcp",
+ "nexus-desktop-models",
+ "nexus-desktop-services",
+ "nexus-desktop-sessions",
+ "nexus-desktop-ui",
+ "nexus-workbench",
+ "regex",
+ "serde_json",
+ "smallvec",
+ "tokio",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "nexus-desktop-command-tray"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
  "gpui-pre",
  "nexus-desktop-ui",
+]
+
+[[package]]
+name = "nexus-desktop-composer"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "gpui-pre",
+ "log",
+ "nexus-desktop-agents",
+ "nexus-desktop-core",
+ "nexus-desktop-models",
+ "nexus-desktop-services",
+ "nexus-desktop-sessions",
+ "nexus-desktop-ui",
+ "nexus-workbench",
+ "serde_json",
 ]
 
 [[package]]
@@ -5853,12 +5892,15 @@ dependencies = [
  "nexus-credentials",
  "nexus-desktop-agents",
  "nexus-desktop-chat-bar",
+ "nexus-desktop-code-view",
  "nexus-desktop-command-tray",
+ "nexus-desktop-composer",
  "nexus-desktop-core",
  "nexus-desktop-gateway",
  "nexus-desktop-keep-awake",
  "nexus-desktop-mcp",
  "nexus-desktop-models",
+ "nexus-desktop-new-session",
  "nexus-desktop-pages",
  "nexus-desktop-record",
  "nexus-desktop-rich-text",
@@ -5866,6 +5908,8 @@ dependencies = [
  "nexus-desktop-sessions",
  "nexus-desktop-setup",
  "nexus-desktop-side",
+ "nexus-desktop-side-chat",
+ "nexus-desktop-sidebar",
  "nexus-desktop-ui",
  "nexus-desktop-updates",
  "nexus-desktop-voice",
@@ -5937,6 +5981,7 @@ dependencies = [
 name = "nexus-desktop-models"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "futures",
  "gpui-kit",
@@ -5950,6 +5995,24 @@ dependencies = [
  "serde_json",
  "tempfile",
  "uuid",
+]
+
+[[package]]
+name = "nexus-desktop-new-session"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "gpui-pre",
+ "nexus-desktop-agents",
+ "nexus-desktop-core",
+ "nexus-desktop-models",
+ "nexus-desktop-services",
+ "nexus-desktop-sessions",
+ "nexus-desktop-sidebar",
+ "nexus-desktop-ui",
+ "nexus-providers",
+ "nexus-workbench",
+ "serde_json",
 ]
 
 [[package]]
@@ -5981,6 +6044,7 @@ dependencies = [
  "nexus-desktop-ui",
  "nexus-desktop-updates",
  "nexus-desktop-voice",
+ "nexus-importers",
  "nexus-providers",
  "nexus-pull-requests",
  "nexus-remote",
@@ -6114,6 +6178,7 @@ dependencies = [
  "nexus-pull-requests",
  "nexus-remote",
  "nexus-workbench",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",
@@ -6191,6 +6256,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-desktop-side-chat"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "gpui-kit",
+ "gpui-pre",
+ "image",
+ "log",
+ "nexus-desktop-agents",
+ "nexus-desktop-command-tray",
+ "nexus-desktop-composer",
+ "nexus-desktop-gateway",
+ "nexus-desktop-models",
+ "nexus-desktop-pages",
+ "nexus-desktop-services",
+ "nexus-desktop-sessions",
+ "nexus-desktop-side",
+ "nexus-desktop-ui",
+ "nexus-desktop-voice",
+ "nexus-workbench",
+ "serde_json",
+]
+
+[[package]]
+name = "nexus-desktop-sidebar"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "gpui-kit",
+ "gpui-pre",
+ "log",
+ "nexus-desktop-agents",
+ "nexus-desktop-composer",
+ "nexus-desktop-core",
+ "nexus-desktop-models",
+ "nexus-desktop-services",
+ "nexus-desktop-sessions",
+ "nexus-desktop-ui",
+ "nexus-workbench",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "nexus-desktop-ui"
 version = "0.1.0"
 dependencies = [
@@ -6199,6 +6309,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-linux",
  "gtk",
+ "image",
  "log",
  "nexus-desktop-core",
  "nexus-remote",
@@ -6211,6 +6322,7 @@ dependencies = [
  "rust-i18n",
  "serde_json",
  "sha2 0.11.1",
+ "smallvec",
  "sys-locale",
  "unicode-normalization",
  "url",
@@ -6320,6 +6432,14 @@ dependencies = [
  "toml 1.1.8+spec-1.1.0",
  "url",
  "zeroize",
+]
+
+[[package]]
+name = "nexus-importers"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "toml 1.1.8+spec-1.1.0",
 ]
 
 [[package]]

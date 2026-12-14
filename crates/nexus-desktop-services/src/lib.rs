@@ -62,6 +62,7 @@ pub mod outbox;
 pub mod owner;
 pub mod paths;
 pub mod prefs;
+pub mod put_back;
 pub mod redact;
 pub mod resources;
 pub mod revoked;
@@ -73,6 +74,7 @@ pub mod sounds;
 #[cfg(unix)]
 pub mod stdio;
 pub mod stream;
+pub mod text_paste;
 pub mod touch_id;
 pub mod ui_saved;
 pub mod ui_thread;
