@@ -5,10 +5,14 @@
 //! by sentence within the brief's budget (`voice/relay.rs`, `voice/stream.rs`), and thinks while the agent works.
 //! Approvals and questions stay cards in the session for the person to click: voice never answers them.
 //!
+//! Words said while the agent works are a steer, never dropped (`voice/call.rs`): they go out the same way, as a typed
+//! follow-up that Enter queues behind the turn under way, and the call follows their answer.
+//!
 //! The call belongs to one place: New session or one session. A call opened in New session moves into the session its
-//! first spoken turn starts, and follows that session's id once it is made. Opening any other view ends it, so the
-//! microphone never stays open behind it. When the call ends, its end-of-call card goes in the session's log as a typed
-//! event (`wb_voice_call`), so the transcript draws it at its place and again when the session opens later
+//! first spoken turn starts, and follows that session's id once it is made. A session's call goes on while the person
+//! looks at other views (`session_voice_away.rs`); a call in New session ends with its view, so the microphone never
+//! stays open where nothing can take its words. When the call ends, its end-of-call card goes in the session's log as
+//! a typed event (`wb_voice_call`), so the transcript draws it at its place and again when the session opens later
 //! (`Block::Voice`).
 //!
 //! The main chat's composer (`View::Chat`) has the same button and pane: each spoken turn goes out through the chat's
@@ -29,6 +33,9 @@ use crate::voice::call::VoiceReply;
 use crate::voice::chat_relay::{ChatRelay, Line};
 use crate::voice::relay::{CHAT, Relay, SESSION, session_message};
 use crate::voice::{VoiceEvent, VoicePane};
+
+#[path = "session_voice_away.rs"]
+pub(super) mod away;
 
 /// What the call says when its message did not reach the session.
 const UNSENT: &str = "The message didn't reach the session. Say it again.";
@@ -67,6 +74,8 @@ struct SessionCall {
     chat: Option<ChatRelay>,
     /// In New session: the spoken turn that starts the session, until the session's view opens.
     launching: Option<u64>,
+    /// The call's session is not on screen (`session_voice_away.rs`).
+    away: Option<away::Away>,
     _subscription: Subscription,
 }
 
@@ -118,12 +127,25 @@ impl SessionVoice {
             .map(|call| call.pane.clone())
     }
 
-    /// End the call unless it belongs to `open`, the place that shows now. Its pane closes; its card still lands.
-    pub(super) fn end_unless(&mut self, open: Option<&Place>, cx: &mut App) {
-        if self.call.as_ref().is_some_and(|call| Some(&call.place) != open)
-            && let Some(call) = self.call.take()
-        {
-            self.settle(call, cx);
+    /// The view changed to `open`; `left` is the session whose view was just left, with its last event. A session's
+    /// call goes on away from it; a call in New session or the chat ends with its view. Its pane closes; its card
+    /// still lands.
+    pub(super) fn view_changed(&mut self, open: Option<&Place>, left: Option<(&str, i64)>, cx: &mut App) {
+        let Some(call) = self.call.as_mut() else { return };
+        if Some(&call.place) == open {
+            call.away = None;
+            return;
+        }
+        match &call.place {
+            Place::Session(id) => {
+                let seen = left.filter(|(left, _)| left == id).map(|(_, seq)| seq);
+                match (&mut call.away, seen) {
+                    (Some(away), Some(seen)) => away.seen = away.seen.max(seen),
+                    (Some(_), None) => {}
+                    (None, seen) => call.away = Some(away::Away::new(seen.unwrap_or(i64::MIN))),
+                }
+            }
+            Place::New | Place::Chat => self.end_call(cx),
         }
     }
 
@@ -354,6 +376,7 @@ pub(super) fn start_with(
         relay: None,
         chat: None,
         launching: None,
+        away: None,
         _subscription: subscription,
     });
     cx.notify();
@@ -398,8 +421,9 @@ fn on_event(
 }
 
 /// Send a spoken turn through the composer, as Enter sends what is typed (`submit_now`): into the session when it
-/// rests, which wakes or resumes it, queued behind the turn under way when it works, and in New session as the new
-/// session's first prompt. A draft typed in the composer goes to the stash first (`stash.rs`).
+/// rests, which wakes or resumes it, queued behind the turn under way when it works (a steer), and in New session as
+/// the new session's first prompt. A draft typed in the composer goes to the stash first (`stash.rs`). Away from the
+/// call's session, it goes to the session without the composer (`session_voice_away.rs`).
 fn relay(
     ws: &mut Workspace,
     pane: &Entity<VoicePane>,
@@ -413,8 +437,14 @@ fn relay(
     };
     let place = call.place.clone();
     let words = session_message(words);
-    if place_of(&ws.view).as_ref() != Some(&place) || words.is_empty() {
+    if words.is_empty() {
         return answer(pane, turn, unsent_reply(), cx);
+    }
+    if place_of(&ws.view).as_ref() != Some(&place) {
+        return match &place {
+            Place::Session(session) => away::relay(ws, pane, turn, session, words, cx),
+            Place::New | Place::Chat => answer(pane, turn, unsent_reply(), cx),
+        };
     }
     // A turn talked over is no longer followed: the place still answers it, unspoken.
     let earlier = call.relay.take().map(|relay| relay.turn);
@@ -532,3 +562,7 @@ mod tests;
 #[cfg(test)]
 #[path = "session_voice_stream_tests.rs"]
 mod stream_tests;
+
+#[cfg(test)]
+#[path = "session_voice_away_tests.rs"]
+mod away_tests;

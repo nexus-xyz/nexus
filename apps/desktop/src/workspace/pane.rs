@@ -167,10 +167,15 @@ impl Render for Pane {
                 // A row the size of the pane, so a view that grows with `flex_1` fills it.
                 Region::Center => {
                     let _timed = crate::measure::renders::main();
+                    let center = workspace.render_center(palette, window, cx);
+                    // A session's voice call while another view shows (`session_voice_away.rs`).
+                    let away = super::session_voice::away::strip(workspace, palette, cx);
                     div()
+                        .relative()
                         .flex()
                         .size_full()
-                        .child(workspace.render_center(palette, window, cx))
+                        .child(center)
+                        .children(away)
                         .into_any_element()
                 }
                 // Views of their own (`transcript/view.rs`, `code_view/transcript_view.rs`): no pane draws them.
