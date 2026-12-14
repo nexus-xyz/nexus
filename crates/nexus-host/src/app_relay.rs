@@ -479,6 +479,7 @@ impl AppTools {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod codex_runs;
     use nexus_workbench::app_socket::INVALID;
     use nexus_workbench::mcp_servers::{APP_ADDRESS_VAR, APP_TOKEN_VAR, PULL_REQUEST_TOOLS};
 
