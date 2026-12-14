@@ -268,7 +268,8 @@ impl Terminals {
 
     /// The watched command of session `thread` whose notice can still wake it: its id, and its label for a parent to
     /// read (its name, or its id, and "awaiting approval" when the person has not answered it). None: no notice will
-    /// come. While one can, an idle linked session is still at work ([`Watch::pending`]).
+    /// come. While one can, an idle linked session is still at work ([`Watch::pending`]). With several, the most
+    /// recently started one: the command the session waits on now, not an older one still in flight.
     pub(crate) fn pending_watch_command(
         &self,
         scope: &str,
@@ -277,7 +278,7 @@ impl Terminals {
     ) -> Option<(String, String)> {
         let registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
         let room = registry.watch_budget.has_room(thread, limit);
-        registry.entries.iter().find_map(|entry| {
+        let pending = registry.entries.iter().enumerate().filter_map(|(order, entry)| {
             if entry.scope != scope || entry.thread != thread {
                 return None;
             }
@@ -290,13 +291,15 @@ impl Terminals {
                 "" => state.info.id.clone(),
                 name => name.to_string(),
             };
+            let started = state.info.started_at.unwrap_or(state.info.created_at);
             let label = if state.info.status == "awaitingUser" {
                 format!("{name} (awaiting approval)")
             } else {
                 name
             };
-            Some((state.info.id.clone(), label))
-        })
+            Some(((started, order), (state.info.id.clone(), label)))
+        });
+        pending.max_by_key(|(key, _)| *key).map(|(_, command)| command)
     }
 
     /// Why no exit notice reached the session for command `id`, when Nexus knows. The session's wake-up limit counts
