@@ -1,4 +1,4 @@
-use super::{McpServer, VAULT_ACCOUNT, Values, apply, save};
+use super::{Change, McpServer, VAULT_ACCOUNT, Values, apply, save};
 use crate::desktop_settings::TempFile;
 use nexus_desktop_core::{secrets::Vault, settings};
 use nexus_desktop_mcp::mcp::values;
@@ -24,7 +24,7 @@ fn rename_then_remove_preserves_unmodified_values() {
     let (file, vault) = fixture("rename-first");
     let mut rows = settings::load(file.path()).mcp_servers;
     rows[0].name = "new".into();
-    file.update_with_rollback(|s| save(s, rows.clone(), &Values::new(), &vault))
+    file.update_with_rollback(|s| edit(s, rows.clone(), &Values::new(), &vault))
         .expect("first rename");
     assert_eq!(settings::load(file.path()).mcp_servers, rows);
     let saved = values(&vault);
@@ -32,7 +32,7 @@ fn rename_then_remove_preserves_unmodified_values() {
     assert_eq!(saved["nexus_browser"]["KEY"], "two");
     assert_eq!(saved["Docs"]["KEY"], "keep");
     rows.remove(1);
-    file.update_with_rollback(|s| save(s, rows, &Values::new(), &vault))
+    file.update_with_rollback(|s| edit(s, rows, &Values::new(), &vault))
         .expect("last removal");
     assert_eq!(values(&vault).len(), 1);
     assert_eq!(values(&vault)["Docs"]["KEY"], "keep");
@@ -43,11 +43,11 @@ fn remove_then_rename_accepts_only_fresh_values() {
     let (file, vault) = fixture("remove-first");
     let mut rows = settings::load(file.path()).mcp_servers;
     rows.remove(0);
-    file.update_with_rollback(|s| save(s, rows.clone(), &Values::new(), &vault))
+    file.update_with_rollback(|s| edit(s, rows.clone(), &Values::new(), &vault))
         .expect("first removal");
     rows[0].name = "new".into();
     let given = serde_json::from_str(r#"{"new":{"KEY":"fresh"}}"#).unwrap();
-    file.update_with_rollback(|s| save(s, rows, &given, &vault))
+    file.update_with_rollback(|s| edit(s, rows, &given, &vault))
         .expect("last rename");
     assert_eq!(values(&vault)["new"]["KEY"], "fresh");
     assert!(!values(&vault).contains_key("nexus_browser"));
@@ -61,21 +61,21 @@ fn recovery_rejects_substitution_and_invalid_edits_before_vault_changes() {
     let mut modified = server("Nexus");
     modified.enabled = false;
     for rows in [
-        original.clone(),
+        vec![server("Nexus"), server("Nexus")],
         vec![modified],
         vec![server("nexus_app")],
         vec![server("bad name")],
         vec![server("Nexus"), server("Docs"), server("docs")],
     ] {
         assert!(
-            file.update_with_rollback(|s| save(s, rows.clone(), &Values::new(), &vault))
+            file.update_with_rollback(|s| edit(s, rows.clone(), &Values::new(), &vault))
                 .is_err()
         );
         assert!(file.update(|s| apply(s, rows)).is_err());
     }
     let given = serde_json::from_str(r#"{"Nexus":{"KEY":"changed"}}"#).unwrap();
     assert!(
-        file.update_with_rollback(|s| save(s, vec![server("Nexus")], &given, &vault))
+        file.update_with_rollback(|s| edit(s, vec![server("Nexus")], &given, &vault))
             .is_err()
     );
     assert_eq!(values(&vault), before);
@@ -85,7 +85,7 @@ fn recovery_rejects_substitution_and_invalid_edits_before_vault_changes() {
 #[test]
 fn last_rename_cannot_revive_a_stale_target() {
     let (file, vault) = fixture("stale-target");
-    file.update_with_rollback(|s| save(s, vec![server("new"), server("Docs")], &Values::new(), &vault))
+    file.update_with_rollback(|s| edit(s, vec![server("new"), server("Docs")], &Values::new(), &vault))
         .unwrap();
     assert!(!values(&vault).contains_key("new"));
 }
@@ -95,7 +95,7 @@ fn failed_settings_save_restores_the_original_vault() {
     let (file, vault) = fixture("failed-persist");
     let before = vault.get(VAULT_ACCOUNT);
     let result = file.update_with_rollback(|settings| {
-        let change = save(settings, vec![server("Docs")], &Values::new(), &vault)?;
+        let change = edit(settings, vec![server("Docs")], &Values::new(), &vault)?;
         assert_ne!(vault.get(VAULT_ACCOUNT), before);
         // A directory at the destination makes the final rename fail on every platform.
         std::fs::rename(file.path(), file.path().with_extension("saved")).unwrap();
@@ -112,7 +112,7 @@ fn failed_settings_save_removes_new_vault_entry() {
     let vault = Vault::Memory(Default::default());
     let given = serde_json::from_str(r#"{"Docs":{"KEY":"fresh"}}"#).unwrap();
     let result = file.update_with_rollback(|settings| {
-        let change = save(settings, vec![server("Docs")], &given, &vault)?;
+        let change = edit(settings, vec![server("Docs")], &given, &vault)?;
         std::fs::create_dir_all(file.path()).unwrap();
         Ok(change)
     });
@@ -127,7 +127,7 @@ fn failed_settings_save_reports_rollback_failure() {
     let vault = Vault::File(path.clone());
     let given = serde_json::from_str(r#"{"Docs":{"KEY":"fresh"}}"#).unwrap();
     let result = file.update_with_rollback(|settings| {
-        let change = save(settings, vec![server("Docs")], &given, &vault)?;
+        let change = edit(settings, vec![server("Docs")], &given, &vault)?;
         std::fs::create_dir_all(file.path()).unwrap();
         std::fs::rename(&path, path.with_extension("saved")).unwrap();
         std::fs::create_dir(&path).unwrap();
@@ -136,4 +136,80 @@ fn failed_settings_save_reports_rollback_failure() {
     let error = result.unwrap_err();
     assert!(error.contains("Could not save the settings"), "{error}");
     assert!(error.contains("Could not restore MCP credentials"), "{error}");
+}
+
+fn edit<'a>(
+    settings: &mut settings::Settings,
+    updated: Vec<McpServer>,
+    given: &Values,
+    vault: &'a Vault,
+) -> Result<(Values, impl FnOnce() -> Result<(), String> + use<'a>), String> {
+    let expected = settings.mcp_servers.clone();
+    save(settings, Change::Edit { expected, updated }, given, vault)
+}
+
+#[test]
+fn concurrent_edit_cannot_prune_a_new_server_or_its_secret() {
+    let file = TempFile::new("concurrent-edit");
+    let vault = Vault::Memory(Default::default());
+    let original = settings::load(file.path()).mcp_servers;
+    let mut updated = original.clone();
+    updated.push(server("editor"));
+    let given = serde_json::from_str(r#"{"other":{"KEY":"concurrent"}}"#).unwrap();
+    file.update_with_rollback(|s| save(s, Change::Append(vec![server("other")]), &given, &vault))
+        .unwrap();
+    let result = file.update_with_rollback(|s| {
+        save(
+            s,
+            Change::Edit {
+                expected: original,
+                updated,
+            },
+            &Values::new(),
+            &vault,
+        )
+    });
+    assert!(result.is_err());
+    assert_eq!(settings::load(file.path()).mcp_servers, [server("other")]);
+    assert_eq!(values(&vault)["other"]["KEY"], "concurrent");
+}
+
+#[test]
+fn concurrent_append_preserves_catalog_and_batch_additions() {
+    let file = TempFile::new("concurrent-append");
+    let vault = Vault::Memory(Default::default());
+    let single = vec![server("catalog")];
+    let batch = vec![server("first"), server("second")];
+    let given = serde_json::from_str(r#"{"catalog":{"KEY":"fresh"}}"#).unwrap();
+    file.update_with_rollback(|s| save(s, Change::Append(single), &given, &vault))
+        .unwrap();
+    file.update_with_rollback(|s| save(s, Change::Append(batch), &Values::new(), &vault))
+        .unwrap();
+    assert_eq!(
+        settings::load(file.path()).mcp_servers,
+        [server("catalog"), server("first"), server("second")]
+    );
+    assert_eq!(values(&vault)["catalog"]["KEY"], "fresh");
+    let conflict = vec![server("CATALOG")];
+    assert!(
+        file.update_with_rollback(|s| save(s, Change::Append(conflict), &Values::new(), &vault))
+            .is_err()
+    );
+    assert_eq!(values(&vault)["catalog"]["KEY"], "fresh");
+}
+
+#[test]
+fn unrelated_append_and_edit_preserve_legacy_rows() {
+    let (file, vault) = fixture("unrelated-edit");
+    let mut rows = settings::load(file.path()).mcp_servers;
+    rows.push(server("valid"));
+    file.update_with_rollback(|s| save(s, Change::Append(vec![server("valid")]), &Values::new(), &vault))
+        .expect("append");
+    rows[2].enabled = false;
+    file.update_with_rollback(|s| edit(s, rows.clone(), &Values::new(), &vault))
+        .expect("edit");
+    assert_eq!(settings::load(file.path()).mcp_servers, rows);
+    assert_eq!(values(&vault)["Nexus"]["KEY"], "one");
+    assert_eq!(values(&vault)["nexus_browser"]["KEY"], "two");
+    assert_eq!(values(&vault)["Docs"]["KEY"], "keep");
 }

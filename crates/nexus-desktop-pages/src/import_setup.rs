@@ -4,7 +4,7 @@
 //!
 //! - Skills: `POST /v1/skills`, one per skill.
 //! - Instructions: the picked files appended to the person's instructions (`PUT /v1/agent-instructions`).
-//! - MCP servers: added to Settings' list as the MCP servers page saves it (`mcp::save_list`), with no values.
+//! - MCP servers: appended to Settings (`mcp::save_list`), with no values.
 //! - Publish: `POST /v1/profile/items`, a setup of one skill. The button shows only when `GET /v1/profile/items`
 //!   answered, so a Gateway without the catalog shows none.
 //! - Add from a link: a catalog item opened from `nexus://install/…`, saved the same way (`import_setup_install.rs`).
@@ -400,11 +400,7 @@ pub(crate) async fn save(
         let names: Vec<String> = plan.mcp_servers.iter().map(|server| server.name.clone()).collect();
         let servers = plan.mcp_servers;
         let written = executor
-            .spawn(async move {
-                let mut all = crate::desktop_settings::load().mcp_servers;
-                all.extend(servers.into_iter().map(server));
-                crate::mcp::save_list(all)
-            })
+            .spawn(async move { crate::mcp::save_list(servers.into_iter().map(server).collect()) })
             .await;
         match written {
             Ok(()) => outcome.servers = names,

@@ -230,7 +230,7 @@ fn with_server(servers: &[McpServer], index: Option<usize>, server: McpServer) -
     servers
 }
 
-/// Only unchanged reserved rows can remain, and each save must remove at least one conflict.
+/// Keep exact legacy rows during unrelated changes. Each persisted row can match only once.
 fn apply(settings: &mut Settings, servers: Vec<McpServer>) -> Result<Vec<McpServer>, String> {
     use nexus_workbench::mcp_servers::CustomName;
 
@@ -249,33 +249,50 @@ fn apply(settings: &mut Settings, servers: Vec<McpServer>) -> Result<Vec<McpServ
             valid.push(server.clone());
         }
     }
-    if conflicts.is_empty() {
-        nexus_desktop_mcp::mcp::check(&servers)?;
-    } else {
-        nexus_desktop_mcp::mcp::check(&valid)?;
-    }
+    nexus_desktop_mcp::mcp::check(&valid)?;
     Ok(std::mem::replace(&mut settings.mcp_servers, servers))
 }
 
-/// Save the list and the values typed now (the Nexus app's `wb_mcp_servers_set`): checked, then the keychain entry,
-/// then the file. Answers the rows as saved.
-fn write(servers: Vec<McpServer>, given: Values) -> Result<Vec<Row>, String> {
+enum Change {
+    Edit {
+        expected: Vec<McpServer>,
+        updated: Vec<McpServer>,
+    },
+    Append(Vec<McpServer>),
+}
+
+impl Change {
+    fn resolve(self, current: &[McpServer]) -> Result<Vec<McpServer>, String> {
+        match self {
+            Self::Edit { expected, updated } if current == expected => Ok(updated),
+            Self::Edit { .. } => Err("MCP servers changed. Reopen Settings before editing them.".into()),
+            Self::Append(added) => {
+                let mut all = current.to_vec();
+                all.extend(added);
+                Ok(all)
+            }
+        }
+    }
+}
+
+fn write(change: Change, given: Values) -> Result<Vec<Row>, String> {
     if !crate::desktop_settings::writable() {
         return Err(crate::desktop_settings::READ_ONLY.into());
     }
     let vault = crate::keychain::vault();
     let (settings, kept) =
-        crate::desktop_settings::update_with_rollback(|settings| save(settings, servers, &given, &vault))?;
+        crate::desktop_settings::update_with_rollback(|settings| save(settings, change, &given, &vault))?;
     Ok(rows(settings.mcp_servers, &kept))
 }
 
 fn save<'a>(
     settings: &mut Settings,
-    servers: Vec<McpServer>,
+    change: Change,
     given: &Values,
     vault: &'a nexus_desktop_core::secrets::Vault,
 ) -> Result<(Values, impl FnOnce() -> Result<(), String> + use<'a>), String> {
     // The settings lock covers validation, vault access and the file write.
+    let servers = change.resolve(&settings.mcp_servers)?;
     let previous = apply(settings, servers)?;
     for name in given.keys() {
         nexus_workbench::mcp_servers::CustomName::parse(name)?;
@@ -315,20 +332,13 @@ fn save<'a>(
     Ok((kept, rollback))
 }
 
-/// Save `servers` as the whole list, keeping every saved value (Bring your setup, `import_setup.rs`).
+/// Append reviewed names under the settings lock. A concurrent name clash fails validation.
 pub(crate) fn save_list(servers: Vec<McpServer>) -> Result<(), String> {
-    write(servers, Values::new()).map(|_| ())
+    write(Change::Append(servers), Values::new()).map(|_| ())
 }
 
-/// Add `server` at the end of the list with the values typed for it (an MCP item from an install link). Refuses a
-/// name the list already has, whatever its case: the install view offers a free name first.
 pub(crate) fn add_one(server: McpServer, given: Values) -> Result<(), String> {
-    let mut servers = crate::desktop_settings::load().mcp_servers;
-    if servers.iter().any(|s| s.name.eq_ignore_ascii_case(&server.name)) {
-        return Err(format!("Nexus already has a server named {}.", server.name));
-    }
-    servers.push(server);
-    write(servers, given).map(|_| ())
+    write(Change::Append(vec![server]), given).map(|_| ())
 }
 
 /// The open editor: `index` None for a new server.
@@ -460,9 +470,13 @@ impl McpPage {
         self.saving = true;
         self.error = None;
         let saved = self.ctx.settings_saved.clone();
+        let change = Change::Edit {
+            expected: self.current(),
+            updated: servers,
+        };
         off_thread(
             cx,
-            move || write(servers, given),
+            move || write(change, given),
             move |this, written, cx| {
                 this.saving = false;
                 this.confirm_remove = None;
