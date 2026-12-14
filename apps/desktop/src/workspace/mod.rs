@@ -21,6 +21,7 @@ mod assistant_title;
 mod backdrop;
 mod backdrop_live;
 mod blocked_models;
+mod bulk_delete;
 mod chat_attachments;
 mod chat_choices;
 mod chat_column;
@@ -40,6 +41,7 @@ mod cloud_default;
 #[path = "cloud_default_view_tests.rs"]
 mod cloud_default_view_tests;
 mod cloud_memory;
+mod cloud_questions;
 #[cfg(test)]
 #[path = "cloud_stale_tests.rs"]
 mod cloud_stale_tests;
@@ -121,6 +123,7 @@ pub(crate) mod browser_detach;
 mod code_session;
 #[cfg(test)]
 mod code_start_tests;
+mod code_stop;
 mod code_title;
 mod code_view;
 pub(crate) mod commands_detach;
@@ -224,6 +227,7 @@ mod artifact_switcher;
 mod dispatch;
 #[cfg(test)]
 mod dispatch_tests;
+pub(crate) mod folder_setup_run;
 mod notice_host;
 mod open_chat;
 mod opencode_rows;
@@ -260,6 +264,8 @@ mod picker_navigation;
 mod place_links;
 mod plans_off;
 mod project_clone_here;
+mod project_clone_here_folder;
+mod project_clone_here_setup;
 #[cfg(test)]
 mod project_clone_here_tests;
 mod project_delete;
@@ -347,6 +353,7 @@ mod side_chat_status;
 mod side_pane;
 mod sidebar;
 mod sidebar_awake;
+mod sidebar_bots;
 mod sidebar_budget;
 mod sidebar_edge_cue;
 mod sidebar_filter;
@@ -565,6 +572,8 @@ enum View {
     Page(crate::pages::PageId),
     /// A Code session's pull request page (`pull_view.rs`).
     Pull(Entity<crate::pages::pull_request::PullRequestPage>),
+    /// A bot's page, from its sidebar row (`NEXUS_UI_BOTS`).
+    Bot(Entity<crate::pages::bots::BotPage>),
 }
 
 /// The same resolver used by settings navigation also determines account links' action labels.
@@ -872,7 +881,7 @@ impl Workspace {
         let library_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search titles and people"));
         let projects_mode = cx.new(|_| crate::models::projects_mode::ProjectsMode::default());
         let org = cx.new(|_| org_scope::OrgScope::default());
-        // The organization's bots, only behind their switch (`models/bots.rs`).
+        // The organization's bots, only with `NEXUS_UI_BOTS` on (`models/bots.rs`); `sync_bots` decides per sign-in.
         let bots = crate::services::config::bots_enabled().then(|| cx.new(|_| crate::models::bots::Bots::default()));
         let composer = composer::ComposerFrame::new(
             &cx.entity(),
@@ -3479,6 +3488,7 @@ impl Workspace {
             }
             View::Models => self.render_models(palette, cx).into_any_element(),
             View::Pull(page) => div().size_full().child(page.clone()).into_any_element(),
+            View::Bot(page) => div().size_full().child(page.clone()).into_any_element(),
             View::Page(_) => match &self.native_page {
                 // The Assistant's views, under the strip that moves between them; the thread without it (`assistant.rs`).
                 Some((id, view)) if self.assistant_strip(*id) => self.render_assistant(*id, view.clone(), palette, cx),
