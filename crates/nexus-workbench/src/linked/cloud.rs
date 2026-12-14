@@ -21,6 +21,7 @@ use crate::{Workbench, now_ms, title_of};
 pub mod history;
 mod ops;
 pub mod placement;
+pub mod words;
 
 pub use placement::{Location, Placement};
 
@@ -131,7 +132,15 @@ impl CloudSessions for GatewaySessions {
         let client = self.client.clone();
         Box::pin(async move {
             let body = serde_json::to_value(&start).unwrap_or(Value::Null);
-            Ok(sessions::start(&client, body, &start.idempotency_key, &[]).await?)
+            sessions::start(&client, body, &start.idempotency_key, &[])
+                .await
+                .map_err(|error| {
+                    let mut refusal = CloudRefusal::from(error);
+                    if refusal.status != 0 {
+                        refusal.message = words::start_refusal(refusal.status, refusal.code.as_deref()).into();
+                    }
+                    refusal
+                })
         })
     }
 

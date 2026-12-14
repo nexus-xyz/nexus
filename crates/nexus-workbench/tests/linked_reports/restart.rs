@@ -374,7 +374,7 @@ async fn moving_a_parent_keeps_result_resume_armed() {
 async fn lowering_permissions_keeps_a_stopped_descendant_armed() {
     use nexus_workbench::event::PermissionMode;
 
-    let s = setup_all_agents(
+    let s = setup(
         "lower-keeps-result-resume",
         Limits {
             max_depth: Some(2),

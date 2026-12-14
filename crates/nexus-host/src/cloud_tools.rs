@@ -12,6 +12,10 @@
 //! For agents that read the machine's `mcp.json`, a server named `nexus` there wins. Inside
 //! a native session the server also gets the session's fence, so its connector writes are the lease's: Codex passes a
 //! stdio server only the variables it names.
+//!
+//! The server also has the shared memory tools on the read-only copy of the person's notes that the app sends with a
+//! new session (`host_memory`, [`CloudHost::memory_copy`]). `recall` reads the copy at each call, since the app may
+//! reach the machine after the agent starts; `remember`, `edit` and `forget` say that cloud sessions can't save notes.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,9 +24,18 @@ use nexus_workbench::app_socket::Launchables;
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::mcp_servers::{self, McpServer, SessionMcp};
 
+/// What a cloud machine's host gives its agents' built-in server.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CloudHost {
+    /// This binary, which serves the server (`--mcp`).
+    pub program: PathBuf,
+    /// The read-only copy of the person's notes (`crate::files::Paths::memory_copy`).
+    pub memory_copy: PathBuf,
+}
+
 #[derive(Clone)]
 pub(crate) struct Source {
-    pub(crate) program: PathBuf,
+    pub(crate) host: CloudHost,
     pub(crate) launcher: Option<Arc<crate::app_relay::AppRelay>>,
 }
 
@@ -36,14 +49,15 @@ pub struct CloudTools {
     pub session: SessionMcp,
 }
 
-/// The built-in server for `agent` on the cloud machine whose host is `program`, signed in to `gateway` with `token`.
-/// `taken` are the server names the machine's `mcp.json` already gives the agent; `fence` is the native session's fence
-/// (empty outside one). OpenCode receives the built-in server through its session launcher.
+/// The built-in server for `agent` in session `thread` on the cloud machine `host`, signed in to `gateway` with
+/// `token`. `taken` are the server names the machine's `mcp.json` already gives the agent; `fence` is the native
+/// session's fence (empty outside one). OpenCode receives the built-in server through its session launcher.
 #[expect(clippy::too_many_arguments, reason = "each argument is a launch input")]
 pub fn launch(
     agent: SessionAgent,
-    program: &Path,
+    host: &CloudHost,
     host_dir: &Path,
+    thread: &str,
     gateway: &str,
     token: &str,
     taken: &[String],
@@ -74,17 +88,18 @@ pub fn launch(
             plugin: None,
         })
         .collect::<Vec<_>>();
-    let Some((mut server, mut values)) = mcp_servers::builtin(&named, &program.to_string_lossy(), gateway, token)
+    let Some((mut server, mut values)) = mcp_servers::builtin(&named, &host.program.to_string_lossy(), gateway, token)
     else {
         return CloudTools::default();
     };
     crate::mcp::with_redaction(&mut server, &mut values, host_dir);
     mcp_servers::with_fence(&mut server, &mut values, fence);
+    mcp_servers::with_memory_copy(&mut server, &mut values, agent, thread, &host.memory_copy);
     let servers = std::slice::from_ref(&server);
     if let Some(session) = mcp_servers::session(agent, servers, &values) {
         let session = match grant(session.launchable.clone()) {
             Some((address, credential)) => {
-                mcp_servers::session_entries(&program.to_string_lossy(), &address, &credential, &session)
+                mcp_servers::session_entries(&host.program.to_string_lossy(), &address, &credential, &session)
                     .with_app_servers(mcp_servers::AppServers {
                         nexus: true,
                         ..mcp_servers::AppServers::default()

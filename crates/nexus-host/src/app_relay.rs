@@ -14,12 +14,11 @@
 //! They get the session's browser server too (`nexus_browser`), on the same socket with a credential of its own. Its
 //! calls carry no `tools`; the app runs them on the session's browser tabs, with the rules of its own agents.
 //!
-//! A built-in server on the agent's tools key makes its own connector link, and asks the socket for it
-//! ([`AGENT_LINK_TOOLS`]) only when Gateway refuses the tools key that link. The service then makes it with its own key
-//! and answers only the link, without the app ([`AppRelay::make_links_with`]).
-//!
 //! A credential works only while the service is signed in to the same organization as the same person, as on the
 //! app's own socket. When a run ends, the app hears it ([`RUN_ENDED_EVENT`]) and closes the run's card and files.
+//!
+//! The service's `do_app_action` hands an agent's window command to the app the same way ([`AppRelay::window`],
+//! [`WINDOW_EVENT`]): with no app connected, no window takes it, and the agent hears `ui_unavailable`.
 
 use std::collections::HashMap;
 use std::io::Write as _;
@@ -29,15 +28,15 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
 use std::time::Duration;
 
+use nexus_workbench::app_actions::{WindowCall, window};
 use nexus_workbench::app_socket::{
-    self, AppLinks, CALL_EVENT, Checked, Grant, Grants, Launchables, LinkSend, RUN_ENDED_EVENT, Relayed, read_request,
-    relayed,
+    self, CALL_EVENT, Checked, Grant, Grants, Launchables, RUN_ENDED_EVENT, Relayed, WINDOW_EVENT, WindowRelayed,
+    read_request, relayed,
 };
 use nexus_workbench::app_tools::SECRET_TTL;
 use nexus_workbench::event::SessionAgent;
-use nexus_workbench::mcp_servers::{
-    self, AGENT_LINK_TOOLS, BROWSER, BROWSER_WAIT, Handed, REPLY_WAIT, SECRET_TOOLS, SECRET_WAIT,
-};
+use nexus_workbench::linked::OrchError;
+use nexus_workbench::mcp_servers::{self, BROWSER, BROWSER_WAIT, Handed, REPLY_WAIT, SECRET_TOOLS, SECRET_WAIT};
 use nexus_workbench::secret_files;
 use serde_json::{Value, json};
 
@@ -98,8 +97,6 @@ pub struct AppRelay {
     /// whose app writes them on its own computer.
     secret_files: std::sync::OnceLock<PathBuf>,
     written: Mutex<Vec<(String, PathBuf)>>,
-    /// The runs' connector links, made with the service's own key.
-    links: AppLinks,
 }
 
 impl AppRelay {
@@ -118,7 +115,6 @@ impl AppRelay {
             current,
             secret_files: std::sync::OnceLock::new(),
             written: Mutex::default(),
-            links: AppLinks::default(),
         });
         let weak: Weak<AppRelay> = Arc::downgrade(&relay);
         std::thread::Builder::new()
@@ -172,12 +168,6 @@ impl AppRelay {
         lock(&self.grants).end_run(run);
     }
 
-    /// Makes the runs' connector links with `send`, the service's own key, for a built-in server on the agent's tools key
-    /// that Gateway refused the link ([`mcp_servers::with_app_links`]).
-    pub fn make_links_with(&self, send: LinkSend) {
-        self.links.make_with(send);
-    }
-
     /// On a person's own server: `request_secret`'s files go in `base` (see [`AppRelay::secret_files`]).
     pub fn write_secrets_in(&self, base: PathBuf) {
         let _ = std::fs::remove_dir_all(&base);
@@ -192,7 +182,6 @@ impl AppRelay {
             }
             of != run
         });
-        self.links.end_run(run);
         if lock(&self.grants).end_run(run) {
             self.hub.push(RUN_ENDED_EVENT, &json!({ "run": run }));
         }
@@ -213,7 +202,6 @@ impl AppRelay {
             return;
         }
         lock(&self.grants).clear();
-        self.links.clear();
         // Wake the accept loop so it sees the flag.
         let _ = TcpStream::connect(self.address);
     }
@@ -226,10 +214,6 @@ impl AppRelay {
         let checked = lock(&self.grants).check(&input, &scope, &sign_in);
         let reply = match checked {
             Checked::Answered(reply) => reply,
-            // The connector link is the service's to make: the app is not asked.
-            Checked::Call(grant) if input["tools"] == AGENT_LINK_TOOLS => {
-                self.links.answer(&grant.run, &input["message"])
-            }
             Checked::Call(grant) => self.ask(grant, &input),
         };
         writeln!(stream, "{reply}").map_err(|error| error.to_string())
@@ -267,6 +251,27 @@ impl AppRelay {
             Ok(reply) => self.deliver(&thread, &run, reply),
             Err(_) => relayed(message, Err("it took too long".into())),
         }
+    }
+
+    /// Passes an agent's window command to the app ([`WINDOW_EVENT`]) and waits for the window's answer. The service's
+    /// `do_app_action` asks it after its checks; nothing on the socket reaches it. With no app connected, or no answer
+    /// in time, no window took it: `ui_unavailable`.
+    pub fn window(&self, call: WindowCall, scope: &str) -> Result<Value, OrchError> {
+        if self.hub.clients() == 0 {
+            return Err(window::unavailable());
+        }
+        let relayed = WindowRelayed {
+            id: self.next.fetch_add(1, Ordering::SeqCst),
+            scope: scope.to_string(),
+            call,
+        };
+        let (waiter, answer) = mpsc::channel();
+        lock(&self.waiting).insert(relayed.id, waiter);
+        self.hub.push(WINDOW_EVENT, &relayed.payload());
+        // The app waits up to `WAIT` for its window; a little longer here, so its own answer wins.
+        let reply = answer.recv_timeout(relayed.call.command.wait() + Duration::from_secs(5));
+        lock(&self.waiting).remove(&relayed.id);
+        reply.map_or_else(|_| Err(window::unavailable()), window::from_reply)
     }
 
     /// The app's answer as the agent gets it. A `request_secret` value the app handed back is written to a file here
@@ -414,11 +419,6 @@ impl AppTools {
             }
             let credential = relay.grant(thread, scope, run, &sign_in);
             mcp_servers::with_app_tools(&mut server, &mut own, &address, &credential);
-            // On the agent's tools key, the server makes its own connector link; when Gateway refuses the tools key that,
-            // the socket makes it with the service's key.
-            if tools_key.is_some() {
-                mcp_servers::with_app_links(&mut server, &mut own);
-            }
             if mcp_servers::launcher_strips_fence(agent) {
                 mcp_servers::with_fence(&mut server, &mut own, fence);
             }
@@ -571,6 +571,77 @@ mod tests {
             .answered(&call.reply(json!({"jsonrpc": "2.0", "id": 5, "result": {"ok": true}})))
             .expect("answered");
         assert_eq!(caller.join().expect("caller")["result"]["ok"], true);
+    }
+
+    fn read_call(caller: &str) -> WindowCall {
+        WindowCall {
+            caller: caller.into(),
+            command: nexus_workbench::app_actions::WindowCommand::Read,
+        }
+    }
+
+    #[test]
+    fn a_window_command_with_no_app_connected_is_ui_unavailable_at_once() {
+        let relay = AppRelay::bind(Hub::new(), signed_in("gw|acme", "me")).expect("bind");
+        let started = std::time::Instant::now();
+        let refused = relay.window(read_call("t1"), "gw|acme").expect_err("no app");
+        assert_eq!(refused.code, nexus_workbench::linked::OrchCode::UiUnavailable);
+        assert!(started.elapsed() < Duration::from_secs(1), "it does not wait");
+    }
+
+    #[test]
+    fn a_window_command_goes_to_the_app_and_the_windows_answer_comes_back() {
+        let hub = Hub::new();
+        let mut pushes = hub.subscribe();
+        let relay = AppRelay::bind(hub, signed_in("gw|acme", "me")).expect("bind");
+        let asking = relay.clone();
+        let caller = std::thread::spawn(move || asking.window(read_call("t1"), "gw|acme"));
+        let push: Value = serde_json::from_str(&pushes.blocking_recv().expect("the push")).expect("json");
+        assert_eq!(push["event"], WINDOW_EVENT);
+        let relayed = WindowRelayed::from_payload(&push["payload"]).expect("a window command");
+        assert_eq!(
+            (relayed.scope.as_str(), relayed.call.clone()),
+            ("gw|acme", read_call("t1"))
+        );
+        relay
+            .answered(&relayed.reply(&Ok(json!({"view": {"kind": "inbox"}}))))
+            .expect("answered");
+        assert_eq!(
+            caller.join().expect("caller").expect("done"),
+            json!({"view": {"kind": "inbox"}})
+        );
+        // The window's refusal comes back as it is.
+        let asking = relay.clone();
+        let caller = std::thread::spawn(move || asking.window(read_call("t1"), "gw|acme"));
+        let push: Value = serde_json::from_str(&pushes.blocking_recv().expect("the push")).expect("json");
+        let relayed = WindowRelayed::from_payload(&push["payload"]).expect("a window command");
+        relay
+            .answered(&relayed.reply(&Err(window::unavailable())))
+            .expect("answered");
+        let refused = caller.join().expect("caller").expect_err("refused");
+        assert_eq!(refused.code, nexus_workbench::linked::OrchCode::UiUnavailable);
+    }
+
+    /// A call on the socket never becomes a window command, whatever its `tools` says: only the service's own
+    /// `do_app_action`, after its checks, sends one.
+    #[test]
+    fn no_call_on_the_socket_becomes_a_window_command() {
+        let hub = Hub::new();
+        let mut pushes = hub.subscribe();
+        let relay = AppRelay::bind(hub, signed_in("gw|acme", "me")).expect("bind");
+        let token = relay.grant("t1", "gw|acme", "ns_1", "me");
+        let address = relay.address();
+        let request = json!({"token": token, "tools": "window", "message": {"jsonrpc": "2.0", "id": 5,
+            "caller": "t1", "command": "read"}});
+        let caller = std::thread::spawn(move || app_socket::relay(&address, &request, REPLY_WAIT));
+        let push: Value = serde_json::from_str(&pushes.blocking_recv().expect("the push")).expect("json");
+        assert_eq!(
+            push["event"], CALL_EVENT,
+            "an ordinary call, which the app refuses as unknown tools"
+        );
+        let call = Relayed::from_payload(&push["payload"]).expect("a relayed call");
+        relay.answered(&call.reply(json!({"id": 5}))).expect("answered");
+        caller.join().expect("caller").expect("a reply");
     }
 
     #[test]
@@ -773,24 +844,13 @@ mod tests {
         );
     }
 
-    /// On the agent's tools key the built-in server never gets the sign-in: it runs on the tools key and asks the socket
-    /// for its connector link, which the service makes with its own key and the app is never asked; the run's end
-    /// deletes it.
+    /// On the agent's tools key the built-in server never gets the sign-in: it runs on the tools key, which makes its own
+    /// connector link, and the socket makes none.
     #[test]
-    fn on_the_tools_key_the_service_makes_the_built_in_servers_link() {
-        use nexus_workbench::mcp_servers::{APP_LINKS_VAR, TOKEN_VAR};
+    fn on_the_tools_key_the_built_in_server_never_gets_the_sign_in() {
+        use nexus_workbench::mcp_servers::TOKEN_VAR;
 
-        let hub = Hub::new();
-        let mut pushes = hub.subscribe();
-        let relay = AppRelay::bind(hub, signed_in_as("nx_tok")).expect("bind");
-        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
-        relay.make_links_with({
-            let seen = seen.clone();
-            Arc::new(move |method, path, _| {
-                lock(&seen).push(format!("{method} {path}"));
-                Ok(json!({"id": "agl_1", "token": "nxo_link"}))
-            })
-        });
+        let relay = AppRelay::bind(Hub::new(), signed_in_as("nx_tok")).expect("bind");
         let tools = AppTools::new("/opt/Nexus/nexus-desktop".into(), relay.clone());
         let Launched { env, .. } = tools.launch(
             SessionAgent::Claude,
@@ -806,23 +866,12 @@ mod tests {
         let launch_token = env_value(&env, APP_TOKEN_VAR).expect("a launch credential");
         let nexus = ask_launch(&relay, &launch_token, "nexus");
         assert_eq!(nexus["result"]["env"][TOKEN_VAR], "nxa_tools", "{nexus}");
-        assert_eq!(nexus["result"]["env"][APP_LINKS_VAR], "1", "{nexus}");
+        assert!(nexus["result"]["env"].get("NEXUS_MCP_APP_LINKS").is_none(), "{nexus}");
         assert!(!nexus.to_string().contains("nx_tok"), "{nexus}");
-        let credential = nexus["result"]["env"][APP_TOKEN_VAR]
-            .as_str()
-            .expect("a tool credential");
-        let link = nexus_workbench::mcp_bridge::link_from_app(&relay.address(), credential, "Nexus server session")
-            .expect("the link");
-        assert_eq!(link, json!({"id": "agl_1", "token": "nxo_link"}));
-        assert!(pushes.try_recv().is_err(), "the app was asked");
-        relay.end_run("ns_1");
-        let until = std::time::Instant::now() + Duration::from_secs(5);
-        while lock(&seen).len() < 2 && std::time::Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(*lock(&seen), ["POST /v1/agent-links", "DELETE /v1/agent-links/agl_1"]);
+        // The socket still serves the run's other tools.
+        assert!(nexus["result"]["env"][APP_TOKEN_VAR].is_string(), "{nexus}");
 
-        // Without the tools key, the sign-in as before, and no link from the socket.
+        // Without the tools key, the sign-in as before.
         let Launched { env, .. } = tools.launch(
             SessionAgent::Claude,
             "t1",
@@ -837,7 +886,6 @@ mod tests {
         let launch_token = env_value(&env, APP_TOKEN_VAR).expect("a launch credential");
         let nexus = ask_launch(&relay, &launch_token, "nexus");
         assert_eq!(nexus["result"]["env"][TOKEN_VAR], "nx_tok", "{nexus}");
-        assert!(nexus["result"]["env"].get(APP_LINKS_VAR).is_none(), "{nexus}");
     }
 
     fn handed(servers: Value, values: Value) -> Handed {

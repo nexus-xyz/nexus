@@ -403,12 +403,21 @@ impl Workbench {
         admitted: Option<AdmittedExecution>,
     ) {
         let wb = self.clone();
-        tokio::spawn(async move {
+        // The start's timing goes on in the spawned task: its line is written once the first message reached the agent.
+        let timing = crate::start_timing::current();
+        let send = async move {
             if let Err(text) = wb
                 .send_creation_message(&thread_id, &text, images, &context, admitted.as_ref())
                 .await
             {
+                crate::start_timing::failed();
                 let _ = wb.append(&thread_id, WbEvent::Error { text, detail: None });
+            }
+        };
+        tokio::spawn(async move {
+            match timing {
+                Some(timing) => timing.scope(send).await,
+                None => send.await,
             }
         });
     }

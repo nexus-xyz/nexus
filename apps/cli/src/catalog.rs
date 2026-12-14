@@ -776,6 +776,19 @@ pub const ROUTINE_COMMANDS: Rows = &[
     ("delete <id>", "Delete a routine and its schedule"),
 ];
 
+/// Under `nexus instructions`.
+pub const INSTRUCTION_COMMANDS: Rows = &[
+    (
+        "show [--project <id>]",
+        "Your instructions, or a project's, as new agent sessions get them",
+    ),
+    (
+        "set [--project <id>] (--file <path> | --text <text> | -)",
+        "Save your instructions, or a project's (project admins); - reads standard input. At most 64 KiB",
+    ),
+    ("clear [--project <id>]", "Remove your instructions, or a project's"),
+];
+
 pub const APP_COMMANDS: Rows = &[
     (
         "deploy [dir] [--name N] [--framework F]",
@@ -1087,6 +1100,10 @@ pub fn help_groups() -> Vec<HelpGroup> {
             (
                 "sessions [list|show|wait|start|send|stop]",
                 "Code sessions in Nexus for desktop, from scripts and other agents (turn on Outside access in the app)",
+            ),
+            (
+                "app [find|do]",
+                "The Nexus app's actions, as agents in Nexus run them: archive, pin, rename or snooze sessions, fold projects, change settings",
             ),
             (
                 "mcp",
@@ -2918,6 +2935,24 @@ pub fn command_catalog(version: &str) -> Value {
         }),
         command(Literal {
             flags: Some(vec![]),
+            after: vec![(
+                "subcommands",
+                subcommands(merge_rows("instructions", INSTRUCTION_COMMANDS)),
+            )],
+            ..lit(
+                "instructions",
+                "nexus instructions <command> [options]",
+                "Instructions: yours, and a project's, that Nexus gives every cloud agent session it starts for you. Yours go into the agent's own instructions file; a project's into CLAUDE.md and AGENTS.md beside its repositories",
+                &[
+                    "nexus instructions show",
+                    "nexus instructions set --file ~/my-instructions.md",
+                    "nexus instructions set --project prj_… --text 'Run the tests before you push.'",
+                    "nexus instructions clear",
+                ],
+            )
+        }),
+        command(Literal {
+            flags: Some(vec![]),
             after: vec![("subcommands", subcommands(merge_rows("apps", APP_COMMANDS)))],
             ..lit(
                 "apps",
@@ -3107,6 +3142,23 @@ pub fn command_catalog(version: &str) -> Value {
                 "nexus sessions show <id>",
                 "nexus sessions wait <id>",
                 "nexus sessions mcp --name \"Claude Code\"",
+            ],
+        )
+    }));
+    commands.push(command(Literal {
+        after: vec![(
+            "subcommands",
+            subcommands(merge_rows("app", crate::app_actions::APP_COMMANDS)),
+        )],
+        ..lit(
+            "app",
+            "nexus app [find|do] [--json]",
+            "Find and run the Nexus app's actions from a script, as agents in Nexus do: archive, pin, rename or snooze sessions, pin or fold projects, open or change settings. Through Outside access, like nexus sessions: find needs read access, do needs act unless the action only reads. A change shows an Undo notice in the app that names the nexus CLI.",
+            &[
+                "nexus app find archive",
+                "nexus app do session.archive '{\"session_ids\": [\"t_1\"]}'",
+                "nexus app do side_pane.toggle",
+                "nexus app do app.undo '{\"token\": \"u_…\"}'",
             ],
         )
     }));

@@ -270,6 +270,7 @@ mod tests {
                 text: text.into(),
                 images: Vec::new(),
                 from: None,
+                inbox_ids: vec![],
             },
         )
     }

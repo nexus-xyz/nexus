@@ -244,6 +244,13 @@ const COMPUTER_SECTIONS: &[SettingsSection] = &[
 ];
 const SUBSCRIPTIONS_SECTIONS: &[SettingsSection] = &[S::Page(PageId::Agents)];
 const INTEGRATIONS_SECTIONS: &[SettingsSection] = &[S::Page(PageId::Connectors), S::Page(PageId::Mcp)];
+/// Skills, and the instructions every cloud agent session gets: what Nexus gives an agent besides tools. Bring your
+/// setup imports both, and MCP servers, from Claude Code, Cursor and Codex.
+const SKILLS_SECTIONS: &[SettingsSection] = &[
+    S::Page(PageId::Skills),
+    S::Page(PageId::Instructions),
+    S::Page(PageId::ImportSetup),
+];
 
 impl Dest {
     /// Every destination, in the nav's order.
@@ -601,7 +608,7 @@ impl Dest {
             Dest::Design => &[S::Page(PageId::DesignSystems)],
             Dest::Billing => &[S::Page(PageId::Billing)],
             Dest::Usage | Dest::Budgets => &[S::Page(PageId::Usage)],
-            Dest::Skills => &[S::Page(PageId::Skills)],
+            Dest::Skills => SKILLS_SECTIONS,
             Dest::Assistant => &[S::Assistant],
             Dest::Developer | Dest::Slack => &[],
         }
@@ -1068,6 +1075,30 @@ impl Dest {
                     S::Page(PageId::Mcp),
                 ),
             ],
+            Dest::Skills => vec![
+                field(
+                    "Instructions",
+                    "What every cloud agent session Nexus starts for you reads first.",
+                    "instructions",
+                    &["claude.md", "agents.md", "system prompt", "personal instructions"],
+                    S::Page(PageId::Instructions),
+                ),
+                field(
+                    "Bring your setup",
+                    "Import skills, instructions and MCP servers from Claude Code, Cursor and Codex.",
+                    "import-setup",
+                    &[
+                        "import",
+                        "claude code",
+                        "cursor",
+                        "codex",
+                        "migrate",
+                        "switch",
+                        "cursorrules",
+                    ],
+                    S::Page(PageId::ImportSetup),
+                ),
+            ],
             Dest::General => {
                 let general = S::Page(PageId::General);
                 vec![
@@ -1517,6 +1548,20 @@ pub(super) fn nav(visibility: &Visibility) -> Vec<(Group, Vec<Dest>)> {
 mod tests {
     use super::*;
 
+    /// Settings › Privacy labels its account links with the same resolver the Settings navigation uses, through the
+    /// hook `main` installs (`pages::install_settings_resolver`).
+    #[test]
+    fn account_link_labels_follow_the_same_native_resolver_as_navigation() {
+        crate::pages::install_settings_resolver(crate::workspace::settings_path_is_native);
+        for path in crate::pages::admin_account_link_paths() {
+            assert!(resolve(path).is_some(), "{path} must open its native settings page");
+            assert!(
+                crate::pages::settings_path_is_native(path),
+                "{path} must use the native navigation row"
+            );
+        }
+    }
+
     /// Rows this build draws that the Nexus app's nav does not list as its own entries.
     fn only_here(dest: Dest) -> bool {
         matches!(
@@ -1622,6 +1667,7 @@ mod tests {
         "commit-co-author",
         "watch-notice-limit",
         "minimal-composer",
+        "import-setup",
     ];
 
     #[test]

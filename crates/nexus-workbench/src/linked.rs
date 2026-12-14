@@ -6,16 +6,19 @@
 //! tests/linked_results.rs and tests/linked_halts.rs cover each scenario.
 
 mod caller_trust;
+pub(crate) mod child_interrupt;
 pub mod cloud;
 pub mod cross_project;
 pub mod halts;
 pub(crate) use halts::is_refusal as is_halt_refusal;
 pub mod handoff;
+pub mod inbox;
 mod list_projects;
 pub mod local_child;
 pub mod merge;
 pub mod merged;
 pub mod messages;
+pub(crate) use messages::MessageTiming;
 pub mod outbox;
 mod reports;
 mod result_resume;
@@ -198,14 +201,13 @@ impl Default for Subsessions {
 }
 
 /// One switch per agent in [`SessionAgent::ALL`]: whether an agent may start, schedule or hand off to a session of it.
-/// Every agent is on by default except Antigravity, because of Google's terms on third-party orchestration. An array,
-/// so [`Subsessions`] stays `Copy`.
+/// Every agent is on by default. The array keeps [`Subsessions`] `Copy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubsessionAgents([bool; SessionAgent::ALL.len()]);
 
 impl Default for SubsessionAgents {
     fn default() -> SubsessionAgents {
-        SubsessionAgents(SessionAgent::ALL.map(|agent| agent != SessionAgent::Antigravity))
+        Self::all()
     }
 }
 
@@ -275,8 +277,21 @@ pub enum OrchCode {
     Halted,
     /// The target is busy and cannot take a mid-turn steer.
     Busy,
+    /// Too many of the caller's messages, or of all messages, wait in the target's inbox (`linked::inbox`).
+    InboxFull,
     /// The app could not do it (its store failed, say): not the caller's doing.
     Failed,
+    /// An app action named a session or project that is not the person's in the signed-in organization.
+    NotOwned,
+    /// `do_app_action` named no action in the catalog.
+    UnknownAction,
+    /// The person declined an app action that asked first (a Confirm-tier one).
+    Declined,
+    /// A window action found no Nexus window open to run in.
+    UiUnavailable,
+    /// An app action would change a setting that managed policy holds on this computer: the person cannot change it
+    /// either.
+    PolicyLocked,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -402,12 +417,13 @@ fn refuse<T>(code: OrchCode, message: impl Into<String>) -> Result<T, OrchError>
     Err(OrchError::new(code, message))
 }
 
-/// The route a subsession of `agent` runs on: its parent's, except that an agent Gateway has no route for
-/// (`billing.gateway` is None, as for Antigravity) runs on the person's own sign-in to that agent.
+/// The built-in agent always uses Gateway. Coding agents inherit the parent's route, except those
+/// without a Gateway route, which use their own sign-in.
 pub(crate) fn child_via(agent: SessionAgent, parent: Via) -> Via {
     match agent.coding() {
+        None => Via::Nexus,
         Some(coding) if coding.entry().billing.gateway.is_none() => Via::Subscription,
-        _ => parent,
+        Some(_) => parent,
     }
 }
 
@@ -600,8 +616,8 @@ impl Workbench {
     /// higher than that project's default mode. It may start subsessions of its own, up to the depth limit, which
     /// counts from the tree's root across projects.
     ///
-    /// The child has the parent's organization and route (the person's own sign-in for an agent Gateway has no route
-    /// for, [`child_via`]), the parent's account when it runs the same agent (else that agent's account chosen in Settings), and the
+    /// The child keeps the parent's organization. Its route follows [`child_via`].
+    /// It keeps the parent's account for the same agent, else that agent's account chosen in Settings, and the
     /// asked mode and effort brought under its parent's and every ancestor's.
     /// With `key`, a retry returns the child the first call started.
     pub async fn start_child(&self, parent_id: &str, child: StartChild) -> Result<ThreadSummary, OrchError> {
@@ -1058,6 +1074,7 @@ impl Workbench {
                 waits_on: vec![],
                 pending_results: 0,
                 start_choices: vec![],
+                action_requests: vec![],
                 halt: None,
                 crew_paused: false,
                 crew_tripped: false,
@@ -1279,6 +1296,7 @@ impl Workbench {
                     text: prompt.into(),
                     images,
                     from,
+                    inbox_ids: vec![],
                 },
             )?;
         }
@@ -1316,7 +1334,7 @@ impl Workbench {
         record.summary.status.busy()
             || self.live(&record.summary.id).is_some_and(|live| {
                 let state = live.state();
-                !state.done && (!state.turns.is_empty() || !state.pending.is_empty() || state.book.agents_running())
+                !state.done && (!state.turns.is_empty() || !state.pending.is_empty() || state.agents_running())
             })
     }
 
@@ -1395,6 +1413,11 @@ impl Workbench {
             eprintln!("nexus-workbench: {}: {error}", record.summary.id);
             Vec::new()
         });
+        // The halts kept their inboxes waiting (`linked::inbox`). This session's own inbox waits for the person's
+        // turn to end: a pump now would race that turn's start.
+        for id in cleared.iter().filter(|id| **id != record.summary.id) {
+            self.poke_inbox(id);
+        }
         let unpaused = match self.ancestors(record) {
             Ok(ancestors) if ancestors.is_empty() => {
                 let mut trees = self.trees();
@@ -1718,6 +1741,11 @@ mod tests {
             (OrchCode::Halted, "halted"),
             (OrchCode::Busy, "busy"),
             (OrchCode::Failed, "failed"),
+            (OrchCode::NotOwned, "not_owned"),
+            (OrchCode::UnknownAction, "unknown_action"),
+            (OrchCode::Declined, "declined"),
+            (OrchCode::UiUnavailable, "ui_unavailable"),
+            (OrchCode::PolicyLocked, "policy_locked"),
         ] {
             assert_eq!(serde_json::to_value(code).ok(), Some(serde_json::json!(wire)));
         }
@@ -1855,29 +1883,36 @@ mod tests {
     /// own sign-in, even under a parent on Gateway.
     #[test]
     fn an_agent_without_a_gateway_route_runs_on_the_persons_own_sign_in() {
-        let plan_only = plan_only_labels(SubsessionAgents::all());
+        let defaults = SubsessionAgents::default();
+        let plan_only = plan_only_labels(defaults);
         assert!(plan_only.contains(&"Antigravity"), "{plan_only:?}");
         assert!(!plan_only.contains(&"Claude Code") && !plan_only.contains(&"Nexus"));
-        assert!(!plan_only_labels(SubsessionAgents::default()).contains(&"Antigravity"));
+        assert!(!plan_only_labels(defaults.with(SessionAgent::Antigravity, false)).contains(&"Antigravity"));
         for parent in [Via::Nexus, Via::Subscription] {
             assert_eq!(child_via(SessionAgent::Antigravity, parent), Via::Subscription);
-            for agent in [SessionAgent::Claude, SessionAgent::Codex, SessionAgent::Nexus] {
+            for agent in [SessionAgent::Claude, SessionAgent::Codex] {
                 assert_eq!(child_via(agent, parent), parent, "{agent:?}");
             }
         }
     }
 
-    /// Every agent but Antigravity is on by default, and each switch turns one agent only.
     #[test]
-    fn subsession_agents_are_on_but_antigravity_until_switched() {
-        let default = SubsessionAgents::default();
-        for agent in SessionAgent::ALL {
-            assert_eq!(default.allows(agent), agent != SessionAgent::Antigravity, "{agent:?}");
-            assert!(SubsessionAgents::all().allows(agent));
+    fn the_builtin_agent_uses_gateway_under_either_parent_route() {
+        for parent in [Via::Nexus, Via::Subscription] {
+            assert_eq!(child_via(SessionAgent::Nexus, parent), Via::Nexus);
         }
-        let agy_on = default.with(SessionAgent::Antigravity, true);
-        assert_eq!(agy_on, SubsessionAgents::all());
-        let codex_off = default.with(SessionAgent::Codex, false);
-        assert!(!codex_off.allows(SessionAgent::Codex) && codex_off.allows(SessionAgent::Claude));
+    }
+
+    #[test]
+    fn subsession_agents_default_to_on_and_switch_individually() {
+        let defaults = SubsessionAgents::default();
+        for agent in SessionAgent::ALL {
+            assert!(defaults.allows(agent), "{agent:?}");
+            let switched_off = defaults.with(agent, false);
+            for other in SessionAgent::ALL {
+                assert_eq!(switched_off.allows(other), other != agent, "{agent:?}, {other:?}");
+            }
+            assert_eq!(switched_off.with(agent, true), defaults);
+        }
     }
 }

@@ -4,6 +4,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod inbox;
+pub use inbox::{InboxRelation, InboxStatus};
+
 /// The agent a session runs: a coding agent ([`nexus_agents::Agent`], [`SessionAgent::coding`]) or Nexus's own agent,
 /// which only sessions have. Its id ([`SessionAgent::as_str`]) is its serde value, on the wire and in stored rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -370,6 +373,21 @@ impl Worktree {
         }
         self.pull_request = Some(url.to_string());
     }
+
+    /// Takes `url` off the session's pull requests. The latest becomes the last one left. Whether it had `url`.
+    pub fn remove_pull(&mut self, url: &str) -> bool {
+        if !self.pulls().contains(&url) {
+            return false;
+        }
+        if self.pull_requests.is_empty()
+            && let Some(older) = self.pull_request.take()
+        {
+            self.pull_requests.push(older);
+        }
+        self.pull_requests.retain(|known| known != url);
+        self.pull_request = self.pull_requests.last().cloned();
+        true
+    }
 }
 
 impl ThreadSummary {
@@ -401,6 +419,18 @@ impl ThreadSummary {
             None => {
                 self.pull_requests.retain(|known| known != url);
                 self.pull_requests.push(url.to_string());
+            }
+        }
+    }
+
+    /// Takes `url` off the session's pull requests: its worktree's, else its own. Whether it had `url`.
+    pub fn remove_pull(&mut self, url: &str) -> bool {
+        match self.worktree.as_mut() {
+            Some(worktree) => worktree.remove_pull(url),
+            None => {
+                let before = self.pull_requests.len();
+                self.pull_requests.retain(|known| known != url);
+                self.pull_requests.len() < before
             }
         }
     }
@@ -525,6 +555,10 @@ pub struct ThreadSummary {
     /// Unanswered session-start choices. Live only; a restart never starts pending work.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub start_choices: Vec<crate::session_choice::StartChoice>,
+    /// Its agent's app actions that wait for the person's answer on a card (Confirm-tier, `app_actions::confirm`).
+    /// Live only; a restart drops them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub action_requests: Vec<crate::app_actions::ActionRequest>,
     /// Why it may run no automatic turn (`ThreadRecord::halt`): `person`, `parent` or `fault`. Absent: none. Filled
     /// from the row when the summary is read; never stored from this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -586,6 +620,7 @@ pub struct LiveFields {
     pub waits_on: Vec<String>,
     pub pending_results: u32,
     pub start_choices: Vec<crate::session_choice::StartChoice>,
+    pub action_requests: Vec<crate::app_actions::ActionRequest>,
     pub crew_paused: bool,
     pub crew_tripped: bool,
     pub crew_spend_trip: Option<SpendTrip>,
@@ -618,6 +653,7 @@ impl ThreadSummary {
             waits_on: self.waits_on.clone(),
             pending_results: self.pending_results,
             start_choices: self.start_choices.clone(),
+            action_requests: self.action_requests.clone(),
             crew_paused: self.crew_paused,
             crew_tripped: self.crew_tripped,
             crew_spend_trip: self.crew_spend_trip,
@@ -637,6 +673,7 @@ impl ThreadSummary {
         self.waits_on = live.waits_on.clone();
         self.pending_results = live.pending_results;
         self.start_choices = live.start_choices.clone();
+        self.action_requests = live.action_requests.clone();
         self.crew_paused = live.crew_paused;
         self.crew_tripped = live.crew_tripped;
         self.crew_spend_trip = live.crew_spend_trip;
@@ -646,7 +683,7 @@ impl ThreadSummary {
         self.wake = live.wake.clone();
         self.at_depth_limit = live.at_depth_limit;
         self.opencode_mcp_reads = live.opencode_mcp_reads;
-        if !self.start_choices.is_empty() {
+        if !self.start_choices.is_empty() || !self.action_requests.is_empty() {
             self.status = ThreadStatus::Approval;
         }
     }
@@ -970,6 +1007,34 @@ pub enum WbEvent {
         /// Who wrote it, when not the person (a linked session). Messages saved before linked sessions read as none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<Sender>,
+        /// The inbox messages this row carries to the agent (`InboxSent::inbox_id`), in order. A surface shows those
+        /// messages' own blocks, not this row. Empty for any other row.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        inbox_ids: Vec<i64>,
+    },
+    /// Another session's message entered this session's inbox (`linked::inbox`). It is not a `User` row: the agent
+    /// gets it later, inside a framed `User` row that names it in `inbox_ids`. `at`: when the inbox took it.
+    InboxSent {
+        inbox_id: i64,
+        from: Sender,
+        relation: InboxRelation,
+        text: String,
+        at: i64,
+    },
+    /// The sender rewrote inbox message `inbox_id` while it waited: the agent gets `text`.
+    InboxEdited {
+        inbox_id: i64,
+        text: String,
+    },
+    /// Inbox message `inbox_id` changed state. `reason` says why it was cancelled or expired (`sender`,
+    /// `target_archived`, `ttl`). `delivered_seq`: the `User` row that carried it, once delivered.
+    InboxState {
+        inbox_id: i64,
+        state: InboxStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delivered_seq: Option<i64>,
     },
     Session {
         nexus_session_id: Option<String>,
@@ -994,6 +1059,13 @@ pub enum WbEvent {
         agent: SessionAgent,
         mode: PermissionMode,
         text: String,
+    },
+    /// A watched terminal exit started this turn.
+    WatchTurn {
+        turn_id: String,
+        /// The end before the turn whose work the watch continues.
+        #[serde(default)]
+        chain_after: i64,
     },
     TurnStart {
         turn_id: String,
@@ -1138,6 +1210,11 @@ pub enum WbEvent {
     /// The person sent a queued message into the turn under way rather than after it ("Send now").
     QueueSteer {
         seq: i64,
+    },
+    /// A queued message waits for an outstanding notice, or is released when its turn starts.
+    QueueNoticeHold {
+        seq: i64,
+        held: bool,
     },
     /// The agent read the person's message `seq` (its `User` event): it said so when it took the message into its
     /// conversation (`Out::Taken`). A message without one was not confirmed: an older log, or one the agent never got.
@@ -1787,6 +1864,7 @@ mod tests {
                 thread_id: "t_lead".into(),
                 title: "Lead".into(),
             }),
+            inbox_ids: vec![],
         };
         assert_eq!(
             serde_json::to_value(&event).ok(),

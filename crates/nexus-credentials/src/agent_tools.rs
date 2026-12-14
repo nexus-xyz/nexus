@@ -1,6 +1,7 @@
 //! Gateway mints this token for Nexus's own agent and the built-in tools, when it offers one
-//! (`POST /v1/agents/tools-token`). It reaches only the tool routes Gateway lists: pages, design systems,
-//! connector reads, who it is, the organization's settings, and model calls on no session.
+//! (`POST /v1/agents/tools-token`). It names the cloud session the request names, or no session. It reaches only
+//! the tool routes Gateway lists: pages, design systems, connector reads, who it is, the organization's settings, and
+//! model calls on no session.
 //! Nexus's own agent uses it in `NEXUS_API_KEY`. On a cloud machine, the built-in `nexus` MCP server and the agent's
 //! `nexus` CLI use it too. Otherwise they use the machine key, or Desktop's sign-in for Nexus's own agent.
 

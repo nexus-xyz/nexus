@@ -94,9 +94,7 @@ impl Commands {
 /// Whether `name` is one of [`TERMINAL_TOOLS`], as an agent names an MCP tool: bare, `mcp__nexus_app__terminal_read`
 /// (Claude Code) or `nexus_app.terminal_read`.
 fn is_terminal_tool(name: &str) -> bool {
-    let bare = name.rsplit(['.', '/']).next().unwrap_or(name);
-    let bare = bare.rsplit("__").next().unwrap_or(bare);
-    TERMINAL_TOOLS.contains(&bare)
+    crate::orchestra::logged_app_tool(name).is_some_and(|tool| TERMINAL_TOOLS.contains(&tool))
 }
 
 /// The URLs a shared-terminal result shows its command created: `terminal_read`'s `{"terminal": {"command"}, "output"}`,

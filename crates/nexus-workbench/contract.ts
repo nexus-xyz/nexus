@@ -759,6 +759,8 @@ export interface ThreadSummary {
   pendingResults?: number;
   /** A choice before a linked session or its worktree exists. Absent from older hosts. */
   startChoices?: SessionStartChoice[];
+  /** Its agent's app actions that wait for the person's answer on a card (`wb_app_action_answer`). Never stored. Absent: none. */
+  actionRequests?: AppActionRequest[];
   /** Why it runs no automatic turn: the person stopped it, or a session above it; "fault": a value this core can't read. Only a person message clears it. Absent: none. */
   halt?: "person" | "parent" | "fault" | null;
   /** Its tree reached a limit (automatic turns, empty waits or spend) since the person last wrote to its root. Never stored. */
@@ -771,6 +773,13 @@ export interface ThreadSummary {
   inBackground?: boolean;
   /** It is at the deepest level linked sessions go: its agent gets no tools, and its orchestration can't be turned on. Never stored. */
   atDepthLimit?: boolean;
+}
+/** A Confirm-tier app action an agent asked to run, such as `session.delete`: its card asks `question`. */
+export interface AppActionRequest {
+  id: string;
+  action: string;
+  question: string;
+  detail: string;
 }
 export type SessionStartPreference = "ask" | "new" | "here";
 export interface SessionStartChoice {
@@ -788,6 +797,30 @@ export interface SessionStartChoice {
 
 /** Who wrote a `user` row other than the person: a linked session (its parent starting or messaging it). */
 export type Sender = { kind: "session"; threadId: string; title: string };
+
+/** Who an inbox message's sender is to its recipient. `notice`: Nexus's bounce about the recipient's own message. */
+export type InboxRelation = "peer" | "parent" | "child" | "notice";
+
+/** Arguments for the message_session tool and its inbox_send replacement. */
+export interface MessageSessionArgs {
+  session_id: string;
+  text: string;
+  /** Cancel a direct local child's active turn and its pending approvals before delivering the message. */
+  interrupt?: boolean;
+}
+
+export interface InboxSendArgs extends MessageSessionArgs {
+  key?: string;
+}
+
+/** The turn cancellation outcome that both inbox tools return. */
+export interface InboxInterruptResult {
+  /** Whether this send requested cancellation of an active turn. */
+  interrupted: boolean;
+}
+
+/** How far an inbox message got. */
+export type InboxStatus = "pending" | "delivered" | "read" | "cancelled" | "expired";
 
 /** The session that handed its work to another (`handoff_session`), as it was when it did. */
 export interface HandoffFrom {
@@ -988,10 +1021,20 @@ export type WbEvent =
    * by a linked session, so readers that take a `user` row as the person's (the timeline's labels, editing a prompt,
    * the queue) skip it or show it as the session's.
    */
-  | { kind: "user"; text: string; images?: WbImage[]; from?: Sender | null }
+  | { kind: "user"; text: string; images?: WbImage[]; from?: Sender | null; inboxIds?: number[] }
+  /**
+   * Another session's message entered this session's inbox. It is not a `user` row: the agent gets it later, inside
+   * a framed `user` row whose `inboxIds` name it. Show it once, as this block, with its latest `inboxState`.
+   */
+  | { kind: "inboxSent"; inboxId: number; from: Sender; relation: InboxRelation; text: string; at: number }
+  /** The sender rewrote a waiting inbox message: the agent gets `text`. */
+  | { kind: "inboxEdited"; inboxId: number; text: string }
+  /** An inbox message changed state. `reason`: why it was cancelled or expired. `deliveredSeq`: the `user` row that carried it. */
+  | { kind: "inboxState"; inboxId: number; state: InboxStatus; reason?: string; deliveredSeq?: number }
   /** A run of the agent process began: its Nexus session, Claude's own session id, the model it resolved. */
   | { kind: "session"; nexusSessionId: string | null; nativeId: string | null; model: string | null; via: Via; resumed: boolean }
   | { kind: "turnStart"; turnId: string }
+  | { kind: "watchTurn"; turnId: string; chainAfter: number }
   | { kind: "text"; id: string; text: string; parent: string | null }
   | { kind: "thinking"; id: string; text: string; parent: string | null }
   /** A tool call. `parent` is the tool call of the sub-agent (Task) that made it, if any. */
@@ -1082,6 +1125,7 @@ export type WbEvent =
   | { kind: "queueMove"; seq: number; before: number | null }
   /** The person sent the queued message `seq` into the running turn ("Send now"): it no longer waits for a turn. */
   | { kind: "queueSteer"; seq: number }
+  | { kind: "queueNoticeHold"; seq: number; held: boolean }
   /**
    * The agent read the message `seq` (its `user` event): it said so as it took the message in (Claude Code's echo, a
    * Codex `userMessage` item). A message without one was not confirmed: an older log, or one the agent never got.
@@ -1424,6 +1468,10 @@ export interface Commands {
   wb_check_failed: { args: { threadId: string; name: string; url: string | null }; result: null };
   /** The pull request watch found the branch's pull request: the session saves its link, when it has none. */
   wb_link_pull_request: { args: { threadId: string; url: string }; result: ThreadSummary | null };
+  /** The session's agent attached pull requests (`attach_pull_requests`): each is saved once, the last as the latest. */
+  wb_attach_pull_requests: { args: { threadId: string; urls: string[] }; result: ThreadSummary };
+  /** The session's agent detached pull requests (`detach_pull_requests`): each is taken off the session. */
+  wb_detach_pull_requests: { args: { threadId: string; urls: string[] }; result: ThreadSummary };
   /** A voice call held in the session ended: its end-of-call card goes in the session's log as a `voiceCall` event. */
   wb_voice_call: { args: { threadId: string; call: VoiceCall }; result: null };
   /** An approved purchase in the session's browser reached its confirmation: its receipt goes in the log. */
@@ -1621,6 +1669,28 @@ export interface Commands {
   wb_session_start_preference: { args: { projectId: string }; result: SessionStartPreference };
   wb_session_start_preference_set: { args: { projectId: string; preference: SessionStartPreference }; result: SessionStartPreference };
   wb_session_start_answer: { args: { threadId: string; requestId: string; choice: "new" | "here"; remember: boolean }; result: null };
+  /**
+   * The person's Undo on an agent's app action (`wb:app_action`): replays the change's undo steps once. Refused when
+   * the undo is gone (used, expired after 30 minutes, or Nexus restarted).
+   */
+  wb_app_action_undo: { args: { token: string }; result: { undone: { id: string; result: unknown }[] } };
+  /**
+   * The person's answer to an agent's request (`actionRequests`): approve runs the action, decline refuses it with
+   * the code `declined`. The agent hears either as a message. Refused when the request no longer waits.
+   */
+  wb_app_action_answer: {
+    args: { threadId: string; requestId: string; approve: boolean };
+    result: { status: "done"; result: unknown } | { status: "declined" };
+  };
+  /**
+   * An app action for an outside client the person granted access (`nexus app do`): `client` is its name, which the
+   * person's notice shows. The person's ownership rules apply; a window action goes to the window focused last; an
+   * action that asks the person first is refused. `app.undo` takes any change's token, as the notice's Undo does.
+   */
+  wb_app_action: {
+    args: { client: string; id: string; args?: unknown };
+    result: { status: "done"; result: unknown; undo?: string };
+  };
   wb_approve: {
     /** Claude uses question text and joined labels. Codex uses question IDs and answer arrays. */
     args: { threadId: string; requestId: string; decision: Decision; message: string | null; suggestion: number | null; answers: Record<string, string | string[]> | null };
@@ -1708,6 +1778,12 @@ export interface Commands {
       settled?: boolean;
       /** The session's unique name, or "" to clear it. Refused when invalid or another session's. Claude Code takes it at its next start. */
       name?: string;
+      /**
+       * The plan account picked for this session (ThreadSummary.account), or "" for the agent's own login. The running
+       * agent keeps its account until its turn ends; the next turn starts on the pick. Refused for an agent that keeps
+       * one account per session (Codex), a session not started yet, and an account no longer on this computer.
+       */
+      account?: string;
     };
     result: ThreadSummary;
   };
@@ -1765,6 +1841,18 @@ export interface Events {
   /** The open secret requests, all of them, after each change. */
   "wb:secrets": SecretRequest[];
   "wb:browser-requests": BrowserRequest[];
+  /** An agent changed the app through an app action: one window shows `text`, with Undo when `undo` is given. */
+  "wb:app_action": AppActionNotice;
+}
+
+/** What an agent's app action did, naming its session: "“Clean up” archived 2 sessions." */
+export interface AppActionNotice {
+  threadId: string;
+  /** The action's id, such as `session.archive`. */
+  action: string;
+  text: string;
+  /** The token `wb_app_action_undo` takes. Absent: the change has no undo. */
+  undo?: string;
 }
 
 /** A mode's name and what it does; `agents`: where an agent does it differently (Codex's Auto), what it does there. */

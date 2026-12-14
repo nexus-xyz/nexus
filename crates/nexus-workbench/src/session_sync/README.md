@@ -3,7 +3,7 @@
 Use this guide to connect the desktop or a headless host to encrypted session storage.
 The runner engine lives in `../session_sync.rs`.
 The default `Host::session_sync` returns `None`, so a host that does not opt in syncs nothing.
-The desktop opts in by default (`apps/desktop/src/code_run.rs`).
+The desktop opts in by default (`crates/nexus-desktop-sessions/src/code_run.rs`).
 The managed `AllowLocalCache` policy, the sign-in, the device key and device trust still gate it.
 
 ## Adapter boundary

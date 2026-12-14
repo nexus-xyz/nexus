@@ -50,6 +50,7 @@ static APP_HTTP: crate::acp::AppHttp = crate::acp::AppHttp {
 };
 
 pub(crate) const ACP_PROFILE: Profile = Profile {
+    steering: crate::acp::Steering::Extension,
     name: Cow::Borrowed("OpenCode"),
     sign_in: None,
     subscription_auth: None,
@@ -58,7 +59,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     sign_in_help: Cow::Borrowed("Configure a provider with `opencode auth login` in a terminal"),
     gateway_provider: Some("nexus"),
     app_http: Some(&APP_HTTP),
-    meta: |_, _, _| json!({}),
+    meta: |_, _, _, _| json!({}),
     modes: Some(ModeMapping {
         native: agent_of,
         observed: |id| match id {
@@ -85,6 +86,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     tool_presentation: None,
     mcp_tool_name: Some(opencode_mcp::tool_name),
     mcp_tool_output: Some(opencode_mcp::tool_output),
+    tool_session_failure: None,
     wait_for_tool_kind: false,
     mcp_result_wrapper: Some("execute"),
     own_turn_quiet: Duration::from_secs(30),
@@ -236,7 +238,7 @@ impl Harness for Opencode {
             cursor_starts_turn: false,
             local_only: false,
             deny_reason_as_message: false,
-            steers_mid_turn: false,
+            steers_mid_turn: ACP_PROFILE.steering.supports_steering(),
         }
     }
 
@@ -440,7 +442,7 @@ impl Harness for Opencode {
     }
 
     fn instructions(&self) -> Instructions {
-        Instructions::SessionTools(super::ToolNames::Bare)
+        Instructions::SessionFile(super::ToolNames::Bare)
     }
 
     fn accounts(&self) -> Option<AccountFolders> {

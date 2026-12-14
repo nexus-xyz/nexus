@@ -52,13 +52,13 @@ mod server_terminal;
 mod tab_motion;
 mod visibility;
 
+pub use crate::ui::actions::ToggleTerminal;
 pub(in crate::workspace) use fix_terminal::FixTerminal;
 
 actions!(
     workspace,
     [
         ToggleSidePane,
-        ToggleTerminal,
         MaximizeTerminal,
         ResetLayout,
         ToggleChatBrowser,
@@ -2406,7 +2406,7 @@ impl Workspace {
                     .is_some_and(|set| self.side.terminal() == Some(set)))
     }
 
-    fn workbench_visible(&self) -> bool {
+    pub(super) fn workbench_visible(&self) -> bool {
         self.side.open && !self.ide_places_workbench_tool()
     }
 

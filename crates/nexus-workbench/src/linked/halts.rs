@@ -98,6 +98,7 @@ impl Workbench {
         if Halt::of(record) == halt {
             return Ok(());
         }
+        // No inbox poke on a clear: only the person's own turn clears a halt here, and its `TurnEnd` runs the pump.
         self.store().set_halt(&record.summary.id, halt.map(Halt::as_str))
     }
 

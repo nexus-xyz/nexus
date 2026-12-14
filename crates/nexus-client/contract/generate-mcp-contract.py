@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read the full public Gateway OpenAPI JSON and print the MCP contract."""
+"""Read the public Gateway OpenAPI JSON and print a client contract subset."""
 
 import argparse
 import json
@@ -90,25 +90,50 @@ def reachable_components(document, paths, schemes):
     return {kind: dict(sorted(group.items())) for kind, group in sorted(result.items())}
 
 
+def cloud_start_refusals(document):
+    paths = {}
+    for path, name in (
+        ("/v1/sessions", "createSession"),
+        ("/v1/cloud/machines", "createCloudMachine"),
+    ):
+        operation = document["paths"][path]["post"]
+        statuses = operation["x-nexus-refusal-codes"]
+        if operation["operationId"] != name or not statuses or not all(statuses.values()):
+            raise ValueError(f"Expected refusal codes for {name}")
+        paths[path] = {
+            "post": {
+                "operationId": name,
+                "x-nexus-refusal-codes": {
+                    status: sorted(codes) for status, codes in sorted(statuses.items())
+                },
+            }
+        }
+    return {"paths": paths}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="full Gateway OpenAPI JSON file")
+    parser.add_argument("--cloud-start-refusals", action="store_true", help="print cloud start refusal codes")
     args = parser.parse_args()
     try:
         document = json.loads(args.source.read_text(encoding="utf-8"))
-        tool_list = Path(__file__).with_name("mcp-tools.json")
-        names = set(json.loads(tool_list.read_text(encoding="utf-8")))
-        paths, schemes = select_paths(document, names)
-        info = document["info"]
-        if not isinstance(info["version"], str) or not info["version"].strip():
-            raise ValueError("The document must record an API version in info.version")
-        subset = {
-            "openapi": document["openapi"],
-            "info": {"title": info["title"], "version": info["version"]},
-            "servers": document["servers"],
-            "paths": paths,
-            "components": reachable_components(document, paths, schemes),
-        }
+        if args.cloud_start_refusals:
+            subset = cloud_start_refusals(document)
+        else:
+            tool_list = Path(__file__).with_name("mcp-tools.json")
+            names = set(json.loads(tool_list.read_text(encoding="utf-8")))
+            paths, schemes = select_paths(document, names)
+            info = document["info"]
+            if not isinstance(info["version"], str) or not info["version"].strip():
+                raise ValueError("The document must record an API version in info.version")
+            subset = {
+                "openapi": document["openapi"],
+                "info": {"title": info["title"], "version": info["version"]},
+                "servers": document["servers"],
+                "paths": paths,
+                "components": reachable_components(document, paths, schemes),
+            }
     except (KeyError, OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
     json.dump(subset, sys.stdout, indent=2, ensure_ascii=False)

@@ -66,8 +66,8 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   `OrgScopeEvent` (`Changed`, `Left`).
 - `src/workspace/overlay.rs`: the one `Option<Overlay>` for menus and dialogs.
 - `src/workspace/org_scope.rs`: the organization shown, and what resets when it changes (`leave_org`).
-- `src/pages/`: native Settings and account pages.
-- `src/side/`: the side pane tools (browser, terminals, files, changes).
+- `crates/nexus-desktop-pages` (`crate::pages` in the app): native Settings and account pages.
+- `crates/nexus-desktop-side` (`crate::side` in the app): the side pane tools (browser, terminals, files, changes).
 - `src/web/`: the embedded browser (CEF).
 - `crates/nexus-desktop-services` (the crate `crate::services` names): code with no views. Config, HTTP, keychain, OS integrations.
   `services/config.rs` reads every `NEXUS_*` setting.
@@ -76,9 +76,13 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   It never calls Gateway, and it cannot import the app.
   It reads and writes the choices it keeps (zoom, theme, language, chat width) through `ui::saved::saved()`.
   The app installs the store behind it (`services/ui_saved.rs`).
-- `src/gateway.rs` and `src/backend.rs`: Gateway calls and the events they send back.
+- `crates/nexus-desktop-gateway` (`crate::gateway` and `crate::backend` in the app): Gateway calls and the events
+  they send back.
+  `AccountGateway` (`account.rs`) is the signed-in account's handle. The app makes it in `workspace/gateway_access.rs`,
+  which also holds `AccountApp`, its calls that need app code.
 - `crates/nexus-client`: the typed Gateway client. Every `/v1/` path is named here.
-- `src/code.rs` and `src/code_run.rs`: Code sessions.
+- `crates/nexus-desktop-sessions`: Code sessions (`code.rs`, `code_run.rs`, `machines.rs`, `cloud.rs` and more).
+  `main.rs` re-exports each module at its old path (`crate::code`, `crate::code_run`, ...).
 - `crates/nexus-desktop-ui/src/motion.rs` and `motion/` next to it: animation helpers (`crate::motion` in the app).
 - `crates/`: the other shared crates, such as `nexus-workbench` and `nexus-host`.
   The `nexus` CLI uses them too.
@@ -90,7 +94,7 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 - Split a file when a new part appears, not by line count.
   Move a large inline `mod tests` to a sibling `*_tests.rs` file.
 - Reuse `motion::` helpers before you write an animation.
-- Reuse `MenuTrigger::menu_trigger` (`workspace/code_dock.rs`) for a menu trigger.
+- Reuse `MenuTrigger::menu_trigger` (`crates/nexus-desktop-ui/src/menu.rs`) for a menu trigger.
 - Search `crates/nexus-desktop-ui/src/format.rs` before you add a formatter (money, token counts, sizes, durations, ages). Each variant there says where it is used; do not add a near copy.
 - Name a Gateway path once, as a fn in `crates/nexus-client`. Do not write a new `"/v1/` literal in the app.
 - Read a `NEXUS_*` setting in one place. Add an accessor in `crates/nexus-desktop-services/src/config.rs`.
@@ -148,7 +152,35 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   these fills shows that text, sharp. A box that floats over the window (a modal, its bar, a popover, a toast) takes
   `palette.menu` or `palette.pop` through `FloatingGround::floating_ground` (`floating_scroll_ground` when it
   scrolls). A strip that covers scrolling content takes `frost::cover`. Never call `.bg(..)` on a floating box. Test
-  it on a frosted palette: `debug_bounds("floating-glass")` finds the glass, as in `workspace/glass.rs`.
+  it on a frosted palette: `debug_bounds("floating-glass")` finds the glass, as in `crates/nexus-desktop-ui/src/glass.rs`.
+- Flex shrinks every child at once. `flex_shrink` factors share the missing room in proportion, so all chips in a
+  row truncate together. GPUI has no shrink order and no container queries. `render` runs before layout, so a view
+  cannot read its own width. To shed items in order, see [When a row runs out of room](#when-a-row-runs-out-of-room).
+
+## When a row runs out of room
+
+A row of chips, a toolbar or a header loses room when the window narrows or a pane opens.
+Decide what the row gives up, and in which order, before you build it.
+`workspace/where_fit.rs` is the reference: the composer's where line sheds the machine's name, then the section's,
+and only then truncates the project.
+
+1. Rank the items by how much the person needs them in this place. Write the order in code, as an enum or a step
+   type such as `where_fit::Step`, and test it.
+2. Shed the lowest rank first, one step at a time. Truncate the most needed text last.
+3. Shed in parts before you remove an item. A name becomes its icon, then the icon moves to an overflow menu.
+4. Drop words, never a capability. An icon keeps its tooltip. An item that leaves the row stays in a menu or panel.
+5. Decide by the room the row has, not by the window's width. A pane or the sidebar changes the row's width with no
+   window resize. A width breakpoint sheds too early for short names and too late for long ones.
+6. Change the layout when shedding is not enough. Below a width, stack the row into two rows or move a group into a
+   menu, as `composer_strip::StripTier::two_rows` does. Take that width from the row's box, not the window.
+7. Keep the items in place. An item that sheds keeps its position, so the eye finds it where it was.
+8. Bring an item back only when its full width plus a slack is free (`where_fit::SLACK`). Without the slack, a row at
+   the edge flickers between two steps.
+
+To measure in GPUI, put a `canvas` layer in the row's flexible spacer. It reads its bounds in prepaint.
+Shape each name that may go with `window.text_system().shape_line(..)` to know what it costs.
+Compute the next step in a plain function with unit tests (`where_fit::next`).
+When the step changes, `cx.defer` a `notify`. The new step draws one frame later, which the slack hides.
 
 ## Check your work
 
@@ -167,4 +199,6 @@ Set `CARGO_PROFILE_DEV_DEBUG=0` to keep debug info off. It fills disks fast.
 Write a test that fails before a bug fix.
 GPUI tests take a `TestAppContext` and run without a display.
 Look at a UI change in the running app before you open the PR.
+On Linux, run your build in a sandbox: [desktop-sandbox](../../.claude/skills/desktop-sandbox/SKILL.md).
+It never touches the person's app, mouse or keyboard, and it takes screenshots.
 If you could not, say so in the PR body.

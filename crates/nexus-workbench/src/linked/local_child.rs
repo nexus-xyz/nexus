@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::cloud::CloudRefusal;
+use super::results::turn_result_text;
 use super::{Link, SPAWNED_BY_AGENT};
 use crate::event::{PermissionMode, SessionAgent, TurnStatus, Via, WbEvent};
 use crate::project_lookup::github_repo;
@@ -92,7 +93,7 @@ pub struct Turn {
     pub seq: i64,
     /// `completed`, `interrupted` or `error`.
     pub status: String,
-    /// The agent's last top-level text in the turn, else the turn's error.
+    /// The failure reason or the agent's last top-level text in the turn.
     pub text: String,
 }
 
@@ -307,7 +308,8 @@ impl Workbench {
             return None;
         };
         let since = ends.get(1).map_or(0, |previous| previous.seq);
-        let text = reader.last_text(thread, since, end.seq).ok().flatten();
+        let text = turn_result_text(*status, error.as_deref(), || reader.last_text(thread, since, end.seq))
+            .unwrap_or_else(|_| error.clone());
         let status = match status {
             TurnStatus::Completed => "completed",
             TurnStatus::Interrupted => "interrupted",
@@ -317,12 +319,7 @@ impl Workbench {
             fencing_token: 0,
             seq: end.seq,
             status: status.into(),
-            text: text
-                .or_else(|| error.clone())
-                .unwrap_or_default()
-                .chars()
-                .take(MAX_TURN_TEXT)
-                .collect(),
+            text: text.unwrap_or_default().chars().take(MAX_TURN_TEXT).collect(),
         })
     }
 

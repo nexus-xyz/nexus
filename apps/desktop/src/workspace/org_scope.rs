@@ -21,6 +21,7 @@ use super::project_page::{PageEvent, ProjectPage, Tab, Target};
 use super::projects_mode::{Cloud, CloudLink};
 use super::{View, Workspace, inbox_view, team_presence};
 use crate::gateway::Account;
+use crate::models::bots::{Bots, BotsGateway};
 use crate::models::gateway_projects::ProjectsGateway;
 use crate::models::projects_mode::{self, ProjectsEvent, ProjectsMode};
 use gpui_kit::*;
@@ -128,16 +129,24 @@ pub(super) struct OrgWindow {
     /// The window's own state for the organization's projects: a name being edited in its row, and the project page
     /// over the main area (`project_ui.rs`).
     pub(super) project_ui: super::project_ui::ProjectUi,
+    /// The organization's bots (`models/bots.rs`), only while `NEXUS_DESKTOP_BOTS=on`. It follows `Changed` and `Left`
+    /// itself (`follow_org`), so `leave_org` does not list it.
+    pub(super) bots: Option<Entity<Bots>>,
 }
 
 impl OrgWindow {
     /// No organization yet. Both models are the window's own, made before the window subscribes to them.
-    pub(super) fn new(entity: Entity<OrgScope>, projects_mode: Entity<ProjectsMode>) -> Self {
+    pub(super) fn new(
+        entity: Entity<OrgScope>,
+        projects_mode: Entity<ProjectsMode>,
+        bots: Option<Entity<Bots>>,
+    ) -> Self {
         Self {
             entity,
             team_presence: Default::default(),
             projects_mode,
             project_ui: Default::default(),
+            bots,
         }
     }
 
@@ -229,8 +238,17 @@ impl Workspace {
                     if let Some(open) = this.overlay.palette() {
                         open.entity.update(cx, |palette, cx| palette.org_changed(cx));
                     }
+                    if let Some(bots) = this.org_scope.bots.clone() {
+                        bots.update(cx, |bots, cx| bots.leave(cx));
+                    }
                 }
-                OrgScopeEvent::Changed { .. } => {}
+                OrgScopeEvent::Changed { to, .. } => {
+                    let gateway = this.account_gateway();
+                    if let (Some(bots), Some(gateway)) = (this.org_scope.bots.clone(), gateway) {
+                        let gateway = Rc::new(gateway) as Rc<dyn BotsGateway>;
+                        bots.update(cx, |bots, cx| bots.enter(to.clone(), gateway, cx));
+                    }
+                }
             }),
         ]
     }
@@ -292,11 +310,15 @@ impl Workspace {
                 ProjectsEvent::Listed => {
                     this.link_project_folders(cx);
                     this.read_linked_for_offer(cx);
+                    super::gateway_project_delete::GatewayDelete::say_left(this, cx);
                 }
+                ProjectsEvent::Deleted(id) => super::gateway_project_delete::GatewayDelete::deleted(this, id, cx),
                 // New project's dialog and Import's sheet were the last account's, or Gateway mode's.
                 ProjectsEvent::Reset => {
                     this.groups.new_project = None;
                     this.groups.import_sheet = None;
+                    this.groups.clone_here = None;
+                    this.groups.gateway_delete = None;
                 }
                 ProjectsEvent::Made(id) => {
                     if this.groups.new_project.take().is_some() {
@@ -549,7 +571,8 @@ impl Workspace {
         let mode = self.org_scope.projects_mode.clone();
         let under = self.view_key(cx);
         let row = row.to_string();
-        let page = cx.new(|cx| ProjectPage::new(row, target, tab, org, person, mode, under, window, cx));
+        let host = cx.entity().downgrade();
+        let page = cx.new(|cx| ProjectPage::new(row, target, tab, org, person, mode, under, host, window, cx));
         let subscription = cx.subscribe_in(&page, window, |this, _, event: &PageEvent, window, cx| match event {
             PageEvent::Closed => this.close_project_page(cx),
             PageEvent::Session { row, prompt } => {

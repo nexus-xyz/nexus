@@ -532,6 +532,10 @@ impl Workspace {
         if !self.navigation_allowed() {
             return;
         }
+        // Enter while a queued message is rewritten in the composer saves the rewrite (`queued_edit.rs`).
+        if self.save_queued_edit(window, cx) {
+            return;
+        }
         self.sync_gateway_chat(window, cx);
         self.sync_draft(window, cx);
         if matches!(self.view, View::Code(_) | View::NewCode) {

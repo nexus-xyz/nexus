@@ -5,6 +5,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_code_view::nav::NavView as _;
 
 use super::{Auth, View, Workspace};
 use crate::code::CodeStore;
@@ -335,7 +336,7 @@ impl Workspace {
         let cloud_session = self
             .cloud_machines
             .iter()
-            .any(|machine| machine.info.session_id.as_deref() == Some(view.id.as_str()));
+            .any(|machine| machine.holds_session(&view.id));
         let mut preview = None;
         match result {
             Some(Ok((Some(read), commands)))

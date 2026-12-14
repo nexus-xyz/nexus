@@ -21,7 +21,7 @@ use nexus_workbench::process::{self, Spawn};
 use nexus_workbench::store::Store;
 use nexus_workbench::{
     Config, Emit, Host, Launch, LaunchRequest, Limits, NewThread, OrchCode, OrchError, ProcessEnd, StartChild,
-    SubsessionAgents, ThreadPatch, Workbench,
+    ThreadPatch, Workbench,
 };
 
 /// The model the host has no list price for.
@@ -62,6 +62,10 @@ pub struct TestHost {
     pub opencode_allow_mcp_reads: AtomicBool,
     pub opencode_mcp_reads_fixed: AtomicBool,
     pub session_mcp: Mutex<nexus_workbench::mcp_servers::SessionMcp>,
+    /// What the host answers when the workbench brings the person's agent context before a launch.
+    pub agent_context_notice: Mutex<Option<String>>,
+    /// The agents the workbench brought agent context for, in order.
+    pub agent_context_calls: Mutex<Vec<SessionAgent>>,
     #[cfg(feature = "grok")]
     pub grok_billing: AtomicBool,
     #[cfg(feature = "grok")]
@@ -95,6 +99,18 @@ impl Host for TestHost {
     }
     fn opencode_mcp_reads_configurable(&self) -> bool {
         !self.opencode_mcp_reads_fixed.load(Ordering::SeqCst)
+    }
+    fn agent_context(&self, agent: SessionAgent) -> BoxFuture<'static, Option<String>> {
+        self.agent_context_calls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(agent);
+        let notice = self
+            .agent_context_notice
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(async move { notice })
     }
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
         let n = {
@@ -266,14 +282,6 @@ pub fn bounded() -> Limits {
 /// A workbench over a git repository with one commit on `main`, making worktrees, with these limits.
 pub fn setup(name: &str, limits: Limits) -> Setup {
     setup_with(name, limits, true, |config| config)
-}
-
-/// [`setup`] with every agent on for subsessions, Antigravity too: it is off by default ([`SubsessionAgents`]).
-pub fn setup_all_agents(name: &str, limits: Limits) -> Setup {
-    setup_with(name, limits, true, |config| Config {
-        subsession_agents: SubsessionAgents::all(),
-        ..config
-    })
 }
 
 pub fn setup_with(name: &str, limits: Limits, repository: bool, config: impl FnOnce(Config) -> Config) -> Setup {
@@ -639,9 +647,14 @@ pub fn reopen(s: &Setup, limits: Limits) -> Workbench {
 
 /// Waits until the turn that took the message `text` ended.
 pub async fn answered(workbench: &Workbench, id: &str, text: &str) -> Vec<StoredEvent> {
+    // Another session's message arrives inside the inbox frame.
+    let framed = format!(">{text}</nexus-message>");
     wait_for(workbench, id, |e| {
         e.iter()
-            .position(|e| matches!(&e.event, WbEvent::User { text: said, .. } if said == text))
+            .position(|e| {
+                matches!(&e.event, WbEvent::User { text: said, inbox_ids, .. }
+                    if said == text || (!inbox_ids.is_empty() && said.contains(&framed)))
+            })
             .is_some_and(|at| e[at..].iter().any(|e| matches!(e.event, WbEvent::TurnEnd { .. })))
     })
     .await

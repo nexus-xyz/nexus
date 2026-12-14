@@ -40,11 +40,21 @@ mod claude_trust;
 #[path = "memory_sharing/storage.rs"]
 mod memory_sharing;
 
+#[path = "startup_memory/storage.rs"]
+mod startup_memory;
+
 #[path = "terminal/storage.rs"]
 mod terminal_history;
 
 #[path = "store/linked_reports.rs"]
 mod linked_reports;
+
+#[path = "store/inbox.rs"]
+mod inbox;
+mod inbox_notes;
+pub(crate) use inbox::{InboxRow, NewInbox};
+pub(crate) use inbox_notes::Note;
+pub use inbox_notes::{InboxKind, InboxNote};
 
 #[path = "linked/cloud/storage.rs"]
 mod cloud_children;
@@ -187,6 +197,11 @@ create table if not exists schedules (
   project_id text not null,
   body text not null,
   token text
+);
+create table if not exists local_bot_runs (
+  run_id text primary key,
+  scope text not null,
+  body text not null
 );
 create table if not exists rewound_linked_results (
   thread_id text primary key,
@@ -771,12 +786,14 @@ impl Store {
         db.execute_batch(hooks::SCHEMA).map_err(sql)?;
         db.execute_batch(claude_trust::SCHEMA).map_err(sql)?;
         db.execute_batch(memory_sharing::SCHEMA).map_err(sql)?;
+        db.execute_batch(startup_memory::SCHEMA).map_err(sql)?;
         db.execute_batch(terminal_history::SCHEMA).map_err(sql)?;
         db.execute_batch(crate::project_links::SCHEMA).map_err(sql)?;
         db.execute_batch(cloud_children::SCHEMA).map_err(sql)?;
         cloud_children::migrate(&db)?;
         db.execute_batch(local_children::SCHEMA).map_err(sql)?;
         local_children::migrate(&db)?;
+        db.execute_batch(inbox::SCHEMA).map_err(sql)?;
         // Files from before a column existed: it joins them empty (effort: the model's default; worktree: none;
         // account: Claude Code's own login; fork_from, seed: not a fork; the links: a session the person started, with
         // orchestration off and no halt; pinned: not pinned; source_thread_id: not a fork; limit_stop: no limit stop;
@@ -821,6 +838,9 @@ impl Store {
             ("projects", "pinned", "integer not null default 0"),
             ("projects", "archived", "integer not null default 0"),
             ("session_sync_threads", "archived_synced", "integer"),
+            // kind: what an inbox row holds (`store::inbox::InboxKind`); detail: what its kind keeps beside the body.
+            ("inbox", "kind", "text not null default 'message'"),
+            ("inbox", "detail", "text"),
         ] {
             let has: bool = db
                 .query_row(
@@ -852,6 +872,7 @@ impl Store {
              end;",
         )
         .map_err(sql)?;
+        db.execute_batch(linked_reports::WATCH_TURNS_INDEX).map_err(sql)?;
         db.execute_batch(NAME_INDEX).map_err(sql)?;
         // Older workbenches could archive an idle-reaped session without clearing its mark.
         db.execute(
@@ -1216,6 +1237,46 @@ impl Store {
         Ok(row.and_then(|(scope, body)| Some((scope, serde_json::from_str(&body).ok()?))))
     }
 
+    /// The local bot runs this app holds in `scope` ([`crate::schedules::local_bots`]), oldest claim first.
+    pub fn held_bot_runs(&self, scope: &str) -> Result<Vec<crate::schedules::local_bots::HeldRun>> {
+        let mut statement = self
+            .db
+            .prepare_cached("select body from local_bot_runs where scope = ?1")
+            .map_err(sql)?;
+        let rows = statement
+            .query_map([scope], |row| row.get::<_, String>(0))
+            .map_err(sql)?;
+        let mut runs: Vec<crate::schedules::local_bots::HeldRun> = rows
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(sql)?
+            .iter()
+            .filter_map(|body| serde_json::from_str(body).ok())
+            .collect();
+        runs.sort_by(|a, b| (a.claimed_at, &a.run_id).cmp(&(b.claimed_at, &b.run_id)));
+        Ok(runs)
+    }
+
+    /// Saves a local bot run this app holds, replacing what was saved for it.
+    pub fn save_held_bot_run(&self, scope: &str, run: &crate::schedules::local_bots::HeldRun) -> Result<()> {
+        let body = serde_json::to_string(run).map_err(sql)?;
+        self.db
+            .execute(
+                "insert into local_bot_runs (run_id, scope, body) values (?1, ?2, ?3)
+                 on conflict (run_id) do update set scope = excluded.scope, body = excluded.body",
+                params![run.run_id, scope, body],
+            )
+            .map_err(sql)?;
+        Ok(())
+    }
+
+    /// Stops holding a local bot run.
+    pub fn forget_held_bot_run(&self, run_id: &str) -> Result<()> {
+        self.db
+            .execute("delete from local_bot_runs where run_id = ?1", [run_id])
+            .map_err(sql)?;
+        Ok(())
+    }
+
     /// Saves the schedule; its webhook token stays as it was.
     pub fn save_schedule(&self, scope: &str, schedule: &Schedule) -> Result<()> {
         let body = serde_json::to_string(schedule).map_err(sql)?;
@@ -1497,6 +1558,7 @@ impl Store {
             .map_err(sql)?;
         tx.execute("delete from events where thread_id = ?1", [id])
             .map_err(sql)?;
+        startup_memory::delete(&tx, id)?;
         tx.execute("delete from threads where id = ?1", [id]).map_err(sql)?;
         tx.commit().map_err(sql)
     }
@@ -1563,6 +1625,7 @@ impl Store {
                 waits_on: vec![],
                 pending_results: 0,
                 start_choices: vec![],
+                action_requests: vec![],
                 // The halt the chips read, from the row (an unknown value reads as "fault").
                 halt: row
                     .get::<_, Option<String>>(30)?
@@ -2311,6 +2374,7 @@ mod tests {
                 waits_on: vec![],
                 pending_results: 0,
                 start_choices: vec![],
+                action_requests: vec![],
                 halt: None,
                 crew_paused: false,
                 crew_tripped: false,
@@ -2361,6 +2425,7 @@ mod tests {
                 thread_id: old.summary.id.clone(),
                 title: old.summary.title.clone(),
             }),
+            inbox_ids: vec![],
         };
         let before_transfer = store.append("child", next.summary.created_at + 1, &message)?;
         store.replace_for_handoff(&old, &next, None)?;
@@ -2617,6 +2682,7 @@ mod tests {
             text: text.into(),
             images: vec![],
             from: None,
+            inbox_ids: vec![],
         };
         let first = store.append("a", 5, &user("hi"))?;
         let second = store.append(
@@ -2839,6 +2905,50 @@ mod tests {
                 "session messages fall back to the full event log: {plan}"
             );
         }
+        for query in [
+            linked_reports::ARMED_PARENTS_WITH_RESULTS,
+            linked_reports::WATCH_CHAIN_AFTER,
+            linked_reports::UNREAD_WATCH_ENDS,
+        ] {
+            let plan = plan(query)?;
+            assert!(
+                plan.contains("SEARCH n USING COVERING INDEX events_watch_turns"),
+                "watch turns fall back to the full event log: {plan}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn armed_parent_discovery_finds_a_completed_watch_after_a_receipt() -> Result<()> {
+        let store = Store::in_memory()?;
+        store.insert_thread(&record("parent", "scope"))?;
+        let mut child = record("child", "scope");
+        child.summary.parent_thread_id = Some("parent".into());
+        child.delivered_seq = 1;
+        store.insert_thread(&child)?;
+        assert!(store.arm_result_resume("parent")?);
+        let reader = store.reader();
+        let end = |id: &str| WbEvent::TurnEnd {
+            turn_id: id.into(),
+            status: crate::event::TurnStatus::Completed,
+            cost_usd: None,
+            duration_ms: 0,
+            error: None,
+            cursor: None,
+        };
+        store.append("child", 1, &end("first"))?;
+        store.append(
+            "child",
+            2,
+            &WbEvent::WatchTurn {
+                turn_id: "watch".into(),
+                chain_after: 0,
+            },
+        )?;
+        assert!(reader.armed_parents_with_results("scope")?.is_empty());
+        store.append("child", 3, &end("watch"))?;
+        assert_eq!(reader.armed_parents_with_results("scope")?, ["parent"]);
         Ok(())
     }
 
@@ -2877,6 +2987,7 @@ mod tests {
                     thread_id: "parent".into(),
                     title: "Parent".into(),
                 }),
+                inbox_ids: vec![],
             },
         )?;
         append_malformed(4)?;
@@ -2903,6 +3014,7 @@ mod tests {
             text: text.into(),
             images: vec![],
             from: None,
+            inbox_ids: vec![],
         }
     }
 
@@ -3075,6 +3187,7 @@ mod tests {
                     name: Some("migration.png".into()),
                 }],
                 from: None,
+                inbox_ids: vec![],
             },
             // A linked session's message is not the person's: search leaves it out.
             WbEvent::User {
@@ -3084,6 +3197,7 @@ mod tests {
                     thread_id: "t_lead".into(),
                     title: "Lead".into(),
                 }),
+                inbox_ids: vec![],
             },
             WbEvent::Notice {
                 text: "migration notice".into(),

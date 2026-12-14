@@ -12,6 +12,7 @@ mod claude;
 mod codex;
 #[cfg(feature = "grok")]
 mod grok;
+pub mod modes;
 mod nexus;
 mod opencode;
 
@@ -114,6 +115,16 @@ pub trait AgentUi: Sync {
     fn signs_in_itself(&self, api_key: bool, name: &str, plan: &str) -> Option<(String, String)>;
     /// What a person runs on the server `ssh` to set it up there. None: a server check does not look for it.
     fn server_setup(&self, ssh: &str) -> Option<ServerSetup>;
+}
+
+/// Which brand mark stands for an agent (its `assets/brands/` slug).
+pub fn agent_maker(agent: SessionAgent) -> &'static str {
+    ui(agent).brand_slug()
+}
+
+/// The agent's name on the cards.
+pub fn agent_name(agent: SessionAgent) -> &'static str {
+    ui(agent).short_name()
 }
 
 /// The agent's [`AgentUi`]. A new session agent does not build here until it names its file.

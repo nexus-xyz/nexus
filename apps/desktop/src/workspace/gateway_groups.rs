@@ -11,6 +11,7 @@
 //! `Workspace::gateway_view` (`org_scope.rs`).
 
 use crate::code::{CodeProject, CodeSession};
+use crate::models::gateway_project_delete::Left;
 use crate::models::gateway_projects::Listed;
 use crate::models::project_import::Inputs;
 use crate::models::project_store::{ProjectSummary, folder_owner, owner_of};
@@ -80,6 +81,16 @@ impl<'a> GatewayGroups<'a> {
             .map(|(owner, _)| owner)
             .filter(|owner| !self.groups.gateway_hidden(&owner.id))
             .map(|owner| owner.id.clone())
+    }
+
+    /// Whether `member` of Gateway project `id`'s group is the project's own copy: a folder the person put in it (its
+    /// set-up dialog, or Import), or a machine started for it. A folder that joined only because it has one of the
+    /// project's repositories is another clone: the group shows its sessions, but the "+" never starts there.
+    pub(super) fn own_copy(&self, member: &CodeProject, id: &str) -> bool {
+        match member.machine.as_deref() {
+            None => self.groups.gateway_link(&member.id) == Some(id),
+            Some(machine) => self.groups.gateway_machine(machine) == Some(id),
+        }
     }
 
     /// The Gateway project of this computer's project `local`, or Gateway project `gateway`, for New session's cloud
@@ -281,13 +292,48 @@ impl<'a> GatewayGroups<'a> {
         }
     }
 
-    /// The local folders linked into a Gateway group, with their folder for the group's first quiet rows.
-    pub(super) fn linked_folders(&self, group: &RepoGroup<'_, &CodeSession>) -> Vec<(String, gpui_kit::SharedString)> {
-        group
-            .members
+    /// The project that left the list (deleted, or the person left it) that folder `project` here was in, now that no
+    /// listed project holds it: its "On this computer" row says so (`gateway_project_delete.rs`).
+    pub(super) fn left_owner(&self, project: &CodeProject) -> Option<&'a Left> {
+        let left = self.mode.left_projects();
+        if left.is_empty() || project.machine.is_some() {
+            return None;
+        }
+        let picks = |local: &str| self.groups.gateway_link(local).map(str::to_string);
+        if folder_owner(&self.listed.projects, project, &picks).is_some() {
+            return None;
+        }
+        let gone: Vec<ProjectSummary> = left.iter().map(|left| left.project.clone()).collect();
+        let (owner, _) = folder_owner(&gone, project, &picks)?;
+        left.iter().find(|left| left.project.id == owner.id)
+    }
+
+    /// The projects that left the list while this window watched.
+    pub(super) fn left_projects(&self) -> &'a [Left] {
+        self.mode.left_projects()
+    }
+
+    /// This computer's sessions in Gateway project `id`'s folders, listed or left.
+    pub(super) fn sessions_here(&self, id: &str) -> usize {
+        self.projects
             .iter()
-            .filter(|member| member.machine.is_none())
-            .filter_map(|member| Some((member.id.clone(), self.mode.folder(&member.id)?)))
-            .collect()
+            .filter(|project| project.machine.is_none())
+            .filter(|project| {
+                self.owner(project).as_deref() == Some(id)
+                    || self.left_owner(project).is_some_and(|left| left.project.id == id)
+            })
+            .map(|project| project.sessions.len())
+            .sum()
+    }
+
+    /// Whether a folder here was in Gateway project `id`, listed or left.
+    pub(super) fn has_folder_here(&self, id: &str) -> bool {
+        self.projects
+            .iter()
+            .filter(|project| project.machine.is_none())
+            .any(|project| {
+                self.owner(project).as_deref() == Some(id)
+                    || self.left_owner(project).is_some_and(|left| left.project.id == id)
+            })
     }
 }

@@ -55,6 +55,7 @@ fn results(frames: &[String]) -> WbEvent {
             thread_id: "t_tax".into(),
             title: "Tax-rule tests".into(),
         }),
+        inbox_ids: vec![],
     }
 }
 

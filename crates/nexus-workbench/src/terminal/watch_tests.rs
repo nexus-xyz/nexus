@@ -248,7 +248,13 @@ fn without_a_runtime_a_plain_thread_delivers_the_exit_outside_tokio() {
 fn unsupported_error_names_the_steering_agents() {
     let error = unsupported_error();
     assert!(error.starts_with("terminal_watch_unsupported:"));
-    assert!(error.contains("Claude Code and Codex"), "{error}");
+    for agent in ["Claude Code", "Codex"] {
+        assert!(error.contains(agent), "{error}");
+    }
+    #[cfg(feature = "opencode")]
+    assert!(error.contains("OpenCode"), "{error}");
+    assert!(!error.contains("Grok"), "{error}");
+    assert!(!error.contains("Antigravity"), "{error}");
     assert!(error.contains("terminal_read"), "{error}");
 }
 

@@ -1,13 +1,19 @@
 //! The shared terminal API for authenticated agent tools and the app window.
 use super::*;
 use crate::Workbench;
-use crate::harness::harness;
 
 #[cfg(test)]
 #[path = "guarded_tests.rs"]
 mod guarded_tests;
 
 impl Workbench {
+    /// Whether this run can take a notice before its current turn ends.
+    pub(crate) fn live_steering(&self, thread: &str, agent: crate::event::SessionAgent) -> bool {
+        self.live(thread)
+            .and_then(|live| live.protocol().live_steering())
+            .unwrap_or_else(|| crate::harness::harness(agent).session_features().steers_mid_turn)
+    }
+
     /// Native callers pass `human` only after checking the invoking app window. MCP callers always pass false.
     pub async fn terminal(&self, thread: &str, op: &str, args: Value, human: bool) -> Result<Value, String> {
         self.terminal_guarded(thread, op, args, human, &|| true).await
@@ -101,7 +107,7 @@ impl Workbench {
                 if op != "run" {
                     return Err("terminal_invalid_arguments: watch is supported only on terminal_run.".into());
                 }
-                if !human && !harness(record.summary.agent).session_features().steers_mid_turn {
+                if !human && !self.live_steering(thread, record.summary.agent) {
                     return Err(watch::unsupported_error());
                 }
             }
@@ -164,9 +170,10 @@ impl Workbench {
                 if !valid() {
                     return Err("terminal_not_found".into());
                 }
+                let send_token = self.run_send_token(thread);
                 self.settle_failed_start(
                     thread,
-                    process::start(&entry, human, &self.config().shell, None, marked),
+                    process::start(&entry, human, &self.config().shell, None, marked, send_token.as_deref()),
                 )?;
             }
             return Ok(json!(entry.view(human)));
@@ -266,9 +273,18 @@ impl Workbench {
             if !valid() {
                 return Err("terminal_not_found".into());
             }
+            // The person approved the agent's command as it was: it still speaks as the session.
+            let send_token = self.run_send_token(thread);
             self.settle_failed_start(
                 thread,
-                process::start(&entry, true, &self.config().shell, args["command"].as_str(), marked),
+                process::start(
+                    &entry,
+                    true,
+                    &self.config().shell,
+                    args["command"].as_str(),
+                    marked,
+                    send_token.as_deref(),
+                ),
             )?;
             return Ok(json!(entry.info()));
         }
