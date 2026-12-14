@@ -305,6 +305,7 @@ use nexus_desktop_sessions::queue_hold;
 mod queued_edit;
 const REQUIRES_SIGN_IN: &str = "Requires sign-in";
 mod action_card;
+mod card_input;
 mod chat_voice;
 mod restart_prompt;
 mod revoked_notice;
@@ -1246,7 +1247,7 @@ impl Workspace {
             code: None,
             code_list: Default::default(),
             projects: Vec::new(),
-            code_state: code_session::CodeSessionState::new(code_transcript),
+            code_state: code_session::CodeSessionState::new(code_transcript, window),
             peek: session_peek::Peek::default(),
             new_session_unsettled: false,
             runner: None,
@@ -3119,6 +3120,7 @@ impl Render for Workspace {
         let _timed = crate::measure::renders::workspace();
         // GPUI draws the Workspace on every frame where anything in the window changed. What it derives from its own
         // state is brought up to date only when that state or the window changed (`render_sync.rs`).
+        self.code_state.card_input.begin_draw(window);
         let due = self.render_sync.due(window.is_refreshing());
         if due {
             crate::measure::renders::workspace_synced();
@@ -3292,6 +3294,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_side_tool_6))
             .on_action(cx.listener(Self::on_side_tool_7))
             .map(|root| self.session_key_actions(root, cx))
+            .capture_key_up(cx.listener(|this, event, _, _| this.code_state.card_input.release(event)))
             .on_key_down(cx.listener(Self::on_command_key))
             .on_action(cx.listener(|this, _: &GoBack, window, cx| {
                 // Right after a switch with the Assistant open, ⌘[ switches back.

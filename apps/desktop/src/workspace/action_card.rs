@@ -7,7 +7,7 @@ use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::app_actions::ActionRequest;
-use nexus_workbench::session_choice::{ChoiceKey, Preference, shortcut};
+use nexus_workbench::session_choice::Preference;
 
 use super::Workspace;
 use super::code_dock::{answer_button, card, card_head};
@@ -39,22 +39,10 @@ pub(super) fn render_action_card(
         .id(card_id)
         .track_focus(&action.focus)
         .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-            let mods = event.keystroke.modifiers;
-            // The session-start card's keys: Esc declines, Ctrl/⌘↵ approves.
-            let approve = shortcut(ChoiceKey {
-                key: &event.keystroke.key,
-                control: mods.control,
-                command: mods.platform,
-                alt: mods.alt,
-                shift: mods.shift,
-                ..Default::default()
-            })
-            .map(|choice| choice == Preference::New);
-            if let Some(approve) = approve {
-                cx.stop_propagation();
-                if !sending && !event.is_held {
-                    this.answer_action_request(&key, approve, cx);
-                }
+            if let Some(choice) = this.code_state.card_input.answer(event, cx)
+                && !sending
+            {
+                this.answer_action_request(&key, choice == Preference::New, cx);
             }
         }))
         .child(
@@ -77,29 +65,30 @@ pub(super) fn render_action_card(
             h_flex()
                 .gap(px(8.))
                 .justify_end()
-                .child(
-                    answer_button("action-decline", "Decline  Esc", false, !sending, palette).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            if !sending {
-                                this.answer_action_request(&decline, false, cx)
-                            }
-                        },
-                    )),
-                )
-                .child(
-                    answer_button(
-                        "action-approve",
-                        if sending { "Working…" } else { "Approve  Ctrl/⌘↵" },
-                        true,
-                        !sending,
-                        palette,
-                    )
-                    .debug_selector(|| "action-approve".into())
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                .child(action.bind(
+                    answer_button("action-decline", "Decline  Esc", false, !sending, palette),
+                    cx.listener(move |this, _, _, cx| {
                         if !sending {
-                            this.answer_action_request(&approve, true, cx)
+                            this.answer_action_request(&decline, false, cx)
                         }
-                    })),
+                    }),
+                ))
+                .child(
+                    action.bind(
+                        answer_button(
+                            "action-approve",
+                            if sending { "Working…" } else { "Approve  Ctrl/⌘↵" },
+                            true,
+                            !sending,
+                            palette,
+                        )
+                        .debug_selector(|| "action-approve".into()),
+                        cx.listener(move |this, _, _, cx| {
+                            if !sending {
+                                this.answer_action_request(&approve, true, cx)
+                            }
+                        }),
+                    ),
                 ),
         )
         .into_any_element()

@@ -1,5 +1,4 @@
-//! An agent's request to run a Confirm-tier app action (delete a session), shown as a card over the composer of the
-//! session that asked. The app's `action_card.rs` draws it and sends the answers.
+//! Answers for confirmation and linked-session cards in the dock.
 
 use gpui_kit::*;
 use std::cell::Cell;
@@ -16,6 +15,7 @@ pub struct ActionTarget {
 enum AnswerState {
     AwaitingFrame,
     Ready,
+    Pressed,
     Sending,
 }
 
@@ -36,33 +36,66 @@ impl ActionCard {
         }
     }
 
-    /// Shows `target`, the open session's oldest: a new one takes the focus when `take_focus`. Answers true when the
-    /// card held the focus and has nothing left to show, so the composer should get it back.
+    /// Return focus to the composer only when the focused card disappears.
     pub fn follow(
         &mut self,
         target: Option<ActionTarget>,
-        take_focus: bool,
+        presenting: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
-        if self.target.as_deref() == target.as_ref() {
-            return false;
-        }
-        let restore_focus = target.is_none() && self.focus.contains_focused(window, cx);
-        self.target = target.map(Rc::new);
-        if self.target.is_some() {
-            // GPUI can redraw a dirty window during key dispatch. That key belongs to the previous frame.
+        let changed = self.target.as_deref() != target.as_ref();
+        if changed {
+            self.target = target.map(Rc::new);
             self.state = Rc::new(Cell::new(AnswerState::AwaitingFrame));
-            let state = self.state.clone();
-            window.on_next_frame(move |_, _| state.set(AnswerState::Ready));
-            if take_focus {
-                self.focus.focus(window, cx);
+            if self.target.is_none() {
+                return self.focus.contains_focused(window, cx);
+            }
+            self.focus.focus(window, cx);
+            if !presenting {
+                // A draw inside key dispatch does not present. Request a native draw to arm this card.
+                window.on_next_frame(|window, _| window.refresh());
             }
         }
-        restore_focus
+        if presenting && self.state.get() == AnswerState::AwaitingFrame {
+            self.state.set(AnswerState::Ready);
+        }
+        false
     }
 
-    fn shows(&self, target: &Rc<ActionTarget>) -> bool {
+    /// GPUI matches down and up on the same button. Keep the readiness at mouse-down as well.
+    pub fn bind(
+        &self,
+        button: Stateful<Div>,
+        answer: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div> {
+        let pressed = self.state.clone();
+        let released = pressed.clone();
+        button
+            .on_mouse_down(MouseButton::Left, move |event, _, _| {
+                if matches!(pressed.get(), AnswerState::Ready | AnswerState::Pressed) {
+                    pressed.set(if event.click_count == 1 {
+                        AnswerState::Pressed
+                    } else {
+                        AnswerState::Ready
+                    });
+                }
+            })
+            .on_click(move |event, window, cx| {
+                if let ClickEvent::Mouse(click) = event {
+                    if released.get() != AnswerState::Pressed {
+                        return;
+                    }
+                    released.set(AnswerState::Ready);
+                    if click.down.click_count != 1 || click.up.click_count != 1 {
+                        return;
+                    }
+                }
+                answer(event, window, cx);
+            })
+    }
+
+    pub fn shows(&self, target: &Rc<ActionTarget>) -> bool {
         self.target.as_ref().is_some_and(|current| Rc::ptr_eq(current, target))
     }
 
@@ -71,7 +104,7 @@ impl ActionCard {
     }
 
     pub fn send(&self, target: &Rc<ActionTarget>) -> bool {
-        if !self.shows(target) || self.state.get() != AnswerState::Ready {
+        if !self.shows(target) || !matches!(self.state.get(), AnswerState::Ready | AnswerState::Pressed) {
             return false;
         }
         self.state.set(AnswerState::Sending);
