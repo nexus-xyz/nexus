@@ -16,12 +16,10 @@ pub const REVIEW_WARNING: &str = "Keep credentials out of arguments and environm
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ToolGroup {
-    Crew,
-    Report,
-    Browser,
+    Subsessions,
+    Memory,
     Terminal,
     App,
-    Bots,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -35,8 +33,42 @@ struct Request {
     args: Vec<String>,
     #[serde(default)]
     env: Vec<String>,
+    #[serde(default, deserialize_with = "tool_object")]
+    nexus_tools: ToolRequest,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToolRequest {
+    enabled: bool,
     #[serde(default, deserialize_with = "tool_names")]
-    nexus_tools: Vec<ToolGroup>,
+    groups: Vec<ToolGroup>,
+}
+
+impl ToolRequest {
+    fn effective(&self) -> BTreeSet<ToolGroup> {
+        let Self { enabled, groups } = self;
+        if *enabled {
+            groups.iter().copied().collect()
+        } else {
+            BTreeSet::new()
+        }
+    }
+}
+
+// Serde also accepts structs as positional arrays. Require named fields for permissions.
+fn tool_object<'de, D: serde::Deserializer<'de>>(input: D) -> Result<ToolRequest, D::Error> {
+    struct Object;
+    impl<'de> serde::de::Visitor<'de> for Object {
+        type Value = ToolRequest;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a nexusTools object")
+        }
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+            ToolRequest::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+        }
+    }
+    input.deserialize_map(Object)
 }
 
 // JSON also represents unit variants as objects. Accept only literal group names.
@@ -106,7 +138,7 @@ impl Profile {
                 return Err("Use distinct, non-injecting env names.".into());
             }
         }
-        if nexus_tools.iter().collect::<BTreeSet<_>>().len() != nexus_tools.len() {
+        if nexus_tools.groups.iter().collect::<BTreeSet<_>>().len() != nexus_tools.groups.len() {
             return Err("Remove duplicate nexusTools groups.".into());
         }
         Ok(Self(request))
@@ -202,7 +234,7 @@ impl LocalProfile {
             resolved: policy::resolve(Path::new(command))?,
             args: args.clone(),
             environment: self.values.clone(),
-            tools: nexus_tools.iter().copied().collect(),
+            tools: nexus_tools.effective(),
         })
     }
 }

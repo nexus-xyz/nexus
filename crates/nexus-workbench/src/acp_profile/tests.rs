@@ -162,7 +162,7 @@ mod unix {
             value["command"] = json!(self.0.join(command));
             value["args"] = json!([args]);
             value["env"] = json!(["MODE"]);
-            value["nexusTools"] = json!(tools);
+            value["nexusTools"] = json!({"enabled":true,"groups":tools});
             LocalProfile::new(
                 Profile::parse(&value.to_string()).expect("valid profile fixture"),
                 BTreeMap::from([("MODE".into(), mode.into())]),
@@ -179,6 +179,32 @@ mod unix {
         LocalScope {
             installation: Uuid::new_v4(),
             user: Uuid::new_v4(),
+        }
+    }
+
+    #[test]
+    fn imported_tool_requests_need_local_approval() {
+        let f = Fixture::new();
+        let mut registry = Profiles::default();
+        let owner = scope();
+        for enabled in [false, true] {
+            let mut value = request();
+            value["command"] = json!(f.0.join("agent"));
+            value["nexusTools"] = json!({"enabled":enabled,"groups":["terminal","app"]});
+            let profile = Profile::parse(&value.to_string()).expect("valid import");
+            let local = LocalProfile::new(profile, BTreeMap::new()).expect("no environment");
+            let reviewed = local.review().expect("review");
+            let id = ProfileId::generate();
+            registry.insert(id, local).expect("insert");
+            assert!(registry.authorized(id, owner).is_none());
+            registry.approve(id, owner, reviewed).expect("approve");
+            let launch = registry.authorized(id, owner).expect("approved");
+            let expected = if enabled {
+                BTreeSet::from([ToolGroup::Terminal, ToolGroup::App])
+            } else {
+                BTreeSet::new()
+            };
+            assert_eq!(launch.tools, expected);
         }
     }
 
@@ -282,5 +308,55 @@ mod unix {
             symlink(target, &link).expect("create link");
             assert!(registry.authorized(id, owner).is_none());
         }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn portable_acp_example_round_trips() {
+    let sample = r#"{"version":1,"name":"Acme Code","protocol":"acp","command":"/opt/acme/bin/acme-code","args":["acp"],"env":["ACME_APPROVAL_MODE"],"nexusTools":{"enabled":true,"groups":["subsessions","memory"]}}"#;
+    let profile = Profile::parse(sample).expect("portable ACP profile");
+    assert_eq!(
+        profile.0.nexus_tools.effective(),
+        BTreeSet::from([ToolGroup::Subsessions, ToolGroup::Memory])
+    );
+    assert_eq!(profile.portable_json(), sample);
+}
+
+#[test]
+fn minimal_profile_requests_nothing() {
+    let profile = Profile::parse(&request().to_string()).expect("minimal profile");
+    assert!(profile.environment_names().is_empty());
+    assert!(profile.0.args.is_empty());
+    assert!(profile.0.nexus_tools.effective().is_empty());
+}
+
+#[test]
+fn tool_requests_reject_unknown_and_duplicate_fields_and_groups() {
+    let mut value = request();
+    for name in ["crew", "report", "bots", "browser", "unknown"] {
+        value["nexusTools"] = json!({"enabled":false,"groups":[name]});
+        assert!(Profile::parse(&value.to_string()).is_err());
+    }
+    for tools in [
+        json!({"enabled":true,"groups":[],"scope":"all"}),
+        json!({"enabled":true,"groups":["app","app"]}),
+        json!({"enabled":true,"groups":[{"terminal":null}]}),
+        json!({"enabled":true,"groups":"memory"}),
+        json!({"groups":["app"]}),
+        json!(null),
+        json!([true, ["terminal"]]),
+    ] {
+        value["nexusTools"] = tools;
+        assert!(Profile::parse(&value.to_string()).is_err());
+    }
+    for duplicate in [
+        r#"{"enabled":true,"enabled":false}"#,
+        r#"{"enabled":true,"groups":[],"groups":[]}"#,
+    ] {
+        let raw = request()
+            .to_string()
+            .replace('{', &format!("{{\"nexusTools\":{duplicate},"));
+        assert!(Profile::parse(&raw).is_err());
     }
 }
