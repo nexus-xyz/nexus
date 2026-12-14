@@ -324,6 +324,33 @@ fn write(change: Change, given: Values) -> Result<Vec<Row>, String> {
     Ok(rows(settings.mcp_servers, &kept))
 }
 
+/// Vault ownership uses exact names. New server names must also avoid case variants of unowned entries.
+fn preserve_unowned(
+    previous: &[McpServer],
+    current: &[McpServer],
+    saved: &Values,
+    mut kept: Values,
+) -> Result<Values, String> {
+    let owned: BTreeSet<_> = previous.iter().map(|server| server.name.as_str()).collect();
+    let claimed: BTreeSet<_> = current
+        .iter()
+        .filter(|server| server.plugin.is_none() && !owned.contains(server.name.as_str()))
+        .map(|server| server.name.to_ascii_lowercase())
+        .collect();
+    for (name, values) in saved {
+        if owned.contains(name.as_str()) {
+            continue;
+        }
+        if claimed.contains(&name.to_ascii_lowercase()) {
+            return Err(
+                "Saved credentials already use this name. Restore your settings or choose another server name.".into(),
+            );
+        }
+        kept.insert(name.clone(), values.clone());
+    }
+    Ok(kept)
+}
+
 fn save<'a>(
     settings: &mut Settings,
     change: Change,
@@ -333,7 +360,6 @@ fn save<'a>(
     // The settings lock covers validation, vault access and the file write.
     let servers = change.resolve(&settings.mcp_servers)?;
     let mut previous = apply(settings, servers)?;
-    let first_setup = previous.is_empty();
     for name in given.keys() {
         CustomName::parse(name)?;
         if settings
@@ -344,14 +370,8 @@ fn save<'a>(
             return Err("Remove the invalid plugin entry before saving credentials.".into());
         }
     }
-    // A repaired Settings entry cannot inherit values declared by a plugin at the same name.
-    previous.retain(|old| {
-        old.plugin.is_none()
-            || !settings
-                .mcp_servers
-                .iter()
-                .any(|row| row.name == old.name && row.plugin.is_none())
-    });
+    // Plugin entries never own Settings credentials, even under the same name.
+    previous.retain(|old| old.plugin.is_none());
     const UNREADABLE: &str = "Nexus could not read the saved MCP credentials. It stopped the save to preserve them.";
     let original = vault.try_get(VAULT_ACCOUNT).map_err(|_| UNREADABLE)?;
     let saved: Values = original
@@ -362,23 +382,7 @@ fn save<'a>(
     // Only previously declared keys at the exact persisted name can supply an editor value.
     let existing = nexus_desktop_mcp::mcp::merge(&previous, &saved, &Values::new());
     let kept = nexus_desktop_mcp::mcp::merge(&settings.mcp_servers, &existing, given);
-    // A missing settings file gives no authority to delete unrelated vault entries.
-    // Keep those entries out of the editor and never attach them to newly declared servers.
-    let managed: BTreeSet<_> = previous
-        .iter()
-        .chain(&settings.mcp_servers)
-        .map(|server| server.name.to_ascii_lowercase())
-        .collect();
-    let mut persisted = kept.clone();
-    for (name, values) in &saved {
-        if !managed.contains(&name.to_ascii_lowercase()) {
-            persisted.insert(name.clone(), values.clone());
-        } else if first_setup {
-            return Err(
-                "Saved credentials already use this name. Restore your settings or choose another server name.".into(),
-            );
-        }
-    }
+    let persisted = preserve_unowned(&previous, &settings.mcp_servers, &saved, kept.clone())?;
     let changed = persisted != saved;
     if changed {
         if persisted.is_empty() {

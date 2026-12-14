@@ -23,18 +23,22 @@ fn fixture(id: &str) -> (TempFile, Vault) {
 fn rename_then_remove_preserves_unmodified_values() {
     let (file, vault) = fixture("rename-first");
     let mut rows = settings::load(file.path()).mcp_servers;
-    rows[0].name = "new".into();
+    rows[0].name = "available".into();
     file.update_with_rollback(|s| edit(s, rows.clone(), &Values::new(), &vault))
         .expect("first rename");
     assert_eq!(settings::load(file.path()).mcp_servers, rows);
     let saved = values(&vault);
-    assert_eq!(saved.len(), 2);
+    assert_eq!(saved.len(), 4);
+    assert!(!saved.contains_key("available"));
+    assert_eq!(saved["new"]["KEY"], "stale");
+    assert_eq!(saved["docs"]["KEY"], "wrong-case");
     assert_eq!(saved["nexus_browser"]["KEY"], "two");
     assert_eq!(saved["Docs"]["KEY"], "keep");
     rows.remove(1);
     file.update_with_rollback(|s| edit(s, rows, &Values::new(), &vault))
         .expect("last removal");
-    assert_eq!(values(&vault).len(), 1);
+    assert_eq!(values(&vault).len(), 3);
+    assert!(!values(&vault).contains_key("nexus_browser"));
     assert_eq!(values(&vault)["Docs"]["KEY"], "keep");
 }
 
@@ -45,11 +49,11 @@ fn remove_then_rename_accepts_only_fresh_values() {
     rows.remove(0);
     file.update_with_rollback(|s| edit(s, rows.clone(), &Values::new(), &vault))
         .expect("first removal");
-    rows[0].name = "new".into();
-    let given = serde_json::from_str(r#"{"new":{"KEY":"fresh"}}"#).unwrap();
+    rows[0].name = "available".into();
+    let given = serde_json::from_str(r#"{"available":{"KEY":"fresh"}}"#).unwrap();
     file.update_with_rollback(|s| edit(s, rows, &given, &vault))
         .expect("last rename");
-    assert_eq!(values(&vault)["new"]["KEY"], "fresh");
+    assert_eq!(values(&vault)["available"]["KEY"], "fresh");
     assert!(!values(&vault).contains_key("nexus_browser"));
 }
 
@@ -85,9 +89,15 @@ fn recovery_rejects_substitution_and_invalid_edits_before_vault_changes() {
 #[test]
 fn last_rename_cannot_revive_a_stale_target() {
     let (file, vault) = fixture("stale-target");
-    file.update_with_rollback(|s| edit(s, vec![server("new"), server("Docs")], &Values::new(), &vault))
-        .unwrap();
-    assert!(!values(&vault).contains_key("new"));
+    let before = std::fs::read(file.path()).expect("settings before rename");
+    let original = vault.get(VAULT_ACCOUNT);
+    for target in ["new", "NEW", "docs"] {
+        let given = Values::from([(target.into(), [("KEY".into(), "fresh".into())].into())]);
+        let result = file.update_with_rollback(|s| edit(s, vec![server(target)], &given, &vault));
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(file.path()).expect("unchanged settings"), before);
+        assert_eq!(vault.get(VAULT_ACCOUNT), original);
+    }
 }
 
 #[test]
@@ -431,9 +441,12 @@ fn repairing_a_plugin_origin_cannot_inherit_credentials_at_the_same_name() {
             .is_err()
     );
     assert_eq!(values(&vault)["Docs"]["KEY"], "stale");
-    file.update_with_rollback(|s| edit(s, vec![server("Docs")], &Values::new(), &vault))
-        .unwrap();
-    assert!(values(&vault).is_empty());
+    assert!(
+        file.update_with_rollback(|s| edit(s, vec![server("Docs")], &Values::new(), &vault))
+            .is_err()
+    );
+    assert_eq!(values(&vault)["Docs"]["KEY"], "stale");
+    assert_eq!(settings::load(file.path()).mcp_servers, [forged("Docs")]);
 }
 
 #[test]
@@ -472,4 +485,24 @@ fn missing_settings_allow_append_without_losing_unrelated_credentials() {
         assert_eq!(vault.try_get(VAULT_ACCOUNT).unwrap().as_deref(), Some(original));
     }
     assert_eq!(settings::load(file.path()).mcp_servers.len(), 2);
+}
+
+#[test]
+fn an_unrelated_append_cannot_release_an_orphaned_vault_name() {
+    let file = TempFile::new("orphan-after-append");
+    let vault = Vault::Memory(Default::default());
+    let original = r#"{ "mail": {"KEY":"keep"} }"#;
+    vault.set(VAULT_ACCOUNT, original).expect("seed orphan");
+    let mut docs = server("docs");
+    docs.secrets.clear();
+    file.update_with_rollback(|s| save(s, Change::Append(vec![docs]), &Values::new(), &vault))
+        .expect("append docs");
+    let before = std::fs::read(file.path()).expect("saved settings");
+    for target in ["mail", "Mail"] {
+        let result =
+            file.update_with_rollback(|s| save(s, Change::Append(vec![server(target)]), &Values::new(), &vault));
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(file.path()).expect("unchanged settings"), before);
+        assert_eq!(vault.get(VAULT_ACCOUNT).as_deref(), Some(original));
+    }
 }
