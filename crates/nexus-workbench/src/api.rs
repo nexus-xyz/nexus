@@ -2093,6 +2093,10 @@ impl Api {
         guard: Option<crate::CreationGuard>,
         expected_scope: Option<&StartAuthority>,
     ) -> Result<ThreadSummary> {
+        let identity = (
+            parse(&args.agent, SessionAgent::parse, "agent")?,
+            parse(&args.via, Via::parse, "billing")?,
+        );
         if let Some(scope) = expected_scope {
             self.wb.check_start_scope(scope)?;
         }
@@ -2102,7 +2106,9 @@ impl Api {
                 return Err("This build cannot save shared files for a local provider session.".into());
             }
             let text = args.text.clone();
-            return self.thread_create_with(args, text, guard, expected_scope).await;
+            return self
+                .thread_create_with(args, identity, text, guard, expected_scope)
+                .await;
         }
         self.wb.project(&args.project_id)?;
         // Attached files go in the new session's own folder, so its id is fixed first (as a creation request's).
@@ -2115,7 +2121,9 @@ impl Api {
             .prepare_files(id.as_deref().unwrap_or_default(), &args.text, files)
             .await?;
         crate::start_timing::mark("files");
-        let created = self.thread_create_with(args, text, guard, expected_scope).await;
+        let created = self
+            .thread_create_with(args, identity, text, guard, expected_scope)
+            .await;
         // A session that never started has no use for them; one that did may be retried with the same id, which
         // saves its files again.
         if let (Err(_), Some(folder), Some(id)) = (&created, folder, id.as_deref())
@@ -2134,6 +2142,7 @@ impl Api {
     async fn thread_create_with(
         &self,
         args: CreateArgs,
+        (agent, via): (SessionAgent, Via),
         text: String,
         guard: Option<crate::CreationGuard>,
         expected_scope: Option<&StartAuthority>,
@@ -2180,7 +2189,7 @@ impl Api {
         crate::start_timing::mark("pull request");
         let new = NewThread {
             project_id: args.project_id,
-            agent: parse(&args.agent, SessionAgent::parse, "agent")?,
+            agent,
             model: args.model,
             permission_mode: parse(&args.permission_mode, PermissionMode::parse, "permission mode")?,
             effort: args
@@ -2188,7 +2197,7 @@ impl Api {
                 .filter(|e| !e.is_empty())
                 .map(|e| parse(&e, Effort::parse, "effort"))
                 .transpose()?,
-            via: parse(&args.via, Via::parse, "billing")?,
+            via,
             provider: args.provider,
             text,
             images: args.images,

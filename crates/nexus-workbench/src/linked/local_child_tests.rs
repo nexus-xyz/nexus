@@ -67,3 +67,16 @@ fn a_store_made_before_turns_were_reported_keeps_its_children_and_reports_from_z
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn only_missing_child_choices_get_defaults() {
+    let mut session: LocalSession = serde_json::from_value(session_json("cs_1", "c", "repo")).expect("session");
+    session.agent = None;
+    session.payer = None;
+    assert_eq!(child_identity(&session), Ok((SessionAgent::Claude, Via::Nexus)));
+    for (agent, payer) in [("future", "plan"), ("claude", "other"), ("future", "other")] {
+        session.agent = Some(agent.into());
+        session.payer = Some(payer.into());
+        assert!(child_identity(&session).is_err());
+    }
+}

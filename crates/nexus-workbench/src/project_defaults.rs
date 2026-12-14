@@ -3,7 +3,7 @@
 //! the remembered picks for that project only, as the Nexus app's `workbench/session-defaults.ts` says.
 //!
 //! Kept in the store (`project_defaults`), so every app on this computer that runs Code sessions reads the same ones.
-//! A row that no longer reads (written by a later app) is no defaults, not a broken screen.
+//! An unreadable row leaves the picker empty. Automated starts require readable settings.
 
 use serde::{Deserialize, Serialize};
 
@@ -74,15 +74,22 @@ impl ProjectDefaults {
 
 /// Defaults from their stored JSON; none when there is no row or it does not read.
 pub fn read(json: Option<String>) -> ProjectDefaults {
-    json.and_then(|json| serde_json::from_str::<ProjectDefaults>(&json).ok())
+    checked_defaults(json).unwrap_or_default()
+}
+
+fn checked_defaults(json: Option<String>) -> Result<ProjectDefaults> {
+    let Some(json) = json else {
+        return Ok(ProjectDefaults::default());
+    };
+    serde_json::from_str::<ProjectDefaults>(&json)
         .map(ProjectDefaults::clean)
-        .unwrap_or_default()
+        .map_err(|error| format!("Invalid project defaults: {error}"))
 }
 
 impl Workbench {
-    /// The project's defaults; none when it has none, or its row does not read.
+    /// Automated starts must distinguish absent defaults from an unsupported configuration.
     pub fn project_defaults(&self, project_id: &str) -> Result<ProjectDefaults> {
-        Ok(read(self.store().project_defaults(project_id)?))
+        checked_defaults(self.store().project_defaults(project_id)?)
     }
 
     /// Sets them ([`ProjectDefaults::clean`]; all unset takes them away) and answers with what was saved.
@@ -105,6 +112,12 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_missing_defaults_get_an_implicit_agent() {
+        assert_eq!(checked_defaults(None), Ok(ProjectDefaults::default()));
+        assert!(checked_defaults(Some(r#"{"agent":"other"}"#.into())).is_err());
+    }
 
     #[test]
     fn keeps_a_model_only_with_its_agent() {
