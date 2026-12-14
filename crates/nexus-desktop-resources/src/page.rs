@@ -48,6 +48,8 @@ pub struct ResourcesPage {
     pub(crate) holds_read: bool,
     /// Why the sampler stopped, as its `Failed` event said.
     pub(crate) sampling_failed: Option<String>,
+    /// How many times the page drew: a test checks that a frame does no list work.
+    pub(crate) renders: usize,
     /// The Sessions tab's filter, find, sort and open menu.
     pub(crate) sessions_ui: crate::sessions_tab::SessionsUi,
     /// The session sheet, when one is open.
@@ -93,9 +95,13 @@ impl ResourcesPage {
                 if let SamplingEvent::Failed(error) = event {
                     this.sampling_failed = Some(error.clone());
                 }
+                this.recompute_sessions(cx);
                 cx.notify();
             }),
-            cx.observe(&disk, |_, _, cx| cx.notify()),
+            cx.observe(&disk, |this, _, cx| {
+                this.recompute_sessions(cx);
+                cx.notify();
+            }),
             host.observe_sessions(cx),
         ];
         let mut this = Self {
@@ -108,6 +114,7 @@ impl ResourcesPage {
             sessions_read: false,
             holds_read: false,
             sampling_failed: None,
+            renders: 0,
             sessions_ui: Default::default(),
             sheet: None,
             sheet_leaving: None,
@@ -143,6 +150,7 @@ impl ResourcesPage {
                         this.holds = holds;
                     }
                     this.holds_read = true;
+                    this.recompute_sessions(cx);
                     cx.notify();
                 });
                 if landed.is_err() {
@@ -168,6 +176,7 @@ impl ResourcesPage {
         if *self.sampling.read(cx).parents() != parents {
             self.sampling.update(cx, |sampling, _| sampling.set_parents(parents));
         }
+        self.recompute_sessions(cx);
     }
 
     /// The host says its session list changed: read it again and draw.
@@ -202,7 +211,7 @@ impl ResourcesPage {
 
     /// The Sessions tab's count: every session that holds something on this computer.
     pub fn session_count(&self) -> usize {
-        crate::session_rules::held(&self.sessions).count()
+        self.sessions_ui.derived.count
     }
 
     /// The Disk tab's count: what Nexus uses on this disk, once anything is measured.
@@ -350,6 +359,8 @@ impl Focusable for ResourcesPage {
 
 impl Render for ResourcesPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
+        self.recompute_if_disk_moved(cx);
         let palette = nexus_desktop_ui::palette::current(cx);
         let body = match self.tab {
             Tab::Sessions => self.render_sessions(palette, window, cx),
