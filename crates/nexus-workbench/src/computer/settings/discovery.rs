@@ -303,7 +303,10 @@ async fn agent_choices(
         for (payer, expected, label) in [
             (BillingPayer::Plan, Login::Plan, plan.as_str()),
             (BillingPayer::ApiKey, Login::ApiKey, "Provider API key on this computer"),
-        ] {
+        ]
+        .into_iter()
+        .filter(|(payer, _, _)| *payer != BillingPayer::ApiKey || coding.entry().billing.configured_provider.is_none())
+        {
             let (state, detail) = direct_state(
                 installed,
                 gateway.subscriptions(),
@@ -458,14 +461,13 @@ mod tests {
     #[cfg(all(unix, feature = "opencode"))]
     #[tokio::test]
     async fn opencode_stored_sign_in_enables_the_plan_route_on_a_linked_computer() {
-        let root = std::env::temp_dir().join(format!("nexus-opencode-choices-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&root).expect("test directory");
-        let program = root.join("opencode");
+        let root = tempfile::tempdir().expect("test directory");
+        let program = root.path().join("opencode");
         crate::process::write_fake_script(
             &program,
             r#"#!/bin/sh
 case "$*" in
-    "auth list --format json") printf '%s\n' '[{"name":"OpenCode","connections":[{"label":"Nexus Labs","method":"api-key"}]}]' ;;
+    "auth list --format json --standalone") printf '%s\n' '[{"name":"OpenCode","connections":[{"label":"Nexus Labs","method":"api-key"}]}]' ;;
     "api GET /api/model") printf '%s\n' '{"data":[{"providerID":"local","id":"model"}]}' ;;
     "api GET /api/model/default") printf '%s\n' '{"data":{"providerID":"local","id":"model"}}' ;;
     *) exit 1 ;;
@@ -485,11 +487,10 @@ esac
                 policy: None,
                 catalog: None,
             },
-            &HashMap::from([("HOME".into(), root.display().to_string())]),
+            &HashMap::from([("HOME".into(), root.path().display().to_string())]),
             &AccountProfiles::default(),
         )
         .await;
-        std::fs::remove_dir_all(&root).expect("cleanup test directory");
         assert_eq!(login, Login::Plan);
         let direct_routes: Vec<_> = choices
             .routes
@@ -497,13 +498,7 @@ esac
             .filter(|route| route.via == Via::Subscription)
             .map(|route| (route.payer, route.state))
             .collect();
-        assert_eq!(
-            direct_routes,
-            [
-                (BillingPayer::Plan, Availability::Usable),
-                (BillingPayer::ApiKey, Availability::Unavailable),
-            ]
-        );
+        assert_eq!(direct_routes, [(BillingPayer::Plan, Availability::Usable)]);
     }
 
     #[test]

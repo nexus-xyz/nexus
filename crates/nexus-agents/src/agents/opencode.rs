@@ -29,7 +29,7 @@ static OPENCODE: AgentEntry = AgentEntry {
         login: "opencode auth login",
         login_status: "opencode auth list",
         logout: "opencode auth logout",
-        status_args: Some(&["auth", "list", "--format", "json"]),
+        status_args: Some(&["auth", "list", "--format", "json", "--standalone"]),
         status_timeout: std::time::Duration::from_secs(5),
         status_min_version: None,
         status_sign_in_prompt: None,

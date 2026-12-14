@@ -6,13 +6,18 @@ pub(super) fn stored_sign_in(stdout: &str) -> Option<String> {
     let integrations = std::iter::successors(Some(stdout), |rest| rest.split_once('\n').map(|(_, next)| next))
         .map(str::trim_start)
         .filter(|rest| rest.starts_with('['))
-        .find_map(|rest| serde_json::from_str::<Vec<Value>>(rest).ok())?;
+        .find_map(|rest| {
+            serde_json::Deserializer::from_str(rest)
+                .into_iter::<Vec<Value>>()
+                .next()?
+                .ok()
+        })?;
     let (integration, connection) = integrations.iter().find_map(|integration| {
         let connection = integration
             .get("connections")?
             .as_array()?
             .iter()
-            .find(|connection| connection.is_object())?;
+            .find(|connection| active_connection(connection))?;
         Some((integration, connection))
     })?;
     let name = display_field(integration, "name")
@@ -22,6 +27,21 @@ pub(super) fn stored_sign_in(stdout: &str) -> Option<String> {
         Some(label) => format!("{name} ({label})"),
         None => name.to_owned(),
     })
+}
+
+fn active_connection(connection: &Value) -> bool {
+    let has_identity = ["type", "method"]
+        .iter()
+        .any(|field| display_field(connection, field).is_some());
+    let inactive = ["status", "state"]
+        .iter()
+        .filter_map(|field| display_field(connection, field))
+        .any(|status| {
+            ["expired", "failed", "invalid", "revoked"]
+                .iter()
+                .any(|inactive| status.eq_ignore_ascii_case(inactive))
+        });
+    has_identity && !inactive
 }
 
 fn display_field<'a>(entry: &'a Value, key: &str) -> Option<&'a str> {

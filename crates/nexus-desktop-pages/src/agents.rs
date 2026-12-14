@@ -486,7 +486,7 @@ impl AgentsPage {
         let (send, receive) = futures::channel::oneshot::channel();
         std::thread::spawn(move || {
             let env = |name: &str| std::env::var(name).ok();
-            send.send(nexus_client::local_agents::detect_all(&env)).ok();
+            send.send(nexus_client::local_agents::detect_setup_agents(&env)).ok();
         });
         cx.spawn(async move |this, cx| {
             let found = receive.await;
@@ -1343,7 +1343,7 @@ mod tests {
 if [ "$1" = --version ]; then
     printf '2.5.1\n'
 else
-    printf '%s\n' '[{"name":"OpenCode","connections":[{"label":"Nexus Labs"}]}]'
+    printf '%s\n' '[{"name":"OpenCode","connections":[{"label":"Nexus Labs","method":"oauth"}]}]'
 fi
 "#,
         );

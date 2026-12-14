@@ -293,12 +293,14 @@ mod tests {
     #[test]
     fn opencode_auth_list_reports_configured_provider_sign_ins() {
         let oauth = r#"[{"id":"opencode","name":"OpenCode","connections":[{"type":"credential","id":"cred_fixture","label":"Nexus Labs","method":"oauth"}]}]"#;
-        let two = r#"[{"name":"Unused"},{"name":"OpenCode","connections":[{"label":"Nexus Labs"}]}]"#;
+        let two =
+            r#"[{"name":"Unused"},{"name":"OpenCode","connections":[{"label":"Nexus Labs","type":"credential"}]}]"#;
         let api_key =
             r#"[{"name":"OpenCode","connections":[{"type":"api-key","method":"api-key","label":"Nexus Labs"}]}]"#;
         let banner = format!("[info] OpenCode is ready\n  {oauth}\n");
+        let trailing_warning = format!("{oauth}\nwarning: local check completed");
         let expected = (Login::Plan, Some("OpenCode (Nexus Labs)".to_owned()));
-        for stdout in [oauth, two, api_key, &banner] {
+        for stdout in [oauth, two, api_key, &banner, &trailing_warning] {
             assert_eq!(Opencode.read_status(stdout, ""), expected, "{stdout}");
         }
 
@@ -306,6 +308,11 @@ mod tests {
             "[]",
             r#"[{"name":"OpenCode"}]"#,
             r#"[{"name":"OpenCode","connections":[]}]"#,
+            r#"[{"connections":[{}]}]"#,
+            r#"[{"connections":[{"method":"oauth","status":"expired"}]}]"#,
+            r#"[{"connections":[{"type":"credential","state":"FAILED"}]}]"#,
+            r#"[{"connections":[{"method":"oauth","status":"invalid"}]}]"#,
+            r#"[{"connections":[{"method":"oauth","status":"revoked"}]}]"#,
             "Integration  Label       Status\nOpenCode     Nexus Labs  stored\n",
             "",
         ] {

@@ -203,11 +203,22 @@ fn opencodes_check_lists_stored_sign_ins_as_json() {
     assert_eq!(
         checked.seen,
         Seen {
-            args: strings(&["auth", "list", "--format", "json"]),
+            args: strings(&["auth", "list", "--format", "json", "--standalone"]),
             env: person_without(&checked.dir, &[]),
             cwd: checked.canonical,
         }
     );
+}
+
+#[test]
+fn opencode_ignores_json_from_an_unsuccessful_check() {
+    let checked = check(
+        Agent::Opencode,
+        r#"[{"name":"OpenCode","connections":[{"label":"Nexus Labs","method":"oauth"}]}]"#,
+        "",
+        1,
+    );
+    assert_eq!(checked.read, Some((Login::Unknown, None, None)));
 }
 
 /// Each answer of Claude Code's `auth status --json` (stdout, stderr, exit status) and what it reads as: the sign-in,
