@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::Value;
 
-use nexus_agents::{Agent, AgentEntry, sets_up_locally};
+use nexus_agents::{Agent, AgentEntry, Platform, sets_up_locally};
 
 pub mod agents;
 pub mod antigravity_models;
@@ -864,7 +864,11 @@ pub fn detect_all(env: &dyn Fn(&str) -> Option<String>) -> Vec<LocalAgent> {
 
 /// What this machine has of each agent that Settings can set up locally.
 pub fn detect_setup_agents(env: &dyn Fn(&str) -> Option<String>) -> Vec<LocalAgent> {
-    detect_agents(env, |agent| sets_up_locally(agent.entry()))
+    let platform = Platform::current();
+    detect_agents(env, |agent| {
+        let entry = agent.entry();
+        sets_up_locally(entry) && entry.session.supports_platform(platform)
+    })
 }
 
 fn detect_agents(env: &dyn Fn(&str) -> Option<String>, include: impl FnMut(&Agent) -> bool) -> Vec<LocalAgent> {
@@ -896,7 +900,7 @@ fn detect_agents(env: &dyn Fn(&str) -> Option<String>, include: impl FnMut(&Agen
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn settings_find_opencode_on_the_login_path_without_delaying_start_readiness() {
         use std::cell::Cell;
