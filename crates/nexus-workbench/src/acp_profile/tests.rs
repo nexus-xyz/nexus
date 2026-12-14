@@ -1,6 +1,13 @@
 use super::*;
 use serde_json::json;
 
+fn scope() -> LocalScope {
+    LocalScope {
+        installation: Uuid::new_v4(),
+        user: Uuid::new_v4(),
+    }
+}
+
 fn request() -> serde_json::Value {
     let command = if cfg!(windows) {
         r"C:\bin\agent.exe"
@@ -50,6 +57,8 @@ fn environment_is_local_and_explicit() {
     let mut value = request();
     for key in [
         "PATH",
+        "ELECTRON_RUN_AS_NODE",
+        "GLIBC_TUNABLES",
         "Ld_PRELOAD",
         "LD_AUDIT",
         "DYLD_INSERT_LIBRARIES",
@@ -104,9 +113,24 @@ fn ids_are_local_and_unique() {
         )
         .expect("valid profile fixture")
     };
-    let mut profiles = Profiles::default();
-    profiles.insert(id, local()).expect("unique profile");
-    assert!(profiles.insert(id, local()).is_err());
+    let owner = scope();
+    assert!(
+        Profiles::new(LocalScope {
+            user: Uuid::nil(),
+            ..owner
+        })
+        .is_err()
+    );
+    assert!(
+        Profiles::new(LocalScope {
+            installation: Uuid::nil(),
+            ..owner
+        })
+        .is_err()
+    );
+    let mut profiles = Profiles::new(owner).expect("registry");
+    profiles.insert(id, owner, local()).expect("unique profile");
+    assert!(profiles.insert(id, owner, local()).is_err());
 }
 
 #[test]
@@ -116,6 +140,7 @@ fn no_path_lookup_or_generic_launchers() {
         "agent",
         "./agent",
         "../bin/agent",
+        "/lib/ld-linux-x86-64.so.2",
         "/bin/bash",
         "/bin/sh",
         "/bin/env",
@@ -172,21 +197,16 @@ mod unix {
     }
     impl Drop for Fixture {
         fn drop(&mut self) {
-            fs::remove_dir_all(&self.0).expect("fixture filesystem");
-        }
-    }
-    fn scope() -> LocalScope {
-        LocalScope {
-            installation: Uuid::new_v4(),
-            user: Uuid::new_v4(),
+            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
     #[test]
     fn imported_tool_requests_need_local_approval() {
         let f = Fixture::new();
-        let mut registry = Profiles::default();
         let owner = scope();
+        let mut registry = Profiles::new(owner).expect("registry");
+
         for enabled in [false, true] {
             let mut value = request();
             value["command"] = json!(f.0.join("agent"));
@@ -195,7 +215,7 @@ mod unix {
             let local = LocalProfile::new(profile, BTreeMap::new()).expect("no environment");
             let reviewed = local.review().expect("review");
             let id = ProfileId::generate();
-            registry.insert(id, local).expect("insert");
+            registry.insert(id, owner, local).expect("insert");
             assert!(registry.authorized(id, owner).is_none());
             registry.approve(id, owner, reviewed).expect("approve");
             let launch = registry.authorized(id, owner).expect("approved");
@@ -209,13 +229,64 @@ mod unix {
     }
 
     #[test]
+    fn stale_approval_and_transient_io_preserve_current_grant() {
+        let f = Fixture::new();
+        let owner = scope();
+        let mut registry = Profiles::new(owner).expect("registry");
+        let id = ProfileId::generate();
+        let local = f.local("agent", "--acp", "a", &[]);
+        let stale = f.local("agent", "--acp", "before", &[]).review().expect("old review");
+        let reviewed = local.review().expect("review");
+        registry.insert(id, owner, local).expect("insert");
+        registry.approve(id, owner, reviewed).expect("approve");
+        assert!(registry.approve(id, owner, stale).is_err());
+        assert!(registry.authorized(id, owner).is_some());
+        let path = f.0.join("agent");
+        let away = f.0.join("away");
+        fs::rename(&path, &away).expect("temporarily move");
+        assert!(registry.authorized(id, owner).is_none());
+        fs::rename(&away, &path).expect("restore");
+        assert!(registry.authorized(id, owner).is_some());
+        registry.remove(id, owner).expect("remove");
+        assert!(registry.get(id, owner).is_none());
+        assert!(registry.authorized(id, owner).is_none());
+    }
+
+    #[test]
+    fn stale_review_cannot_toggle_empty_tool_request() {
+        let f = Fixture::new();
+        let owner = scope();
+        let mut registry = Profiles::new(owner).expect("registry");
+        let id = ProfileId::generate();
+        let mut local = f.local("agent", "--acp", "a", &[]);
+        let reviewed = local.review().expect("review");
+        local.profile.0.nexus_tools.enabled = false;
+        registry.insert(id, owner, local).expect("insert");
+        assert!(registry.approve(id, owner, reviewed).is_err());
+        assert!(registry.authorized(id, owner).is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn owner_cannot_use_other_execute_bit() {
+        if nix::unistd::Uid::effective().is_root() {
+            return;
+        }
+        let f = Fixture::new();
+        let path = f.0.join("agent");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o601)).expect("set other execute only");
+        assert!(f.local("agent", "--acp", "a", &[]).review().is_err());
+    }
+
+    #[test]
     fn review_matches_every_launch_setting() {
         let f = Fixture::new();
-        let mut registry = Profiles::default();
-        let id = ProfileId::generate();
         let owner = scope();
+        let mut registry = Profiles::new(owner).expect("registry");
+        let id = ProfileId::generate();
+
         let original = || f.local("agent", "one argument", "a", &[]);
-        registry.insert(id, original()).expect("unique profile");
+        registry.insert(id, owner, original()).expect("unique profile");
         for replacement in [
             f.local("other", "one argument", "a", &[]),
             f.local("agent", "two", "a", &[]),
@@ -230,10 +301,10 @@ mod unix {
             assert_eq!(launch.args, ["one argument"]);
             assert_eq!(launch.environment["MODE"], "a");
             assert!(launch.tools.is_empty());
-            registry.edit(id, replacement).expect("edit profile");
+            registry.edit(id, owner, replacement).expect("edit profile");
             assert!(registry.authorized(id, owner).is_none());
             assert!(registry.approve(id, owner, stale).is_err());
-            registry.edit(id, original()).expect("edit profile");
+            registry.edit(id, owner, original()).expect("edit profile");
         }
         for wrong in [
             LocalScope {
@@ -248,12 +319,23 @@ mod unix {
             registry
                 .approve(id, owner, original().review().expect("review executable"))
                 .expect("review executable");
+            assert!(registry.get(id, wrong).is_none());
+            assert!(registry.insert(ProfileId::generate(), wrong, original()).is_err());
+            assert!(registry.edit(id, wrong, original()).is_err());
+            assert!(
+                registry
+                    .approve(id, wrong, original().review().expect("review"))
+                    .is_err()
+            );
+            assert!(registry.revoke(id, wrong).is_err());
+            assert!(registry.remove(id, wrong).is_err());
             assert!(registry.authorized(id, wrong).is_none());
+            assert!(registry.authorized(id, owner).is_some());
         }
         registry
             .approve(id, owner, original().review().expect("review executable"))
             .expect("review executable");
-        registry.revoke(id);
+        registry.revoke(id, owner).expect("revoke");
         assert!(registry.authorized(id, owner).is_none());
     }
 
@@ -261,20 +343,21 @@ mod unix {
     fn rename_keeps_identity_and_absolute_path_ignores_shadow() {
         let f = Fixture::new();
         let shadow = Fixture::new();
-        let mut registry = Profiles::default();
+        let owner = scope();
+        let mut registry = Profiles::new(owner).expect("registry");
         let id = ProfileId::generate();
         let original = f.local("agent", "--acp", "a", &[]);
         let mut value: serde_json::Value =
             serde_json::from_str(&original.profile().portable_json()).expect("portable JSON");
         value["name"] = json!("Renamed");
-        registry.insert(id, original).expect("unique profile");
+        registry.insert(id, owner, original).expect("unique profile");
         let renamed = LocalProfile::new(
             Profile::parse(&value.to_string()).expect("valid profile fixture"),
             BTreeMap::from([("MODE".into(), "a".into())]),
         )
         .expect("valid profile fixture");
-        registry.edit(id, renamed).expect("edit profile");
-        let entry = registry.get(id).expect("registered profile");
+        registry.edit(id, owner, renamed).expect("edit profile");
+        let entry = registry.get(id, owner).expect("registered profile");
         assert_eq!(entry.profile().name(), "Renamed");
         assert_eq!(entry.review().expect("review executable").resolved, f.0.join("agent"));
         assert_ne!(
@@ -299,9 +382,10 @@ mod unix {
         assert_eq!(reviewed.resolved, f.0.join("agent"));
         assert!(reviewed.tools.contains(&ToolGroup::App));
         let id = ProfileId::generate();
+
         let owner = scope();
-        let mut registry = Profiles::default();
-        registry.insert(id, local).expect("unique profile");
+        let mut registry = Profiles::new(owner).expect("registry");
+        registry.insert(id, owner, local).expect("unique profile");
         registry.approve(id, owner, reviewed).expect("approve reviewed profile");
         for target in ["other", "agent"] {
             fs::remove_file(&link).expect("unlink fixture");
@@ -320,7 +404,8 @@ fn portable_acp_example_round_trips() {
         profile.0.nexus_tools.effective(),
         BTreeSet::from([ToolGroup::Subsessions, ToolGroup::Memory])
     );
-    assert_eq!(profile.portable_json(), sample);
+    let parsed = |text: &str| serde_json::from_str::<serde_json::Value>(text).expect("valid JSON");
+    assert_eq!(parsed(&profile.portable_json()), parsed(sample));
 }
 
 #[test]
@@ -334,9 +419,10 @@ fn minimal_profile_requests_nothing() {
 #[test]
 fn tool_requests_reject_unknown_and_duplicate_fields_and_groups() {
     let mut value = request();
-    for name in ["crew", "report", "bots", "browser", "unknown"] {
+    for name in ["crew", "report", "bots", "browser", "unknown", "Memory"] {
         value["nexusTools"] = json!({"enabled":false,"groups":[name]});
-        assert!(Profile::parse(&value.to_string()).is_err());
+        let error = Profile::parse(&value.to_string()).err().expect("unknown tool");
+        assert!(!error.contains(name));
     }
     for tools in [
         json!({"enabled":true,"groups":[],"scope":"all"}),
@@ -346,6 +432,8 @@ fn tool_requests_reject_unknown_and_duplicate_fields_and_groups() {
         json!({"groups":["app"]}),
         json!(null),
         json!([true, ["terminal"]]),
+        json!([true, []]),
+        json!({"enabled":true,"groups":[{"memory":null}]}),
     ] {
         value["nexusTools"] = tools;
         assert!(Profile::parse(&value.to_string()).is_err());
@@ -358,5 +446,34 @@ fn tool_requests_reject_unknown_and_duplicate_fields_and_groups() {
             .to_string()
             .replace('{', &format!("{{\"nexusTools\":{duplicate},"));
         assert!(Profile::parse(&raw).is_err());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn only_local_drive_commands_reach_resolution() {
+    for path in [
+        r"\/server\share\agent.exe",
+        r"/\server\share\agent.exe",
+        r"\\server\share\agent.exe",
+        r"\\.\C:\agent.exe",
+        r"\\?\UNC\server\share\agent.exe",
+        r"//?/C:/agent.exe",
+        r"C:agent.exe",
+    ] {
+        assert!(policy::command(Path::new(path)).is_err());
+    }
+    assert!(policy::command(Path::new(r"C:\bin\agent.exe")).is_ok());
+}
+
+#[test]
+fn literal_arguments_and_visible_bounded_names() {
+    let mut value = request();
+    value["args"] = json!(["https://example.invalid/?x=%20&y=%21", "*.rs"]);
+    let profile = Profile::parse(&value.to_string()).expect("literal arguments");
+    assert_eq!(json!(profile.0.args), value["args"]);
+    for name in ["safe\u{202e}txt".to_owned(), "x".repeat(129), "z".repeat(65536)] {
+        value["name"] = json!(name);
+        assert!(Profile::parse(&value.to_string()).is_err());
     }
 }

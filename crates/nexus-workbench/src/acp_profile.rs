@@ -85,6 +85,9 @@ pub struct Profile(Request);
 
 impl Profile {
     pub fn parse(json: &str) -> Result<Self, String> {
+        if json.len() > 64 * 1024 {
+            return Err("Limit profile JSON to 64 KiB.".into());
+        }
         if !json.trim_start().starts_with('{') {
             return Err("Supply a JSON profile object.".into());
         }
@@ -125,8 +128,8 @@ impl Profile {
         if protocol != "acp" {
             return Err("Unsupported protocol. Use acp.".into());
         }
-        if name.trim().is_empty() || name.contains(char::is_control) {
-            return Err("Enter a display name without control characters.".into());
+        if name.trim().is_empty() || name.chars().count() > 128 || name.contains(policy::hidden) {
+            return Err("Enter a name with 1 to 128 characters and no control or direction marks.".into());
         }
         policy::command(Path::new(command))?;
         if args.iter().any(|arg| !policy::literal(arg)) {
@@ -192,18 +195,22 @@ pub struct Declaration {
     pub resolved: PathBuf,
     pub args: Vec<String>,
     pub environment: BTreeMap<String, String>,
+    pub tools_enabled: bool,
     pub tools: BTreeSet<ToolGroup>,
 }
 
 pub struct LocalProfile {
     profile: Profile,
     values: BTreeMap<String, String>,
-    approval: Option<(LocalScope, Declaration)>,
+    approval: Option<Declaration>,
 }
 
 impl LocalProfile {
     pub fn new(profile: Profile, values: BTreeMap<String, String>) -> Result<Self, &'static str> {
         let names = profile.environment_names();
+        if values.values().map(String::len).sum::<usize>() > 64 * 1024 {
+            return Err("Limit local environment values to 64 KiB.");
+        }
         if names.len() != values.len() || names.iter().any(|key| values.get(key).is_none_or(|s| s.contains('\0'))) {
             return Err("Supply exactly the requested env values locally.");
         }
@@ -220,6 +227,12 @@ impl LocalProfile {
 
     /// Resolve off the UI thread. No command runs during review or approval.
     pub fn review(&self) -> Result<Declaration, &'static str> {
+        let declaration = self.declaration()?;
+        policy::executable(&declaration.resolved)?;
+        Ok(declaration)
+    }
+
+    fn declaration(&self) -> Result<Declaration, &'static str> {
         let Request {
             version: _,
             name: _,
@@ -231,21 +244,43 @@ impl LocalProfile {
         } = &self.profile.0;
         Ok(Declaration {
             command: command.clone(),
-            resolved: policy::resolve(Path::new(command))?,
+            resolved: Path::new(command)
+                .canonicalize()
+                .map_err(|_| "Cannot resolve command.")?,
             args: args.clone(),
             environment: self.values.clone(),
+            tools_enabled: nexus_tools.enabled,
             tools: nexus_tools.effective(),
         })
     }
 }
 
 /// Keep one registry per local user and installation. Edits replace the old entry.
-#[derive(Default)]
-pub struct Profiles(BTreeMap<ProfileId, LocalProfile>);
+pub struct Profiles {
+    owner: LocalScope,
+    entries: BTreeMap<ProfileId, LocalProfile>,
+}
 
 impl Profiles {
-    pub fn insert(&mut self, id: ProfileId, profile: LocalProfile) -> Result<(), &'static str> {
-        match self.0.entry(id) {
+    pub fn new(owner: LocalScope) -> Result<Self, &'static str> {
+        if owner.user.is_nil() || owner.installation.is_nil() {
+            return Err("Supply a local user and installation.");
+        }
+        Ok(Self {
+            owner,
+            entries: BTreeMap::new(),
+        })
+    }
+
+    fn check_scope(&self, scope: LocalScope) -> Result<(), &'static str> {
+        (self.owner == scope)
+            .then_some(())
+            .ok_or("Profile registry belongs to another user or installation.")
+    }
+
+    pub fn insert(&mut self, id: ProfileId, scope: LocalScope, profile: LocalProfile) -> Result<(), &'static str> {
+        self.check_scope(scope)?;
+        match self.entries.entry(id) {
             std::collections::btree_map::Entry::Vacant(slot) => {
                 slot.insert(profile);
                 Ok(())
@@ -254,42 +289,61 @@ impl Profiles {
         }
     }
 
-    pub fn get(&self, id: ProfileId) -> Option<&LocalProfile> {
-        self.0.get(&id)
+    pub fn get(&self, id: ProfileId, scope: LocalScope) -> Option<&LocalProfile> {
+        self.check_scope(scope).ok()?;
+        self.entries.get(&id)
     }
 
-    pub fn edit(&mut self, id: ProfileId, replacement: LocalProfile) -> Result<(), &'static str> {
-        let entry = self.0.get_mut(&id).ok_or("Unknown profile.")?;
+    pub fn remove(&mut self, id: ProfileId, scope: LocalScope) -> Result<(), &'static str> {
+        self.check_scope(scope)?;
+        self.entries.remove(&id).ok_or("Unknown profile.")?;
+        Ok(())
+    }
+
+    pub fn edit(&mut self, id: ProfileId, scope: LocalScope, replacement: LocalProfile) -> Result<(), &'static str> {
+        let entry = self.entry_mut(id, scope)?;
         *entry = replacement;
         Ok(())
     }
 
-    pub fn revoke(&mut self, id: ProfileId) {
-        if let Some(profile) = self.0.get_mut(&id) {
-            profile.approval = None;
+    fn entry_mut(&mut self, id: ProfileId, scope: LocalScope) -> Result<&mut LocalProfile, &'static str> {
+        self.check_scope(scope)?;
+        self.entries.get_mut(&id).ok_or("Unknown profile.")
+    }
+
+    pub fn revoke(&mut self, id: ProfileId, scope: LocalScope) -> Result<(), &'static str> {
+        self.entry_mut(id, scope)?.approval = None;
+        Ok(())
+    }
+
+    // A missing file can be transient. A different resolved target requires fresh approval.
+    fn current(entry: &mut LocalProfile) -> Result<Declaration, &'static str> {
+        let current = entry.declaration()?;
+        if entry.approval.as_ref().is_some_and(|old| *old != current) {
+            entry.approval = None;
         }
+        policy::executable(&current.resolved)?;
+        Ok(current)
     }
 
     pub fn approve(&mut self, id: ProfileId, scope: LocalScope, reviewed: Declaration) -> Result<(), &'static str> {
-        let entry = self.0.get_mut(&id).ok_or("Unknown profile.")?;
-        entry.approval = None;
-        if scope.user.is_nil() || scope.installation.is_nil() || reviewed != entry.review()? {
+        let entry = self.entry_mut(id, scope)?;
+        if reviewed != Self::current(entry)? {
             return Err("Review this profile again for the current user and installation.");
         }
-        entry.approval = Some((scope, reviewed));
+        entry.approval = Some(reviewed);
         Ok(())
     }
 
     /// Recheck immediately before launch. Use the resolved path and a cleared environment.
+    /// Build a fresh platform baseline for home, search path, locale and temporary files as needed.
+    /// Add approved values explicitly. Never inherit the parent environment.
     /// Approval compares declarations. It cannot detect new bytes at the same path.
     pub fn authorized(&mut self, id: ProfileId, scope: LocalScope) -> Option<&Declaration> {
-        let entry = self.0.get_mut(&id)?;
-        let (owner, approved) = entry.approval.as_ref()?;
-        if *owner != scope || entry.review().as_ref() != Ok(approved) {
-            entry.approval = None;
-            return None;
-        }
-        entry.approval.as_ref().map(|(_, declaration)| declaration)
+        let entry = self.entry_mut(id, scope).ok()?;
+        entry.approval.as_ref()?;
+        Self::current(entry).ok()?;
+        entry.approval.as_ref()
     }
 }
 

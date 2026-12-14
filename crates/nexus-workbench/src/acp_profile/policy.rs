@@ -1,14 +1,23 @@
-use std::path::{Path, PathBuf};
+//! Name checks catch common setup mistakes. They cannot constrain an arbitrary executable.
+use std::path::Path;
+
+pub(super) fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
 
 pub(super) fn literal(value: &str) -> bool {
-    !value.contains(['\0', '\n', '\r', '$', '\x60', ';', '|', '&', '<', '>', '*', '?'])
+    !value.contains(hidden)
+        && !value.contains(['$', '\x60', ';', '|', '<', '>'])
+        && !value.contains("&&")
         && !value.starts_with('~')
-        && value.matches('%').count() < 2
 }
 
 pub(super) fn environment(key: &str) -> bool {
     let key = key.to_ascii_uppercase();
     let prefixes = [
+        "ELECTRON_",
+        "GLIBC_",
         "LD_",
         "DYLD_",
         "NODE_",
@@ -67,6 +76,11 @@ pub(super) fn environment(key: &str) -> bool {
 }
 
 pub(super) fn command(path: &Path) -> Result<(), &'static str> {
+    #[cfg(windows)]
+    if !matches!(path.components().next(), Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
+    {
+        return Err("Use an absolute command on a local drive.");
+    }
     let raw = path.to_str().ok_or("Use a UTF-8 command path.")?;
     if !path.is_absolute()
         || raw.starts_with("//")
@@ -85,6 +99,14 @@ fn check_program(path: &Path) -> Result<(), &'static str> {
         .and_then(|s| s.to_str())
         .ok_or("Missing command filename.")?
         .to_ascii_lowercase();
+    if file.starts_with("ld-linux")
+        || file.starts_with("ld-musl")
+        || file.starts_with("ld64.so")
+        || file.starts_with("ld.so")
+        || file == "dyld"
+    {
+        return Err("Select the installed agent command directly.");
+    }
     let name = file.strip_suffix(".exe").unwrap_or(&file);
     let base = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
     // Check both the requested name and the symlink target. A renamed program can still run arbitrary code.
@@ -105,26 +127,28 @@ fn check_program(path: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
-pub(super) fn resolve(path: &Path) -> Result<PathBuf, &'static str> {
+pub(super) fn executable(resolved: &Path) -> Result<(), &'static str> {
     let error = "Select an existing executable command.";
-    let resolved = path.canonicalize().map_err(|_| error)?;
     #[cfg(windows)]
     if !matches!(resolved.components().next(), Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::VerbatimDisk(_) | std::path::Prefix::Disk(_)))
         || !resolved.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
     {
         return Err(error);
     }
-    check_program(&resolved)?;
+    check_program(resolved)?;
     let metadata = resolved.metadata().map_err(|_| error)?;
     if !metadata.is_file() {
         return Err(error);
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o111 == 0 {
-            return Err(error);
-        }
+        use nix::fcntl::{AT_FDCWD, AtFlags};
+        use nix::unistd::{AccessFlags, faccessat};
+        #[cfg(not(target_os = "android"))]
+        let flags = AtFlags::AT_EACCESS;
+        #[cfg(target_os = "android")]
+        let flags = AtFlags::empty();
+        faccessat(AT_FDCWD, resolved, AccessFlags::X_OK, flags).map_err(|_| error)?;
     }
-    Ok(resolved)
+    Ok(())
 }
