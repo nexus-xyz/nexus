@@ -21,6 +21,7 @@ mod assistant_title;
 mod backdrop;
 mod backdrop_live;
 mod blocked_models;
+mod bulk_delete;
 mod chat_attachments;
 mod chat_choices;
 mod chat_column;
@@ -40,6 +41,7 @@ mod cloud_default;
 #[path = "cloud_default_view_tests.rs"]
 mod cloud_default_view_tests;
 mod cloud_memory;
+mod cloud_questions;
 #[cfg(test)]
 #[path = "cloud_stale_tests.rs"]
 mod cloud_stale_tests;
@@ -121,6 +123,7 @@ pub(crate) mod browser_detach;
 mod code_session;
 #[cfg(test)]
 mod code_start_tests;
+mod code_stop;
 mod code_title;
 mod code_view;
 pub(crate) mod commands_detach;
