@@ -308,11 +308,11 @@ const SEARCH: &str = "
 with best as (
   select f.rowid as hit, t.updated_at as updated_at,
          row_number() over (partition by f.thread_id order by f.rank) as place
-  from events_fts f join threads t on t.id = f.thread_id
+  from events_fts f join known_threads t on t.id = f.thread_id
   where events_fts match ?2 and t.scope in (?1, ?4)
 )
 select f.thread_id, f.seq, snippet(events_fts, 0, char(2), char(3), '…', 48), t.updated_at
-from events_fts f join threads t on t.id = f.thread_id
+from events_fts f join known_threads t on t.id = f.thread_id
 where events_fts match ?2 and f.rowid in (select hit from best where place = 1 order by updated_at desc limit ?3)
 order by t.updated_at desc
 ";
@@ -780,7 +780,6 @@ impl Store {
         db.execute_batch(SCHEMA).map_err(sql)?;
         db.execute_batch(session_sync::SCHEMA).map_err(sql)?;
         db.execute_batch(custom::SCHEMA).map_err(sql)?;
-        identity::install(&db)?;
         db.execute_batch(code_control::SCHEMA).map_err(sql)?;
         code_control::migrate(&db)?;
         db.execute_batch(computer::SCHEMA).map_err(sql)?;
@@ -864,6 +863,7 @@ impl Store {
         // A session saved before acted_at keeps its place: it reads as made when the person last acted on it.
         db.execute("update threads set acted_at = created_at where acted_at is null", [])
             .map_err(sql)?;
+        identity::install(&db)?;
         session_sync::unbind_unsynced_agents(&db)?;
         hash_plain_schedule_tokens(&db)?;
         db.execute_batch(LINK_INDEX).map_err(sql)?;
@@ -1402,7 +1402,7 @@ impl Store {
             .db
             .execute(
                 "update threads set archived=1, idle_reaped=0, worktree=null, name=null, limit_stop=null, updated_at=?3
-             where id=?1 and native_id=?2 and archived=0 and orchestration=1 and halt is null",
+             where id=?1 and native_id=?2 and known_identity(agent,via) and archived=0 and orchestration=1 and halt is null",
                 params![old.summary.id, old.native_id, handoff_at],
             )
             .map_err(sql)?;
@@ -1421,7 +1421,7 @@ impl Store {
         let children = self.children(&old.summary.id)?;
         self.db
             .execute(
-                "update threads set parent_thread_id=?2 where parent_thread_id=?1",
+                "update threads set parent_thread_id=?2 where parent_thread_id=?1 and known_identity(agent,via)",
                 params![old.summary.id, next.summary.id],
             )
             .map_err(sql)?;
@@ -2901,8 +2901,8 @@ mod tests {
             PROJECT_BY_ID,
             PROJECT_BY_PATH,
             ARCHIVE_PROJECT_THREADS,
-            &format!("select id from threads {THREADS_IN_SCOPE}"),
-            &format!("select id from threads {CHILDREN}"),
+            &format!("select id from known_threads {THREADS_IN_SCOPE}"),
+            &format!("select id from known_threads {CHILDREN}"),
         ] {
             let plan = plan(query)?;
             assert!(

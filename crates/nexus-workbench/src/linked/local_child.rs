@@ -211,10 +211,16 @@ fn child_identity(session: &LocalSession) -> Result<(SessionAgent, Via), String>
     Ok((agent, via))
 }
 
+enum Claim {
+    Run(SessionAgent, Via),
+    RejectStart,
+}
+
 impl Workbench {
     /// One pass over this computer's local children (see the module). Each session is taken once per pass, and its
     /// inputs run in order. An input that fails to confirm stays queued in Gateway, so the next pass sends it again.
     pub async fn local_children_once(&self) -> Pass {
+        let scope = self.config().scope;
         let Some(gateway) = self.inner.host.local_children() else {
             return Pass::Offered;
         };
@@ -238,8 +244,11 @@ impl Workbench {
         let mut tokens = std::collections::HashMap::new();
         let mut refused = std::collections::HashSet::new();
         for queued in queue {
+            if !self.in_scope(&scope) {
+                return Pass::Offered;
+            }
             let id = queued.session.id.clone();
-            let identity = match self.checked_child_identity(&queued.session) {
+            let identity = match self.checked_child_identity(&queued, &scope) {
                 Ok(identity) => identity,
                 Err(error) => {
                     log(format_args!("{error}"));
@@ -247,30 +256,48 @@ impl Workbench {
                     continue;
                 }
             };
-            match self.local_child(gateway.as_ref(), &computer, queued, identity).await {
+            match self
+                .local_child(gateway.as_ref(), &computer, queued, identity, &scope)
+                .await
+            {
                 Ok(token) => {
                     tokens.insert(id, token);
                 }
                 Err(refusal) => log(format_args!("a local child could not be run: {}", refusal.message)),
             }
         }
-        self.report_local_turns(gateway.as_ref(), &computer, &mut tokens, &refused)
+        self.report_local_turns(gateway.as_ref(), &computer, &mut tokens, &refused, &scope)
             .await;
         Pass::Offered
     }
 
-    fn checked_child_identity(&self, session: &LocalSession) -> Result<(SessionAgent, Via), String> {
-        let identity = child_identity(session)?;
-        if let Some(thread) = self.store().thread_of_local_child(&session.id)? {
-            let saved = self.reader().thread(&thread)?.ok_or(NOT_STARTED)?;
-            if session.agent.is_some() && saved.summary.agent != identity.0
-                || session.payer.is_some() && saved.summary.via != identity.1
+    fn checked_child_identity(&self, queued: &Queued, scope: &str) -> Result<Claim, String> {
+        let session = &queued.session;
+        let mapped = self.store().thread_of_local_child(&session.id)?;
+        let thread = match &mapped {
+            Some(id) => id.clone(),
+            None => crate::creation_thread_id(&thread_request_id(&session.id))?,
+        };
+        if let Some(saved) = self.reader().thread(&thread)? {
+            if saved.scope != scope {
+                return Err(NOT_MINE.into());
+            }
+            let (agent, via) = child_identity(session)?;
+            if session.agent.is_some() && saved.summary.agent != agent
+                || session.payer.is_some() && saved.summary.via != via
             {
                 return Err("The saved session has a different agent or payer.".into());
             }
-            return Ok((saved.summary.agent, saved.summary.via));
+            return Ok(Claim::Run(saved.summary.agent, saved.summary.via));
         }
-        Ok(identity)
+        if mapped.is_some() {
+            return Err(NOT_STARTED.into());
+        }
+        match child_identity(session) {
+            Ok((agent, via)) => Ok(Claim::Run(agent, via)),
+            Err(_) if queued.inputs.iter().any(|input| input.kind == InputKind::Start) => Ok(Claim::RejectStart),
+            Err(error) => Err(error),
+        }
     }
 
     /// Reports each local child's newest finished turn that Gateway has not taken yet. A child the pass did not take is
@@ -282,16 +309,20 @@ impl Workbench {
         computer: &str,
         tokens: &mut std::collections::HashMap<String, i64>,
         refused: &std::collections::HashSet<String>,
+        scope: &str,
     ) {
         let children = match self.store().local_children() {
             Ok(children) => children,
             Err(error) => return log(format_args!("the local children could not be read: {error}")),
         };
         for child in children {
+            if !self.in_scope(scope) {
+                return;
+            }
             if refused.contains(&child.session_id) {
                 continue;
             }
-            let Some(turn) = self.local_turn(&child.thread_id, child.reported_seq) else {
+            let Some(turn) = self.local_turn(&child.thread_id, child.reported_seq, scope) else {
                 continue;
             };
             let token = match tokens.get(&child.session_id) {
@@ -304,6 +335,9 @@ impl Workbench {
                     }
                 },
             };
+            if !self.in_scope(scope) {
+                return;
+            }
             let seq = turn.seq;
             let turn = Turn {
                 fencing_token: token,
@@ -324,9 +358,11 @@ impl Workbench {
     }
 
     /// The newest finished turn of `thread` after event `after`, with no token yet.
-    fn local_turn(&self, thread: &str, after: i64) -> Option<Turn> {
+    fn local_turn(&self, thread: &str, after: i64, scope: &str) -> Option<Turn> {
         let reader = self.reader();
-        reader.thread(thread).ok()??;
+        if reader.thread(thread).ok()??.scope != scope {
+            return None;
+        }
         let ends = reader.last_turn_ends(thread).ok()?;
         let end = ends.first().filter(|end| end.seq > after)?;
         let WbEvent::TurnEnd { status, error, .. } = &end.event else {
@@ -354,21 +390,28 @@ impl Workbench {
         gateway: &dyn LocalChildren,
         computer: &str,
         queued: Queued,
-        identity: (SessionAgent, Via),
+        claim: Claim,
+        scope: &str,
     ) -> Result<i64, CloudRefusal> {
         let session = queued.session;
         let token = gateway.take(session.id.clone(), computer.to_string()).await?;
         let mut inputs = queued.inputs;
         inputs.sort_by_key(|input| input.seq);
         for input in inputs {
+            if !self.in_scope(scope) {
+                break;
+            }
             let text = input.text.as_deref();
-            let outcome = match input.kind {
-                InputKind::Start => self
-                    .start_local_child(&session, computer, text, identity)
-                    .await
-                    .map(Some),
-                InputKind::Message => self.message_local_child(&session.id, text).await.map(|()| None),
-                InputKind::Stop => self.stop_local_child(&session.id).map(|()| None),
+            let outcome = match claim {
+                Claim::RejectStart => Err("Unsupported session agent or payer.".into()),
+                Claim::Run(agent, via) => match input.kind {
+                    InputKind::Start => self
+                        .start_local_child(&session, computer, text, (agent, via))
+                        .await
+                        .map(Some),
+                    InputKind::Message => self.message_local_child(&session.id, text).await.map(|()| None),
+                    InputKind::Stop => self.stop_local_child(&session.id).map(|()| None),
+                },
             };
             let (thread_id, error) = match outcome {
                 Ok(thread) => (thread, None),
@@ -465,6 +508,9 @@ impl Workbench {
     fn parent_link(&self, session: &LocalSession) -> Option<Link> {
         let parent = session.parent_session_id.as_deref()?;
         let thread = self.store().thread_of_local_child(parent).ok().flatten()?;
+        if !self.in_scope(&self.reader().thread(&thread).ok()??.scope) {
+            return None;
+        }
         Some(Link {
             thread_id: thread,
             spawned_by: SPAWNED_BY_AGENT.into(),

@@ -149,7 +149,7 @@ fn old_readers_cannot_find_custom_history() -> Result<()> {
         builtin.summary.status = status;
         store.insert_thread(&builtin)?;
         store.sync_register(id, &identity)?;
-        store.append(id, 1, &text("built-in"))?;
+        store.append(id, 1, &text("builtincontrol"))?;
     }
     let custom_id = store
         .db
@@ -179,6 +179,28 @@ fn old_readers_cannot_find_custom_history() -> Result<()> {
         expected
     );
     assert!(legacy_ids(&old, "select thread_id from cli_transcripts")?.is_empty());
+    let search = "
+with best as (
+  select f.rowid as hit, t.updated_at as updated_at,
+         row_number() over (partition by f.thread_id order by f.rank) as place
+  from events_fts f join threads t on t.id = f.thread_id
+  where events_fts match ?2 and t.scope in (?1, ?4)
+)
+select f.thread_id, f.seq, snippet(events_fts, 0, char(2), char(3), '…', 48), t.updated_at
+from events_fts f join threads t on t.id = f.thread_id
+where events_fts match ?2 and f.rowid in (select hit from best where place = 1 order by updated_at desc limit ?3)
+order by t.updated_at desc
+";
+    let mut found = old
+        .prepare(search)
+        .map_err(sql)?
+        .query_map(params!["s", "builtincontrol", 10, "s"], |row| row.get::<_, String>(0))
+        .map_err(sql)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sql)?;
+    found.sort();
+    assert_eq!(found, expected);
+    assert_eq!(legacy_ids(&old, "select thread_id from events_fts")?, expected);
     for id in busy {
         let notice = WbEvent::Notice {
             text: "Nexus closed while this session was working.".into(),
@@ -195,9 +217,13 @@ fn old_readers_cannot_find_custom_history() -> Result<()> {
             1
         );
     }
-    assert_eq!(legacy_ids(&old,"select s.thread_id from session_sync_threads s
+    let pending="select thread_id from (
+        select s.thread_id,s.sync_id,s.last_attempt from session_sync_threads s
         where s.scope='s' and s.owner='u' and (exists (select 1 from events e where e.thread_id=s.thread_id and e.seq>s.confirmed)
-        or exists (select 1 from session_sync_outbox o where o.thread_id=s.thread_id))")?,expected);
+        or exists (select 1 from session_sync_outbox o where o.thread_id=s.thread_id))
+        union all select thread_id,sync_id,last_attempt from session_sync_deletions where scope='s' and owner='u')
+        order by last_attempt,sync_id";
+    assert_eq!(legacy_ids(&old, pending)?, expected);
     drop(old);
 
     let store = Store::open(&path)?;

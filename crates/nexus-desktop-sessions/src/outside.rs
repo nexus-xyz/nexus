@@ -217,30 +217,10 @@ fn start_agent(args: &Map<String, Value>, remembered: &Value) -> Result<SessionA
     if args.contains_key("via") || args.contains_key("payer") {
         return Err("Outside starts do not accept a billing route.".into());
     }
-    if remembered
-        .get("via")
-        .is_some_and(|routes| !routes.is_object() && !routes.is_null())
-    {
-        return Err("Invalid saved billing routes.".into());
+    match args.get("agent").or_else(|| remembered.get("agent")) {
+        Some(value) => parse_agent(value),
+        None => Ok(SessionAgent::Claude),
     }
-    let saved = remembered.get("agent").map(parse_agent).transpose()?;
-    let agent = args
-        .get("agent")
-        .map(parse_agent)
-        .transpose()?
-        .or(saved)
-        .unwrap_or(SessionAgent::Claude);
-    if let Some(route) = remembered
-        .get("via")
-        .and_then(|routes| routes.get(agent.as_str()))
-        .filter(|v| !v.is_null())
-    {
-        route
-            .as_str()
-            .and_then(Via::parse)
-            .ok_or_else(|| format!("Unknown route {route}."))?;
-    }
-    Ok(agent)
 }
 
 /// The choice an outside start gets (the Nexus app's `outsideChoice`): New session's remembered choices for the
@@ -410,11 +390,20 @@ mod tests {
     }
 
     #[test]
+    fn explicit_agent_overrides_stale_choices() {
+        let saved = json!({"agent":"future","via":{"codex":"other"}});
+        let args = Map::from_iter([("agent".into(), json!("codex"))]);
+        assert_eq!(start_agent(&args, &saved), Ok(SessionAgent::Codex));
+        assert_eq!(
+            start_agent(&Map::new(), &json!({"via":"unused"})),
+            Ok(SessionAgent::Claude)
+        );
+    }
+
+    #[test]
     fn reject_unknown_choices_before_reading_access() {
         for saved in [
             json!({"agent":"future"}),
-            json!({"via":"other"}),
-            json!({"via":{"claude":"future"}}),
             json!({"agent":"future","via":{"future":"other"}}),
         ] {
             assert!(start_agent(&Map::new(), &saved).is_err());

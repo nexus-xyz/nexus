@@ -140,7 +140,8 @@ impl Store {
 
     /// Commit the normalized event and its resulting status together.
     pub fn append_custom(&self, key: &Transcript, at: i64, body: &WbEvent, status: ThreadStatus) -> Result<i64> {
-        let tx = self.db.unchecked_transaction().map_err(sql)?;
+        let tx =
+            rusqlite::Transaction::new_unchecked(&self.db, rusqlite::TransactionBehavior::Immediate).map_err(sql)?;
         let id = self.custom_id(key)?;
         if matches!(body, WbEvent::Usage { .. } | WbEvent::TurnEnd { cost_usd: Some(_), .. }) {
             return Err("Custom session history does not accept usage or cost.".into());
@@ -181,7 +182,8 @@ impl Store {
     }
 
     pub fn delete_custom(&self, key: &Transcript) -> Result<()> {
-        let tx = self.db.unchecked_transaction().map_err(sql)?;
+        let tx =
+            rusqlite::Transaction::new_unchecked(&self.db, rusqlite::TransactionBehavior::Immediate).map_err(sql)?;
         let id = self.custom_id(key)?;
         tx.execute("delete from custom_events where thread_id=?1", [&id])
             .map_err(sql)?;

@@ -5,11 +5,17 @@ use rusqlite::functions::FunctionFlags;
 pub(super) fn install(db: &Connection) -> Result<()> {
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_INNOCUOUS;
     db.create_scalar_function("known_identity", 2, flags, |ctx| {
-        Ok(SessionAgent::parse(&ctx.get::<String>(0)?).is_some() && Via::parse(&ctx.get::<String>(1)?).is_some())
+        Ok(ctx.get_raw(0).as_str().ok().and_then(SessionAgent::parse).is_some()
+            && ctx.get_raw(1).as_str().ok().and_then(Via::parse).is_some())
     })
     .map_err(sql)?;
     db.create_scalar_function("can_sync", 1, flags, |ctx| {
-        Ok(SessionAgent::parse(&ctx.get::<String>(0)?).is_some_and(crate::session_sync::syncs))
+        Ok(ctx
+            .get_raw(0)
+            .as_str()
+            .ok()
+            .and_then(SessionAgent::parse)
+            .is_some_and(crate::session_sync::syncs))
     })
     .map_err(sql)?;
     db.execute_batch(
@@ -38,7 +44,9 @@ impl Reader {
         self.with(|db| {
             let mut stmt = db
                 .prepare(
-                    "select id,title,agent,via from threads
+                    "select id,title,
+                    case when typeof(agent)='text' then agent else quote(agent) end,
+                    case when typeof(via)='text' then via else quote(via) end from threads
                 where scope=?1 and not known_identity(agent,via) order by updated_at desc",
                 )
                 .map_err(sql)?;

@@ -3,7 +3,7 @@
 //! the remembered picks for that project only, as the Nexus app's `workbench/session-defaults.ts` says.
 //!
 //! Kept in the store (`project_defaults`), so every app on this computer that runs Code sessions reads the same ones.
-//! An unreadable row leaves the picker empty. Automated starts require readable settings.
+//! Placement and permission settings stay usable when this build does not know the saved agent.
 
 use serde::{Deserialize, Serialize};
 
@@ -72,24 +72,36 @@ impl ProjectDefaults {
     }
 }
 
-/// Defaults from their stored JSON; none when there is no row or it does not read.
+/// Read each saved choice independently. Requests still deserialize as a strict ProjectDefaults.
 pub fn read(json: Option<String>) -> ProjectDefaults {
-    checked_defaults(json).unwrap_or_default()
+    stored_choices(json).0
 }
 
-fn checked_defaults(json: Option<String>) -> Result<ProjectDefaults> {
-    let Some(json) = json else {
-        return Ok(ProjectDefaults::default());
+fn stored_choices(json: Option<String>) -> (ProjectDefaults, bool) {
+    let Some(value) = json.and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok()) else {
+        return (ProjectDefaults::default(), false);
     };
-    serde_json::from_str::<ProjectDefaults>(&json)
-        .map(ProjectDefaults::clean)
-        .map_err(|error| format!("Invalid project defaults: {error}"))
+    let agent = value["agent"].as_str().and_then(SessionAgent::parse);
+    let unknown = !value["agent"].is_null() && agent.is_none();
+    let defaults = ProjectDefaults {
+        agent,
+        model: value["model"].as_str().map(String::from),
+        mode: serde_json::from_value(value["mode"].clone()).ok(),
+        workspace: serde_json::from_value(value["workspace"].clone()).ok(),
+        runs_on: serde_json::from_value(value["runsOn"].clone()).ok(),
+    };
+    (defaults.clean(), unknown)
+}
+
+/// A phone cannot offer a project with an unknown launch agent.
+pub(crate) fn phone_defaults(json: Option<String>) -> Option<ProjectDefaults> {
+    let (defaults, unknown) = stored_choices(json);
+    (!unknown).then_some(defaults)
 }
 
 impl Workbench {
-    /// Automated starts must distinguish absent defaults from an unsupported configuration.
     pub fn project_defaults(&self, project_id: &str) -> Result<ProjectDefaults> {
-        checked_defaults(self.store().project_defaults(project_id)?)
+        Ok(read(self.store().project_defaults(project_id)?))
     }
 
     /// Sets them ([`ProjectDefaults::clean`]; all unset takes them away) and answers with what was saved.
@@ -114,9 +126,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_missing_defaults_get_an_implicit_agent() {
-        assert_eq!(checked_defaults(None), Ok(ProjectDefaults::default()));
-        assert!(checked_defaults(Some(r#"{"agent":"other"}"#.into())).is_err());
+    fn unsupported_phone_agent_does_not_hide_other_projects_or_placement() {
+        let unknown = Some(r#"{"agent":"future","model":"private","runsOn":"cloud","mode":"plan"}"#.into());
+        let saved = read(unknown.clone());
+        use crate::linked::cloud::{ChildTransport, Location, placement::transport};
+        assert_eq!(transport(Location::Auto, saved.runs_on), ChildTransport::Gateway);
+        assert_eq!(saved.mode, Some(PermissionMode::Plan));
+        assert_eq!(saved.model, None);
+        let projects = [unknown, None, Some(r#"{"agent":"codex","workspace":"other"}"#.into())];
+        let offered: Vec<_> = projects
+            .into_iter()
+            .filter_map(phone_defaults)
+            .map(|p| p.agent)
+            .collect();
+        assert_eq!(offered, [None, Some(SessionAgent::Codex)]);
     }
 
     #[test]

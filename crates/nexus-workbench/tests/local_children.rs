@@ -116,6 +116,25 @@ async fn a_start_from_gateway_runs_here_in_a_worktree_and_is_confirmed_once() {
     assert!(summary.worktree.is_some(), "a worktree of its own");
     assert_eq!(s.workbench.local_child_session(&thread).as_deref(), Some("cs_mine"));
 
+    let switched = Arc::new(FakeGateway {
+        computer: computer.clone(),
+        ..FakeGateway::default()
+    });
+    *s.host.local_children.lock().expect("host") = Some(switched.clone());
+    s.workbench.set_scope("other-gateway|other-org");
+    s.workbench.local_children_once().await;
+    switched
+        .queue
+        .lock()
+        .expect("queue")
+        .push(start("cs_mine", &computer, "replay"));
+    s.workbench.local_children_once().await;
+    assert!(switched.takes.lock().expect("takes").is_empty());
+    assert!(switched.turns.lock().expect("turns").is_empty());
+    assert!(switched.delivered.lock().expect("deliveries").is_empty());
+    s.workbench.set_scope("gw|org");
+    *s.host.local_children.lock().expect("host") = Some(gateway.clone());
+
     // A start sent again (its confirmation was lost) is the same thread.
     gateway
         .queue
@@ -133,6 +152,31 @@ async fn a_start_from_gateway_runs_here_in_a_worktree_and_is_confirmed_once() {
     assert_eq!(again.1.thread_id.as_deref(), Some(thread.as_str()));
     let threads = s.workbench.threads().expect("threads");
     assert_eq!(threads.iter().filter(|t| t.id == thread).count(), 1);
+}
+
+#[tokio::test]
+async fn invalid_incoming_payer_is_confirmed_once_without_launch() {
+    let s = support::setup("local-child-invalid-payer", support::bounded());
+    let computer = s.workbench.computer_id().expect("computer");
+    let mut entry = start("cs_invalid", &computer, "do not launch");
+    entry["session"]["payer"] = json!("untrusted");
+    let gateway = Arc::new(FakeGateway {
+        computer,
+        queue: Mutex::new(vec![entry]),
+        ..FakeGateway::default()
+    });
+    *s.host.local_children.lock().expect("host") = Some(gateway.clone());
+    s.workbench.local_children_once().await;
+    s.workbench.local_children_once().await;
+    assert!(s.workbench.threads().expect("threads").is_empty());
+    assert_eq!(gateway.takes.lock().expect("takes").len(), 1);
+    let delivered = gateway.delivered.lock().expect("delivered");
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0].1.thread_id, None);
+    assert_eq!(
+        delivered[0].1.error.as_deref(),
+        Some("Unsupported session agent or payer.")
+    );
 }
 
 fn input(id: &str, computer: &str, seq: i64, kind: &str, text: Option<&str>) -> Value {

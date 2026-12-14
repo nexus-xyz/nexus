@@ -65,3 +65,72 @@ fn unknown_rows_are_display_only() -> Result<()> {
     assert!(store.linked_threads()?.is_empty());
     Ok(())
 }
+
+#[test]
+fn malformed_identity_isolated_from_search_sync_and_handoff() -> Result<()> {
+    let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let path = dir.join("workbench.sqlite3");
+    let store = Store::open(&path)?;
+    let identity = crate::session_sync::Identity {
+        scope: "s".into(),
+        user: "u".into(),
+    };
+    for id in ["parent", "agent", "route", "future"] {
+        let mut saved = record(id, "s");
+        saved.summary.orchestration = id == "parent";
+        if id != "parent" {
+            saved.summary.parent_thread_id = Some("parent".into());
+        }
+        store.insert_thread(&saved)?;
+        store.sync_register(id, &identity)?;
+        store.append(
+            id,
+            1,
+            &WbEvent::Text {
+                id: "text".into(),
+                text: "needle".into(),
+                parent: None,
+            },
+        )?;
+    }
+    store
+        .db
+        .execute_batch(
+            "update threads set agent=x'ff' where id='agent';
+        update threads set via=x'ff' where id='route';
+        update threads set agent='unknown' where id='future';",
+        )
+        .map_err(sql)?;
+    drop(store);
+    let store = Store::open(&path)?;
+    let reader = store.reader();
+    assert_eq!(reader.unknown_threads("s")?.len(), 3);
+    assert_eq!(reader.threads("s")?.len(), 1);
+    let hits = reader.search("s", "needle", 10)?;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].thread_id, "parent");
+    let targets = store.sync_targets(&identity)?;
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].local, "parent");
+    for id in ["agent", "route", "future"] {
+        assert!(store.thread(id).is_err());
+        assert!(store.sync_target(id)?.is_none());
+    }
+    let parent = store.thread("parent")?.expect("parent");
+    let next = record("next", "s");
+    assert!(store.replace_for_handoff(&parent, &next, None)?.is_empty());
+    assert_eq!(
+        store
+            .db
+            .query_row(
+                "select count(*) from threads where parent_thread_id='parent'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .map_err(sql)?,
+        3
+    );
+    drop(reader);
+    drop(store);
+    std::fs::remove_dir_all(dir).map_err(sql)
+}
