@@ -15,46 +15,49 @@ use crate::palette::Palette;
 
 pub(super) use nexus_desktop_code_view::start_card::StartCard;
 impl Workspace {
-    pub(super) fn follow_session_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let target = self.code_session().and_then(|session| {
-            session.start_choices.first().map(|choice| ActionTarget {
-                session: session.id.clone(),
-                request: choice.id.clone(),
+    pub(super) fn prepare_cards(&mut self) {
+        let (start, action) = self
+            .code_session()
+            .map(|session| {
+                let target = |request: &String| ActionTarget {
+                    session: session.id.clone(),
+                    request: request.clone(),
+                };
+                (
+                    session.start_choices.first().map(|choice| target(&choice.id)),
+                    session.action_requests.first().map(|request| target(&request.id)),
+                )
             })
-        });
+            .unwrap_or_default();
         let View::Code(view) = &mut self.view else { return };
         let card = &mut view.start_card;
-        if card.answer.target.as_deref() != target.as_ref() {
+        if card.answer.target.as_deref() != start.as_ref() {
             card.problem = None;
             card.details = false;
             card.options = false;
         }
-        if card
-            .answer
-            .follow(target, self.code_state.card_input.presenting, window, cx)
-            && self
-                .code_session()
-                .is_none_or(|session| session.action_requests.is_empty())
-        {
-            self.focus_composer(window, cx);
+        card.answer.prepare(start);
+        view.action_card.prepare(action);
+    }
+
+    pub(super) fn hide_cards(&mut self) {
+        if let View::Code(view) = &mut self.view {
+            view.start_card.answer.hide();
+            view.action_card.hide();
         }
     }
 
-    pub(super) fn follow_action_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let target = self
-            .code_session()
-            .filter(|session| session.start_choices.is_empty())
-            .and_then(|session| {
-                session.action_requests.first().map(|request| ActionTarget {
-                    session: session.id.clone(),
-                    request: request.id.clone(),
-                })
-            });
+    pub(super) fn finish_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let View::Code(view) = &mut self.view else { return };
-        if view
-            .action_card
-            .follow(target, self.code_state.card_input.presenting, window, cx)
+        let presenting = self.code_state.card_input.presenting;
+        let start = view.start_card.answer.finish(presenting, window, cx);
+        let action = view.action_card.finish(presenting, window, cx);
+        if !start
+            && !action
             && view.start_card.answer.target.is_none()
+            && view.action_card.target.is_none()
+            && (view.start_card.answer.focus.contains_focused(window, cx)
+                || view.action_card.focus.contains_focused(window, cx))
         {
             self.focus_composer(window, cx);
         }
@@ -142,12 +145,13 @@ impl Workspace {
                 .unwrap_or_else(|_| Err("The session choice's answer was lost.".into()));
             let _ = this.update(cx, |this, cx| {
                 let View::Code(view) = &mut this.view else { return };
-                if view.id != id || !view.start_card.answer.shows(&target) {
+                if view.id != id {
                     return;
                 }
                 // Keep the controls locked after success until the summary removes this request.
-                if let Err(problem) = result {
-                    view.start_card.answer.sent(&target);
+                if let Err(problem) = result
+                    && view.start_card.answer.sent(&target)
+                {
                     view.start_card.problem = Some(problem.into());
                 }
                 cx.notify();
@@ -166,12 +170,7 @@ impl Workspace {
     ) -> AnyElement {
         let state = &view.start_card;
         let sending = state.answer.sending();
-        let Some(target) = state
-            .answer
-            .target
-            .as_ref()
-            .filter(|target| target.request == choice.id)
-        else {
+        let Some(target) = state.answer.render_target(&choice.id) else {
             return div().into_any_element();
         };
         let answer = |button, choice, remember| {

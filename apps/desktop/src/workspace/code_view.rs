@@ -3263,12 +3263,7 @@ impl Workspace {
     }
 
     /// What the dock holds: a secret request, the question or approval the agent waits on, or the composer.
-    pub(super) fn render_code_dock_card(
-        &self,
-        view: &CodeView,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_code_dock_card(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         if let Some(session) = self.code_session()
             && let Some(choice) = session.start_choices.first()
         {

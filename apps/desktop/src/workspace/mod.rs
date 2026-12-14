@@ -935,6 +935,7 @@ impl Workspace {
                     this.activated(cx);
                 }
                 if !window.is_window_active() {
+                    this.code_state.card_input.blur();
                     this.dismiss_cite(cx);
                 }
                 // What the person looks at, so its session is not notified (`seen.rs`).
@@ -3204,6 +3205,7 @@ impl Render for Workspace {
             self.render_bottom_panel(palette, window, cx)
         };
         let bottom_maximized = self.bottom_maximized();
+        let mut shows_center = false;
         let body = match self.auth {
             // First-run onboarding, in place of the workspace (`onboarding.rs`).
             Auth::SignedIn if onboarding => self.render_onboarding(palette, window, cx),
@@ -3225,6 +3227,7 @@ impl Render for Workspace {
                 ))
                 .into_any_element(),
             Auth::SignedIn | Auth::Local => {
+                shows_center = self.panes.is_some() && !(bottom_maximized && bottom.is_some());
                 let landing = self.onboarding.landing();
                 // The main area is a cached view (`pane.rs`): a page's frame does not lay it out again. After
                 // onboarding it rises in once, as the sidebar opens (`onboarding.rs`).
@@ -3265,6 +3268,9 @@ impl Render for Workspace {
             Auth::Restoring => self.render_startup_shell(palette),
             _ => self.render_signed_out(palette, cx),
         };
+        if !shows_center {
+            self.hide_cards();
+        }
         v_flex()
             .id("workspace")
             .key_context("Workspace")
@@ -3294,6 +3300,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_side_tool_6))
             .on_action(cx.listener(Self::on_side_tool_7))
             .map(|root| self.session_key_actions(root, cx))
+            .capture_key_down(cx.listener(|this, event, _, _| this.code_state.card_input.press(event)))
             .capture_key_up(cx.listener(|this, event, _, _| this.code_state.card_input.release(event)))
             .on_key_down(cx.listener(Self::on_command_key))
             .on_action(cx.listener(|this, _: &GoBack, window, cx| {
@@ -3434,8 +3441,6 @@ impl Workspace {
         if let Some(page) = self.render_project_page(cx) {
             return page;
         }
-        self.follow_session_start(window, cx);
-        self.follow_action_request(window, cx);
         self.refresh_code_find(cx);
         self.refresh_code_jump(cx);
         if matches!(self.view, View::NewCode | View::Code(_))

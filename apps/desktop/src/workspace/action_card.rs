@@ -24,7 +24,7 @@ pub(super) fn render_action_card(
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let sending = action.sending();
-    let Some(target) = action.target.as_ref().filter(|target| target.request == request.id) else {
+    let Some(target) = action.render_target(&request.id) else {
         return div().into_any_element();
     };
     let key = target.clone();

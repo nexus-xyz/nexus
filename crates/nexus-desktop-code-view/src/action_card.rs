@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 /// The session and request shown together on a confirmation card.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ActionTarget {
     pub session: String,
     pub request: String,
@@ -16,7 +16,7 @@ enum AnswerState {
     AwaitingFrame,
     Ready,
     Pressed,
-    Sending,
+    Hidden,
 }
 
 /// The card's state: the request it shows, its focus, and whether an answer is on its way.
@@ -25,6 +25,8 @@ pub struct ActionCard {
     pub target: Option<Rc<ActionTarget>>,
     pub focus: FocusHandle,
     state: Rc<Cell<AnswerState>>,
+    rendered: Cell<bool>,
+    pending: Option<Rc<ActionTarget>>,
 }
 
 impl ActionCard {
@@ -32,26 +34,42 @@ impl ActionCard {
         Self {
             target: None,
             focus: cx.focus_handle(),
-            state: Rc::new(Cell::new(AnswerState::AwaitingFrame)),
+            state: Rc::new(Cell::new(AnswerState::Hidden)),
+            rendered: Cell::new(false),
+            pending: None,
         }
     }
 
-    /// Return focus to the composer only when the focused card disappears.
-    pub fn follow(
-        &mut self,
-        target: Option<ActionTarget>,
-        presenting: bool,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> bool {
-        let changed = self.target.as_deref() != target.as_ref();
-        if changed {
+    pub fn prepare(&mut self, target: Option<ActionTarget>) {
+        if self.target.as_deref() != target.as_ref() {
             self.target = target.map(Rc::new);
-            self.state = Rc::new(Cell::new(AnswerState::AwaitingFrame));
-            if self.target.is_none() {
-                return self.focus.contains_focused(window, cx);
-            }
+            self.pending = None;
+            self.state = Rc::new(Cell::new(AnswerState::Hidden));
+        }
+    }
+
+    pub fn render_target(&self, request: &str) -> Option<&Rc<ActionTarget>> {
+        let target = self.target.as_ref().filter(|target| target.request == request)?;
+        self.rendered.set(true);
+        Some(target)
+    }
+
+    /// Retire input handlers when another view covers this card. A pending call still belongs to the request.
+    pub fn hide(&mut self) {
+        if self.state.get() != AnswerState::Hidden {
+            self.state = Rc::new(Cell::new(AnswerState::Hidden));
+            self.target = self.target.as_deref().cloned().map(Rc::new);
+        }
+    }
+
+    pub fn finish(&mut self, presenting: bool, window: &mut Window, cx: &mut App) -> bool {
+        if !self.rendered.take() {
+            self.hide();
+            return false;
+        }
+        if self.state.get() == AnswerState::Hidden {
             self.focus.focus(window, cx);
+            self.state.set(AnswerState::AwaitingFrame);
             if !presenting {
                 // A draw inside key dispatch does not present. Request a native draw to arm this card.
                 window.on_next_frame(|window, _| window.refresh());
@@ -60,7 +78,7 @@ impl ActionCard {
         if presenting && self.state.get() == AnswerState::AwaitingFrame {
             self.state.set(AnswerState::Ready);
         }
-        false
+        true
     }
 
     /// GPUI matches down and up on the same button. Keep the readiness at mouse-down as well.
@@ -100,20 +118,26 @@ impl ActionCard {
     }
 
     pub fn sending(&self) -> bool {
-        self.target.is_some() && self.state.get() == AnswerState::Sending
+        self.pending.is_some()
     }
 
-    pub fn send(&self, target: &Rc<ActionTarget>) -> bool {
-        if !self.shows(target) || !matches!(self.state.get(), AnswerState::Ready | AnswerState::Pressed) {
+    pub fn send(&mut self, target: &Rc<ActionTarget>) -> bool {
+        if self.sending()
+            || !self.shows(target)
+            || !matches!(self.state.get(), AnswerState::Ready | AnswerState::Pressed)
+        {
             return false;
         }
-        self.state.set(AnswerState::Sending);
+        self.pending = Some(target.clone());
+        self.state.set(AnswerState::Ready);
         true
     }
 
-    pub fn sent(&self, target: &Rc<ActionTarget>) {
-        if self.shows(target) && self.sending() {
-            self.state.set(AnswerState::Ready);
+    pub fn sent(&mut self, target: &Rc<ActionTarget>) -> bool {
+        if !self.pending.as_ref().is_some_and(|pending| Rc::ptr_eq(pending, target)) {
+            return false;
         }
+        self.pending = None;
+        true
     }
 }
