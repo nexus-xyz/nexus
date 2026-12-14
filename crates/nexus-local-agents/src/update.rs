@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use nexus_agents::Agent;
 
-use crate::install_method::{BrewKind, InstallMethod, Installation, PackageManager};
+use crate::install_method::{BrewKind, InstallMethod, Installation, PackageManager, PacmanSource};
 
 #[cfg(test)]
 #[path = "update_tests.rs"]
@@ -15,6 +15,7 @@ const CODEX_INSTALLER: &str = "https://chatgpt.com/codex/install.sh";
 const CODEX_NPM_PACKAGE: &str = "@openai/codex@latest";
 const CLAUDE_NPM_PACKAGE: &str = "@anthropic-ai/claude-code@latest";
 const NATIVE_ARGUMENT: &str = "update";
+const OPENCODE_ARGUMENT: &str = "upgrade";
 const NPM_ARGUMENTS: [&str; 3] = ["i", "-g", "--prefix"];
 const NPM_PROGRAM: &str = if cfg!(windows) { "npm.cmd" } else { "npm" };
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -27,13 +28,14 @@ pub enum UpdatePlan {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateCommand {
+    agent: Agent,
     installation: Installation,
     action: Action,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Action {
-    Native,
+    Native(&'static str),
     Npm(PathBuf),
     CodexInstaller(PathBuf),
 }
@@ -59,23 +61,47 @@ fn plan(agent: Agent, installation: &Installation, version: Option<&str>, writab
     };
     let run = |action| {
         UpdatePlan::Run(UpdateCommand {
+            agent,
             installation: installation.clone(),
             action,
         })
     };
-    let native = |expected| {
+    let native = |expected, argument| {
         if agent != expected {
             show(&format!("Update {name} with its installer."), None)
         } else if writable {
-            run(Action::Native)
+            run(Action::Native(argument))
         } else {
-            terminal(native_command(&installation.launcher))
+            terminal(native_command(&installation.launcher, argument))
         }
     };
     match &installation.method {
         Method::SystemPackage(owner) => {
             let (source, command) = match owner.manager {
-                PackageManager::Pacman => ("the Arch package", "sudo pacman -Syu"),
+                PackageManager::Pacman(PacmanSource::Foreign) => {
+                    let examples: Vec<_> = [("paru", "paru -Syu"), ("yay", "yay -Syu")]
+                        .into_iter()
+                        .filter_map(|(tool, command)| find_tool(&installation.context.path, tool).map(|_| command))
+                        .collect();
+                    let mut text = format!(
+                        "{name} uses the foreign pacman package {}. Update it with the AUR helper or makepkg you used to install it.",
+                        owner.package
+                    );
+                    if !examples.is_empty() {
+                        text.push_str(" Commands for installed helpers are shown below as examples.");
+                    }
+                    return show(&text, (!examples.is_empty()).then(|| examples.join("\n")));
+                }
+                PackageManager::Pacman(PacmanSource::Unknown) => {
+                    return show(
+                        &format!(
+                            "{name} uses the pacman package {}. Check its source before updating it.",
+                            owner.package
+                        ),
+                        None,
+                    );
+                }
+                PackageManager::Pacman(PacmanSource::Repository) => ("the Arch package", "sudo pacman -Syu"),
                 PackageManager::Apt => ("the APT package", "sudo apt update && sudo apt upgrade"),
                 PackageManager::Dnf => ("the RPM package", "sudo dnf upgrade --refresh"),
                 PackageManager::Apk => ("the Alpine package", "sudo apk update && sudo apk upgrade"),
@@ -101,11 +127,11 @@ fn plan(agent: Agent, installation: &Installation, version: Option<&str>, writab
             Agent::Antigravity | Agent::Grok | Agent::Opencode => managed("Homebrew"),
         },
         Method::Npm { prefix } => match agent {
-            Agent::Claude if writable => run(Action::Native),
+            Agent::Claude if writable => run(Action::Native(NATIVE_ARGUMENT)),
             Agent::Codex if writable => run(Action::Npm(prefix.clone())),
             Agent::Claude => show(
                 "The npm installation folder is read-only. Update Claude Code from a terminal with write access.",
-                Some(native_command(&installation.launcher)),
+                Some(native_command(&installation.launcher, NATIVE_ARGUMENT)),
             ),
             Agent::Codex => show(
                 "The npm installation folder is read-only. Update Codex from a terminal with write access.",
@@ -117,9 +143,10 @@ fn plan(agent: Agent, installation: &Installation, version: Option<&str>, writab
             ),
             Agent::Antigravity | Agent::Grok | Agent::Opencode => managed("npm"),
         },
-        Method::ClaudeInstaller => native(Agent::Claude),
-        Method::GrokInstaller => native(Agent::Grok),
-        Method::AntigravityInstaller => native(Agent::Antigravity),
+        Method::ClaudeInstaller => native(Agent::Claude, NATIVE_ARGUMENT),
+        Method::GrokInstaller => native(Agent::Grok, NATIVE_ARGUMENT),
+        Method::AntigravityInstaller => native(Agent::Antigravity, NATIVE_ARGUMENT),
+        Method::OpencodeInstaller => native(Agent::Opencode, OPENCODE_ARGUMENT),
         Method::CodexInstaller { root } => match agent {
             Agent::Codex if cfg!(unix) && writable => run(Action::CodexInstaller(root.clone())),
             Agent::Codex
@@ -155,9 +182,9 @@ fn codex_installer_command(installation: &Installation, root: &Path) -> String {
     format!("curl -fsSL {CODEX_INSTALLER} | CODEX_INSTALL_DIR={bin} CODEX_HOME={home} sh")
 }
 
-fn native_command(path: &Path) -> String {
+fn native_command(path: &Path, argument: &str) -> String {
     let invoke = if cfg!(windows) { "& " } else { "" };
-    format!("{invoke}{} {NATIVE_ARGUMENT}", shell_path(path))
+    format!("{invoke}{} {argument}", shell_path(path))
 }
 
 fn shell_path(path: &Path) -> String {
@@ -171,6 +198,13 @@ fn shell_path(path: &Path) -> String {
 
 impl UpdateCommand {
     pub async fn execute(&self, mut path: Vec<PathBuf>) -> Result<(), String> {
+        let planned = self.installation.clone();
+        let agent = self.agent;
+        let current =
+            tokio::task::spawn_blocking(move || Installation::detect(agent, &planned.launcher, planned.context))
+                .await
+                .map_err(|_| "The installation could not be checked. Press Update again.".to_owned())?;
+        self.check_installation(&current)?;
         if !matches!(self.action, Action::CodexInstaller(_))
             && let Some(dir) = self.installation.launcher.parent()
         {
@@ -182,34 +216,78 @@ impl UpdateCommand {
         }
     }
 
+    fn check_installation(&self, current: &Installation) -> Result<(), String> {
+        if current.method != self.installation.method || current.binary != self.installation.binary {
+            return Err(self.changed_message());
+        }
+        Ok(())
+    }
+
+    fn changed_message(&self) -> String {
+        format!(
+            "{} changed since this page opened. Use the update options on this row.",
+            self.agent.entry().identity.name
+        )
+    }
+
     async fn execute_with_path(&self, dirs: &[PathBuf]) -> Result<(), String> {
         let install = &self.installation;
         if install.launcher.canonicalize().ok().as_ref() != Some(&install.binary) {
-            return Err("The installed agent changed. Try Update again after Nexus checks its version.".into());
+            return Err(self.changed_message());
         }
         if !install.writable() {
             return Err("The installation folder is read-only. Update the agent in your terminal.".into());
         }
         let path = std::env::join_paths(dirs.iter().filter(|dir| dir.is_absolute()))
             .map_err(|error| format!("The update could not read PATH ({error})."))?;
-        let output = match &self.action {
-            Action::Native => updater(&install.launcher, &path).arg(NATIVE_ARGUMENT).output().await,
-            Action::Npm(prefix) => {
-                let npm = find_tool(dirs, NPM_PROGRAM).ok_or_else(|| {
-                    "npm was not found. Update Codex in a terminal where npm is available.".to_owned()
-                })?;
-                updater(&npm, &path)
-                    .args(NPM_ARGUMENTS)
-                    .arg(prefix)
-                    .arg(CODEX_NPM_PACKAGE)
-                    .output()
-                    .await
+        let output = match self.commands(&path, |name| find_tool(dirs, name))? {
+            Commands::Single(mut command) => command.output().await,
+            Commands::Installer { download, shell, root } => {
+                run_codex_installer(install, &root, download, *shell).await
             }
-            Action::CodexInstaller(root) => run_codex_installer(install, root, dirs, &path).await,
         }
         .map_err(|error| format!("The update could not run ({error})."))?;
         output_result(output)
     }
+
+    fn commands(&self, path: &std::ffi::OsStr, tool: impl Fn(&str) -> Option<PathBuf>) -> Result<Commands, String> {
+        Ok(match &self.action {
+            Action::Native(argument) => {
+                let mut command = updater(&self.installation.launcher, path)?;
+                command.arg(argument);
+                Commands::Single(command)
+            }
+            Action::Npm(prefix) => {
+                let npm = tool(NPM_PROGRAM).ok_or_else(|| {
+                    "npm was not found. Update Codex in a terminal where npm is available.".to_owned()
+                })?;
+                let mut command = updater(&npm, path)?;
+                command.args(NPM_ARGUMENTS).arg(prefix).arg(CODEX_NPM_PACKAGE);
+                Commands::Single(command)
+            }
+            Action::CodexInstaller(root) => {
+                let required =
+                    |name| tool(name).ok_or_else(|| format!("The update could not run. {name} was not found on PATH."));
+                let mut download = updater(&required("curl")?, path)?;
+                download.args(["-fsSL", CODEX_INSTALLER]);
+                let shell = updater(&required("sh")?, path)?;
+                Commands::Installer {
+                    download,
+                    shell: Box::new(shell),
+                    root: root.clone(),
+                }
+            }
+        })
+    }
+}
+
+enum Commands {
+    Single(tokio::process::Command),
+    Installer {
+        download: tokio::process::Command,
+        shell: Box<tokio::process::Command>,
+        root: PathBuf,
+    },
 }
 
 fn find_tool(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
@@ -219,7 +297,18 @@ fn find_tool(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
         .find(|file| crate::is_executable(file))
 }
 
-fn updater(program: &Path, path: &std::ffi::OsStr) -> tokio::process::Command {
+fn is_elevator(program: &Path) -> bool {
+    program.file_stem().is_some_and(|name| {
+        ["sudo", "doas", "pkexec"]
+            .iter()
+            .any(|elevator| name.eq_ignore_ascii_case(elevator))
+    })
+}
+
+fn updater(program: &Path, path: &std::ffi::OsStr) -> Result<tokio::process::Command, String> {
+    if is_elevator(program) {
+        return Err("Update the agent in your terminal.".into());
+    }
     let raw = crate::command(program);
     #[cfg(windows)]
     let raw = {
@@ -231,29 +320,22 @@ fn updater(program: &Path, path: &std::ffi::OsStr) -> tokio::process::Command {
     };
     let mut command = tokio::process::Command::from(raw);
     command.env("PATH", path).stdin(Stdio::null()).kill_on_drop(true);
-    command
+    Ok(command)
 }
 
 async fn run_codex_installer(
     install: &Installation,
     root: &Path,
-    dirs: &[PathBuf],
-    path: &std::ffi::OsStr,
+    mut download: tokio::process::Command,
+    mut shell: tokio::process::Command,
 ) -> std::io::Result<Output> {
-    let tool = |name| {
-        find_tool(dirs, name)
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, format!("{name} was not found on PATH")))
-    };
-    let curl = tool("curl")?;
-    let sh = tool("sh")?;
-    let download = updater(&curl, path).args(["-fsSL", CODEX_INSTALLER]).output().await?;
+    let download = download.output().await?;
     if !download.status.success() {
         return Ok(download);
     }
     let mut script = tempfile::tempfile()?;
     script.write_all(&download.stdout)?;
     script.rewind()?;
-    let mut shell = updater(&sh, path);
     shell
         .stdin(Stdio::from(script))
         .env_remove("CODEX_RELEASE")
@@ -285,19 +367,15 @@ fn output_result(output: Output) -> Result<(), String> {
 fn error_detail(output: &str) -> Option<&str> {
     let mut lines = output.lines().map(str::trim).filter(|line| !line.is_empty());
     let mut last = None;
-    let mut code = None;
     for line in &mut lines {
         if line.contains("A complete log of this run can be found in") {
             // npm may print the location on the next line.
             break;
         }
-        if line.contains("EACCES") {
+        if line.contains("EACCES") || line.contains(" - GET ") || line.contains("404 Not Found") {
             return Some(line);
-        }
-        if line.starts_with("npm error code ") || line.starts_with("npm ERR! code ") {
-            code = Some(line);
         }
         last = Some(line);
     }
-    code.or(last)
+    last
 }

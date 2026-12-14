@@ -1,11 +1,12 @@
 use super::*;
-use crate::install_method::SystemPackage;
+use crate::install_method::{InstallContext, SystemPackage};
 
 fn installation(method: InstallMethod) -> Installation {
     Installation {
         method,
         launcher: PathBuf::from("/home/x/bin/agent"),
         binary: PathBuf::from("/home/x/bin/agent"),
+        context: InstallContext::default(),
     }
 }
 
@@ -37,10 +38,13 @@ fn runs_only_writable_matching_installations_and_never_runs_sudo() {
         ),
         (Method::GrokInstaller, &[Agent::Grok][..]),
         (Method::AntigravityInstaller, &[Agent::Antigravity][..]),
+        (Method::OpencodeInstaller, &[Agent::Opencode][..]),
         (Method::Unknown, &[][..]),
     ];
     let system_methods = [
-        PackageManager::Pacman,
+        PackageManager::Pacman(PacmanSource::Repository),
+        PackageManager::Pacman(PacmanSource::Foreign),
+        PackageManager::Pacman(PacmanSource::Unknown),
         PackageManager::Apt,
         PackageManager::Dnf,
         PackageManager::Apk,
@@ -70,7 +74,21 @@ fn runs_only_writable_matching_installations_and_never_runs_sudo() {
                 "{agent:?} {method:?}"
             );
             if let UpdatePlan::Run(command) = writable {
-                assert!(!format!("{command:?}").contains("sudo"));
+                let check = |command: &tokio::process::Command| {
+                    let command = command.as_std();
+                    assert!(!is_elevator(Path::new(command.get_program())));
+                    assert!(command.get_args().all(|arg| !is_elevator(Path::new(arg))));
+                };
+                match command
+                    .commands("".as_ref(), |name| Some(Path::new("/tools").join(name)))
+                    .expect("the command builds without elevation")
+                {
+                    Commands::Single(command) => check(&command),
+                    Commands::Installer { download, shell, .. } => {
+                        check(&download);
+                        check(&shell);
+                    }
+                }
                 if !matches!(method, Method::Npm { .. }) {
                     assert!(!matches!(command.action, Action::Npm(_)));
                 }
@@ -82,7 +100,7 @@ fn runs_only_writable_matching_installations_and_never_runs_sudo() {
 #[test]
 fn shows_the_arch_package_hint_and_exact_terminal_commands() {
     let method = InstallMethod::SystemPackage(SystemPackage {
-        manager: PackageManager::Pacman,
+        manager: PackageManager::Pacman(PacmanSource::Repository),
         package: "openai-codex".into(),
         version: Some("0.177.4-1".into()),
     });
@@ -121,9 +139,9 @@ fn prefers_the_npm_error_to_the_log_location() {
     );
     assert_eq!(
         error_detail(
-            "npm ERR! code E404\nnpm ERR! registry returned 404\nnpm ERR! A complete log of this run can be found in:\nnpm ERR!     /home/x/npm.log"
+            "npm ERR! code E404\nnpm ERR! 404 Not Found - GET https://registry.example.com/fake\nnpm ERR! Check the package name\nnpm ERR! A complete log of this run can be found in:\nnpm ERR!     /home/x/npm.log"
         ),
-        Some("npm ERR! code E404")
+        Some("npm ERR! 404 Not Found - GET https://registry.example.com/fake")
     );
     assert_eq!(
         error_detail("npm error A complete log of this run can be found in: /home/x/npm.log"),
@@ -181,7 +199,7 @@ async fn update_runs_the_detected_binary_and_says_why_it_failed() {
         &detected,
         "#!/bin/sh\n[ \"$1\" = update ] || exit 2\necho 'The detected copy could not update.' >&2\nexit 1",
     );
-    let install = Installation::detect(&detected, Some(temp.path()), None);
+    let install = Installation::detect(Agent::Grok, &detected, context(temp.path(), None));
     let UpdatePlan::Run(command) = plan_for_installation(Agent::Grok, &install, None) else {
         panic!("the detected Grok should have an Update command");
     };
@@ -207,7 +225,7 @@ async fn npm_runs_against_the_detected_prefix() {
         &npm_dir.join("npm"),
         "#!/bin/sh\n[ \"$1 $2 $3 $5\" = 'i -g --prefix @openai/codex@latest' ] || exit 2\nprintf '%s' \"$4\" >&2\nexit 1",
     );
-    let install = Installation::detect(&launcher, Some(temp.path()), None);
+    let install = Installation::detect(Agent::Codex, &launcher, context(temp.path(), None));
     let UpdatePlan::Run(command) = plan_for_installation(Agent::Codex, &install, None) else {
         panic!("the detected npm install should have an Update command");
     };
@@ -244,7 +262,7 @@ printf '%s\n' 'printf "%s|%s" "$CODEX_INSTALL_DIR" "$CODEX_HOME" >&2' 'exit 1'
 "#,
     );
     std::os::unix::fs::symlink("/bin/sh", tools.join("sh")).expect("the interpreter for the fake installer");
-    let install = Installation::detect(&launcher, Some(temp.path()), Some(&codex_home));
+    let install = Installation::detect(Agent::Codex, &launcher, context(temp.path(), Some(&codex_home)));
     let UpdatePlan::Run(command) = plan_for_installation(Agent::Codex, &install, None) else {
         panic!("the standalone Codex should have an Update command");
     };
@@ -252,5 +270,100 @@ printf '%s\n' 'printf "%s|%s" "$CODEX_INSTALL_DIR" "$CODEX_HOME" >&2' 'exit 1'
     assert_eq!(
         command.execute(vec![tools]).await,
         Err(format!("{}|{}", bin_dir.display(), codex_home.display()))
+    );
+}
+
+#[cfg(unix)]
+fn context(home: &Path, codex_home: Option<&Path>) -> InstallContext {
+    InstallContext::from_env(
+        &|key| match key {
+            "HOME" => Some(home.to_string_lossy().into_owned()),
+            "CODEX_HOME" => codex_home.map(|path| path.to_string_lossy().into_owned()),
+            _ => None,
+        },
+        Vec::new(),
+    )
+}
+
+#[test]
+fn rejects_a_changed_installation_even_when_the_binary_did_not_move() {
+    let install = installation(InstallMethod::Npm {
+        prefix: "/home/x".into(),
+    });
+    let UpdatePlan::Run(command) = plan(Agent::Codex, &install, None, true) else {
+        panic!("writable npm should run");
+    };
+    assert!(command.check_installation(&install).is_ok());
+    let current = installation(InstallMethod::SystemPackage(SystemPackage {
+        manager: PackageManager::Pacman(PacmanSource::Repository),
+        package: "openai-codex".into(),
+        version: None,
+    }));
+    assert!(command.check_installation(&current).is_err());
+    assert!(
+        matches!(plan(Agent::Codex, &current, None, false), UpdatePlan::Show { command: Some(command), .. } if command == "sudo pacman -Syu")
+    );
+}
+
+#[test]
+fn rejects_elevation_at_command_construction() {
+    for tool in ["sudo", "doas", "pkexec", "sudo.exe"] {
+        assert!(updater(&Path::new("/tools").join(tool), "".as_ref()).is_err());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn npm_requires_the_prefix_bin_even_for_a_launcher_elsewhere() {
+    let temp = tempfile::tempdir().expect("a fake install");
+    let prefix = temp.path().join("npm");
+    let target = prefix.join("lib/node_modules/@openai/codex/bin/codex");
+    fake_executable(&target, "#!/bin/sh\nexit 1");
+    let launcher = temp.path().join("codex");
+    std::os::unix::fs::symlink(target, &launcher).expect("an external launcher");
+    let install = Installation::detect(Agent::Codex, &launcher, context(temp.path(), None));
+    assert!(matches!(install.method, InstallMethod::Npm { .. }));
+    assert!(matches!(
+        plan_for_installation(Agent::Codex, &install, None),
+        UpdatePlan::Show { .. }
+    ));
+    std::fs::create_dir(prefix.join("bin")).expect("the npm prefix bin");
+    assert!(matches!(
+        plan_for_installation(Agent::Codex, &install, None),
+        UpdatePlan::Run(_)
+    ));
+}
+
+#[test]
+fn opencode_installer_runs_upgrade_against_the_launcher() {
+    let install = installation(InstallMethod::OpencodeInstaller);
+    let UpdatePlan::Run(command) = plan(Agent::Opencode, &install, None, true) else {
+        panic!("the writable OpenCode installer should run");
+    };
+    let Commands::Single(command) = command.commands("".as_ref(), |_| None).expect("the native command") else {
+        panic!("expected one command");
+    };
+    assert_eq!(Path::new(command.as_std().get_program()), install.launcher);
+    assert_eq!(command.as_std().get_args().collect::<Vec<_>>(), ["upgrade"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn foreign_packages_show_only_available_helper_examples() {
+    let temp = tempfile::tempdir().expect("a fake PATH");
+    fake_executable(&temp.path().join("yay"), "#!/bin/sh\nexit 1");
+    let mut install = installation(InstallMethod::SystemPackage(SystemPackage {
+        manager: PackageManager::Pacman(PacmanSource::Foreign),
+        package: "codex-custom".into(),
+        version: None,
+    }));
+    let UpdatePlan::Show { text, command } = plan(Agent::Codex, &install, None, true) else {
+        panic!("foreign package should be manual");
+    };
+    assert!(text.contains("AUR helper or makepkg"));
+    assert_eq!(command, None);
+    install.context.path.push(temp.path().into());
+    assert!(
+        matches!(plan(Agent::Codex, &install, None, true), UpdatePlan::Show { command: Some(command), .. } if command.contains("yay -Syu") && !command.contains("paru") && !command.contains("sudo"))
     );
 }

@@ -426,10 +426,7 @@ fn what_this_machine_reports() {
     std::fs::write(dir.join("status"), "0").expect("status");
     let path = stand_in().display().to_string();
     let local = local_with(Agent::Claude, Some(stand_in()), &person(&dir), &dir);
-    assert_eq!(
-        local.install_description().as_deref(),
-        Some("Installation method unknown.")
-    );
+    assert_eq!(local.install_description(), None);
     assert_eq!(
         serde_json::to_value(&local).expect("json"),
         serde_json::json!({ "agent": "claude", "installed": true, "path": path, "version": "2.1.303", "login": "plan", "plan": "max" })

@@ -10,7 +10,7 @@ use nexus_client::agent_setup::{
     SetupOptions, agent_entry, offline_agent_access, payer_label, route_label, route_of, setup_ready, setup_steps,
 };
 use nexus_client::agents::Route;
-use nexus_client::local_agents::{LocalAgent, Login, local_with};
+use nexus_client::local_agents::{LocalAgent, Login, local_with_installation};
 
 use crate::Context;
 use crate::catalog::{AGENT_SHARE_COMMANDS, agent_commands};
@@ -181,7 +181,7 @@ impl Agents<'_> {
         let bin = nexus_client::agents::find_agent(known, &self.ctx.env, cfg!(windows), &self.ctx.cwd)
             .ok()
             .flatten();
-        local_with(known, bin.as_deref(), &self.ctx.env, &self.ctx.cwd)
+        local_with_installation(known, bin.as_deref(), &self.ctx.env, &self.ctx.cwd)
     }
 
     /// Gateway's answer, or what this machine can say without it, and why.
@@ -498,7 +498,7 @@ fn local_line(style: &Style, local: &Value, entry: &Value) -> String {
         ),
         Some("api_key") => format!("{} signed in with an API key, not your {plan} plan", style.warn),
         Some("signed_out") => format!("{} not signed in to your {plan} plan", style.dim("○")),
-        // Unset on an installed agent: its entry has no sign-in check (`local_with`), so nothing ran.
+        // Unset on an installed agent: its entry has no sign-in check (`local_with_installation`), so nothing ran.
         None => style.dim("sign-in not checked"),
         _ => style.dim("sign-in unknown"),
     };
