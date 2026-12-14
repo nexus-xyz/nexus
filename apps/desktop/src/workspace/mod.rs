@@ -9,7 +9,7 @@ mod account_states;
 mod agent_settings;
 mod agent_setup;
 mod agents_tool;
-mod answer_footer;
+use nexus_desktop_composer::answer_footer;
 mod answer_links;
 mod api_keys_view;
 mod approval_keys;
@@ -64,7 +64,7 @@ mod diff_fold;
 mod gateway_chat;
 mod gateway_groups;
 mod gateway_project_delete;
-mod gateway_rows;
+use nexus_desktop_sidebar::gateway_rows;
 mod ide;
 mod kept_chats;
 pub(crate) mod key_bindings;
@@ -92,7 +92,7 @@ mod plan_probe_tests;
 pub(crate) mod project_commands;
 mod project_dialog;
 mod project_drag;
-pub(crate) mod project_groups;
+pub(crate) use nexus_desktop_sidebar::project_groups;
 mod project_import_run;
 #[cfg(test)]
 mod project_import_tests;
@@ -126,10 +126,12 @@ mod code_view;
 pub(crate) mod commands_detach;
 mod compare_card;
 mod composer;
-mod composer_cache;
+pub(crate) use nexus_desktop_composer::cache as composer_cache;
 mod composer_indent;
 pub(crate) use crate::ui::composer_marks;
-mod composer_strip;
+pub(crate) use nexus_desktop_composer::strip as composer_strip;
+#[cfg(test)]
+mod composer_strip_layout_tests;
 #[cfg(test)]
 mod composer_switch_tests;
 #[cfg(test)]
@@ -149,21 +151,22 @@ mod send_now;
 pub(crate) use drafts::flush as flush_composer_drafts;
 mod agent_switch;
 mod base_pick;
-mod code_picker;
 pub(crate) use crate::agents::modes::takes_auto;
-mod attached_files;
+use crate::models::attached_files;
+pub(crate) use crate::models::code_picker;
 mod docs_view;
 mod feedback_dialog;
-mod file_card;
-mod file_chips;
+#[cfg(test)]
+mod file_card_tests;
+use crate::side::file_chips;
 mod file_open;
-mod file_peek;
+use crate::side::file_peek;
 mod file_picker;
 pub(crate) mod find_bar;
 pub(crate) mod find_query;
 mod find_reveal;
 mod floating_dock;
-mod folder_motion;
+use crate::ui::folder_motion;
 mod foot_fade;
 mod fork_points;
 #[cfg(test)]
@@ -182,18 +185,18 @@ mod last_place;
 mod library_view;
 mod limit_line;
 mod link_menu;
-mod logo;
+use crate::ui::logo;
 mod machine_retry;
-mod machine_source;
+use nexus_desktop_sessions::machine_source;
 mod measure_send;
-mod menu_side;
-mod message_actions;
-mod message_editor;
 pub(crate) use crate::ui::message_text;
-mod message_versions;
+use nexus_desktop_composer::message_actions;
+use nexus_desktop_composer::message_editor;
+use nexus_desktop_composer::message_versions;
+use nexus_desktop_new_session::menu_side;
 mod mic;
 mod mic_actions;
-mod mic_view;
+use crate::voice::mic_view;
 mod minimap;
 mod missing_agents;
 mod model_menu;
@@ -206,12 +209,12 @@ pub(crate) mod nexus_sign_in;
 mod no_key;
 #[cfg(test)]
 mod notify_allow_tests;
-mod sent_files;
+use nexus_desktop_composer::sent_files;
 mod session_picker;
 pub(crate) use crate::agents::modes::{local_plan_agent, mode_for_agent};
 #[cfg(test)]
 mod agent_window_tests;
-mod artifact_chip_menu;
+use nexus_desktop_composer::artifact_chip_menu;
 mod artifact_list;
 mod artifact_media;
 mod artifact_slots;
@@ -261,7 +264,7 @@ mod project_clone_here;
 mod project_clone_here_tests;
 mod project_delete;
 mod project_files;
-mod project_list;
+use nexus_desktop_sidebar::project_list;
 mod project_match;
 mod project_memory_menu;
 mod project_menu;
@@ -273,9 +276,9 @@ mod pull_card;
 mod pull_stack;
 mod pull_view;
 mod read_only;
-mod repo_groups;
+use nexus_desktop_sessions::repo_groups;
 mod review_pick;
-mod row_exit;
+use crate::ui::row_exit;
 mod runs;
 mod search;
 mod secret_card;
@@ -298,18 +301,17 @@ mod local_mode;
 mod offline_strip;
 mod onboarding;
 mod queue_drag;
-mod queue_hold;
+use nexus_desktop_sessions::queue_hold;
 mod queued_edit;
 const REQUIRES_SIGN_IN: &str = "Requires sign-in";
 mod action_card;
 mod chat_voice;
 mod restart_prompt;
 mod revoked_notice;
-mod section_pick;
+use nexus_desktop_sidebar::section_pick;
 mod session_drag;
 mod session_drag_edge;
-mod session_drag_machine;
-mod session_drop;
+use nexus_desktop_sidebar::session_drop;
 mod session_drop_undo;
 mod session_message;
 // Other sessions' messages in the transcript: their rules (`inbox_rows.rs`) and the senders' logo stack.
@@ -318,18 +320,18 @@ mod agent_inbox_tests;
 mod disc_stack;
 mod inbox_rows;
 mod session_accounts;
-mod session_order;
+use nexus_desktop_sidebar::session_order;
 mod session_peek;
 mod session_peek_background;
 mod session_peek_pull;
 mod session_peek_wake;
-mod session_sections;
+use nexus_desktop_sidebar::session_sections;
 mod session_share;
 mod session_snooze_drops;
 mod session_start;
-mod session_tree;
+use nexus_desktop_sidebar::session_tree;
 mod session_voice;
-mod sessions_list;
+use nexus_desktop_sidebar::sessions_list;
 mod settings_access;
 mod settings_assistant;
 mod settings_registry;
@@ -352,18 +354,17 @@ mod sidebar_folds;
 mod sidebar_groups;
 mod sidebar_history;
 mod sidebar_hold;
+mod sidebar_host;
 mod sidebar_machines;
-mod sidebar_marks;
-mod sidebar_more;
+// The sidebar's session marks (`crates/nexus-desktop-composer/src/status_marks.rs`), at their old path.
+use nexus_desktop_composer::status_marks as sidebar_marks;
 mod sidebar_resize;
-mod sidebar_reveal;
 mod sidebar_sections;
 mod sidebar_select;
 mod sign_in;
 mod sign_in_parts;
 mod sign_in_view;
 mod slash;
-mod slash_recent;
 mod stacked_replies;
 mod start_blockers;
 mod start_hints;
@@ -379,7 +380,7 @@ mod team_presence;
 mod team_sessions;
 mod text_paste;
 mod title_bar;
-mod title_fade;
+use crate::ui::title_fade;
 mod tool_body;
 mod transcript;
 mod update_restart;
@@ -391,7 +392,7 @@ mod usage_prompt;
 mod usage_warning;
 mod watched_row;
 mod web_sources;
-mod where_fit;
+pub(crate) use crate::ui::where_fit;
 mod working_times;
 mod write_it;
 
@@ -461,7 +462,7 @@ const INBOX_COUNT_POLL: Duration = Duration::from_secs(60);
 const INBOX_LIST_POLL: Duration = Duration::from_secs(8);
 /// The interface font, bundled with the app (main.rs).
 const FONT: &str = "DM Sans";
-const PLACEHOLDER: &str = "Build anything, / for skills, @ for context";
+use nexus_desktop_composer::PLACEHOLDER;
 const FIND_HINT: &str = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" };
 const BACK_HINT: &str = if cfg!(target_os = "macos") { "⌘[" } else { "Alt ←" };
 const FORWARD_HINT: &str = if cfg!(target_os = "macos") { "⌘]" } else { "Alt →" };
@@ -873,7 +874,20 @@ impl Workspace {
         let org = cx.new(|_| org_scope::OrgScope::default());
         // The organization's bots, only with `NEXUS_UI_BOTS` on (`models/bots.rs`); `sync_bots` decides per sign-in.
         let bots = crate::services::config::bots_enabled().then(|| cx.new(|_| crate::models::bots::Bots::default()));
-        let composer = composer::ComposerFrame::new(&cx.entity(), composer, model_search.clone(), window, cx);
+        let composer = composer::ComposerFrame::new(
+            &cx.entity(),
+            |workspace: &mut Workspace, window, cx| {
+                #[cfg(test)]
+                pane::drawn::record(pane::Region::Composer);
+                let _timed = crate::measure::renders::composer();
+                let palette = Palette::for_choice(workspace.theme, window.appearance());
+                workspace.render_composer(palette, cx).into_any_element()
+            },
+            composer,
+            model_search.clone(),
+            window,
+            cx,
+        );
         let mut subscriptions = vec![
             // What the composer asks for: send, stop, a model (`composer.rs`).
             cx.subscribe_in(&composer.model, window, |this, _, event, window, cx| {
@@ -1177,8 +1191,11 @@ impl Workspace {
         let center_pane = cx.new(|cx| pane::Pane::new(&this, pane::Region::Center, cx));
         let sidebar_filter = sidebar_filter::SidebarFilter::default();
         let sidebar_marks = sidebar_marks::Marks::new(&sidebar_filter.scroll, cx);
-        let sidebar_edge_cue = sidebar_edge_cue::EdgeCue::new(&this, &sidebar_marks, &sidebar_filter.scroll, cx);
-        let sidebar = cx.new(|cx| sidebar::Sidebar::new(&this, sidebar_filter, sidebar_marks, sidebar_edge_cue, cx));
+        let sidebar_host = sidebar_host::host(&this);
+        let sidebar_edge_cue =
+            sidebar_edge_cue::EdgeCue::new(sidebar_host.clone(), &sidebar_marks, &sidebar_filter.scroll, cx);
+        let sidebar =
+            cx.new(|cx| sidebar::Sidebar::new(sidebar_host, sidebar_filter, sidebar_marks, sidebar_edge_cue, cx));
         subscriptions.push(cx.subscribe_in(
             &sidebar,
             window,
@@ -3472,19 +3489,7 @@ impl Workspace {
     }
 }
 
-pub(crate) use crate::ui::buttons::glyph;
-
-/// The chevron of a group that folds: pointing right while closed, turning down as it opens (Zeron's `COLLAPSE`).
-/// `id` keeps its turn across frames; it is local to the row it sits in.
-pub(super) fn disclosure(id: impl Into<ElementId>, open: bool, color: Hsla) -> impl IntoElement {
-    use crate::motion::{self, TweenExt as _};
-    glyph(Lucide::ChevronRight, color).with_tween(
-        id,
-        if open { 1. } else { 0. },
-        motion::Tween::new(motion::COLLAPSE, motion::ease_out),
-        |icon, turn| icon.rotate(radians(std::f32::consts::FRAC_PI_2 * turn)),
-    )
-}
+pub(crate) use crate::ui::buttons::{disclosure, glyph};
 
 /// Back or forward: faint, and inert, when there is nowhere to go.
 fn nav_button(id: &'static str, icon: Lucide, enabled: bool, palette: Palette) -> Stateful<Div> {

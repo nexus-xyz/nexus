@@ -10,7 +10,7 @@
 //! every `TextView::new` in this module.
 
 use gpui_kit::component::text::{TextView, TextViewState};
-use gpui_kit::{App, ClickEvent, Entity, MouseButton};
+use gpui_kit::{App, ClickEvent, Entity, MouseButton, SharedString, Window};
 
 /// What a link may open: a web page or a new mail.
 pub const LINK: &[&str] = &["http", "https", "mailto"];
@@ -96,6 +96,9 @@ fn opens(event: &ClickEvent) -> bool {
         ClickEvent::Touch(click) => !click.long_press,
     }
 }
+
+/// What a link click runs: the app's handler opens it, or its right-click menu.
+pub type LinkHandler = std::sync::Arc<dyn Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync>;
 
 #[cfg(test)]
 mod tests {
