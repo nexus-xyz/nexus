@@ -245,8 +245,12 @@ const LINK_INDEX: &str = "create index if not exists threads_parent on threads (
 /// A file from before it fills it once, at its next start.
 const SETUP_INDEX: &str =
     "create index if not exists events_setup on events (thread_id, seq) where body like '{\"kind\":\"setup\"%';";
-/// Each setup event, by session and in order. Its condition is the index's, word for word, so it reads the index.
-const SETUP_EVENTS: &str = "select thread_id, body from events where exists (select 1 from known_threads where id=thread_id) and body like '{\"kind\":\"setup\"%' order by thread_id, seq";
+/// Setup logs can outlive their thread. Leave logs owned by an unknown identity for a compatible reader.
+/// Match the partial index predicate so startup only scans setup events.
+const SETUP_EVENTS: &str = "select thread_id, body from events
+    where body like '{\"kind\":\"setup\"%'
+    and not exists (select 1 from threads where threads.id = events.thread_id and not known_identity(agent, via))
+    order by thread_id, seq";
 /// A session's name is unique among the store's sessions regardless of case (session_name.rs); most sessions have
 /// none. A file from before case mattered has the exact-case `threads_name` index: it goes, and this one replaces it.
 const NAME_INDEX: &str = "drop index if exists threads_name;
@@ -2879,6 +2883,10 @@ mod tests {
         }
         let plan = details.join(" | ");
         assert!(plan.contains("USING INDEX events_setup"), "{plan}");
+        assert!(
+            plan.contains("SEARCH threads") && !plan.contains("SCAN threads"),
+            "{plan}"
+        );
         Ok(())
     }
 

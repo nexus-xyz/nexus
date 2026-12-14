@@ -1,6 +1,41 @@
 use super::{tests::record, *};
 
 #[test]
+fn setup_recovery_keeps_orphans_and_skips_unknown_identities() -> Result<()> {
+    let store = Store::in_memory()?;
+    for id in ["known", "orphan", "unknown-agent", "unknown-route", "unknown-both"] {
+        if id != "orphan" {
+            store.insert_thread(&record(id, "s"))?;
+        }
+        store.append(
+            id,
+            1,
+            &WbEvent::Setup {
+                id: id.into(),
+                command: "setup".into(),
+                status: SetupStatus::Running,
+                output: String::new(),
+                exit_code: None,
+                duration_ms: None,
+            },
+        )?;
+    }
+    store
+        .db
+        .execute_batch(
+            "update threads set agent='future' where id in ('unknown-agent','unknown-both');
+         update threads set via='future' where id in ('unknown-route','unknown-both');",
+        )
+        .map_err(sql)?;
+    let pending = store.unfinished_setups()?;
+    assert_eq!(
+        pending.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+        ["known", "orphan"]
+    );
+    Ok(())
+}
+
+#[test]
 fn built_in_identities_round_trip() -> Result<()> {
     let store = Store::in_memory()?;
     for agent in SessionAgent::ALL {
