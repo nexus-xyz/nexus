@@ -28,6 +28,7 @@ pub mod i18n;
 pub mod logo;
 pub mod machine_view;
 pub mod menu;
+pub mod minimap;
 pub mod message_text;
 pub mod motion;
 pub mod note_link;
