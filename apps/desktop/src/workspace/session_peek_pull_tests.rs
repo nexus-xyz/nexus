@@ -11,6 +11,86 @@ fn says_when_the_watch_last_read_the_pull_request() {
     assert!(checked(now - 30 * 86_400_000, now).starts_with("Checked on "));
 }
 
+#[test]
+fn a_conflict_warns_and_a_pending_review_waits() {
+    assert_eq!(note_icon("Conflicts with its base branch"), Lucide::TriangleAlert);
+    assert_eq!(note_icon("Waiting for a review"), Lucide::Clock);
+    assert_eq!(
+        open_label(nexus_workbench::source_host::Host::GitLab),
+        "Open merge request"
+    );
+}
+
+#[gpui_kit::test]
+fn the_open_action_is_a_button_apart_from_the_status_lines(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let pull = pull_request::parse(serde_json::json!({
+        "number": 1274, "title": "fix(desktop): a new project no longer takes the folders that share its repositories",
+        "url": "https://github.com/example/repo/pull/1274", "state": "OPEN", "isDraft": false,
+        "mergeable": "MERGEABLE", "reviewDecision": "REVIEW_REQUIRED", "latestReviews": [],
+        "statusCheckRollup": [{"name": "tests", "status": "COMPLETED", "conclusion": "SUCCESS"}]
+    }))
+    .unwrap();
+    let summary = Summary::of(&pull);
+    assert_eq!(summary.notes, ["Waiting for a review"]);
+    let (_, cx) = cx.add_window_view(|_, _| Preview {
+        watch: PullWatch {
+            status: Some(pull),
+            read_at: Some(code::now_ms()),
+            ..PullWatch::default()
+        },
+        summary,
+        palette: Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark),
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let status = cx.debug_bounds("session-peek-pull-status").expect("status lines");
+    let footer = cx.debug_bounds("session-peek-pull-footer").expect("footer");
+    let button = cx.debug_bounds("session-peek-open-pull").expect("open button");
+    // The kit's control height, not a 18px text line like the status above it.
+    assert_eq!(button.size.height, px(crate::pages::ui::CONTROL_HEIGHT));
+    assert!(
+        button.top() >= status.bottom(),
+        "the action sits under the status lines"
+    );
+    assert!(
+        button.right() <= footer.right() && button.left() > footer.left(),
+        "it sits at the footer's end"
+    );
+}
+
+#[gpui_kit::test]
+fn the_card_lists_every_pull_request_with_the_open_ones_first(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let pull = |number: u64, state: &str| {
+        pull_request::parse(serde_json::json!({
+            "number": number, "title": format!("Change {number}"), "state": state, "isDraft": false,
+            "url": format!("https://github.com/example/repo/pull/{number}"), "mergeable": "MERGEABLE",
+            "headRefName": format!("branch-{number}"), "baseRefName": "main"
+        }))
+        .unwrap()
+    };
+    // The newest merged, two older still open: the watch's order, newest first.
+    let pulls = vec![pull(30, "MERGED"), pull(20, "OPEN"), pull(10, "OPEN")];
+    let summary = Summary::of(&pulls[1]);
+    let (_, cx) = cx.add_window_view(|_, _| Preview {
+        watch: PullWatch {
+            status: Some(pulls[1].clone()),
+            pulls,
+            ..PullWatch::default()
+        },
+        summary,
+        palette: Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark),
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let merged = cx.debug_bounds("pull-list-row-30").expect("a row for #30");
+    for open in ["pull-list-row-20", "pull-list-row-10"] {
+        let row = cx.debug_bounds(open).expect(open);
+        assert!(row.top() < merged.top(), "{open} is open: it sits above the merged one");
+    }
+}
+
 struct Preview {
     watch: PullWatch,
     summary: Summary,

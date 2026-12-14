@@ -221,6 +221,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_app_action_answer",
     "wb_app_action",
     "wb_project_setup_set",
+    "wb_folder_setup_run_set",
     "wb_project_scripts",
     "wb_project_scripts_set",
     "wb_project_defaults",
@@ -436,6 +437,13 @@ struct ProjectArg {
 struct SetupSetArgs {
     project_id: String,
     script: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FolderRunSetArgs {
+    folder: String,
+    run: crate::folder_setup::FolderRun,
 }
 
 /// `wb_project_update`'s arguments: a field left out stays as it is.
@@ -1000,6 +1008,10 @@ impl Api {
             "wb_project_setup_set" => {
                 let a: SetupSetArgs = args_of(name, args)?;
                 json(self.project_setup_set(a.project_id, a.script).await)
+            }
+            "wb_folder_setup_run_set" => {
+                let a: FolderRunSetArgs = args_of(name, args)?;
+                json(self.folder_setup_run_set(a.folder, a.run).await)
             }
             "wb_project_scripts" => {
                 let a: ProjectArg = args_of(name, args)?;
@@ -1723,7 +1735,7 @@ impl Api {
         tokio::spawn(async move { api.run_cloud_setup(start).await });
     }
 
-    /// The project's saved setup script, run instead of the primary's `.agents/setup` (a setup check's machine).
+    /// The project's saved setup script, run in the project's folder; none runs the Nexus default.
     /// nexus-host sets it before [`Api::begin_cloud_setup`].
     pub fn set_cloud_setup_script(&self, script: Option<String>) {
         self.setup.set_script(script);
@@ -1785,7 +1797,7 @@ impl Api {
     }
 
     /// Sets where the project's secrets come from (nexus-host asks Nexus with the machine's own key), for
-    /// `.agents/setup` and `.agents/resume`. Set before [`Api::begin_cloud_setup`].
+    /// the setup script and `.agents/resume`. Set before [`Api::begin_cloud_setup`].
     pub fn set_cloud_project_env(&self, source: Arc<dyn project_env::Source>) {
         self.setup.set_project_env(source);
     }
@@ -1801,7 +1813,7 @@ impl Api {
     }
 
     /// Try again after a failed setup (`wb_cloud_setup_retry`): it runs again with a new token, from the clone, or
-    /// only `.agents/setup` when that failed and the clone stands. Answers where it stands; a setup that had not
+    /// only the setup script when that failed and the clone stands. Answers where it stands; a setup that had not
     /// failed goes on as it was.
     pub fn cloud_setup_retry(&self) -> cloud_setup::View {
         if let Some(start) = self.setup.restart() {
@@ -1811,9 +1823,9 @@ impl Api {
         self.cloud_setup()
     }
 
-    /// One run of the machine's own setup: Gateway's token, then the clone (or the saved copy) and `.agents/setup`
+    /// One run of the machine's own setup: Gateway's token, then the clone (or the saved copy) and the setup script
     /// ([`cloud_setup::run`]), then the project. A refused token leaves the clone to the app ([`cloud_setup::Setup::withdraw`]).
-    /// A run of `.agents/setup` alone (`SetupAt`) asks for no token: the clone is there, and the grant may have ended.
+    /// A run of the setup script alone (`SetupAt`) asks for no token: the clone is there, and the grant may have ended.
     async fn run_cloud_setup(&self, start: cloud_setup::Start) {
         let (Some(repo), Some(source)) = (self.setup.repo(), self.setup.token_source()) else {
             return;
@@ -1851,7 +1863,7 @@ impl Api {
                 wb.projects()
                     .is_ok_and(|projects| projects.iter().any(|p| Path::new(&p.path) == theirs))
             };
-            // Asked just before `.agents/setup` runs, on this blocking thread: never held longer than the run.
+            // Asked just before the setup script runs, on this blocking thread: never held longer than the run.
             let secrets = || runtime.block_on(setup.project_secrets(project_env::Phase::Setup));
             let dest = cloud_setup::run(
                 &setup,
@@ -1910,7 +1922,7 @@ impl Api {
         report(None);
         if let Some(reason) = self.setup.failure() {
             if self.setup.kept_clone() {
-                // Its `.agents/setup` failed and the clone stands: a clone of the app's own would find the folder taken.
+                // Its setup script failed and the clone stands: a clone of the app's own would find the folder taken.
                 return Err(format!("Setting up {repo} failed: {reason}"));
             }
             // Failed: the app's own clone runs instead, with the person's own sign-in.
@@ -1973,6 +1985,12 @@ impl Api {
     pub async fn project_setup_set(&self, project_id: String, script: Option<String>) -> Result<Option<String>> {
         let wb = self.wb.clone();
         blocking(move || wb.set_project_setup(&project_id, script.as_deref())).await
+    }
+
+    /// Keeps `run` as folder `folder`'s last setup run ([`crate::folder_setup`]), for Project settings › This computer.
+    pub async fn folder_setup_run_set(&self, folder: String, run: crate::folder_setup::FolderRun) -> Result<()> {
+        let wb = self.wb.clone();
+        blocking(move || wb.store().set_folder_setup_run(&folder, &run)).await
     }
 
     /// The project's commands ([`crate::scripts`]), run on request in a session's terminal.
@@ -2093,6 +2111,10 @@ impl Api {
         guard: Option<crate::CreationGuard>,
         expected_scope: Option<&StartAuthority>,
     ) -> Result<ThreadSummary> {
+        let identity = (
+            parse(&args.agent, SessionAgent::parse, "agent")?,
+            parse(&args.via, Via::parse, "billing")?,
+        );
         if let Some(scope) = expected_scope {
             self.wb.check_start_scope(scope)?;
         }
@@ -2102,7 +2124,9 @@ impl Api {
                 return Err("This build cannot save shared files for a local provider session.".into());
             }
             let text = args.text.clone();
-            return self.thread_create_with(args, text, guard, expected_scope).await;
+            return self
+                .thread_create_with(args, identity, text, guard, expected_scope)
+                .await;
         }
         self.wb.project(&args.project_id)?;
         // Attached files go in the new session's own folder, so its id is fixed first (as a creation request's).
@@ -2115,7 +2139,9 @@ impl Api {
             .prepare_files(id.as_deref().unwrap_or_default(), &args.text, files)
             .await?;
         crate::start_timing::mark("files");
-        let created = self.thread_create_with(args, text, guard, expected_scope).await;
+        let created = self
+            .thread_create_with(args, identity, text, guard, expected_scope)
+            .await;
         // A session that never started has no use for them; one that did may be retried with the same id, which
         // saves its files again.
         if let (Err(_), Some(folder), Some(id)) = (&created, folder, id.as_deref())
@@ -2134,6 +2160,7 @@ impl Api {
     async fn thread_create_with(
         &self,
         args: CreateArgs,
+        (agent, via): (SessionAgent, Via),
         text: String,
         guard: Option<crate::CreationGuard>,
         expected_scope: Option<&StartAuthority>,
@@ -2180,7 +2207,7 @@ impl Api {
         crate::start_timing::mark("pull request");
         let new = NewThread {
             project_id: args.project_id,
-            agent: parse(&args.agent, SessionAgent::parse, "agent")?,
+            agent,
             model: args.model,
             permission_mode: parse(&args.permission_mode, PermissionMode::parse, "permission mode")?,
             effort: args
@@ -2188,7 +2215,7 @@ impl Api {
                 .filter(|e| !e.is_empty())
                 .map(|e| parse(&e, Effort::parse, "effort"))
                 .transpose()?,
-            via: parse(&args.via, Via::parse, "billing")?,
+            via,
             provider: args.provider,
             text,
             images: args.images,

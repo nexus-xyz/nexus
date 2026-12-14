@@ -30,6 +30,8 @@ chrono = { version = "=0.4.45", default-features = false, features = ["clock", "
 uuid = { version = "=1.28.0", features = ["v4"] }
 
 [dev-dependencies]
+# A sent file's bytes in the attached-files tests (`attached_files.rs`), the services crate's version.
+base64 = "=0.22.1"
 # GPUI's test platform (`TestAppContext`) for the bots model's tests.
 gpui-pre = { version = "=0.3.11", features = ["test-support"] }
 nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }

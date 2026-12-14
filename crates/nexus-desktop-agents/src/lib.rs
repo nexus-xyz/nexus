@@ -117,6 +117,16 @@ pub trait AgentUi: Sync {
     fn server_setup(&self, ssh: &str) -> Option<ServerSetup>;
 }
 
+/// Which brand mark stands for an agent (its `assets/brands/` slug).
+pub fn agent_maker(agent: SessionAgent) -> &'static str {
+    ui(agent).brand_slug()
+}
+
+/// The agent's name on the cards.
+pub fn agent_name(agent: SessionAgent) -> &'static str {
+    ui(agent).short_name()
+}
+
 /// The agent's [`AgentUi`]. A new session agent does not build here until it names its file.
 pub fn ui(agent: SessionAgent) -> &'static dyn AgentUi {
     match agent {

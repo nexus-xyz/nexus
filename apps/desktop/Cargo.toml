@@ -53,6 +53,14 @@ nexus-desktop-voice = { path = "../../crates/nexus-desktop-voice" }
 nexus-desktop-chat-bar = { path = "../../crates/nexus-desktop-chat-bar" }
 # The command tray (`src/command_tray` before step 4).
 nexus-desktop-command-tray = { path = "../../crates/nexus-desktop-command-tray" }
+nexus-desktop-composer = { path = "../../crates/nexus-desktop-composer" }
+# The side chat beside a Code session (`src/workspace/side_chat` before step 8).
+nexus-desktop-side-chat = { path = "../../crates/nexus-desktop-side-chat" }
+# The sidebar's rows (`src/workspace/sidebar.rs` before step 8).
+nexus-desktop-sidebar = { path = "../../crates/nexus-desktop-sidebar" }
+nexus-desktop-new-session = { path = "../../crates/nexus-desktop-new-session" }
+# The open Code session's scrollback and keys (`src/workspace/code_view.rs` before step 8).
+nexus-desktop-code-view = { path = "../../crates/nexus-desktop-code-view" }
 # Rich Markdown: math and diagrams in a web view (`src/rich_text` before step 4).
 nexus-desktop-rich-text = { path = "../../crates/nexus-desktop-rich-text" }
 # The keep-awake worker (`src/keep_awake` before step 4).
@@ -157,6 +165,14 @@ nexus-desktop-side = { path = "../../crates/nexus-desktop-side", features = ["te
 nexus-desktop-ui = { path = "../../crates/nexus-desktop-ui", features = ["test-support"] }
 # Stand-in folders, settings and OS calls in the app's tests, as in the crate's own (`paths.rs`).
 nexus-desktop-services = { path = "../../crates/nexus-desktop-services", features = ["test-support"] }
+# The side chat's deferred Workbench (`fakes`), for the window's side chat tests.
+nexus-desktop-side-chat = { path = "../../crates/nexus-desktop-side-chat", features = ["test-support"] }
+# The sidebar marks' test-only read (`Marks::shown`), for the app's tests.
+nexus-desktop-composer = { path = "../../crates/nexus-desktop-composer", features = ["test-support"] }
+# The sidebar's test-only read (`Reveal::asked`), for the app's tests.
+nexus-desktop-sidebar = { path = "../../crates/nexus-desktop-sidebar", features = ["test-support"] }
+# The branch search's test-only read (`BasePick::search_focused`), for the app's tests.
+nexus-desktop-new-session = { path = "../../crates/nexus-desktop-new-session", features = ["test-support"] }
 # The models' test-only reads, for the app's tests.
 nexus-desktop-models = { path = "../../crates/nexus-desktop-models", features = ["test-support"] }
 # `agents::grok_for_test`, for the app's tests.

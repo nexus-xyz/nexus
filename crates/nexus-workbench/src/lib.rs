@@ -12,6 +12,7 @@
 
 pub mod accounts;
 pub mod acp;
+pub mod acp_profile;
 pub mod agent_cli_config;
 pub mod agent_launch;
 pub mod agent_models;
@@ -48,6 +49,8 @@ pub mod clone;
 pub mod cloud_agent;
 pub mod cloud_setup;
 pub mod codex;
+pub mod default_setup;
+pub mod folder_setup;
 pub use nexus_local_agents::codex_models;
 mod commands;
 pub mod composer_drafts;
@@ -222,7 +225,8 @@ pub(crate) struct SendContext<'a> {
     queued: bool,
     creating: bool,
     /// True only when the person typed this message (`send_message`, `send_message_as`, `send_from` with no sender),
-    /// not for automated `queue` wakes such as the pull request watcher. Only it resets the watch notice budget.
+    /// not for automated `queue` wakes such as the pull request watcher. It resets the watch notice budget, as a message
+    /// from the session's parent does; a peer's message does not.
     typed_by_person: bool,
     admitted_execution: Option<&'a AdmittedExecution>,
     /// The inbox messages this message carries (`linked::inbox`): its `User` row names them, and they become delivered
@@ -580,7 +584,8 @@ pub struct Config {
     /// offers them when Gateway serves bots (the account's `features.bots`, which Gateway sends only with its own
     /// `NEXUS_BOTS` on).
     pub bots: Option<bool>,
-    /// How many watched commands can wake one session between messages from the person.
+    /// How many watched commands can wake one session between messages from the person or, for a subsession, from its
+    /// parent.
     pub watch_notice_limit: WatchNoticeLimit,
     /// Enables signed pairing invitations and native desktop-to-desktop control.
     pub remote_pairing_preview: bool,
@@ -2612,7 +2617,7 @@ impl Workbench {
 
     /// [`Workbench::settle_merged`] at `now`.
     pub fn settle_merged_at(&self, thread_id: &str, number: u64, now: i64) -> Result<Option<ThreadSummary>> {
-        if !snooze::settles(&self.record(thread_id)?.summary, number) {
+        if !snooze::settles(&self.record(thread_id)?.summary, number) || !self.free(thread_id)? {
             return Ok(None);
         }
         let settled = self
@@ -2629,6 +2634,19 @@ impl Workbench {
             self.fire_hooks(hooks::Fire::plain(hooks::HookEvent::Settled, thread_id, at.to_string()));
         }
         Ok(settled)
+    }
+
+    /// Whether the session has no work left (`snooze::free`), read from its and its subsessions' live fields: the
+    /// stored record has none of them.
+    fn free(&self, thread_id: &str) -> Result<bool> {
+        let live = |record: ThreadRecord| {
+            let mut summary = record.summary;
+            self.fill_live_fields(&mut summary);
+            summary
+        };
+        let summary = live(self.record(thread_id)?);
+        let children: Vec<ThreadSummary> = self.reader().children(thread_id)?.into_iter().map(live).collect();
+        Ok(snooze::free(&summary, &children))
     }
 
     /// Wakes a snoozed session early: its pull request's watch told news (snooze.rs). None when it was not snoozed at
@@ -2660,6 +2678,8 @@ impl Workbench {
                 && let Some(worktree) = record.summary.worktree.as_mut()
             {
                 worktree.add_pull(url);
+                // A new pull request is new work: a settled session comes back (snooze.rs). `settled_by` stays.
+                record.summary.aside.settled_at = None;
                 linked = true;
             }
         })?;
@@ -2684,6 +2704,8 @@ impl Workbench {
         let summary = self.change_at(thread_id, false, |record| {
             if unlinked(&record.summary) {
                 record.summary.add_pull(url);
+                // A new pull request is new work: a settled session comes back (snooze.rs). `settled_by` stays.
+                record.summary.aside.settled_at = None;
                 linked = true;
             }
         })?;
@@ -3778,7 +3800,8 @@ impl Workbench {
         Ok(Some(format!("The session is deleted. {}", left.join(" "))))
     }
 
-    /// With confirmation, remove the entire session worktree. Its local branch stays.
+    /// With confirmation (`discard_uncommitted`), remove the entire session worktree, whatever it holds or however git
+    /// refuses ([`git::force_drop_worktree`]). Its local branch stays.
     pub async fn delete_thread_with_options(&self, thread_id: &str, discard_uncommitted: bool) -> Result<Vec<String>> {
         let record = self.record(thread_id)?;
         let project = self.store().project(&record.summary.project_id)?;
@@ -3822,7 +3845,13 @@ impl Workbench {
                     if !discard_uncommitted && git::is_worktree(&dir) {
                         git::would_lose_work(&dir)?;
                     }
-                    if let Err(error) = git::drop_worktree_with_force(repo, &dir, discard_uncommitted) {
+                    // Confirmed: dirty, untracked, locked or moved, the worktree goes (`git/force_remove.rs`).
+                    let dropped = if discard_uncommitted {
+                        git::force_drop_worktree(repo, &dir)
+                    } else {
+                        git::drop_worktree(repo, &dir)
+                    };
+                    if let Err(error) = dropped {
                         if discard_uncommitted && git::is_worktree(&dir) {
                             return Err(error);
                         }
@@ -3852,7 +3881,8 @@ impl Workbench {
         self.checkpoints().remove(thread_id);
         for side in side_chats {
             // Another window may have closed the side chat while the parent was stopping.
-            if let Err(error) = Box::pin(self.delete_thread_with_options(&side.summary.id, false)).await
+            // A confirmed delete covers its side chats too: they share its folder.
+            if let Err(error) = Box::pin(self.delete_thread_with_options(&side.summary.id, discard_uncommitted)).await
                 && self.store().thread(&side.summary.id)?.is_some()
             {
                 return Err(error);
@@ -4891,6 +4921,9 @@ impl Workbench {
                 },
             )?;
         }
+        // A subsession's parent wrote it: like the person's message, it gives the session its watch notices again.
+        let from_parent = matches!(&from, Some(Sender::Session { thread_id: sender, .. })
+            if record.summary.parent_thread_id.as_deref() == Some(sender.as_str()));
         let user = WbEvent::User {
             text: text.into(),
             images,
@@ -4912,7 +4945,7 @@ impl Workbench {
             self.person_wrote(&record);
             self.title_side_chat(&record, text)?;
         }
-        if typed_by_person {
+        if typed_by_person || from_parent {
             self.inner.terminals.reset_watch_budget(thread_id);
         }
         if record.summary.archived {
@@ -6155,6 +6188,13 @@ impl Workbench {
             return self
                 .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx)
                 .await;
+        }
+        if agent == SessionAgent::Codex
+            && let Err(error) = mcp_servers::codex_fallback::check(&launch.spawn, &launch.session_mcp.left_out).await
+        {
+            drop(local_run.take());
+            self.end_unspawned(launch.nexus_session.clone()).await;
+            return fail(self, error, None);
         }
         // An agent that takes its servers in its session says which it skipped itself; for the others, the host lists
         // the servers it could not start (`mcp_servers::through_launcher_or_builtin`).

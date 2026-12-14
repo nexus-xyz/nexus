@@ -285,7 +285,8 @@ impl TriggerDraft {
             TriggerDraft::Github { repos, .. } if !list(repos).is_empty() => {
                 format!("GitHub · {} · {what}", list(repos).join(", "))
             }
-            TriggerDraft::Webhook { .. } => format!("Webhook · its URL shows after Create · {what}"),
+            // Gateway's trigger answer has no URL or secret yet, so promise none (`bot_new.rs` says so too).
+            TriggerDraft::Webhook { .. } => format!("Webhook · no URL yet · {what}"),
             _ => format!("{} · {what}", self.kind().label().split(' ').next().unwrap_or_default()),
         }
     }

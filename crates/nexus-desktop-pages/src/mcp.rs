@@ -258,6 +258,22 @@ fn write(servers: Vec<McpServer>, given: Values) -> Result<Vec<Row>, String> {
     Ok(rows(settings.mcp_servers, &kept))
 }
 
+/// Save `servers` as the whole list, keeping every saved value (Bring your setup, `import_setup.rs`).
+pub(crate) fn save_list(servers: Vec<McpServer>) -> Result<(), String> {
+    write(servers, Values::new()).map(|_| ())
+}
+
+/// Add `server` at the end of the list with the values typed for it (an MCP item from an install link). Refuses a
+/// name the list already has, whatever its case: the install view offers a free name first.
+pub(crate) fn add_one(server: McpServer, given: Values) -> Result<(), String> {
+    let mut servers = crate::desktop_settings::load().mcp_servers;
+    if servers.iter().any(|s| s.name.eq_ignore_ascii_case(&server.name)) {
+        return Err(format!("Nexus already has a server named {}.", server.name));
+    }
+    servers.push(server);
+    write(servers, given).map(|_| ())
+}
+
 /// The open editor: `index` None for a new server.
 struct Editor {
     index: Option<usize>,
@@ -856,7 +872,15 @@ impl Render for McpPage {
                                 "Add another tool with a command or a remote server's URL.",
                                 palette,
                             ))
-                            .child(div().mt(px(6.)).child(add))
+                            .child(h_flex().mt(px(6.)).gap(px(8.)).child(add).child({
+                                let navigate = self.ctx.navigate.clone();
+                                ui::button(
+                                    "mcp-bring-setup",
+                                    "Bring your setup from Claude Code, Cursor or Codex",
+                                    palette,
+                                )
+                                .on_click(move |_, window, cx| navigate(super::PageId::ImportSetup, window, cx))
+                            }))
                             .into_any_element(),
                     ));
                 }

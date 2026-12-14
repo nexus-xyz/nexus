@@ -356,9 +356,21 @@ impl Workspace {
                 .into_any_element()
         };
         let agent_name = crate::paths::agent_logos();
-        let pull = pull_icon_of(&session.id, palette);
-        let ended = pull_ended(&session.id);
         let local = gateway_here == Some(true);
+        let pulls = crate::pr_watch::aggregate(&session.id);
+        let ended = pulls.as_ref().is_some_and(|pulls| pulls.ended());
+        // A narrow sidebar sheds the count before the title shrinks (`row_pull_fit.rs`); the mark stays.
+        let tail = super::row_pull_fit::Tail {
+            agent: agent_name,
+            local,
+            machine: machine_state.is_some(),
+            children: (family.children > 0).then_some(family.children),
+            pinned: session.pinned,
+        };
+        let pull = pulls.map(|pulls| {
+            let room = |count: &str| super::row_pull_fit::count_fits(self.sidebar_width(), indent, tail, count);
+            pull_marks(&session.id, &pulls, room, palette)
+        });
         // A parent's caret, after its title (canon `session_row` "parent-chevron": "⌄ after a parent's title"), then how
         // many subsessions sit under it, as a project's head counts its sessions. The caret folds them under the row.
         let parent_caret = (family.children > 0).then(|| {
@@ -550,22 +562,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let open_id = match &self.view {
-            View::Code(open) => Some(open.id.as_str()),
-            _ => None,
-        };
-        let groups = [Aside::Snoozed, Aside::Settled].map(|group| {
-            let sessions: Vec<&CodeSession> = self
-                .projects
-                .iter()
-                .flat_map(|project| &project.sessions)
-                .filter(|session| {
-                    let open = Some(session.id.as_str()) == open_id;
-                    session.shown_aside(now, open) == Some(group)
-                })
-                .collect();
-            (group, sessions)
-        });
+        // The same members select mode reads for its order and the group's check (`sidebar_select.rs`).
+        let groups = [Aside::Snoozed, Aside::Settled].map(|group| (group, self.aside_members(group, now)));
         let mut drawn: Vec<AnyElement> = groups
             .into_iter()
             .map(|(group, sessions)| self.render_aside_slot(sb, group, sessions, palette, window, cx))
@@ -594,7 +592,7 @@ impl Workspace {
             // An empty group opens only while a dragged session could go in it: a place to drop it.
             if sessions.is_empty() {
                 let open = self.drag_could_land(sb, &place, cx);
-                let head = self.history_head(sb, group.label(), icon, None, false, palette);
+                let head = self.history_head(sb, group.label(), icon, None, false, None, palette);
                 let zone = self.drop_zone(
                     sb,
                     head.into_any_element(),
@@ -634,8 +632,16 @@ impl Workspace {
             .get(&group)
             .copied()
             .unwrap_or_else(|| super::folder_motion::Transition::settled(if open { 1. } else { 0. }));
+        let check = self.group_check(
+            sb,
+            group.label(),
+            group.label(),
+            sessions.iter().map(|session| session.id.clone()).collect(),
+            palette,
+            cx,
+        );
         let head = self
-            .history_head(sb, group.label(), icon, Some(sessions.len()), open, palette)
+            .history_head(sb, group.label(), icon, Some(sessions.len()), open, check, palette)
             .on_click(sb.on(move |sb, _, _, cx| {
                 if !sb.open_aside.remove(&group) {
                     sb.open_aside.insert(group);
@@ -1705,6 +1711,94 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Deletes `ids` after the select bar's one confirmation, with no further question: local sessions discard their
+    /// worktrees' changes, cloud ones go with their machines. One notice answers for them all (`bulk_delete.rs`).
+    pub(super) fn delete_confirmed(&mut self, ids: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        use super::bulk_delete::{self, Deleted};
+        let mut done = Vec::new();
+        let mut answers = Vec::new();
+        let mut read_only = false;
+        for id in ids {
+            let (cloud, answer) = if let Some(machine) = self.cloud_machine_for(&id) {
+                (true, bulk_delete::cloud_delete(machine))
+            } else if let Some(runs) = self.runs(&id) {
+                (false, bulk_delete::runner_delete(&runs, &id))
+            } else {
+                read_only = true;
+                continue;
+            };
+            let title = self
+                .session_by_id(&id)
+                .map(|session| session.title.clone())
+                .unwrap_or_default();
+            done.push(Deleted {
+                id,
+                title,
+                cloud,
+                answer: Ok(None),
+            });
+            answers.push(answer);
+        }
+        if read_only {
+            self.refuse_read_only(cx);
+        }
+        // The local rows start to leave now, not when the calls answer (`row_exit.rs`).
+        let leaving: Vec<String> = done.iter().filter(|d| !d.cloud).map(|d| d.id.clone()).collect();
+        self.sidebar.edit(cx, |sidebar, cx| {
+            let now = std::time::Instant::now();
+            for id in &leaving {
+                sidebar.row_exits.start(id, row_exit::Leave::Delete, now);
+            }
+            cx.notify();
+        });
+        cx.notify();
+        if done.is_empty() {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let done = bulk_delete::answered(done, answers).await;
+            let shown = this.update_in(cx, |this, window, cx| this.deletes_answered(&done, window, cx));
+            if let Err(error) = shown {
+                eprintln!("nexus-desktop-gpui: the deletes' answer had no window: {error}");
+            }
+        })
+        .detach();
+    }
+
+    /// A confirmed batch answered: the rows that failed come back, and one notice says what happened.
+    fn deletes_answered(&mut self, done: &[super::bulk_delete::Deleted], window: &mut Window, cx: &mut Context<Self>) {
+        let back = super::bulk_delete::brought_back(done);
+        let reduced = cx.reduce_motion();
+        self.sidebar.edit(cx, |sidebar, cx| {
+            let now = std::time::Instant::now();
+            for id in &back {
+                sidebar.row_exits.bring_back(id, now, reduced);
+            }
+            cx.notify();
+        });
+        let mut cloud_gone = false;
+        for deleted in done.iter().filter(|deleted| deleted.answer.is_ok()) {
+            if deleted.cloud {
+                self.cloud_session_gone(&deleted.id, window, cx);
+                cloud_gone = true;
+            } else if matches!(&self.view, View::Code(open) if open.id == deleted.id) {
+                self.open_new_code(window, cx);
+            }
+        }
+        if cloud_gone {
+            self.machines_changed(cx);
+        }
+        let (text, failed) = super::bulk_delete::batch_notice(done);
+        let stay = if failed {
+            nexus_desktop_core::notice::NOTICE
+        } else {
+            row_exit::DELETED_STAY
+        };
+        self.show_notice(text, None, stay, cx);
+        self.refresh_code(cx);
+        cx.notify();
+    }
+
     /// Edit the session's title in its row: Enter keeps it, leaving the field (or an empty title) drops it.
     pub(super) fn start_rename(&mut self, id: &str, in_title: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.session_anchor_handle(id, in_title).is_none() {
@@ -1799,26 +1893,36 @@ impl Workspace {
     }
 }
 
-/// The session's pull request before its state (canon `session_row` `pr`): its [`pull_mark`] at 14px, from the
-/// watch's last read. The row's card ([`pull_card`]) says the state, the number and any other pull requests in words.
-/// None before the watch read one.
-fn pull_icon_of(thread_id: &str, palette: Palette) -> Option<AnyElement> {
-    let watch = crate::pr_watch::known(thread_id)?;
-    let pull = watch.status.as_ref()?;
-    Some(pull_mark(
+/// The session's pull requests before its state (canon `session_row` `pr`): the [`pull_mark`] of all of them at 14px
+/// (`nexus_pull_requests::aggregate`, so one merged among open ones never reads as done), and with several, how many
+/// are open ("2/3") in the row's hint, when `room` says the count fits. The row's card lists every one in words.
+fn pull_marks(
+    thread_id: &str,
+    pulls: &nexus_pull_requests::aggregate::Aggregate,
+    room: impl Fn(&str) -> bool,
+    palette: Palette,
+) -> AnyElement {
+    let mark = pull_mark(
         SharedString::from(format!("session-pull-{thread_id}")),
-        pull,
+        &pulls.lead,
         14.,
         palette,
-    ))
-}
-
-/// Whether the session's pull request is merged or closed: its row's title recedes, so open work stands out.
-fn pull_ended(thread_id: &str) -> bool {
-    use nexus_pull_requests::badge::Badge;
-    crate::pr_watch::known(thread_id)
-        .and_then(|watch| watch.status)
-        .is_some_and(|pull| matches!(Badge::of(&pull), Badge::Merged | Badge::Closed))
+    );
+    let count = pulls.count().filter(|count| room(count));
+    let tip = pulls.count_text();
+    let selector = format!("session-pulls-{thread_id}");
+    h_flex()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector.clone())
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .child(mark)
+        .children(count.map(|count| hint(count, palette)))
+        .when_some(tip, |marks, tip| {
+            marks.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        })
+        .into_any_element()
 }
 
 /// Show a red dot for failed checks or a conflict on an open pull request.
