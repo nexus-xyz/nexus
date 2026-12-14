@@ -269,7 +269,7 @@ fn dialog_button(
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .when(primary, |button| {
-            button.bg(palette.strong).text_color(palette.background)
+            button.bg(palette.primary).text_color(palette.primary_foreground)
         })
         .when(!primary, |button| {
             button.text_color(palette.muted).hover(|style| style.bg(palette.hover))
