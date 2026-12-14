@@ -144,7 +144,12 @@ impl ImportSetupPage {
         let gateway = self.ctx.gateway.clone();
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
-            let found = scan.await;
+            let mut found = scan.await;
+            for row in &mut found {
+                if let Some(reason) = exclusion(row) {
+                    row.notes.push(reason);
+                }
+            }
             let existing = read_existing(&gateway, &executor).await;
             this.update(cx, |this, cx| {
                 if this.epoch != epoch {
@@ -211,6 +216,10 @@ impl ImportSetupPage {
             return;
         }
         if !self.picked.remove(key) {
+            let Load::Ready(found) = &self.found else { return };
+            if !found.iter().any(|row| row.key == key && exclusion(row).is_none()) {
+                return;
+            }
             self.picked.insert(key.to_string());
         }
         cx.notify();
@@ -219,7 +228,7 @@ impl ImportSetupPage {
     /// The plan for what is picked now; None until both loads are ready.
     pub(crate) fn plan(&self) -> Option<Plan> {
         match (&self.found, &self.existing) {
-            (Load::Ready(found), Load::Ready(existing)) => Some(nexus_importers::plan(found, &self.picked, existing)),
+            (Load::Ready(found), Load::Ready(existing)) => Some(selected_plan(found, &self.picked, existing)),
             _ => None,
         }
     }
@@ -285,11 +294,35 @@ impl ImportSetupPage {
     }
 }
 
+fn exclusion(row: &Found) -> Option<String> {
+    let nexus_importers::Item::Mcp(draft) = &row.item else {
+        return None;
+    };
+    nexus_workbench::mcp_servers::CustomName::parse(&draft.name).err()
+}
+
+fn selected_plan(found: &[Found], picked: &BTreeSet<String>, existing: &Existing) -> Plan {
+    // Filter before the importer assigns source suffixes to duplicate names.
+    let mut selected = picked.clone();
+    let mut skipped = Vec::new();
+    for row in found {
+        if picked.contains(&row.key)
+            && let Some(reason) = exclusion(row)
+        {
+            selected.remove(&row.key);
+            skipped.push((row.key.clone(), reason));
+        }
+    }
+    let mut plan = nexus_importers::plan(found, &selected, existing);
+    plan.skipped.extend(skipped);
+    plan
+}
+
 /// The rows picked when the list opens: those picked by default that add something to Nexus.
 pub(crate) fn default_picks(found: &[Found], existing: &Existing) -> BTreeSet<String> {
     found
         .iter()
-        .filter(|row| row.picked && existing.already(row).is_none())
+        .filter(|row| row.picked && exclusion(row).is_none() && existing.already(row).is_none())
         .map(|row| row.key.clone())
         .collect()
 }

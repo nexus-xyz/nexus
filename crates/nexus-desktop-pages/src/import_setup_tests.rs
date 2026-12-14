@@ -110,3 +110,29 @@ fn reserved_identity_rejects_setup_and_install_at_the_save_boundary() {
         assert!(nexus_desktop_mcp::mcp::check(&[server(candidate)]).is_err());
     }
 }
+
+#[test]
+fn reserved_import_excludes_cli_and_aliases_even_when_selected() {
+    let found = ["nExUs", "nexus_app_terminal", "nexus_browser", "nexus__fake", "notes"].map(|name| Found {
+        key: name.into(),
+        source: nexus_importers::Source::ClaudeCode,
+        scope: nexus_importers::Scope::You,
+        name: name.into(),
+        origin: "fixture".into(),
+        notes: vec![],
+        picked: true,
+        item: nexus_importers::Item::Mcp(McpDraft {
+            name: name.into(),
+            command: Some("nexus".into()),
+            args: vec!["mcp".into()],
+            secrets: vec![],
+            url: None,
+        }),
+    });
+    let existing = Existing::default();
+    let all = found.iter().map(|row| row.key.clone()).collect();
+    let plan = super::selected_plan(&found, &all, &existing);
+    assert_eq!(plan.mcp_servers.len(), 1);
+    assert_eq!(plan.mcp_servers[0].name, "notes");
+    assert_eq!(default_picks(&found, &existing), BTreeSet::from(["notes".into()]));
+}
