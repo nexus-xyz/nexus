@@ -1,0 +1,265 @@
+//! Local ACP profiles. Only the portable request crosses the import boundary.
+//! Review arguments and local values for credentials. Nexus cannot detect every secret.
+//! Tool grants limit Nexus tools only. Agents retain their own tools, memory and network access.
+
+mod policy;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// Show this before collecting arguments and approving a profile.
+pub const REVIEW_WARNING: &str = "Keep credentials out of arguments and environment values. The agent can use its own tools, network, credentials and memory. Replacing the executable at the same path keeps approval.";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ToolGroup {
+    Crew,
+    Report,
+    Browser,
+    Terminal,
+    App,
+    Bots,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Request {
+    version: u32,
+    name: String,
+    protocol: String,
+    command: String,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    env: Vec<String>,
+    #[serde(default, deserialize_with = "tool_names")]
+    nexus_tools: Vec<ToolGroup>,
+}
+
+// JSON also represents unit variants as objects. Accept only literal group names.
+fn tool_names<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<ToolGroup>, D::Error> {
+    use serde::de::IntoDeserializer;
+    Vec::<String>::deserialize(input)?
+        .into_iter()
+        .map(|name| ToolGroup::deserialize(name.into_deserializer()))
+        .collect()
+}
+
+/// A portable request carries neither a local identity nor any approval.
+pub struct Profile(Request);
+
+impl Profile {
+    pub fn parse(json: &str) -> Result<Self, String> {
+        if !json.trim_start().starts_with('{') {
+            return Err("Supply a JSON profile object.".into());
+        }
+        let request: Request = serde_json::from_str(json).map_err(|error| {
+            // Serde diagnostics can include an entire argument or environment value.
+            let message = error.to_string();
+            for kind in ["unknown field", "duplicate field", "missing field"] {
+                if message.starts_with(kind) {
+                    let field = message
+                        .split('`')
+                        .nth(1)
+                        .filter(|key| key.len() <= 48 && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+                        .unwrap_or("");
+                    return format!("{kind} {field} at line {}, column {}", error.line(), error.column());
+                }
+            }
+            if message.starts_with("unknown variant") {
+                return "Unknown nexusTools group.".into();
+            }
+            format!(
+                "Invalid profile field at line {}, column {}",
+                error.line(),
+                error.column()
+            )
+        })?;
+        let Request {
+            version,
+            name,
+            protocol,
+            command,
+            args,
+            env,
+            nexus_tools,
+        } = &request;
+        if *version != 1 {
+            return Err("Unsupported version. Use version 1.".into());
+        }
+        if protocol != "acp" {
+            return Err("Unsupported protocol. Use acp.".into());
+        }
+        if name.trim().is_empty() || name.contains(char::is_control) {
+            return Err("Enter a display name without control characters.".into());
+        }
+        policy::command(Path::new(command))?;
+        if args.iter().any(|arg| !policy::literal(arg)) {
+            return Err("Use literal args without shell expressions.".into());
+        }
+        let mut keys = BTreeSet::new();
+        for key in env {
+            if !policy::environment(key) || !keys.insert(key.to_ascii_uppercase()) {
+                return Err("Use distinct, non-injecting env names.".into());
+            }
+        }
+        if nexus_tools.iter().collect::<BTreeSet<_>>().len() != nexus_tools.len() {
+            return Err("Remove duplicate nexusTools groups.".into());
+        }
+        Ok(Self(request))
+    }
+
+    pub fn portable_json(&self) -> String {
+        serde_json::to_string(&self.0).expect("profile contains only JSON values")
+    }
+
+    pub fn name(&self) -> &str {
+        &self.0.name
+    }
+    pub fn environment_names(&self) -> &[String] {
+        &self.0.env
+    }
+}
+
+/// The prefix keeps local identities separate from catalog and built-in session ids.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct ProfileId(Uuid);
+
+impl ProfileId {
+    pub fn generate() -> Self {
+        Self(Uuid::new_v4())
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        let id = Self(Uuid::parse_str(value.strip_prefix("local-")?).ok()?);
+        (id.0.get_variant() == uuid::Variant::RFC4122 && id.0.get_version_num() == 4 && id.to_string() == value)
+            .then_some(id)
+    }
+}
+
+impl std::fmt::Display for ProfileId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "local-{}", self.0)
+    }
+}
+
+/// Supply both identifiers from trusted local storage, outside the portable profile.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct LocalScope {
+    pub installation: Uuid,
+    pub user: Uuid,
+}
+
+/// Review shows the same declaration that launch checks. Never log or serialize local values.
+#[derive(PartialEq, Eq)]
+pub struct Declaration {
+    pub command: String,
+    pub resolved: PathBuf,
+    pub args: Vec<String>,
+    pub environment: BTreeMap<String, String>,
+    pub tools: BTreeSet<ToolGroup>,
+}
+
+pub struct LocalProfile {
+    profile: Profile,
+    values: BTreeMap<String, String>,
+    approval: Option<(LocalScope, Declaration)>,
+}
+
+impl LocalProfile {
+    pub fn new(profile: Profile, values: BTreeMap<String, String>) -> Result<Self, &'static str> {
+        let names = profile.environment_names();
+        if names.len() != values.len() || names.iter().any(|key| values.get(key).is_none_or(|s| s.contains('\0'))) {
+            return Err("Supply exactly the requested env values locally.");
+        }
+        Ok(Self {
+            profile,
+            values,
+            approval: None,
+        })
+    }
+
+    pub fn profile(&self) -> &Profile {
+        &self.profile
+    }
+
+    /// Resolve off the UI thread. No command runs during review or approval.
+    pub fn review(&self) -> Result<Declaration, &'static str> {
+        let Request {
+            version: _,
+            name: _,
+            protocol: _,
+            command,
+            args,
+            env: _,
+            nexus_tools,
+        } = &self.profile.0;
+        Ok(Declaration {
+            command: command.clone(),
+            resolved: policy::resolve(Path::new(command))?,
+            args: args.clone(),
+            environment: self.values.clone(),
+            tools: nexus_tools.iter().copied().collect(),
+        })
+    }
+}
+
+/// Keep one registry per local user and installation. Edits replace the old entry.
+#[derive(Default)]
+pub struct Profiles(BTreeMap<ProfileId, LocalProfile>);
+
+impl Profiles {
+    pub fn insert(&mut self, id: ProfileId, profile: LocalProfile) -> Result<(), &'static str> {
+        match self.0.entry(id) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(profile);
+                Ok(())
+            }
+            std::collections::btree_map::Entry::Occupied(_) => Err("Duplicate local profile id."),
+        }
+    }
+
+    pub fn get(&self, id: ProfileId) -> Option<&LocalProfile> {
+        self.0.get(&id)
+    }
+
+    pub fn edit(&mut self, id: ProfileId, replacement: LocalProfile) -> Result<(), &'static str> {
+        let entry = self.0.get_mut(&id).ok_or("Unknown profile.")?;
+        *entry = replacement;
+        Ok(())
+    }
+
+    pub fn revoke(&mut self, id: ProfileId) {
+        if let Some(profile) = self.0.get_mut(&id) {
+            profile.approval = None;
+        }
+    }
+
+    pub fn approve(&mut self, id: ProfileId, scope: LocalScope, reviewed: Declaration) -> Result<(), &'static str> {
+        let entry = self.0.get_mut(&id).ok_or("Unknown profile.")?;
+        entry.approval = None;
+        if scope.user.is_nil() || scope.installation.is_nil() || reviewed != entry.review()? {
+            return Err("Review this profile again for the current user and installation.");
+        }
+        entry.approval = Some((scope, reviewed));
+        Ok(())
+    }
+
+    /// Recheck immediately before launch. Use the resolved path and a cleared environment.
+    /// Approval compares declarations. It cannot detect new bytes at the same path.
+    pub fn authorized(&mut self, id: ProfileId, scope: LocalScope) -> Option<&Declaration> {
+        let entry = self.0.get_mut(&id)?;
+        let (owner, approved) = entry.approval.as_ref()?;
+        if *owner != scope || entry.review().as_ref() != Ok(approved) {
+            entry.approval = None;
+            return None;
+        }
+        entry.approval.as_ref().map(|(_, declaration)| declaration)
+    }
+}
+
+#[cfg(test)]
+mod tests;
