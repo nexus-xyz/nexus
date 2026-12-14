@@ -285,6 +285,7 @@ mod read_only;
 use nexus_desktop_sessions::repo_groups;
 mod review_pick;
 use crate::ui::row_exit;
+mod pull_rollup;
 mod row_pull_fit;
 mod runs;
 mod search;
@@ -2516,6 +2517,9 @@ impl Workspace {
         if self.project_dialog_key(keystroke, window, cx) {
             return;
         }
+        if self.new_bot_key(keystroke, cx) {
+            return;
+        }
         if self.new_project_key(keystroke, window, cx) || self.import_sheet_key(keystroke, window, cx) {
             return;
         }
@@ -3422,6 +3426,7 @@ impl Render for Workspace {
             .child(self.prompts.usage_prompt.clone())
             .children(self.render_link_menu())
             .children(self.render_feedback())
+            .children(self.render_new_bot())
             .children(self.render_project_dialog())
             .children(self.groups.new_project.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.groups.import_sheet.as_ref().map(|(sheet, _)| sheet.clone()))
