@@ -59,6 +59,14 @@ pub fn update<T>(change: impl FnOnce(&mut Settings) -> Result<T, String>) -> Res
     update_at(&file, writable(), change)
 }
 
+/// Undo a related write before releasing the settings lock if the file cannot be saved.
+pub fn update_with_rollback<T, F: FnOnce() -> Result<(), String>>(
+    change: impl FnOnce(&mut Settings) -> Result<(T, F), String>,
+) -> Result<(Settings, T), String> {
+    let file = file().ok_or("This computer has no config folder.")?;
+    update_with_rollback_at(&file, writable(), change)
+}
+
 /// One read-change-write of the settings at a time in this process: the Settings pages, the pull request watch and
 /// the cloud sign-ins each change the file from their own thread.
 static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -73,14 +81,28 @@ fn update_at<T>(
     owns: bool,
     change: impl FnOnce(&mut Settings) -> Result<T, String>,
 ) -> Result<(Settings, T), String> {
+    update_with_rollback_at(file, owns, |settings| Ok((change(settings)?, || Ok(()))))
+}
+
+fn update_with_rollback_at<T, F: FnOnce() -> Result<(), String>>(
+    file: &Path,
+    owns: bool,
+    change: impl FnOnce(&mut Settings) -> Result<(T, F), String>,
+) -> Result<(Settings, T), String> {
     if !owns {
         return Err(READ_ONLY.into());
     }
     let _one = WRITES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let _held = hold(file);
     let mut settings = settings::load(file);
-    let answer = change(&mut settings)?;
-    settings::save(file, &settings).map_err(|error| format!("Could not save the settings: {error}"))?;
+    let (answer, rollback) = change(&mut settings)?;
+    if let Err(error) = settings::save(file, &settings) {
+        let mut message = format!("Could not save the settings: {error}");
+        if let Err(problem) = rollback() {
+            message.push_str(&format!(". {problem}"));
+        }
+        return Err(message);
+    }
     Ok((settings, answer))
 }
 
@@ -136,6 +158,13 @@ impl TempFile {
 
     pub fn path(&self) -> &Path {
         &self.0
+    }
+
+    pub fn update_with_rollback<T, F: FnOnce() -> Result<(), String>>(
+        &self,
+        change: impl FnOnce(&mut Settings) -> Result<(T, F), String>,
+    ) -> Result<(Settings, T), String> {
+        update_with_rollback_at(&self.0, true, change)
     }
 
     /// [`update`] on this file, as its owner.

@@ -263,31 +263,34 @@ fn write(servers: Vec<McpServer>, given: Values) -> Result<Vec<Row>, String> {
     if !crate::desktop_settings::writable() {
         return Err(crate::desktop_settings::READ_ONLY.into());
     }
+    let vault = crate::keychain::vault();
     let (settings, kept) =
-        crate::desktop_settings::update(|settings| save(settings, servers, &given, &crate::keychain::vault()))?;
+        crate::desktop_settings::update_with_rollback(|settings| save(settings, servers, &given, &vault))?;
     Ok(rows(settings.mcp_servers, &kept))
 }
 
-fn save(
+fn save<'a>(
     settings: &mut Settings,
     servers: Vec<McpServer>,
     given: &Values,
-    vault: &nexus_desktop_core::secrets::Vault,
-) -> Result<Values, String> {
+    vault: &'a nexus_desktop_core::secrets::Vault,
+) -> Result<(Values, impl FnOnce() -> Result<(), String> + use<'a>), String> {
     // The settings lock covers validation, vault access and the file write.
     let previous = apply(settings, servers)?;
     for name in given.keys() {
         nexus_workbench::mcp_servers::CustomName::parse(name)?;
     }
-    let saved: Values = vault
-        .try_get(VAULT_ACCOUNT)?
-        .map(|text| serde_json::from_str(&text).map_err(|_| "Could not read the saved MCP credentials."))
+    let original = vault.try_get(VAULT_ACCOUNT)?;
+    let saved: Values = original
+        .as_deref()
+        .map(|text| serde_json::from_str(text).map_err(|_| "Could not read the saved MCP credentials."))
         .transpose()?
         .unwrap_or_default();
     // Only previously declared keys at the exact persisted name can survive a save.
     let existing = nexus_desktop_mcp::mcp::merge(&previous, &saved, &Values::new());
     let kept = nexus_desktop_mcp::mcp::merge(&settings.mcp_servers, &existing, given);
-    if kept != saved {
+    let changed = kept != saved;
+    if changed {
         if kept.is_empty() {
             vault.delete(VAULT_ACCOUNT)?;
         } else {
@@ -297,7 +300,19 @@ fn save(
             )?;
         }
     }
-    Ok(kept)
+    let rollback = move || {
+        if !changed {
+            return Ok(());
+        }
+        match original {
+            Some(text) => vault.set(VAULT_ACCOUNT, &text),
+            None => vault.delete(VAULT_ACCOUNT),
+        }
+        .map_err(|_| {
+            "Could not restore MCP credentials. Check the credential store before starting a session.".to_string()
+        })
+    };
+    Ok((kept, rollback))
 }
 
 /// Save `servers` as the whole list, keeping every saved value (Bring your setup, `import_setup.rs`).
