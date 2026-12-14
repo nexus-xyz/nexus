@@ -144,7 +144,11 @@ fn report(
     }
     let ready = setup_ready(&steps);
     let mut out = entry.as_object().cloned().unwrap_or_default();
-    out.insert("local".into(), json!(local));
+    let mut local_json = json!(local);
+    if let Some(description) = local.install_description() {
+        local_json["installDescription"] = json!(description);
+    }
+    out.insert("local".into(), local_json);
     out.insert("steps".into(), json!(steps));
     out.insert("ready".into(), json!(ready));
     Value::Object(out)
@@ -169,6 +173,7 @@ impl Agents<'_> {
                 installed: false,
                 path: None,
                 version: None,
+                installation: None,
                 login: None,
                 plan: None,
             };
@@ -508,6 +513,9 @@ pub fn agent_lines(style: &Style, agent: &Value) -> Vec<String> {
         style.bold(&pad_end(s(agent, "name").unwrap_or_default(), 12)),
         local_line(style, &local, agent)
     )];
+    if let Some(method) = s(&local, "installDescription") {
+        lines.push(format!("  {}", style.dim(method)));
+    }
     // As in `report`: a Gateway entry without a route is on Gateway.
     let current = s(agent, "route").and_then(Route::parse).unwrap_or(Route::Gateway);
     let reports_usage = s(agent, "agent")
@@ -631,6 +639,7 @@ fn local_agent_of(local: &Value) -> Option<LocalAgent> {
         installed: local.get("installed") == Some(&Value::Bool(true)),
         path: s(local, "path").map(String::from),
         version: s(local, "version").map(String::from),
+        installation: None,
         login,
         plan: s(local, "plan").map(String::from),
     })
@@ -647,6 +656,7 @@ mod tests {
             installed: true,
             path: None,
             version: None,
+            installation: None,
             login: Some(Login::Plan),
             plan: None,
         };
@@ -706,6 +716,7 @@ mod tests {
             installed: false,
             path: None,
             version: None,
+            installation: None,
             login: None,
             plan: None,
         };

@@ -140,6 +140,15 @@ fn detect_in_checks_each_agent_in_this_process_environment() {
     let lookup: HashMap<String, String> = HashMap::from([("HOME".to_string(), dir.join("home").display().to_string())]);
     let env = |name: &str| lookup.get(name).cloned();
     let dirs = [bin_dir.clone()];
+    let checked = |agent| {
+        let mut local = detect_in(agent, &dirs, &env);
+        assert_eq!(
+            local.install_description().as_deref(),
+            Some("Installation method unknown.")
+        );
+        local.installation = None;
+        local
+    };
     let bins = bin_dir.display().to_string();
     // The agent's own folder first, then the folders searched.
     let path = format!("{bins}:{bins}");
@@ -150,6 +159,7 @@ fn detect_in_checks_each_agent_in_this_process_environment() {
         installed: true,
         path: Some(bin_dir.join(bin).display().to_string()),
         version: Some("2.1.303".into()),
+        installation: None,
         login: Some(login),
         plan: plan.map(String::from),
     };
@@ -160,7 +170,7 @@ fn detect_in_checks_each_agent_in_this_process_environment() {
     )
     .expect("stdout");
     assert_eq!(
-        detect_in(Agent::Claude, &dirs, &env),
+        checked(Agent::Claude),
         local("claude", "claude", Login::Plan, Some("max"))
     );
     assert_eq!(
@@ -185,10 +195,7 @@ fn detect_in_checks_each_agent_in_this_process_environment() {
     );
 
     std::fs::write(&stdout, "Logged in using ChatGPT\n").expect("stdout");
-    assert_eq!(
-        detect_in(Agent::Codex, &dirs, &env),
-        local("codex", "codex", Login::Plan, None)
-    );
+    assert_eq!(checked(Agent::Codex), local("codex", "codex", Login::Plan, None));
     assert_eq!(
         seen(&dir),
         (
@@ -201,7 +208,7 @@ fn detect_in_checks_each_agent_in_this_process_environment() {
     // agy's check gets the no-op launchers first on `PATH`, `BROWSER` set to one, and no display or desktop session.
     std::fs::write(&stdout, include_str!("fixtures/agy-1.5.8-usage.json")).expect("stdout");
     assert_eq!(
-        detect_in(Agent::Antigravity, &dirs, &env),
+        checked(Agent::Antigravity),
         local("antigravity", "agy", Login::Plan, None)
     );
     let no_browser = dir.join("home/.cache/nexus/no-browser");
@@ -245,6 +252,7 @@ fn detect_in_checks_each_agent_in_this_process_environment() {
             installed: false,
             path: None,
             version: None,
+            installation: None,
             login: None,
             plan: None,
         }

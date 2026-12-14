@@ -29,6 +29,7 @@ pub mod codex_models;
 mod codex_rollouts;
 pub mod grok;
 mod grok_models;
+pub mod install_method;
 pub mod launch;
 pub mod model_alias;
 pub mod models;
@@ -38,6 +39,7 @@ mod output;
 mod status_group;
 pub use output::stdout_within;
 mod shell;
+pub mod update;
 pub use agents::{
     CLAUDE_NO_USAGE_ENV, CODEX_KEY_ENV, LocalAgentT, antigravity_config, antigravity_login, antigravity_settings,
     claude_plan, read_claude_account, read_claude_status, read_codex_status,
@@ -72,11 +74,19 @@ pub struct LocalAgent {
     pub path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    #[serde(skip)]
+    pub installation: Option<install_method::Installation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub login: Option<Login>,
     /// The plan's name as the agent gives it (`max`, `team`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
+}
+
+impl LocalAgent {
+    pub fn install_description(&self) -> Option<String> {
+        self.installation.as_ref().map(|install| install.method.description())
+    }
 }
 
 /// Where agents are commonly installed, beyond `PATH`: each agent's own installer (Claude Code's), Homebrew, npm's and
@@ -637,6 +647,7 @@ pub fn detect_in(agent: Agent, dirs: &[PathBuf], env: &dyn Fn(&str) -> Option<St
             installed: false,
             path: None,
             version: None,
+            installation: None,
             login: None,
             plan: None,
         };
@@ -671,6 +682,11 @@ pub fn detect_in(agent: Agent, dirs: &[PathBuf], env: &dyn Fn(&str) -> Option<St
         installed: true,
         path: Some(bin.to_string_lossy().into_owned()),
         version,
+        installation: Some(install_method::Installation::detect(
+            &bin,
+            home.as_deref().map(Path::new),
+            env("CODEX_HOME").as_deref().map(Path::new),
+        )),
         login,
         plan,
     }
@@ -836,6 +852,7 @@ pub fn local_with(agent: Agent, bin: Option<&Path>, env: &HashMap<String, String
             installed: false,
             path: None,
             version: None,
+            installation: None,
             login: None,
             plan: None,
         };
@@ -852,6 +869,11 @@ pub fn local_with(agent: Agent, bin: Option<&Path>, env: &HashMap<String, String
         installed: true,
         path: Some(bin.to_string_lossy().into_owned()),
         version,
+        installation: Some(install_method::Installation::detect(
+            &cwd.join(bin),
+            env.get("HOME").or_else(|| env.get("USERPROFILE")).map(Path::new),
+            env.get("CODEX_HOME").map(Path::new),
+        )),
         login,
         plan,
     }
