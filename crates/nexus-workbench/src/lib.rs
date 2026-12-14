@@ -126,6 +126,7 @@ pub mod provider;
 pub mod provision;
 pub mod pty;
 pub mod pull_link;
+pub mod pushed_branches;
 mod queue_hold;
 pub mod queued_delivery;
 pub mod reader;
@@ -2363,6 +2364,7 @@ impl Workbench {
         }
         // Linked sessions left with no turn end for their last message: before the busy ones, which they may be.
         self.recover_links()?;
+        self.arm_parents_left_with_crew()?;
         let busy = self.store().busy_threads()?;
         for mut record in busy {
             let id = record.summary.id.clone();
@@ -2403,6 +2405,8 @@ impl Workbench {
         }
         // Inbox messages that waited when Nexus closed go out now, with no new send (`linked::inbox`).
         self.poke_all_inboxes();
+        // Watched commands Nexus closed on sent no notice: their sessions hear it now (`terminal::watch::restart`).
+        self.tell_restarted_watches();
         Ok(())
     }
 
@@ -2437,7 +2441,7 @@ impl Workbench {
             return Err("The session's original process has retired.".into());
         }
         let stored = store.append(thread_id, now_ms(), &event)?;
-        let mut created = Vec::new();
+        let mut created = created_pulls::Found::default();
         if let Some(live) = live {
             live.partial.lock().unwrap_or_else(|p| p.into_inner()).event(&event);
             created = live.created.lock().unwrap_or_else(|p| p.into_inner()).event(&event);
@@ -2487,15 +2491,19 @@ impl Workbench {
         Ok(out)
     }
 
-    /// Saves the pull requests a finished shell command opened (created_pulls.rs), on another thread: an event may be
-    /// stored while its caller holds the session's state, which saving the link reads.
-    fn link_created(&self, thread_id: &str, urls: Vec<String>) {
+    /// Saves the pull requests a finished shell command opened (created_pulls.rs), and the branches it pushed
+    /// (pushed_branches.rs), on another thread: an event may be stored while its caller holds the session's state,
+    /// which saving the link reads.
+    fn link_created(&self, thread_id: &str, found: created_pulls::Found) {
         let (workbench, thread_id) = (self.clone(), thread_id.to_string());
         let link = move || {
-            for url in urls {
+            for url in found.created {
                 if let Err(error) = workbench.link_created_pull_request(&thread_id, &url) {
                     eprintln!("nexus-workbench: saving the pull request {url}: {error}");
                 }
+            }
+            if let Err(error) = workbench.remember_pushed(&thread_id, &found.pushed) {
+                eprintln!("nexus-workbench: saving the pushed branches: {error}");
             }
         };
         match tokio::runtime::Handle::try_current() {
@@ -2710,6 +2718,24 @@ impl Workbench {
             }
         })?;
         Ok(linked.then_some(summary))
+    }
+
+    /// Saves the branches the session's agent pushed (pushed_branches.rs): the pull request watch looks up the pull
+    /// request of each later ([`Workbench::pushed_branches`]).
+    pub fn remember_pushed(&self, thread_id: &str, branches: &[pushed_branches::PushedBranch]) -> Result<()> {
+        if branches.is_empty() {
+            return Ok(());
+        }
+        let store = self.store();
+        let at = now_ms();
+        branches
+            .iter()
+            .try_for_each(|branch| store.add_pushed_branch(thread_id, branch, at))
+    }
+
+    /// The branches the session's agent pushed, with when each was first pushed, oldest first.
+    pub fn pushed_branches(&self, thread_id: &str) -> Result<Vec<(pushed_branches::PushedBranch, i64)>> {
+        self.store().pushed_branches(thread_id)
     }
 
     fn set_status(&self, thread_id: &str, status: ThreadStatus) -> Result<ThreadSummary> {
@@ -2935,6 +2961,25 @@ impl Workbench {
         (summary.provider.is_none() && summary.via == Via::Subscription)
             .then(|| harness::harness(summary.agent).accounts())
             .flatten()
+    }
+
+    /// A plan session's turn error, with the agent's "Not logged in" ([`rotate::reads_signed_out`]) said as what to
+    /// do: which account is signed out and where to sign it in again. Other errors, and other sessions, keep theirs.
+    fn signed_out_error(&self, thread_id: &str, error: Option<String>) -> Option<String> {
+        let text = error?;
+        if !rotate::reads_signed_out(&text) {
+            return Some(text);
+        }
+        let Ok(record) = self.record(thread_id) else {
+            return Some(text);
+        };
+        if Self::plan_accounts(&record.summary).is_none() {
+            return Some(text);
+        }
+        Some(
+            self.rotation_of(record.summary.agent)
+                .map_or(text, |rotation| rotation.signed_out(&record.summary.account)),
+        )
     }
 
     /// The rotation state of a plan session that can move between turns.
@@ -4890,6 +4935,10 @@ impl Workbench {
             None
         };
         let mut lead = lead.unwrap_or_default();
+        // A watched command Nexus closed on: the agent hears it before this message (`terminal::watch::restart`).
+        if let Some(owed) = self.inner.terminals.take_owed_notices(thread_id) {
+            lead = format!("{owed}\n\n{lead}");
+        }
         if let Some(batch) = &batch {
             lead = format!("{}\n\n{lead}", batch.text);
         }
@@ -5621,7 +5670,7 @@ impl Workbench {
     /// a turn when the agent is idle. A notice appears as Nexus's and obeys the same halt rules as linked messages.
     ///
     /// A notice the run ends before the agent reads it is dropped: `finish` counts only messages with a `User` event.
-    /// Its `Notice` row stays. Readers find some notices by their text, so `text` must not match them: a
+    /// Its `Notice` row stays. A watched command's notice goes again instead (`terminal::watch::redeliver`). Readers find some notices by their text, so `text` must not match them: a
     /// `crew_fold::PROCESS_ENDED` text, the `moving::MOVED` prefix, or the exact
     /// `CLAUDE_COMPACTION_NOTICE` and `CODEX_COMPACTION_NOTICE` texts (`context_breakdown`).
     pub fn steer_notice(&self, thread_id: &str, text: &str) -> Result<()> {
@@ -6067,8 +6116,14 @@ impl Workbench {
                 record.summary.status = ThreadStatus::Error;
                 this.inner.host.emit(Emit::Thread(Box::new(record.summary)));
             }
+            // A failed resume for results holds the session, so it never retries in a loop. Another failed launch (a
+            // sign-in, an update restart) leaves an armed session armed: the next result resumes it once.
             if !stopped {
-                this.clear_result_resume(&thread_id);
+                if idle_result {
+                    this.clear_result_resume(&thread_id);
+                } else {
+                    this.hold_unarmed_result_resume(&thread_id);
+                }
             }
             this.run_ended(&thread_id, &live, None, false);
             let _ = exited_tx.send(true);
@@ -7033,6 +7088,7 @@ impl Workbench {
                 interrupted,
                 context_window,
             } => {
+                let error = self.signed_out_error(thread_id, error);
                 // What the tasks did since their last row is in the log before the turn ends (in `recorded`).
                 let held = live.state().book.due(None);
                 // A result can complete an automatic turn whose stream never opened one.

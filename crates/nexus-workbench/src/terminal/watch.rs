@@ -16,6 +16,10 @@ use crate::{WatchNoticeLimit, Workbench};
 
 #[path = "watch_queue.rs"]
 mod queue;
+#[path = "watch_redeliver.rs"]
+pub(crate) mod redeliver;
+#[path = "watch_restart.rs"]
+pub(crate) mod restart;
 #[cfg(test)]
 #[path = "watch_tests.rs"]
 mod tests;
@@ -254,11 +258,12 @@ impl Terminals {
 impl Terminals {
     /// The watched command of session `thread` whose notice can still wake it, named for a parent to read: its name,
     /// or its id, and "awaiting approval" when the person has not answered it. None: no notice will come. While one
-    /// can, an idle linked session is still at work ([`Watch::pending`]).
+    /// can, an idle linked session is still at work ([`Watch::pending`]). With several, the most recently started
+    /// one: the command the session waits on now, not an older one still in flight.
     pub(crate) fn pending_watch(&self, scope: &str, thread: &str, limit: WatchNoticeLimit) -> Option<String> {
         let registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
         let room = registry.watch_budget.has_room(thread, limit);
-        registry.entries.iter().find_map(|entry| {
+        let pending = registry.entries.iter().enumerate().filter_map(|(order, entry)| {
             if entry.scope != scope || entry.thread != thread {
                 return None;
             }
@@ -271,12 +276,15 @@ impl Terminals {
                 "" => state.info.id.clone(),
                 name => name.to_string(),
             };
-            Some(if state.info.status == "awaitingUser" {
+            let started = state.info.started_at.unwrap_or(state.info.created_at);
+            let label = if state.info.status == "awaitingUser" {
                 format!("{name} (awaiting approval)")
             } else {
                 name
-            })
-        })
+            };
+            Some(((started, order), label))
+        });
+        pending.max_by_key(|(key, _)| *key).map(|(_, label)| label)
     }
 }
 
@@ -361,6 +369,8 @@ const READ_IT: &str = " Read its output with terminal_read.";
 /// What the row for a notice the agent could not take says after how the command ended.
 const NOT_TOLD: &str =
     " The agent was not told: the session was halted or its agent was not running. Send a message to tell it.";
+/// What the row for a notice no turn read says, after Nexus sent it again ([`redeliver::RESENDS`]).
+const NOT_READ: &str = " The agent was not told: its turns ended before it read the notice. Send a message to tell it.";
 
 /// The notice the agent gets: the command's name, id and how it ended, never its output.
 pub(crate) fn format_notice(exit: &WatchExit) -> String {
@@ -398,12 +408,16 @@ pub struct WatchNotice {
     pub delivered: bool,
 }
 
-/// Reads a notice written by [`format_notice`] or [`undelivered_notice`]; None for any other text.
+/// Reads a notice written by [`format_notice`], [`undelivered_notice`] or [`redeliver::unread_notice`]; None for any
+/// other text.
 pub fn watch_notice(text: &str) -> Option<WatchNotice> {
     let rest = text.trim().strip_prefix("The watched command ")?;
     let (rest, delivered) = match rest.strip_suffix(READ_IT) {
         Some(rest) => (rest, true),
-        None => (rest.strip_suffix(NOT_TOLD)?, false),
+        None => (
+            rest.strip_suffix(NOT_TOLD).or_else(|| rest.strip_suffix(NOT_READ))?,
+            false,
+        ),
     };
     let rest = rest.strip_suffix('.')?;
     // A name never holds a double quote (`notice_name`), so the first one after it closes it.
