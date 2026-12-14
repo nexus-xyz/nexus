@@ -550,22 +550,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let open_id = match &self.view {
-            View::Code(open) => Some(open.id.as_str()),
-            _ => None,
-        };
-        let groups = [Aside::Snoozed, Aside::Settled].map(|group| {
-            let sessions: Vec<&CodeSession> = self
-                .projects
-                .iter()
-                .flat_map(|project| &project.sessions)
-                .filter(|session| {
-                    let open = Some(session.id.as_str()) == open_id;
-                    session.shown_aside(now, open) == Some(group)
-                })
-                .collect();
-            (group, sessions)
-        });
+        // The same members select mode reads for its order and the group's check (`sidebar_select.rs`).
+        let groups = [Aside::Snoozed, Aside::Settled].map(|group| (group, self.aside_members(group, now)));
         let mut drawn: Vec<AnyElement> = groups
             .into_iter()
             .map(|(group, sessions)| self.render_aside_slot(sb, group, sessions, palette, window, cx))
@@ -594,7 +580,7 @@ impl Workspace {
             // An empty group opens only while a dragged session could go in it: a place to drop it.
             if sessions.is_empty() {
                 let open = self.drag_could_land(sb, &place, cx);
-                let head = self.history_head(sb, group.label(), icon, None, false, palette);
+                let head = self.history_head(sb, group.label(), icon, None, false, None, palette);
                 let zone = self.drop_zone(
                     sb,
                     head.into_any_element(),
@@ -634,8 +620,16 @@ impl Workspace {
             .get(&group)
             .copied()
             .unwrap_or_else(|| super::folder_motion::Transition::settled(if open { 1. } else { 0. }));
+        let check = self.group_check(
+            sb,
+            group.label(),
+            group.label(),
+            sessions.iter().map(|session| session.id.clone()).collect(),
+            palette,
+            cx,
+        );
         let head = self
-            .history_head(sb, group.label(), icon, Some(sessions.len()), open, palette)
+            .history_head(sb, group.label(), icon, Some(sessions.len()), open, check, palette)
             .on_click(sb.on(move |sb, _, _, cx| {
                 if !sb.open_aside.remove(&group) {
                     sb.open_aside.insert(group);
@@ -1702,6 +1696,94 @@ impl Workspace {
             }
         })
         .detach();
+        cx.notify();
+    }
+
+    /// Deletes `ids` after the select bar's one confirmation, with no further question: local sessions discard their
+    /// worktrees' changes, cloud ones go with their machines. One notice answers for them all (`bulk_delete.rs`).
+    pub(super) fn delete_confirmed(&mut self, ids: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        use super::bulk_delete::{self, Deleted};
+        let mut done = Vec::new();
+        let mut answers = Vec::new();
+        let mut read_only = false;
+        for id in ids {
+            let (cloud, answer) = if let Some(machine) = self.cloud_machine_for(&id) {
+                (true, bulk_delete::cloud_delete(machine))
+            } else if let Some(runs) = self.runs(&id) {
+                (false, bulk_delete::runner_delete(&runs, &id))
+            } else {
+                read_only = true;
+                continue;
+            };
+            let title = self
+                .session_by_id(&id)
+                .map(|session| session.title.clone())
+                .unwrap_or_default();
+            done.push(Deleted {
+                id,
+                title,
+                cloud,
+                answer: Ok(None),
+            });
+            answers.push(answer);
+        }
+        if read_only {
+            self.refuse_read_only(cx);
+        }
+        // The local rows start to leave now, not when the calls answer (`row_exit.rs`).
+        let leaving: Vec<String> = done.iter().filter(|d| !d.cloud).map(|d| d.id.clone()).collect();
+        self.sidebar.edit(cx, |sidebar, cx| {
+            let now = std::time::Instant::now();
+            for id in &leaving {
+                sidebar.row_exits.start(id, row_exit::Leave::Delete, now);
+            }
+            cx.notify();
+        });
+        cx.notify();
+        if done.is_empty() {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let done = bulk_delete::answered(done, answers).await;
+            let shown = this.update_in(cx, |this, window, cx| this.deletes_answered(&done, window, cx));
+            if let Err(error) = shown {
+                eprintln!("nexus-desktop-gpui: the deletes' answer had no window: {error}");
+            }
+        })
+        .detach();
+    }
+
+    /// A confirmed batch answered: the rows that failed come back, and one notice says what happened.
+    fn deletes_answered(&mut self, done: &[super::bulk_delete::Deleted], window: &mut Window, cx: &mut Context<Self>) {
+        let back = super::bulk_delete::brought_back(done);
+        let reduced = cx.reduce_motion();
+        self.sidebar.edit(cx, |sidebar, cx| {
+            let now = std::time::Instant::now();
+            for id in &back {
+                sidebar.row_exits.bring_back(id, now, reduced);
+            }
+            cx.notify();
+        });
+        let mut cloud_gone = false;
+        for deleted in done.iter().filter(|deleted| deleted.answer.is_ok()) {
+            if deleted.cloud {
+                self.cloud_session_gone(&deleted.id, window, cx);
+                cloud_gone = true;
+            } else if matches!(&self.view, View::Code(open) if open.id == deleted.id) {
+                self.open_new_code(window, cx);
+            }
+        }
+        if cloud_gone {
+            self.machines_changed(cx);
+        }
+        let (text, failed) = super::bulk_delete::batch_notice(done);
+        let stay = if failed {
+            nexus_desktop_core::notice::NOTICE
+        } else {
+            row_exit::DELETED_STAY
+        };
+        self.show_notice(text, None, stay, cx);
+        self.refresh_code(cx);
         cx.notify();
     }
 
