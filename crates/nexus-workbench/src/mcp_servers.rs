@@ -233,6 +233,17 @@ pub struct SessionMcp {
 }
 
 impl SessionMcp {
+    /// Keep omitted names for the native fallback check when the host has no app socket.
+    pub fn without_codex_relay(servers: &[McpServer]) -> Self {
+        Self {
+            left_out: enabled(servers)
+                .filter(|(_, server)| server.command.is_some())
+                .map(|(_, server)| server.name.clone())
+                .collect(),
+            ..Self::default()
+        }
+    }
+
     /// The app could not grant this session's launcher access to its local servers.
     pub fn unstarted(servers: &SessionServers) -> Self {
         Self {

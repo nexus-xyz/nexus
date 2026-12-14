@@ -104,3 +104,38 @@ fn local_codex_runs_receive_independent_grants() {
         AppRelay::end_local_run,
     );
 }
+
+#[test]
+fn missing_relay_preserves_only_omitted_codex_stdio_names() {
+    let tools = AppTools::with_relay("/fixture/launcher".into(), None);
+    tools.set_servers(handed(
+        json!([
+            {"name":"db","command":"fake-db","secrets":["TOKEN"]},
+            {"name":"off","command":"fake-off","enabled":false},
+            {"name":"remote","url":"https://example.test","secrets":["Auth"]},
+            {"name":"plugin","command":"fake-plugin","plugin":"/fixture/plugin"}
+        ]),
+        json!({"db":{"TOKEN":"fake-secret"},"remote":{"Auth":"fake-header"}}),
+    ));
+    for agent in [SessionAgent::Claude, SessionAgent::Codex] {
+        let launched = tools.launch(
+            agent,
+            "thread",
+            "gw|acme",
+            "run",
+            "https://example.test",
+            "fake-login",
+            None,
+            Default::default(),
+            &[],
+        );
+        assert!(launched.args.is_empty());
+        assert!(launched.env.is_empty());
+        assert!(launched.names.is_empty());
+        let mut expected = mcp_servers::SessionMcp::default();
+        if agent == SessionAgent::Codex {
+            expected.left_out = vec!["db".into(), "plugin".into()];
+        }
+        assert_eq!(launched.session, expected);
+    }
+}

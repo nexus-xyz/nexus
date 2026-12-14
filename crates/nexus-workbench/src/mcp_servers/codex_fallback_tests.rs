@@ -109,3 +109,24 @@ async fn bare_cli_values_only_block_matching_names() {
     f.spawn.args = vec!["--config=mcp_servers.db.command=db-mcp".into()];
     assert!(f.check().await.is_err());
 }
+
+#[tokio::test]
+async fn missing_relay_blocks_a_matching_native_server_only() {
+    let fixture = Fixture::new();
+    let servers: Vec<crate::mcp_servers::McpServer> = serde_json::from_value(serde_json::json!([
+        {"name":"db","command":"fake-db","secrets":["TOKEN"]},
+        {"name":"remote","url":"https://example.test"},
+        {"name":"off","command":"fake-off","enabled":false}
+    ]))
+    .unwrap();
+    let session = crate::mcp_servers::SessionMcp::without_codex_relay(&servers);
+    fixture.write("profile", "[mcp_servers.other]\ncommand='other'\n[mcp_servers.off]\ncommand='off'\n[mcp_servers.remote]\ncommand='remote'");
+    check_in(&fixture.spawn, &session.left_out, &fixture.root)
+        .await
+        .expect("no omitted name matches");
+    fixture.write("profile", "[mcp_servers.db]\ncommand='different-db'");
+    let refusal = check_in(&fixture.spawn, &session.left_out, &fixture.root)
+        .await
+        .expect_err("matching native db");
+    assert!(refusal.contains("name db"));
+}

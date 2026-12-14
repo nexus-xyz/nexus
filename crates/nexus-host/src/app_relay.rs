@@ -396,7 +396,11 @@ impl AppTools {
         fence: &[(String, String)],
     ) -> Launched {
         let Some(relay) = self.relay.as_ref() else {
-            return Launched::default();
+            let mut launched = Launched::default();
+            if agent == SessionAgent::Codex {
+                launched.session = mcp_servers::SessionMcp::without_codex_relay(&lock(&self.servers).servers);
+            }
+            return launched;
         };
         let in_session = mcp_servers::in_session(agent);
         if !in_session && !nexus_workbench::harness::harness(agent).app_tools().offered() {
