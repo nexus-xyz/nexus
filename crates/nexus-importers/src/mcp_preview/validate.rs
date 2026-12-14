@@ -7,15 +7,11 @@ pub(super) fn variable(name: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-fn reference(value: &str) -> bool {
-    let Some(rest) = value.strip_prefix('$') else {
-        return false;
-    };
-    variable(rest)
-        || rest
-            .strip_prefix('{')
-            .and_then(|s| s.strip_suffix('}'))
-            .is_some_and(variable)
+fn contains_reference(text: &str) -> bool {
+    text.split('$').skip(1).any(|rest| {
+        let name = rest.strip_prefix('{').unwrap_or(rest);
+        matches!(name.as_bytes().first(), Some(b'a'..=b'z' | b'A'..=b'Z' | b'_'))
+    })
 }
 
 fn credential_header(part: &str, after_header_flag: bool) -> bool {
@@ -34,26 +30,34 @@ fn credential_header(part: &str, after_header_flag: bool) -> bool {
 }
 
 fn credential_option(flag: &str) -> bool {
-    let name = flag.trim_start_matches('-').to_ascii_lowercase();
-    if name == "no-auth" {
+    let name = flag.trim_start_matches('-');
+    if matches!(name.to_ascii_lowercase().as_str(), "no-auth" | "noauth" | "hotkey") {
         return false;
     }
     let suffix = name.rsplit(['-', '_']).next().unwrap_or_default();
-    matches!(
-        suffix,
-        "token"
-            | "key"
-            | "secret"
-            | "password"
-            | "auth"
-            | "authorization"
-            | "apikey"
-            | "cookie"
-            | "accesstoken"
-            | "authtoken"
-            | "clientsecret"
-            | "bearer"
-    )
+    let lower = suffix.to_ascii_lowercase();
+    let credential = |word: &str| {
+        matches!(
+            word,
+            "token"
+                | "key"
+                | "secret"
+                | "password"
+                | "auth"
+                | "authorization"
+                | "apikey"
+                | "cookie"
+                | "accesstoken"
+                | "authtoken"
+                | "clientsecret"
+                | "bearer"
+        )
+    };
+    credential(&lower)
+        || suffix
+            .char_indices()
+            .skip(1)
+            .any(|(index, ch)| ch.is_ascii_uppercase() && credential(&lower[index..]))
 }
 
 pub(super) fn validate_command(command: &str, args: &[String]) -> Result<(), Error> {
@@ -62,11 +66,7 @@ pub(super) fn validate_command(command: &str, args: &[String]) -> Result<(), Err
     }
     let parts = std::iter::once(command).chain(args.iter().map(String::as_str));
     // Classify a split flag and its reference before checking the flag for literals.
-    if parts.clone().flat_map(str::split_whitespace).any(|word| {
-        reference(word)
-            || word.split_once('=').is_some_and(|(_, v)| reference(v))
-            || word.split_once(':').is_some_and(|(_, v)| reference(v))
-    }) {
+    if parts.clone().any(contains_reference) {
         return Err(Error::UnsupportedReference);
     }
     let mut after_header_flag = false;
@@ -102,6 +102,9 @@ pub(super) fn validate_command(command: &str, args: &[String]) -> Result<(), Err
 }
 
 pub(super) fn validate_url(raw: &str) -> Result<(), Error> {
+    if contains_reference(raw) {
+        return Err(Error::UnsupportedReference);
+    }
     let url = validate_uri(raw)?;
     if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
         return Err(Error::InvalidUrl);

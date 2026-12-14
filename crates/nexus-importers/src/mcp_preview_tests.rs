@@ -242,6 +242,8 @@ fn argument_flags_distinguish_options_from_credentials() {
 fn argument_references_have_a_static_diagnostic() {
     for args in [
         vec!["--token", "${TOKEN}"],
+        vec!["--token", "${TOKEN}suffix"],
+        vec!["--token", "${TOKEN:-sentinel}"],
         vec!["--api-key=${TOKEN}"],
         vec!["--header", "X-Api-Key: ${TOKEN}"],
         vec!["--header=Authorization: Bearer ${TOKEN}"],
@@ -249,7 +251,7 @@ fn argument_references_have_a_static_diagnostic() {
         let error = preview_entry(json!({"command":"docs","args":args})).expect_err("no expansion");
         assert_eq!(error, Error::UnsupportedReference);
     }
-    for value in ["${TOKEN}suffix", "${TOKEN:-sentinel}", "sentinel"] {
+    for value in ["sentinel", "literal$5"] {
         assert_eq!(
             preview_entry(json!({"command":"docs","args":["--token",value]})),
             Err(Error::PossibleSecret)
@@ -354,4 +356,54 @@ fn known_secret_prefixes_survive_equals_signs() {
             Some(&url)
         );
     }
+}
+
+#[test]
+fn compound_credential_flags_respect_word_boundaries() {
+    for args in [
+        vec!["--dbPassword", "sentinel"],
+        vec!["--githubToken=abc"],
+        vec!["--secretKey", "sentinel"],
+        vec!["--apiToken=sentinel"],
+        vec!["--privateKey", "sentinel"],
+    ] {
+        assert_eq!(
+            preview_entry(json!({"command":"docs","args":args})),
+            Err(Error::PossibleSecret)
+        );
+    }
+    let args = [
+        "--maxTokens=4000",
+        "--hotkey",
+        "F1",
+        "--oauthPort=8080",
+        "localhost:9090",
+        "127.0.0.1:8000",
+    ];
+    assert_eq!(
+        preview_entry(json!({"command":"docs","args":args})).expect("ordinary options")[0].args,
+        args
+    );
+}
+
+#[test]
+fn embedded_references_take_priority_over_secret_checks() {
+    for entry in [
+        json!({"command":"${HOME}/bin/docs"}),
+        json!({"command":"docs","args":["${HOME}/data"]}),
+        json!({"command":"docs","args":["--db=${DIR:-/tmp}/x"]}),
+        json!({"command":"docs","args":["prefix${X}"]}),
+        json!({"command":"docs","args":["--dbPassword","prefix${X}"]}),
+        json!({"url":"https://${HOST}/mcp"}),
+        json!({"url":"https://docs.example:8080/${PATH:-mcp}?key=sentinel"}),
+    ] {
+        assert_eq!(preview_entry(entry), Err(Error::UnsupportedReference));
+    }
+    let url = "https://localhost:8080/mcp";
+    assert_eq!(
+        preview_entry(json!({"url":url})).expect("explicit port")[0]
+            .url
+            .as_deref(),
+        Some(url)
+    );
 }
