@@ -469,6 +469,8 @@ fn a_new_project_does_not_take_the_folders_that_share_its_repositories(cx: &mut 
 
 #[gpui_kit::test]
 fn a_clone_that_only_shares_a_repository_is_not_the_project_s_copy(cx: &mut TestAppContext) {
+    // The set-up dialog reads the agents; a fixture answers here instead of waking the test from a runtime thread.
+    let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, backend, cx) = fixture(cx);
     crate::projects_mode::save(&scope("own", "p1"), Mode::Gateway).unwrap();
     read(&workspace, account("own", "p1"), cx);
@@ -483,8 +485,18 @@ fn a_clone_that_only_shares_a_repository_is_not_the_project_s_copy(cx: &mut Test
         assert_eq!(view.owner(&workspace.projects[0]), None);
         assert!(!view.own_copy(&workspace.projects[0], "web"));
     });
-    // The "+" asks to set the project up, with every repository, not the first one.
+    // The "+" starts in the cloud: a Gateway project runs there by default, setup or not.
     workspace.update_in(cx, |workspace, window, cx| {
+        let lead = workspace.gateway_view(cx).unwrap().leads().remove(0);
+        workspace.open_new_in_gateway(&lead, None, window, cx);
+    });
+    workspace.read_with(cx, |workspace, _| {
+        assert!(workspace.cloud_ui.on, "the cloud, with no set-up dialog");
+        assert!(workspace.groups.clone_here.is_none());
+    });
+    // Kept on this computer, the "+" asks to set the project up, with every repository, not the first one.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.groups.groups.set_runs_here("web", true);
         let lead = workspace.gateway_view(cx).unwrap().leads().remove(0);
         workspace.open_new_in_gateway(&lead, None, window, cx);
     });
