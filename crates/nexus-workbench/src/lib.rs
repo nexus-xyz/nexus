@@ -225,7 +225,8 @@ pub(crate) struct SendContext<'a> {
     queued: bool,
     creating: bool,
     /// True only when the person typed this message (`send_message`, `send_message_as`, `send_from` with no sender),
-    /// not for automated `queue` wakes such as the pull request watcher. Only it resets the watch notice budget.
+    /// not for automated `queue` wakes such as the pull request watcher. It resets the watch notice budget, as a message
+    /// from the session's parent does; a peer's message does not.
     typed_by_person: bool,
     admitted_execution: Option<&'a AdmittedExecution>,
     /// The inbox messages this message carries (`linked::inbox`): its `User` row names them, and they become delivered
@@ -583,7 +584,8 @@ pub struct Config {
     /// offers them when Gateway serves bots (the account's `features.bots`, which Gateway sends only with its own
     /// `NEXUS_BOTS` on).
     pub bots: Option<bool>,
-    /// How many watched commands can wake one session between messages from the person.
+    /// How many watched commands can wake one session between messages from the person or, for a subsession, from its
+    /// parent.
     pub watch_notice_limit: WatchNoticeLimit,
     /// Enables signed pairing invitations and native desktop-to-desktop control.
     pub remote_pairing_preview: bool,
@@ -2361,6 +2363,7 @@ impl Workbench {
         }
         // Linked sessions left with no turn end for their last message: before the busy ones, which they may be.
         self.recover_links()?;
+        self.arm_parents_left_with_crew()?;
         let busy = self.store().busy_threads()?;
         for mut record in busy {
             let id = record.summary.id.clone();
@@ -2615,7 +2618,7 @@ impl Workbench {
 
     /// [`Workbench::settle_merged`] at `now`.
     pub fn settle_merged_at(&self, thread_id: &str, number: u64, now: i64) -> Result<Option<ThreadSummary>> {
-        if !snooze::settles(&self.record(thread_id)?.summary, number) {
+        if !snooze::settles(&self.record(thread_id)?.summary, number) || !self.free(thread_id)? {
             return Ok(None);
         }
         let settled = self
@@ -2632,6 +2635,19 @@ impl Workbench {
             self.fire_hooks(hooks::Fire::plain(hooks::HookEvent::Settled, thread_id, at.to_string()));
         }
         Ok(settled)
+    }
+
+    /// Whether the session has no work left (`snooze::free`), read from its and its subsessions' live fields: the
+    /// stored record has none of them.
+    fn free(&self, thread_id: &str) -> Result<bool> {
+        let live = |record: ThreadRecord| {
+            let mut summary = record.summary;
+            self.fill_live_fields(&mut summary);
+            summary
+        };
+        let summary = live(self.record(thread_id)?);
+        let children: Vec<ThreadSummary> = self.reader().children(thread_id)?.into_iter().map(live).collect();
+        Ok(snooze::free(&summary, &children))
     }
 
     /// Wakes a snoozed session early: its pull request's watch told news (snooze.rs). None when it was not snoozed at
@@ -2663,6 +2679,8 @@ impl Workbench {
                 && let Some(worktree) = record.summary.worktree.as_mut()
             {
                 worktree.add_pull(url);
+                // A new pull request is new work: a settled session comes back (snooze.rs). `settled_by` stays.
+                record.summary.aside.settled_at = None;
                 linked = true;
             }
         })?;
@@ -2687,6 +2705,8 @@ impl Workbench {
         let summary = self.change_at(thread_id, false, |record| {
             if unlinked(&record.summary) {
                 record.summary.add_pull(url);
+                // A new pull request is new work: a settled session comes back (snooze.rs). `settled_by` stays.
+                record.summary.aside.settled_at = None;
                 linked = true;
             }
         })?;
@@ -2916,6 +2936,25 @@ impl Workbench {
         (summary.provider.is_none() && summary.via == Via::Subscription)
             .then(|| harness::harness(summary.agent).accounts())
             .flatten()
+    }
+
+    /// A plan session's turn error, with the agent's "Not logged in" ([`rotate::reads_signed_out`]) said as what to
+    /// do: which account is signed out and where to sign it in again. Other errors, and other sessions, keep theirs.
+    fn signed_out_error(&self, thread_id: &str, error: Option<String>) -> Option<String> {
+        let text = error?;
+        if !rotate::reads_signed_out(&text) {
+            return Some(text);
+        }
+        let Ok(record) = self.record(thread_id) else {
+            return Some(text);
+        };
+        if Self::plan_accounts(&record.summary).is_none() {
+            return Some(text);
+        }
+        Some(
+            self.rotation_of(record.summary.agent)
+                .map_or(text, |rotation| rotation.signed_out(&record.summary.account)),
+        )
     }
 
     /// The rotation state of a plan session that can move between turns.
@@ -4902,6 +4941,9 @@ impl Workbench {
                 },
             )?;
         }
+        // A subsession's parent wrote it: like the person's message, it gives the session its watch notices again.
+        let from_parent = matches!(&from, Some(Sender::Session { thread_id: sender, .. })
+            if record.summary.parent_thread_id.as_deref() == Some(sender.as_str()));
         let user = WbEvent::User {
             text: text.into(),
             images,
@@ -4923,7 +4965,7 @@ impl Workbench {
             self.person_wrote(&record);
             self.title_side_chat(&record, text)?;
         }
-        if typed_by_person {
+        if typed_by_person || from_parent {
             self.inner.terminals.reset_watch_budget(thread_id);
         }
         if record.summary.archived {
@@ -6045,8 +6087,14 @@ impl Workbench {
                 record.summary.status = ThreadStatus::Error;
                 this.inner.host.emit(Emit::Thread(Box::new(record.summary)));
             }
+            // A failed resume for results holds the session, so it never retries in a loop. Another failed launch (a
+            // sign-in, an update restart) leaves an armed session armed: the next result resumes it once.
             if !stopped {
-                this.clear_result_resume(&thread_id);
+                if idle_result {
+                    this.clear_result_resume(&thread_id);
+                } else {
+                    this.hold_unarmed_result_resume(&thread_id);
+                }
             }
             this.run_ended(&thread_id, &live, None, false);
             let _ = exited_tx.send(true);
@@ -6166,6 +6214,13 @@ impl Workbench {
             return self
                 .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx)
                 .await;
+        }
+        if agent == SessionAgent::Codex
+            && let Err(error) = mcp_servers::codex_fallback::check(&launch.spawn, &launch.session_mcp.left_out).await
+        {
+            drop(local_run.take());
+            self.end_unspawned(launch.nexus_session.clone()).await;
+            return fail(self, error, None);
         }
         // An agent that takes its servers in its session says which it skipped itself; for the others, the host lists
         // the servers it could not start (`mcp_servers::through_launcher_or_builtin`).
@@ -7004,6 +7059,7 @@ impl Workbench {
                 interrupted,
                 context_window,
             } => {
+                let error = self.signed_out_error(thread_id, error);
                 // What the tasks did since their last row is in the log before the turn ends (in `recorded`).
                 let held = live.state().book.due(None);
                 // A result can complete an automatic turn whose stream never opened one.
