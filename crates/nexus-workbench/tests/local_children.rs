@@ -19,6 +19,7 @@ struct FakeGateway {
     takes: Mutex<Vec<(String, String)>>,
     delivered: Mutex<Vec<(String, Delivered)>>,
     turns: Mutex<Vec<(String, Turn)>>,
+    refuse_take: Mutex<bool>,
     /// The queue read's refusal, as a Gateway without the route answers it.
     refusal: Option<CloudRefusal>,
 }
@@ -37,6 +38,15 @@ impl LocalChildren for FakeGateway {
     }
     fn take(&self, session: String, computer: String) -> BoxFuture<'static, Result<i64, CloudRefusal>> {
         self.takes.lock().expect("takes").push((session, computer));
+        if *self.refuse_take.lock().expect("lease") {
+            return Box::pin(async {
+                Err(CloudRefusal {
+                    status: 409,
+                    code: None,
+                    message: "lease refused".into(),
+                })
+            });
+        }
         Box::pin(async { Ok(41) })
     }
     fn delivered(&self, session: String, delivered: Delivered) -> BoxFuture<'static, Result<(), CloudRefusal>> {
@@ -418,31 +428,7 @@ async fn redelivered_unknown_child_is_refused_only_in_its_own_scope() {
         values ('saved','p','gw|org','child','future','default','nexus','idle','native',1,2);
         insert into local_children(session_id,thread_id) values ('cs_saved','saved');").expect("persisted child");
     let store = nexus_workbench::store::Store::open(&s.root.join("workbench.sqlite3")).expect("store");
-    store
-        .append(
-            "saved",
-            1,
-            &WbEvent::Text {
-                id: "msg".into(),
-                text: "private".into(),
-                parent: None,
-            },
-        )
-        .expect("text");
-    store
-        .append(
-            "saved",
-            2,
-            &WbEvent::TurnEnd {
-                turn_id: "t".into(),
-                status: nexus_workbench::event::TurnStatus::Completed,
-                cost_usd: None,
-                duration_ms: 1,
-                error: None,
-                cursor: None,
-            },
-        )
-        .expect("turn");
+    pending_turn(&store, "saved", "private");
     let mut retry = start("cs_saved", &computer, "retry");
     retry["session"]["agent"] = json!("future");
     let gateway = Arc::new(FakeGateway {
@@ -514,4 +500,108 @@ async fn invalid_message_and_stop_are_refused_but_read_errors_retry() {
         assert_eq!(result.thread_id, None);
         assert_eq!(result.error.as_deref(), Some("This computer cannot run this session."));
     }
+}
+
+fn pending_turn(store: &nexus_workbench::store::Store, id: &str, text: &str) {
+    store
+        .append(
+            id,
+            1,
+            &WbEvent::Text {
+                id: "msg".into(),
+                text: text.into(),
+                parent: None,
+            },
+        )
+        .expect("text");
+    store
+        .append(
+            id,
+            2,
+            &WbEvent::TurnEnd {
+                turn_id: "t".into(),
+                status: nexus_workbench::event::TurnStatus::Completed,
+                cost_usd: None,
+                duration_ms: 1,
+                error: None,
+                cursor: None,
+            },
+        )
+        .expect("turn");
+}
+
+#[tokio::test]
+async fn rejected_child_reports_wait_for_a_matching_lease_across_restart() {
+    let s = support::setup("local-child-report-block", support::bounded());
+    let computer = s.workbench.computer_id().expect("computer");
+    let path = s.root.join("workbench.sqlite3");
+    let db = rusqlite::Connection::open(&path).expect("store");
+    db.execute_batch("insert into threads(id,project_id,scope,title,agent,permission_mode,via,status,native_id,created_at,updated_at)
+        values ('saved','p','gw|org','child','claude','default','nexus','idle','native',1,2),
+               ('control','p','gw|org','control','claude','default','nexus','idle','native2',1,2);
+        insert into local_children(session_id,thread_id,reported_seq) values ('cs_saved','saved',1),('cs_control','control',0);
+        create trigger refuse_block before update of reports_blocked on local_children
+            begin select raise(abort,'cannot persist'); end;").expect("mappings");
+    let store = nexus_workbench::store::Store::open(&path).expect("store");
+    pending_turn(&store, "saved", "private");
+    pending_turn(&store, "control", "public");
+    drop(store);
+    let state = || {
+        db.query_row(
+            "select reports_blocked,reported_seq from local_children where thread_id='saved'",
+            [],
+            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .expect("state")
+    };
+    let mut invalid = input("cs_saved", &computer, 3, "message", Some("reject"));
+    invalid["session"]["payer"] = json!("unsupported");
+    let gateway = Arc::new(FakeGateway {
+        computer: computer.clone(),
+        queue: Mutex::new(vec![invalid]),
+        ..FakeGateway::default()
+    });
+    *s.host.local_children.lock().expect("host") = Some(gateway.clone());
+    let reports = || {
+        gateway
+            .turns
+            .lock()
+            .expect("turns")
+            .iter()
+            .map(|(_, turn)| turn.text.clone())
+            .collect::<Vec<_>>()
+    };
+    s.workbench.local_children_once().await;
+    assert!(gateway.delivered.lock().expect("deliveries").is_empty());
+    assert_eq!(reports(), ["public"]);
+    db.execute_batch("drop trigger refuse_block")
+        .expect("allow persistence");
+    s.workbench.set_scope("foreign|org");
+    s.workbench.local_children_once().await;
+    assert_eq!(state(), (false, 1));
+    s.workbench.set_scope("gw|org");
+    s.workbench.local_children_once().await;
+    assert_eq!(state(), (true, 1));
+    assert!(gateway.queue.lock().expect("queue").is_empty());
+    assert_eq!(gateway.delivered.lock().expect("deliveries").len(), 1);
+    s.workbench.local_children_once().await;
+    let reopened = support::reopen(&s, support::bounded());
+    reopened.local_children_once().await;
+    assert_eq!(reports(), ["public"]);
+    assert_eq!(gateway.takes.lock().expect("takes").len(), 2);
+    gateway
+        .queue
+        .lock()
+        .expect("queue")
+        .push(input("cs_saved", &computer, 4, "stop", None));
+    *gateway.refuse_take.lock().expect("lease") = true;
+    reopened.local_children_once().await;
+    assert_eq!(state(), (true, 1));
+    assert_eq!(reports(), ["public"]);
+    *gateway.refuse_take.lock().expect("lease") = false;
+    reopened.local_children_once().await;
+    reopened.local_children_once().await;
+    assert_eq!(reports(), ["public", "private"]);
+    assert_eq!(state(), (false, 2));
+    assert!(s.host.launches.lock().expect("launches").is_empty());
 }

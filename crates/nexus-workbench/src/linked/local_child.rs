@@ -211,8 +211,15 @@ fn child_identity(session: &LocalSession) -> Result<(SessionAgent, Via), String>
     Ok((agent, via))
 }
 
+fn runs_here(session: &LocalSession, computer: &str) -> bool {
+    session.location == Some(Location::Local)
+        && session.computer.as_ref().is_some_and(|own| own.id == computer)
+        && !session.state.ended()
+}
+
 enum Claim {
     Run(SessionAgent, Via),
+    Resume(SessionAgent, Via, String),
     Reject,
 }
 
@@ -248,7 +255,7 @@ impl Workbench {
                 return Pass::Offered;
             }
             let id = queued.session.id.clone();
-            let identity = match self.checked_child_identity(&queued.session, &scope) {
+            let identity = match self.checked_child_identity(&queued.session, &scope, &computer) {
                 Ok(identity) => identity,
                 Err(error) => {
                     log(format_args!("{error}"));
@@ -277,30 +284,44 @@ impl Workbench {
         Pass::Offered
     }
 
-    fn checked_child_identity(&self, session: &LocalSession, scope: &str) -> Result<Claim, String> {
-        let mapped = self.store().thread_of_local_child(&session.id)?;
+    fn checked_child_identity(&self, session: &LocalSession, scope: &str, computer: &str) -> Result<Claim, String> {
+        use crate::store::ChildIdentity;
+        let mapped = self.store().child_mapping(&session.id)?;
         let thread = match &mapped {
-            Some(id) => id.clone(),
+            Some((id, _)) => id.clone(),
             None => crate::creation_thread_id(&thread_request_id(&session.id))?,
         };
-        use crate::store::ChildIdentity;
         let saved = self.reader().child_identity(&thread, scope)?;
-        match saved {
+        let claim = match saved {
             ChildIdentity::Foreign => return Err(NOT_MINE.into()),
-            ChildIdentity::Unknown => return Ok(Claim::Reject),
-            ChildIdentity::Missing if mapped.is_some() => return Ok(Claim::Reject),
-            ChildIdentity::Missing | ChildIdentity::Known(..) => {}
-        }
-        let Ok((agent, via)) = child_identity(session) else {
-            return Ok(Claim::Reject);
-        };
-        if let ChildIdentity::Known(saved_agent, saved_via) = saved {
-            if session.agent.is_some() && saved_agent != agent || session.payer.is_some() && saved_via != via {
-                return Ok(Claim::Reject);
+            ChildIdentity::Unknown => Claim::Reject,
+            ChildIdentity::Missing if mapped.is_some() => Claim::Reject,
+            ChildIdentity::Missing => match child_identity(session) {
+                Ok((agent, via)) => Claim::Run(agent, via),
+                Err(_) => Claim::Reject,
+            },
+            ChildIdentity::Known(agent, via) => {
+                let blocked = matches!(mapped, Some((_, true)));
+                match child_identity(session) {
+                    Ok((asked, payer))
+                        if (session.agent.is_none() || agent == asked) && (session.payer.is_none() || via == payer) =>
+                    {
+                        if !blocked {
+                            Claim::Run(agent, via)
+                        } else if session.agent.is_some() && session.payer.is_some() && runs_here(session, computer) {
+                            Claim::Resume(agent, via, thread.clone())
+                        } else {
+                            Claim::Reject
+                        }
+                    }
+                    _ => Claim::Reject,
+                }
             }
-            return Ok(Claim::Run(saved_agent, saved_via));
+        };
+        if matches!(claim, Claim::Reject) && mapped.is_some() {
+            self.store().block_child_reports(&session.id, &thread, scope)?;
         }
-        Ok(Claim::Run(agent, via))
+        Ok(claim)
     }
 
     /// Reports each local child's newest finished turn that Gateway has not taken yet. A child the pass did not take is
@@ -314,7 +335,7 @@ impl Workbench {
         refused: &std::collections::HashSet<String>,
         scope: &str,
     ) {
-        let children = match self.store().local_children() {
+        let children = match self.store().reporting_children() {
             Ok(children) => children,
             Err(error) => return log(format_args!("the local children could not be read: {error}")),
         };
@@ -398,6 +419,18 @@ impl Workbench {
     ) -> Result<i64, CloudRefusal> {
         let session = queued.session;
         let token = gateway.take(session.id.clone(), computer.to_string()).await?;
+        if let Claim::Resume(agent, via, ref thread) = claim {
+            if !self.in_scope(scope) {
+                return Ok(token);
+            }
+            self.store()
+                .resume_child_reports(&session.id, thread, scope, agent, via)
+                .map_err(|message| CloudRefusal {
+                    status: 0,
+                    code: None,
+                    message,
+                })?;
+        }
         let mut inputs = queued.inputs;
         inputs.sort_by_key(|input| input.seq);
         for input in inputs {
@@ -407,7 +440,7 @@ impl Workbench {
             let text = input.text.as_deref();
             let outcome = match claim {
                 Claim::Reject => Err("This computer cannot run this session.".into()),
-                Claim::Run(agent, via) => match input.kind {
+                Claim::Run(agent, via) | Claim::Resume(agent, via, _) => match input.kind {
                     InputKind::Start => self
                         .start_local_child(&session, computer, text, (agent, via))
                         .await
@@ -434,10 +467,7 @@ impl Workbench {
     /// The thread local child `session` runs as here.
     fn local_child_thread(&self, session: &str) -> Result<String, String> {
         self.store()
-            .local_children()?
-            .into_iter()
-            .find(|child| child.session_id == session)
-            .map(|child| child.thread_id)
+            .thread_of_local_child(session)?
             .ok_or_else(|| NOT_STARTED.to_string())
     }
 
@@ -463,10 +493,7 @@ impl Workbench {
         prompt: Option<&str>,
         (agent, via): (SessionAgent, Via),
     ) -> Result<String, String> {
-        let mine = session.location == Some(Location::Local)
-            && session.computer.as_ref().is_some_and(|own| own.id == computer)
-            && !session.state.ended();
-        if !mine {
+        if !runs_here(session, computer) {
             return Err(NOT_MINE.into());
         }
         let prompt = prompt.map(str::trim).filter(|text| !text.is_empty()).ok_or(NO_PROMPT)?;
