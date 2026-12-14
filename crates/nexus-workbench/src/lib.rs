@@ -12,6 +12,7 @@
 
 pub mod accounts;
 pub mod acp;
+pub mod acp_profile;
 pub mod agent_cli_config;
 pub mod agent_launch;
 pub mod agent_models;
@@ -49,6 +50,7 @@ pub mod cloud_agent;
 pub mod cloud_setup;
 pub mod codex;
 pub mod default_setup;
+pub mod folder_setup;
 pub use nexus_local_agents::codex_models;
 mod commands;
 pub mod composer_drafts;
@@ -2617,7 +2619,7 @@ impl Workbench {
 
     /// [`Workbench::settle_merged`] at `now`.
     pub fn settle_merged_at(&self, thread_id: &str, number: u64, now: i64) -> Result<Option<ThreadSummary>> {
-        if !snooze::settles(&self.record(thread_id)?.summary, number) {
+        if !snooze::settles(&self.record(thread_id)?.summary, number) || !self.free(thread_id)? {
             return Ok(None);
         }
         let settled = self
@@ -2634,6 +2636,19 @@ impl Workbench {
             self.fire_hooks(hooks::Fire::plain(hooks::HookEvent::Settled, thread_id, at.to_string()));
         }
         Ok(settled)
+    }
+
+    /// Whether the session has no work left (`snooze::free`), read from its and its subsessions' live fields: the
+    /// stored record has none of them.
+    fn free(&self, thread_id: &str) -> Result<bool> {
+        let live = |record: ThreadRecord| {
+            let mut summary = record.summary;
+            self.fill_live_fields(&mut summary);
+            summary
+        };
+        let summary = live(self.record(thread_id)?);
+        let children: Vec<ThreadSummary> = self.reader().children(thread_id)?.into_iter().map(live).collect();
+        Ok(snooze::free(&summary, &children))
     }
 
     /// Wakes a snoozed session early: its pull request's watch told news (snooze.rs). None when it was not snoozed at
@@ -2665,6 +2680,8 @@ impl Workbench {
                 && let Some(worktree) = record.summary.worktree.as_mut()
             {
                 worktree.add_pull(url);
+                // A new pull request is new work: a settled session comes back (snooze.rs). `settled_by` stays.
+                record.summary.aside.settled_at = None;
                 linked = true;
             }
         })?;
@@ -2689,6 +2706,8 @@ impl Workbench {
         let summary = self.change_at(thread_id, false, |record| {
             if unlinked(&record.summary) {
                 record.summary.add_pull(url);
+                // A new pull request is new work: a settled session comes back (snooze.rs). `settled_by` stays.
+                record.summary.aside.settled_at = None;
                 linked = true;
             }
         })?;
@@ -6175,6 +6194,13 @@ impl Workbench {
             return self
                 .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx)
                 .await;
+        }
+        if agent == SessionAgent::Codex
+            && let Err(error) = mcp_servers::codex_fallback::check(&launch.spawn, &launch.session_mcp.left_out).await
+        {
+            drop(local_run.take());
+            self.end_unspawned(launch.nexus_session.clone()).await;
+            return fail(self, error, None);
         }
         // An agent that takes its servers in its session says which it skipped itself; for the others, the host lists
         // the servers it could not start (`mcp_servers::through_launcher_or_builtin`).
