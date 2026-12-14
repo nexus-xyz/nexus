@@ -2775,6 +2775,7 @@ impl Host for GpuiHost {
                         &launcher,
                         &servers,
                         &values,
+                        app_servers,
                         |launchable| {
                             let app = app.as_ref().filter(|_| !launcher.is_empty())?;
                             let (address, launch_token) = app.grant_launch(

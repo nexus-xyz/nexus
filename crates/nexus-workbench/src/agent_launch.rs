@@ -593,7 +593,17 @@ pub async fn local_subscription(
     Ok(launch)
 }
 
+pub(crate) fn remove_mcp_grants(env: &mut HashMap<String, String>) {
+    use crate::mcp_servers::{APP_ADDRESS_VAR, APP_TOKEN_VAR, LAUNCH_ADDRESS_VAR, LAUNCH_TOKEN_VAR};
+    env.retain(|name, _| {
+        ![APP_ADDRESS_VAR, APP_TOKEN_VAR, LAUNCH_ADDRESS_VAR, LAUNCH_TOKEN_VAR]
+            .iter()
+            .any(|key| crate::local_provider::same_env_name(name, key))
+    });
+}
+
 pub(crate) fn strip_gateway_env(env: &mut HashMap<String, String>) {
+    remove_mcp_grants(env);
     // The app may itself have been started by an agent with a Gateway usage sink.
     const GATEWAY_ENV: &[&str] = &[
         agents::CODEX_KEY_ENV,
@@ -603,23 +613,15 @@ pub(crate) fn strip_gateway_env(env: &mut HashMap<String, String>) {
         "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL",
         "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
         "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
-        crate::mcp_servers::APP_ADDRESS_VAR,
-        crate::mcp_servers::APP_TOKEN_VAR,
     ];
-    let matches_name = |name: &str, variable: &str| {
-        if cfg!(windows) {
-            name.eq_ignore_ascii_case(variable)
-        } else {
-            name == variable
-        }
-    };
+    use crate::local_provider::same_env_name;
     let opencode_key = format!("{{env:{}}}", nexus_local_agents::agents::OPENCODE_KEY_ENV);
     env.retain(|name, value| {
-        if GATEWAY_ENV.iter().any(|variable| matches_name(name, variable)) {
+        if GATEWAY_ENV.iter().any(|variable| same_env_name(name, variable)) {
             return false;
         }
         // An inherited Gateway launch config would still select its provider after removing its key.
-        !(matches_name(name, "OPENCODE_CONFIG_CONTENT")
+        !(same_env_name(name, "OPENCODE_CONFIG_CONTENT")
             && serde_json::from_str::<serde_json::Value>(value).is_ok_and(|config| {
                 config
                     .pointer("/provider/nexus/options/apiKey")
@@ -646,8 +648,7 @@ pub(crate) async fn check_local_subscription(
     };
     // A login probe can outlive a stop request. Only the actual agent gets its launcher token.
     let mut spawn = spawn.clone();
-    spawn.env.remove(crate::mcp_servers::APP_TOKEN_VAR);
-    spawn.env.remove(crate::mcp_servers::APP_ADDRESS_VAR);
+    remove_mcp_grants(&mut spawn.env);
     let login = tokio::task::spawn_blocking(move || {
         nexus_local_agents::login_with(coding, &spawn.program, &spawn.env, &spawn.cwd).map(|(login, _, _)| login)
     })
@@ -964,6 +965,8 @@ pub(crate) mod tests {
             "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
             "NEXUS_MCP_APP_ADDR",
             "NEXUS_MCP_APP_TOKEN",
+            crate::mcp_servers::LAUNCH_TOKEN_VAR,
+            crate::mcp_servers::LAUNCH_ADDRESS_VAR,
         ];
         let mut env = HashMap::from([
             ("CLAUDE_CODE_OAUTH_TOKEN".into(), "own-login".into()),
@@ -996,8 +999,9 @@ pub(crate) mod tests {
     fn fake_local_login(root: &Path, status: &str) -> crate::process::Spawn {
         let program = root.join(format!("agent-{}", uuid::Uuid::new_v4()));
         let launcher_token = crate::mcp_servers::APP_TOKEN_VAR;
+        let codex_token = crate::mcp_servers::LAUNCH_TOKEN_VAR;
         let script = format!(
-            "#!/bin/sh\nif [ -n \"${{{launcher_token}}}\" ]; then printf 'leaked token'; exit 1; fi\nif [ \"$1\" = --version ]; then printf '1.1.12\\n'; else printf '%s\\n' '{status}'; fi\n"
+            "#!/bin/sh\nif [ -n \"${{{launcher_token}}}${{{codex_token}}}\" ]; then printf 'leaked token'; exit 1; fi\nif [ \"$1\" = --version ]; then printf '1.1.12\\n'; else printf '%s\\n' '{status}'; fi\n"
         );
         crate::process::write_fake_script(&program, &script);
         crate::process::Spawn {
@@ -1007,8 +1011,31 @@ pub(crate) mod tests {
             env: HashMap::from([
                 ("HOME".into(), root.to_string_lossy().into_owned()),
                 (launcher_token.into(), "launcher-test-token".into()),
+                (codex_token.into(), "fake-codex-grant".into()),
             ]),
         }
+    }
+
+    #[tokio::test]
+    async fn codex_login_probes_receive_no_launcher_grant() {
+        let root = std::env::temp_dir().join(format!("nexus-codex-login-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("test directory");
+        let plan = fake_local_login(&root, "Logged in using ChatGPT");
+        let payer = Some(crate::computer::BillingPayer::Plan);
+        check_local_subscription(SessionAgent::Codex, payer, &plan)
+            .await
+            .expect("local login");
+        crate::computer::settings::check_spawn_payer(
+            payer,
+            SessionAgent::Codex,
+            Via::Subscription,
+            plan.program,
+            plan.env,
+            plan.cwd,
+        )
+        .await
+        .expect("signed-in login");
+        std::fs::remove_dir_all(root).expect("remove test directory");
     }
 
     #[tokio::test]
