@@ -89,6 +89,8 @@ fn the_export_is_what_every_customer_s_assistant_may_read() {
 }
 
 /// `tests/fixtures/knowledge.json` is [`export`] as committed. The Nexus Assistant keeps a pinned copy of it.
+/// The file is the shipped build's export: `grok`, a default feature, adds its agent to the topics' agent lists.
+#[cfg(feature = "grok")]
 #[test]
 fn knowledge_json_is_fresh() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/knowledge.json");
