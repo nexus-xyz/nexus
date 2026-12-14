@@ -19,7 +19,7 @@ import { ProviderMark } from "./provider-mark";
 import { TextInput } from "./controls";
 import { HistorySuggestions } from "./history-suggestions";
 import { NativeSessionHeader, SessionDetails } from "./native-session-header";
-import { COMPUTER_EFFORT, RemoteChoice, RemoteEfforts, RemoteModels, RemoteRoutes, SettingsAction, SettingsChip, SettingsNote, effortLabel } from "./remote-settings-ui";
+import { COMPUTER_EFFORT, EffortMeter, RemoteChoice, RemoteDivider, RemoteEfforts, RemoteModels, RemoteRoutes, SettingsAction, SettingsChip, SettingsNote, effortLabel, payerIcon } from "./remote-settings-ui";
 import { isComputerAgent } from "@nexus/kit/computer-sessions";
 import { Icon } from "./icon";
 import { agentName } from "./code-sessions";
@@ -28,6 +28,7 @@ import { issueText, linkStateText, linkStateWords } from "./computer-status";
 import { useComputerLinkState } from "./use-computer-links";
 import { greeting } from "./greeting";
 import { haptic } from "./haptics";
+import { PressScale } from "./press-scale";
 import { Blank } from "./list";
 import { RunOn } from "./run-on";
 import { Sheet, SheetTitle } from "./sheet";
@@ -153,7 +154,7 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
       <HistorySuggestions />
     </ScrollView>
     <Reanimated.View style={dockArrives}>
-      {notice || projectNotice ? <View style={styles.status}><Text accessibilityLiveRegion="polite" numberOfLines={2} style={[styles.notice, { color: state.error ? theme.danger : theme.muted }]}>{notice ?? projectNotice}</Text></View> : null}
+      {notice || projectNotice ? <ComposerNotice text={(notice ?? projectNotice)!} tone={state.error ? "error" : !awake && !state.notice ? "away" : "info"} /> : null}
       {state.unreadable ? <View style={styles.actions}><Pressable onPress={discard} style={styles.action} accessibilityRole="button"><Text style={[styles.label, { color: theme.foreground }]}>Discard saved draft</Text></Pressable></View> : null}
       {state.created && !state.created.ready ? <View style={styles.actions}>
         {state.created.stalled ? <>
@@ -162,9 +163,9 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
         </> : null}
         <Pressable onPress={() => void session.retry()} style={styles.action} accessibilityRole="button"><Text style={[styles.label, { color: state.created.stalled ? theme.muted : theme.foreground }]}>Check session</Text></Pressable>
       </View> : null}
-      {pending ? <View style={styles.actions}>
-        {pending.state !== "uncertain" ? <Pressable onPress={() => void session.retry()} style={styles.action} accessibilityRole="button"><Text style={[styles.label, { color: theme.foreground }]}>Check request</Text></Pressable> : null}
-        {pending.state === "uncertain" || session.now() >= pending.envelope.expiresAt ? <Pressable onPress={dismiss} style={styles.action} accessibilityRole="button"><Text style={[styles.label, { color: theme.muted }]}>Stop checking</Text></Pressable> : null}
+      {pending && (pending.state === "unknown" || pending.state === "uncertain" || session.now() >= pending.envelope.expiresAt) ? <View style={styles.actions}>
+        {pending.state !== "uncertain" ? <NoticeButton icon="refresh" label="Check request" onPress={() => { haptic("tap"); void session.retry(); }} /> : null}
+        {pending.state === "uncertain" || session.now() >= pending.envelope.expiresAt ? <NoticeButton icon="close" label="Stop checking" muted onPress={dismiss} /> : null}
       </View> : null}
       <Composer theme={theme} focused={focused} box={lines > 1}>
         <View style={styles.sourceRow}><View style={styles.destination}><RunOn computerId={computerId} draft={state.draft} disabled={busy} /></View><SettingsChip label="Project" value={prefilling ? (startProject ?? "Choose project") : (project?.name ?? "Choose project")} disabled={busy} onPress={() => chip("project")} /></View>
@@ -183,26 +184,28 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
     </Reanimated.View>
     <Sheet visible={picker !== null} onClose={() => setPicker(null)}><SheetTitle>{picker === "project" ? "Saved project" : picker === "branch" ? "Starting branch" : picker === "model" ? "Model" : picker === "effort" ? "Reasoning effort" : picker === "payer" ? "Who pays" : "New session settings"}</SheetTitle>
       <ScrollView key={picker} style={{ maxHeight: height * 0.7 }} keyboardShouldPersistTaps="handled">
-      {picker !== "summary" && fromSummary ? <RemoteChoice icon="back" label="New session settings" onPress={() => setPicker("summary")} /> : null}
+      {picker !== "summary" && fromSummary ? <RemoteChoice icon="back" bare label="New session settings" onPress={() => setPicker("summary")} /> : null}
       {picker === "summary" ? <><SessionDetails title="New session" origin={computer?.name ?? "Computer"} project={project?.name} agent={settings ? agentName(settings.agent) : undefined} />
-        {!awake ? <SettingsNote>{unreachable}</SettingsNote> : null}
+        {!awake ? <SettingsNote icon="offline">{unreachable}</SettingsNote> : null}
         <RemoteChoice icon="repositories" label="Project" detail={project?.name ?? "Choose a saved project"} opens disabled={busy} onPress={() => step("project")} />
-        <RemoteChoice icon="history" label="Branch" detail={state.baseBranch ?? "Project default"} opens disabled={busy || !project} onPress={chooseBranches} />
-        <RemoteChoice icon="models" label="Model" detail={selectedModel?.name ?? selection?.model ?? settings?.model ?? "Computer default"} opens disabled={busy} onPress={() => step("model")} />
-        <RemoteChoice icon="brain" label="Reasoning effort" detail={kept ? COMPUTER_EFFORT : effortLabel(selection?.effort ?? null)} opens disabled={busy || (!selectedModel?.efforts.length && !blocked)} onPress={() => step("effort")} />
-        <RemoteChoice icon="members" label="Who pays" detail={route?.label ?? project?.payer?.label ?? "Computer default"} opens disabled={busy} onPress={() => step("payer")} />
+        <RemoteChoice icon="branch" label="Branch" detail={state.baseBranch ?? "Project default"} opens disabled={busy || !project} onPress={chooseBranches} />
+        <RemoteDivider />
+        <RemoteChoice leading={<ProviderMark model={selection?.model ?? settings?.model ?? "nexus"} size={17} />} label="Model" detail={selectedModel?.name ?? selection?.model ?? settings?.model ?? "Computer default"} opens disabled={busy} onPress={() => step("model")} />
+        <RemoteChoice leading={<EffortMeter effort={kept ? null : selection?.effort ?? null} />} label="Reasoning effort" detail={kept ? COMPUTER_EFFORT : effortLabel(selection?.effort ?? null)} opens disabled={busy || (!selectedModel?.efforts.length && !blocked)} onPress={() => step("effort")} />
+        <RemoteChoice icon={payerIcon(route?.payer ?? project?.payer?.kind)} label="Who pays" detail={route?.label ?? project?.payer?.label ?? "Computer default"} opens disabled={busy} onPress={() => step("payer")} />
+        <RemoteDivider />
         <RemoteChoice icon="agents" label="Agent setup" detail="Check access and find desktop setup" opens onPress={() => { setPicker(null); router.push("/agents"); }} />
-        {settings ? <SettingsNote>{`Permissions: ${settings.permissionMode} · ${state.baseBranch || settings.workspace === "worktree" ? "Worktree" : "Project folder"}`}</SettingsNote> : null}
+        {settings ? <SettingsNote icon="lock">{`Permissions: ${settings.permissionMode} · ${state.baseBranch || settings.workspace === "worktree" ? "Worktree" : "Project folder"}`}</SettingsNote> : null}
       </> : picker === "project" ? <>
         {state.projects.length ? <PickerSearch label="Search projects" value={pickerQuery} onChangeText={setPickerQuery} /> : null}
-        {shownProjects.map((p) => <RemoteChoice key={p.id} label={p.name} detail={p.locationHint} selected={!prefilling && project?.id === p.id} disabled={busy} onPress={() => { session.selectProject(p.id); setPrefilling(false); chosen(); }} />)}
+        {shownProjects.map((p) => <RemoteChoice key={p.id} icon="repositories" label={p.name} detail={p.locationHint} selected={!prefilling && project?.id === p.id} disabled={busy} onPress={() => { session.selectProject(p.id); setPrefilling(false); chosen(); }} />)}
         {!state.projects.length ? <SettingsNote>Save a project in Nexus on this computer first.</SettingsNote>
           : !shownProjects.length ? <SettingsNote>No projects match.</SettingsNote> : null}
       </> : picker === "branch" ? <>
         <SettingsNote>{awake ? "A selected branch starts in a new worktree. Any edits in the current checkout stay there." : unreachable}</SettingsNote>
-        <RemoteChoice label="Use project default" selected={!state.baseBranch} disabled={busy || !awake} onPress={() => { session.selectBaseBranch(); chosen(); }} />
+        <RemoteChoice icon="repositories" label="Use project default" selected={!state.baseBranch} disabled={busy || !awake} onPress={() => { session.selectBaseBranch(); chosen(); }} />
         {branches?.length ? <PickerSearch label="Search branches" value={pickerQuery} onChangeText={setPickerQuery} /> : null}
-        {shownBranches?.map((branch) => <RemoteChoice key={branch} label={branch} selected={state.baseBranch === branch}
+        {shownBranches?.map((branch) => <RemoteChoice key={branch} icon="branch" label={branch} selected={state.baseBranch === branch}
           disabled={busy || !awake || !!state.error} onPress={() => { session.selectBaseBranch(branch); chosen(); }} />)}
         {busy ? <ActivityIndicator color={theme.muted} style={styles.branchLoading} accessibilityLabel="Reading branches" /> : null}
         {!busy && state.error ? <SettingsNote>{state.error}</SettingsNote> : null}
@@ -215,10 +218,33 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
           : !selection || !route ? <><SettingsNote>Choose who pays to see the models available for this project’s agent.</SettingsNote><SettingsAction label="Choose who pays" disabled={busy} onPress={() => step("payer")} /></>
             : picker === "model" ? <RemoteModels models={route.models} selected={selection.model} disabled={busy || !awake || route.state !== "usable"} onPick={(model) => { session.select({ ...selection, model, effort: route.models.find((m) => m.id === model)?.efforts.some((effort) => effort === selection.effort) ? selection.effort : null }); chosen(); }} />
               : picker === "effort" ? <RemoteEfforts efforts={selectedModel?.efforts ?? []} selected={kept ? undefined : selection.effort} disabled={busy || !awake} onPick={(effort) => { session.select({ ...selection, effort }, true); chosen(); }} /> : null}
-      {picker === "summary" ? <SettingsAction label="Refresh from computer" disabled={busy || !awake} onPress={() => { haptic("tap"); void session.describe(); }} /> : null}
+      {picker === "summary" ? <SettingsAction icon="refresh" label="Refresh from computer" disabled={busy || !awake} onPress={() => { haptic("tap"); void session.describe(); }} /> : null}
       </ScrollView>
     </Sheet>
   </ScreenKeyboardAvoidingView>;
+}
+/**
+ * The line over the composer, with what it is at a glance: a spinner while something is on its way ("…"), a warning
+ * for an error, and the offline mark while the computer can't be reached. Red is for errors only.
+ */
+function ComposerNotice({ text: words, tone }: { text: string; tone: "error" | "away" | "info" }) {
+  const theme = useTheme();
+  const working = tone === "info" && words.trimEnd().endsWith("…");
+  const color = tone === "error" ? theme.danger : theme.muted;
+  return <View style={styles.status}>
+    <View style={styles.noticeIcon}>
+      {working ? <ActivityIndicator size="small" color={theme.muted} /> : <Icon name={tone === "error" ? "warning" : tone === "away" ? "offline" : "info"} size={15} color={color} />}
+    </View>
+    <Text accessibilityLiveRegion="polite" numberOfLines={3} style={[styles.notice, { color }]}>{words}</Text>
+  </View>;
+}
+/** A small pill under the notice: what to do about a request. It gives under the finger. */
+function NoticeButton({ icon, label, muted, onPress }: { icon: "refresh" | "close"; label: string; muted?: boolean; onPress: () => void }) {
+  const theme = useTheme();
+  const color = muted ? theme.muted : theme.foreground;
+  return <PressScale onPress={onPress} accessibilityRole="button" style={[styles.pill, { backgroundColor: theme.fill }]}>
+    <Icon name={icon} size={13} color={color} /><Text style={[styles.label, { color }]}>{label}</Text>
+  </PressScale>;
 }
 function PickerSearch({ label, value, onChangeText }: { label: string; value: string; onChangeText: (text: string) => void }) {
   const theme = useTheme();
@@ -240,5 +266,6 @@ const styles = StyleSheet.create({
   description: { ...text.body, fontFamily: font.regular, textAlign: "center", marginVertical: 12 }, heading: { ...text.body, fontFamily: font.medium }, note: { ...text.secondary, fontFamily: font.regular, padding: 20, textAlign: "center" },
   toolbar: composerControls.toolbar,
   label: { ...text.secondary, fontFamily: font.medium, flexShrink: 1 },
-  sourceRow: { flexDirection: "row", alignItems: "center", paddingRight: 8 }, destination: { flex: 1, minWidth: 0 }, choices: composerControls.choices, status: { minHeight: 24, justifyContent: "center" }, notice: { ...text.secondary, fontFamily: font.regular, paddingHorizontal: 24, paddingVertical: 8 }, actions: { flexDirection: "row", paddingHorizontal: 16 }, action: { minHeight: 44, paddingHorizontal: 12, justifyContent: "center" },
+  sourceRow: { flexDirection: "row", alignItems: "center", paddingRight: 8 }, destination: { flex: 1, minWidth: 0 }, choices: composerControls.choices, status: { minHeight: 24, flexDirection: "row", alignItems: "flex-start", gap: 8, paddingHorizontal: 24, paddingVertical: 8 }, noticeIcon: { width: 16, height: 20, alignItems: "center", justifyContent: "center" }, notice: { ...text.secondary, fontFamily: font.regular, flex: 1 }, actions: { flexDirection: "row", gap: 8, paddingHorizontal: 24, paddingBottom: 8 }, action: { minHeight: 44, paddingHorizontal: 12, justifyContent: "center" },
+  pill: { minHeight: 36, flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, borderRadius: 18 },
 });
