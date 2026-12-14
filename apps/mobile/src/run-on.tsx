@@ -3,7 +3,10 @@ import { useState } from "react";
 import { Alert, Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useCore, useStored } from "./auth";
 import type { CloudAttachment } from "./cloud-attachments";
-import { computerState, issueText, issueWords, STATE_WORDS } from "./computer-status";
+import type { ComputerPresence } from "@nexus/kit/computer-types";
+import { computerState, issueText, linkStateWords, STATE_WORDS } from "./computer-status";
+import { RemoteChoice, RemoteSection } from "./remote-settings-ui";
+import { useComputerLinkState } from "./use-computer-links";
 import { useComputers } from "./computers";
 import { keepCloudDraft, keepRunOnContinuation, transferDraft } from "./connection-intent";
 import { haptic } from "./haptics";
@@ -48,8 +51,8 @@ export function RunOn({ computerId, draft = "", attachments, onLeaveChat, canRun
     <Sheet visible={open} onClose={() => setOpen(false)}>
       <SheetTitle>Run on</SheetTitle>
       <ScrollView style={styles.options} keyboardShouldPersistTaps="handled">
-        <SheetRow label={`${computerId ? "" : "✓ "}Chat`} onPress={() => choose()} />
-        {cloud.availability === "ready" ? <SheetRow label="Cloud" onPress={() => {
+        <RemoteChoice icon="compose" label="Chat" detail="Ask Nexus here, on this phone" selected={!computerId} onPress={() => choose()} />
+        {cloud.availability === "ready" ? <RemoteChoice icon="globe" label="Cloud" detail="Run an agent in a cloud sandbox" opens onPress={() => {
           if (disabled) return;
           keepCloudDraft(core, { text: draft, attachments: attachments?.() ?? [], started: onLeaveChat });
           setOpen(false);
@@ -58,9 +61,10 @@ export function RunOn({ computerId, draft = "", attachments, onLeaveChat, canRun
         }} /> : null}
         {cloud.availability === "error" ? <SheetRow label="Retry Cloud availability" onPress={cloud.refresh} /> : null}
         {cloud.availability === "unknown" ? <Text style={[styles.note, { color: theme.muted }]}>Checking Cloud availability…</Text> : null}
-        {computers.computers.map((computer) => <SheetRow key={computer.computerId} label={`${computerId === computer.computerId ? "✓ " : ""}${computer.name} · ${STATE_WORDS[computerState(computer, computers.awake(computer))]}`} onPress={() => choose(computer.computerId)} />)}
+        {computers.computers.length || computers.issues.length ? <RemoteSection>Your computers</RemoteSection> : null}
+        {computers.computers.map((computer) => <ComputerChoice key={computer.computerId} computer={computer} awake={computers.awake(computer)} selected={computerId === computer.computerId} onPress={() => choose(computer.computerId)} />)}
         {/* Listed but not usable here: shown with why, and not a choice. Computers says what fixes it. */}
-        {computers.issues.map((issue, n) => <Text key={`${issue.computerId}:${n}`} style={[styles.note, { color: theme.muted }]} accessibilityLabel={`${issue.name}, ${issueText(issue.problem)}`}>{`${issue.name} · ${issueWords(issue.problem)}`}</Text>)}
+        {computers.issues.map((issue, n) => <RemoteChoice key={`${issue.computerId}:${n}`} icon="computer" label={issue.name} detail={issueText(issue.problem)} disabled onPress={() => undefined} />)}
         {computers.issues.length ? <SheetRow label="Fix in Computers" onPress={() => { haptic("tap"); setOpen(false); router.push("/computers"); }} /> : null}
         {computers.error && !computers.needsPairing ? <Text style={[styles.note, { color: theme.muted }]}>{computers.error}</Text> : null}
         {/* Gateway vouches for the person's devices: their computers list here with no scan. */}
@@ -76,5 +80,18 @@ export function RunOn({ computerId, draft = "", attachments, onLeaveChat, canRun
       </ScrollView>
     </Sheet>
   </>;
+}
+/**
+ * A computer in Run on, in the words the composer's header uses: its live link when this phone has one ("Online · same
+ * network", "Asleep"), else its presence on Gateway. The dot is the only colour: green when it can take a session now.
+ */
+function ComputerChoice({ computer, awake, selected, onPress }: { computer: ComputerPresence; awake: boolean; selected: boolean; onPress: () => void }) {
+  const theme = useTheme();
+  const link = useComputerLinkState(computer.computerId);
+  const state = computerState(computer, awake);
+  const usable = state !== "off" && (link ? link.kind === "direct" || link.kind === "relay" : state === "online");
+  const words = state !== "off" && link ? linkStateWords(link) : STATE_WORDS[state];
+  return <RemoteChoice icon="computer" dot={usable ? theme.success : undefined} label={computer.name}
+    detail={words} selected={selected} onPress={onPress} />;
 }
 const styles = StyleSheet.create({ chip: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 7, alignSelf: "flex-start", paddingHorizontal: 16 }, label: { ...text.secondary, fontFamily: font.medium, flexShrink: 1 }, options: { maxHeight: 420 }, note: { ...text.secondary, fontFamily: font.regular, paddingHorizontal: 20, paddingVertical: 8 } });

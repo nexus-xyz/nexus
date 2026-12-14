@@ -73,22 +73,22 @@ export function SessionSettingsSheet({ page, onPage, onClose, session, state, er
     <ScrollView key={page} style={{ maxHeight: height * 0.7 }} keyboardShouldPersistTaps="handled">
     {page === "summary" ? <>
       <SessionDetails title={title} origin={origin} project={project} agent={agent} />
-      <RemoteChoice label="Transcript view" detail={TRANSCRIPT_VIEWS.find(({ id }) => id === transcriptView)?.label}
+      <RemoteChoice icon="chats" opens label="Transcript view" detail={TRANSCRIPT_VIEWS.find(({ id }) => id === transcriptView)?.label}
         onPress={() => onPage("transcript")} />
       {workbench ? <>
-        <RemoteChoice label="Changes" detail="Recorded file changes" onPress={() => onPage("changes")} />
-        <RemoteChoice label="Terminal" detail="Synced agent command output" onPress={() => onPage("terminal")} />
+        <RemoteChoice icon="file" opens label="Changes" detail="Recorded file changes" onPress={() => onPage("changes")} />
+        <RemoteChoice icon="command" opens label="Terminal" detail="Synced agent command output" onPress={() => onPage("terminal")} />
       </> : null}
       {settings && edit ? <>
-        <RemoteChoice label={settings.pending ? "Requested model" : "Model"} detail={model?.name ?? displayed?.model ?? "Computer default"} disabled={disabled} onPress={() => onPage("model")} />
-        <RemoteChoice label={settings.pending ? "Requested effort" : "Reasoning effort"} detail={kept ? COMPUTER_EFFORT : effortLabel(displayed?.effort ?? null)} disabled={disabled || (!model?.efforts.length && !kept)} onPress={() => onPage("effort")} />
-        <RemoteChoice label="Who pays" detail={settings.payer.label} onPress={() => onPage("payer")} />
-        {handoff ? <RemoteChoice label="Continue in another agent" disabled={!awake || !supports} onPress={() => {
+        <RemoteChoice icon="models" opens label={settings.pending ? "Requested model" : "Model"} detail={model?.name ?? displayed?.model ?? "Computer default"} disabled={disabled} onPress={() => onPage("model")} />
+        <RemoteChoice icon="brain" opens label={settings.pending ? "Requested effort" : "Reasoning effort"} detail={kept ? COMPUTER_EFFORT : effortLabel(displayed?.effort ?? null)} disabled={disabled || (!model?.efforts.length && !kept)} onPress={() => onPage("effort")} />
+        <RemoteChoice icon="members" opens label="Who pays" detail={settings.payer.label} onPress={() => onPage("payer")} />
+        {handoff ? <RemoteChoice icon="agents" opens label="Continue in another agent" disabled={!awake || !supports} onPress={() => {
           onPage("handoff");
           if (!state?.pending && !state?.created) void session?.describeHandoff();
         }} /> : null}
         {settings.agent === "claude" || settings.agent === "codex" ? (
-          <RemoteChoice label={state?.pending?.kind === "compactSession" ? "Compacting…" : "Compact now"}
+          <RemoteChoice icon="archive" label={state?.pending?.kind === "compactSession" ? "Compacting…" : "Compact now"}
             detail="Summarize earlier turns and keep your draft" disabled={running || !awake || !supports || busy || !!settings.pending}
             onPress={() => void session?.compact()} />
         ) : null}

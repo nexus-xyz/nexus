@@ -1,7 +1,7 @@
 import type { ComputerEffort, ComputerModelChoice, ComputerRouteChoices } from "@nexus/kit/computer-types";
 import { Keyboard, Pressable, StyleSheet, Text, View } from "react-native";
 import { haptic } from "./haptics";
-import { Icon } from "./icon";
+import { Icon, type IconName } from "./icon";
 import { font, text, useTheme } from "./theme";
 import { ComposerPicker, composerControls } from "./composer-controls";
 import { CHROME_FONT_SCALE } from "./text-size";
@@ -13,12 +13,22 @@ export function SettingsChip({ label, value, displayValue = value, leading, disa
     {leading}<Text numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_SCALE} style={[composerControls.pickerText, { color: theme.muted }]}>{displayValue}</Text><Icon name="chevron" size={12} color={theme.muted} />
   </ComposerPicker>;
 }
-export function RemoteChoice({ label, detail, selected, disabled, onPress }: { label: string; detail?: string | null; selected?: boolean; disabled?: boolean; onPress: () => void }) {
+/**
+ * One row of a remote-control menu. `selected` makes it a radio choice with a check; `opens` marks a row that shows
+ * another step of the same sheet, with a forward chevron. `icon` leads the row; `dot` is a status colour beside it.
+ */
+export function RemoteChoice({ label, detail, selected, disabled, opens, icon, dot, onPress }: { label: string; detail?: string | null; selected?: boolean; disabled?: boolean; opens?: boolean; icon?: IconName; dot?: string; onPress: () => void }) {
   const theme = useTheme();
   return <Pressable onPress={() => { haptic("selection"); onPress(); }} disabled={disabled} accessibilityRole={selected === undefined ? "button" : "radio"} accessibilityLabel={[label, detail].filter(Boolean).join(". ")} accessibilityState={{ checked: selected, disabled }} style={({ pressed }) => [styles.choice, { backgroundColor: pressed ? theme.fill : "transparent", opacity: disabled ? 0.5 : 1 }]}>
-    <View style={styles.words}><Text style={[styles.label, { color: theme.foreground }]}>{label}</Text>{detail ? <Text style={[styles.detail, { color: theme.muted }]}>{detail}</Text> : null}</View>
-    <View style={styles.check}>{selected ? <Icon name="check" size={18} color={theme.foreground} /> : null}</View>
+    {icon ? <View style={styles.icon}><Icon name={icon} size={18} color={theme.muted} />{dot ? <View style={[styles.dot, { backgroundColor: dot, borderColor: theme.card }]} /> : null}</View> : null}
+    <View style={styles.words}><Text numberOfLines={1} style={[styles.label, { color: theme.foreground }]}>{label}</Text>{detail ? <Text numberOfLines={2} style={[styles.detail, { color: theme.muted }]}>{detail}</Text> : null}</View>
+    <View style={styles.check}>{selected ? <Icon name="check" size={18} color={theme.foreground} /> : opens ? <Icon name="forward" size={14} color={theme.muted} /> : null}</View>
   </Pressable>;
+}
+/** A muted heading inside a sheet, over a group of rows. */
+export function RemoteSection({ children }: { children: string }) {
+  const theme = useTheme();
+  return <Text accessibilityRole="header" style={[styles.section, { color: theme.muted }]}>{children}</Text>;
 }
 export function RemoteModels({ models, selected, disabled, onPick }: { models: readonly ComputerModelChoice[]; selected: string | null; disabled?: boolean; onPick: (model: string | null) => void }) {
   return <><RemoteChoice label="Computer default" selected={selected === null} disabled={disabled} onPress={() => onPick(null)} />
@@ -44,6 +54,8 @@ export function effortLabel(effort: ComputerEffort | null) { return effort ? eff
 export const COMPUTER_EFFORT = "Set on the computer";
 const styles = StyleSheet.create({
   chip: { maxWidth: 180 },
-  choice: { minHeight: 56, flexDirection: "row", alignItems: "center", paddingHorizontal: 20, paddingVertical: 12, gap: 12 }, words: { flex: 1, gap: 4 }, label: { ...text.body, fontFamily: font.medium }, detail: { ...text.secondary, fontFamily: font.regular }, check: { width: 20 },
+  choice: { minHeight: 56, flexDirection: "row", alignItems: "center", paddingHorizontal: 20, paddingVertical: 12, gap: 12 }, words: { flex: 1, gap: 4 }, label: { ...text.body, fontFamily: font.medium }, detail: { ...text.secondary, fontFamily: font.regular }, check: { width: 20, alignItems: "center" },
+  icon: { width: 24, alignItems: "center" }, dot: { position: "absolute", right: -2, bottom: -2, width: 9, height: 9, borderRadius: 5, borderWidth: 1.5 },
+  section: { ...text.xs, fontFamily: font.medium, paddingHorizontal: 20, paddingTop: 14, paddingBottom: 4 },
   note: { ...text.secondary, fontFamily: font.regular, paddingHorizontal: 20, paddingVertical: 12 }, action: { minHeight: 48, paddingHorizontal: 20, alignItems: "center", justifyContent: "center" },
 });

@@ -61,6 +61,11 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
   const [picker, setPicker] = useState<"summary" | "project" | "branch" | "model" | "effort" | "payer" | null>(null);
   const [pickerQuery, setPickerQuery] = useState("");
   useEffect(() => setPickerQuery(""), [picker]);
+  // A step opened from the settings summary goes back to it after a choice; one opened from a composer chip closes.
+  const [fromSummary, setFromSummary] = useState(false);
+  const step = (next: NonNullable<typeof picker>) => { setFromSummary(picker === "summary" || (fromSummary && picker !== null)); setPicker(next); };
+  const chip = (next: NonNullable<typeof picker>) => { setFromSummary(false); setPicker(next); };
+  const chosen = () => setPicker(fromSummary ? "summary" : null);
   const initialized = useRef<ComputerSession | undefined>(undefined);
   const [prefilling, setPrefilling] = useState(Boolean(startProject));
   const computer = state.computers.find((c) => c.computerId === computerId);
@@ -113,7 +118,7 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
   const branchBlocked = !!state.baseBranch && !branches?.includes(state.baseBranch);
   const chooseBranches = () => {
     Keyboard.dismiss();
-    setPicker("branch");
+    step("branch");
     if (awake && !busy) void session.describeBranches();
   };
   const nameContains = (value: string) => value.toLowerCase().includes(pickerQuery.trim().toLowerCase());
@@ -137,7 +142,7 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
   const payerKind = route?.payer ?? project?.payer?.kind;
   const payerText = payerKind === "plan" ? "Plan" : payerKind === "apiKey" ? "API key" : payerKind === "gateway" ? "Nexus" : "Who pays";
   return <ScreenKeyboardAvoidingView style={[styles.screen, { backgroundColor: theme.screen }]} behavior="padding">
-    <NativeSessionHeader title="New session" origin={computer?.name ?? "Computer"} status={reachText} onSidebar={() => navigation.dispatch(DrawerActions.openDrawer())} onDetails={() => { Keyboard.dismiss(); setPicker("summary"); }} />
+    <NativeSessionHeader title="New session" origin={computer?.name ?? "Computer"} status={reachText} onSidebar={() => navigation.dispatch(DrawerActions.openDrawer())} onDetails={() => { Keyboard.dismiss(); chip("summary"); }} />
     <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
       {/* Assembled 40 pt under its place, the middle of the mark and the words under it. */}
       <View style={styles.mark}><OpeningMark opening={opening} size={40} lift={40} /></View>
@@ -162,15 +167,15 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
         {pending.state === "uncertain" || session.now() >= pending.envelope.expiresAt ? <Pressable onPress={dismiss} style={styles.action} accessibilityRole="button"><Text style={[styles.label, { color: theme.muted }]}>Stop checking</Text></Pressable> : null}
       </View> : null}
       <Composer theme={theme} focused={focused} box={lines > 1}>
-        <View style={styles.sourceRow}><View style={styles.destination}><RunOn computerId={computerId} draft={state.draft} disabled={busy} /></View><SettingsChip label="Project" value={prefilling ? (startProject ?? "Choose project") : (project?.name ?? "Choose project")} disabled={busy} onPress={() => setPicker("project")} /></View>
+        <View style={styles.sourceRow}><View style={styles.destination}><RunOn computerId={computerId} draft={state.draft} disabled={busy} /></View><SettingsChip label="Project" value={prefilling ? (startProject ?? "Choose project") : (project?.name ?? "Choose project")} disabled={busy} onPress={() => chip("project")} /></View>
         <TextInput ref={input} editable={state.loaded && !state.preparing && pending?.kind !== "startSession" && !state.created} value={state.draft} onChangeText={(value) => session.setDraft(value)} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
           onContentSizeChange={(event) => setLines(linesOf(event.nativeEvent.contentSize.height - INPUT_PAD))}
           multiline scrollEnabled textAlignVertical="top" placeholder={agent ? `Ask ${agent}…` : "Build anything"} placeholderTextColor={theme.muted} accessibilityLabel="Message for computer" style={[composerControls.input, { color: theme.foreground }]} />
         <View style={styles.toolbar}>
           <View style={styles.choices}>
-            <Pressable onPress={() => { haptic("tap"); Keyboard.dismiss(); setPicker("summary"); }} disabled={busy} style={composerControls.target} accessibilityRole="button" accessibilityLabel="Session settings" accessibilityState={{ disabled: busy }}><Icon name="more" size={18} color={theme.muted} /></Pressable>
-            <SettingsChip label="Model" value={selectedModel?.name ?? selection?.model ?? settings?.model ?? "Model"} leading={<ProviderMark model={selection?.model ?? settings?.model ?? "nexus"} size={14} />} disabled={busy} onPress={() => setPicker("model")} />
-            <SettingsChip label="Who pays" value={route?.label ?? project?.payer?.label ?? "Who pays"} displayValue={payerText} leading={<Icon name="members" size={14} color={theme.muted} />} disabled={busy} onPress={() => setPicker("payer")} />
+            <Pressable onPress={() => { haptic("tap"); Keyboard.dismiss(); chip("summary"); }} disabled={busy} style={composerControls.target} accessibilityRole="button" accessibilityLabel="Session settings" accessibilityState={{ disabled: busy }}><Icon name="more" size={18} color={theme.muted} /></Pressable>
+            <SettingsChip label="Model" value={selectedModel?.name ?? selection?.model ?? settings?.model ?? "Model"} leading={<ProviderMark model={selection?.model ?? settings?.model ?? "nexus"} size={14} />} disabled={busy} onPress={() => chip("model")} />
+            <SettingsChip label="Who pays" value={route?.label ?? project?.payer?.label ?? "Who pays"} displayValue={payerText} leading={<Icon name="members" size={14} color={theme.muted} />} disabled={busy} onPress={() => chip("payer")} />
           </View>
           <ComposerSend theme={theme} onPress={() => { haptic("send"); void session.start(); }} disabled={disabled} loading={busy} label="Start session" />
         </View>
@@ -178,25 +183,27 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
     </Reanimated.View>
     <Sheet visible={picker !== null} onClose={() => setPicker(null)}><SheetTitle>{picker === "project" ? "Saved project" : picker === "branch" ? "Starting branch" : picker === "model" ? "Model" : picker === "effort" ? "Reasoning effort" : picker === "payer" ? "Who pays" : "New session settings"}</SheetTitle>
       <ScrollView key={picker} style={{ maxHeight: height * 0.7 }} keyboardShouldPersistTaps="handled">
+      {picker !== "summary" && fromSummary ? <RemoteChoice icon="back" label="New session settings" onPress={() => setPicker("summary")} /> : null}
       {picker === "summary" ? <><SessionDetails title="New session" origin={computer?.name ?? "Computer"} project={project?.name} agent={settings ? agentName(settings.agent) : undefined} />
-        <RemoteChoice label="Project" detail={project?.name ?? "Choose a saved project"} disabled={busy} onPress={() => setPicker("project")} />
-        <RemoteChoice label="Branch" detail={state.baseBranch ?? "Project default"} disabled={busy || !project} onPress={chooseBranches} />
-        <RemoteChoice label="Model" detail={selectedModel?.name ?? selection?.model ?? settings?.model ?? "Computer default"} disabled={busy} onPress={() => setPicker("model")} />
-        <RemoteChoice label="Reasoning effort" detail={kept ? COMPUTER_EFFORT : effortLabel(selection?.effort ?? null)} disabled={busy || (!selectedModel?.efforts.length && !blocked)} onPress={() => setPicker("effort")} />
-        <RemoteChoice label="Who pays" detail={route?.label ?? project?.payer?.label ?? "Computer default"} disabled={busy} onPress={() => setPicker("payer")} />
-        <RemoteChoice label="Agent setup" detail="Check access and find desktop setup" onPress={() => { setPicker(null); router.push("/agents"); }} />
+        {!awake ? <SettingsNote>{unreachable}</SettingsNote> : null}
+        <RemoteChoice icon="repositories" label="Project" detail={project?.name ?? "Choose a saved project"} opens disabled={busy} onPress={() => step("project")} />
+        <RemoteChoice icon="history" label="Branch" detail={state.baseBranch ?? "Project default"} opens disabled={busy || !project} onPress={chooseBranches} />
+        <RemoteChoice icon="models" label="Model" detail={selectedModel?.name ?? selection?.model ?? settings?.model ?? "Computer default"} opens disabled={busy} onPress={() => step("model")} />
+        <RemoteChoice icon="brain" label="Reasoning effort" detail={kept ? COMPUTER_EFFORT : effortLabel(selection?.effort ?? null)} opens disabled={busy || (!selectedModel?.efforts.length && !blocked)} onPress={() => step("effort")} />
+        <RemoteChoice icon="members" label="Who pays" detail={route?.label ?? project?.payer?.label ?? "Computer default"} opens disabled={busy} onPress={() => step("payer")} />
+        <RemoteChoice icon="agents" label="Agent setup" detail="Check access and find desktop setup" opens onPress={() => { setPicker(null); router.push("/agents"); }} />
         {settings ? <SettingsNote>{`Permissions: ${settings.permissionMode} · ${state.baseBranch || settings.workspace === "worktree" ? "Worktree" : "Project folder"}`}</SettingsNote> : null}
       </> : picker === "project" ? <>
         {state.projects.length ? <PickerSearch label="Search projects" value={pickerQuery} onChangeText={setPickerQuery} /> : null}
-        {shownProjects.map((p) => <RemoteChoice key={p.id} label={p.name} detail={p.locationHint} selected={!prefilling && project?.id === p.id} disabled={busy} onPress={() => { session.selectProject(p.id); setPrefilling(false); setPicker(null); }} />)}
+        {shownProjects.map((p) => <RemoteChoice key={p.id} label={p.name} detail={p.locationHint} selected={!prefilling && project?.id === p.id} disabled={busy} onPress={() => { session.selectProject(p.id); setPrefilling(false); chosen(); }} />)}
         {!state.projects.length ? <SettingsNote>Save a project in Nexus on this computer first.</SettingsNote>
           : !shownProjects.length ? <SettingsNote>No projects match.</SettingsNote> : null}
       </> : picker === "branch" ? <>
         <SettingsNote>{awake ? "A selected branch starts in a new worktree. Any edits in the current checkout stay there." : unreachable}</SettingsNote>
-        <RemoteChoice label="Use project default" selected={!state.baseBranch} disabled={busy || !awake} onPress={() => { session.selectBaseBranch(); setPicker("summary"); }} />
+        <RemoteChoice label="Use project default" selected={!state.baseBranch} disabled={busy || !awake} onPress={() => { session.selectBaseBranch(); chosen(); }} />
         {branches?.length ? <PickerSearch label="Search branches" value={pickerQuery} onChangeText={setPickerQuery} /> : null}
         {shownBranches?.map((branch) => <RemoteChoice key={branch} label={branch} selected={state.baseBranch === branch}
-          disabled={busy || !awake || !!state.error} onPress={() => { session.selectBaseBranch(branch); setPicker("summary"); }} />)}
+          disabled={busy || !awake || !!state.error} onPress={() => { session.selectBaseBranch(branch); chosen(); }} />)}
         {busy ? <ActivityIndicator color={theme.muted} style={styles.branchLoading} accessibilityLabel="Reading branches" /> : null}
         {!busy && state.error ? <SettingsNote>{state.error}</SettingsNote> : null}
         {!busy && shownBranches?.length === 0 ? <SettingsNote>{branches?.length ? "No branches match." : "This project has no branches yet."}</SettingsNote> : null}
@@ -204,12 +211,11 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
           onPress={() => { haptic("tap"); void (pending?.kind === "describeBranches" ? session.retry() : session.describeBranches()); }} />
       </> : !supports ? <SettingsNote>Update Nexus on this computer to choose models and payment routes. New sessions currently use its saved project defaults.</SettingsNote>
         : unknownAgent ? <SettingsNote>This project’s agent uses the computer’s settings.</SettingsNote>
-        : picker === "payer" ? <RemoteRoutes routes={routes} selected={selection} disabled={busy || !awake} onPick={(chosen) => { session.select({ via: chosen.via, payer: chosen.payer, model: chosen.defaultModel, effort: null }); setPicker(null); }} />
-          : !selection || !route ? <><SettingsNote>Choose who pays to see the models available for this project’s agent.</SettingsNote><SettingsAction label="Choose who pays" disabled={busy} onPress={() => setPicker("payer")} /></>
-            : picker === "model" ? <RemoteModels models={route.models} selected={selection.model} disabled={busy || !awake || route.state !== "usable"} onPick={(model) => { session.select({ ...selection, model, effort: route.models.find((m) => m.id === model)?.efforts.some((effort) => effort === selection.effort) ? selection.effort : null }); setPicker(null); }} />
-              : picker === "effort" ? <RemoteEfforts efforts={selectedModel?.efforts ?? []} selected={kept ? undefined : selection.effort} disabled={busy || !awake} onPick={(effort) => { session.select({ ...selection, effort }, true); setPicker("summary"); }} /> : null}
-      {picker !== "summary" ? <SettingsAction label="All session settings" onPress={() => setPicker("summary")} /> : null}
-      <SettingsAction label="Refresh from computer" disabled={busy || !awake} onPress={() => void session.describe()} />
+        : picker === "payer" ? <RemoteRoutes routes={routes} selected={selection} disabled={busy || !awake} onPick={(route) => { session.select({ via: route.via, payer: route.payer, model: route.defaultModel, effort: null }); chosen(); }} />
+          : !selection || !route ? <><SettingsNote>Choose who pays to see the models available for this project’s agent.</SettingsNote><SettingsAction label="Choose who pays" disabled={busy} onPress={() => step("payer")} /></>
+            : picker === "model" ? <RemoteModels models={route.models} selected={selection.model} disabled={busy || !awake || route.state !== "usable"} onPick={(model) => { session.select({ ...selection, model, effort: route.models.find((m) => m.id === model)?.efforts.some((effort) => effort === selection.effort) ? selection.effort : null }); chosen(); }} />
+              : picker === "effort" ? <RemoteEfforts efforts={selectedModel?.efforts ?? []} selected={kept ? undefined : selection.effort} disabled={busy || !awake} onPick={(effort) => { session.select({ ...selection, effort }, true); chosen(); }} /> : null}
+      {picker === "summary" ? <SettingsAction label="Refresh from computer" disabled={busy || !awake} onPress={() => { haptic("tap"); void session.describe(); }} /> : null}
       </ScrollView>
     </Sheet>
   </ScreenKeyboardAvoidingView>;
