@@ -180,3 +180,124 @@ fn reject_inline_credential_headers() {
 fn reject_positional_server_entries() {
     assert_eq!(preview_entry(json!(["stdio", "docs"])), Err(Error::InvalidConfig));
 }
+
+#[test]
+fn argument_uris_allow_local_databases_but_endpoints_require_http() {
+    for uri in ["postgresql://localhost/mydb", "sqlite:///tmp/docs.db"] {
+        let args = vec![uri.to_owned(), format!("--db={uri}")];
+        assert_eq!(
+            preview_entry(json!({"command":"docs","args":args})).expect("database URI")[0].args,
+            args
+        );
+        assert_eq!(preview_entry(json!({"url":uri})), Err(Error::InvalidUrl));
+    }
+    for uri in [
+        "postgresql://user:sentinel@localhost/mydb",
+        "sqlite:///sk-sentinel/../docs.db",
+        "sqlite:///%73k-sentinel/../docs.db",
+        "postgresql://localhost/mydb?password=sentinel",
+    ] {
+        assert_eq!(
+            preview_entry(json!({"command":"docs","args":[uri]})),
+            Err(Error::PossibleSecret)
+        );
+    }
+}
+
+#[test]
+fn argument_flags_distinguish_options_from_credentials() {
+    let args = [
+        "--max-tokens",
+        "4000",
+        "--no-auth",
+        "--oauth-port",
+        "9090",
+        "--hotkey",
+        "F1",
+        "--max-tokens=4000",
+        "--no-auth=true",
+        "--oauth-port=9090",
+        "--hotkey=F1",
+        "https://auth.example/path?region=eu",
+    ];
+    assert_eq!(
+        preview_entry(json!({"command":"docs","args":args})).expect("ordinary options")[0].args,
+        args
+    );
+    for args in [
+        vec!["--api-key", "sentinel"],
+        vec!["--access-token=sentinel"],
+        vec!["--password", "sentinel"],
+        vec!["--clientSecret=sentinel"],
+        vec!["--hotkey=sk-sentinel"],
+    ] {
+        assert_eq!(
+            preview_entry(json!({"command":"docs","args":args})),
+            Err(Error::PossibleSecret)
+        );
+    }
+}
+
+#[test]
+fn argument_references_have_a_static_diagnostic() {
+    for args in [
+        vec!["--token", "${TOKEN}"],
+        vec!["--api-key=${TOKEN}"],
+        vec!["--header", "X-Api-Key: ${TOKEN}"],
+        vec!["--header=Authorization: Bearer ${TOKEN}"],
+    ] {
+        let error = preview_entry(json!({"command":"docs","args":args})).expect_err("no expansion");
+        assert_eq!(error, Error::UnsupportedReference);
+    }
+    for value in ["${TOKEN}suffix", "${TOKEN:-sentinel}", "sentinel"] {
+        assert_eq!(
+            preview_entry(json!({"command":"docs","args":["--token",value]})),
+            Err(Error::PossibleSecret)
+        );
+    }
+}
+
+#[test]
+fn positional_toml_server_entries_are_invalid() {
+    assert_eq!(
+        parse(
+            Codex,
+            r#"[mcp_servers]
+docs = ["stdio","docs"]"#
+        ),
+        Err(Error::InvalidConfig)
+    );
+}
+
+#[test]
+fn header_arguments_check_trimmed_values() {
+    for args in [
+        vec!["--header", "X-Client:sk-sentinel"],
+        vec!["--header", "X-Client: sk-sentinel"],
+        vec!["--header=X-Client:sk-sentinel"],
+        vec!["-HX-Client: sk-sentinel"],
+        vec!["-H", "X-Client:sk-sentinel"],
+    ] {
+        assert_eq!(
+            preview_entry(json!({"command":"docs","args":args})),
+            Err(Error::PossibleSecret)
+        );
+    }
+}
+
+#[test]
+fn encoded_path_bytes_do_not_require_utf8() {
+    let url = "https://docs.example/%FF/mcp";
+    assert_eq!(
+        preview_entry(json!({"url":url})).expect("encoded byte")[0]
+            .url
+            .as_deref(),
+        Some(url)
+    );
+    for path in ["%FF%2F%73k-sentinel", "%73k-sentinel%FF", "%FF/sk-sentinel"] {
+        assert_eq!(
+            preview_entry(json!({"url":format!("https://docs.example/{path}")})),
+            Err(Error::PossibleSecret)
+        );
+    }
+}

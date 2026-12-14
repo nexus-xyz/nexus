@@ -7,38 +7,91 @@ pub(super) fn variable(name: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-fn credential_header(word: &str) -> bool {
-    let Some((field, _)) = word.split_once(':') else {
+fn reference(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix('$') else {
         return false;
     };
-    let name = field.rsplit('=').next().unwrap_or(field);
-    let name = name.strip_prefix("-H").unwrap_or(name);
-    name.eq_ignore_ascii_case("cookie") || mcp::looks_secret(&format!("{name}=x"))
+    variable(rest)
+        || rest
+            .strip_prefix('{')
+            .and_then(|s| s.strip_suffix('}'))
+            .is_some_and(variable)
+}
+
+fn credential_header(part: &str) -> bool {
+    let header = part
+        .strip_prefix("--header=")
+        .or_else(|| part.strip_prefix("-H"))
+        .unwrap_or(part);
+    let Some((name, value)) = header.split_once(':') else {
+        return false;
+    };
+    if value.starts_with("//") || name.contains('=') {
+        return false;
+    }
+    name.eq_ignore_ascii_case("cookie") || mcp::looks_secret(&format!("{name}=x")) || mcp::looks_secret(value.trim())
+}
+
+fn credential_option(flag: &str) -> bool {
+    let name = flag.trim_start_matches('-').to_ascii_lowercase();
+    if name == "no-auth" {
+        return false;
+    }
+    let suffix = name.rsplit(['-', '_']).next().unwrap_or_default();
+    matches!(
+        suffix,
+        "token"
+            | "key"
+            | "secret"
+            | "password"
+            | "auth"
+            | "authorization"
+            | "apikey"
+            | "cookie"
+            | "accesstoken"
+            | "authtoken"
+            | "clientsecret"
+            | "bearer"
+    )
 }
 
 pub(super) fn validate_command(command: &str, args: &[String]) -> Result<(), Error> {
     if command.trim().is_empty() {
         return Err(Error::InvalidCommand);
     }
-    for part in std::iter::once(command).chain(args.iter().map(String::as_str)) {
+    let parts = std::iter::once(command).chain(args.iter().map(String::as_str));
+    // Classify a split flag and its reference before checking the flag for literals.
+    if parts.clone().flat_map(str::split_whitespace).any(|word| {
+        reference(word)
+            || word.split_once('=').is_some_and(|(_, v)| reference(v))
+            || word.split_once(':').is_some_and(|(_, v)| reference(v))
+    }) {
+        return Err(Error::UnsupportedReference);
+    }
+    for part in parts {
         if part.chars().any(char::is_control) {
             return Err(Error::InvalidCommand);
         }
+        if credential_header(part) {
+            return Err(Error::PossibleSecret);
+        }
         for word in part.split_whitespace() {
-            if mcp::looks_secret(word)
-                || mcp::secret_flag(word)
+            let (name, value) = word.split_once('=').unwrap_or((word, ""));
+            let flag = name.starts_with('-');
+            if flag && credential_option(name) {
+                return Err(Error::PossibleSecret);
+            }
+            let argument = if flag && !value.is_empty() { value } else { word };
+            if argument.contains("://") {
+                validate_uri(argument)?;
+                continue;
+            }
+            if (!flag && mcp::looks_secret(word))
                 || word.eq_ignore_ascii_case("bearer")
-                || word.split_once('=').is_some_and(|(_, value)| mcp::looks_secret(value))
+                || mcp::looks_secret(value)
                 || credential_header(word)
             {
                 return Err(Error::PossibleSecret);
-            }
-            if word.contains("://") {
-                let address = word
-                    .split_once('=')
-                    .filter(|(key, _)| key.starts_with('-'))
-                    .map_or(word, |(_, url)| url);
-                validate_url(address)?;
             }
         }
     }
@@ -46,11 +99,18 @@ pub(super) fn validate_command(command: &str, args: &[String]) -> Result<(), Err
 }
 
 pub(super) fn validate_url(raw: &str) -> Result<(), Error> {
+    let url = validate_uri(raw)?;
+    if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
+        return Err(Error::InvalidUrl);
+    }
+    Ok(())
+}
+
+fn validate_uri(raw: &str) -> Result<url::Url, Error> {
     let Some((scheme, rest)) = raw.split_once("://") else {
         return Err(Error::InvalidUrl);
     };
-    if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https")
-        || rest.starts_with('/')
+    if (matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") && rest.starts_with('/'))
         || raw.chars().any(|c| c.is_whitespace() || c.is_control())
         || raw.contains('\\')
     {
@@ -59,17 +119,12 @@ pub(super) fn validate_url(raw: &str) -> Result<(), Error> {
     // The preview retains the original address. URL parsing removes dot segments.
     let location = rest.split(['?', '#']).next().unwrap_or_default();
     for segment in location.split('/').skip(1) {
-        let decoded = percent_encoding::percent_decode_str(segment)
-            .decode_utf8()
-            .map_err(|_| Error::InvalidUrl)?;
+        let decoded = percent_encoding::percent_decode_str(segment).decode_utf8_lossy();
         if mcp::looks_secret(segment) || decoded.split('/').any(mcp::looks_secret) {
             return Err(Error::PossibleSecret);
         }
     }
     let url = url::Url::parse(raw).map_err(|_| Error::InvalidUrl)?;
-    if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
-        return Err(Error::InvalidUrl);
-    }
     if rest
         .split(['/', '?', '#'])
         .next()
@@ -88,5 +143,5 @@ pub(super) fn validate_url(raw: &str) -> Result<(), Error> {
     {
         return Err(Error::PossibleSecret);
     }
-    Ok(())
+    Ok(url)
 }

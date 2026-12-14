@@ -181,7 +181,7 @@ pub(crate) fn finish(
 }
 
 /// A flag whose next argument is a secret: `--token`, `--api-key`, `--password`…
-pub(super) fn secret_flag(arg: &str) -> bool {
+fn secret_flag(arg: &str) -> bool {
     let flag = arg.trim_start_matches('-').to_ascii_lowercase();
     arg.starts_with('-')
         && !arg.contains('=')
