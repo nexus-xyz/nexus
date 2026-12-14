@@ -5,10 +5,12 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::session_choice::{ChoiceKey, Preference, StartChoice, shortcut};
 
+use super::action_card::ActionTarget;
 use super::code_dock::{agent_name, answer_button, card, card_head};
 use super::{View, Workspace};
 use crate::agents::modes::MODES;
 use crate::palette::Palette;
+use std::rc::Rc;
 
 pub(super) use nexus_desktop_code_view::start_card::StartCard;
 impl Workspace {
@@ -42,7 +44,10 @@ impl Workspace {
             .code_session()
             .map(|s| {
                 (
-                    s.action_requests.first().map(|r| r.id.clone()),
+                    s.action_requests.first().map(|r| ActionTarget {
+                        session: s.id.clone(),
+                        request: r.id.clone(),
+                    }),
                     !s.start_choices.is_empty(),
                 )
             })
@@ -54,21 +59,26 @@ impl Workspace {
     }
 
     /// The person's answer on the app action card: Approve runs the action, Decline refuses it.
-    pub(super) fn answer_action_request(&mut self, approve: bool, cx: &mut Context<Self>) {
+    pub(super) fn answer_action_request(&mut self, target: &Rc<ActionTarget>, approve: bool, cx: &mut Context<Self>) {
         let Some(session) = self.code_session() else { return };
-        let Some(request) = session.action_requests.first() else {
-            return;
-        };
-        let id = session.id.clone();
-        let request = request.id.clone();
-        let Some(runs) = self.runs(&id) else { return };
-        let View::Code(view) = &mut self.view else { return };
-        if !view.action_card.send() {
+        if session.id != target.session
+            || !session.start_choices.is_empty()
+            || session
+                .action_requests
+                .first()
+                .is_none_or(|request| request.id != target.request)
+        {
             return;
         }
+        let Some(runs) = self.runs(&target.session) else { return };
+        let View::Code(view) = &mut self.view else { return };
+        if !view.action_card.send(target) {
+            return;
+        }
+        let target = target.clone();
         let read = runs.call(
             "wb_app_action_answer",
-            serde_json::json!({ "threadId": id, "requestId": request, "approve": approve }),
+            serde_json::json!({ "threadId": target.session, "requestId": target.request, "approve": approve }),
         );
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -81,9 +91,9 @@ impl Workspace {
                     this.show_notice(problem, None, nexus_desktop_core::notice::NOTICE, cx);
                 }
                 if let View::Code(view) = &mut this.view
-                    && view.id == id
+                    && view.id == target.session
                 {
-                    view.action_card.sent(&request);
+                    view.action_card.sent(&target);
                 }
                 cx.notify();
             });
