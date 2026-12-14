@@ -6034,6 +6034,7 @@ dependencies = [
  "nexus-desktop-ui",
  "nexus-desktop-updates",
  "nexus-desktop-voice",
+ "nexus-importers",
  "nexus-providers",
  "nexus-pull-requests",
  "nexus-remote",
@@ -6421,6 +6422,14 @@ dependencies = [
  "toml 1.1.8+spec-1.1.0",
  "url",
  "zeroize",
+]
+
+[[package]]
+name = "nexus-importers"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "toml 1.1.8+spec-1.1.0",
 ]
 
 [[package]]
