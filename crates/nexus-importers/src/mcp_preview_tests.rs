@@ -301,3 +301,57 @@ fn encoded_path_bytes_do_not_require_utf8() {
         );
     }
 }
+
+#[test]
+fn explicit_header_options_take_priority_over_uri_syntax() {
+    for args in [
+        vec!["--header", "X-Api-Key://example"],
+        vec!["-H", "Authorization://example"],
+        vec!["-Hx-API-key://example"],
+        vec!["--header=X-Api-Key://example"],
+        vec!["-H=Cookie://example"],
+    ] {
+        let json = preview_entry(json!({"command":"docs","args":args}));
+        let toml = format!("[mcp_servers.docs]\ncommand='docs'\nargs={args:?}");
+        assert_eq!(json, Err(Error::PossibleSecret));
+        assert_eq!(parse(Codex, &toml), Err(Error::PossibleSecret));
+    }
+    let args = [
+        "--header",
+        "Accept: application/json",
+        "postgresql://localhost/docs",
+        "auth://localhost/docs",
+    ];
+    assert_eq!(
+        preview_entry(json!({"command":"docs","args":args})).expect("ordinary arguments")[0].args,
+        args
+    );
+}
+
+#[test]
+fn known_secret_prefixes_survive_equals_signs() {
+    for path in [
+        "sk-sentinel=",
+        "%73k-sentinel%3D",
+        "GHP_sentinel=abc",
+        "%67hp_sentinel%3Dabc",
+    ] {
+        let url = format!("https://docs.example/{path}");
+        let toml = format!("[mcp_servers.docs]\nurl='{url}'");
+        assert_eq!(preview_entry(json!({"url":url})), Err(Error::PossibleSecret));
+        assert_eq!(parse(Codex, &toml), Err(Error::PossibleSecret));
+        assert_eq!(
+            preview_entry(json!({"command":"docs","args":[url]})),
+            Err(Error::PossibleSecret)
+        );
+    }
+    for path in ["region=eu", "region%3Deu"] {
+        let url = format!("https://docs.example/{path}");
+        assert_eq!(
+            preview_entry(json!({"url":url})).expect("ordinary path")[0]
+                .url
+                .as_ref(),
+            Some(&url)
+        );
+    }
+}

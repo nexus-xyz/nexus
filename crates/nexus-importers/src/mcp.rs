@@ -194,12 +194,6 @@ fn secret_flag(arg: &str) -> bool {
 /// and digits with no path or dot in it.
 pub fn looks_secret(arg: &str) -> bool {
     let lower = arg.to_ascii_lowercase();
-    if let Some((name, value)) = lower.split_once('=') {
-        return !value.is_empty()
-            && ["token", "key", "secret", "password", "auth"]
-                .iter()
-                .any(|word| name.contains(word));
-    }
     const PREFIXES: [&str; 9] = [
         "sk-",
         "ghp_",
@@ -213,6 +207,12 @@ pub fn looks_secret(arg: &str) -> bool {
     ];
     if PREFIXES.iter().any(|prefix| lower.starts_with(prefix)) {
         return true;
+    }
+    if let Some((name, value)) = lower.split_once('=') {
+        return !value.is_empty()
+            && ["token", "key", "secret", "password", "auth"]
+                .iter()
+                .any(|word| name.contains(word));
     }
     arg.len() >= 32
         && arg

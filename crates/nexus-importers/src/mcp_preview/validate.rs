@@ -18,15 +18,16 @@ fn reference(value: &str) -> bool {
             .is_some_and(variable)
 }
 
-fn credential_header(part: &str) -> bool {
-    let header = part
+fn credential_header(part: &str, after_header_flag: bool) -> bool {
+    let attached = part
         .strip_prefix("--header=")
-        .or_else(|| part.strip_prefix("-H"))
-        .unwrap_or(part);
+        .or_else(|| part.strip_prefix("-H="))
+        .or_else(|| part.strip_prefix("-H"));
+    let header = attached.unwrap_or(part).trim_start();
     let Some((name, value)) = header.split_once(':') else {
         return false;
     };
-    if value.starts_with("//") || name.contains('=') {
+    if name.contains('=') || (value.starts_with("//") && !after_header_flag && attached.is_none()) {
         return false;
     }
     name.eq_ignore_ascii_case("cookie") || mcp::looks_secret(&format!("{name}=x")) || mcp::looks_secret(value.trim())
@@ -68,13 +69,15 @@ pub(super) fn validate_command(command: &str, args: &[String]) -> Result<(), Err
     }) {
         return Err(Error::UnsupportedReference);
     }
+    let mut after_header_flag = false;
     for part in parts {
         if part.chars().any(char::is_control) {
             return Err(Error::InvalidCommand);
         }
-        if credential_header(part) {
+        if credential_header(part, after_header_flag) {
             return Err(Error::PossibleSecret);
         }
+        after_header_flag = matches!(part, "--header" | "-H");
         for word in part.split_whitespace() {
             let (name, value) = word.split_once('=').unwrap_or((word, ""));
             let flag = name.starts_with('-');
@@ -89,7 +92,7 @@ pub(super) fn validate_command(command: &str, args: &[String]) -> Result<(), Err
             if (!flag && mcp::looks_secret(word))
                 || word.eq_ignore_ascii_case("bearer")
                 || mcp::looks_secret(value)
-                || credential_header(word)
+                || credential_header(word, false)
             {
                 return Err(Error::PossibleSecret);
             }
