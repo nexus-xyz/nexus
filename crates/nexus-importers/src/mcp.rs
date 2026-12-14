@@ -68,6 +68,14 @@ fn keys(value: Option<&Value>) -> Vec<String> {
 }
 
 fn json_server(name: &str, entry: &Value) -> Read {
+    if let Some(kind) = entry.get("type") {
+        crate::mcp_preview::transport(
+            Some(kind.as_str()?),
+            entry.get("command").is_some(),
+            entry.get("url").is_some(),
+        )
+        .ok()?;
+    }
     let command = entry.get("command").and_then(Value::as_str).map(str::to_string);
     let url = entry.get("url").and_then(Value::as_str).map(str::to_string);
     let mut secrets = keys(entry.get("env"));
@@ -88,6 +96,14 @@ pub fn from_toml(text: &str) -> Vec<(String, McpDraft, Vec<String>)> {
         .filter_map(|(raw, entry)| {
             let name = server_name(raw)?;
             let entry = entry.as_table()?;
+            if let Some(kind) = entry.get("type") {
+                crate::mcp_preview::transport(
+                    Some(kind.as_str()?),
+                    entry.contains_key("command"),
+                    entry.contains_key("url"),
+                )
+                .ok()?;
+            }
             let text = |key: &str| entry.get(key).and_then(toml::Value::as_str).map(str::to_string);
             let table_keys = |key: &str| -> Vec<String> {
                 entry
@@ -165,7 +181,7 @@ pub(crate) fn finish(
 }
 
 /// A flag whose next argument is a secret: `--token`, `--api-key`, `--password`…
-fn secret_flag(arg: &str) -> bool {
+pub(super) fn secret_flag(arg: &str) -> bool {
     let flag = arg.trim_start_matches('-').to_ascii_lowercase();
     arg.starts_with('-')
         && !arg.contains('=')

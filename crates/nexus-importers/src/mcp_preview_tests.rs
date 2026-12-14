@@ -1,0 +1,133 @@
+use super::{
+    Error,
+    Format::{ClaudeOrCursor, Codex},
+    parse,
+};
+use serde_json::json;
+
+#[test]
+fn preview_rejects_sse_without_returning_a_partial_import() {
+    for kind in ["sse", "websocket", "HTTP", ""] {
+        let text = json!({"mcpServers":{
+            "local":{"command":"docs"},
+            "remote":{"type":kind,"url":"https://docs.example/mcp"}
+        }})
+        .to_string();
+        assert_eq!(parse(ClaudeOrCursor, &text), Err(Error::UnsupportedTransport));
+    }
+    let toml = "[mcp_servers.docs]\ntype='sse'\nurl='https://docs.example/mcp'";
+    assert_eq!(parse(Codex, toml), Err(Error::UnsupportedTransport));
+    assert!(crate::mcp::from_toml(toml).is_empty());
+}
+
+#[test]
+fn supported_json_previews_keep_only_credential_names() {
+    let text = json!({"mcpServers":{
+        "local":{"type":"stdio","command":"docs","args":["--port","8000"],"env":{"KEY":"sentinel"}},
+        "remote":{"type":"http","url":"https://docs.example/mcp?region=eu","headers":{"Authorization":"sentinel"}}
+    }})
+    .to_string();
+    let drafts = parse(ClaudeOrCursor, &text).expect("supported JSON");
+    assert_eq!(drafts.len(), 2);
+    assert_eq!(drafts[0].command.as_deref(), Some("docs"));
+    assert_eq!(drafts[0].args, ["--port", "8000"]);
+    assert_eq!(drafts[0].secrets, ["KEY"]);
+    assert_eq!(drafts[1].url.as_deref(), Some("https://docs.example/mcp?region=eu"));
+    assert_eq!(drafts[1].secrets, ["Authorization"]);
+    assert!(!format!("{drafts:?}").contains("sentinel"));
+}
+
+#[test]
+fn codex_preview_matches_supported_scan_drafts() {
+    let text = include_str!("../fixtures/home/.codex/config.toml");
+    let expected: Vec<_> = crate::mcp::from_toml(text)
+        .into_iter()
+        .map(|(_, draft, _)| draft)
+        .collect();
+    assert_eq!(parse(Codex, text).expect("Codex fixture"), expected);
+}
+
+#[test]
+fn reject_duplicate_keys_before_a_parser_can_discard_them() {
+    for text in [
+        r#"{"mcpServers":{},"mcpServers":{"x":{"command":"docs"}}}"#,
+        r#"{"mcpServers":{"x":{"command":"a"},"\u0078":{"command":"b"}}}"#,
+        r#"{"mcpServers":{"x":{"type":"sse","type":"http","url":"https://docs.example"}}}"#,
+        r#"{"mcpServers":{"x":{"command":"docs","env":{"KEY":"a","KEY":"b"}}}}"#,
+    ] {
+        assert_eq!(parse(ClaudeOrCursor, text), Err(Error::InvalidConfig));
+    }
+    assert_eq!(
+        parse(Codex, "[mcp_servers.docs]\ncommand='a'\ncommand='b'"),
+        Err(Error::InvalidConfig)
+    );
+}
+
+#[test]
+fn reject_invalid_names_and_colliding_credentials() {
+    for name in ["", "two words", "a.b", "☃"] {
+        let text = json!({"mcpServers":{name:{"command":"docs"}}}).to_string();
+        assert_eq!(parse(ClaudeOrCursor, &text), Err(Error::InvalidName));
+    }
+    let text = r#"{"mcpServers":{"X":{"command":"a"},"x":{"command":"b"}}}"#;
+    assert_eq!(parse(ClaudeOrCursor, text), Err(Error::InvalidName));
+    let toml = r#"[mcp_servers.docs]
+url = "https://docs.example"
+http_headers = { authorization = "sentinel" }
+bearer_token_env_var = "TOKEN"
+"#;
+    assert_eq!(parse(Codex, toml), Err(Error::InvalidCredentialName));
+}
+
+#[test]
+fn reject_invalid_or_inapplicable_fields_without_echoing_input() {
+    for entry in [
+        json!({"type":"http","command":"docs"}),
+        json!({"type":"stdio","url":"https://docs.example"}),
+        json!({"type":null,"command":"docs"}),
+        json!({"command":"docs","url":"https://docs.example"}),
+        json!({"command":"docs","args":[1]}),
+        json!({"command":"docs","args":["a\nb"]}),
+        json!({"command":"docs","env":{"bad=name":"sentinel"}}),
+        json!({"command":"docs","headers":{}}),
+        json!({"command":"docs","sentinel":true}),
+        json!({"url":"https://docs.example","env":{}}),
+        json!({"url":"https://docs.example","headers":{"bad\rname":"sentinel"}}),
+        json!({"url":"file:///sentinel"}),
+        json!({"url":"https:///sentinel"}),
+        json!({"url":"https://sentinel:pass@docs.example"}),
+        json!({"url":"https://docs.example?%74oken=sentinel"}),
+        json!({"url":"https://docs.example#sentinel"}),
+        json!({"command":"docs","args":["--token","sentinel"]}),
+        json!({"command":"docs","args":["--header","Authorization:Basic sentinel"]}),
+        json!({"command":"docs","args":["--arg=sk-sentinel"]}),
+        json!({"url":"https://docs.example?signature=sentinel"}),
+        json!({"command":"docs","args":["--password=sentinel"]}),
+        json!({"command":"docs","args":["--url=https://x.example?key=sentinel"]}),
+    ] {
+        let text = json!({"mcpServers":{"docs":entry}}).to_string();
+        let error = parse(ClaudeOrCursor, &text).expect_err(&text);
+        assert!(!format!("{error:?} {error}").contains("sentinel"));
+    }
+}
+
+#[test]
+fn bound_both_formats_before_parsing() {
+    let text = " ".repeat(crate::files::MAX_BYTES as usize + 1);
+    for format in [ClaudeOrCursor, Codex] {
+        assert_eq!(parse(format, &text), Err(Error::TooLarge));
+    }
+}
+
+#[test]
+fn require_named_servers_and_valid_codex_variable_references() {
+    assert_eq!(
+        parse(ClaudeOrCursor, r#"[{"x":{"command":"docs"}}]"#),
+        Err(Error::InvalidConfig)
+    );
+    let text = r#"[mcp_servers.docs]
+url = "https://docs.example"
+env_http_headers = { "X-Team" = "bad name" }
+"#;
+    assert_eq!(parse(Codex, text), Err(Error::InvalidConfig));
+}
