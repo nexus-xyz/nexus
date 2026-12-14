@@ -211,7 +211,7 @@ fn clearing_service_blocker_in_key_dispatch_cannot_answer(cx: &mut TestAppContex
 
 #[gpui_kit::test]
 fn pending_answer_survives_a_start_choice(cx: &mut TestAppContext) {
-    let answers = with_runner(cx, true, |workspace, cx| {
+    let answers = with_runner(cx, true, |workspace, cx, _| {
         fresh_down(cx);
         start_choice(&workspace, cx);
         present(cx);
@@ -268,7 +268,7 @@ fn focus_loss_does_not_leave_a_stuck_key(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn native_command_enter_recovers_after_missing_key_up(cx: &mut TestAppContext) {
-    let answers = with_card(cx, |workspace, cx| {
+    let answers = with_runner(cx, false, |workspace, cx, sent| {
         workspace.update(cx, |workspace, _| {
             workspace.code_state.card_input.repeat = Repeat::Native
         });
@@ -285,7 +285,13 @@ fn native_command_enter_recovers_after_missing_key_up(cx: &mut TestAppContext) {
         replace_request(&workspace, cx);
         draw(cx);
         command(cx, true);
+        cx.run_until_parked();
+        assert_eq!(
+            sent(),
+            vec![json!({"threadId":"lead","requestId":"r_1","approve":true})]
+        );
         command(cx, false);
+        cx.run_until_parked();
     });
     assert_eq!(
         answers,

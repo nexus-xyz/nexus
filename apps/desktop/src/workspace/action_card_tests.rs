@@ -14,13 +14,13 @@ use crate::workspace::code_view::CodeView;
 use crate::workspace::machine_source::MachineSource;
 
 fn with_card(cx: &mut TestAppContext, exercise: impl FnOnce(Entity<Workspace>, &mut VisualTestContext)) -> Vec<Value> {
-    with_runner(cx, false, exercise)
+    with_runner(cx, false, |workspace, cx, _| exercise(workspace, cx))
 }
 
 fn with_runner(
     cx: &mut TestAppContext,
     hold: bool,
-    exercise: impl FnOnce(Entity<Workspace>, &mut VisualTestContext),
+    exercise: impl FnOnce(Entity<Workspace>, &mut VisualTestContext, &dyn Fn() -> Vec<Value>),
 ) -> Vec<Value> {
     cx.defer_draws_to_platform();
     cx.update(gpui_kit::init);
@@ -29,7 +29,7 @@ fn with_runner(
     let (_, events) = futures::channel::mpsc::unbounded();
     let (_, arrivals) = futures::channel::mpsc::unbounded();
     let pending = Arc::new(Mutex::new(Vec::new()));
-    let sent: Arc<Mutex<Vec<(&'static str, Value)>>> = Arc::default();
+    let sent: Arc<Mutex<Vec<Value>>> = Arc::default();
     let data = tempfile::tempdir().unwrap();
     let (runner, _events) = crate::code_run::test_runner(data.path().into(), "|");
     let (workspace, cx) = cx.add_window_view(|window, cx| {
@@ -54,7 +54,9 @@ fn with_runner(
         let runs = super::super::runs::Runs::deferred(
             "test-machine",
             Arc::new(move |command, args| {
-                calls.lock().unwrap().push((command, args));
+                if matches!(command, "wb_app_action_answer" | "wb_session_start_answer") {
+                    calls.lock().unwrap().push(args);
+                }
                 let (send, receive) = futures::channel::oneshot::channel();
                 if hold && command == "wb_app_action_answer" {
                     waiting.lock().unwrap().push(send);
@@ -103,13 +105,9 @@ fn with_runner(
         cx.debug_bounds("action-approve").is_some(),
         "the workspace draws the card"
     );
-    exercise(workspace, cx);
-    sent.lock()
-        .unwrap()
-        .iter()
-        .filter(|(command, _)| matches!(*command, "wb_app_action_answer" | "wb_session_start_answer"))
-        .map(|(_, args)| args.clone())
-        .collect()
+    let answers = || sent.lock().unwrap().clone();
+    exercise(workspace, cx, &answers);
+    answers()
 }
 
 fn draw(cx: &mut VisualTestContext) {
