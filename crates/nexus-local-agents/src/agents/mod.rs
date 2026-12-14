@@ -20,6 +20,7 @@ mod grok;
 mod opencode;
 
 pub use antigravity::{antigravity_config, antigravity_login, antigravity_settings};
+pub(crate) use claude::claude_project_dir;
 pub use claude::{
     CLAUDE_NO_CONVERSATION, CLAUDE_NO_USAGE_ENV, claude_plan, claude_project_name, is_session_id, read_claude_account,
     read_claude_status,

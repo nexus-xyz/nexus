@@ -289,8 +289,7 @@ impl LocalAgentT for Claude {
     /// Its newest transcript in this folder written since `since`, for `--continue` and a `--resume` picked in its own
     /// list.
     fn newest_conversation(&self, home: &Path, cwd: &Path, since: SystemTime) -> Option<String> {
-        let dir = home.join("projects").join(claude_project_name(cwd));
-        std::fs::read_dir(dir)
+        std::fs::read_dir(claude_project_dir(home, cwd))
             .ok()?
             .flatten()
             .filter_map(|entry| {
@@ -305,10 +304,7 @@ impl LocalAgentT for Claude {
 
     /// `<home>/projects/<folder>/<id>.jsonl`, once it is a file.
     fn transcript(&self, home: &Path, cwd: &Path, id: &str) -> Option<PathBuf> {
-        let path = home
-            .join("projects")
-            .join(claude_project_name(cwd))
-            .join(format!("{id}.jsonl"));
+        let path = claude_project_dir(home, cwd).join(format!("{id}.jsonl"));
         Some(path).filter(|path| path.is_file())
     }
 }
@@ -354,6 +350,18 @@ fn starts_conversation(args: &[String]) -> bool {
 }
 
 /// The project slug used by the installed Claude Code 2.1.326 bundle's project lookup.
+/// Claude Code's project folder for `cwd` in profile `home`. Claude Code names it after its working folder as the
+/// system gives it to the process, with links resolved, so a `cwd` that goes through a link (macOS's `/var` and `/tmp`,
+/// a linked checkout) is resolved first. The same rule as `nexus_workbench::claude_transcripts`.
+pub(crate) fn claude_project_dir(home: &Path, cwd: &Path) -> PathBuf {
+    let real = if cfg!(windows) {
+        cwd.to_path_buf()
+    } else {
+        std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf())
+    };
+    home.join("projects").join(claude_project_name(&real))
+}
+
 pub fn claude_project_name(cwd: &Path) -> String {
     // Claude truncates the sanitized slug at 200 UTF-16 units and hashes the original path.
     const LIMIT: usize = 200;
