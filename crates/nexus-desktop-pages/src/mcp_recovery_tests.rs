@@ -349,3 +349,89 @@ fn unreadable_vault_stays_intact_when_saving_new_values() {
     assert_eq!(std::fs::read(path).unwrap(), b"unreadable");
     assert_eq!(std::fs::read(file.path()).unwrap(), before);
 }
+
+fn forged(name: &str) -> McpServer {
+    let mut row = server(name);
+    row.plugin = Some("/plugin".into());
+    row
+}
+
+#[test]
+fn inactive_siblings_can_be_removed_in_either_order() {
+    for second in [forged("second"), server("bad name")] {
+        for first in [0, 1] {
+            let file = TempFile::new("inactive-siblings");
+            let vault = Vault::Memory(Default::default());
+            let mut rows = vec![forged("first"), second.clone(), server("Docs")];
+            file.update(|s| {
+                s.mcp_servers = rows.clone();
+                Ok(())
+            })
+            .unwrap();
+            vault.set(VAULT_ACCOUNT, r#"{"Docs":{"KEY":"keep"}}"#).unwrap();
+            let plugins = nexus_desktop_core::plugins::session::VAULT_ACCOUNT;
+            vault.set(plugins, "untouched").unwrap();
+            for index in [first, 0] {
+                rows.remove(index);
+                file.update_with_rollback(|s| edit(s, rows.clone(), &Values::new(), &vault))
+                    .unwrap();
+                let settings = settings::load(file.path());
+                assert_eq!(settings.mcp_servers, rows);
+                assert_eq!(
+                    nexus_desktop_services::mcp::settings_servers(&settings),
+                    [server("Docs")]
+                );
+                assert_eq!(values(&vault)["Docs"]["KEY"], "keep");
+                assert_eq!(vault.get(plugins).as_deref(), Some("untouched"));
+            }
+        }
+    }
+}
+
+#[test]
+fn inactive_exceptions_are_exact_and_never_accept_credentials() {
+    for legacy in [forged("legacy"), server("bad name")] {
+        let file = TempFile::new("inactive-exceptions");
+        let vault = Vault::Memory(Default::default());
+        file.update(|s| {
+            s.mcp_servers.push(legacy.clone());
+            Ok(())
+        })
+        .unwrap();
+        let mut changed = legacy.clone();
+        changed.command = Some("other".into());
+        let given = Values::from([(legacy.name.clone(), [("KEY".into(), "new".into())].into())]);
+        for (rows, credentials) in [
+            (vec![legacy.clone(), legacy.clone()], Values::new()),
+            (vec![changed], Values::new()),
+            (vec![legacy.clone()], given),
+        ] {
+            assert!(
+                file.update_with_rollback(|s| edit(s, rows, &credentials, &vault))
+                    .is_err()
+            );
+        }
+        assert_eq!(settings::load(file.path()).mcp_servers, [legacy]);
+        assert!(vault.get(VAULT_ACCOUNT).is_none());
+    }
+}
+
+#[test]
+fn repairing_a_plugin_origin_cannot_inherit_credentials_at_the_same_name() {
+    let file = TempFile::new("plugin-repair");
+    let vault = Vault::Memory(Default::default());
+    file.update(|s| {
+        s.mcp_servers.push(forged("Docs"));
+        Ok(())
+    })
+    .unwrap();
+    vault.set(VAULT_ACCOUNT, r#"{"Docs":{"KEY":"stale"}}"#).unwrap();
+    assert!(
+        file.update_with_rollback(|s| { save(s, Change::Append(vec![server("docs")]), &Values::new(), &vault) })
+            .is_err()
+    );
+    assert_eq!(values(&vault)["Docs"]["KEY"], "stale");
+    file.update_with_rollback(|s| edit(s, vec![server("Docs")], &Values::new(), &vault))
+        .unwrap();
+    assert!(values(&vault).is_empty());
+}

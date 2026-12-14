@@ -120,13 +120,16 @@ impl Row {
     }
 }
 
+fn valid_settings_identity(server: &McpServer) -> bool {
+    matches!(
+        settings_eligibility(server),
+        SettingsEligibility::Active | SettingsEligibility::Off
+    )
+}
+
 /// The editor can show saved fields for disabled servers without enabling them for sessions.
 fn shows_saved_fields(server: &McpServer) -> bool {
-    !server.secrets.is_empty()
-        && matches!(
-            settings_eligibility(server),
-            SettingsEligibility::Active | SettingsEligibility::Off
-        )
+    !server.secrets.is_empty() && valid_settings_identity(server)
 }
 
 fn saved_names(values: &Values, server: &McpServer) -> BTreeSet<String> {
@@ -263,11 +266,11 @@ fn apply(settings: &mut Settings, servers: Vec<McpServer>) -> Result<Vec<McpServ
     let mut conflicts: Vec<_> = settings
         .mcp_servers
         .iter()
-        .filter(|s| CustomName::reserved(&s.name))
+        .filter(|s| !valid_settings_identity(s))
         .collect();
     let mut valid = Vec::new();
     for server in &servers {
-        if CustomName::reserved(&server.name)
+        if !valid_settings_identity(server)
             && let Some(index) = conflicts.iter().position(|old| *old == server)
         {
             conflicts.swap_remove(index);
@@ -276,6 +279,16 @@ fn apply(settings: &mut Settings, servers: Vec<McpServer>) -> Result<Vec<McpServ
         }
     }
     nexus_desktop_mcp::mcp::check(&valid)?;
+    for plugin in servers.iter().filter(|row| row.plugin.is_some()) {
+        if let Some(server) = valid.iter().find(|row| row.name.eq_ignore_ascii_case(&plugin.name))
+            && !settings.mcp_servers.contains(server)
+        {
+            return Err(format!(
+                "Remove the invalid plugin entry before using the name {}.",
+                server.name
+            ));
+        }
+    }
     Ok(std::mem::replace(&mut settings.mcp_servers, servers))
 }
 
@@ -319,10 +332,25 @@ fn save<'a>(
 ) -> Result<(Values, impl FnOnce() -> Result<(), String> + use<'a>), String> {
     // The settings lock covers validation, vault access and the file write.
     let servers = change.resolve(&settings.mcp_servers)?;
-    let previous = apply(settings, servers)?;
+    let mut previous = apply(settings, servers)?;
     for name in given.keys() {
-        nexus_workbench::mcp_servers::CustomName::parse(name)?;
+        CustomName::parse(name)?;
+        if settings
+            .mcp_servers
+            .iter()
+            .any(|server| server.name == *name && server.plugin.is_some())
+        {
+            return Err("Remove the invalid plugin entry before saving credentials.".into());
+        }
     }
+    // A repaired Settings entry cannot inherit values declared by a plugin at the same name.
+    previous.retain(|old| {
+        old.plugin.is_none()
+            || !settings
+                .mcp_servers
+                .iter()
+                .any(|row| row.name == old.name && row.plugin.is_none())
+    });
     const UNREADABLE: &str = "Nexus could not read the saved MCP credentials. It stopped the save to preserve them.";
     let original = vault.try_get(VAULT_ACCOUNT).map_err(|_| UNREADABLE)?;
     let saved: Values = original
