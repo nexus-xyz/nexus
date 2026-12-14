@@ -213,3 +213,24 @@ fn unrelated_append_and_edit_preserve_legacy_rows() {
     assert_eq!(values(&vault)["nexus_browser"]["KEY"], "two");
     assert_eq!(values(&vault)["Docs"]["KEY"], "keep");
 }
+
+#[test]
+fn forged_plugin_cannot_read_settings_indicators_from_the_plugin_vault() {
+    let vault = Vault::Memory(Default::default());
+    vault
+        .set(
+            nexus_desktop_core::plugins::session::VAULT_ACCOUNT,
+            r#"{"forged":{"KEY":"plugin"}}"#,
+        )
+        .unwrap();
+    vault.set(VAULT_ACCOUNT, r#"{"Docs":{"KEY":"settings"}}"#).unwrap();
+    let mut forged = server("forged");
+    forged.plugin = Some("/plugin".into());
+    let settings = settings::Settings {
+        mcp_servers: vec![forged, server("Docs")],
+        ..Default::default()
+    };
+    let rows = super::settings_rows(settings, &vault);
+    assert!(rows[0].saved.is_empty());
+    assert!(rows[1].saved.contains("KEY"));
+}

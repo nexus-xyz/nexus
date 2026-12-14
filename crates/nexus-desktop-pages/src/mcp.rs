@@ -125,6 +125,12 @@ fn saved_names(values: &Values, server: &str) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
+fn settings_rows(settings: Settings, vault: &nexus_desktop_core::secrets::Vault) -> Vec<Row> {
+    let active = nexus_desktop_services::mcp::settings_servers(&settings);
+    let values = nexus_desktop_mcp::mcp::saved_for(&active, vault);
+    rows(settings.mcp_servers, &values)
+}
+
 fn rows(servers: Vec<McpServer>, values: &Values) -> Vec<Row> {
     servers
         .into_iter()
@@ -445,12 +451,7 @@ impl McpPage {
         self.servers = Load::Loading;
         off_thread(
             cx,
-            || {
-                let servers = crate::desktop_settings::load().mcp_servers;
-                // The keychain is read only when an enabled server has a secret (`mcp::values`).
-                let values = nexus_desktop_services::mcp::values(&servers);
-                rows(servers, &values)
-            },
+            || settings_rows(crate::desktop_settings::load(), &crate::keychain::vault()),
             |this, rows, _| this.servers = Load::Ready(rows),
         );
     }
