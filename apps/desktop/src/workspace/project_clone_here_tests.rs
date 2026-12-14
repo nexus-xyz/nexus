@@ -1,5 +1,6 @@
 //! The set-up dialog (`project_clone_here.rs`) with a stand-in cloner: it clones every repository into the one folder
-//! and says Ready; a failure leaves the others going and Try again clones only it; Cancel closes it mid-clone.
+//! and says Ready; a failure leaves the others going and Try again clones only it; Cancel closes it mid-clone. The
+//! setup runs once in the folder after the clones and before Ready, and a failed one still reaches Ready.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -131,6 +132,90 @@ fn cancel_closes_it_while_it_clones(cx: &mut TestAppContext) {
         "no Ready after Cancel"
     );
     let _ = std::fs::remove_dir_all(folder);
+}
+
+/// The setup step. Windows skips the Nexus default (it is `sh`), so these run elsewhere.
+#[cfg(not(windows))]
+mod setup_step {
+    use super::*;
+    use nexus_workbench::event::SetupStatus;
+
+    use super::super::folder_setup_run::{SetupRunner, ran};
+    use super::super::project_clone_here_setup::SetupStep;
+
+    /// A setup stand-in that says what it saw when it ran: the script, whether every repository was in, and whether
+    /// Ready had gone yet. It ends as `status`.
+    fn setup(
+        status: SetupStatus,
+        folder: PathBuf,
+        events: Arc<Mutex<Vec<CloneHereEvent>>>,
+        saw: Arc<Mutex<Vec<(String, bool, bool)>>>,
+    ) -> SetupRunner {
+        Arc::new(move |at: &Path, script: &str| {
+            assert_eq!(at, folder, "it runs in the project's folder");
+            let all_in = ["checkout-web", "checkout-api", "web"]
+                .iter()
+                .all(|name| at.join(name).is_dir());
+            let ready = !events.lock().unwrap().is_empty();
+            saw.lock().unwrap().push((script.to_string(), all_in, ready));
+            ran(status, "npm ERR! missing lockfile\n")
+        })
+    }
+
+    #[gpui_kit::test]
+    fn the_setup_runs_in_the_folder_after_the_clones_and_before_ready(cx: &mut TestAppContext) {
+        let folder = temp("setup");
+        let (dialog, events) = dialog(cx, folder.clone(), cloner(Arc::default(), Arc::default()));
+        let saw = Arc::new(Mutex::new(Vec::new()));
+        dialog.update(cx, |dialog, cx| {
+            dialog.setup_runner = setup(SetupStatus::Done, folder.clone(), events.clone(), saw.clone());
+            dialog.start(cx);
+        });
+        cx.run_until_parked();
+        // A folder that is no project yet runs the Nexus default, the same as the cloud's.
+        assert_eq!(
+            *saw.lock().unwrap(),
+            [(nexus_workbench::default_setup::SCRIPT.to_string(), true, false)],
+            "once, with every repository in, before Ready"
+        );
+        assert_eq!(*events.lock().unwrap(), [CloneHereEvent::Ready(folder.clone())]);
+        dialog.read_with(cx, |dialog, _| {
+            assert_eq!(dialog.phase(), Phase::Done);
+            assert!(matches!(&dialog.setup, SetupStep::Ended(run) if !run.failed()));
+            assert!(!dialog.setup_failed(), "the dialog goes with Ready");
+        });
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_setup_still_reaches_ready_and_keeps_its_log(cx: &mut TestAppContext) {
+        let folder = temp("setup-fails");
+        let (dialog, events) = dialog(cx, folder.clone(), cloner(Arc::default(), Arc::default()));
+        let saw = Arc::new(Mutex::new(Vec::new()));
+        dialog.update(cx, |dialog, cx| {
+            dialog.setup_runner = setup(SetupStatus::Failed, folder.clone(), events.clone(), saw.clone());
+            dialog.start(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(saw.lock().unwrap().len(), 1);
+        assert_eq!(
+            *events.lock().unwrap(),
+            [CloneHereEvent::Ready(folder.clone())],
+            "the session starts anyway"
+        );
+        dialog.read_with(cx, |dialog, _| {
+            assert_eq!(dialog.phase(), Phase::Done);
+            assert!(dialog.setup_failed(), "the dialog stays to say so");
+            assert_eq!(dialog.setup.log(), Some("npm ERR! missing lockfile\n"));
+        });
+        // Close, once it said so.
+        dialog.update(cx, |dialog, cx| dialog.close(cx));
+        assert_eq!(
+            *events.lock().unwrap(),
+            [CloneHereEvent::Ready(folder.clone()), CloneHereEvent::Closed]
+        );
+        let _ = std::fs::remove_dir_all(folder);
+    }
 }
 
 #[gpui_kit::test]

@@ -2,9 +2,11 @@
 //! computer with no folder of its own here. It asks nothing: it clones every repository of the project at once, one at
 //! a time, into the project's default folder (`<app data>/projects/<project>`, each as `<folder>/<name>`), or a free
 //! sibling of it when that folder holds something else (`project_clone_here_folder.rs`). The folder shows read-only;
-//! the person changes it later in Project settings › This computer. Once all are cloned, the window adds the folder as
-//! a Code project and puts it in the Gateway project, and the session starts there. A failed clone shows why, with Try
-//! again and Cancel. Another project's clone, or a folder that only shares a repository, is never this project's copy
+//! the person changes it later in Project settings › This computer. Once all are cloned, the project's setup runs once
+//! in the folder ("Setting up", `folder_setup_run.rs`). Then the window adds the folder as a Code project and puts it in
+//! the Gateway project, and the session starts there. A failed setup never stops it: the dialog stays to say so, with
+//! View log, while the session starts behind it. A failed clone shows why, with Try again and Cancel. Another
+//! project's clone, or a folder that only shares a repository, is never this project's copy
 //! (`GatewayGroups::own_copy`).
 
 use std::path::PathBuf;
@@ -17,11 +19,13 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::Workspace;
+use super::folder_setup_run::{SetupRunner, run_and_keep, script_for, setup_runner};
 use super::glyph;
 use super::new_project::default_project_folder;
 use super::new_project_clone::{Seen, run_clones};
 use super::new_project_view::{dialog_reveal, dialog_shell, label, line, title_row};
 use super::project_clone_here_folder::{entries_on_disk, free_folder, repo_dirs};
+use super::project_clone_here_setup::{SetupStep, setup_failed, setup_row};
 use super::project_dialog::view::project_button;
 use crate::models::local_clone::{CloneState, Cloner, LocalClones};
 use crate::palette::Palette;
@@ -43,7 +47,9 @@ pub(super) enum Phase {
     Cloning,
     /// The folder could not be made, or a repository could not be cloned: Try again or Cancel.
     Failed,
-    /// Every repository is in: Ready was sent.
+    /// Every repository is in, and the setup runs in the folder.
+    SettingUp,
+    /// The setup ended, however it ended: Ready was sent.
     Done,
 }
 
@@ -63,8 +69,17 @@ pub(super) struct CloneHereDialog {
     pub cloner: Cloner,
     /// It fills in the project's folder here (Project settings › This computer): Ready only closes it.
     pub fill_in: bool,
+    /// The setup's step, after the clones.
+    pub setup: SetupStep,
+    /// What runs the setup: the shell, or a test's stand-in.
+    pub setup_runner: SetupRunner,
+    /// Where its run is kept, for Project settings › This computer; None: not kept.
+    pub keep: Option<crate::code_run::Projects>,
+    /// The failed setup's log shows.
+    pub show_log: bool,
     seen: Seen,
     clone_task: Option<Task<()>>,
+    setup_task: Option<Task<()>>,
     opened: Instant,
 }
 
@@ -84,8 +99,13 @@ impl CloneHereDialog {
             clones: None,
             cloner: cloner(),
             fill_in: false,
+            setup: SetupStep::Waiting,
+            setup_runner: setup_runner(),
+            keep: None,
+            show_log: false,
             seen: Arc::default(),
             clone_task: None,
+            setup_task: None,
             opened: cx.background_executor().now(),
         }
     }
@@ -98,12 +118,14 @@ impl CloneHereDialog {
             None => Phase::Idle,
             Some(clones) if clones.busy() => Phase::Cloning,
             Some(clones) if clones.failed() > 0 => Phase::Failed,
-            Some(_) => Phase::Done,
+            Some(_) if self.setup.ended() => Phase::Done,
+            Some(_) => Phase::SettingUp,
         }
     }
 
+    /// It clones or sets up: nothing closes it but Cancel.
     pub fn cloning(&self) -> bool {
-        self.phase() == Phase::Cloning
+        matches!(self.phase(), Phase::Cloning | Phase::SettingUp)
     }
 
     /// Make the folder and clone each repository into it in turn. A project with no repository is only its folder.
@@ -122,11 +144,11 @@ impl CloneHereDialog {
             return;
         }
         self.folder_error = None;
+        self.clones = Some(LocalClones::new(folder, self.repos.clone()));
         if self.repos.is_empty() {
-            cx.emit(CloneHereEvent::Ready(folder));
+            self.open(cx);
             return;
         }
-        self.clones = Some(LocalClones::new(folder, self.repos.clone()));
         self.run(cx);
     }
 
@@ -147,15 +169,53 @@ impl CloneHereDialog {
         self.run(cx);
     }
 
+    /// Every repository is in: the setup runs in the folder, then Ready, however the setup ended.
     fn open(&mut self, cx: &mut Context<Self>) {
-        if let Some(clones) = self.clones.as_ref().filter(|clones| clones.all_done()) {
-            cx.emit(CloneHereEvent::Ready(clones.folder.clone()));
+        let Some(folder) = self
+            .clones
+            .as_ref()
+            .filter(|clones| clones.all_done())
+            .map(|clones| clones.folder.clone())
+        else {
+            return;
+        };
+        // Try again after the window refused the folder: the setup ran already.
+        if self.setup.ended() {
+            cx.emit(CloneHereEvent::Ready(folder));
+            return;
         }
+        if self.setup == SetupStep::Running {
+            return;
+        }
+        let Some(script) = script_for(&folder) else {
+            self.setup = SetupStep::Skipped;
+            cx.emit(CloneHereEvent::Ready(folder));
+            cx.notify();
+            return;
+        };
+        self.setup = SetupStep::Running;
+        let (runner, keep) = (self.setup_runner.clone(), self.keep.clone());
+        let run = run_and_keep(folder.clone(), script, runner, keep, cx.background_executor().clone());
+        self.setup_task = Some(cx.spawn(async move |this, cx| {
+            let run = run.await;
+            let _ = this.update(cx, |this, cx| {
+                this.setup = SetupStep::Ended(run);
+                cx.emit(CloneHereEvent::Ready(folder));
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
-    /// Cancel: stop cloning and close.
+    /// The setup failed: the dialog stays after Ready, to say so.
+    pub fn setup_failed(&self) -> bool {
+        self.setup.failed()
+    }
+
+    /// Cancel: stop cloning and close. A setup already running finishes in its folder.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         self.clone_task = None;
+        self.setup_task = None;
         cx.emit(CloneHereEvent::Closed);
     }
 
@@ -215,7 +275,7 @@ impl Render for CloneHereDialog {
         let mut body = v_flex().child(div().text_color(palette.muted).child(
             "Its repos are cloned into one folder for this project. Your session starts here once they are in.",
         ));
-        if !self.repos.is_empty() {
+        {
             let rows = self.repos.iter().enumerate().map(|(at, (key, full_name))| {
                 let state = self.clones.as_ref().and_then(|clones| clones.state(key));
                 let (icon, color, word) = mark(state, palette);
@@ -243,7 +303,8 @@ impl Render for CloneHereDialog {
                     .rounded(px(crate::tokens::radius::CONTROL))
                     .border_1()
                     .border_color(palette.border)
-                    .children(rows),
+                    .children(rows)
+                    .child(setup_row(&self.setup, palette).when(self.repos.is_empty(), |row| row.border_t_0())),
             );
         }
         let shown: SharedString = self
@@ -309,6 +370,21 @@ impl Render for CloneHereDialog {
                 }
             }
         }
+        if let Some(log) = self.setup.log().filter(|_| self.setup.failed()) {
+            let shown = self.show_log;
+            let view = project_button(
+                "clone-here-setup-view-log",
+                if shown { "Hide log" } else { "View log" },
+                false,
+                true,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.show_log = !this.show_log;
+                cx.notify();
+            }));
+            body = body.child(setup_failed(log, shown, view.into_any_element(), palette));
+        }
         let footer = self.render_footer(palette, cx);
         let content = [
             title_row(
@@ -344,8 +420,13 @@ impl Render for CloneHereDialog {
 }
 
 impl CloneHereDialog {
-    /// Cancel, and Try again once something failed.
+    /// Cancel, and Try again once something failed. Once a failed setup let the session start: Close.
     fn render_footer(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let (id, word) = if self.phase() == Phase::Done {
+            ("clone-here-done", "Close")
+        } else {
+            ("clone-here-cancel", "Cancel")
+        };
         h_flex()
             .px(px(24.))
             .py(px(16.))
@@ -354,8 +435,7 @@ impl CloneHereDialog {
             .border_t_1()
             .border_color(palette.border)
             .child(
-                project_button("clone-here-cancel", "Cancel", false, true, palette)
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+                project_button(id, word, false, true, palette).on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
             )
             .when(self.phase() == Phase::Failed, |footer| {
                 footer.child(
@@ -429,15 +509,21 @@ impl CloneHere {
         cx: &mut Context<Workspace>,
     ) {
         let events = cx.subscribe_in(&dialog, window, |this, dialog, event: &CloneHereEvent, _, cx| {
+            // A failed setup keeps the dialog open to say so; the session starts behind it all the same.
+            let stays = dialog.read(cx).setup_failed();
             match event {
                 CloneHereEvent::Closed => this.groups.clone_here = None,
                 CloneHereEvent::Ready(_) if this.groups.clone_here.as_ref().is_some_and(|here| here.fill_in) => {
-                    this.groups.clone_here = None;
+                    if !stays {
+                        this.groups.clone_here = None;
+                    }
                 }
-                CloneHereEvent::Ready(folder) => CloneHere::add_cloned(this, dialog, folder, cx),
+                CloneHereEvent::Ready(folder) => CloneHere::add_cloned(this, dialog, folder, stays, cx),
             }
             cx.notify();
         });
+        let keep = workspace.runner.as_ref().map(|runner| runner.projects());
+        dialog.update(cx, |dialog, _| dialog.keep = keep);
         workspace.groups.clone_here = Some(CloneHere {
             dialog: dialog.clone(),
             fill_in,
@@ -454,6 +540,7 @@ impl CloneHere {
         workspace: &mut Workspace,
         dialog: &Entity<CloneHereDialog>,
         folder: &std::path::Path,
+        stays: bool,
         cx: &mut Context<Workspace>,
     ) {
         let refused: Option<SharedString> = if !workspace.project_scope_ready(cx) {
@@ -472,7 +559,9 @@ impl CloneHere {
             runner.add_project(folder.to_path_buf(), Some(cx.entity_id()));
         }
         workspace.groups.link_next_added = Some(project);
-        workspace.groups.clone_here = None;
+        if !stays {
+            workspace.groups.clone_here = None;
+        }
     }
 
     /// A project added here: when it is the folder a set-up dialog made, it is that Gateway project's copy.

@@ -284,21 +284,18 @@ fn running() -> std::sync::MutexGuard<'static, HashMap<String, Running>> {
     RUNNING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// The script a new worktree runs for `setup`. The Nexus default is `sh`, so on Windows (`windows`), where scripts run
-/// in `cmd`, it is skipped and the reason logged: the session starts as if there were none.
-fn runnable(setup: &LocalSetup, windows: bool) -> Option<&str> {
-    if windows && setup.is_default() {
-        eprintln!(
-            "nexus-workbench: the Nexus default setup is an sh script; skipped on Windows, where setup runs in cmd"
-        );
+/// The script a new worktree of a project runs: a plain local project's saved one. A Gateway project's own copy has no
+/// worktrees: its setup runs once in its folder (`crate::folder_setup`).
+fn worktree_script(saved: Option<String>, own_copy: bool) -> Option<String> {
+    if own_copy {
         return None;
     }
-    setup.script()
+    LocalSetup::of(saved, false).script().map(str::to_string)
 }
 
 impl Workbench {
-    /// The setup a new worktree of the project runs: its saved script, else the Nexus default for a Gateway project's
-    /// own copy, else none ([`LocalSetup`]).
+    /// The project's setup: its saved script, else the Nexus default for a Gateway project's own copy, else none
+    /// ([`LocalSetup`]).
     pub fn local_setup(&self, project_id: &str) -> Result<LocalSetup> {
         self.store().local_setup(project_id)
     }
@@ -326,8 +323,14 @@ impl Workbench {
         let Some(worktree) = summary.worktree.as_ref() else {
             return Ok(false);
         };
-        let setup = self.store().local_setup(&summary.project_id)?;
-        let Some(command) = runnable(&setup, cfg!(windows)).map(str::to_string) else {
+        let (saved, own_copy) = {
+            let store = self.store();
+            (
+                store.project_setup(&summary.project_id)?,
+                store.own_copy(&summary.project_id)?,
+            )
+        };
+        let Some(command) = worktree_script(saved, own_copy) else {
             return Ok(false);
         };
         let update_activity = crate::UpdateActivity::begin(self)?;
@@ -448,13 +451,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_is_skipped_on_windows_but_a_saved_script_is_not() {
-        let default = LocalSetup::Default;
-        assert_eq!(runnable(&default, false), Some(crate::default_setup::LOCAL_SCRIPT));
-        assert_eq!(runnable(&default, true), None);
-        let saved = LocalSetup::Saved("npm ci".into());
-        assert_eq!(runnable(&saved, true), Some("npm ci"));
-        assert_eq!(runnable(&LocalSetup::None, false), None);
+    fn a_gateway_copy_runs_nothing_in_a_worktree_and_a_plain_project_its_saved_script() {
+        assert_eq!(worktree_script(Some("npm ci".into()), false).as_deref(), Some("npm ci"));
+        assert_eq!(worktree_script(None, false), None, "a plain project with no script");
+        assert_eq!(
+            worktree_script(Some("npm ci".into()), true),
+            None,
+            "a copy sets up its folder"
+        );
+        assert_eq!(worktree_script(None, true), None);
     }
 
     fn sh(script: &str) -> Spawn {

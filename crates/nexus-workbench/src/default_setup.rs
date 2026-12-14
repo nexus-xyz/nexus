@@ -20,30 +20,18 @@ for repo in */; do
 done; exit 0
 "#;
 
-/// The Nexus default for this computer: what a new session's worktree runs when its folder is a Gateway project's own
-/// copy here and has no script of its own. It runs in `/bin/sh` in the worktree, copies the repository's `.env` files
-/// and installs from the lockfiles it finds. It always exits 0. Project settings › This computer shows it as it is.
-pub const LOCAL_SCRIPT: &str = r#"# Nexus default for this computer: runs in each new worktree.
-# Copies your .env files from the repo, then installs dependencies.
-for f in "$NEXUS_PROJECT_ROOT"/.env*; do
-  [ -f "$f" ] && cp -n "$f" .
-done
-[ -f package-lock.json ] && npm ci
-[ -f pnpm-lock.yaml ]    && pnpm install --frozen-lockfile
-[ -f yarn.lock ]         && yarn install --frozen-lockfile
-[ -f uv.lock ]           && uv sync
-exit 0
-"#;
-
-/// The variable a setup script on this computer reads for the repository its worktree came from.
+/// The variable a setup script on this computer reads for the project's folder (in a worktree: the repository the
+/// worktree came from).
 pub const PROJECT_ROOT: &str = "NEXUS_PROJECT_ROOT";
 
-/// Which setup a new worktree of a local project runs.
+/// Which setup a local project runs. A Gateway project's own copy here runs it once in its folder, after its repos are
+/// cloned and on Run again (`crate::folder_setup`); a plain local project runs it in each new worktree
+/// (`crate::setup`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LocalSetup {
     /// The script saved for the project.
     Saved(String),
-    /// [`LOCAL_SCRIPT`]: the folder is a Gateway project's own copy and has no script saved.
+    /// [`SCRIPT`], as in the cloud: the folder is a Gateway project's own copy and has no script saved.
     Default,
     /// Nothing: a plain local project with no script saved.
     None,
@@ -64,7 +52,7 @@ impl LocalSetup {
     pub fn script(&self) -> Option<&str> {
         match self {
             LocalSetup::Saved(script) => Some(script),
-            LocalSetup::Default => Some(LOCAL_SCRIPT),
+            LocalSetup::Default => Some(SCRIPT),
             LocalSetup::None => None,
         }
     }
@@ -76,26 +64,21 @@ impl LocalSetup {
 
 #[cfg(test)]
 mod tests {
-    use super::{LOCAL_SCRIPT, LocalSetup};
+    use super::{LocalSetup, SCRIPT};
 
     #[test]
-    fn the_default_is_a_bash_script_that_never_fails() {
-        assert!(super::SCRIPT.starts_with("#!/usr/bin/env bash\n"));
-        assert!(super::SCRIPT.trim_end().ends_with("exit 0"));
+    fn the_default_never_fails_and_runs_in_plain_sh() {
+        assert!(SCRIPT.starts_with("#!/usr/bin/env bash\n"));
+        assert!(SCRIPT.trim_end().ends_with("exit 0"));
+        // This computer runs it with `/bin/sh -c`, where the first line is only a comment.
+        assert!(!SCRIPT.contains("[["), "plain sh, no bash tests");
     }
 
     #[test]
-    fn the_local_default_is_sh_that_never_fails() {
-        assert!(LOCAL_SCRIPT.starts_with("# Nexus default for this computer"));
-        assert!(LOCAL_SCRIPT.trim_end().ends_with("exit 0"));
-        assert!(!LOCAL_SCRIPT.contains("[["), "plain sh, no bash tests");
-    }
-
-    #[test]
-    fn a_linked_folder_with_no_script_runs_the_default() {
+    fn a_linked_folder_with_no_script_runs_the_cloud_default() {
         assert_eq!(LocalSetup::of(None, true), LocalSetup::Default);
         assert_eq!(LocalSetup::of(Some("  \n".into()), true), LocalSetup::Default);
-        assert_eq!(LocalSetup::of(None, true).script(), Some(LOCAL_SCRIPT));
+        assert_eq!(LocalSetup::of(None, true).script(), Some(SCRIPT));
     }
 
     #[test]

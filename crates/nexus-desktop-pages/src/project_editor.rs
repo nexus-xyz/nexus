@@ -32,9 +32,10 @@ pub struct Saved {
     pub archived: bool,
     /// A git project: its new sessions may work in a worktree.
     pub git: bool,
-    /// The setup its new worktrees run: its own script, or the Nexus default (`setup_default`).
+    /// Its setup: its own script, or the Nexus default (`setup_default`). A plain project runs it in each new
+    /// worktree; a Gateway project's own copy runs it once in its folder.
     pub setup: Option<String>,
-    /// No script of its own: the Nexus default for this computer runs, as in Project settings › This computer.
+    /// No script of its own: the Nexus default runs, as in Project settings › This computer.
     pub setup_default: bool,
     /// A Gateway project's own copy here: clearing its script brings the Nexus default back.
     pub linked: bool,
@@ -45,7 +46,7 @@ pub struct Saved {
 /// copy (the default is never copied into the store).
 fn setup_to_save(typed: &str, linked: bool) -> String {
     let typed = typed.trim();
-    if linked && typed == nexus_workbench::default_setup::LOCAL_SCRIPT.trim() {
+    if linked && typed == nexus_workbench::default_setup::SCRIPT.trim() {
         return String::new();
     }
     typed.to_string()
@@ -904,7 +905,7 @@ mod tests {
 
     #[test]
     fn a_gateway_copy_keeps_the_nexus_default_unsaved() {
-        let default = nexus_workbench::default_setup::LOCAL_SCRIPT;
+        let default = nexus_workbench::default_setup::SCRIPT;
         assert_eq!(
             setup_to_save(default, true),
             "",

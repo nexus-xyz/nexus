@@ -131,7 +131,8 @@ struct ProjectRow {
     branch: Option<String>,
     pinned: bool,
     archived: bool,
-    /// The setup its new worktrees run: its own script, or the Nexus default (`setup_default`).
+    /// Its setup: its own script, or the Nexus default (`setup_default`). A Gateway project's own copy runs it in its
+    /// folder (`folder_setup`), a plain project in each new worktree.
     setup: Option<String>,
     /// A Gateway project's own copy with no script of its own: the Nexus default runs (`LocalSetup`).
     setup_default: bool,
@@ -1263,7 +1264,7 @@ mod tests {
             branch: None,
             pinned: false,
             archived: false,
-            setup: Some(nexus_workbench::default_setup::LOCAL_SCRIPT.into()),
+            setup: Some(nexus_workbench::default_setup::SCRIPT.into()),
             setup_default: true,
             linked: true,
             scripts: Vec::new(),

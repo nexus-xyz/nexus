@@ -183,6 +183,10 @@ create table if not exists project_setup (
   project_id text primary key,
   script text not null
 );
+create table if not exists folder_setup_runs (
+  folder text primary key,
+  run text not null
+);
 create table if not exists project_scripts (
   project_id text primary key,
   scripts text not null
@@ -1011,6 +1015,12 @@ impl Store {
     /// Removes the project from the list. Its sessions are archived, not deleted.
     pub fn remove_project(&self, id: &str) -> Result<()> {
         self.db
+            .execute(
+                "delete from folder_setup_runs where folder = (select path from projects where id = ?1)",
+                [id],
+            )
+            .map_err(sql)?;
+        self.db
             .execute("delete from projects where id = ?1", [id])
             .map_err(sql)?;
         self.db.execute(ARCHIVE_PROJECT_THREADS, [id]).map_err(sql)?;
@@ -1133,6 +1143,40 @@ impl Store {
     /// Whether the project's folder is a Gateway project's own copy here (`project_links::own_copy`).
     pub fn own_copy(&self, id: &str) -> Result<bool> {
         crate::project_links::own_copy(&self.db, id)
+    }
+
+    /// How the setup of folder `folder` last ran (`crate::folder_setup`), if it ever ran. A run kept by a newer
+    /// version that this one can't read counts as none.
+    pub fn folder_setup_run(&self, folder: &str) -> Result<Option<crate::folder_setup::FolderRun>> {
+        let run: Option<String> = self
+            .db
+            .query_row("select run from folder_setup_runs where folder = ?1", [folder], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(sql)?;
+        Ok(run.and_then(|run| serde_json::from_str(&run).ok()))
+    }
+
+    /// Keeps `run` as folder `folder`'s last setup run.
+    pub fn set_folder_setup_run(&self, folder: &str, run: &crate::folder_setup::FolderRun) -> Result<()> {
+        let run = serde_json::to_string(run).map_err(|error| error.to_string())?;
+        self.db
+            .execute(
+                "insert into folder_setup_runs (folder, run) values (?1, ?2)
+                 on conflict (folder) do update set run = excluded.run",
+                params![folder, run],
+            )
+            .map_err(sql)?;
+        Ok(())
+    }
+
+    /// The open project on folder `path`, if any.
+    pub fn project_at(&self, path: &str) -> Result<Option<String>> {
+        self.db
+            .query_row("select id from projects where path = ?1", [path], |row| row.get(0))
+            .optional()
+            .map_err(sql)
     }
 
     /// Sets the project's setup script; None takes it away.

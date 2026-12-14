@@ -234,8 +234,8 @@ async fn runs_the_setup_script_in_the_new_worktree_before_the_first_turn() {
 }
 
 #[tokio::test]
-async fn a_gateway_project_s_own_copy_runs_the_nexus_default_until_it_has_a_script() {
-    use nexus_workbench::default_setup::{LOCAL_SCRIPT, LocalSetup};
+async fn a_gateway_project_s_own_copy_sets_up_its_folder_not_its_worktrees() {
+    use nexus_workbench::default_setup::{LocalSetup, SCRIPT};
     let b = bench("default");
     // A plain project with no script runs nothing.
     assert_eq!(b.workbench.local_setup(&b.project).ok(), Some(LocalSetup::None));
@@ -253,27 +253,23 @@ async fn a_gateway_project_s_own_copy_runs_the_nexus_default_until_it_has_a_scri
         )
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(b.workbench.local_setup(&b.project).ok(), Some(LocalSetup::Default));
-    // An untracked .env in the folder: the worktree lacks it until the default copies it.
-    std::fs::write(b.root.join("repo/.env"), "TOKEN=1\n").unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        LocalSetup::Default.script(),
+        Some(SCRIPT),
+        "the same default as the cloud"
+    );
+    // A saved script runs instead; clearing it brings the default back. The default itself is never saved.
+    b.workbench
+        .set_project_setup(&b.project, Some("true"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    // Its setup runs in the folder (`folder_setup`), never in a session's worktree, even with a script saved.
     let created = b
         .workbench
         .create_thread(new_thread(&b.project, "Go", true))
         .await
         .unwrap_or_else(|e| panic!("{e}"));
-    let worktree = created.worktree.clone().unwrap_or_else(|| panic!("a worktree"));
     let events = wait_for(&b.workbench, &created.id, turn_ended).await;
-    assert_eq!(kinds(&events), ["setup", "user", "setupEnd", "turnStart", "turnEnd"]);
-    assert_eq!(setup_end(&events), Some((SetupStatus::Done, Some(0))));
-    let WbEvent::Setup { command, .. } = &events[0].event else {
-        panic!("not the setup")
-    };
-    assert_eq!(command, LOCAL_SCRIPT);
-    let copied = std::fs::read_to_string(Path::new(&worktree.path).join(".env")).unwrap_or_default();
-    assert_eq!(copied, "TOKEN=1\n");
-    // A saved script runs instead; clearing it brings the default back. The default itself is never saved.
-    b.workbench
-        .set_project_setup(&b.project, Some("true"))
-        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(kinds(&events), ["user", "turnStart", "turnEnd"]);
     assert_eq!(
         b.workbench.local_setup(&b.project).ok(),
         Some(LocalSetup::Saved("true".into()))
@@ -284,6 +280,41 @@ async fn a_gateway_project_s_own_copy_runs_the_nexus_default_until_it_has_a_scri
     assert_eq!(b.workbench.project_setup(&b.project).ok(), Some(None));
     assert_eq!(b.workbench.local_setup(&b.project).ok(), Some(LocalSetup::Default));
     let _ = std::fs::remove_dir_all(&b.root);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_keeps_its_last_setup_run_until_its_project_goes() {
+    use nexus_workbench::folder_setup::{self, FolderRun};
+    let root = std::env::temp_dir().join(format!("nexus-workbench-folder-run-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let folder = root.join("shop");
+    std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
+    let store = Store::open(&root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+    let project = store.add_project(&folder, 1).unwrap_or_else(|e| panic!("{e}"));
+    let path = project.path.clone();
+    assert_eq!(store.project_at(&path).ok().flatten(), Some(project.id.clone()));
+    assert_eq!(store.folder_setup_run(&path).ok(), Some(None), "not run yet");
+    let run = folder_setup::run(&folder, "echo ran; exit 2");
+    store
+        .set_folder_setup_run(&path, &run)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let kept: Option<FolderRun> = store.folder_setup_run(&path).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(kept.as_ref(), Some(&run));
+    assert!(kept.is_some_and(|run| run.failed() && run.exit_code == Some(2) && run.log.contains("ran")));
+    // Run again replaces it.
+    let again = folder_setup::run(&folder, "true");
+    store
+        .set_folder_setup_run(&path, &again)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        store.folder_setup_run(&path).ok().flatten().map(|run| run.status),
+        Some(SetupStatus::Done)
+    );
+    // The folder's project goes, and its run with it.
+    store.remove_project(&project.id).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(store.folder_setup_run(&path).ok(), Some(None));
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[tokio::test]
