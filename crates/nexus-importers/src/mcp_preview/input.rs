@@ -19,7 +19,7 @@ pub(super) struct Toml {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub(super) struct Entry {
     #[serde(rename = "type", default, deserialize_with = "present")]
     pub kind: Option<String>,
@@ -39,6 +39,25 @@ pub(super) struct Entry {
     pub env_http_headers: Option<Vec<String>>,
     #[serde(default, deserialize_with = "present")]
     pub bearer_token_env_var: Option<String>,
+}
+
+// Derived struct deserialization also accepts positional arrays. Require field names.
+impl<'de> Deserialize<'de> for Entry {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Server;
+        impl<'de> Visitor<'de> for Server {
+            type Value = Entry;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a server object")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Entry, M::Error> {
+                Entry::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+        }
+        d.deserialize_map(Server)
+    }
 }
 
 // Missing fields can select defaults. Explicit nulls cannot.

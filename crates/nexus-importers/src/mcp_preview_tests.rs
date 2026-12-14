@@ -131,3 +131,52 @@ env_http_headers = { "X-Team" = "bad name" }
 "#;
     assert_eq!(parse(Codex, text), Err(Error::InvalidConfig));
 }
+
+fn preview_entry(entry: serde_json::Value) -> Result<Vec<crate::McpDraft>, Error> {
+    parse(ClaudeOrCursor, &json!({"mcpServers":{"docs":entry}}).to_string())
+}
+
+#[test]
+fn reject_secrets_before_url_path_normalization() {
+    for path in ["sk-sentinel/../mcp", "%73k-sentinel/%2E%2E/mcp", "sk%2Dsentinel"] {
+        let url = format!("https://docs.example/{path}");
+        for entry in [
+            json!({"url":url}),
+            json!({"command":"docs","args":["--url",url]}),
+            json!({"command":"docs","args":[format!("--url={url}")]}),
+        ] {
+            assert_eq!(preview_entry(entry), Err(Error::PossibleSecret));
+        }
+    }
+}
+
+#[test]
+fn reject_inline_credential_headers() {
+    for args in [
+        vec!["--header", "X-Api-Key: sentinel"],
+        vec!["--header=x-aPi-KEY:sentinel"],
+        vec!["-H", "X-Auth-Token: sentinel"],
+        vec!["--header=Authorization: Basic sentinel"],
+        vec!["-HCookie: sentinel"],
+    ] {
+        assert_eq!(
+            preview_entry(json!({"command":"docs","args":args})),
+            Err(Error::PossibleSecret)
+        );
+    }
+    let args = [
+        "--header",
+        "Accept: application/json",
+        "--label=keynote",
+        "localhost:8080",
+    ];
+    assert_eq!(
+        preview_entry(json!({"command":"docs","args":args})).expect("plain arguments")[0].args,
+        args
+    );
+}
+
+#[test]
+fn reject_positional_server_entries() {
+    assert_eq!(preview_entry(json!(["stdio", "docs"])), Err(Error::InvalidConfig));
+}

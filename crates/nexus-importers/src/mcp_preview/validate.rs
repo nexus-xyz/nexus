@@ -7,6 +7,15 @@ pub(super) fn variable(name: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+fn credential_header(word: &str) -> bool {
+    let Some((field, _)) = word.split_once(':') else {
+        return false;
+    };
+    let name = field.rsplit('=').next().unwrap_or(field);
+    let name = name.strip_prefix("-H").unwrap_or(name);
+    name.eq_ignore_ascii_case("cookie") || mcp::looks_secret(&format!("{name}=x"))
+}
+
 pub(super) fn validate_command(command: &str, args: &[String]) -> Result<(), Error> {
     if command.trim().is_empty() {
         return Err(Error::InvalidCommand);
@@ -20,7 +29,7 @@ pub(super) fn validate_command(command: &str, args: &[String]) -> Result<(), Err
                 || mcp::secret_flag(word)
                 || word.eq_ignore_ascii_case("bearer")
                 || word.split_once('=').is_some_and(|(_, value)| mcp::looks_secret(value))
-                || word.to_ascii_lowercase().starts_with("authorization:")
+                || credential_header(word)
             {
                 return Err(Error::PossibleSecret);
             }
@@ -47,6 +56,16 @@ pub(super) fn validate_url(raw: &str) -> Result<(), Error> {
     {
         return Err(Error::InvalidUrl);
     }
+    // The preview retains the original address. URL parsing removes dot segments.
+    let location = rest.split(['?', '#']).next().unwrap_or_default();
+    for segment in location.split('/').skip(1) {
+        let decoded = percent_encoding::percent_decode_str(segment)
+            .decode_utf8()
+            .map_err(|_| Error::InvalidUrl)?;
+        if mcp::looks_secret(segment) || decoded.split('/').any(mcp::looks_secret) {
+            return Err(Error::PossibleSecret);
+        }
+    }
     let url = url::Url::parse(raw).map_err(|_| Error::InvalidUrl)?;
     if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
         return Err(Error::InvalidUrl);
@@ -66,7 +85,6 @@ pub(super) fn validate_url(raw: &str) -> Result<(), Error> {
                     "sig" | "signature" | "access_token" | "code" | "credential" | "x-amz-signature"
                 )
         })
-        || url.path().split('/').any(mcp::looks_secret)
     {
         return Err(Error::PossibleSecret);
     }
