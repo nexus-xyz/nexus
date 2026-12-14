@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::sync::{Notify, mpsc};
 
+use crate::default_setup::LocalSetup;
 use crate::event::{Image, SetupStatus, ThreadSummary, WbEvent};
 use crate::process::{self, Shell, Spawn};
 use crate::{AdmittedExecution, Result, Workbench};
@@ -283,7 +284,25 @@ fn running() -> std::sync::MutexGuard<'static, HashMap<String, Running>> {
     RUNNING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// The script a new worktree runs for `setup`. The Nexus default is `sh`, so on Windows (`windows`), where scripts run
+/// in `cmd`, it is skipped and the reason logged: the session starts as if there were none.
+fn runnable(setup: &LocalSetup, windows: bool) -> Option<&str> {
+    if windows && setup.is_default() {
+        eprintln!(
+            "nexus-workbench: the Nexus default setup is an sh script; skipped on Windows, where setup runs in cmd"
+        );
+        return None;
+    }
+    setup.script()
+}
+
 impl Workbench {
+    /// The setup a new worktree of the project runs: its saved script, else the Nexus default for a Gateway project's
+    /// own copy, else none ([`LocalSetup`]).
+    pub fn local_setup(&self, project_id: &str) -> Result<LocalSetup> {
+        self.store().local_setup(project_id)
+    }
+
     /// The project's setup script, if it has one.
     pub fn project_setup(&self, project_id: &str) -> Result<Option<String>> {
         self.store().project_setup(project_id)
@@ -307,7 +326,8 @@ impl Workbench {
         let Some(worktree) = summary.worktree.as_ref() else {
             return Ok(false);
         };
-        let Some(command) = self.store().project_setup(&summary.project_id)? else {
+        let setup = self.store().local_setup(&summary.project_id)?;
+        let Some(command) = runnable(&setup, cfg!(windows)).map(str::to_string) else {
             return Ok(false);
         };
         let update_activity = crate::UpdateActivity::begin(self)?;
@@ -426,6 +446,16 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_default_is_skipped_on_windows_but_a_saved_script_is_not() {
+        let default = LocalSetup::Default;
+        assert_eq!(runnable(&default, false), Some(crate::default_setup::LOCAL_SCRIPT));
+        assert_eq!(runnable(&default, true), None);
+        let saved = LocalSetup::Saved("npm ci".into());
+        assert_eq!(runnable(&saved, true), Some("npm ci"));
+        assert_eq!(runnable(&LocalSetup::None, false), None);
+    }
 
     fn sh(script: &str) -> Spawn {
         shell(script, &std::env::temp_dir(), &std::env::temp_dir(), &Shell::sh())

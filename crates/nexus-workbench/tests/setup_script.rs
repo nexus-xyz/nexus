@@ -234,6 +234,59 @@ async fn runs_the_setup_script_in_the_new_worktree_before_the_first_turn() {
 }
 
 #[tokio::test]
+async fn a_gateway_project_s_own_copy_runs_the_nexus_default_until_it_has_a_script() {
+    use nexus_workbench::default_setup::{LOCAL_SCRIPT, LocalSetup};
+    let b = bench("default");
+    // A plain project with no script runs nothing.
+    assert_eq!(b.workbench.local_setup(&b.project).ok(), Some(LocalSetup::None));
+    // The person put the folder in a Gateway project: it is that project's own copy.
+    b.workbench
+        .set_project_links(
+            "gw|org",
+            &[nexus_workbench::project_links::ProjectLink {
+                gateway_project_id: "shop".into(),
+                repo_key: String::new(),
+                local_project_id: b.project.clone(),
+                manual: true,
+                linked_at: 1,
+            }],
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(b.workbench.local_setup(&b.project).ok(), Some(LocalSetup::Default));
+    // An untracked .env in the folder: the worktree lacks it until the default copies it.
+    std::fs::write(b.root.join("repo/.env"), "TOKEN=1\n").unwrap_or_else(|e| panic!("{e}"));
+    let created = b
+        .workbench
+        .create_thread(new_thread(&b.project, "Go", true))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let worktree = created.worktree.clone().unwrap_or_else(|| panic!("a worktree"));
+    let events = wait_for(&b.workbench, &created.id, turn_ended).await;
+    assert_eq!(kinds(&events), ["setup", "user", "setupEnd", "turnStart", "turnEnd"]);
+    assert_eq!(setup_end(&events), Some((SetupStatus::Done, Some(0))));
+    let WbEvent::Setup { command, .. } = &events[0].event else {
+        panic!("not the setup")
+    };
+    assert_eq!(command, LOCAL_SCRIPT);
+    let copied = std::fs::read_to_string(Path::new(&worktree.path).join(".env")).unwrap_or_default();
+    assert_eq!(copied, "TOKEN=1\n");
+    // A saved script runs instead; clearing it brings the default back. The default itself is never saved.
+    b.workbench
+        .set_project_setup(&b.project, Some("true"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        b.workbench.local_setup(&b.project).ok(),
+        Some(LocalSetup::Saved("true".into()))
+    );
+    b.workbench
+        .set_project_setup(&b.project, None)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(b.workbench.project_setup(&b.project).ok(), Some(None));
+    assert_eq!(b.workbench.local_setup(&b.project).ok(), Some(LocalSetup::Default));
+    let _ = std::fs::remove_dir_all(&b.root);
+}
+
+#[tokio::test]
 async fn a_failed_setup_is_shown_and_the_agent_starts_anyway() {
     let b = bench("fail");
     b.workbench

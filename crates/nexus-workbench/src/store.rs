@@ -1123,6 +1123,18 @@ impl Store {
             .map_err(sql)
     }
 
+    /// The setup a new worktree of the project runs: its saved script, else the Nexus default when its folder is a
+    /// Gateway project's own copy (`project_links::own_copy`), else none.
+    pub fn local_setup(&self, id: &str) -> Result<crate::default_setup::LocalSetup> {
+        let saved = self.project_setup(id)?;
+        Ok(crate::default_setup::LocalSetup::of(saved, self.own_copy(id)?))
+    }
+
+    /// Whether the project's folder is a Gateway project's own copy here (`project_links::own_copy`).
+    pub fn own_copy(&self, id: &str) -> Result<bool> {
+        crate::project_links::own_copy(&self.db, id)
+    }
+
     /// Sets the project's setup script; None takes it away.
     pub fn set_project_setup(&self, id: &str, script: Option<&str>) -> Result<()> {
         match script {
