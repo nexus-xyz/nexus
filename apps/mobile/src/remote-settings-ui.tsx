@@ -11,10 +11,11 @@ import { ComposerPicker, composerControls } from "./composer-controls";
 import { CHROME_FONT_SCALE } from "./text-size";
 
 /** Labels stay readable in sheets; the compact composer always keeps a 44 pt touch target. */
-export function SettingsChip({ label, value, displayValue = value, leading, disabled, onPress }: { label: string; value: string; displayValue?: string; leading?: React.ReactNode; disabled?: boolean; onPress: () => void }) {
+/** A composer chip. `asks` draws it in the text colour: a choice still to make before sending. */
+export function SettingsChip({ label, value, displayValue = value, leading, asks, disabled, onPress }: { label: string; value: string; displayValue?: string; leading?: React.ReactNode; asks?: boolean; disabled?: boolean; onPress: () => void }) {
   const theme = useTheme();
   return <ComposerPicker onPress={() => { Keyboard.dismiss(); haptic("selection"); onPress(); }} disabled={disabled} label={`${label}: ${value}`} style={styles.chip}>
-    {leading}<Text numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_SCALE} style={[composerControls.pickerText, { color: theme.muted }]}>{displayValue}</Text><Icon name="chevron" size={12} color={theme.muted} />
+    {leading}<Text numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_SCALE} style={[composerControls.pickerText, { color: asks ? theme.foreground : theme.muted }]}>{displayValue}</Text><Icon name="chevron" size={12} color={theme.muted} />
   </ComposerPicker>;
 }
 

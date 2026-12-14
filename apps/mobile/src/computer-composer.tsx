@@ -140,8 +140,8 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
   const wordsArrive = useArrival(opening, OPENING.textAt, OPENING.text, OPENING.textRise);
   const dockArrives = useArrival(opening, OPENING.dockAt, OPENING.dock, OPENING.dockRise);
   useFocusOnOpen(input, state.loaded && !state.unreadable && !busy && picker === null && screenFocused, opening.playing ? OPENING.afterSplash + OPENING.total : undefined);
-  const payerKind = route?.payer ?? project?.payer?.kind;
-  const payerText = payerKind === "plan" ? "Plan" : payerKind === "apiKey" ? "API key" : payerKind === "gateway" ? "Nexus" : "Who pays";
+  const projectName = prefilling ? startProject : project?.name;
+  const modelName = selectedModel?.name ?? selection?.model ?? settings?.model ?? "Default model";
   return <ScreenKeyboardAvoidingView style={[styles.screen, { backgroundColor: theme.screen }]} behavior="padding">
     <NativeSessionHeader title="New session" origin={computer?.name ?? "Computer"} status={reachText} onSidebar={() => navigation.dispatch(DrawerActions.openDrawer())} onDetails={() => { Keyboard.dismiss(); chip("summary"); }} />
     <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
@@ -168,15 +168,19 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
         {pending.state === "uncertain" || session.now() >= pending.envelope.expiresAt ? <NoticeButton icon="close" label="Stop checking" muted onPress={dismiss} /> : null}
       </View> : null}
       <Composer theme={theme} focused={focused} box={lines > 1}>
-        <View style={styles.sourceRow}><View style={styles.destination}><RunOn computerId={computerId} draft={state.draft} disabled={busy} /></View><SettingsChip label="Project" value={prefilling ? (startProject ?? "Choose project") : (project?.name ?? "Choose project")} disabled={busy} onPress={() => chip("project")} /></View>
+        {/* Where it runs, read as a path: computer › project. */}
+        <View style={styles.sourceRow}>
+          <View style={styles.destination}><RunOn compact computerId={computerId} draft={state.draft} disabled={busy} /></View>
+          <Icon name="forward" size={10} color={theme.tertiary} />
+          <View style={styles.projectChip}><SettingsChip label="Project" value={projectName ?? "Choose project"} asks={!projectName} leading={<Icon name="repositories" size={14} color={projectName ? theme.muted : theme.foreground} />} disabled={busy} onPress={() => chip("project")} /></View>
+        </View>
         <TextInput ref={input} editable={state.loaded && !state.preparing && pending?.kind !== "startSession" && !state.created} value={state.draft} onChangeText={(value) => session.setDraft(value)} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
           onContentSizeChange={(event) => setLines(linesOf(event.nativeEvent.contentSize.height - INPUT_PAD))}
           multiline scrollEnabled textAlignVertical="top" placeholder={agent ? `Ask ${agent}…` : "Build anything"} placeholderTextColor={theme.muted} accessibilityLabel="Message for computer" style={[composerControls.input, { color: theme.foreground }]} />
         <View style={styles.toolbar}>
           <View style={styles.choices}>
-            <Pressable onPress={() => { haptic("tap"); Keyboard.dismiss(); chip("summary"); }} disabled={busy} style={composerControls.target} accessibilityRole="button" accessibilityLabel="Session settings" accessibilityState={{ disabled: busy }}><Icon name="more" size={18} color={theme.muted} /></Pressable>
-            <SettingsChip label="Model" value={selectedModel?.name ?? selection?.model ?? settings?.model ?? "Model"} leading={<ProviderMark model={selection?.model ?? settings?.model ?? "nexus"} size={14} />} disabled={busy} onPress={() => chip("model")} />
-            <SettingsChip label="Who pays" value={route?.label ?? project?.payer?.label ?? "Who pays"} displayValue={payerText} leading={<Icon name="members" size={14} color={theme.muted} />} disabled={busy} onPress={() => chip("payer")} />
+            {/* One way in to every setting: the model it names, then effort, who pays and branch in the sheet. */}
+            <SettingsChip label="Session settings" value={modelName} leading={<ProviderMark model={selection?.model ?? settings?.model ?? "nexus"} size={14} />} disabled={busy} onPress={() => chip("summary")} />
           </View>
           <ComposerSend theme={theme} onPress={() => { haptic("send"); void session.start(); }} disabled={disabled} loading={busy} label="Start session" />
         </View>
@@ -187,12 +191,12 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
       {picker !== "summary" && fromSummary ? <RemoteChoice icon="back" bare label="New session settings" onPress={() => setPicker("summary")} /> : null}
       {picker === "summary" ? <><SessionDetails title="New session" origin={computer?.name ?? "Computer"} project={project?.name} agent={settings ? agentName(settings.agent) : undefined} />
         {!awake ? <SettingsNote icon="offline">{unreachable}</SettingsNote> : null}
-        <RemoteChoice icon="repositories" label="Project" detail={project?.name ?? "Choose a saved project"} opens disabled={busy} onPress={() => step("project")} />
-        <RemoteChoice icon="branch" label="Branch" detail={state.baseBranch ?? "Project default"} opens disabled={busy || !project} onPress={chooseBranches} />
-        <RemoteDivider />
         <RemoteChoice leading={<ProviderMark model={selection?.model ?? settings?.model ?? "nexus"} size={17} />} label="Model" detail={selectedModel?.name ?? selection?.model ?? settings?.model ?? "Computer default"} opens disabled={busy} onPress={() => step("model")} />
         <RemoteChoice leading={<EffortMeter effort={kept ? null : selection?.effort ?? null} />} label="Reasoning effort" detail={kept ? COMPUTER_EFFORT : effortLabel(selection?.effort ?? null)} opens disabled={busy || (!selectedModel?.efforts.length && !blocked)} onPress={() => step("effort")} />
         <RemoteChoice icon={payerIcon(route?.payer ?? project?.payer?.kind)} label="Who pays" detail={route?.label ?? project?.payer?.label ?? "Computer default"} opens disabled={busy} onPress={() => step("payer")} />
+        <RemoteDivider />
+        <RemoteChoice icon="repositories" label="Project" detail={project?.name ?? "Choose a saved project"} opens disabled={busy} onPress={() => step("project")} />
+        <RemoteChoice icon="branch" label="Branch" detail={state.baseBranch ?? "Project default"} opens disabled={busy || !project} onPress={chooseBranches} />
         <RemoteDivider />
         <RemoteChoice icon="agents" label="Agent setup" detail="Check access and find desktop setup" opens onPress={() => { setPicker(null); router.push("/agents"); }} />
         {settings ? <SettingsNote icon="lock">{`Permissions: ${settings.permissionMode} · ${state.baseBranch || settings.workspace === "worktree" ? "Worktree" : "Project folder"}`}</SettingsNote> : null}
@@ -266,6 +270,6 @@ const styles = StyleSheet.create({
   description: { ...text.body, fontFamily: font.regular, textAlign: "center", marginVertical: 12 }, heading: { ...text.body, fontFamily: font.medium }, note: { ...text.secondary, fontFamily: font.regular, padding: 20, textAlign: "center" },
   toolbar: composerControls.toolbar,
   label: { ...text.secondary, fontFamily: font.medium, flexShrink: 1 },
-  sourceRow: { flexDirection: "row", alignItems: "center", paddingRight: 8 }, destination: { flex: 1, minWidth: 0 }, choices: composerControls.choices, status: { minHeight: 24, flexDirection: "row", alignItems: "flex-start", gap: 8, paddingHorizontal: 24, paddingVertical: 8 }, noticeIcon: { width: 16, height: 20, alignItems: "center", justifyContent: "center" }, notice: { ...text.secondary, fontFamily: font.regular, flex: 1 }, actions: { flexDirection: "row", gap: 8, paddingHorizontal: 24, paddingBottom: 8 }, action: { minHeight: 44, paddingHorizontal: 12, justifyContent: "center" },
+  sourceRow: { flexDirection: "row", alignItems: "center", gap: 4, paddingRight: 10 }, destination: { flexShrink: 1, minWidth: 0 }, projectChip: { flexShrink: 1, minWidth: 0 }, choices: composerControls.choices, status: { minHeight: 24, flexDirection: "row", alignItems: "flex-start", gap: 8, paddingHorizontal: 24, paddingVertical: 8 }, noticeIcon: { width: 16, height: 20, alignItems: "center", justifyContent: "center" }, notice: { ...text.secondary, fontFamily: font.regular, flex: 1 }, actions: { flexDirection: "row", gap: 8, paddingHorizontal: 24, paddingBottom: 8 }, action: { minHeight: 44, paddingHorizontal: 12, justifyContent: "center" },
   pill: { minHeight: 36, flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, borderRadius: 18 },
 });
