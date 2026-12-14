@@ -6089,6 +6089,7 @@ dependencies = [
  "log",
  "nexus-desktop-services",
  "nexus-resources",
+ "nexus-workbench",
 ]
 
 [[package]]
@@ -6549,6 +6550,7 @@ dependencies = [
 name = "nexus-resources"
 version = "0.1.0"
 dependencies = [
+ "nix 0.31.3",
  "serde",
  "serde_json",
 ]
