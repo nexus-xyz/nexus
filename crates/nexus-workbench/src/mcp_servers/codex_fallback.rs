@@ -7,6 +7,10 @@ use crate::process::Spawn;
 const UNCHECKED: &str = "Codex did not start. Nexus could not check native MCP settings after a launcher failure.";
 
 pub(crate) async fn check(spawn: &Spawn, skipped: &[String]) -> Result<(), String> {
+    check_in(spawn, skipped, Path::new("/")).await
+}
+
+async fn check_in(spawn: &Spawn, skipped: &[String], root: &Path) -> Result<(), String> {
     if skipped.is_empty() {
         return Ok(());
     }
@@ -26,17 +30,30 @@ pub(crate) async fn check(spawn: &Spawn, skipped: &[String]) -> Result<(), Strin
     })
     .ok_or(UNCHECKED)?;
     let cwd = spawn.cwd.clone();
+    let root = root.to_owned();
     for arg in overrides(&spawn.args) {
         let Some((key, _)) = arg.split_once('=') else { continue };
         if key.trim().trim_start_matches(['\"', '\'']).starts_with("mcp_servers") {
+            // Codex accepts bare strings. Only parse the value if the key can affect a skipped name.
+            let path = format!("{key}=true").parse::<toml::Table>().map_err(|_| UNCHECKED)?;
+            if let Some(servers) = path.get("mcp_servers").and_then(toml::Value::as_table)
+                && !skipped.iter().any(|name| servers.contains_key(name))
+            {
+                continue;
+            }
             check_table(&skipped, arg)?;
         }
     }
     tokio::task::spawn_blocking(move || {
         let cwd = cwd.canonicalize().map_err(|_| UNCHECKED)?;
+        #[cfg(unix)]
+        check_file(&skipped, &root.join("etc/codex/config.toml"))?;
         check_file(&skipped, &cwd.join(profile).join("config.toml"))?;
         for dir in cwd.ancestors() {
             check_file(&skipped, &dir.join(".codex/config.toml"))?;
+            if dir == root {
+                break;
+            }
         }
         Ok(())
     })
@@ -70,7 +87,12 @@ fn check_table(skipped: &[String], text: &str) -> Result<(), String> {
     let config = text.parse::<toml::Table>().map_err(|_| UNCHECKED)?;
     if let Some(servers) = config.get("mcp_servers") {
         let servers = servers.as_table().ok_or(UNCHECKED)?;
-        if let Some(name) = skipped.iter().find(|name| servers.contains_key(*name)) {
+        // A disabled definition only clears its own layer. Another layer can enable the same name.
+        if let Some(name) = skipped.iter().find(|name| {
+            servers
+                .get(*name)
+                .is_some_and(|entry| entry.get("enabled").and_then(toml::Value::as_bool) != Some(false))
+        }) {
             return Err(format!(
                 "Codex did not start. The MCP launcher is unavailable and a native server also uses the name {name}."
             ));
@@ -80,39 +102,5 @@ fn check_table(skipped: &[String], text: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn only_check_for_native_conflicts_when_a_server_was_skipped() {
-        let root = std::env::temp_dir().join(format!("codex-profile-{}", uuid::Uuid::new_v4()));
-        let project = root.join("project");
-        std::fs::create_dir_all(project.join(".codex")).unwrap();
-        let mut spawn = Spawn {
-            program: "fake".into(),
-            args: vec![],
-            cwd: project.clone(),
-            env: [("CODEX_HOME".into(), root.to_string_lossy().into_owned())].into(),
-        };
-        let skipped = ["db".into()];
-        check(&spawn, &skipped).await.expect("no native config");
-        for args in [
-            vec!["--config", "mcp_servers.db.command='fake'"],
-            vec!["-c", "mcp_servers.db.env_vars=[]"],
-            vec!["--config=mcp_servers.db.url='https://example.test'"],
-            vec!["-cmcp_servers={db={command='fake'}}"],
-        ] {
-            spawn.args = args.into_iter().map(String::from).collect();
-            assert!(check(&spawn, &skipped).await.is_err());
-            check(&spawn, &[]).await.expect("no skipped server");
-        }
-        spawn.args = vec!["-c".into(), "mcp_servers.other.command='fake'".into()];
-        check(&spawn, &skipped).await.expect("unrelated override");
-        let file = project.join(".codex/config.toml");
-        std::fs::write(&file, "[mcp_servers.db]\nurl='https://example.test'").unwrap();
-        assert!(check(&spawn, &skipped).await.is_err());
-        std::fs::write(&file, "[broken").unwrap();
-        assert_eq!(check(&spawn, &skipped).await.unwrap_err(), UNCHECKED);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-}
+#[path = "codex_fallback_tests.rs"]
+mod tests;
