@@ -18,7 +18,10 @@ async fn only_check_for_native_conflicts_when_a_server_was_skipped() {
     f.write("project/.codex", "[mcp_servers.db]\nurl='https://example.test'");
     assert!(f.check().await.is_err());
     f.write("project/.codex", "[broken");
-    assert_eq!(f.check().await.unwrap_err(), UNCHECKED);
+    assert_eq!(
+        f.check().await.expect_err("reject malformed project configuration"),
+        UNCHECKED
+    );
 }
 
 struct Fixture {
@@ -30,9 +33,9 @@ impl Fixture {
     fn new() -> Self {
         let root = std::env::temp_dir().join(format!("codex-layers-{}", uuid::Uuid::new_v4()));
         for path in ["etc/codex", "profile", "project/.codex"] {
-            std::fs::create_dir_all(root.join(path)).unwrap();
+            std::fs::create_dir_all(root.join(path)).expect("create the isolated configuration layer");
         }
-        let root = root.canonicalize().unwrap();
+        let root = root.canonicalize().expect("resolve the fixture root");
         let spawn = Spawn {
             program: "fake".into(),
             args: Vec::new(),
@@ -43,7 +46,7 @@ impl Fixture {
     }
 
     fn write(&self, dir: &str, config: &str) {
-        std::fs::write(self.root.join(dir).join("config.toml"), config).unwrap();
+        std::fs::write(self.root.join(dir).join("config.toml"), config).expect("write the Codex configuration fixture");
     }
 
     async fn check(&self) -> Result<(), String> {
@@ -53,7 +56,7 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.root).unwrap();
+        std::fs::remove_dir_all(&self.root).expect("remove the isolated Codex configuration");
     }
 }
 
@@ -62,11 +65,18 @@ impl Drop for Fixture {
 async fn active_system_server_conflicts_only_when_skipped() {
     let f = Fixture::new();
     f.write("etc/codex", "[mcp_servers.db]\ncommand='fake'");
-    check_in(&f.spawn, &[], &f.root).await.unwrap();
+    check_in(&f.spawn, &[], &f.root)
+        .await
+        .expect("skip the system check when no servers were omitted");
     assert!(f.check().await.is_err());
     f.write("etc/codex", "[broken");
-    check_in(&f.spawn, &[], &f.root).await.unwrap();
-    assert_eq!(f.check().await.unwrap_err(), UNCHECKED);
+    check_in(&f.spawn, &[], &f.root)
+        .await
+        .expect("ignore malformed system configuration when no servers were omitted");
+    assert_eq!(
+        f.check().await.expect_err("reject malformed system configuration"),
+        UNCHECKED
+    );
 }
 
 #[tokio::test]
@@ -118,7 +128,7 @@ async fn missing_relay_blocks_a_matching_native_server_only() {
         {"name":"remote","url":"https://example.test"},
         {"name":"off","command":"fake-off","enabled":false}
     ]))
-    .unwrap();
+    .expect("parse the mixed Settings server fixture");
     let session = crate::mcp_servers::SessionMcp::without_codex_relay(&servers);
     fixture.write("profile", "[mcp_servers.other]\ncommand='other'\n[mcp_servers.off]\ncommand='off'\n[mcp_servers.remote]\ncommand='remote'");
     check_in(&fixture.spawn, &session.left_out, &fixture.root)

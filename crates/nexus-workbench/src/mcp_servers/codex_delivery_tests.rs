@@ -5,7 +5,7 @@ fn duplicate_tokens() -> (Vec<McpServer>, Values) {
         {"name":"first","command":"fake-a","secrets":["TOKEN"]},
         {"name":"second","command":"fake-b","secrets":["TOKEN"]}
     ]))
-    .unwrap();
+    .expect("parse servers with duplicate token names");
     let values = Values::from([
         ("first".into(), BTreeMap::from([("TOKEN".into(), "fake-one".into())])),
         ("second".into(), BTreeMap::from([("TOKEN".into(), "fake-two".into())])),
@@ -105,16 +105,18 @@ fn subscription_codex_isolates_duplicate_tokens() {
 #[test]
 fn only_app_supplied_builtins_bypass_a_missing_grant() {
     let (mut servers, mut values) = duplicate_tokens();
-    let (mut nexus, mut own) = builtin(&servers, "launcher", "https://example.test", "fake-gateway").unwrap();
+    let (mut nexus, mut own) =
+        builtin(&servers, "launcher", "https://example.test", "fake-gateway").expect("add the built-in Nexus server");
     with_app_tools(&mut nexus, &mut own, "socket", "fake-app");
-    let (browser, browser_values) = browser(&servers, "launcher", "socket", "fake-browser").unwrap();
+    let (browser, browser_values) =
+        browser(&servers, "launcher", "socket", "fake-browser").expect("add the built-in browser server");
     values.extend(own);
     values.extend(browser_values);
     servers.insert(0, nexus);
     servers.push(browser);
     servers.push(
         serde_json::from_value(serde_json::json!({"name":"remote","url":"https://example.test","secrets":["Auth"]}))
-            .unwrap(),
+            .expect("parse the HTTP server fixture"),
     );
     values.insert("remote".into(), BTreeMap::from([("Auth".into(), "fake-http".into())]));
     let app = AppServers {
@@ -130,7 +132,7 @@ fn only_app_supplied_builtins_bypass_a_missing_grant() {
             );
             granted.then(|| ("socket".into(), "fake-launch".into()))
         })
-        .unwrap();
+        .expect("prepare Codex with app-provided servers");
         let env: BTreeMap<_, _> = result.env.into_iter().collect();
         assert_eq!(env[APP_TOKEN_VAR], "fake-app");
         assert_eq!(env[BROWSER_TOKEN_VAR], "fake-browser");
@@ -155,7 +157,7 @@ fn only_app_supplied_builtins_bypass_a_missing_grant() {
         AppServers::default(),
         |_| None,
     )
-    .unwrap();
+    .expect("report omitted Settings servers without a grant");
     assert_eq!(result.left_out, [BUILTIN, "first", "second", BROWSER]);
     assert_eq!(result.env, [(header_var(0, 0), "fake-http".into())]);
 }
@@ -172,7 +174,7 @@ fn absent_launcher_never_starts_settings_directly() {
         AppServers::default(),
         |_| panic!("no launcher"),
     )
-    .unwrap();
+    .expect("report omitted servers without a launcher");
     assert_eq!(result.left_out, ["first"]);
     assert!(result.env.is_empty());
     assert!(result.args.is_empty());
@@ -190,7 +192,7 @@ fn codex_replaces_inherited_grants_even_with_no_local_servers() {
             Default::default(),
             |_| grant.then(|| ("current-address".into(), "current-token".into())),
         )
-        .unwrap();
+        .expect("prepare the current Codex run");
         let mut env: std::collections::HashMap<String, String> = [
             LAUNCH_ADDRESS_VAR,
             LAUNCH_TOKEN_VAR,

@@ -126,12 +126,12 @@ async fn exercise(path: PathTaken) {
         } else {
             "other"
         };
-        std::fs::create_dir(root.join(".codex")).unwrap();
+        std::fs::create_dir(root.join(".codex")).expect("create the fake Codex profile");
         std::fs::write(
             root.join(".codex/config.toml"),
             format!("[mcp_servers.{name}]\ncommand = 'fake-native'\n"),
         )
-        .unwrap();
+        .expect("write the native server fixture");
         process::write_fake_script(
             &root.join("fake-agent"),
             r#"#!/bin/sh
