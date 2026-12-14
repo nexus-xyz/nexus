@@ -529,7 +529,11 @@ impl Workbench {
             }
             Slot::Dropped => return,
         };
-        let Err(error) = self.steer_notice(thread_id, &format_notice(exit)) else {
+        let Err(error) = self.deliver_notice(
+            thread_id,
+            &format_notice(exit),
+            crate::steered_notices::NoticeKind::Watch,
+        ) else {
             return;
         };
         terminals.watch_budget(|budget| budget.refund(thread_id, epoch));

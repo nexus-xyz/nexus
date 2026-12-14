@@ -14,7 +14,7 @@ The architecture check fails when `Workspace` grows.
 
 - **A settings or account page.** Add a file in `apps/desktop/src/pages/`, a `PageId` variant and a `mod` line in `apps/desktop/src/pages/mod.rs`.
   A page reads Gateway through its context, so it touches no shared file. Copy a small page, such as `apps/desktop/src/pages/audit.rs`.
-- **A side pane tool.** Add it in `apps/desktop/src/side/`, next to the browser, terminals, files and changes.
+- **A side pane tool.** Add it in `crates/nexus-desktop-side/src/`, next to the browser, terminals, files and changes.
 - **Feature state.** Follow "My feature needs state" in [apps/desktop/AGENTS.md](../../apps/desktop/AGENTS.md).
   State that changes often becomes its own `Entity` with typed events. `NoticeHost` (`apps/desktop/src/workspace/notice_host.rs`) is the example.
 - **Logic with no UI.** Sorting, labels, parsing and defaults go in a plain function with unit tests, not in `render`.

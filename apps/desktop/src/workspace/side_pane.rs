@@ -52,13 +52,13 @@ mod server_terminal;
 mod tab_motion;
 mod visibility;
 
+pub use crate::ui::actions::ToggleTerminal;
 pub(in crate::workspace) use fix_terminal::FixTerminal;
 
 actions!(
     workspace,
     [
         ToggleSidePane,
-        ToggleTerminal,
         MaximizeTerminal,
         ResetLayout,
         ToggleChatBrowser,

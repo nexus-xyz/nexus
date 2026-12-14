@@ -1034,6 +1034,7 @@ export type WbEvent =
   /** A run of the agent process began: its Nexus session, Claude's own session id, the model it resolved. */
   | { kind: "session"; nexusSessionId: string | null; nativeId: string | null; model: string | null; via: Via; resumed: boolean }
   | { kind: "turnStart"; turnId: string }
+  | { kind: "watchTurn"; turnId: string; chainAfter: number }
   | { kind: "text"; id: string; text: string; parent: string | null }
   | { kind: "thinking"; id: string; text: string; parent: string | null }
   /** A tool call. `parent` is the tool call of the sub-agent (Task) that made it, if any. */
@@ -1124,6 +1125,7 @@ export type WbEvent =
   | { kind: "queueMove"; seq: number; before: number | null }
   /** The person sent the queued message `seq` into the running turn ("Send now"): it no longer waits for a turn. */
   | { kind: "queueSteer"; seq: number }
+  | { kind: "queueNoticeHold"; seq: number; held: boolean }
   /**
    * The agent read the message `seq` (its `user` event): it said so as it took the message in (Claude Code's echo, a
    * Codex `userMessage` item). A message without one was not confirmed: an older log, or one the agent never got.

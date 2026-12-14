@@ -176,7 +176,7 @@ fn claude_gets_read_denies_merged_into_its_settings() {
         ..Plan::default()
     };
     let mut args = vec!["-p".to_string()];
-    with_claude_denies(&mut args, &plan, home);
+    with_claude_denies(&mut args, &plan, home, false);
     assert_eq!(args[1], "--settings");
     let settings: serde_json::Value = serde_json::from_str(&args[2]).expect("JSON");
     assert_eq!(
@@ -188,7 +188,7 @@ fn claude_gets_read_denies_merged_into_its_settings() {
         "--settings".to_string(),
         r#"{"fastMode":true,"permissions":{"deny":["Bash(rm:*)"]}}"#.to_string(),
     ];
-    with_claude_denies(&mut fast, &plan, home);
+    with_claude_denies(&mut fast, &plan, home, false);
     assert_eq!(fast.len(), 2, "one --settings, not two");
     let settings: serde_json::Value = serde_json::from_str(&fast[1]).expect("JSON");
     assert_eq!(settings["fastMode"], true);
@@ -197,9 +197,57 @@ fn claude_gets_read_denies_merged_into_its_settings() {
         serde_json::json!(["Bash(rm:*)", "Read(~/.nexus/**)", "Read(//opt/sealed/**)"])
     );
     // Again: nothing doubles.
-    with_claude_denies(&mut fast, &plan, home);
+    with_claude_denies(&mut fast, &plan, home, false);
     let again: serde_json::Value = serde_json::from_str(&fast[1]).expect("JSON");
     assert_eq!(again, settings);
+}
+
+/// Claude Code's own sandbox gets the same folders: closed ones (and files) in `denyRead`, open ones in `allowRead`.
+/// Only when it is the sandbox that holds them may no command leave it.
+#[test]
+fn claude_code_s_own_sandbox_gets_the_closed_folders() {
+    let home = Path::new("/home/a");
+    let plan = Plan {
+        closed: vec![home.join(".nexus"), PathBuf::from("/opt/sealed")],
+        open: vec![home.join(".nexus").join("pages")],
+        files: vec![PathBuf::from("/run/user/1/bus")],
+    };
+    let mut args = vec![
+        "--settings".to_string(),
+        r#"{"sandbox":{"filesystem":{"denyRead":["~/.aws"]}}}"#.to_string(),
+    ];
+    with_claude_denies(&mut args, &plan, home, false);
+    let settings: serde_json::Value = serde_json::from_str(&args[1]).expect("JSON");
+    assert_eq!(
+        settings["sandbox"]["filesystem"]["denyRead"],
+        serde_json::json!(["~/.aws", "~/.nexus", "/opt/sealed", "/run/user/1/bus"])
+    );
+    assert_eq!(
+        settings["sandbox"]["filesystem"]["allowRead"],
+        serde_json::json!(["~/.nexus/pages"])
+    );
+    assert!(settings["sandbox"].get("allowUnsandboxedCommands").is_none());
+    assert!(settings["sandbox"].get("enabled").is_none(), "never turned on by Nexus");
+
+    let mut own = vec!["-p".to_string()];
+    with_claude_denies(&mut own, &plan, home, true);
+    let settings: serde_json::Value = serde_json::from_str(&own[2]).expect("JSON");
+    assert_eq!(settings["sandbox"]["allowUnsandboxedCommands"], false);
+}
+
+#[test]
+fn claude_code_s_own_sandbox_is_on_as_its_highest_setting_says() {
+    let on = Some(serde_json::json!({"sandbox": {"enabled": true}}));
+    let off = Some(serde_json::json!({"sandbox": {"enabled": false}}));
+    let silent = Some(serde_json::json!({"model": "x"}));
+    assert!(!claude_sandbox_on(&[]));
+    assert!(!claude_sandbox_on(&[None, silent.clone()]));
+    assert!(claude_sandbox_on(&[on.clone(), silent.clone(), None]));
+    assert!(
+        !claude_sandbox_on(&[on.clone(), off.clone()]),
+        "a higher layer turns it off"
+    );
+    assert!(claude_sandbox_on(&[off, silent, on]), "managed, last, wins");
 }
 
 #[test]

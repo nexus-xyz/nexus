@@ -197,7 +197,15 @@ export function settingsNav({ desktop, managedGateway = false, serverPages, bill
               also: ["/settings/integrations", "/settings/slack"], keywords: ["connectors", "connections", "connected accounts", "oauth", "linear", "github", "slack", "jira", "notion", "agent writes"],
               ...(slack ? { fields: [SLACK_APP_FIELD] } : {}),
             }),
-        { ...entry("skills", "Skills", "skills", "Your skills, and the ones your organization shares.", "you", { keywords: ["skill md", "library", "slash", "promotions"] }), page: "/skills" },
+        {
+          ...entry("skills", "Skills", "skills", "Your skills, and the ones your organization shares.", "you", {
+            keywords: ["skill md", "library", "slash", "promotions"],
+            fields: [
+              { label: "Instructions", description: "What every cloud agent session Nexus starts for you reads first.", anchor: "instructions", keywords: ["claude.md", "agents.md", "system prompt", "personal instructions"] },
+            ],
+          }),
+          page: "/skills",
+        },
         ...(serverPages ? [entry("repositories", "Repositories", "repositories", "Repositories connected through the Nexus GitHub App.", "org", { also: ["/repositories", "/settings/github"], keywords: ["repo", "github", "gitlab", "indexing"] })] : []),
       ],
     },

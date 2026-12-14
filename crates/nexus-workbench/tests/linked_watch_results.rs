@@ -7,6 +7,9 @@
 
 mod support;
 
+#[path = "linked_watch_results/continuations.rs"]
+mod continuations;
+
 use std::path::Path;
 use std::time::Duration;
 

@@ -212,6 +212,12 @@ _version: 2
 "Delete project":
   es: "Eliminar proyecto"
   pt-BR: "Excluir projeto"
+"Delete project…":
+  es: "Eliminar proyecto…"
+  pt-BR: "Excluir projeto…"
+"Only a project admin can delete it.":
+  es: "Solo un administrador del proyecto puede eliminarlo."
+  pt-BR: "Só um administrador do projeto pode excluí-lo."
 "Delete this project?":
   es: "¿Eliminar este proyecto?"
   pt-BR: "Excluir este projeto?"

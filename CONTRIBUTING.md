@@ -9,6 +9,12 @@ By taking part you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 - Anyone may open a pull request. You do not need to be a member of Nexus or to ask first.
 - Only members of Nexus (the [nexus-xyz](https://github.com/nexus-xyz) organization on GitHub) merge them.
   A member reviews your pull request, and a member merges it once it is approved and its checks pass.
+- When the reviews and required checks pass, a member adds the pull request to the queue for `main`.
+  Select **Merge when ready** on GitHub. The queue runs the required checks on the pull request with `main`
+  and the pull requests ahead of it. If they pass, the queue squash-merges the pull request.
+  If they fail, the pull request leaves the queue.
+- The `main` ruleset lets designated maintainers and integrations bypass the queue on a pull request.
+  A bypass omits the queue's check run on the combined changes. Use the queue for normal merges.
 
 ## Before you start
 
@@ -157,7 +163,7 @@ By contributing, you agree that your contribution is licensed under the [MIT lic
 4. Update the docs if behavior changes.
 5. Open a pull request and fill in the template. Say what changed, why, and how you tested it.
 6. A member of Nexus reviews it. Answer comments by pushing more commits to the same branch.
-7. When it is approved and the checks pass, a member of Nexus squash-merges it.
+7. When it is approved and the required checks pass, a member of Nexus adds it to the merge queue.
 
 ## What to expect
 

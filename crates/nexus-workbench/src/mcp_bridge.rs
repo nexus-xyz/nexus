@@ -15,8 +15,8 @@ use crate::output_media::ARTIFACTS_DIR;
 
 use crate::app_tools::{PULL_WATCH_TOOL_NAMES, SECRET_TOOL_NAME, pull_watch_tool_definitions, secret_tool_definition};
 use crate::mcp_servers::{
-    AGENT_LINK_TOOLS, APP_ADDRESS_VAR, APP_LINKS_VAR, APP_TOKEN_VAR, BROWSER_ADDRESS_VAR, BROWSER_ARG,
-    BROWSER_TOKEN_VAR, BROWSER_WAIT, PULL_REQUEST_TOOLS, REPLY_WAIT, SECRET_TOOLS, SECRET_WAIT,
+    APP_ADDRESS_VAR, APP_TOKEN_VAR, BROWSER_ADDRESS_VAR, BROWSER_ARG, BROWSER_TOKEN_VAR, BROWSER_WAIT,
+    PULL_REQUEST_TOOLS, REPLY_WAIT, SECRET_TOOLS, SECRET_WAIT,
 };
 
 /// The app's socket and the run's credential for it, from the built-in server's environment
@@ -197,37 +197,6 @@ pub fn relay_to_app(address: &SocketAddr, token: &str, message: &Value) -> Value
     crate::app_socket::relayed(message, crate::app_socket::relay(address, &request, wait))
 }
 
-/// The built-in server's link maker when it runs on the agent's tools key ([`APP_LINKS_VAR`], set with the app's
-/// socket): the socket's owner makes the session's connector link with its own key and answers only the link
-/// (`nexus_client::mcp::SessionLink::made_by_app`). `None` otherwise: the server makes it with its own key, as before.
-pub fn app_link_maker() -> Option<Box<nexus_client::agent_routes::AppLinkMaker>> {
-    std::env::var(APP_LINKS_VAR).ok().filter(|set| set == "1")?;
-    let (address, token) = app_socket_env()?;
-    Some(Box::new(move |label: &str| link_from_app(&address, &token, label)))
-}
-
-/// Asks the app's socket for the session's connector link labelled `label`: its `{ id, token }`, or why not.
-pub fn link_from_app(address: &SocketAddr, token: &str, label: &str) -> nexus_client::Result<Value> {
-    let failed = |text: String| nexus_client::Error::from(nexus_client::Transport::Other(text));
-    let message = json!({"jsonrpc": "2.0", "id": 1, "method": "make", "params": {"label": label}});
-    let request = json!({"token": token, "tools": AGENT_LINK_TOOLS, "message": message});
-    let reply = crate::app_socket::relay(address, &request, REPLY_WAIT).map_err(|error| {
-        failed(format!(
-            "Nexus for desktop made no connector link: {error}. Is the app still open?"
-        ))
-    })?;
-    let reply: Value = serde_json::from_str(reply.trim()).map_err(|error| failed(error.to_string()))?;
-    match reply.get("result") {
-        Some(link) => Ok(link.clone()),
-        None => Err(failed(
-            reply["error"]["message"]
-                .as_str()
-                .unwrap_or("Nexus for desktop made no connector link.")
-                .to_string(),
-        )),
-    }
-}
-
 /// The built-in server's loop (`nexus_client::mcp::serve`'s): one JSON-RPC message a line in, its answer a line out,
 /// each routed by [`route`]. A line that is not JSON gets a parse error.
 pub fn serve_lines(
@@ -378,33 +347,5 @@ mod tests {
             json!({"type": "integer", "nullable": true})
         );
         assert_eq!(body["name"], json!({"type": "string"}));
-    }
-
-    /// The ask goes with the run's credential and [`AGENT_LINK_TOOLS`], and its answer is the link or the app's reason.
-    #[test]
-    fn a_link_from_the_app_is_the_sockets_answer() {
-        use std::io::{BufRead, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let address = listener.local_addr().expect("address");
-        let app = std::thread::spawn(move || {
-            for reply in [
-                json!({"jsonrpc": "2.0", "id": 1, "result": {"id": "agl_1", "token": "nxo_1"}}),
-                json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32001, "message": "invalid"}}),
-            ] {
-                let (stream, _) = listener.accept().expect("accept");
-                let mut line = String::new();
-                BufReader::new(&stream).read_line(&mut line).expect("request");
-                let request: Value = serde_json::from_str(&line).expect("json");
-                assert_eq!(request["token"], "app_tok");
-                assert_eq!(request["tools"], AGENT_LINK_TOOLS);
-                assert_eq!(request["message"]["params"]["label"], "Nexus session in app");
-                writeln!(&stream, "{reply}").expect("reply");
-            }
-        });
-        let link = link_from_app(&address, "app_tok", "Nexus session in app").expect("the link");
-        assert_eq!(link, json!({"id": "agl_1", "token": "nxo_1"}));
-        let refused = link_from_app(&address, "app_tok", "Nexus session in app").expect_err("refused");
-        assert!(refused.to_string().contains("invalid"), "{refused}");
-        app.join().expect("fake app");
     }
 }

@@ -244,6 +244,13 @@ const COMPUTER_SECTIONS: &[SettingsSection] = &[
 ];
 const SUBSCRIPTIONS_SECTIONS: &[SettingsSection] = &[S::Page(PageId::Agents)];
 const INTEGRATIONS_SECTIONS: &[SettingsSection] = &[S::Page(PageId::Connectors), S::Page(PageId::Mcp)];
+/// Skills, and the instructions every cloud agent session gets: what Nexus gives an agent besides tools. Bring your
+/// setup imports both, and MCP servers, from Claude Code, Cursor and Codex.
+const SKILLS_SECTIONS: &[SettingsSection] = &[
+    S::Page(PageId::Skills),
+    S::Page(PageId::Instructions),
+    S::Page(PageId::ImportSetup),
+];
 
 impl Dest {
     /// Every destination, in the nav's order.
@@ -601,7 +608,7 @@ impl Dest {
             Dest::Design => &[S::Page(PageId::DesignSystems)],
             Dest::Billing => &[S::Page(PageId::Billing)],
             Dest::Usage | Dest::Budgets => &[S::Page(PageId::Usage)],
-            Dest::Skills => &[S::Page(PageId::Skills)],
+            Dest::Skills => SKILLS_SECTIONS,
             Dest::Assistant => &[S::Assistant],
             Dest::Developer | Dest::Slack => &[],
         }
@@ -1066,6 +1073,30 @@ impl Dest {
                     "mcp-servers",
                     &["model context protocol", "tools"],
                     S::Page(PageId::Mcp),
+                ),
+            ],
+            Dest::Skills => vec![
+                field(
+                    "Instructions",
+                    "What every cloud agent session Nexus starts for you reads first.",
+                    "instructions",
+                    &["claude.md", "agents.md", "system prompt", "personal instructions"],
+                    S::Page(PageId::Instructions),
+                ),
+                field(
+                    "Bring your setup",
+                    "Import skills, instructions and MCP servers from Claude Code, Cursor and Codex.",
+                    "import-setup",
+                    &[
+                        "import",
+                        "claude code",
+                        "cursor",
+                        "codex",
+                        "migrate",
+                        "switch",
+                        "cursorrules",
+                    ],
+                    S::Page(PageId::ImportSetup),
                 ),
             ],
             Dest::General => {
@@ -1636,6 +1667,7 @@ mod tests {
         "commit-co-author",
         "watch-notice-limit",
         "minimal-composer",
+        "import-setup",
     ];
 
     #[test]

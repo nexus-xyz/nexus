@@ -84,6 +84,9 @@ pub fn menu_item_hover(style: StyleRefinement, palette: Palette) -> StyleRefinem
     style.bg(palette.menu_hover)
 }
 
+/// The opacity of a part that is drawn but unavailable, as other unavailable controls in the app.
+pub const UNAVAILABLE: f32 = 0.4;
+
 pub fn menu_label(label: &'static str, palette: Palette) -> impl IntoElement {
     div()
         .px(px(10.))
@@ -167,4 +170,45 @@ fn menu_row_content(
         .when(picked, |row| {
             row.child(Icon::new(Lucide::Check).size(px(14.)).text_color(palette.foreground))
         })
+}
+
+/// A menu, above everything, from its button: its bottom 8px over the button's top.
+pub fn menu_layer(menu: AnyElement, anchor: Anchor) -> impl IntoElement {
+    let corner = div().absolute().top_0();
+    let corner = if anchor == Anchor::BottomRight {
+        corner.right_0()
+    } else {
+        corner.left_0()
+    };
+    corner.child(
+        deferred(
+            anchored()
+                .anchor(anchor)
+                .offset(point(px(0.), px(-8.)))
+                .snap_to_window_with_margin(px(12.))
+                .child(menu),
+        )
+        .with_priority(1),
+    )
+}
+
+/// A hairline between a menu's groups. Moved from the app's Code dock (`workspace/code_dock.rs`).
+pub fn menu_divider(palette: Palette) -> Div {
+    div().mx(px(6.)).my(px(4.)).h(px(1.)).bg(palette.border)
+}
+
+/// A 16px fade into the menu's fill at the foot of a scrolling list, so a row the edge cuts reads as "more below"
+/// rather than as clipped.
+pub fn bottom_fade(color: Hsla) -> impl IntoElement {
+    div()
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .right_0()
+        .h(px(16.))
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(color.opacity(0.), 0.),
+            linear_color_stop(color, 1.),
+        ))
 }

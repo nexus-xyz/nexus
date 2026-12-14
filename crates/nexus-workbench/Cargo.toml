@@ -82,6 +82,8 @@ sha2 = "=0.11.1"
 # Scheduled sessions' times on chosen weekdays, in this computer's time zone (src/schedules/when.rs). The version and
 # features the app's lockfile already has.
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+# This computer's IANA time zone, for a schedule moved to a bot's `time` trigger (`schedules::to_bots`).
+iana-time-zone = "=0.1.65"
 
 [build-dependencies]
 serde_json = "=1.0.157"

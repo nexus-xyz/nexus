@@ -13,6 +13,7 @@ mod first_token;
 mod frame_cost;
 mod frame_demand;
 mod incremental;
+mod queued_rewrite;
 mod receipts;
 mod redraw;
 mod settled_rows;

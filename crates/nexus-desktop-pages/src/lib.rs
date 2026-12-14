@@ -82,6 +82,11 @@ pub mod download;
 mod gateways;
 mod general;
 mod hooks;
+mod import_setup;
+pub mod import_setup_install;
+mod import_setup_install_view;
+mod import_setup_view;
+pub(crate) mod instructions;
 mod keep_awake;
 pub mod local_providers;
 mod local_sessions;
@@ -112,7 +117,7 @@ mod usage_export;
 mod worktrees;
 
 pub use agents::connect_on_open;
-pub use cloud::GITHUB_ANCHOR as CLOUD_GITHUB_ANCHOR;
+pub use cloud::{CloudAccountSaved, GITHUB_ANCHOR as CLOUD_GITHUB_ANCHOR};
 pub use connectors::{authorize_url, oauth_request, row_anchor, usable_accounts};
 #[cfg_attr(test, allow(unused_imports))] // The workspace calls it outside tests.
 pub use devices::register_this_computer;
@@ -316,6 +321,8 @@ impl PageExt for PageId {
             PageId::Connectors | PageId::ConnectorRules => connectors::NATIVE,
             PageId::Mcp => mcp::NATIVE,
             PageId::Skills => skills::NATIVE,
+            PageId::Instructions => instructions::NATIVE,
+            PageId::ImportSetup => import_setup::NATIVE,
             PageId::Gateways => gateways::NATIVE,
             PageId::Worktrees => worktrees::NATIVE,
             PageId::Subsessions => true,
@@ -404,6 +411,14 @@ impl PageExt for PageId {
             Self::Skills => Builder::account_with_locked(
                 |_, ctx, window, cx| skills::build(ctx, window, cx),
                 |_, _, cx| Some(skills::build_locked(cx)),
+            ),
+            Self::Instructions => Builder::account_with_locked(
+                |_, ctx, window, cx| instructions::build(ctx, window, cx),
+                |_, _, cx| Some(instructions::build_locked(cx)),
+            ),
+            Self::ImportSetup => Builder::account_with_locked(
+                |_, ctx, window, cx| import_setup::build(ctx, window, cx),
+                |_, _, cx| Some(import_setup::build_locked(cx)),
             ),
             Self::Gateways => Device(|_, ctx, window, cx| gateways::build(ctx, window, cx)),
             Self::Worktrees => Mixed(|_, device, account, window, cx| worktrees::build(device, account, window, cx)),
