@@ -79,3 +79,63 @@ fn subsessions_tell_the_sampler_their_parent(cx: &mut TestAppContext) {
         assert_eq!(parents.get("a1").map(String::as_str), Some("a"));
     });
 }
+
+/// The window's host reads its `Workspace`, and the `Workspace` builds the page in its own update: the page's first
+/// reads must wait, or the app panics ("cannot read Workspace while it is already being updated") on opening it.
+#[gpui_kit::test]
+fn a_host_mid_update_is_read_only_once_it_is_done(cx: &mut TestAppContext) {
+    use std::collections::HashMap;
+
+    use gpui_kit::{App, Window};
+    use nexus_workbench::cleanup::Listed;
+    use nexus_workbench::idle_hold::Hold;
+
+    use crate::disk_scan::Roots;
+    use crate::host::{Reply, ResourcesHost, SessionRow};
+
+    struct Owner(Rc<FakeHost>);
+
+    /// A host that, like the window's, reads the entity that opens the page.
+    struct Behind(Entity<Owner>);
+
+    impl ResourcesHost for Behind {
+        fn sessions(&self, cx: &App) -> Vec<SessionRow> {
+            self.0.read(cx).0.sessions(cx)
+        }
+        fn roots(&self, cx: &App) -> Roots {
+            self.0.read(cx).0.roots(cx)
+        }
+        fn worktrees(&self, cx: &App) -> Reply<Vec<Listed>> {
+            self.0.read(cx).0.worktrees(cx)
+        }
+        fn idle_holds(&self, cx: &App) -> Reply<HashMap<String, Hold>> {
+            self.0.read(cx).0.idle_holds(cx)
+        }
+        fn stop(&self, _: &str, _: &mut App) {}
+        fn archive(&self, _: &str, _: &mut Window, _: &mut App) {}
+        fn remove_worktree(&self, listed: Listed, cx: &mut App) -> Reply<()> {
+            self.0.read(cx).0.clone().remove_worktree(listed, cx)
+        }
+        fn clear_output(&self, path: String, cx: &mut App) -> Reply<u64> {
+            self.0.read(cx).0.clone().clear_output(path, cx)
+        }
+        fn stop_process(&self, id: String, pid: u32, cx: &mut App) -> Reply<()> {
+            self.0.read(cx).0.clone().stop_process(id, pid, cx)
+        }
+        fn open_session(&self, _: &str, _: &mut Window, _: &mut App) {}
+        fn show_in_files(&self, _: &str, _: &mut App) {}
+        fn open_worktree_settings(&self, _: &mut Window, _: &mut App) {}
+        fn close(&self, _: &mut Window, _: &mut App) {}
+    }
+
+    let fake = FakeHost::with(vec![session("a", true, true, true)]);
+    let owner = cx.new(|_| Owner(fake));
+    let page = owner.update(cx, |_, cx| {
+        let host = Rc::new(Behind(cx.entity()));
+        let sampling = cx.new(|_| Sampling::idle());
+        let disk = cx.new(|_| DiskScan::new());
+        cx.new(|cx| ResourcesPage::with(host, Tab::Sessions, sampling, disk, cx))
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |page, _| assert_eq!(page.session_count(), 1));
+}
