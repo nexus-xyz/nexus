@@ -1,5 +1,5 @@
 //! Input shared across the dock's action and session-start cards.
-use gpui_kit::{KeyDownEvent, KeyUpEvent, Window};
+use gpui_kit::{KeyDownEvent, KeyUpEvent, Keystroke, Window};
 use nexus_workbench::session_choice::{ChoiceKey, Preference, shortcut};
 use std::{cell::Cell, rc::Rc};
 
@@ -46,14 +46,14 @@ impl CardInput {
     }
 
     // Observe physical keys before the composer or a menu handles them. Modifiers may change mid-press.
-    pub(super) fn press(&mut self, event: &KeyDownEvent) {
-        let down = match event.keystroke.key.as_str() {
+    pub(super) fn press(&mut self, keystroke: &Keystroke) {
+        let down = match keystroke.key.as_str() {
             "enter" => &mut self.keys.enter,
             "escape" => &mut self.keys.escape,
             _ => return,
         };
         let repeated = std::mem::replace(down, true);
-        self.keys.fresh = !event.is_held && (!repeated || self.repeat != Repeat::UntilRelease);
+        self.keys.fresh = !repeated || self.repeat != Repeat::UntilRelease;
     }
 
     pub(super) fn release(&mut self, event: &KeyUpEvent) {
@@ -75,7 +75,7 @@ impl CardInput {
             ..Default::default()
         })?;
         cx.stop_propagation();
-        std::mem::take(&mut self.keys.fresh).then_some(choice)
+        (std::mem::take(&mut self.keys.fresh) && !event.is_held).then_some(choice)
     }
 }
 

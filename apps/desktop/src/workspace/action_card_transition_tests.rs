@@ -341,3 +341,75 @@ fn a_returning_card_needs_presentation_and_a_fresh_press(cx: &mut TestAppContext
         vec![json!({"threadId":"lead","requestId":"r_1","approve":false})]
     );
 }
+
+fn consumed_composer_binding(cx: &mut TestAppContext, key: &'static str, repeat: &str) {
+    let answers = with_runner(cx, false, |workspace, cx, sent| {
+        let request = workspace.update(cx, |workspace, _| {
+            workspace.projects[0].sessions[0].action_requests.pop().unwrap()
+        });
+        draw(cx);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.composer.text.update(cx, |input, cx| {
+                input.set_value("/mod", window, cx);
+                input.focus(window, cx);
+            })
+        });
+        draw(cx);
+        let consumed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let _observer = cx.update(|_, cx| {
+            let consumed = consumed.clone();
+            cx.observe_keystrokes(move |event, _, _| {
+                if event.keystroke.key == key && event.action.is_some() {
+                    consumed.set(true);
+                }
+            })
+        });
+        cx.simulate_keystrokes(key);
+        assert!(consumed.get(), "the slash picker handled the {key} binding");
+        workspace.update(cx, |workspace, _| {
+            workspace.projects[0].sessions[0].action_requests.push(request)
+        });
+        draw(cx);
+        cx.simulate_keystrokes(repeat);
+        cx.run_until_parked();
+        assert!(sent().is_empty(), "repeat sent {:?}", sent());
+        cx.simulate_event(KeyUpEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+        });
+        cx.simulate_keystrokes(repeat);
+        cx.run_until_parked();
+    });
+    assert_eq!(
+        answers,
+        vec![json!({"threadId":"lead","requestId":"r_1","approve":key=="enter"})]
+    );
+}
+
+#[gpui_kit::test]
+fn consumed_composer_binding_escape(cx: &mut TestAppContext) {
+    consumed_composer_binding(cx, "escape", "escape");
+}
+
+#[gpui_kit::test]
+fn consumed_composer_binding_enter(cx: &mut TestAppContext) {
+    consumed_composer_binding(cx, "enter", "ctrl-enter");
+}
+
+#[gpui_kit::test]
+fn another_windows_enter_does_not_block_a_fresh_answer(cx: &mut TestAppContext) {
+    struct Other;
+    impl Render for Other {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+    let answers = with_card(cx, |_, cx| {
+        let other = cx.cx.add_window(|_, _| Other);
+        cx.cx.simulate_keystrokes(other.into(), "enter");
+        fresh_down(cx);
+    });
+    assert_eq!(
+        answers,
+        vec![json!({"threadId":"lead","requestId":"r_1","approve":true})]
+    );
+}

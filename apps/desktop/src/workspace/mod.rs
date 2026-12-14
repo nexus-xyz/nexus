@@ -1009,7 +1009,13 @@ impl Workspace {
         let this = cx.entity().downgrade();
         subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
             nexus_desktop_core::signals::input(&usage::window_key(window));
-            let _ = this.update(cx, |this, cx| this.on_keystroke(&event.keystroke, window, cx));
+            let _ = this.update(cx, |this, cx| {
+                // A binding can consume the press before the workspace receives key-down.
+                if this.window_handle.window_id() == window.window_handle().window_id() {
+                    this.code_state.card_input.press(&event.keystroke);
+                }
+                this.on_keystroke(&event.keystroke, window, cx);
+            });
         }));
         let events_task = Self::listen(events, window, cx);
         // A later launch, with or without prompt links (`links.rs`).
@@ -3300,7 +3306,6 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_side_tool_6))
             .on_action(cx.listener(Self::on_side_tool_7))
             .map(|root| self.session_key_actions(root, cx))
-            .capture_key_down(cx.listener(|this, event, _, _| this.code_state.card_input.press(event)))
             .capture_key_up(cx.listener(|this, event, _, _| this.code_state.card_input.release(event)))
             .on_key_down(cx.listener(Self::on_command_key))
             .on_action(cx.listener(|this, _: &GoBack, window, cx| {
