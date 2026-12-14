@@ -1,5 +1,5 @@
 //! Name checks catch common setup mistakes. They cannot constrain an arbitrary executable.
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(super) fn hidden(c: char) -> bool {
     c.is_control()
@@ -75,11 +75,41 @@ pub(super) fn environment(key: &str) -> bool {
         )
 }
 
+#[cfg(any(windows, test))]
+fn device_component(component: &str) -> bool {
+    let stem = component
+        .split(['.', ':'])
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
+    ) || ["COM", "LPT"].iter().any(|prefix| {
+        stem.strip_prefix(prefix).is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    })
+}
+
 pub(super) fn command(path: &Path) -> Result<(), &'static str> {
     #[cfg(windows)]
     if !matches!(path.components().next(), Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
     {
         return Err("Use an absolute command on a local drive.");
+    }
+    #[cfg(windows)]
+    for part in path.components() {
+        if let std::path::Component::Normal(name) = part {
+            let name = name.to_string_lossy();
+            if device_component(&name) || name.ends_with([' ', '.']) || name.contains(':') {
+                return Err("Use a local command without Windows device names or alternate streams.");
+            }
+        }
     }
     let raw = path.to_str().ok_or("Use a UTF-8 command path.")?;
     if !path.is_absolute()
@@ -127,6 +157,46 @@ fn check_program(path: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
+pub(super) fn resolve(path: &Path) -> Result<PathBuf, &'static str> {
+    let error = "Cannot resolve command.";
+    // Reject existing junctions before descending. This cannot prevent concurrent replacement
+    // or detect mapped network drives. Windows launch still needs a local volume check.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        let mut prefix = PathBuf::new();
+        for part in path.components() {
+            prefix.push(part);
+            if matches!(part, std::path::Component::Normal(_))
+                && prefix.symlink_metadata().map_err(|_| error)?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            {
+                return Err("Choose a command without Windows reparse points.");
+            }
+        }
+    }
+    path.canonicalize().map_err(|_| error)
+}
+
+// Android's access check uses real credentials. Only use it if they match effective credentials.
+#[cfg(any(target_os = "android", all(unix, test)))]
+fn same_credentials(
+    real: (nix::unistd::Uid, nix::unistd::Gid),
+    effective: (nix::unistd::Uid, nix::unistd::Gid),
+) -> bool {
+    real == effective
+}
+
+#[cfg(all(unix, test))]
+#[test]
+fn android_access_requires_matching_credentials() {
+    use nix::unistd::{Gid, Uid};
+    let real = (Uid::from_raw(1000), Gid::from_raw(1000));
+    assert!(same_credentials(real, real));
+    assert!(!same_credentials(real, (Uid::from_raw(1001), real.1)));
+    assert!(!same_credentials(real, (real.0, Gid::from_raw(1001))));
+}
+
 pub(super) fn executable(resolved: &Path) -> Result<(), &'static str> {
     let error = "Select an existing executable command.";
     #[cfg(windows)]
@@ -147,8 +217,33 @@ pub(super) fn executable(resolved: &Path) -> Result<(), &'static str> {
         #[cfg(not(target_os = "android"))]
         let flags = AtFlags::AT_EACCESS;
         #[cfg(target_os = "android")]
-        let flags = AtFlags::empty();
+        let flags = {
+            use nix::unistd::{Gid, Uid};
+            if !same_credentials((Uid::current(), Gid::current()), (Uid::effective(), Gid::effective())) {
+                return Err(error);
+            }
+            AtFlags::empty()
+        };
         faccessat(AT_FDCWD, resolved, AccessFlags::X_OK, flags).map_err(|_| error)?;
     }
     Ok(())
+}
+
+#[test]
+fn rejects_windows_device_stems_before_extensions() {
+    for name in [
+        "NUL.exe",
+        "nul .EXE",
+        "PrN...",
+        "AUX",
+        "con.txt",
+        "Com1.exe",
+        "LPT².bin",
+        "NUL:stream",
+    ] {
+        assert!(device_component(name));
+    }
+    for name in ["null.exe", "console.exe", "company.exe", "lpt10"] {
+        assert!(!device_component(name));
+    }
 }

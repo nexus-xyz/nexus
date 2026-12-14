@@ -213,9 +213,9 @@ mod unix {
             value["nexusTools"] = json!({"enabled":enabled,"groups":["terminal","app"]});
             let profile = Profile::parse(&value.to_string()).expect("valid import");
             let local = LocalProfile::new(profile, BTreeMap::new()).expect("no environment");
-            let reviewed = local.review().expect("review");
             let id = ProfileId::generate();
             registry.insert(id, owner, local).expect("insert");
+            let reviewed = registry.review(id, owner).expect("review");
             assert!(registry.authorized(id, owner).is_none());
             registry.approve(id, owner, reviewed).expect("approve");
             let launch = registry.authorized(id, owner).expect("approved");
@@ -235,9 +235,10 @@ mod unix {
         let mut registry = Profiles::new(owner).expect("registry");
         let id = ProfileId::generate();
         let local = f.local("agent", "--acp", "a", &[]);
-        let stale = f.local("agent", "--acp", "before", &[]).review().expect("old review");
-        let reviewed = local.review().expect("review");
+
         registry.insert(id, owner, local).expect("insert");
+        let reviewed = registry.review(id, owner).expect("review");
+        let stale = registry.review(id, owner).expect("second dialog");
         registry.approve(id, owner, reviewed).expect("approve");
         assert!(registry.approve(id, owner, stale).is_err());
         assert!(registry.authorized(id, owner).is_some());
@@ -259,9 +260,13 @@ mod unix {
         let mut registry = Profiles::new(owner).expect("registry");
         let id = ProfileId::generate();
         let mut local = f.local("agent", "--acp", "a", &[]);
-        let reviewed = local.review().expect("review");
+        registry
+            .insert(id, owner, f.local("agent", "--acp", "a", &[]))
+            .expect("insert");
+        let reviewed = registry.review(id, owner).expect("review");
         local.profile.0.nexus_tools.enabled = false;
-        registry.insert(id, owner, local).expect("insert");
+        assert!(reviewed.declaration() != &local.declaration().expect("changed declaration"));
+        registry.edit(id, owner, local).expect("edit");
         assert!(registry.approve(id, owner, reviewed).is_err());
         assert!(registry.authorized(id, owner).is_none());
     }
@@ -275,7 +280,7 @@ mod unix {
         let f = Fixture::new();
         let path = f.0.join("agent");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o601)).expect("set other execute only");
-        assert!(f.local("agent", "--acp", "a", &[]).review().is_err());
+        assert!(policy::executable(&path).is_err());
     }
 
     #[test]
@@ -293,14 +298,14 @@ mod unix {
             f.local("agent", "one argument", "b", &[]),
             f.local("agent", "one argument", "a", &["terminal"]),
         ] {
-            let stale = original().review().expect("review executable");
-            registry
-                .approve(id, owner, original().review().expect("review executable"))
-                .expect("review executable");
+            assert!(original().declaration().expect("original") != replacement.declaration().expect("replacement"));
+            let handle = registry.review(id, owner).expect("review");
+            registry.approve(id, owner, handle).expect("approve");
             let launch = registry.authorized(id, owner).expect("approved profile");
             assert_eq!(launch.args, ["one argument"]);
             assert_eq!(launch.environment["MODE"], "a");
             assert!(launch.tools.is_empty());
+            let stale = registry.review(id, owner).expect("open dialog");
             registry.edit(id, owner, replacement).expect("edit profile");
             assert!(registry.authorized(id, owner).is_none());
             assert!(registry.approve(id, owner, stale).is_err());
@@ -316,25 +321,21 @@ mod unix {
                 ..owner
             },
         ] {
-            registry
-                .approve(id, owner, original().review().expect("review executable"))
-                .expect("review executable");
+            let handle = registry.review(id, owner).expect("review");
+            registry.approve(id, owner, handle).expect("approve");
             assert!(registry.get(id, wrong).is_none());
             assert!(registry.insert(ProfileId::generate(), wrong, original()).is_err());
             assert!(registry.edit(id, wrong, original()).is_err());
-            assert!(
-                registry
-                    .approve(id, wrong, original().review().expect("review"))
-                    .is_err()
-            );
+            assert!(registry.review(id, wrong).is_err());
+            let handle = registry.review(id, owner).expect("owner review");
+            assert!(registry.approve(id, wrong, handle).is_err());
             assert!(registry.revoke(id, wrong).is_err());
             assert!(registry.remove(id, wrong).is_err());
             assert!(registry.authorized(id, wrong).is_none());
             assert!(registry.authorized(id, owner).is_some());
         }
-        registry
-            .approve(id, owner, original().review().expect("review executable"))
-            .expect("review executable");
+        let handle = registry.review(id, owner).expect("review");
+        registry.approve(id, owner, handle).expect("approve");
         registry.revoke(id, owner).expect("revoke");
         assert!(registry.authorized(id, owner).is_none());
     }
@@ -359,13 +360,58 @@ mod unix {
         registry.edit(id, owner, renamed).expect("edit profile");
         let entry = registry.get(id, owner).expect("registered profile");
         assert_eq!(entry.profile().name(), "Renamed");
-        assert_eq!(entry.review().expect("review executable").resolved, f.0.join("agent"));
+        assert_eq!(
+            registry
+                .review(id, owner)
+                .expect("review executable")
+                .declaration()
+                .resolved,
+            f.0.join("agent")
+        );
         assert_ne!(
-            entry.review().expect("review executable").resolved,
+            registry
+                .review(id, owner)
+                .expect("review executable")
+                .declaration()
+                .resolved,
             shadow.0.join("agent")
         );
         fs::set_permissions(f.0.join("agent"), fs::Permissions::from_mode(0o600)).expect("set fixture permissions");
-        assert!(entry.review().is_err());
+        assert!(registry.review(id, owner).is_err());
+    }
+
+    #[test]
+    fn review_is_bound_to_registry_profile_and_revision() {
+        let f = Fixture::new();
+        let local = || f.local("agent", "--acp", "a", &[]);
+        let owner = scope();
+        let mut registry = Profiles::new(owner).expect("registry");
+        let id = ProfileId::generate();
+        let other = ProfileId::generate();
+        registry.insert(id, owner, local()).expect("insert");
+        registry.insert(other, owner, local()).expect("identical profile");
+        let review = registry.review(id, owner).expect("review");
+        assert!(registry.approve(other, owner, review).is_err());
+        for scope in [owner, scope()] {
+            let mut second = Profiles::new(scope).expect("second registry");
+            second.insert(id, scope, local()).expect("same id");
+            let review = registry.review(id, owner).expect("review");
+            assert!(second.approve(id, scope, review).is_err());
+            assert!(second.authorized(id, scope).is_none());
+        }
+        let review = registry.review(id, owner).expect("review");
+        registry.edit(id, owner, local()).expect("identical edit");
+        assert!(registry.approve(id, owner, review).is_err());
+        let review = registry.review(id, owner).expect("review");
+        registry.remove(id, owner).expect("remove");
+        registry.insert(id, owner, local()).expect("restore");
+        assert!(registry.approve(id, owner, review).is_err());
+        let review = registry.review(id, owner).expect("review");
+        registry.approve(id, owner, review).expect("approve");
+        let review = registry.review(id, owner).expect("review");
+        registry.revoke(id, owner).expect("revoke");
+        assert!(registry.approve(id, owner, review).is_err());
+        assert!(registry.authorized(id, owner).is_none());
     }
 
     #[test]
@@ -373,19 +419,25 @@ mod unix {
         let f = Fixture::new();
         let link = f.0.join("link");
         let local = f.local("link", "--acp", "a", &["app"]);
-        assert!(local.review().is_err());
-        symlink("bash", &link).expect("create link");
-        assert!(local.review().is_err());
-        fs::remove_file(&link).expect("unlink fixture");
-        symlink("agent", &link).expect("create link");
-        let reviewed = local.review().expect("review executable");
-        assert_eq!(reviewed.resolved, f.0.join("agent"));
-        assert!(reviewed.tools.contains(&ToolGroup::App));
         let id = ProfileId::generate();
-
         let owner = scope();
         let mut registry = Profiles::new(owner).expect("registry");
-        registry.insert(id, owner, local).expect("unique profile");
+        registry.insert(id, owner, local).expect("insert");
+        assert!(registry.review(id, owner).is_err());
+        symlink("bash", &link).expect("create link");
+        assert!(registry.review(id, owner).is_err());
+        fs::remove_file(&link).expect("unlink fixture");
+        symlink("agent", &link).expect("create link");
+        let reviewed = registry.review(id, owner).expect("review");
+        fs::remove_file(&link).expect("unlink fixture");
+        symlink("other", &link).expect("retarget");
+        registry.review(id, owner).expect("observe change");
+        fs::remove_file(&link).expect("unlink fixture");
+        symlink("agent", &link).expect("restore");
+        assert!(registry.approve(id, owner, reviewed).is_err());
+        let reviewed = registry.review(id, owner).expect("review again");
+        assert_eq!(reviewed.declaration().resolved, f.0.join("agent"));
+        assert!(reviewed.declaration().tools.contains(&ToolGroup::App));
         registry.approve(id, owner, reviewed).expect("approve reviewed profile");
         for target in ["other", "agent"] {
             fs::remove_file(&link).expect("unlink fixture");
@@ -460,6 +512,8 @@ fn only_local_drive_commands_reach_resolution() {
         r"\\?\UNC\server\share\agent.exe",
         r"//?/C:/agent.exe",
         r"C:agent.exe",
+        r"C:\bin\NuL.exe",
+        r"C:\aux .bin\agent.exe",
     ] {
         assert!(policy::command(Path::new(path)).is_err());
     }
