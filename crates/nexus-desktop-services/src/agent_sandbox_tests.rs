@@ -173,3 +173,12 @@ fn a_restricted_command_cannot_read_a_closed_folder() {
     // The person's own processes still read it.
     assert_eq!(std::fs::read_to_string(tree.secret()).expect("read"), "closed words");
 }
+
+#[cfg(unix)]
+#[test]
+fn the_plan_excludes_local_service_credentials() {
+    let plan = plan().expect("sandbox plan");
+    let data = crate::paths::data_dir().expect("test data directory");
+    assert!(plan.files.contains(&data.join("token")));
+    assert!(plan.files.contains(&data.join("outside-access.json")));
+}

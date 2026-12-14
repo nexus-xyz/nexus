@@ -42,13 +42,20 @@ pub fn sealed_dir() -> Option<PathBuf> {
 pub fn plan() -> Option<Plan> {
     let home = home()?;
     let env = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-    Some(policy::plan(
+    let mut plan = policy::plan(
         Os::this(),
         &home,
         &env,
         sealed_dir().as_deref(),
         cfg!(target_os = "linux") && nexus_desktop_core::secrets::linux_keyring_on(),
-    ))
+    );
+    if cfg!(unix)
+        && let Some(data) = crate::paths::data_dir()
+    {
+        plan.files
+            .extend(["token", "outside-access.json"].map(|name| data.join(name)));
+    }
+    Some(plan)
 }
 
 /// Logs `message` once per process for each `key`.
