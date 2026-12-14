@@ -13,53 +13,24 @@
 //! - Cancel (Esc, ✕ on the head or the row): the message and the queue go on as they were.
 //! - The message left the queue another way (sent now, taken back, from another device): the edit stays as the
 //!   session's draft, in front of the parked one, with a note.
+//!
+//! Its rules are `nexus_desktop_models::queued_edit`, its drawing `nexus_desktop_ui::queued_edit`.
 
-use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use serde_json::json;
 
 use super::attached_files::SentFile;
 use super::drafts::ParkedDraft;
 use super::queue_hold::QueueHold;
-use super::runs::Runs;
-use super::{View, Workspace, code_dock, message_editor};
-use crate::attachments::{self, Draft};
+use super::{View, Workspace, message_editor};
+use crate::attachments::Draft;
 use crate::code::Block;
 use crate::i18n::tr;
+pub(super) use crate::models::queued_edit::{Before, LEFT_QUEUE, can_save, changed, edit_key};
 use crate::palette::Palette;
-
-/// How far the other queued rows fade while one is rewritten: still readable, plainly at rest.
-pub(super) const RESTING_OPACITY: f32 = 0.5;
-
-/// The composer's note when the message left the queue while it was being rewritten.
-pub(super) const LEFT_QUEUE: &str = "That message already left the queue. Your edit is still here as a new message.";
-
-/// A queued message being rewritten in the composer. While it lives, the queue holds.
-pub(super) struct QueuedEdit {
-    hold: QueueHold,
-    /// The message as the edit found it, to tell an unchanged Save.
-    before: Before,
-    /// The person's draft, kept here when the place has no drafts store to park it in.
-    stashed: Option<ParkedDraft>,
-    /// A Save with files or images is on its way.
-    saving: bool,
-}
-
-impl QueuedEdit {
-    pub(super) fn seq(&self) -> i64 {
-        self.hold.seq()
-    }
-}
-
-/// A queued message's words and the names of its files.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Before {
-    pub text: String,
-    pub files: Vec<String>,
-}
+pub(super) use crate::ui::queued_edit::{RESTING_OPACITY, edit_head, editing_row, hold_note, save_pill};
+pub(super) use nexus_desktop_code_view::queued_edit::QueuedEdit;
+pub(super) use nexus_desktop_composer::parked_draft::carried;
 
 /// How the edit ends.
 enum Outcome {
@@ -69,118 +40,6 @@ enum Outcome {
     Save(String),
     /// A `wb_queue_edit` with files or images already rewrote it and let the queue go.
     Saved,
-}
-
-/// The edit's own draft key: apart from the session's, and kept in memory only (`draft-`, `drafts/model.rs`).
-pub(super) fn edit_key(thread: &str, seq: i64) -> String {
-    format!("draft-queued-edit:{thread}:{seq}")
-}
-
-/// Whether a Save changes the message: other words, other files, or an image added.
-pub(super) fn changed(before: &Before, text: &str, files: &[String], images: usize) -> bool {
-    images > 0 || before.text.trim() != text.trim() || before.files != files
-}
-
-/// Whether Save can go: words or an attachment to keep, no attach still being read, no Save under way.
-pub(super) fn can_save(text: &str, attachments: usize, attaching: usize, saving: bool) -> bool {
-    !saving && attaching == 0 && (!text.trim().is_empty() || attachments > 0)
-}
-
-/// The draft the edit shows when the message left the queue: the edit first, then the person's own words and files.
-pub(super) fn carried(edit: ParkedDraft, mine: ParkedDraft) -> ParkedDraft {
-    let text = match (edit.text.trim(), mine.text.trim()) {
-        (_, "") => edit.text,
-        ("", _) => mine.text,
-        _ => format!("{}\n\n{}", edit.text, mine.text),
-    };
-    let mut images = edit.images;
-    images.extend(mine.images);
-    let mut files = edit.files;
-    files.extend(mine.files);
-    ParkedDraft {
-        text,
-        images,
-        files,
-        problem: None,
-    }
-}
-
-/// The row of the message being rewritten: an "Editing" tag and where the edit is. Its ✕ follows.
-pub(super) fn editing_row(id: impl Into<ElementId>, classic: bool, palette: Palette) -> Stateful<Div> {
-    h_flex()
-        .id(id)
-        .debug_selector(|| "queued-editing-row".into())
-        .w_full()
-        .h(px(32.))
-        .px(px(4.))
-        .gap(px(8.))
-        .rounded(px(8.))
-        .bg(palette.hover)
-        .border_1()
-        .border_color(palette.border)
-        .text_size(px(13.5))
-        .text_color(palette.faint)
-        .child(
-            h_flex()
-                .flex_none()
-                .h(px(20.))
-                .px(px(8.))
-                .gap(px(4.))
-                .rounded_full()
-                .border_1()
-                .border_color(palette.border)
-                .text_size(px(11.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(palette.foreground)
-                .child(Icon::new(Lucide::Pencil).size(px(11.)).text_color(palette.muted))
-                .child(tr("Editing")),
-        )
-        .child(div().flex_1().min_w(px(0.)).truncate().child(if classic {
-            tr("Editing below")
-        } else {
-            tr("Editing in the composer")
-        }))
-}
-
-/// Under the tray's rows while one is rewritten: the queue waits.
-pub(super) fn hold_note(palette: Palette) -> AnyElement {
-    h_flex()
-        .px(px(6.))
-        .pt(px(2.))
-        .pb(px(4.))
-        .gap(px(6.))
-        .text_size(px(12.))
-        .text_color(palette.muted)
-        .child(Icon::new(Lucide::Pause).size(px(12.)).text_color(palette.faint))
-        .child(tr("The queue waits while you edit"))
-        .into_any_element()
-}
-
-/// A key's name in a hairline cap ("Esc").
-fn keycap(key: &'static str, palette: Palette) -> Div {
-    div()
-        .flex_none()
-        .px(px(5.))
-        .rounded(px(4.))
-        .border_1()
-        .border_color(palette.border)
-        .text_size(px(11.))
-        .text_color(palette.muted)
-        .child(key)
-}
-
-/// Rewrite queued message `seq` with `text` and what the edit attached: files uploaded as a sent message's are
-/// (`message_editor::upload_files`), then one `wb_queue_edit` that also lets the queue go.
-pub(super) async fn save_with(runs: Runs, thread: String, seq: i64, text: String, draft: Draft) -> Result<(), String> {
-    let images = attachments::session_images(&draft);
-    let files = message_editor::upload_files(&runs, &thread, &draft).await?;
-    runs.call(
-        "wb_queue_edit",
-        json!({"threadId": thread, "seq": seq, "text": text, "images": images, "files": files}),
-    )
-    .await
-    .unwrap_or_else(|_| Err("The rewrite's answer was lost. Read the queue before you try again.".into()))
-    .map(drop)
 }
 
 impl Workspace {
@@ -307,7 +166,7 @@ impl Workspace {
         self.composer.set_note(None, cx);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let saved = save_with(runs, thread.clone(), seq, text, draft).await;
+            let saved = message_editor::save_with(runs, thread.clone(), seq, text, draft).await;
             let landed = this.update_in(cx, |this, window, cx| {
                 if !this.rewrites(&thread, seq) {
                     return;
@@ -458,91 +317,6 @@ impl Workspace {
         )
     }
 }
-
-/// The head of a composer that holds a queued message's rewrite: what the box holds, and how to leave it. `id` names
-/// the head (`{id}-head`) and its ✕ (`{id}-close`). `classic`: the box has no tray to say the queue waits.
-pub(super) fn edit_head(
-    id: &'static str,
-    classic: bool,
-    palette: Palette,
-    close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let head: SharedString = format!("{id}-head").into();
-    let selector = head.clone();
-    h_flex()
-        .id(ElementId::Name(head))
-        .debug_selector(move || selector.to_string())
-        .w_full()
-        .pt(px(8.))
-        .pl(px(14.))
-        .pr(px(8.))
-        .gap(px(8.))
-        .text_size(px(12.))
-        .text_color(palette.faint)
-        .child(
-            h_flex()
-                .flex_none()
-                .gap(px(6.))
-                .text_color(palette.muted)
-                .font_weight(FontWeight::MEDIUM)
-                .child(Icon::new(Lucide::Pencil).size(px(13.)).text_color(palette.muted))
-                .child(tr("Editing a queued message")),
-        )
-        .when(classic, |head| head.child(tr("· the queue waits")))
-        .child(div().flex_1())
-        .child(keycap("Esc", palette))
-        .child(tr("to cancel"))
-        .child(
-            code_dock::icon_button(SharedString::from(format!("{id}-close")), Lucide::X, palette)
-                .tooltip(|window, cx| Tooltip::new(tr("Cancel the edit")).build(window, cx))
-                .on_click(close),
-        )
-        .into_any_element()
-}
-
-/// Save, filled: the one primary of a box that holds a queued message's rewrite. `id` is also its debug selector.
-pub(super) fn save_pill(
-    id: &'static str,
-    enabled: bool,
-    saving: bool,
-    palette: Palette,
-    save: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    h_flex()
-        .id(id)
-        .debug_selector(move || id.into())
-        .h(px(28.))
-        .ml(px(4.))
-        .pl(px(10.))
-        .pr(px(12.))
-        .gap(px(6.))
-        .flex_none()
-        .rounded_full()
-        .bg(palette.primary)
-        .text_color(palette.primary_foreground)
-        .text_size(px(13.))
-        .font_weight(FontWeight::MEDIUM)
-        .when(!enabled, |button| button.opacity(0.4))
-        .when(enabled, |button| {
-            button
-                .cursor_pointer()
-                .hover(|style| style.opacity(0.88))
-                .active(|style| style.opacity(0.72))
-        })
-        .tooltip(|window, cx| Tooltip::new(tr("Save the edit (Enter)")).build(window, cx))
-        .child(
-            Icon::new(Lucide::Check)
-                .size(px(14.))
-                .text_color(palette.primary_foreground),
-        )
-        .child(if saving { tr("Saving…") } else { tr("Save") })
-        .on_click(save)
-        .into_any_element()
-}
-
-#[cfg(test)]
-#[path = "queued_edit_tests.rs"]
-mod tests;
 
 #[cfg(test)]
 #[path = "queued_edit_view_tests.rs"]

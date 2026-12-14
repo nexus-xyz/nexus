@@ -206,6 +206,17 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
    - `nexus-desktop-side` (`crates/nexus-desktop-side`): done. Changes, Files, Terminal and Browser. `main.rs` names
      it `crate::side`. The shell hands the browser its window finder at start (`browser::agent::install`). Test
      helpers the app's tests use sit behind its `test-support` feature.
+   - `nexus-desktop-composer` (`crates/nexus-desktop-composer`): done. The prompt box's state, view and cached
+     drawing, its menus, and the transcript pieces the session view and the side chat share (tool rows, entries,
+     status marks). The app draws the box's contents through a hook (`Workspace::render_composer`).
+   - `nexus-desktop-side-chat` (`crates/nexus-desktop-side-chat`): done. The side chat beside a Code session. Its
+     window is its host (`host::SideHost`). The app keeps the window's side in `workspace/side_chat`: opening,
+     binding, creation, retention, dictation and budget. The fake Workbench (`fakes`) and a few test reads sit behind
+     its `test-support` feature.
+   - `nexus-desktop-sidebar` (`crates/nexus-desktop-sidebar`): done. The sidebar's view and state (`view::Sidebar`),
+     its rows, and the rules for its lists, drags, folds, find field and edge cue. Its window is its host
+     (`host::SidebarHost`). The app draws the panel from the window's data and keeps the window's side of each action
+     in `workspace/sidebar*.rs`.
 5. The binary keeps `main`, the windows, the tray and the thin `Workspace` shell.
 
 How each move ships:

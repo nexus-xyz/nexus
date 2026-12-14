@@ -13,7 +13,8 @@ use gpui_kit::*;
 use crate::palette::Palette;
 /// The buttons and their parts live in the ui crate; these paths keep them where they were.
 pub use nexus_desktop_ui::buttons::{
-    CONTROL_HEIGHT, PRESSED, button, button_base, focusable, ghost_button, lift, primary_button, thumb,
+    CONTROL_HEIGHT, PRESSED, button, button_base, focusable, ghost_button, lift, permission_button, permission_footer,
+    primary_button, thumb,
 };
 
 /// The content width for reading and simple settings forms, excluding gutters.
@@ -304,62 +305,6 @@ pub fn card_focusable(control: Stateful<Div>, palette: Palette) -> Stateful<Div>
     })
 }
 
-/// Permission actions share one size and outline; only the affirmative action gets the primary fill.
-pub fn permission_button(
-    id: impl Into<ElementId>,
-    text: &'static str,
-    primary: bool,
-    enabled: bool,
-    palette: Palette,
-) -> Stateful<Div> {
-    button_base(id, text)
-        .h(px(32.))
-        .border_1()
-        .border_color(if primary { palette.primary } else { palette.border })
-        .bg(if primary { palette.primary } else { palette.background })
-        .text_color(if primary {
-            palette.primary_foreground
-        } else {
-            palette.foreground
-        })
-        .when(primary, |button| button.px(px(14.)))
-        .map(|button| {
-            if enabled {
-                focusable(button, palette)
-                    .hover(move |style| {
-                        if primary {
-                            style.opacity(0.88)
-                        } else {
-                            style.bg(palette.hover)
-                        }
-                    })
-                    .active(|style| style.opacity(0.72))
-            } else {
-                button.cursor_default().opacity(0.5)
-            }
-        })
-}
-
-/// Keep the action group together. The scope note wraps above it in a narrow pane.
-pub fn permission_footer(note: &'static str, actions: Div, palette: Palette) -> Div {
-    h_flex()
-        .w_full()
-        .flex_wrap()
-        .gap(px(12.))
-        .pt(px(12.))
-        .border_t_1()
-        .border_color(palette.border)
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(160.))
-                .text_size(px(12.))
-                .text_color(palette.muted)
-                .child(note),
-        )
-        .child(actions.flex_none().ml_auto())
-}
-
 /// A button that removes something: red text. Ask twice before acting (`confirm` names the second press).
 pub fn danger_button(id: impl Into<ElementId>, text: impl Into<SharedString>, palette: Palette) -> Stateful<Div> {
     button(id, text, palette).text_color(palette.destructive)
@@ -432,18 +377,8 @@ pub fn tabs(palette: Palette) -> Div {
         .bg(palette.hover)
 }
 
-/// A small rounded tag: a role, a status.
-pub fn badge(text: impl Into<SharedString>, palette: Palette) -> Div {
-    div()
-        .flex_none()
-        .px(px(6.))
-        .py(px(1.))
-        .rounded(px(crate::tokens::radius::CONTROL))
-        .bg(palette.hover)
-        .text_size(px(11.))
-        .text_color(palette.muted)
-        .child(text.into())
-}
+/// A small rounded tag (`nexus_desktop_ui::badge`), at its old path.
+pub use nexus_desktop_ui::badge::badge;
 
 /// The app's one on/off switch, in Apple's proportions (a 51 by 31 track around a 27px knob, scaled to 33 by 20).
 /// On is the inversion the primary button uses: a `strong` track (near white in dark, near black in light) with a
