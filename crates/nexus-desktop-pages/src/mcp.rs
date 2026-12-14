@@ -230,11 +230,31 @@ fn with_server(servers: &[McpServer], index: Option<usize>, server: McpServer) -
     servers
 }
 
-/// The list in the settings, checked first as the Nexus app checks it.
-fn apply(settings: &mut Settings, servers: Vec<McpServer>) -> Result<(), String> {
-    nexus_desktop_mcp::mcp::check(&servers)?;
-    settings.mcp_servers = servers;
-    Ok(())
+/// Only unchanged reserved rows can remain, and each save must remove at least one conflict.
+fn apply(settings: &mut Settings, servers: Vec<McpServer>) -> Result<Vec<McpServer>, String> {
+    use nexus_workbench::mcp_servers::CustomName;
+
+    let mut conflicts: Vec<_> = settings
+        .mcp_servers
+        .iter()
+        .filter(|s| CustomName::reserved(&s.name))
+        .collect();
+    let mut valid = Vec::new();
+    for server in &servers {
+        if CustomName::reserved(&server.name)
+            && let Some(index) = conflicts.iter().position(|old| *old == server)
+        {
+            conflicts.swap_remove(index);
+        } else {
+            valid.push(server.clone());
+        }
+    }
+    if conflicts.is_empty() {
+        nexus_desktop_mcp::mcp::check(&servers)?;
+    } else {
+        nexus_desktop_mcp::mcp::check(&valid)?;
+    }
+    Ok(std::mem::replace(&mut settings.mcp_servers, servers))
 }
 
 /// Save the list and the values typed now (the Nexus app's `wb_mcp_servers_set`): checked, then the keychain entry,
@@ -243,19 +263,41 @@ fn write(servers: Vec<McpServer>, given: Values) -> Result<Vec<Row>, String> {
     if !crate::desktop_settings::writable() {
         return Err(crate::desktop_settings::READ_ONLY.into());
     }
-    nexus_desktop_mcp::mcp::check(&servers)?;
-    let vault = crate::keychain::vault();
-    let saved = nexus_desktop_services::mcp::saved_values();
-    let kept = nexus_desktop_mcp::mcp::merge(&servers, &saved, &given);
+    let (settings, kept) =
+        crate::desktop_settings::update(|settings| save(settings, servers, &given, &crate::keychain::vault()))?;
+    Ok(rows(settings.mcp_servers, &kept))
+}
+
+fn save(
+    settings: &mut Settings,
+    servers: Vec<McpServer>,
+    given: &Values,
+    vault: &nexus_desktop_core::secrets::Vault,
+) -> Result<Values, String> {
+    // The settings lock covers validation, vault access and the file write.
+    let previous = apply(settings, servers)?;
+    for name in given.keys() {
+        nexus_workbench::mcp_servers::CustomName::parse(name)?;
+    }
+    let saved: Values = vault
+        .try_get(VAULT_ACCOUNT)?
+        .map(|text| serde_json::from_str(&text).map_err(|_| "Could not read the saved MCP credentials."))
+        .transpose()?
+        .unwrap_or_default();
+    // Only previously declared keys at the exact persisted name can survive a save.
+    let existing = nexus_desktop_mcp::mcp::merge(&previous, &saved, &Values::new());
+    let kept = nexus_desktop_mcp::mcp::merge(&settings.mcp_servers, &existing, given);
     if kept != saved {
         if kept.is_empty() {
             vault.delete(VAULT_ACCOUNT)?;
         } else {
-            vault.set(VAULT_ACCOUNT, &serde_json::to_string(&kept).unwrap_or_default())?;
+            vault.set(
+                VAULT_ACCOUNT,
+                &serde_json::to_string(&kept).map_err(|_| "Could not encode MCP credentials.")?,
+            )?;
         }
     }
-    let (settings, ()) = crate::desktop_settings::update(|settings| apply(settings, servers))?;
-    Ok(rows(settings.mcp_servers, &kept))
+    Ok(kept)
 }
 
 /// Save `servers` as the whole list, keeping every saved value (Bring your setup, `import_setup.rs`).
@@ -1003,3 +1045,7 @@ mod tests {
         assert!(nexus_desktop_core::settings::load(file.path()).mcp_servers.is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "mcp_recovery_tests.rs"]
+mod recovery_tests;

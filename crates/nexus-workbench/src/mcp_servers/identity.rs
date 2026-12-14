@@ -22,16 +22,19 @@ impl<'a> CustomName<'a> {
                 "“{name}” can't be a server's name: use letters, digits, - and _."
             ));
         }
+        if Self::reserved(name) {
+            return Err(format!("Nexus reserves {name} for its tools. Choose another name."));
+        }
+        Ok(Self(name))
+    }
+
+    pub fn reserved(name: &str) -> bool {
         let lower = name.to_ascii_lowercase();
-        if [BUILTIN, orchestra::SERVER, BROWSER].iter().any(|id| {
+        [BUILTIN, orchestra::SERVER, BROWSER].iter().any(|id| {
             lower
                 .strip_prefix(id)
                 .is_some_and(|suffix| suffix.is_empty() || suffix == "_" || suffix.starts_with("__"))
         }) || (lower.starts_with(BUILTIN) && ACTION_PREFIXES.contains(&lower))
-        {
-            return Err(format!("Nexus reserves {name} for its tools. Choose another name."));
-        }
-        Ok(Self(name))
     }
 
     pub fn as_str(&self) -> &'a str {
