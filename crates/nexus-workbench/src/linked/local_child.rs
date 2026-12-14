@@ -213,7 +213,7 @@ fn child_identity(session: &LocalSession) -> Result<(SessionAgent, Via), String>
 
 enum Claim {
     Run(SessionAgent, Via),
-    RejectStart,
+    Reject,
 }
 
 impl Workbench {
@@ -248,7 +248,7 @@ impl Workbench {
                 return Pass::Offered;
             }
             let id = queued.session.id.clone();
-            let identity = match self.checked_child_identity(&queued, &scope) {
+            let identity = match self.checked_child_identity(&queued.session, &scope) {
                 Ok(identity) => identity,
                 Err(error) => {
                     log(format_args!("{error}"));
@@ -256,6 +256,12 @@ impl Workbench {
                     continue;
                 }
             };
+            if matches!(identity, Claim::Reject) {
+                refused.insert(id.clone());
+                if queued.inputs.is_empty() {
+                    continue;
+                }
+            }
             match self
                 .local_child(gateway.as_ref(), &computer, queued, identity, &scope)
                 .await
@@ -271,33 +277,30 @@ impl Workbench {
         Pass::Offered
     }
 
-    fn checked_child_identity(&self, queued: &Queued, scope: &str) -> Result<Claim, String> {
-        let session = &queued.session;
+    fn checked_child_identity(&self, session: &LocalSession, scope: &str) -> Result<Claim, String> {
         let mapped = self.store().thread_of_local_child(&session.id)?;
         let thread = match &mapped {
             Some(id) => id.clone(),
             None => crate::creation_thread_id(&thread_request_id(&session.id))?,
         };
-        if let Some(saved) = self.reader().thread(&thread)? {
-            if saved.scope != scope {
-                return Err(NOT_MINE.into());
+        use crate::store::ChildIdentity;
+        let saved = self.reader().child_identity(&thread, scope)?;
+        match saved {
+            ChildIdentity::Foreign => return Err(NOT_MINE.into()),
+            ChildIdentity::Unknown => return Ok(Claim::Reject),
+            ChildIdentity::Missing if mapped.is_some() => return Ok(Claim::Reject),
+            ChildIdentity::Missing | ChildIdentity::Known(..) => {}
+        }
+        let Ok((agent, via)) = child_identity(session) else {
+            return Ok(Claim::Reject);
+        };
+        if let ChildIdentity::Known(saved_agent, saved_via) = saved {
+            if session.agent.is_some() && saved_agent != agent || session.payer.is_some() && saved_via != via {
+                return Ok(Claim::Reject);
             }
-            let (agent, via) = child_identity(session)?;
-            if session.agent.is_some() && saved.summary.agent != agent
-                || session.payer.is_some() && saved.summary.via != via
-            {
-                return Err("The saved session has a different agent or payer.".into());
-            }
-            return Ok(Claim::Run(saved.summary.agent, saved.summary.via));
+            return Ok(Claim::Run(saved_agent, saved_via));
         }
-        if mapped.is_some() {
-            return Err(NOT_STARTED.into());
-        }
-        match child_identity(session) {
-            Ok((agent, via)) => Ok(Claim::Run(agent, via)),
-            Err(_) if queued.inputs.iter().any(|input| input.kind == InputKind::Start) => Ok(Claim::RejectStart),
-            Err(error) => Err(error),
-        }
+        Ok(Claim::Run(agent, via))
     }
 
     /// Reports each local child's newest finished turn that Gateway has not taken yet. A child the pass did not take is
@@ -403,7 +406,7 @@ impl Workbench {
             }
             let text = input.text.as_deref();
             let outcome = match claim {
-                Claim::RejectStart => Err("Unsupported session agent or payer.".into()),
+                Claim::Reject => Err("This computer cannot run this session.".into()),
                 Claim::Run(agent, via) => match input.kind {
                     InputKind::Start => self
                         .start_local_child(&session, computer, text, (agent, via))

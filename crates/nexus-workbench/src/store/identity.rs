@@ -1,12 +1,36 @@
 //! Keep unknown rows and bindings intact for builds that understand them.
 use super::{Connection, Reader, Result, SessionAgent, Via, sql};
-use rusqlite::functions::FunctionFlags;
+use rusqlite::{OptionalExtension, functions::FunctionFlags, types::ValueRef};
+
+fn parsed(agent: ValueRef<'_>, via: ValueRef<'_>) -> Option<(SessionAgent, Via)> {
+    Some((
+        SessionAgent::parse(agent.as_str().ok()?)?,
+        Via::parse(via.as_str().ok()?)?,
+    ))
+}
+
+fn display(value: ValueRef<'_>) -> String {
+    match value {
+        ValueRef::Text(bytes) if let Ok(text) = std::str::from_utf8(bytes) => text.to_owned(),
+        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
+            use std::fmt::Write;
+            let mut hex = String::from("X'");
+            for byte in bytes {
+                let _ = write!(hex, "{byte:02X}");
+            }
+            hex.push('\'');
+            hex
+        }
+        ValueRef::Null => "NULL".into(),
+        ValueRef::Integer(value) => value.to_string(),
+        ValueRef::Real(value) => value.to_string(),
+    }
+}
 
 pub(super) fn install(db: &Connection) -> Result<()> {
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_INNOCUOUS;
     db.create_scalar_function("known_identity", 2, flags, |ctx| {
-        Ok(ctx.get_raw(0).as_str().ok().and_then(SessionAgent::parse).is_some()
-            && ctx.get_raw(1).as_str().ok().and_then(Via::parse).is_some())
+        Ok(parsed(ctx.get_raw(0), ctx.get_raw(1)).is_some())
     })
     .map_err(sql)?;
     db.create_scalar_function("can_sync", 1, flags, |ctx| {
@@ -39,14 +63,37 @@ pub struct UnknownThread {
     pub via: String,
 }
 
+pub(crate) enum ChildIdentity {
+    Missing,
+    Foreign,
+    Unknown,
+    Known(SessionAgent, Via),
+}
+
 impl Reader {
+    /// Check ownership before decoding a saved child. A foreign session must never receive a claim.
+    pub(crate) fn child_identity(&self, id: &str, scope: &str) -> Result<ChildIdentity> {
+        self.with(|db| {
+            db.query_row("select scope,agent,via from threads where id=?1", [id], |row| {
+                if row.get::<_, String>(0)? != scope {
+                    return Ok(ChildIdentity::Foreign);
+                }
+                Ok(match parsed(row.get_ref(1)?, row.get_ref(2)?) {
+                    Some((agent, via)) => ChildIdentity::Known(agent, via),
+                    None => ChildIdentity::Unknown,
+                })
+            })
+            .optional()
+            .map_err(sql)
+            .map(|value| value.unwrap_or(ChildIdentity::Missing))
+        })
+    }
+
     pub fn unknown_threads(&self, scope: &str) -> Result<Vec<UnknownThread>> {
         self.with(|db| {
             let mut stmt = db
                 .prepare(
-                    "select id,title,
-                    case when typeof(agent)='text' then agent else quote(agent) end,
-                    case when typeof(via)='text' then via else quote(via) end from threads
+                    "select id,title,agent,via from threads
                 where scope=?1 and not known_identity(agent,via) order by updated_at desc",
                 )
                 .map_err(sql)?;
@@ -54,8 +101,8 @@ impl Reader {
                 Ok(UnknownThread {
                     id: row.get(0)?,
                     title: row.get(1)?,
-                    agent: row.get(2)?,
-                    via: row.get(3)?,
+                    agent: display(row.get_ref(2)?),
+                    via: display(row.get_ref(3)?),
                 })
             })
             .map_err(sql)?

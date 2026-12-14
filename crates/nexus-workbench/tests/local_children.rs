@@ -175,7 +175,7 @@ async fn invalid_incoming_payer_is_confirmed_once_without_launch() {
     assert_eq!(delivered[0].1.thread_id, None);
     assert_eq!(
         delivered[0].1.error.as_deref(),
-        Some("Unsupported session agent or payer.")
+        Some("This computer cannot run this session.")
     );
 }
 
@@ -407,4 +407,111 @@ async fn a_child_of_a_session_here_links_through_the_store_and_a_root_leaves_it_
         None,
         "a thread that merely lists the session is no link: the sidebar files it from Gateway's tree"
     );
+}
+
+#[tokio::test]
+async fn redelivered_unknown_child_is_refused_only_in_its_own_scope() {
+    let s = support::setup("local-child-downgrade", support::bounded());
+    let computer = s.workbench.computer_id().expect("computer");
+    let db = rusqlite::Connection::open(s.root.join("workbench.sqlite3")).expect("store");
+    db.execute_batch("insert into threads(id,project_id,scope,title,agent,permission_mode,via,status,native_id,created_at,updated_at)
+        values ('saved','p','gw|org','child','future','default','nexus','idle','native',1,2);
+        insert into local_children(session_id,thread_id) values ('cs_saved','saved');").expect("persisted child");
+    let store = nexus_workbench::store::Store::open(&s.root.join("workbench.sqlite3")).expect("store");
+    store
+        .append(
+            "saved",
+            1,
+            &WbEvent::Text {
+                id: "msg".into(),
+                text: "private".into(),
+                parent: None,
+            },
+        )
+        .expect("text");
+    store
+        .append(
+            "saved",
+            2,
+            &WbEvent::TurnEnd {
+                turn_id: "t".into(),
+                status: nexus_workbench::event::TurnStatus::Completed,
+                cost_usd: None,
+                duration_ms: 1,
+                error: None,
+                cursor: None,
+            },
+        )
+        .expect("turn");
+    let mut retry = start("cs_saved", &computer, "retry");
+    retry["session"]["agent"] = json!("future");
+    let gateway = Arc::new(FakeGateway {
+        computer,
+        queue: Mutex::new(vec![retry]),
+        ..FakeGateway::default()
+    });
+    *s.host.local_children.lock().expect("host") = Some(gateway.clone());
+    s.workbench.set_scope("other|org");
+    s.workbench.local_children_once().await;
+    assert!(gateway.takes.lock().expect("takes").is_empty());
+    assert!(gateway.delivered.lock().expect("deliveries").is_empty());
+    s.workbench.set_scope("gw|org");
+    s.workbench.local_children_once().await;
+    s.workbench.local_children_once().await;
+    assert_eq!(gateway.takes.lock().expect("takes").len(), 1);
+    assert!(gateway.turns.lock().expect("turns").is_empty());
+    assert!(s.host.launches.lock().expect("launches").is_empty());
+    let delivered = gateway.delivered.lock().expect("deliveries");
+    assert_eq!(delivered.len(), 1);
+    let result = &delivered[0].1;
+    assert_eq!((result.seq, result.fencing_token), (1, 41));
+    assert_eq!(result.thread_id, None);
+    assert_eq!(result.error.as_deref(), Some("This computer cannot run this session."));
+}
+
+#[tokio::test]
+async fn invalid_message_and_stop_are_refused_but_read_errors_retry() {
+    let s = support::setup("local-child-undeliverable", support::bounded());
+    let computer = s.workbench.computer_id().expect("computer");
+    let db = rusqlite::Connection::open(s.root.join("workbench.sqlite3")).expect("store");
+    db.execute_batch("insert into threads(id,project_id,scope,title,agent,permission_mode,via,status,native_id,created_at,updated_at)
+        values ('unknown','p','gw|org','child','future','default','nexus','idle','native',1,2),
+               ('known','p','gw|org','child','claude','default','nexus','idle','native2',1,2);
+        insert into local_children(session_id,thread_id) values ('cs_unknown','unknown'),('cs_known','known'),('cs_deleted','deleted');
+        alter table local_children rename to unavailable;").expect("unavailable mappings");
+    let entries = ["cs_deleted", "cs_unknown", "cs_known"].map(|id| {
+        let mut entry = input(id, &computer, 2, "message", Some("private"));
+        entry["inputs"]
+            .as_array_mut()
+            .expect("inputs")
+            .push(json!({"seq":3,"kind":"stop"}));
+        if id == "cs_known" {
+            entry["session"]["payer"] = json!("unsupported");
+        }
+        entry
+    });
+    let gateway = Arc::new(FakeGateway {
+        computer,
+        queue: Mutex::new(entries.into()),
+        ..FakeGateway::default()
+    });
+    *s.host.local_children.lock().expect("host") = Some(gateway.clone());
+    s.workbench.local_children_once().await;
+    assert!(gateway.takes.lock().expect("takes").is_empty());
+    assert!(gateway.delivered.lock().expect("deliveries").is_empty());
+    db.execute_batch("alter table unavailable rename to local_children")
+        .expect("restore mappings");
+    s.workbench.local_children_once().await;
+    s.workbench.local_children_once().await;
+    assert!(gateway.queue.lock().expect("queue").is_empty());
+    assert_eq!(gateway.takes.lock().expect("takes").len(), 3);
+    assert!(gateway.turns.lock().expect("turns").is_empty());
+    assert!(s.host.launches.lock().expect("launches").is_empty());
+    let delivered = gateway.delivered.lock().expect("deliveries");
+    assert_eq!(delivered.len(), 6);
+    for (index, (_, result)) in delivered.iter().enumerate() {
+        assert_eq!((result.seq, result.fencing_token), (2 + (index % 2) as i64, 41));
+        assert_eq!(result.thread_id, None);
+        assert_eq!(result.error.as_deref(), Some("This computer cannot run this session."));
+    }
 }

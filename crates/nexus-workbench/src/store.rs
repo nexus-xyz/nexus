@@ -54,6 +54,7 @@ mod identity;
 mod identity_tests;
 #[path = "store/linked_reports.rs"]
 mod linked_reports;
+pub(crate) use identity::ChildIdentity;
 pub use identity::UnknownThread;
 
 #[path = "store/inbox.rs"]

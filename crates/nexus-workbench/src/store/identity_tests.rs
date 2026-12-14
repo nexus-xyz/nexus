@@ -75,7 +75,7 @@ fn malformed_identity_isolated_from_search_sync_and_handoff() -> Result<()> {
         scope: "s".into(),
         user: "u".into(),
     };
-    for id in ["parent", "agent", "route", "future"] {
+    for id in ["parent", "agent", "route", "future", "bad-agent", "bad-route"] {
         let mut saved = record(id, "s");
         saved.summary.orchestration = id == "parent";
         if id != "parent" {
@@ -98,13 +98,21 @@ fn malformed_identity_isolated_from_search_sync_and_handoff() -> Result<()> {
         .execute_batch(
             "update threads set agent=x'ff' where id='agent';
         update threads set via=x'ff' where id='route';
-        update threads set agent='unknown' where id='future';",
+        update threads set agent='unknown' where id='future';
+        update threads set agent=CAST(x'80' AS TEXT) where id='bad-agent';
+        update threads set via=CAST(x'80' AS TEXT) where id='bad-route';",
         )
         .map_err(sql)?;
     drop(store);
     let store = Store::open(&path)?;
     let reader = store.reader();
-    assert_eq!(reader.unknown_threads("s")?.len(), 3);
+    let unknown = reader.unknown_threads("s")?;
+    assert_eq!(unknown.len(), 5);
+    let by_id = |id: &str| unknown.iter().find(|row| row.id == id).expect("display identity");
+    assert_eq!(by_id("bad-agent").agent, "X'80'");
+    assert_eq!(by_id("bad-route").via, "X'80'");
+    assert_eq!(by_id("future").agent, "unknown");
+    assert_eq!(by_id("agent").agent, "X'FF'");
     assert_eq!(reader.threads("s")?.len(), 1);
     let hits = reader.search("s", "needle", 10)?;
     assert_eq!(hits.len(), 1);
@@ -112,7 +120,7 @@ fn malformed_identity_isolated_from_search_sync_and_handoff() -> Result<()> {
     let targets = store.sync_targets(&identity)?;
     assert_eq!(targets.len(), 1);
     assert_eq!(targets[0].local, "parent");
-    for id in ["agent", "route", "future"] {
+    for id in ["agent", "route", "future", "bad-agent", "bad-route"] {
         assert!(store.thread(id).is_err());
         assert!(store.sync_target(id)?.is_none());
     }
@@ -128,7 +136,7 @@ fn malformed_identity_isolated_from_search_sync_and_handoff() -> Result<()> {
                 |r| r.get::<_, i64>(0)
             )
             .map_err(sql)?,
-        3
+        5
     );
     drop(reader);
     drop(store);
