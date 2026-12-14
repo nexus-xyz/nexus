@@ -235,11 +235,6 @@ pub fn session_link_of(answer: &serde_json::Value) -> Option<(String, String)> {
     ))
 }
 
-/// Asks the app for the session's link labelled with this text, and answers `POST /v1/agent-links`'s `{ id, token }`:
-/// the app makes it with its own key, which this server never holds, when Gateway refuses the tools key the link
-/// (`mcp::SessionLink::made_by_app`).
-pub type AppLinkMaker = dyn Fn(&str) -> crate::Result<serde_json::Value> + Send + Sync;
-
 /// `POST`: the agent's tools key: what Nexus's own agent, the built-in `nexus` MCP server and a cloud machine's `nexus`
 /// CLI run on, in place of the launch's own key. Gateway answers `{ "token", "expiresAt", "tools": true, "routes" }`.
 /// The key names the cloud session the request names ([`tools_token_body`]), or no session. It reaches only the tool

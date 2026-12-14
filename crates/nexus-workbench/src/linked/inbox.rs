@@ -346,7 +346,7 @@ impl Workbench {
         Ok(match self.live(thread_id) {
             Some(live) => {
                 let state = live.state();
-                state.idle() && !state.settling_turn
+                state.idle() && !state.settling_turn && !state.steered_notices.holds()
             }
             None => record.summary.status != ThreadStatus::Starting,
         })

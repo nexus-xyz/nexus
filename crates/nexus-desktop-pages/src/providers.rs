@@ -38,6 +38,10 @@ pub fn anchor(id: &str) -> &'static str {
     interned
 }
 
+/// Not a provider id: the word a setup line uses when a key of any provider pays (OpenCode, on Gateway's chat
+/// completions). Never send it to Gateway. A saved key that can pay completes its [`key_added`] too.
+pub const ANY: &str = "any";
+
 /// The fix key a saved key of provider `id` completes: what waits on it (a held message, a chat to retry) resumes.
 pub fn key_added(id: &str) -> crate::setup::FixKey {
     format!("provider-key:{}", id.to_lowercase()).into()
@@ -433,10 +437,18 @@ impl ProvidersPage {
             this.saving = false;
             match answer {
                 Ok(value) => {
-                    // What waited on this key (a held send, a refused chat) goes on, outside this page's update.
+                    // What waited on this key (a held send, a refused chat) goes on, outside this page's update. What waited
+                    // on a key of any provider goes on only when this key can pay: not a disabled key, not a provider
+                    // that is off.
                     let key = key_added(&row.id);
+                    let pays = !matches!(row.key, KeyCell::Disabled(..)) && row.enabled != Some(false);
                     cx.defer(move |cx| {
-                        let done = window_handle.update(cx, |_, window, cx| crate::setup::done(&key, window, cx));
+                        let done = window_handle.update(cx, |_, window, cx| {
+                            crate::setup::done(&key, window, cx);
+                            if pays {
+                                crate::setup::done(&key_added(ANY), window, cx);
+                            }
+                        });
                         if let Err(error) = done {
                             eprintln!("nexus-desktop-gpui: providers: key added: {error}");
                         }

@@ -62,6 +62,10 @@ pub struct TestHost {
     pub opencode_allow_mcp_reads: AtomicBool,
     pub opencode_mcp_reads_fixed: AtomicBool,
     pub session_mcp: Mutex<nexus_workbench::mcp_servers::SessionMcp>,
+    /// What the host answers when the workbench brings the person's agent context before a launch.
+    pub agent_context_notice: Mutex<Option<String>>,
+    /// The agents the workbench brought agent context for, in order.
+    pub agent_context_calls: Mutex<Vec<SessionAgent>>,
     #[cfg(feature = "grok")]
     pub grok_billing: AtomicBool,
     #[cfg(feature = "grok")]
@@ -95,6 +99,18 @@ impl Host for TestHost {
     }
     fn opencode_mcp_reads_configurable(&self) -> bool {
         !self.opencode_mcp_reads_fixed.load(Ordering::SeqCst)
+    }
+    fn agent_context(&self, agent: SessionAgent) -> BoxFuture<'static, Option<String>> {
+        self.agent_context_calls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(agent);
+        let notice = self
+            .agent_context_notice
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(async move { notice })
     }
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
         let n = {

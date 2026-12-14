@@ -22,6 +22,13 @@ use crate::linked::{OrchCode, OrchError};
 /// app is stuck or gone.
 pub const WAIT: Duration = Duration::from_secs(10);
 
+/// How long a window has to answer [`WindowCommand::CreateProject`]: the Gateway's calls, one per repository and
+/// member, or, on this computer, cloning each repository.
+pub const CREATE_WAIT: Duration = Duration::from_secs(180);
+
+/// The longest a project's name may be, as the Gateway takes it.
+const NAME_MAX: usize = 120;
+
 /// What a window does for an agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
@@ -44,6 +51,27 @@ pub enum WindowCommand {
     /// calls. Answers `{"key", "value", "was", "changed"}`; a value managed policy holds is refused with
     /// `policy_locked`.
     SetSetting { key: String, value: Value },
+    /// Make project `name` with `repos` (`owner/name`) as New project's Create does: the window fills its dialog and
+    /// presses Create, so the person sees it made. `personal` makes it only the person's. Setup is optional: the
+    /// project is ready once made. Answers `{"project_id", "name", "repos"}` for a Gateway project, or `{"folder",
+    /// "name", "repos"}` for one on this computer (Local mode), once it is made.
+    CreateProject {
+        name: String,
+        #[serde(default)]
+        repos: Vec<String>,
+        #[serde(default)]
+        personal: bool,
+    },
+}
+
+impl WindowCommand {
+    /// How long the window has to answer this command.
+    pub fn wait(&self) -> Duration {
+        match self {
+            WindowCommand::CreateProject { .. } => CREATE_WAIT,
+            _ => WAIT,
+        }
+    }
 }
 
 /// A window command for session `caller`: the window that shows it takes the command.
@@ -159,6 +187,46 @@ pub(super) fn side_pane(_: &dyn Targets, args: &Map<String, Value>) -> Result<Wi
     Ok(WindowCommand::SidePane { open })
 }
 
+pub(super) fn project_create_args() -> Value {
+    json!({"type": "object", "properties": {
+        "name": {"type": "string", "description": "The project's name."},
+        "repos": {"type": "array", "items": {"type": "string"}, "maxItems": super::MAX_ITEMS,
+            "description": "Repositories as owner/name, from the organization's linked repositories. Optional."},
+        "personal": {"type": "boolean",
+            "description": "Only the person's project instead of the organization's. Default false."},
+    }, "required": ["name"], "additionalProperties": false})
+}
+
+/// `project.create`: a name, and each repository as `owner/name`. The window checks the repositories against the
+/// organization's linked ones.
+pub(super) fn project_create(_: &dyn Targets, args: &Map<String, Value>) -> Result<WindowCommand, OrchError> {
+    let name = text(args, "name")?
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| bad("name is the project's name."))?;
+    if name.chars().count() > NAME_MAX {
+        return Err(bad(format!("name is at most {NAME_MAX} characters.")));
+    }
+    let repos = match args.get("repos") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(values)) if values.is_empty() => Vec::new(),
+        Some(_) => ids(args, "repos")?,
+    };
+    if let Some(odd) = repos.iter().find(|repo| !owner_name(repo)) {
+        return Err(bad(format!("{odd} is not owner/name, such as acme/web.")));
+    }
+    Ok(WindowCommand::CreateProject {
+        name: name.to_string(),
+        repos,
+        personal: flag(args, "personal", false)?,
+    })
+}
+
+/// `owner/name`: two parts, neither empty.
+fn owner_name(repo: &str) -> bool {
+    matches!(repo.split_once('/'), Some((owner, name)) if !owner.is_empty() && !name.is_empty() && !name.contains('/'))
+}
+
 /// The lookups of a call that names no session or project: each is refused.
 struct NoTargets;
 
@@ -249,6 +317,69 @@ mod tests {
         for odd in [json!(null), json!({"result": 1}), json!({"error": "text"})] {
             assert_eq!(from_reply(odd).map_err(|error| error.code), Err(OrchCode::Failed));
         }
+    }
+
+    fn create(args: Value) -> Result<WindowCommand, OrchError> {
+        let Value::Object(args) = args else { unreachable!() };
+        project_create(&NoTargets, &args)
+    }
+
+    #[test]
+    fn project_create_takes_a_name_and_owner_name_repositories() {
+        assert_eq!(
+            create(json!({"name": "  Checkout ", "repos": ["acme/web", "acme/web", "acme/api"]})),
+            Ok(WindowCommand::CreateProject {
+                name: "Checkout".into(),
+                repos: vec!["acme/web".into(), "acme/api".into()],
+                personal: false,
+            })
+        );
+        assert_eq!(
+            create(json!({"name": "Mine", "repos": [], "personal": true})),
+            Ok(WindowCommand::CreateProject {
+                name: "Mine".into(),
+                repos: Vec::new(),
+                personal: true,
+            })
+        );
+        for refused in [
+            json!({}),
+            json!({"name": "  "}),
+            json!({"name": "x".repeat(NAME_MAX + 1)}),
+            json!({"name": "A", "repos": ["web"]}),
+            json!({"name": "A", "repos": ["acme/web/extra"]}),
+            json!({"name": "A", "repos": "acme/web"}),
+            json!({"name": "A", "personal": "yes"}),
+        ] {
+            assert_eq!(
+                create(refused.clone()).map_err(|error| error.code),
+                Err(OrchCode::BadInput),
+                "{refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_create_waits_longer_and_crosses_the_connection_unchanged() {
+        let command = WindowCommand::CreateProject {
+            name: "Checkout".into(),
+            repos: vec!["acme/web".into()],
+            personal: false,
+        };
+        assert_eq!(command.wait(), CREATE_WAIT);
+        assert_eq!(WindowCommand::Read.wait(), WAIT);
+        let sent = serde_json::to_value(&command).expect("encodes");
+        assert_eq!(sent["command"], "create_project");
+        assert_eq!(serde_json::from_value::<WindowCommand>(sent).ok(), Some(command));
+        // An older sender that leaves out the optional fields still reads.
+        assert_eq!(
+            serde_json::from_value::<WindowCommand>(json!({"command": "create_project", "name": "A"})).ok(),
+            Some(WindowCommand::CreateProject {
+                name: "A".into(),
+                repos: Vec::new(),
+                personal: false,
+            })
+        );
     }
 
     #[test]

@@ -150,8 +150,8 @@ fn a_gateway_model_is_an_opencode_row_and_its_pick_makes_the_budget_pay(cx: &mut
             agent(SessionAgent::Claude, &["sonnet"]),
             agent(SessionAgent::Opencode, &[GLM, OWN]),
         ];
-        // OpenCode's route is its plan by default: production's answer has no OpenCode entry, so Gateway is
-        // unavailable for it and the plan can run (`AgentAccess::default_via`).
+        // OpenCode's route is its plan by default: an answer with no OpenCode entry (an older Gateway) leaves Gateway
+        // unavailable for it, and the plan can run (`AgentAccess::default_via`).
         workspace.code_form.access = Some(crate::code_run::AgentAccess {
             subscriptions: true,
             answer: Some(serde_json::json!({ "agents": [] })),

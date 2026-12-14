@@ -5,6 +5,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_code_view::nav::NavView as _;
 
 use super::{Auth, View, Workspace};
 use crate::code::CodeStore;
@@ -258,6 +259,8 @@ impl Workspace {
                     this.open_chat.edit_head(cx, |head| head.set_title(title.into()));
                 }
                 this.sync_working();
+                // A stop that the list now confirms lets go of "Stopping…" (`code_stop.rs`).
+                this.settle_code_stops(cx);
                 // A New session opened before this first read picks its row now that the projects are in.
                 this.settle_new_session(cx);
                 // The place the last launch ended on opens now that its session can be found.

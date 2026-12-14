@@ -48,6 +48,7 @@
 
 pub mod account;
 pub mod agent_entries;
+pub mod agent_instructions;
 pub mod agent_routes;
 pub mod agent_setup;
 pub mod agents;
@@ -55,7 +56,10 @@ pub mod audit;
 pub mod auto_route;
 pub mod base;
 pub mod billing;
+pub mod bot_admin;
 pub mod bot_sessions;
+pub mod bot_triggers;
+pub mod bot_work;
 pub mod bots;
 pub mod chat;
 pub mod client_notices;
@@ -84,6 +88,7 @@ pub mod ops;
 pub mod org_teams;
 pub mod page_comments;
 pub mod policies;
+pub mod profile;
 pub mod projects;
 pub mod providers;
 pub mod qr;

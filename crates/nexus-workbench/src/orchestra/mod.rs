@@ -369,7 +369,7 @@ const FOLDER_NAMES_SERVER: &str = "This session starts without Nexus's app tools
 impl Workbench {
     /// Whether a session gets the bot tools: never while signed out ([`crate::Host::bots_gateway`]); else as
     /// `NEXUS_BOTS` forces it ([`crate::Config::bots`]), or, unset, as Gateway says ([`bots::served`]).
-    async fn bots_on(&self) -> bool {
+    pub(crate) async fn bots_on(&self) -> bool {
         let Some(gateway) = self.inner.host.bots_gateway() else {
             return false;
         };

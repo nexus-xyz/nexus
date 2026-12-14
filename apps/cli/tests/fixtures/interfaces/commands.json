@@ -3135,6 +3135,69 @@
       ]
     },
     {
+      "name": "instructions",
+      "usage": "nexus instructions <command> [options]",
+      "description": "Instructions: yours, and a project's, that Nexus gives every cloud agent session it starts for you. Yours go into the agent's own instructions file; a project's into CLAUDE.md and AGENTS.md beside its repositories",
+      "flags": [],
+      "examples": [
+        "nexus instructions show",
+        "nexus instructions set --file ~/my-instructions.md",
+        "nexus instructions set --project prj_… --text 'Run the tests before you push.'",
+        "nexus instructions clear"
+      ],
+      "subcommands": [
+        {
+          "name": "instructions show",
+          "usage": "nexus instructions show [--project <id>]",
+          "description": "Your instructions, or a project's, as new agent sessions get them",
+          "flags": [
+            {
+              "name": "--project",
+              "value": "<id>",
+              "description": ""
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "instructions set",
+          "usage": "nexus instructions set [--project <id>] (--file <path> | --text <text> | -)",
+          "description": "Save your instructions, or a project's (project admins); - reads standard input. At most 64 KiB",
+          "flags": [
+            {
+              "name": "--project",
+              "value": "<id>",
+              "description": ""
+            },
+            {
+              "name": "--file",
+              "value": "<path>",
+              "description": ""
+            },
+            {
+              "name": "--text",
+              "value": "<text>",
+              "description": ""
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "instructions clear",
+          "usage": "nexus instructions clear [--project <id>]",
+          "description": "Remove your instructions, or a project's",
+          "flags": [
+            {
+              "name": "--project",
+              "value": "<id>",
+              "description": ""
+            }
+          ],
+          "examples": []
+        }
+      ]
+    },
+    {
       "name": "apps",
       "usage": "nexus apps <command> [options]",
       "description": "Deploy and manage Apps on Nexus. Hosting costs Vercel list price plus 8%. Each app starts with a $10 monthly cap.",
