@@ -391,7 +391,7 @@ fn a_command_kept_running_is_not_waited_for_but_a_staged_one_is_named() {
 
 #[test]
 fn the_session_waits_on_its_most_recently_started_watch() {
-    let terminals = Terminals::default();
+    let terminals = test_terminals("", &["t"]);
     let start = |name: &str, started_at: i64| {
         let entry = terminals
             .stage(
