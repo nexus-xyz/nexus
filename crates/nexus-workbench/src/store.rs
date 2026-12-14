@@ -47,6 +47,8 @@ mod startup_memory;
 mod terminal_history;
 
 pub mod custom;
+#[cfg(test)]
+mod custom_tests;
 mod identity;
 #[cfg(test)]
 mod identity_tests;

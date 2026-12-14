@@ -4,18 +4,21 @@
 use super::{Result, Store, ThreadStatus, params, sql};
 use crate::event::WbEvent;
 use rusqlite::OptionalExtension;
+use uuid::Uuid;
 
 pub(super) const SCHEMA: &str = "
 create table if not exists custom_threads (
   id text primary key not null,
-  scope text not null,
+  scope text not null check(length(trim(scope))>0),
+  installation blob not null check(length(installation)=16 and installation<>zeroblob(16)),
+  owner blob not null check(length(owner)=16 and owner<>zeroblob(16)),
   profile text not null check(length(profile)>0),
   revision text not null check(length(revision)>0),
   native_id text not null check(length(native_id)>0),
   project_id text not null,
   title text not null,
   status text not null,
-  unique(scope,profile,native_id)
+  unique(scope,installation,owner,profile,native_id)
 );
 create table if not exists custom_events (
   thread_id text not null,
@@ -25,9 +28,30 @@ create table if not exists custom_events (
   primary key(thread_id,seq)
 );";
 
+/// Construct this from the active workbench scope and trusted local account, never from an agent declaration.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HistoryScope {
+    workbench: String,
+    installation: Uuid,
+    user: Uuid,
+}
+
+impl HistoryScope {
+    pub fn new(scope: &str, installation: Uuid, user: Uuid) -> Result<Self> {
+        if scope.trim().is_empty() || installation.is_nil() || user.is_nil() {
+            return Err("Local history requires a scope, installation and user.".into());
+        }
+        Ok(Self {
+            workbench: scope.into(),
+            installation,
+            user,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Transcript {
-    pub scope: String,
+    pub scope: HistoryScope,
     pub profile: String,
     pub native_id: String,
 }
@@ -54,11 +78,13 @@ impl Store {
         let key = &thread.transcript;
         self.db
             .execute(
-                "insert into custom_threads(id,scope,profile,native_id,revision,project_id,title,status)
-            values(?1,?2,?3,?4,?5,?6,?7,?8)",
+                "insert into custom_threads(id,scope,installation,owner,profile,native_id,revision,project_id,title,status)
+                 values(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
                 params![
                     uuid::Uuid::now_v7().to_string(),
-                    key.scope,
+                    key.scope.workbench,
+                    key.scope.installation.as_bytes(),
+                    key.scope.user.as_bytes(),
                     key.profile,
                     key.native_id,
                     thread.revision,
@@ -71,27 +97,30 @@ impl Store {
         Ok(())
     }
 
-    pub fn custom_threads(&self, scope: &str) -> Result<Vec<CustomThread>> {
+    pub fn custom_threads(&self, scope: &HistoryScope) -> Result<Vec<CustomThread>> {
         let mut stmt = self
             .db
             .prepare(
                 "select profile,native_id,revision,project_id,title,status
-             from custom_threads where scope=?1 order by id desc",
+             from custom_threads where scope=?1 and installation=?2 and owner=?3 order by id desc",
             )
             .map_err(sql)?;
-        stmt.query_map([scope], |row| {
-            Ok(CustomThread {
-                transcript: Transcript {
-                    scope: scope.into(),
-                    profile: row.get(0)?,
-                    native_id: row.get(1)?,
-                },
-                revision: row.get(2)?,
-                project_id: row.get(3)?,
-                title: row.get(4)?,
-                status: ThreadStatus::parse(&row.get::<_, String>(5)?),
-            })
-        })
+        stmt.query_map(
+            params![scope.workbench, scope.installation.as_bytes(), scope.user.as_bytes()],
+            |row| {
+                Ok(CustomThread {
+                    transcript: Transcript {
+                        scope: scope.clone(),
+                        profile: row.get(0)?,
+                        native_id: row.get(1)?,
+                    },
+                    revision: row.get(2)?,
+                    project_id: row.get(3)?,
+                    title: row.get(4)?,
+                    status: ThreadStatus::parse(&row.get::<_, String>(5)?),
+                })
+            },
+        )
         .map_err(sql)?
         .collect::<rusqlite::Result<_>>()
         .map_err(sql)
@@ -100,8 +129,8 @@ impl Store {
     fn custom_id(&self, key: &Transcript) -> Result<String> {
         self.db
             .query_row(
-                "select id from custom_threads where scope=?1 and profile=?2 and native_id=?3",
-                params![key.scope, key.profile, key.native_id],
+                "select id from custom_threads where scope=?1 and installation=?2 and owner=?3 and profile=?4 and native_id=?5",
+                params![key.scope.workbench,key.scope.installation.as_bytes(),key.scope.user.as_bytes(),key.profile,key.native_id],
                 |row| row.get(0),
             )
             .optional()
