@@ -15,7 +15,7 @@ pub use nexus_desktop_core::settings::McpServer;
 /// the Nexus app has them (`nexus-desktop-mcp`).
 pub use nexus_desktop_mcp::mcp::{SERVE_ARG, VAULT_ACCOUNT, Values, builtin, launch, with_app_tools};
 use nexus_desktop_mcp::mcp::{TOKEN_VAR, URL_VAR, app_socket, relay_to_app, serve_lines};
-use nexus_workbench::mcp_servers::{ANTIGRAVITY_CLIENT, CLIENT_VAR};
+use nexus_workbench::mcp_servers::{ANTIGRAVITY_CLIENT, CLIENT_VAR, CustomName};
 use serde_json::Value;
 
 /// Every server's saved values, from the Nexus app's keychain entry.
@@ -32,12 +32,32 @@ pub fn values(servers: &[McpServer]) -> Values {
     nexus_desktop_mcp::mcp::saved_for(servers, &crate::keychain::vault())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsEligibility {
+    Active,
+    Off,
+    InvalidName,
+    PluginOrigin,
+}
+
 /// Only the plugin store can supply a plugin folder and select its vault.
+pub fn settings_eligibility(server: &McpServer) -> SettingsEligibility {
+    if server.plugin.is_some() {
+        SettingsEligibility::PluginOrigin
+    } else if server.active_custom() {
+        SettingsEligibility::Active
+    } else if !server.enabled && !CustomName::reserved(&server.name) {
+        SettingsEligibility::Off
+    } else {
+        SettingsEligibility::InvalidName
+    }
+}
+
 pub fn settings_servers(settings: &nexus_desktop_core::settings::Settings) -> Vec<McpServer> {
     settings
         .mcp_servers
         .iter()
-        .filter(|server| server.plugin.is_none() && server.active_custom())
+        .filter(|server| settings_eligibility(server) == SettingsEligibility::Active)
         .cloned()
         .collect()
 }

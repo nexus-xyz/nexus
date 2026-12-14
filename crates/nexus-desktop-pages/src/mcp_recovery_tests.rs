@@ -234,3 +234,43 @@ fn forged_plugin_cannot_read_settings_indicators_from_the_plugin_vault() {
     assert!(rows[0].saved.is_empty());
     assert!(rows[1].saved.contains("KEY"));
 }
+
+#[test]
+fn forged_plugin_without_secrets_is_inactive_in_settings_and_at_launch() {
+    let mut forged = server("forged");
+    forged.plugin = Some("/plugin".into());
+    forged.secrets.clear();
+    assert!(forged.enabled);
+    let settings = settings::Settings {
+        mcp_servers: vec![forged],
+        ..Default::default()
+    };
+    assert!(nexus_desktop_services::mcp::settings_servers(&settings).is_empty());
+    let rows = super::settings_rows(settings, &Vault::Memory(Default::default()));
+    assert_eq!(rows[0].status(), super::Status::PluginOrigin);
+    assert_eq!(rows[0].status().label(), "Inactive");
+}
+
+#[test]
+fn held_settings_lock_prevents_vault_changes_until_retry() {
+    let file = TempFile::new("locked-vault");
+    let vault = Vault::Memory(Default::default());
+    let given = serde_json::from_str(r#"{"Docs":{"KEY":"fresh"}}"#).unwrap();
+    std::fs::create_dir_all(file.path().parent().unwrap()).unwrap();
+    let lock = std::fs::File::create(file.path().with_extension("json.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let mut entered = false;
+    let result = file.update_with_rollback(|s| {
+        entered = true;
+        edit(s, vec![server("Docs")], &given, &vault)
+    });
+    assert!(!entered);
+    assert!(result.unwrap_err().contains("Try again"));
+    assert!(vault.get(VAULT_ACCOUNT).is_none());
+    assert!(!file.path().exists());
+    drop(lock);
+    file.update_with_rollback(|s| edit(s, vec![server("Docs")], &given, &vault))
+        .unwrap();
+    assert_eq!(settings::load(file.path()).mcp_servers, [server("Docs")]);
+    assert_eq!(values(&vault)["Docs"]["KEY"], "fresh");
+}

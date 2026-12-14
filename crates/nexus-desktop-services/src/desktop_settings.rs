@@ -64,7 +64,7 @@ pub fn update_with_rollback<T, F: FnOnce() -> Result<(), String>>(
     change: impl FnOnce(&mut Settings) -> Result<(T, F), String>,
 ) -> Result<(Settings, T), String> {
     let file = file().ok_or("This computer has no config folder.")?;
-    update_with_rollback_at(&file, writable(), change)
+    write_at(&file, writable(), LockPolicy::Required, change)
 }
 
 /// One read-change-write of the settings at a time in this process: the Settings pages, the pull request watch and
@@ -81,19 +81,37 @@ fn update_at<T>(
     owns: bool,
     change: impl FnOnce(&mut Settings) -> Result<T, String>,
 ) -> Result<(Settings, T), String> {
-    update_with_rollback_at(file, owns, |settings| Ok((change(settings)?, || Ok(()))))
+    write_at(file, owns, LockPolicy::BestEffort, |settings| {
+        Ok((change(settings)?, || Ok(())))
+    })
 }
 
-fn update_with_rollback_at<T, F: FnOnce() -> Result<(), String>>(
+enum LockPolicy {
+    BestEffort,
+    Required,
+}
+
+fn write_at<T, F: FnOnce() -> Result<(), String>>(
     file: &Path,
     owns: bool,
+    policy: LockPolicy,
     change: impl FnOnce(&mut Settings) -> Result<(T, F), String>,
 ) -> Result<(Settings, T), String> {
     if !owns {
         return Err(READ_ONLY.into());
     }
     let _one = WRITES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let _held = hold(file);
+    let _held = match policy {
+        LockPolicy::BestEffort => hold(file).ok(),
+        LockPolicy::Required => {
+            if let Some(parent) = file.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| {
+                    format!("Could not create the settings folder. Check folder permissions and retry. {error}")
+                })?;
+            }
+            Some(hold(file)?)
+        }
+    };
     let mut settings = settings::load(file);
     let (answer, rollback) = change(&mut settings)?;
     if let Err(error) = settings::save(file, &settings) {
@@ -106,13 +124,13 @@ fn update_with_rollback_at<T, F: FnOnce() -> Result<(), String>>(
     Ok((settings, answer))
 }
 
-/// How long a write waits for another process's hold on `<file>.lock` before it saves anyway.
+/// Bound the wait for cooperating writers in other processes.
 const HOLD_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// The advisory lock on `<file>.lock`, held until dropped. None when it can't be taken within [`HOLD_WAIT`] (another
-/// process holds it, or there is no folder yet): the change is saved anyway, as before the lock existed, rather than
-/// lost or left waiting.
-fn hold(file: &Path) -> Option<std::fs::File> {
+/// Keep the handle alive through the settings write and any rollback.
+fn hold(file: &Path) -> Result<std::fs::File, String> {
+    let failure =
+        |error: std::io::Error| format!("Could not lock settings. Check folder permissions and retry. {error}");
     let mut name = file.as_os_str().to_owned();
     name.push(".lock");
     let lock = std::fs::OpenOptions::new()
@@ -120,15 +138,18 @@ fn hold(file: &Path) -> Option<std::fs::File> {
         .truncate(false)
         .write(true)
         .open(PathBuf::from(name))
-        .ok()?;
+        .map_err(failure)?;
     let until = std::time::Instant::now() + HOLD_WAIT;
     loop {
         match lock.try_lock() {
-            Ok(()) => return Some(lock),
+            Ok(()) => return Ok(lock),
             Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < until => {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            Err(_) => return None,
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err("Another process is updating settings. Try again in a moment.".into());
+            }
+            Err(std::fs::TryLockError::Error(error)) => return Err(failure(error)),
         }
     }
 }
@@ -164,7 +185,7 @@ impl TempFile {
         &self,
         change: impl FnOnce(&mut Settings) -> Result<(T, F), String>,
     ) -> Result<(Settings, T), String> {
-        update_with_rollback_at(&self.0, true, change)
+        write_at(&self.0, true, LockPolicy::Required, change)
     }
 
     /// [`update`] on this file, as its owner.
@@ -186,6 +207,32 @@ impl Drop for TempFile {
 mod tests {
     use super::*;
     use nexus_desktop_core::settings::{McpServer, WorktreeRoot};
+
+    #[test]
+    fn first_rollback_write_creates_the_folder_and_locks_before_change() {
+        let file = TempFile::new("first-rollback");
+        assert!(!file.path().parent().unwrap().exists());
+        file.update_with_rollback(|_| {
+            let other = std::fs::OpenOptions::new()
+                .write(true)
+                .open(file.path().with_extension("json.lock"))
+                .unwrap();
+            assert!(matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+            Ok(((), || Ok(())))
+        })
+        .unwrap();
+        assert!(file.path().is_file());
+    }
+
+    #[test]
+    fn ordinary_updates_keep_their_best_effort_lock() {
+        let file = TempFile::new("ordinary-lock");
+        std::fs::create_dir_all(file.path().parent().unwrap()).unwrap();
+        let lock = std::fs::File::create(file.path().with_extension("json.lock")).unwrap();
+        lock.try_lock().unwrap();
+        file.update(|_| Ok(())).unwrap();
+        assert!(file.path().is_file());
+    }
 
     /// The Subsessions page's cross-project switch, saved as the page saves it, reads back from the file and reaches
     /// the engine's settings.

@@ -1,5 +1,5 @@
 //! Settings shows each MCP server's configuration without starting it.
-//! Reserved names mark inactive servers. Other rows show Off, Needs a value, or Ready.
+//! Invalid names and plugin origins mark inactive servers. Other rows show Off, Needs a value, or Ready.
 //! The page receives the names of saved credentials and never displays their values.
 //!
 //! Two settings cards: Included with Nexus (the built-in server and the way to Connectors), then the person's servers,
@@ -25,7 +25,7 @@ use nexus_workbench::mcp_servers::CustomName;
 use super::desktop_app::{off_thread, read_only_note};
 use super::{DeviceCtx, Load, palette, ui};
 use crate::palette::Palette;
-use nexus_desktop_services::mcp::{McpServer, VAULT_ACCOUNT, Values};
+use nexus_desktop_services::mcp::{McpServer, SettingsEligibility, VAULT_ACCOUNT, Values, settings_eligibility};
 
 /// Whether the settings nav opens this page here (true) or in the browser.
 pub const NATIVE: bool = true;
@@ -53,7 +53,8 @@ pub fn build(ctx: DeviceCtx, _window: &mut Window, cx: &mut App) -> Option<AnyVi
 /// What a row says (`mcpStatus`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Status {
-    Reserved,
+    InvalidName,
+    PluginOrigin,
     Off,
     NeedsValue,
     Configured,
@@ -62,7 +63,7 @@ enum Status {
 impl Status {
     fn label(self) -> &'static str {
         match self {
-            Status::Reserved => "Inactive",
+            Status::InvalidName | Status::PluginOrigin => "Inactive",
             Status::Off => "Off",
             Status::NeedsValue => "Needs a value",
             Status::Configured => "Ready",
@@ -74,7 +75,7 @@ impl Status {
     fn color(self, palette: Palette) -> Hsla {
         match self {
             Status::Off => palette.icon,
-            Status::Reserved | Status::NeedsValue => palette.waiting(),
+            Status::InvalidName | Status::PluginOrigin | Status::NeedsValue => palette.waiting(),
             Status::Configured => Palette::success(),
         }
     }
@@ -89,14 +90,12 @@ struct Row {
 
 impl Row {
     fn status(&self) -> Status {
-        if CustomName::reserved(&self.server.name) {
-            Status::Reserved
-        } else if !self.server.enabled {
-            Status::Off
-        } else if self.missing().is_empty() {
-            Status::Configured
-        } else {
-            Status::NeedsValue
+        match settings_eligibility(&self.server) {
+            SettingsEligibility::PluginOrigin => Status::PluginOrigin,
+            SettingsEligibility::InvalidName => Status::InvalidName,
+            SettingsEligibility::Off => Status::Off,
+            SettingsEligibility::Active if self.missing().is_empty() => Status::Configured,
+            SettingsEligibility::Active => Status::NeedsValue,
         }
     }
 
@@ -589,8 +588,15 @@ impl McpPage {
                     .truncate()
                     .child(row.line()),
             );
-        if status == Status::Reserved {
-            line = line.child(div().flex_none().child("· Reserved name. Rename or remove."));
+        if status == Status::PluginOrigin {
+            line = line.child(div().flex_none().child("· Invalid plugin source. Remove and re-add."));
+        } else if status == Status::InvalidName {
+            let reason = if CustomName::reserved(&name) {
+                "Reserved name"
+            } else {
+                "Invalid name"
+            };
+            line = line.child(div().flex_none().child(format!("· {reason}. Rename or remove.")));
         } else if status == Status::NeedsValue {
             line = line.child(
                 div()
@@ -1014,11 +1020,11 @@ mod tests {
                 server,
                 saved: BTreeSet::new(),
             };
-            assert_eq!(row.status(), Status::Reserved);
+            assert_eq!(row.status(), Status::InvalidName);
             row.saved.insert("LINEAR_KEY".into());
             assert_eq!(row.status().label(), "Inactive");
             row.server.enabled = false;
-            assert_eq!(row.status(), Status::Reserved);
+            assert_eq!(row.status(), Status::InvalidName);
         }
     }
 
