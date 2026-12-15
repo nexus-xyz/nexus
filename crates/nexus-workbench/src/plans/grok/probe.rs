@@ -133,6 +133,7 @@ impl Session {
     pub(crate) fn answered(&self, host: &Arc<dyn crate::Host>, reply: BillingReply) {
         match reply {
             BillingReply::Usage(plan) => {
+                super::remember_tier(self.profile.as_deref(), &plan);
                 let mut cache = cache();
                 if plan.signed_in {
                     cache.last_live_at = Some(Instant::now());
@@ -307,6 +308,7 @@ pub(crate) async fn read_live(probe: PlanProbe) -> PlanUsage {
     let missing = matches!(&result, Some(ProbeReply::Billing(BillingReply::Missing(_))));
     let unsupported = match result {
         Some(ProbeReply::Billing(BillingReply::Usage(plan))) => {
+            super::remember_tier(path.as_deref(), &plan);
             let mut cache = cache();
             if plan.signed_in {
                 cache.last_live_at = Some(Instant::now());
