@@ -49,6 +49,10 @@ pub trait Machine: Send + Sync + 'static {
         let allowed = self.subscriptions_allowed();
         Box::pin(async move { Ok(allowed.await) })
     }
+    /// Why this machine refuses the destination before the old agent stops. The default adds no restrictions.
+    fn switch_refusal(&self, _target: &crate::agent_switch::AgentSwitch) -> Option<String> {
+        None
+    }
     /// The installed agent's own models ([`crate::agent_models::discover`]); None when discovery fails.
     fn discover_models(
         &self,
@@ -133,6 +137,22 @@ pub struct CreateArgs {
     /// The session's unique name (session_name.rs); absent: none. Refused when invalid or taken.
     #[serde(default)]
     pub name: Option<String>,
+}
+
+/// Refuse custom starts before a host reserves resources for a legacy request.
+pub fn check_legacy_create(name: &str, args: &Value) -> Result<()> {
+    if matches!(
+        name,
+        "wb_thread_create" | "wb_thread_create_files" | "wb_thread_create_bound" | "wb_thread_create_once"
+    ) {
+        if args.get("profileId").is_some() {
+            return Err(crate::local_acp::LOCAL_ONLY.into());
+        }
+        if let Some(agent) = args.get("agent").and_then(Value::as_str) {
+            crate::local_acp::require_builtin_wire(agent)?;
+        }
+    }
+    Ok(())
 }
 
 /// Authority captured when the desktop composer submits a new thread.
@@ -818,6 +838,7 @@ impl Api {
     /// [`Workbench`] holds. Call [`Workbench::set_scope`] before each command (the app does it in `bench()`), or a
     /// host would see no sessions or another organization's.
     pub async fn call(&self, name: &str, args: Value) -> Result<Value> {
+        check_legacy_create(name, &args)?;
         match name {
             "wb_computer_list" => json(self.computer_list().await),
             "wb_computer_remove_from_list" => {
@@ -1501,7 +1522,13 @@ impl Api {
                 if args.target.via == Via::Subscription && !self.machine.subscriptions_check().await? {
                     return Err("Your organization has subscription plans turned off.".into());
                 }
-                json(self.wb.switch_agent(&args.thread_id, args.target).await)
+                json(
+                    self.wb
+                        .switch_agent_checked(&args.thread_id, args.target, |target| {
+                            self.machine.switch_refusal(target)
+                        })
+                        .await,
+                )
             }
             "wb_thread_update" => json(self.thread_update(args_of(name, args)?).await),
             "wb_settle_merged" => {
