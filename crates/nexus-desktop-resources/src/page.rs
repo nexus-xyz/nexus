@@ -73,7 +73,7 @@ pub struct ResourcesPage {
 impl ResourcesPage {
     /// The page, sampling from now on.
     pub fn new(host: Rc<dyn ResourcesHost>, tab: Tab, cx: &mut Context<Self>) -> Self {
-        let sampling = cx.new(Sampling::new);
+        let sampling = Sampling::shared(cx);
         let disk = cx.new(|_| DiskScan::new());
         Self::with(host, tab, sampling, disk, cx)
     }
@@ -90,8 +90,11 @@ impl ResourcesPage {
         // window still reading its list would otherwise leave it empty.
         let subscriptions = vec![
             cx.subscribe(&sampling, |this, _, event: &SamplingEvent, cx| {
-                if let SamplingEvent::Failed(error) = event {
-                    this.sampling_failed = Some(error.clone());
+                match event {
+                    SamplingEvent::Failed(error) => this.sampling_failed = Some(error.clone()),
+                    // The open sheet's numbers are built once per sample, not per frame.
+                    SamplingEvent::Sampled => this.sheet_sampled(cx),
+                    _ => {}
                 }
                 cx.notify();
             }),
