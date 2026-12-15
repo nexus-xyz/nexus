@@ -122,7 +122,7 @@ impl MemoryQueue {
     }
 
     /// Removes the change the app is done with, if any, and answers the oldest one left.
-    fn next(&self, done: Option<uuid::Uuid>) -> std::io::Result<Option<QueuedChange>> {
+    fn next(&self, done: Option<nexus_agent_memory::Uuid>) -> std::io::Result<Option<QueuedChange>> {
         let _held = self.hold();
         if let Some(done) = done {
             self.queue.done(done)?;
@@ -140,7 +140,7 @@ fn hosted(folder: &std::path::Path) -> Option<Repository> {
 #[derive(Deserialize)]
 struct Taken {
     #[serde(default)]
-    done: Option<uuid::Uuid>,
+    done: Option<nexus_agent_memory::Uuid>,
 }
 
 impl Server {

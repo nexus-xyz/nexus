@@ -37,7 +37,7 @@ fn shown(queue: &MemoryQueue) -> Vec<String> {
 }
 
 /// The notes the app sends: one shared note.
-fn fresh(root: &std::path::Path) -> (CloudNotes, uuid::Uuid) {
+fn fresh(root: &std::path::Path) -> (CloudNotes, nexus_agent_memory::Uuid) {
     let app = Store::new(root.join("app"));
     app.set_enabled(true).expect("memory on");
     let note = app
@@ -113,7 +113,7 @@ fn with_an_app_connected_only_a_note_that_waits_stays_here() {
     let id = result(&saved).0["id"].clone();
     for other in [
         message("remember", json!({"text": "Live"})),
-        message("forget", json!({"id": uuid::Uuid::new_v4()})),
+        message("forget", json!({"id": nexus_agent_memory::Uuid::new_v4()})),
     ] {
         assert_eq!(kept.answer("t1", &other, true), None, "it goes to the app");
     }

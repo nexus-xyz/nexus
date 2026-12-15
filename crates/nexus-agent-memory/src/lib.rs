@@ -22,7 +22,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-use uuid::Uuid;
+pub use uuid::Uuid;
 
 /// Keep the existing eight KiB prompt budget when including full note bodies.
 pub const INJECTION_LIMIT: usize = 8 * 1024;
