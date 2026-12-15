@@ -4,7 +4,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui_kit::{AppContext, Entity, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{
+    AppContext, Entity, KeyDownEvent, KeyUpEvent, Keystroke, PlatformInput, TestAppContext, VisualTestContext, px, size,
+};
 use nexus_desktop_models::bots::{Bots, BotsGateway};
 use nexus_desktop_services::gateway_call::{DetailedRequest, Verb};
 use serde_json::{Value, json};
@@ -96,7 +98,7 @@ pub fn open_on(
 ) -> (Entity<BotPage>, Rc<Gateway>, &mut VisualTestContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
-        cx.set_global(crate::palette::Theme(crate::palette::ThemeChoice::default()));
+        cx.set_global(crate::Theme(crate::palette::Palette::solid_for(false)));
     });
     gateway.set("/v1/bots", json!({ "bots": [bot] }));
     gateway.set("/v1/bots/bot_a/runs", json!({ "runs": [] }));
@@ -111,6 +113,23 @@ pub fn open_on(
     cx.update(|window, _| window.activate_window());
     draw(cx);
     (page, gateway, cx)
+}
+
+/// Press `key` as the platform does: GPUI's `simulate_keystrokes` also types a newline for Enter, which a real Enter
+/// that ran its binding does not.
+pub fn press(cx: &mut VisualTestContext, key: &'static str) {
+    let Ok(keystroke) = Keystroke::parse(key) else {
+        panic!("not a key: {key}");
+    };
+    cx.update(|window, cx| {
+        let down = KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        window.dispatch_event(PlatformInput::KeyDown(down), cx);
+        window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+    });
 }
 
 pub fn draw(cx: &mut VisualTestContext) {

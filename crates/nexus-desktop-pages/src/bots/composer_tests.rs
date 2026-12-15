@@ -4,7 +4,7 @@ use gpui_kit::{TestAppContext, px};
 use nexus_desktop_core::chat_width::{GUTTERS, STANDARD_PX};
 use serde_json::json;
 
-use super::super::fixture::{CHAT, MESSAGES, bot, card, draw, open};
+use super::super::fixture::{CHAT, MESSAGES, bot, card, draw, open, press};
 
 #[gpui_kit::test]
 fn the_box_is_the_session_composer_in_its_column(cx: &mut TestAppContext) {
@@ -25,7 +25,7 @@ fn enter_sends_and_the_box_empties_once_the_message_landed(cx: &mut TestAppConte
     cx.simulate_input("triage today's issues");
     draw(cx);
     gateway.set(MESSAGES, card("brun_1", "queued", Some("triage today's issues")));
-    cx.simulate_keystrokes("enter");
+    press(cx, "enter");
     draw(cx);
     assert_eq!(gateway.messages(), ["triage today's issues"]);
     page.read_with(cx, |page, cx| assert_eq!(page.draft(cx), ""));
@@ -36,7 +36,7 @@ fn a_failed_message_stays_in_the_box(cx: &mut TestAppContext) {
     let (page, gateway, cx) = open(cx, bot(None), vec![]);
     cx.simulate_input("hello");
     gateway.unset(MESSAGES);
-    cx.simulate_keystrokes("enter");
+    press(cx, "enter");
     draw(cx);
     assert_eq!(gateway.messages().len(), 1);
     page.read_with(cx, |page, cx| assert_eq!(page.draft(cx), "hello"));
@@ -45,7 +45,7 @@ fn a_failed_message_stays_in_the_box(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn an_empty_box_sends_nothing(cx: &mut TestAppContext) {
     let (_, gateway, cx) = open(cx, bot(None), vec![]);
-    cx.simulate_keystrokes("enter");
+    press(cx, "enter");
     draw(cx);
     assert_eq!(gateway.messages(), Vec::<String>::new());
 }
@@ -70,7 +70,7 @@ fn while_a_run_is_live_the_message_queues(cx: &mut TestAppContext) {
 fn a_paused_bot_keeps_the_text_and_sends_nothing(cx: &mut TestAppContext) {
     let (page, gateway, cx) = open(cx, bot(Some("owner")), vec![]);
     cx.simulate_input("do it now");
-    cx.simulate_keystrokes("enter");
+    press(cx, "enter");
     draw(cx);
     assert_eq!(gateway.messages(), Vec::<String>::new());
     page.read_with(cx, |page, cx| assert_eq!(page.draft(cx), "do it now"));
