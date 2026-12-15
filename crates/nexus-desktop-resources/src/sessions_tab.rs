@@ -225,15 +225,17 @@ impl ResourcesPage {
         }
         let (lines, figures) = self.session_lines(cx);
         let counts = session_list::counts(&lines);
-        let listed: Vec<&str> = lines.iter().map(|line| line.row.id.as_str()).collect();
-        self.sessions_ui.selection.keep_only(&listed);
         let ui = &self.sessions_ui;
         let sort = session_list::sort_in_use(ui.sort, measuring);
         let shown = session_list::shown(lines, ui.filter, &ui.find_text, sort);
         self.sessions_ui.shown = shown.iter().map(|line| line.row.id.clone()).collect();
+        // Prune against the shown rows, not every listed one: a row the filter or find hides drops out of the pick,
+        // so the bar's count and its Stop and Archive cover only rows the person sees.
+        let ui = &mut self.sessions_ui;
+        let visible: Vec<&str> = ui.shown.iter().map(String::as_str).collect();
+        ui.selection.keep_only(&visible);
         // A row that leaves while the view stays (it stopped holding anything, it was archived) fades and folds. A
         // new filter, find or sort redraws the list at once, as does the switch to the picked sort once numbers exist.
-        let ui = &mut self.sessions_ui;
         let view = format!("{:?}|{:?}|{}", ui.filter, sort, ui.find_text);
         let keyed = shown.iter().map(|line| (line.row.id.clone(), line.clone())).collect();
         let now = cx.background_executor().now();
