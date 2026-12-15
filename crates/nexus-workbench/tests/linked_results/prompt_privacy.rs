@@ -127,6 +127,108 @@ async fn cancelled_person_prompts_preserve_parent_results() {
 }
 
 #[tokio::test]
+async fn cancelling_an_edited_prompt_after_turn_end_releases_the_original_answer() {
+    let fixture = Fixture::new("cancelled-person-after-end").await;
+    fixture.parent_prompt();
+    fixture.begin("answer");
+    let seq = fixture.prompt(None);
+    fixture.append(WbEvent::QueueEdit {
+        seq,
+        text: "Reworded prompt".into(),
+    });
+    let long = "&".repeat(2_000);
+    fixture.result("answer", &long, false).await;
+    let turn_end = last_end(&fixture.setup, &fixture.child.id);
+    let read = || {
+        fixture
+            .setup
+            .workbench
+            .read_session_result(&fixture.parent.id, &fixture.child.id, turn_end, 0)
+    };
+
+    let cancellation = fixture.append(WbEvent::QueueCancel { seq });
+    assert_eq!(read().expect("answer after queue cancellation").text, long);
+
+    fixture.append(WbEvent::Rewind {
+        before: cancellation,
+        cursor: None,
+    });
+    assert_eq!(read().expect_err("rewound cancellation").code, OrchCode::BadInput);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_later_person_turn_leaves_the_original_parent_answer_readable() {
+    let fixture = Fixture::new("person-prompt-in-later-turn").await;
+    fixture.parent_prompt();
+    fixture.begin("answer");
+    let person = fixture.prompt(None);
+    let long = "&".repeat(2_000);
+    fixture.result("answer", &long, false).await;
+    let original = last_end(&fixture.setup, &fixture.child.id);
+
+    fixture.begin("person");
+    fixture.append(WbEvent::Read { seq: person });
+    let parent = fixture.parent_prompt();
+    fixture.append(WbEvent::QueueSteer { seq: parent });
+    fixture.result("person", &long, false).await;
+    let read = || {
+        fixture
+            .setup
+            .workbench
+            .read_session_result(&fixture.parent.id, &fixture.child.id, original, 0)
+    };
+    assert_eq!(read().expect("original parent answer").text, long);
+
+    // A provider can acknowledge a steer after the next TurnStart and Read.
+    fixture.append(WbEvent::QueueSteer { seq: person });
+    assert_eq!(read().expect_err("late steer").code, OrchCode::BadInput);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_new_run_drops_the_old_queue_before_its_parent_turn() {
+    let fixture = Fixture::new("restart-with-old-person-queue").await;
+    fixture.parent_prompt();
+    fixture.begin("before-restart");
+    fixture.prompt(None);
+    fixture.end("before-restart", "Stopping before the queued prompt.".into());
+
+    fixture.parent_prompt();
+    fixture.begin("after-restart");
+    fixture.append(WbEvent::Session {
+        nexus_session_id: None,
+        native_id: Some("new process".into()),
+        model: None,
+        via: fixture.child.via,
+        resumed: true,
+    });
+    fixture.result("after-restart", &"&".repeat(2_000), true).await;
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn an_autonomous_start_does_not_clear_a_queued_person_prompt() {
+    let fixture = Fixture::new("queued-person-after-autonomous-start").await;
+    fixture.parent_prompt();
+    fixture.begin("parent");
+    let person = fixture.prompt(None);
+    fixture.append(WbEvent::QueueEdit {
+        seq: person,
+        text: "Queue parked for editing".into(),
+    });
+    fixture.end("parent", "Working.".into());
+    fixture.begin("autonomous");
+    fixture.end("autonomous", "Continuing.".into());
+
+    fixture.begin("person");
+    let parent = fixture.parent_prompt();
+    fixture.append(WbEvent::QueueSteer { seq: parent });
+    fixture.result("person", &"&".repeat(2_000), false).await;
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn person_turn_without_read_stays_private_then_parent_can_read_its_own_result() {
     let fixture = Fixture::new("person-without-read").await;
     fixture.prompt(None);

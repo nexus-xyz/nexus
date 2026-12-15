@@ -68,6 +68,23 @@ impl PromptQueue {
         self.steered.contains(&seq)
     }
 
+    pub(super) fn is_parked(&self, seq: i64) -> bool {
+        self.parked.contains(&seq)
+    }
+
+    pub(super) fn discard_previous_run(&mut self, mut dropped: impl FnMut(i64)) {
+        self.line.retain(|&seq| {
+            if seq <= self.last_end {
+                if !self.steered.contains(&seq) {
+                    dropped(seq);
+                }
+                false
+            } else {
+                true
+            }
+        });
+    }
+
     pub(super) fn advance(&mut self, row: &StoredEvent) -> Option<i64> {
         match &row.event {
             // A linked steer can be acknowledged after the next turn starts. It cannot open that turn.
@@ -79,7 +96,7 @@ impl PromptQueue {
                 crate::queued_delivery::move_before(&mut moved, *seq, *before, |message| *message);
                 self.line.extend(moved);
             }
-            WbEvent::Session { .. } => self.line.retain(|message| *message > self.last_end),
+            WbEvent::Session { .. } => self.discard_previous_run(|_| {}),
             // A provider can start the follow-up before the hold is logged.
             WbEvent::QueueNoticeHold { seq, held: false } => {
                 self.parked.remove(seq);

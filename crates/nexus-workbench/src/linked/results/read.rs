@@ -143,31 +143,45 @@ impl Workbench {
             return Ok(None);
         }
 
-        let kept: Vec<_> = events
-            .iter()
-            .take_while(|row| row.seq < end.seq)
-            .filter(|row| !undone(row, &spans))
-            .collect();
+        let kept: Vec<_> = events.iter().filter(|row| !undone(row, &spans)).collect();
+        let (through, later) = kept.split_at(kept.partition_point(|row| row.seq <= end.seq));
         let mut queue = PromptQueue::new(&kept);
+        let run_starts = new_run_starts(&kept);
+        let mut turn_open = false;
         // A prompt can be queued during an earlier turn and read or steered into this one.
         // Require positive parent provenance after the last person input, even for a held continuation.
         let mut person_prompts = HashSet::new();
         let mut pending_person = HashSet::new();
+        let mut queued_person = HashSet::new();
         let mut person_after = 0;
         let mut cut = 0;
         let mut last_end = 0;
-        for row in kept {
+        for row in through {
+            if run_starts.contains(&row.seq) || matches!(row.event, WbEvent::Session { .. }) {
+                queue.discard_previous_run(|seq| {
+                    pending_person.remove(&seq);
+                });
+            }
             if let Some(seq) = queue.advance(row).filter(|seq| person_prompts.contains(seq)) {
-                // A steer can reach a later turn. Wait for its echo before dropping the pending input.
-                if !queue.was_steered(seq) {
+                // An autonomous turn can open while an edited prompt stays queued.
+                if !queued_person.contains(&seq) && !queue.was_steered(seq) {
                     pending_person.remove(&seq);
                 }
                 person_after = row.seq;
             }
             match row.event {
                 WbEvent::User { from: None, .. } => {
+                    if turn_open || !pending_person.is_empty() || queue.is_parked(row.seq) {
+                        queued_person.insert(row.seq);
+                    }
                     person_prompts.insert(row.seq);
                     pending_person.insert(row.seq);
+                }
+                WbEvent::QueueNoticeHold { seq, held: false } => {
+                    queued_person.remove(&seq);
+                }
+                WbEvent::QueueEdit { seq, .. } if person_prompts.contains(&seq) => {
+                    queued_person.insert(seq);
                 }
                 WbEvent::Read { seq } if person_prompts.contains(&seq) => {
                     pending_person.remove(&seq);
@@ -178,20 +192,80 @@ impl Workbench {
                     pending_person.remove(&seq);
                 }
                 WbEvent::Rewind { .. } | WbEvent::Revert { .. } => cut = row.seq,
+                WbEvent::TurnStart { .. } => turn_open = true,
                 WbEvent::TurnEnd { .. } => {
-                    if person_after > last_end {
+                    if row.seq < end.seq && person_after > last_end {
                         person_after = row.seq;
                     }
                     last_end = row.seq;
+                    turn_open = false;
                 }
                 _ => {}
             }
+        }
+        if person_after <= end.after && !pending_person.is_empty() {
+            resolve_later_prompts(&mut queue, later, &run_starts, &mut pending_person);
         }
         Ok((pending_person.is_empty()
             && person_after <= end.after
             && cut < start.seq
             && reader.has_parent_message(id, parent, cut.max(person_after), end.seq)?)
         .then_some(start.seq))
+    }
+}
+
+/// The launch writes Session after the first TurnStart. Drop the old queue before matching that start.
+fn new_run_starts(kept: &[&StoredEvent]) -> HashSet<i64> {
+    let mut launching = false;
+    let mut starts = HashSet::new();
+    for row in kept.iter().rev() {
+        match row.event {
+            WbEvent::Session { .. } => launching = true,
+            WbEvent::TurnEnd { .. } | WbEvent::Rewind { .. } | WbEvent::Revert { .. } => launching = false,
+            WbEvent::TurnStart { .. } => {
+                if launching {
+                    starts.insert(row.seq);
+                }
+                launching = false;
+            }
+            _ => {}
+        }
+    }
+    starts
+}
+
+fn resolve_later_prompts(
+    queue: &mut PromptQueue,
+    later: &[&StoredEvent],
+    run_starts: &HashSet<i64>,
+    pending: &mut HashSet<i64>,
+) {
+    let mut later_turn = HashSet::new();
+    for row in later {
+        if pending.is_empty() || matches!(row.event, WbEvent::Rewind { .. } | WbEvent::Revert { .. }) {
+            break;
+        }
+        if run_starts.contains(&row.seq) || matches!(row.event, WbEvent::Session { .. }) {
+            queue.discard_previous_run(|seq| {
+                pending.remove(&seq);
+            });
+        }
+        if let Some(seq) = queue.advance(row).filter(|seq| pending.contains(seq)) {
+            later_turn.insert(seq);
+        }
+        match row.event {
+            WbEvent::QueueCancel { seq } if !queue.was_steered(seq) => {
+                pending.remove(&seq);
+            }
+            WbEvent::Read { seq } if pending.contains(&seq) => {
+                // Without a later start, the echo can belong to the answer being read.
+                if !later_turn.contains(&seq) || queue.was_steered(seq) {
+                    break;
+                }
+                pending.remove(&seq);
+            }
+            _ => {}
+        }
     }
 }
 
