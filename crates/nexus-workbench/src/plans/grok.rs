@@ -64,13 +64,11 @@ fn profile(env: &HashMap<String, String>) -> Option<std::path::PathBuf> {
 }
 
 fn read_verified_log(profile: &Path) -> PlanUsage {
-    let plan = if local_agents::agents::grok_login(profile) == Some(Login::Plan) {
+    if local_agents::agents::grok_login(profile) == Some(Login::Plan) {
         read_log(profile)
     } else {
         PlanUsage::signed_out(SessionAgent::Grok, None)
-    };
-    crate::plan_tier::after_read(Some(profile), &plan);
-    plan
+    }
 }
 
 #[cfg(test)]

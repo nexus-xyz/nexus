@@ -39,7 +39,7 @@ async fn claude_init_failure_keeps_the_last_tier() {
             Some(dir.path().to_owned()),
         )
     };
-    let initial = read("FAKE_CLAUDE_AUTH_STATUS", r#"{"subscriptionType":"max"}"#).await;
+    let initial = read("FAKE_CLAUDE_INIT_ACCOUNT", r#"{"subscriptionType":"max"}"#).await;
     assert!(initial.signed_in);
     assert_eq!(plan_tier::known(SessionAgent::Claude, Some(dir.path())), Some("max"));
 
@@ -48,12 +48,19 @@ async fn claude_init_failure_keeps_the_last_tier() {
     assert!(!failed.signed_in && failed.limits.is_empty() && failed.error.is_none());
     assert_eq!(plan_tier::known(SessionAgent::Claude, Some(dir.path())), Some("max"));
 
-    let ambiguous = read("FAKE_CLAUDE_AUTH_STATUS", r#"{"loggedIn":true}"#).await;
+    let ambiguous = read("FAKE_CLAUDE_INIT_ACCOUNT", r#"{"tokenSource":"ANTHROPIC_AUTH_TOKEN"}"#).await;
     assert_eq!(ambiguous.no_reading, None);
     assert_eq!(plan_tier::known(SessionAgent::Claude, Some(dir.path())), Some("max"));
 
-    let signed_out = read("FAKE_CLAUDE_AUTH_STATUS", r#"{"loggedIn":false}"#).await;
+    let signed_out = read("FAKE_CLAUDE_INIT_ACCOUNT", r#"{"tokenSource":"none"}"#).await;
     assert_eq!(signed_out.no_reading, Some(NoReading::SignedOut));
+    assert_eq!(plan_tier::known(SessionAgent::Claude, Some(dir.path())), None);
+
+    let signed_in = read("FAKE_CLAUDE_INIT_ACCOUNT", r#"{"subscriptionType":"max"}"#).await;
+    assert!(signed_in.signed_in);
+    assert_eq!(plan_tier::known(SessionAgent::Claude, Some(dir.path())), Some("max"));
+    let api_key = read("FAKE_CLAUDE_INIT_ACCOUNT", r#"{"authMethod":"api_key"}"#).await;
+    assert_eq!(api_key.no_reading, Some(NoReading::ApiKey));
     assert_eq!(plan_tier::known(SessionAgent::Claude, Some(dir.path())), None);
 }
 
@@ -70,6 +77,15 @@ async fn codex_failed_account_reads_keep_the_last_tier() {
     };
     let initial = read(HashMap::new()).await;
     assert!(initial.signed_in && !initial.limits.is_empty());
+    assert_eq!(plan_tier::known(SessionAgent::Codex, Some(dir.path())), Some("pro"));
+
+    let ambiguous = read(HashMap::from([(
+        "FAKE_CODEX_ACCOUNT_REPLY".into(),
+        r#"{"result":{"account":null,"requiresOpenaiAuth":false}}"#.into(),
+    )]))
+    .await;
+    assert_eq!(ambiguous.no_reading, None);
+    assert!(!ambiguous.signed_in && ambiguous.limits.is_empty());
     assert_eq!(plan_tier::known(SessionAgent::Codex, Some(dir.path())), Some("pro"));
 
     // The limits reply reports Free even when the account read fails.
@@ -231,21 +247,22 @@ async fn grok_distinguishes_failed_reads_required_auth_and_unsupported_builds() 
     assert_eq!(plan_tier::known(SessionAgent::Grok, Some(dir.path())), Some("free"));
     advance().await;
 
-    for (mode, reason) in [
-        ("failed", NoReading::Failed),
-        ("malformed", NoReading::Failed),
-        ("server-error", NoReading::Failed),
-        ("auth", NoReading::SignedOut),
-        ("failed", NoReading::Failed),
-        ("missing", NoReading::Unsupported),
+    for (mode, reason, tier) in [
+        ("failed", NoReading::Failed, Some("free")),
+        ("malformed", NoReading::Failed, Some("free")),
+        ("server-error", NoReading::Failed, Some("free")),
+        ("auth", NoReading::SignedOut, None),
+        ("failed", NoReading::Failed, None),
+        ("missing", NoReading::Unsupported, Some("supergrok")),
     ] {
+        if mode == "missing" {
+            plan_tier::remember(SessionAgent::Grok, Some(dir.path()), Some("SuperGrok"));
+        }
         std::fs::write(dir.path().join("billing-mode"), mode).expect("set the fake Grok reply");
         let plan = read(fake.clone()).await;
         assert_eq!(plan.no_reading, Some(reason), "{mode}");
         assert!(!plan.signed_in && plan.limits.is_empty() && plan.error.is_none());
-        if mode == "auth" {
-            assert_eq!(plan_tier::known(SessionAgent::Grok, Some(dir.path())), None);
-        }
+        assert_eq!(plan_tier::known(SessionAgent::Grok, Some(dir.path())), tier, "{mode}");
         advance().await;
     }
     #[cfg(not(windows))]
@@ -254,4 +271,5 @@ async fn grok_distinguishes_failed_reads_required_auth_and_unsupported_builds() 
         None,
         "a known unsupported build skips billing"
     );
+    plan_tier::forget(SessionAgent::Grok, Some(dir.path()));
 }

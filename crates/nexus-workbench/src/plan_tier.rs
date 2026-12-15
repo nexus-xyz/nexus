@@ -148,6 +148,21 @@ mod tests {
     }
 
     #[test]
+    fn google_cloud_sign_in_clears_a_personal_tier() {
+        let agent = SessionAgent::Antigravity;
+        let folder = Some(Path::new("/synthetic/plan-tier-test/google-cloud"));
+        remember(agent, folder, Some("Google AI"));
+        assert_eq!(known(agent, folder), Some("unknown"));
+
+        let mut usage = PlanUsage::signed_out(agent, None);
+        usage.signed_in = true;
+        usage.google_cloud = true;
+        usage.plan = Some("Google Cloud".into());
+        after_read(folder, &usage);
+        assert_eq!(known(agent, folder), None);
+    }
+
+    #[test]
     fn maps_claude_plans_to_the_contracts_list() {
         for (raw, tier_name) in [
             ("pro", "pro"),
