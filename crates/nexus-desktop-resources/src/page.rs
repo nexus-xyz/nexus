@@ -92,8 +92,11 @@ impl ResourcesPage {
         // window still reading its list would otherwise leave it empty.
         let subscriptions = vec![
             cx.subscribe(&sampling, |this, _, event: &SamplingEvent, cx| {
-                if let SamplingEvent::Failed(error) = event {
-                    this.sampling_failed = Some(error.clone());
+                match event {
+                    SamplingEvent::Failed(error) => this.sampling_failed = Some(error.clone()),
+                    // The open sheet's numbers are built once per sample, not per frame.
+                    SamplingEvent::Sampled => this.sheet_sampled(cx),
+                    _ => {}
                 }
                 this.recompute_sessions(cx);
                 cx.notify();
