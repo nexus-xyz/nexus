@@ -3,8 +3,9 @@ name: Review dispatch
 # Asks the review bot to review a pull request when it opens or changes, so it need not wait for the
 # next scheduled sweep. This job only starts the review: it runs no code from the pull request and
 # passes it only the number.
-# Needs the secret REVIEW_DISPATCH_TOKEN, a token that may run workflows on the reviewer's repository,
-# and the variable REVIEW_DISPATCH_REPO, that repository as owner/name.
+# Needs the secret REVIEW_DISPATCH_TOKEN in the environment `review-dispatch` (deployable from main
+# only), a token that may run workflows on the reviewer's repository, and the variable
+# REVIEW_DISPATCH_REPO, that repository as owner/name.
 # Without either the job warns and does nothing, and the sweep still reviews the pull request.
 on:
   pull_request_target:
@@ -24,6 +25,9 @@ jobs:
     if: >-
       !github.event.pull_request.draft &&
       github.event.pull_request.user.login != 'dependabot[bot]'
+    # Holds REVIEW_DISPATCH_TOKEN. Its deployment branch policy admits only main, so a workflow from
+    # a pull request or another branch cannot read the token.
+    environment: review-dispatch
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
