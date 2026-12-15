@@ -10,6 +10,10 @@ use crate::event::SessionAgent;
 use crate::harness::{PlanDepth, PlanFuture, PlanProbe, harness};
 use crate::plans::PlanUsage;
 
+pub mod report;
+mod workbench;
+pub(crate) use workbench::Usage;
+
 #[cfg(test)]
 mod tests;
 

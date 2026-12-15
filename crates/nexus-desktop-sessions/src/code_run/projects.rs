@@ -37,6 +37,13 @@ pub struct Projects {
 }
 
 impl Projects {
+    /// Clear the local usage reading after a plan reset.
+    pub fn forget_plan_usage(&self, agent: nexus_workbench::event::SessionAgent, account: Option<String>) {
+        if self.api.remote().is_none() {
+            self.api.workbench().forget_plan_usage(agent, account);
+        }
+    }
+
     pub fn phone_invitation_begin(&self) -> Answer<nexus_workbench::computer::Invitation> {
         ask(&self.api, &self.runtime, move |api| async move {
             api.phone_invitation_begin().await

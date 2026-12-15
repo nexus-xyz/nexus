@@ -16,6 +16,9 @@ use crate::event::SessionAgent;
 use crate::harness::harness;
 use crate::plans::{Limit, PlanUsage};
 
+mod projection;
+pub use projection::{LimitReading, LimitSource, LoginReading};
+
 /// Two reset times this close apart are one window: Claude Code says a window's reset in whole seconds in its
 /// `rate_limit_event` and with microseconds in its `get_usage` answer.
 const SAME_WINDOW_MS: i64 = 60_000;
@@ -174,16 +177,7 @@ impl PlanBook {
         plans
             .iter()
             .map(|plan| {
-                if let Some(snapshot) = self
-                    .snapshots
-                    .iter()
-                    .find(|report| {
-                        report.agent == plan.agent
-                            && report.account == plan.account
-                            && plan.checked_at().is_none_or(|checked| report.at > checked)
-                    })
-                    .and_then(|report| report.snapshot.as_deref())
-                {
+                if let Some(snapshot) = self.snapshot(plan) {
                     return PlanUsage {
                         active: plan.active,
                         ..snapshot.clone()
@@ -202,6 +196,18 @@ impl PlanBook {
                 }
             })
             .collect()
+    }
+
+    fn snapshot(&self, plan: &PlanUsage) -> Option<&PlanUsage> {
+        self.snapshot_report(plan)
+            .filter(|report| plan.checked_at().is_none_or(|checked| report.at > checked))
+            .and_then(|report| report.snapshot.as_deref())
+    }
+
+    fn snapshot_report(&self, plan: &PlanUsage) -> Option<&PlanReport> {
+        self.snapshots
+            .iter()
+            .find(|report| report.agent == plan.agent && report.account == plan.account)
     }
 
     fn known(&self, agent: SessionAgent, account: &Option<String>) -> Option<&Known> {

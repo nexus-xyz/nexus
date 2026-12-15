@@ -715,6 +715,7 @@ type Remove =
     Rc<dyn Fn(SessionAgent, Option<String>, Option<String>) -> LocalBoxFuture<'static, Result<Removed, String>>>;
 /// Tells the app the settings changed (`DeviceCtx::settings_saved`).
 type SettingsSaved = Rc<dyn Fn(&nexus_desktop_core::settings::Settings, &mut App)>;
+type ReadCodeAccess = Rc<dyn Fn(&App) -> super::CodeAccess>;
 
 /// The work `Plans` hands off the UI thread. Tests give it their own, so no agent runs and no file changes.
 #[derive(Clone)]
@@ -793,6 +794,7 @@ fn signed_out(plan: &PlanUsage) -> PlanUsage {
 /// The plan accounts on this computer and what is being done to them. It draws nothing: the Agents and plans page
 /// reads it and calls its actions.
 pub struct Plans {
+    code: Option<ReadCodeAccess>,
     settings_saved: SettingsSaved,
     backend: Backend,
     pub plans: Load<Vec<PlanUsage>>,
@@ -846,6 +848,7 @@ impl Plans {
                 .map(|fixture| fixture.0.clone())
                 .unwrap_or(backend);
             let mut plans = Plans::with(ctx.settings_saved.clone(), backend);
+            plans.code = Some(ctx.code.clone());
             plans.check(cx);
             plans.refresh_loop(cx);
             plans
@@ -855,6 +858,7 @@ impl Plans {
     /// Nothing read yet, and nothing running.
     fn with(settings_saved: SettingsSaved, backend: Backend) -> Plans {
         Plans {
+            code: None,
             settings_saved,
             backend,
             plans: Load::Loading,
@@ -1224,7 +1228,10 @@ impl Plans {
                     Ok(note) => {
                         page.reset_attempts.remove(&key);
                         // The reset cleared the login's limits in their window: what was known no longer holds.
-                        crate::plan_book::forget(login.0, login.1);
+                        crate::plan_book::forget(login.0, login.1.clone());
+                        if let Some(projects) = page.code.as_ref().and_then(|code| code(cx).projects) {
+                            projects.forget_plan_usage(login.0, login.1);
+                        }
                         page.reset_note = Some((key, note.into()));
                     }
                     // The attempt stays, so pressing again retries it.

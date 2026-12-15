@@ -1,0 +1,185 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use futures::future::BoxFuture;
+use tokio::sync::Semaphore;
+
+use super::*;
+use crate::plans::Limit;
+use crate::usage::report::{Reason, Status};
+use crate::{Config, Host, Launch, LaunchRequest, ProcessEnd, Store};
+
+struct TestHost {
+    reads: AtomicUsize,
+    started: Semaphore,
+    replies: Arc<Semaphore>,
+    used: AtomicUsize,
+}
+
+impl Host for TestHost {
+    fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, Result<Launch>> {
+        panic!("the usage report must not launch a session")
+    }
+    fn ended(&self, _: String, _: ProcessEnd) -> BoxFuture<'static, bool> {
+        panic!("the usage report must not end a session")
+    }
+    fn price(&self, _: &str, _: &crate::Usage) -> Option<f64> {
+        None
+    }
+    fn emit(&self, _: Emit) {}
+    fn plans(&self) -> BoxFuture<'static, Vec<PlanUsage>> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        self.started.add_permits(1);
+        let used = self.used.load(Ordering::SeqCst);
+        let replies = self.replies.clone();
+        Box::pin(async move {
+            replies.acquire().await.expect("the fake host can reply").forget();
+            vec![PlanUsage {
+                signed_in: true,
+                limits: vec![Limit {
+                    label: "Session".into(),
+                    models: vec![],
+                    used_percent: used as f64,
+                    resets_at: Some(crate::now_ms() + 3_600_000),
+                }],
+                ..PlanUsage::signed_out(SessionAgent::Codex, None)
+            }]
+        })
+    }
+}
+
+fn workbench() -> (Workbench, Arc<TestHost>) {
+    let host = Arc::new(TestHost {
+        reads: AtomicUsize::new(0),
+        started: Semaphore::new(0),
+        replies: Arc::new(Semaphore::new(0)),
+        used: AtomicUsize::new(100),
+    });
+    let workbench = Workbench::attach(
+        Store::in_memory().expect("open the test store"),
+        host.clone(),
+        Config::default(),
+    )
+    .expect("attach a test workbench");
+    (workbench, host)
+}
+
+async fn codex(workbench: &Workbench) -> Status {
+    workbench
+        .usage_report(Some(SessionAgent::Codex), None, None)
+        .await
+        .expect("read Codex usage")
+        .agents[0]
+        .status
+}
+
+#[tokio::test(start_paused = true)]
+async fn concurrent_reports_share_one_host_read_and_all_filters_share_the_cooldown() {
+    let (workbench, host) = workbench();
+    let first = tokio::spawn({
+        let wb = workbench.clone();
+        async move { codex(&wb).await }
+    });
+    let second = tokio::spawn({
+        let wb = workbench.clone();
+        async move {
+            wb.usage_report(Some(SessionAgent::Claude), Some("opus"), None)
+                .await
+                .expect("read Claude usage")
+        }
+    });
+    host.started.acquire().await.expect("the first probe starts").forget();
+    assert_eq!(host.reads.load(Ordering::SeqCst), 1);
+    assert!(!first.is_finished());
+    assert!(!second.is_finished());
+
+    host.replies.add_permits(1);
+    assert_eq!(first.await.expect("join the first reader"), Status::Exhausted);
+    assert_eq!(
+        second.await.expect("join the second reader").agents[0].status,
+        Status::Unknown(Reason::NotRead)
+    );
+    tokio::time::advance(REPORT_COOLDOWN - Duration::from_secs(1)).await;
+    assert_eq!(codex(&workbench).await, Status::Exhausted);
+    assert_eq!(host.reads.load(Ordering::SeqCst), 1);
+
+    tokio::time::advance(Duration::from_secs(1)).await;
+    host.replies.add_permits(1);
+    assert_eq!(codex(&workbench).await, Status::Exhausted);
+    assert_eq!(host.reads.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn reset_drops_the_old_window_and_discards_a_pre_reset_read_in_flight() {
+    let (workbench, host) = workbench();
+    host.replies.add_permits(1);
+    assert_eq!(codex(&workbench).await, Status::Exhausted);
+
+    let rotation = tokio::spawn({
+        let wb = workbench.clone();
+        async move { wb.read_plans_for_rotation().await }
+    });
+    host.started
+        .acquire_many(2)
+        .await
+        .expect("the first report and the rotation probe start")
+        .forget();
+    assert_eq!(host.reads.load(Ordering::SeqCst), 2);
+    workbench.forget_plan_usage(SessionAgent::Codex, None);
+    host.replies.add_permits(1);
+    assert_eq!(
+        rotation.await.expect("join the rotation reader")[0].limits[0].used_percent,
+        100.0
+    );
+    assert_eq!(codex(&workbench).await, Status::Unknown(Reason::NotRead));
+    assert_eq!(host.reads.load(Ordering::SeqCst), 2);
+
+    tokio::time::advance(REPORT_COOLDOWN).await;
+    host.used.store(5, Ordering::SeqCst);
+    host.replies.add_permits(1);
+    assert_eq!(codex(&workbench).await, Status::Ok);
+    assert_eq!(host.reads.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reset_ends_the_old_stop_and_a_later_refusal_can_stop_the_login_again() {
+    use crate::event::{LimitStop, ThreadStatus, TurnStatus, WbEvent};
+
+    let (workbench, host) = workbench();
+    let at = crate::now_ms();
+    let mut thread = crate::store::test_record("t_stopped", &workbench.config().scope);
+    thread.summary.agent = SessionAgent::Codex;
+    thread.summary.via = Via::Subscription;
+    thread.summary.status = ThreadStatus::Error;
+    thread.summary.limited = Some(LimitStop {
+        resets_at: Some(at + 3_600_000),
+        scheduled: false,
+    });
+    let id = &thread.summary.id;
+    let turn = |turn_id: &str| WbEvent::TurnEnd {
+        turn_id: turn_id.into(),
+        status: TurnStatus::Error,
+        cost_usd: None,
+        duration_ms: 1000,
+        error: None,
+        cursor: None,
+    };
+    {
+        let store = workbench.store();
+        store.insert_thread(&thread).expect("save the stopped session");
+        store
+            .append(id, at - 1_000, &turn("old"))
+            .expect("save an old refused turn");
+    }
+    host.used.store(5, Ordering::SeqCst);
+    host.replies.add_permits(1);
+    assert_eq!(codex(&workbench).await, Status::Exhausted);
+
+    workbench.forget_plan_usage(SessionAgent::Codex, None);
+    assert_eq!(codex(&workbench).await, Status::Unknown(Reason::NotRead));
+    workbench
+        .store()
+        .append(id, crate::now_ms() + 1, &turn("new"))
+        .expect("save a refusal after the reset");
+    assert_eq!(codex(&workbench).await, Status::Exhausted);
+}
