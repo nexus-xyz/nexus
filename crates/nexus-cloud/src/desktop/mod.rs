@@ -42,6 +42,7 @@
 //!   setup goes as the `host_provision` call ([`Provision::host_provision`]). The steps are Create, Start, Connect and
 //!   Ready. A machine whose host is not online [`HOST_ONLINE_WAIT`] after it is ready, or a Gateway that does not say,
 //!   is reached over SSH as before. SSH is still reached later for what needs it (previews, ports, the GitHub sign-in).
+//!   A build that brings its own host ([`Source::Local`]) always connects over SSH, so that host is installed.
 //! - **Errors that do not heal** ([`CloudError::heals`]: a refused sign-in, a role or an organization without cloud
 //!   machines, no host build) stop a connect's tries; the error shows with "Try again".
 //!
@@ -51,7 +52,10 @@
 pub mod files;
 pub mod gateway;
 pub mod history;
+mod repos;
 pub mod sessions;
+
+pub use repos::RepositoryList;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -479,6 +483,13 @@ fn local_gh(dirs: &[PathBuf]) -> PathBuf {
         .map(|dir| dir.join(name))
         .find(|path| path.is_file())
         .unwrap_or_else(|| PathBuf::from("gh"))
+}
+
+/// Whether a build that installs `source` may reach a machine through Gateway's relay. The relay reaches the host the
+/// machine already runs and installs nothing, so a build with its own host ([`Source::Local`]: a developer's
+/// `NEXUS_HOST_BINARY`, or the gpui-dev build's host beside its executable) connects over SSH, which installs it.
+fn relays(source: &Source) -> bool {
+    !matches!(source, Source::Local { .. })
 }
 
 /// How a machine's host is reached.
@@ -1585,43 +1596,6 @@ impl Cloud {
         Ok(())
     }
 
-    /// The repositories the person's GitHub sees, newest push first: with the token the sign-in saved, from GitHub's
-    /// API (no machine needed, for a new session); else through `gh` on machine `id`. Signed out, none.
-    pub async fn repos(&self, id: Option<&str>) -> Result<Vec<CloudRepo>, String> {
-        let owner = self.inner.owner()?;
-        if let Some(token) = self.inner.secrets(owner)?.github {
-            let mut repos = Vec::new();
-            for page in 1..=2 {
-                let path = format!(
-                    "/user/repos?affiliation=owner,collaborator,organization_member&sort=pushed&per_page=100&page={page}"
-                );
-                let answer = github_api(&self.inner.options.github_api, token.trim(), &path).await?;
-                let items = answer.as_array().cloned().unwrap_or_default();
-                repos.extend(items.iter().filter_map(github_repo));
-                if items.len() < 100 {
-                    break;
-                }
-            }
-            // A list that arrives after the sign-in changed goes nowhere.
-            self.inner.still(owner)?;
-            return Ok(repos);
-        }
-        let Some(id) = id else {
-            return Err(GITHUB_NOT_CONNECTED.into());
-        };
-        let target = self.awake_as(owner, id).await?;
-        let output = target.run(GH_REPOS, &[], None, Duration::from_secs(60)).await?;
-        self.inner.still(owner)?;
-        if !output.ok {
-            return Err(ssh_error(&output.stderr)
-                .map(|e| format!("Could not list your GitHub repositories: {e}"))
-                .unwrap_or_else(|| {
-                    "Could not list your GitHub repositories. Is GitHub connected on the machine?".into()
-                }));
-        }
-        Ok(parse_repos(&output.stdout))
-    }
-
     /// The ports something listens on, on the machine.
     pub async fn ports(&self, id: &str) -> Result<Vec<CloudPort>, String> {
         let owner = self.inner.owner()?;
@@ -2581,6 +2555,9 @@ impl Inner {
     /// online there ([`Inner::relay`]), else over SSH ([`Inner::open`]).
     async fn reach(self: &Arc<Self>, owner: Owner, id: &str) -> Result<Reached, OpenError> {
         let live = self.live_get(id).ok_or_else(|| "No such cloud machine.".to_string())?;
+        if !relays(&self.env.source()) {
+            live.set_way(Way::Ssh);
+        }
         if live.way() != Way::Ssh {
             match self.relay(owner, id, &live).await? {
                 Some(opened) => return Ok(Reached::Socket(opened)),
