@@ -88,6 +88,8 @@ mod new_project_people_view;
 #[cfg(test)]
 mod new_project_tests;
 mod new_project_view;
+#[cfg(test)]
+mod passing_note_tests;
 mod permission_queue;
 mod plan_host;
 mod plan_probe;
@@ -2069,7 +2071,7 @@ impl Workspace {
                         self.library.note = Some(note);
                     }
                 } else {
-                    self.composer.edit(cx, |composer, _| composer.note = Some(note));
+                    self.composer.pass_note(note, cx);
                 }
             }
             Event::Library(lists) => {
@@ -2652,7 +2654,7 @@ impl Workspace {
                 self.detach_browser(window, cx)
             };
             if let Err(error) = moved {
-                self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+                self.composer.pass_note(error, cx);
             }
             cx.stop_propagation();
             cx.notify();
