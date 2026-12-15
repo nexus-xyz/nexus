@@ -323,6 +323,7 @@ impl Workspace {
         for event in events {
             match event {
                 CodeEvent::Changed | CodeEvent::Streamed => {}
+                CodeEvent::Sent(id) => self.cloud_ui.sent(&id),
                 CodeEvent::TurnEnded(id) => self.update_followed_share(&id, cx),
                 CodeEvent::AppAction(notice) => self.show_app_action(notice, cx),
                 // The draft view takes the session's id in place; with it closed, the session only joins the list.
@@ -335,6 +336,7 @@ impl Workspace {
                         self.code_form.starting = None;
                         if let Some(start) = self.cloud_ui.starting.take() {
                             self.place_project_start(&start);
+                            self.started_in_cloud(&id);
                         }
                         self.clear_first_provider(cx);
                         // Started from a sidebar project with no repository: the session is filed there.
@@ -393,6 +395,7 @@ impl Workspace {
                     error,
                 } => {
                     self.code_state.voice.unsent(&thread_id, cx);
+                    self.cloud_ui.unsent(&thread_id);
                     self.unsent(&thread_id, text, attachments, error, window, cx)
                 }
                 CodeEvent::StartFailed { draft, error } => {
@@ -433,13 +436,19 @@ impl Workspace {
                         self.project_start_refused(&draft, start, line, window, cx);
                         continue;
                     }
+                    let error = match &start {
+                        Some(start) => crate::cloud::words::start_failure(start, &error),
+                        None => error,
+                    };
                     if self.pending_failed(&draft, &error) {
-                        self.start_waits_for_sign_in(&draft, &error, cx);
+                        if start.is_none() {
+                            self.start_waits_for_sign_in(&draft, &error, cx);
+                        }
                     } else {
                         // Its view is closed (another session is open): its messages are not lost with it.
                         match start {
                             Some(start) => {
-                                self.keep_failed_start(&start, window, cx);
+                                self.keep_failed_start(&start, None, window, cx);
                                 self.composer.set_note(
                                     Some(format!("{error} Your messages are kept in New session.").into()),
                                     cx,
