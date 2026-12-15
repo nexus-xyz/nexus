@@ -6,15 +6,18 @@ fn history(scope: &str, installation: u128, user: u128) -> Result<HistoryScope> 
     HistoryScope::new(scope, Uuid::from_u128(installation), Uuid::from_u128(user))
 }
 
-fn thread(scope: HistoryScope, profile: &str, title: &str, status: ThreadStatus) -> CustomThread {
-    CustomThread {
-        transcript: Transcript {
-            scope,
-            profile: profile.into(),
-            native_id: "same".into(),
-        },
-        revision: "r1".into(),
-        project_id: "p".into(),
+struct FixtureThread {
+    scope: HistoryScope,
+    profile: String,
+    id: String,
+    title: String,
+    status: ThreadStatus,
+}
+fn thread(scope: HistoryScope, profile: &str, title: &str, status: ThreadStatus) -> FixtureThread {
+    FixtureThread {
+        scope,
+        profile: profile.into(),
+        id: Uuid::now_v7().to_string(),
         title: title.into(),
         status,
     }
@@ -28,29 +31,38 @@ fn text(value: &str) -> WbEvent {
     }
 }
 
-fn insert(store: &Store, row: &CustomThread) -> Result<()> {
-    store.insert_custom(row)?;
-    assert!(store.insert_custom(row).is_err());
+fn insert(store: &Store, row: &FixtureThread) -> Result<()> {
+    store
+        .db
+        .execute(
+            "insert into custom_threads(id,scope,installation,owner,profile,revision,native_id,project_id,title,status)
+         values(?1,?2,?3,?4,?5,'r1','same','p',?6,?7)",
+            params![
+                row.id,
+                row.scope.workbench,
+                row.scope.installation.as_bytes(),
+                row.scope.user.as_bytes(),
+                row.profile,
+                row.title,
+                row.status.as_str()
+            ],
+        )
+        .map_err(sql)?;
     assert_eq!(
-        store.append_custom(&row.transcript, 1, &text(&row.title), row.status)?,
+        store.append_custom(&row.scope, &row.id, 1, &text(&row.title), row.status)?,
         1
     );
     Ok(())
 }
 
-fn unchanged(store: &Store, row: &CustomThread) -> Result<()> {
-    let key = &row.transcript;
-    let saved = store
-        .custom_threads(&key.scope)?
-        .into_iter()
-        .find(|t| t.transcript == *key)
-        .expect("saved");
+fn unchanged(store: &Store, row: &FixtureThread) -> Result<()> {
+    let saved = store.custom_thread(&row.scope, &row.id)?;
     assert_eq!(saved.title, row.title);
     assert_eq!(saved.status, row.status);
-    let events = store.custom_events(key)?;
+    let events = store.custom_events(&row.scope, &row.id)?;
     assert_eq!(events.len(), 1);
     assert_eq!((events[0].seq, events[0].at), (1, 1));
-    assert_eq!(events[0].body, text(&row.title));
+    assert_eq!(events[0].body, CustomEventBody::Event(text(&row.title)));
     Ok(())
 }
 
@@ -75,15 +87,16 @@ fn history_requires_a_trusted_account_and_installation() -> Result<()> {
         thread(history("org", 1, 1)?, "two", "another profile", ThreadStatus::Idle),
     ];
     insert(&store, &rows[0])?;
-    let other = &rows[1].transcript;
+    let other = &rows[1];
+    let first = &rows[0];
     assert!(store.custom_threads(&other.scope)?.is_empty());
-    assert!(store.custom_events(other).is_err());
+    assert!(store.custom_events(&other.scope, &first.id).is_err());
     assert!(
         store
-            .append_custom(other, 2, &text("wrong user"), ThreadStatus::Error)
+            .append_custom(&other.scope, &first.id, 2, &text("wrong user"), ThreadStatus::Error)
             .is_err()
     );
-    assert!(store.delete_custom(other).is_err());
+    assert!(store.delete_custom(&other.scope, &first.id).is_err());
     for row in &rows[1..] {
         insert(&store, row)?;
     }
@@ -93,17 +106,16 @@ fn history_requires_a_trusted_account_and_installation() -> Result<()> {
         unchanged(&store, row)?;
     }
     assert_eq!(store.custom_threads(&other.scope)?.len(), 1);
-    let first = &rows[0].transcript;
     assert_eq!(store.custom_threads(&first.scope)?.len(), 2);
     assert_eq!(
-        store.append_custom(first, 2, &text("first only"), ThreadStatus::Idle)?,
+        store.append_custom(&first.scope, &first.id, 2, &text("first only"), ThreadStatus::Idle)?,
         2
     );
     unchanged(&store, &rows[1])?;
-    store.delete_custom(first)?;
+    store.delete_custom(&first.scope, &first.id)?;
     drop(store);
     let store = Store::open(&path)?;
-    assert!(store.custom_events(first).is_err());
+    assert!(store.custom_events(&first.scope, &first.id).is_err());
     for row in &rows[1..] {
         unchanged(&store, row)?;
     }
@@ -248,9 +260,42 @@ order by t.updated_at desc
     };
     assert!(
         store
-            .append_custom(&rows[1].transcript, 2, &priced, ThreadStatus::Idle)
+            .append_custom(&rows[1].scope, &rows[1].id, 2, &priced, ThreadStatus::Idle)
             .is_err()
     );
     drop(store);
     std::fs::remove_dir_all(dir).map_err(sql)
+}
+
+#[test]
+fn previous_custom_rows_survive_the_startup_schema_upgrade() -> Result<()> {
+    let dir = tempfile::tempdir().map_err(sql)?;
+    let path = dir.path().join("workbench.sqlite3");
+    let owner = history("org", 1, 2)?;
+    let row = thread(owner.clone(), "old-profile", "Saved", ThreadStatus::Idle);
+    let store = Store::open(&path)?;
+    store
+        .db
+        .execute_batch("drop table custom_threads; drop table custom_events;")
+        .map_err(sql)?;
+    let previous = super::custom::SCHEMA.replace("native_id text check", "native_id text not null check");
+    store.db.execute_batch(&previous).map_err(sql)?;
+    insert(&store, &row)?;
+    drop(store);
+
+    let store = Store::open(&path)?;
+    unchanged(&store, &row)?;
+    let saved = store.custom_thread(&owner, &row.id)?;
+    assert_eq!(saved.native_id.as_deref(), Some("same"));
+    assert_eq!(saved.revision, "r1");
+    let nullable = store
+        .db
+        .query_row(
+            "select not \"notnull\" from pragma_table_info('custom_threads') where name='native_id'",
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(sql)?;
+    assert!(nullable);
+    Ok(())
 }
