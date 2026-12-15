@@ -434,8 +434,7 @@ mod tests {
         }
         secrets.end_run("run-a");
         assert!(!paths[0].exists());
-        // Its empty session folder goes too.
-        assert!(!paths[0].parent().expect("dir").exists());
+        assert!(paths[0].parent().expect("dir").is_dir());
         assert!(paths[1].exists());
     }
 

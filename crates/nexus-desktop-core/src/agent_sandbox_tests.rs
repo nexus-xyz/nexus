@@ -31,7 +31,7 @@ fn only_codex_on_macos_is_left_out() {
 fn every_plan_closes_the_cli_folder_and_keeps_pages_open() {
     let home = Path::new("/home/a");
     for os in [Os::Mac, Os::Linux, Os::Windows] {
-        let plan = plan(os, home, &env(&[]), None, false);
+        let plan = plan(os, home, &env(&[]), None, false, None);
         assert_eq!(plan.closed[0], home.join(".nexus"), "{os:?}");
         let nexus = home.join(".nexus");
         assert_eq!(
@@ -46,21 +46,21 @@ fn every_plan_closes_the_cli_folder_and_keeps_pages_open() {
 fn linux_closes_the_config_folder_and_the_bus_only_with_the_keyring() {
     let home = Path::new("/home/a");
     let vars = env(&[("XDG_RUNTIME_DIR", "/run/user/1000")]);
-    let plan_file = plan(Os::Linux, home, &vars, None, false);
+    let plan_file = plan(Os::Linux, home, &vars, None, false, None);
     assert_eq!(
         plan_file.closed,
         [home.join(".nexus"), home.join(".config").join("xyz.nexus.desktop")]
     );
     assert!(plan_file.files.is_empty());
 
-    let with_keyring = plan(Os::Linux, home, &vars, None, true);
+    let with_keyring = plan(Os::Linux, home, &vars, None, true, None);
     assert_eq!(with_keyring.files, [PathBuf::from("/run/user/1000/bus")]);
     assert!(with_keyring.closed.contains(&PathBuf::from("/run/user/1000/keyring")));
 
-    let moved = plan(Os::Linux, home, &env(&[("XDG_CONFIG_HOME", "/cfg")]), None, false);
+    let moved = plan(Os::Linux, home, &env(&[("XDG_CONFIG_HOME", "/cfg")]), None, false, None);
     assert!(moved.closed.contains(&PathBuf::from("/cfg/xyz.nexus.desktop")));
     // A relative XDG_CONFIG_HOME is ignored, as the spec says.
-    let relative = plan(Os::Linux, home, &env(&[("XDG_CONFIG_HOME", "cfg")]), None, false);
+    let relative = plan(Os::Linux, home, &env(&[("XDG_CONFIG_HOME", "cfg")]), None, false, None);
     assert!(
         relative
             .closed
@@ -72,11 +72,31 @@ fn linux_closes_the_config_folder_and_the_bus_only_with_the_keyring() {
 fn windows_closes_the_sealed_vault_and_macos_nothing_more() {
     let home = Path::new("/home/a");
     let sealed = Path::new("/local/nexus-desktop-gpui/sealed");
-    let windows = plan(Os::Windows, home, &env(&[]), Some(sealed), false);
+    let windows = plan(Os::Windows, home, &env(&[]), Some(sealed), false, None);
     assert_eq!(windows.closed, [home.join(".nexus"), sealed.to_path_buf()]);
-    let mac = plan(Os::Mac, home, &env(&[]), Some(sealed), true);
+    let mac = plan(Os::Mac, home, &env(&[]), Some(sealed), true, None);
     assert_eq!(mac.closed, [home.join(".nexus")]);
     assert!(mac.files.is_empty());
+}
+
+#[test]
+fn only_the_launching_sessions_folder_is_open_in_the_secrets_base() {
+    let home = Path::new("/home/a");
+    let base = home.join("cache/secret-files");
+    let session = base.join("launching");
+    let other = base.join("other");
+    for os in [Os::Linux, Os::Mac, Os::Windows] {
+        let baseline = plan(os, home, &env(&[]), None, false, None);
+        let with_secrets = plan(os, home, &env(&[]), None, false, Some((&base, &session)));
+        assert!(!with_secrets.closed.contains(&other));
+        assert!(!with_secrets.open.contains(&other));
+        if os == Os::Windows {
+            assert_eq!(with_secrets, baseline);
+        } else {
+            assert_eq!(with_secrets.closed, [baseline.closed, vec![base.clone()]].concat());
+            assert_eq!(with_secrets.open, [baseline.open, vec![session.clone()]].concat());
+        }
+    }
 }
 
 #[test]
@@ -195,7 +215,7 @@ fn claude_gets_read_denies_merged_into_its_settings() {
         ..Plan::default()
     };
     let mut args = vec!["-p".to_string()];
-    with_claude_denies(&mut args, &plan, home, false);
+    with_claude_denies(&mut args, &plan, home, false, &[]);
     assert_eq!(args[1], "--settings");
     let settings: serde_json::Value = serde_json::from_str(&args[2]).expect("JSON");
     assert_eq!(
@@ -207,7 +227,7 @@ fn claude_gets_read_denies_merged_into_its_settings() {
         "--settings".to_string(),
         r#"{"fastMode":true,"permissions":{"deny":["Bash(rm:*)"]}}"#.to_string(),
     ];
-    with_claude_denies(&mut fast, &plan, home, false);
+    with_claude_denies(&mut fast, &plan, home, false, &[]);
     assert_eq!(fast.len(), 2, "one --settings, not two");
     let settings: serde_json::Value = serde_json::from_str(&fast[1]).expect("JSON");
     assert_eq!(settings["fastMode"], true);
@@ -216,7 +236,7 @@ fn claude_gets_read_denies_merged_into_its_settings() {
         serde_json::json!(["Bash(rm:*)", "Read(~/.nexus/**)", "Read(//opt/sealed/**)"])
     );
     // Again: nothing doubles.
-    with_claude_denies(&mut fast, &plan, home, false);
+    with_claude_denies(&mut fast, &plan, home, false, &[]);
     let again: serde_json::Value = serde_json::from_str(&fast[1]).expect("JSON");
     assert_eq!(again, settings);
 }
@@ -235,7 +255,7 @@ fn claude_code_s_own_sandbox_gets_the_closed_folders() {
         "--settings".to_string(),
         r#"{"sandbox":{"filesystem":{"denyRead":["~/.aws"]}}}"#.to_string(),
     ];
-    with_claude_denies(&mut args, &plan, home, false);
+    with_claude_denies(&mut args, &plan, home, false, &[]);
     let settings: serde_json::Value = serde_json::from_str(&args[1]).expect("JSON");
     assert_eq!(
         settings["sandbox"]["filesystem"]["denyRead"],
@@ -249,9 +269,37 @@ fn claude_code_s_own_sandbox_gets_the_closed_folders() {
     assert!(settings["sandbox"].get("enabled").is_none(), "never turned on by Nexus");
 
     let mut own = vec!["-p".to_string()];
-    with_claude_denies(&mut own, &plan, home, true);
+    with_claude_denies(&mut own, &plan, home, true, &[]);
     let settings: serde_json::Value = serde_json::from_str(&own[2]).expect("JSON");
     assert_eq!(settings["sandbox"]["allowUnsandboxedCommands"], false);
+}
+
+#[test]
+fn claude_closes_the_secrets_base_only_in_its_shell_sandbox() {
+    let home = Path::new("/home/a");
+    let base = home.join("cache/secret-files");
+    let session = base.join("launching");
+    let plan = plan(Os::Mac, home, &env(&[]), None, false, Some((&base, &session)));
+    let mut args = Vec::new();
+    with_claude_denies(&mut args, &plan, home, true, &[base]);
+    let settings: serde_json::Value = serde_json::from_str(&args[1]).expect("JSON");
+    assert_eq!(
+        settings["permissions"]["deny"],
+        serde_json::json!(["Read(~/.nexus/**)"])
+    );
+    assert_eq!(
+        settings["sandbox"]["filesystem"]["denyRead"],
+        serde_json::json!(["~/.nexus", "~/cache/secret-files"])
+    );
+    assert_eq!(
+        settings["sandbox"]["filesystem"]["allowRead"],
+        serde_json::json!([
+            "~/.nexus/pages",
+            "~/.nexus/bin",
+            "~/.nexus/lib",
+            "~/cache/secret-files/launching"
+        ])
+    );
 }
 
 #[test]

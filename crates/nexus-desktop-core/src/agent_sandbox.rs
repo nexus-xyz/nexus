@@ -31,13 +31,16 @@
 //!   on each closed folder ([`icacls_args`]). The person's own processes never carry that SID, so the entry changes
 //!   nothing for them.
 //!
+//! On Linux and macOS, each sandbox can read only its own session's requested-secret folder.
+//! On Windows, requested-secret folders stay open because all sandboxed agents share the RESTRICTED SID.
+//!
 //! Nexus's own agent is left as it is for now, as with the empty CLI config ([`crate::agent_cli_config`]). So is Codex
 //! on macOS ([`left_out`]): its own Seatbelt sandbox cannot start inside this one.
 //!
 //! Claude Code also gets read deny rules for the closed folders ([`with_claude_denies`]): permission rules for its
 //! file tools, and the same folders in its own sandbox's `sandbox.filesystem.denyRead`, with the open ones in
-//! `allowRead`. The permission rules are advisory: a shell command does not go through them. Claude Code's own sandbox
-//! does hold them for its shell commands, when the person has it on. On macOS that sandbox is Seatbelt too, so a
+//! `allowRead`. The secrets folder gets only a sandbox rule, so a permission rule cannot block shell reads in the
+//! open session folder. Claude Code's own sandbox holds only its shell commands. On macOS that sandbox is Seatbelt too, so a
 //! Claude Code with its own sandbox on is left out of this one ([`claude_sandbox_on`]) and keeps its own, with these
 //! folders denied and no command allowed to leave it (`allowUnsandboxedCommands: false`).
 
@@ -99,8 +102,15 @@ pub fn left_out(os: Os, agent: nexus_workbench::event::SessionAgent) -> bool {
 }
 
 /// The plan for `os`. `env` reads this process's environment, `sealed` is the Windows sealed vault's folder, and
-/// `keyring` says whether the Linux sign-in is in the Secret Service.
-pub fn plan(os: Os, home: &Path, env: &dyn Fn(&str) -> Option<String>, sealed: Option<&Path>, keyring: bool) -> Plan {
+/// `keyring` says whether the Linux sign-in is in the Secret Service. `secrets` holds the base and the session folder.
+pub fn plan(
+    os: Os,
+    home: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+    sealed: Option<&Path>,
+    keyring: bool,
+    secrets: Option<(&Path, &Path)>,
+) -> Plan {
     // `/`-rooted counts too, so a plan for another system reads the same on this one (its tests).
     let absolute = |name: &str| {
         env(name)
@@ -124,6 +134,12 @@ pub fn plan(os: Os, home: &Path, env: &dyn Fn(&str) -> Option<String>, sealed: O
         }
         Os::Windows => plan.closed.extend(sealed.map(Path::to_path_buf)),
         Os::Mac => {}
+    }
+    if matches!(os, Os::Mac | Os::Linux)
+        && let Some((base, session)) = secrets
+    {
+        plan.closed.push(base.to_path_buf());
+        plan.open.push(session.to_path_buf());
     }
     plan
 }
@@ -290,16 +306,18 @@ fn claude_rule(dir: &Path, home: &Path) -> String {
 /// Adds read deny rules for `plan`'s closed folders to Claude Code's arguments: into the JSON of an existing
 /// `--settings`, or as a `--settings` of their own. Permission rules for its file tools, and its own sandbox's
 /// `denyRead` (the closed folders and files) and `allowRead` (the open folders). With `own_sandbox`, Claude Code's
-/// sandbox is the one that holds them, so no command may leave it (`allowUnsandboxedCommands: false`).
-pub fn with_claude_denies(args: &mut Vec<String>, plan: &Plan, home: &Path, own_sandbox: bool) {
+/// sandbox is the one that holds them, so no command may leave it (`allowUnsandboxedCommands: false`). A folder in
+/// `shell_only` gets only a sandbox deny, so a permission rule cannot override the shell's access to a subfolder.
+pub fn with_claude_denies(args: &mut Vec<String>, plan: &Plan, home: &Path, own_sandbox: bool, shell_only: &[PathBuf]) {
+    if plan.closed.is_empty() && plan.files.is_empty() {
+        return;
+    }
     let rules: Vec<serde_json::Value> = plan
         .closed
         .iter()
+        .filter(|dir| !shell_only.contains(dir))
         .map(|dir| serde_json::Value::String(claude_rule(dir, home)))
         .collect();
-    if rules.is_empty() {
-        return;
-    }
     let existing = args.iter().position(|arg| arg == "--settings").filter(|at| {
         args.get(at + 1)
             .is_some_and(|value| value.trim_start().starts_with('{'))
@@ -309,7 +327,9 @@ pub fn with_claude_denies(args: &mut Vec<String>, plan: &Plan, home: &Path, own_
         .filter(serde_json::Value::is_object)
         .unwrap_or_else(|| serde_json::json!({}));
     let sandbox_path = |path: &PathBuf| serde_json::Value::String(claude_sandbox_path(path, home));
-    add_to(&mut settings, &["permissions", "deny"], rules);
+    if !rules.is_empty() {
+        add_to(&mut settings, &["permissions", "deny"], rules);
+    }
     add_to(
         &mut settings,
         &["sandbox", "filesystem", "denyRead"],

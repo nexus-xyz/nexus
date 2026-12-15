@@ -55,17 +55,21 @@ fn nexus_s_own_agent_and_a_switch_left_off_start_as_before() {
         cwd: std::env::temp_dir(),
     };
     // The switch is off in tests, and Nexus's own agent is never wrapped.
-    assert_eq!(wrap(&spawn, SessionAgent::Claude), None);
-    assert_eq!(wrap(&spawn, SessionAgent::Nexus), None);
+    assert!(wrap(&spawn, SessionAgent::Claude, "session").expect("wrap").is_none());
+    assert!(wrap(&spawn, SessionAgent::Nexus, "session").expect("wrap").is_none());
+}
+
+#[cfg(unix)]
+fn command(spawn: &Spawn) -> std::process::Command {
+    let mut command = nexus_workbench::process::command(&spawn.program);
+    command.args(&spawn.args);
+    command
 }
 
 /// Runs `spawn` and returns whether it succeeded and what it printed.
 #[cfg(unix)]
 fn run(spawn: &Spawn) -> (bool, String) {
-    let output = nexus_workbench::process::command(&spawn.program)
-        .args(&spawn.args)
-        .output()
-        .expect("the sandbox starts");
+    let output = command(spawn).output().expect("the sandbox starts");
     (
         output.status.success(),
         String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -175,6 +179,66 @@ fn assert_nested_starts(name: &str, inner_args: &[&str]) {
     };
     let (started, text) = run(&sandboxed(spawn, &plan));
     assert!(started && text.trim() == "nested", "{inner_args:?}: {text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_running_sandbox_reads_only_its_own_secret_files_through_cleanup() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    use nexus_workbench::secret_files;
+
+    if !can_sandbox() {
+        return;
+    }
+    let tree = Tree::new("secret-files");
+    let base = tree.root.join("secret-files");
+    let first = secret_files::write(&base, "own", "first\n").expect("first file");
+    let other = secret_files::write(&base, "other", "other\n").expect("other file");
+    let own = secret_files::session_dir(&base, "own");
+    let plan = policy::plan(Os::this(), &tree.root, &|_| None, None, false, Some((&base, &own)));
+    assert!(
+        !run(&sandboxed(cat(&other), &plan)).0,
+        "the other session's file was read"
+    );
+
+    // Keep one sandbox running so every later read uses the original mount.
+    let reader = Spawn {
+        program: "/bin/sh".into(),
+        args: vec![
+            "-c".into(),
+            "while IFS= read -r path; do /bin/cat \"$path\" || exit 1; done".into(),
+        ],
+        env: Default::default(),
+        cwd: tree.root.clone(),
+    };
+    let mut reader = command(&sandboxed(reader, &plan))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("sandboxed reader");
+    let mut input = reader.stdin.take().expect("reader stdin");
+    let mut output = BufReader::new(reader.stdout.take().expect("reader stdout"));
+    let mut read = |path: &Path, expected: &str| {
+        writeln!(input, "{}", path.display()).expect("send path");
+        let mut line = String::new();
+        output.read_line(&mut line).expect("read file");
+        assert_eq!(line, expected);
+    };
+    read(&first, "first\n");
+    let late = secret_files::write(&base, "own", "late\n").expect("file after launch");
+    read(&late, "late\n");
+    secret_files::remove(&late);
+    secret_files::remove(&first);
+    let next = secret_files::write(&base, "own", "next\n").expect("file after removal");
+    read(&next, "next\n");
+    secret_files::clear_files(&base);
+    assert!(!next.exists());
+    let final_file = secret_files::write(&base, "own", "last\n").expect("file after startup cleanup");
+    read(&final_file, "last\n");
+    drop(input);
+    assert!(reader.wait().expect("reader exits").success());
 }
 
 /// Codex and Claude Code start sandboxes of their own (bubblewrap or Landlock on Linux): one must still start inside
