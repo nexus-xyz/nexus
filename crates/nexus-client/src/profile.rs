@@ -38,6 +38,13 @@ pub(crate) fn install_status(method: &crate::Method, status: u16, answer: &serde
     }
 }
 
+/// `GET`: a page of public catalog items (`?sort=installs|recent&kind&q&limit&cursor`), `{ "items", "nextCursor" }`.
+/// Anyone may read it. A Gateway without the catalog answers 404.
+pub const CATALOG: &str = "/v1/catalog";
+
+/// `GET`: the week's staff picks, `{ "week", "items" }`. Anyone may read it. A Gateway with the showcase off answers 404.
+pub const SHOWCASE: &str = "/v1/showcase";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,10 +77,3 @@ mod tests {
         assert!(install_status(&Method::GET, 200, &json!({})));
     }
 }
-
-/// `GET`: a page of public catalog items (`?sort=installs|recent&kind&q&limit&cursor`), `{ "items", "nextCursor" }`.
-/// Anyone may read it. A Gateway without the catalog answers 404.
-pub const CATALOG: &str = "/v1/catalog";
-
-/// `GET`: the week's staff picks, `{ "week", "items" }`. Anyone may read it. A Gateway with the showcase off answers 404.
-pub const SHOWCASE: &str = "/v1/showcase";
