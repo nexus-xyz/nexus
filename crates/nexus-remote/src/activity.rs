@@ -9,8 +9,10 @@
 /// Calls that only read what the Code screen shows in the background (the sidebar, the new-session sheet): they get
 /// "asleep" from a sleeping machine instead of waking it. Anything else (opening or starting a session, sending,
 /// git) is the person using the machine, and wakes it first.
-pub const NO_WAKE: [&str; 10] = [
+pub const NO_WAKE: [&str; 11] = [
     "wb_overview",
+    // The Resources page's "stops in" line, read while it is open.
+    "wb_idle_holds",
     "wb_agent_models",
     "wb_schedules",
     "wb_pull_requests",
@@ -49,6 +51,15 @@ pub const READS: [&str; 16] = [
 /// upkeep ([`nexus_workbench::shell_pty::QUIET`]: a sleeping machine's shells are gone anyway).
 pub fn wakes(call: &str) -> bool {
     !NO_WAKE.contains(&call) && !READS.contains(&call) && !nexus_workbench::shell_pty::QUIET.contains(&call)
+}
+
+/// The shared terminal's reads (`host_terminal`'s `op`): a Commands pane polls them while it is on screen.
+pub const TERMINAL_READS: [&str; 3] = ["list", "read", "submissions"];
+
+/// Whether a `host_terminal` action `op` wakes a sleeping cloud machine: the person's actions (Run, Decline, input,
+/// stop) do, and the pane's polls ([`TERMINAL_READS`]) do not.
+pub fn terminal_wakes(op: &str) -> bool {
+    !TERMINAL_READS.contains(&op)
 }
 
 /// Whether `call` is a read the app makes by itself, not the person using the machine: the [`NO_WAKE`] calls, the
@@ -127,6 +138,17 @@ mod tests {
             "term_write",
         ] {
             assert!(!background(call), "{call}");
+        }
+    }
+
+    /// A Commands pane on screen polls its list and output: that wakes no machine. Acting on a command does.
+    #[test]
+    fn a_commands_panes_polls_do_not_wake_and_its_actions_do() {
+        for op in TERMINAL_READS {
+            assert!(!terminal_wakes(op), "{op}");
+        }
+        for op in ["run", "decline", "input", "stop", "interrupt"] {
+            assert!(terminal_wakes(op), "{op}");
         }
     }
 

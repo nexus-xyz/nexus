@@ -81,6 +81,7 @@ pub mod git;
 pub mod gitlab;
 pub mod harness;
 pub mod hooks;
+pub mod idle_hold;
 pub mod inline_media;
 pub mod interrupt;
 pub mod limit_stop;
@@ -133,6 +134,7 @@ pub mod reader;
 mod receipt;
 mod reply_show;
 pub mod reply_stream;
+mod resource_actions;
 pub mod restack;
 pub mod resume_recovery;
 mod rewind;
@@ -2650,7 +2652,8 @@ impl Workbench {
     }
 
     /// Whether the session has no work left (`snooze::free`), read from its and its subsessions' live fields: the
-    /// stored record has none of them.
+    /// stored record has none of them. Its agent's plan must have no step left to do either (`snooze::plan_open`),
+    /// read from its log: settling is rare, so the log is read only here.
     fn free(&self, thread_id: &str) -> Result<bool> {
         let live = |record: ThreadRecord| {
             let mut summary = record.summary;
@@ -2659,7 +2662,11 @@ impl Workbench {
         };
         let summary = live(self.record(thread_id)?);
         let children: Vec<ThreadSummary> = self.reader().children(thread_id)?.into_iter().map(live).collect();
-        Ok(snooze::free(&summary, &children))
+        if !snooze::free(&summary, &children) {
+            return Ok(false);
+        }
+        let plan = plan_steps::derive_plan(&self.reader().events_after(thread_id, 0)?);
+        Ok(!snooze::plan_open(&plan, summary.acted()))
     }
 
     /// Wakes a snoozed session early: its pull request's watch told news (snooze.rs). None when it was not snoozed at
@@ -8833,32 +8840,9 @@ impl Workbench {
     pub fn reap_idle(&self) {
         let idle_after = self.config().idle_after;
         self.sweep_links();
-        let (now, grace) = (now_ms(), self.config().wake_timing.grace);
         for (id, live) in self.all_live() {
-            let (idle, quiet) = {
-                let state = live.state();
-                let quiet = state.last_activity.elapsed();
-                // A wake-up the agent set lives in its process: stopping it would cancel the wake-up.
-                let waking = state
-                    .wake
-                    .as_ref()
-                    .is_some_and(|pending| wake::may_come(pending.wake.at, now, grace));
-                let idle = !waking
-                    && !state.steered_notices.holds()
-                    && state.turns.is_empty()
-                    && state.pending.is_empty()
-                    && quiet >= idle_after;
-                (
-                    idle && (state.background.is_empty() || quiet >= idle_after * BACKGROUND_IDLE_FACTOR),
-                    quiet,
-                )
-            };
-            // A parent whose children are at work, or whose results it has not read, or a session with a watched
-            // terminal command still running, gets the background-work time: results and notices go into its live run.
-            if idle
-                && (quiet >= idle_after * BACKGROUND_IDLE_FACTOR
-                    || (!self.holds_crew(&id) && !self.inner.terminals.has_watched_running(&self.config().scope, &id)))
-            {
+            // The rule lives in `idle_hold`, so the Resources page's "stops in" reads the same one.
+            if idle_hold::hold(self.facts(&id, &live), idle_after).stops_now() {
                 self.stop_live(&live, StopReason::Idle, None);
             }
         }

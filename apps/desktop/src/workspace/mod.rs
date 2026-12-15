@@ -282,11 +282,11 @@ mod pull_card;
 mod pull_stack;
 mod pull_view;
 mod read_only;
+mod resources_host;
 use nexus_desktop_sessions::repo_groups;
 mod review_pick;
 use crate::ui::row_exit;
 mod pull_rollup;
-mod row_pull_fit;
 mod runs;
 mod search;
 mod secret_card;
@@ -501,6 +501,8 @@ enum Place {
     Page(crate::pages::PageId),
     /// A Code session's pull request page, by the session's id.
     Pull(String),
+    /// What sessions hold on this computer (More › Resources).
+    Resources,
 }
 
 /// Resources retained from the primary window; no Workspace or window-bound entities.
@@ -575,6 +577,8 @@ enum View {
     Page(crate::pages::PageId),
     /// A Code session's pull request page (`pull_view.rs`).
     Pull(Entity<crate::pages::pull_request::PullRequestPage>),
+    /// What sessions hold on this computer (`nexus-desktop-resources`). It owns its sampler: leaving it stops sampling.
+    Resources(Entity<nexus_desktop_resources::page::ResourcesPage>),
     /// A bot's page, from its sidebar row (`NEXUS_UI_BOTS`).
     Bot(Entity<crate::pages::bots::BotPage>),
 }
@@ -3507,6 +3511,7 @@ impl Workspace {
             }
             View::Models => self.render_models(palette, cx).into_any_element(),
             View::Pull(page) => div().size_full().child(page.clone()).into_any_element(),
+            View::Resources(page) => div().size_full().child(page.clone()).into_any_element(),
             View::Bot(page) => div().size_full().child(page.clone()).into_any_element(),
             View::Page(_) => match &self.native_page {
                 // The Assistant's views, under the strip that moves between them; the thread without it (`assistant.rs`).

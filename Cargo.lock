@@ -5903,6 +5903,7 @@ dependencies = [
  "nexus-desktop-new-session",
  "nexus-desktop-pages",
  "nexus-desktop-record",
+ "nexus-desktop-resources",
  "nexus-desktop-rich-text",
  "nexus-desktop-services",
  "nexus-desktop-sessions",
@@ -6085,11 +6086,14 @@ dependencies = [
 name = "nexus-desktop-resources"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "gpui-kit",
  "gpui-pre",
  "log",
  "nexus-desktop-services",
+ "nexus-desktop-ui",
  "nexus-resources",
+ "nexus-workbench",
 ]
 
 [[package]]
@@ -6553,6 +6557,7 @@ dependencies = [
 name = "nexus-resources"
 version = "0.1.0"
 dependencies = [
+ "nix 0.31.3",
  "serde",
  "serde_json",
 ]
@@ -6578,6 +6583,7 @@ dependencies = [
  "nexus-local-agents",
  "nexus-process-tree",
  "nexus-providers",
+ "nexus-resources",
  "nix 0.31.3",
  "portable-pty",
  "reqwest",
