@@ -27,6 +27,20 @@ pub struct UsageReport {
     pub agents: Vec<AgentUsage>,
 }
 
+impl UsageReport {
+    pub(super) fn add_note(&mut self, note: &str) {
+        for row in &mut self.agents {
+            match &mut row.note {
+                Some(previous) => {
+                    previous.push(' ');
+                    previous.push_str(note);
+                }
+                None => row.note = Some(note.into()),
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AgentUsage {
     #[serde(serialize_with = "agent_id")]
@@ -379,7 +393,7 @@ fn refused_until(limit: &Limit, effects: &[Effect<'_>]) -> Option<DateTime<Utc>>
         .max()
 }
 
-fn public_tier(plan: &crate::plans::PlanUsage) -> Option<&'static str> {
+pub(super) fn public_tier(plan: &crate::plans::PlanUsage) -> Option<&'static str> {
     let raw = plan.plan.as_deref();
     if plan.google_cloud {
         Some("Google Cloud")
@@ -442,7 +456,7 @@ fn public_account(account: Option<String>) -> String {
 }
 
 /// Model and window names may contain spaces and punctuation. Exclude paths, addresses and control characters.
-fn public_label(label: &str) -> Option<&str> {
+pub(super) fn public_label(label: &str) -> Option<&str> {
     (!label.is_empty() && label.len() <= 100 && label.chars().all(|c| c.is_alphanumeric() || " .·_-()+".contains(c)))
         .then_some(label)
 }

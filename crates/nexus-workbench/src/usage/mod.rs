@@ -13,6 +13,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use futures::stream::{FuturesUnordered, Stream};
 
@@ -21,7 +22,10 @@ use crate::event::SessionAgent;
 use crate::harness::{PlanDepth, PlanFuture, PlanProbe, harness};
 use crate::plans::PlanUsage;
 
+mod cache;
 pub mod report;
+mod standalone;
+pub use standalone::standalone_report;
 mod stops;
 mod workbench;
 pub(crate) use workbench::Usage;
@@ -30,6 +34,8 @@ pub(crate) use workbench::Usage;
 mod tests;
 
 pub use crate::plan_book::PlanLogin;
+
+const REPORT_COOLDOWN: Duration = Duration::from_secs(60);
 
 /// A batch of plan reads, with each agent's own login before its extra accounts.
 pub struct PlanReads {
@@ -72,9 +78,27 @@ pub fn prepare(
         before_list,
         build_env,
         root,
-        allow_live_probe,
+        ReadMode::Host { allow_live_probe },
         |agent, probe, depth| harness(agent).read_plan(probe, depth),
     )
+}
+
+#[derive(Clone, Copy)]
+enum ReadMode<'a> {
+    Host { allow_live_probe: bool },
+    Report { browser_cache: &'a Path },
+}
+
+impl<'a> ReadMode<'a> {
+    fn depth(self, agent: SessionAgent) -> PlanDepth<'a> {
+        match self {
+            Self::Host {
+                allow_live_probe: false,
+            } if harness(agent).reads_plan_on_demand() => PlanDepth::CachedOnly,
+            Self::Host { .. } => PlanDepth::Limits,
+            Self::Report { browser_cache } => PlanDepth::Report { browser_cache },
+        }
+    }
 }
 
 fn prepare_with(
@@ -83,8 +107,8 @@ fn prepare_with(
     mut before_list: impl FnMut(&Path, SessionAgent),
     mut build_env: impl FnMut(SessionAgent) -> HashMap<String, String>,
     root: Option<&Path>,
-    allow_live_probe: bool,
-    mut read_plan: impl FnMut(SessionAgent, PlanProbe, PlanDepth) -> Option<PlanFuture>,
+    mode: ReadMode<'_>,
+    mut read_plan: impl FnMut(SessionAgent, PlanProbe, PlanDepth<'_>) -> Option<PlanFuture>,
 ) -> PlanReads {
     let mut logins = vec![];
     let mut probes = vec![];
@@ -94,16 +118,20 @@ fn prepare_with(
             before_list(root, agent);
         }
         let env = build_env(agent);
-        let depth = if harness(agent).reads_plan_on_demand() && !allow_live_probe {
-            PlanDepth::CachedOnly
-        } else {
-            PlanDepth::Limits
-        };
-        let ids = root.map(|root| accounts::list(root, agent)).unwrap_or_default();
+        let depth = mode.depth(agent);
+        let accounts_root =
+            root.filter(|_| matches!(mode, ReadMode::Host { .. }) || harness(agent).accounts().is_some());
+        let ids = accounts_root
+            .map(|root| accounts::list(root, agent))
+            .unwrap_or_default();
         for account in std::iter::once(None).chain(ids.into_iter().map(Some)) {
-            let dir = root
+            let dir = accounts_root
                 .zip(account.as_deref())
                 .and_then(|(root, id)| accounts::dir(root, agent, id).ok());
+            // An extra profile that disappears must never be probed as the agent's own login.
+            if matches!(mode, ReadMode::Report { .. }) && account.is_some() && dir.is_none() {
+                continue;
+            }
             let probe = PlanProbe {
                 program: program.clone(),
                 env: env.clone(),

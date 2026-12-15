@@ -177,13 +177,30 @@ impl PlanUsage {
     }
 }
 
+/// Whether a plan probe also updates the tier used on a subsequent session open.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TierUpdate {
+    Remember,
+    Skip,
+}
+
 /// Claude Code's limits for the login in `config_dir` (None: its own login). `env` must hold nothing that bills
 /// elsewhere (an API key, another base URL).
 pub async fn claude(
     program: PathBuf,
+    env: HashMap<String, String>,
+    account: Option<String>,
+    config_dir: Option<PathBuf>,
+) -> PlanUsage {
+    claude_with_tier(program, env, account, config_dir, TierUpdate::Remember).await
+}
+
+pub(crate) async fn claude_with_tier(
+    program: PathBuf,
     mut env: HashMap<String, String>,
     account: Option<String>,
     config_dir: Option<PathBuf>,
+    tier: TierUpdate,
 ) -> PlanUsage {
     if let Some(dir) = &config_dir {
         env.insert("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned());
@@ -213,7 +230,9 @@ pub async fn claude(
     {
         usage.fetched_at = claude_fetched_at(&state, &usage);
     }
-    crate::plan_tier::after_read(config_dir.as_deref(), &usage);
+    if tier == TierUpdate::Remember {
+        crate::plan_tier::after_read(config_dir.as_deref(), &usage);
+    }
     usage
 }
 
@@ -308,6 +327,16 @@ pub async fn codex(
     account: Option<String>,
     home: Option<PathBuf>,
 ) -> PlanUsage {
+    codex_with_tier(program, env, account, home, TierUpdate::Remember).await
+}
+
+pub(crate) async fn codex_with_tier(
+    program: PathBuf,
+    env: HashMap<String, String>,
+    account: Option<String>,
+    home: Option<PathBuf>,
+    tier: TierUpdate,
+) -> PlanUsage {
     let (spawn, lines) = codex_server(
         program,
         env,
@@ -324,7 +353,9 @@ pub async fn codex(
         },
         Err(error) => PlanUsage::failed(SessionAgent::Codex, account, error),
     };
-    crate::plan_tier::after_read(home.as_deref(), &usage);
+    if tier == TierUpdate::Remember {
+        crate::plan_tier::after_read(home.as_deref(), &usage);
+    }
     usage
 }
 
@@ -375,16 +406,27 @@ pub const CLOUD_USAGE_NOTE: &str = "Antigravity doesn't report usage for a Googl
 /// browser opened. `env` must hold nothing that bills elsewhere; it runs in the home folder, which a sandboxed `agy`
 /// sees, unlike the temporary folder.
 pub async fn antigravity(program: PathBuf, env: HashMap<String, String>) -> PlanUsage {
+    antigravity_with_browser_cache(program, env, None).await
+}
+
+pub(crate) async fn antigravity_with_browser_cache(
+    program: PathBuf,
+    env: HashMap<String, String>,
+    browser_cache: Option<PathBuf>,
+) -> PlanUsage {
     use nexus_client::local_agents::{
-        AntigravityUsageSkip, Login, antigravity_cloud_project, antigravity_usage_with_skip,
+        AntigravityUsageSkip, Login, antigravity_cloud_project, antigravity_usage_with_browser_cache,
     };
     let folder = crate::plan_tier::agy_home(&env);
     let home = folder.as_deref().and_then(|path| path.to_str()).map(str::to_owned);
     let cwd = folder.clone().unwrap_or_else(std::env::temp_dir);
+    let remember_tier = browser_cache.is_none();
     let read = tokio::task::spawn_blocking(move || {
         (
-            antigravity_usage_with_skip(&program, &env, &cwd),
-            antigravity_cloud_project(home.as_deref()),
+            antigravity_usage_with_browser_cache(&program, &env, &cwd, browser_cache.as_deref()),
+            remember_tier
+                .then(|| antigravity_cloud_project(home.as_deref()))
+                .flatten(),
         )
     })
     .await;
@@ -435,7 +477,9 @@ pub async fn antigravity(program: PathBuf, env: HashMap<String, String>) -> Plan
         }
         Err(_) => usage = usage.with_read_error("The quota check stopped before it answered.".into()),
     }
-    crate::plan_tier::after_read(folder.as_deref(), &usage);
+    if remember_tier {
+        crate::plan_tier::after_read(folder.as_deref(), &usage);
+    }
     usage
 }
 
