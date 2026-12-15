@@ -14,7 +14,7 @@ use super::{from_acp, profile, read_verified_log};
 use crate::driver::{Out, Protocol};
 use crate::event::SessionAgent;
 use crate::harness::PlanProbe;
-use crate::plans::PlanUsage;
+use crate::plans::{NoReading, PlanUsage};
 use crate::process::{self, Spawn};
 
 pub(crate) const METHOD: &str = "_x.ai/billing";
@@ -148,7 +148,8 @@ impl Session {
                 if let Some(path) = self.profile.clone() {
                     let host = host.clone();
                     tokio::spawn(async move {
-                        if let Some(plan) = fallback(path, Instant::now() + LOG_BUDGET).await {
+                        if let Some(mut plan) = fallback(path, Instant::now() + LOG_BUDGET).await {
+                            explain_empty_reading(&mut plan, NoReading::Unsupported);
                             emit(host.as_ref(), plan);
                         }
                     });
@@ -195,8 +196,10 @@ pub(crate) fn auth_required(message: &Value) -> bool {
             })
 }
 
+/// An auth-required reply does not distinguish API-key use from a signed-out login.
 pub(crate) fn signed_out() -> PlanUsage {
     PlanUsage {
+        no_reading: Some(NoReading::SignedOut),
         fetched_at: Some(crate::now_ms()),
         ..PlanUsage::signed_out(SessionAgent::Grok, None)
     }
@@ -248,6 +251,12 @@ fn prefer(last: Option<PlanUsage>, log: Option<PlanUsage>) -> PlanUsage {
     }
 }
 
+fn explain_empty_reading(plan: &mut PlanUsage, reason: NoReading) {
+    if plan.limits.is_empty() && plan.no_reading.is_none() {
+        plan.no_reading = Some(reason);
+    }
+}
+
 pub(crate) async fn read_live(probe: PlanProbe) -> PlanUsage {
     let end = Instant::now() + DEADLINE;
     let checked_at = crate::now_ms();
@@ -282,6 +291,7 @@ pub(crate) async fn read_live(probe: PlanProbe) -> PlanUsage {
     } else {
         None
     };
+    let failed = matches!(&result, Some(ProbeReply::Failed));
     let unsupported = match result {
         Some(ProbeReply::Billing(BillingReply::Usage(plan))) => {
             let mut cache = cache();
@@ -297,7 +307,7 @@ pub(crate) async fn read_live(probe: PlanProbe) -> PlanUsage {
         }
         Some(ProbeReply::KnownUnsupported) => true,
         None if !attempt && !recent && !unsupported && last.is_some() => return prefer(last, None),
-        None => unsupported,
+        Some(ProbeReply::Failed) | None => unsupported,
     };
     let log = if let Some(path) = path {
         fallback(path, end).await
@@ -320,12 +330,18 @@ pub(crate) async fn read_live(probe: PlanProbe) -> PlanUsage {
     if !plan.source.is_live() || unsupported {
         plan.source = crate::plans::PlanSource::Cached { checked_at };
     }
+    if unsupported {
+        explain_empty_reading(&mut plan, NoReading::Unsupported);
+    } else if failed {
+        explain_empty_reading(&mut plan, NoReading::Failed);
+    }
     plan
 }
 
 enum ProbeReply {
     Billing(BillingReply),
     KnownUnsupported,
+    Failed,
 }
 
 async fn probe_live(probe: PlanProbe, binary: &Binary) -> Option<ProbeReply> {
@@ -405,10 +421,12 @@ async fn exchange(mut child: ProbeChild, binary: &Binary) -> Option<ProbeReply> 
             BillingReply::Missing(version)
         } else if auth_required(&reply) {
             BillingReply::Usage(signed_out())
-        } else if reply.get("error").is_some() {
-            return None;
+        } else if reply.get("error").is_none()
+            && let Some(plan) = reply.get("result").and_then(|result| from_acp(result, crate::now_ms()))
+        {
+            BillingReply::Usage(plan)
         } else {
-            BillingReply::Usage(from_acp(reply.get("result")?, crate::now_ms())?)
+            return Some(ProbeReply::Failed);
         };
         Some(ProbeReply::Billing(reply))
     };

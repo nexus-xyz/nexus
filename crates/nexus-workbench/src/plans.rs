@@ -11,7 +11,11 @@
 
 #[cfg(feature = "grok")]
 pub(crate) mod grok;
+mod no_reading;
+#[cfg(test)]
+mod no_reading_tests;
 pub(crate) mod session_poll;
+pub use no_reading::NoReading;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -106,6 +110,9 @@ pub struct PlanUsage {
     pub resets: Option<Resets>,
     /// Why the limits could not be read.
     pub error: Option<String>,
+    /// Why this read has no limits, when the reader can tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_reading: Option<NoReading>,
     /// Antigravity signed in through Google Cloud: its quota is the project's, which agy does not report
     /// ([`CLOUD_USAGE_NOTE`]). Known by agy's placeholder answer, not by its settings.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -144,6 +151,7 @@ impl PlanUsage {
             limits: vec![],
             resets: None,
             error: None,
+            no_reading: None,
             google_cloud: false,
             unavailable: false,
             source: crate::plans::PlanSource::Live,
@@ -152,10 +160,13 @@ impl PlanUsage {
     }
 
     fn failed(agent: SessionAgent, account: Option<String>, error: String) -> PlanUsage {
-        PlanUsage {
-            error: Some(error),
-            ..PlanUsage::signed_out(agent, account)
-        }
+        PlanUsage::signed_out(agent, account).with_read_error(error)
+    }
+
+    pub(crate) fn with_read_error(mut self, error: String) -> Self {
+        self.error = Some(error);
+        self.no_reading = Some(NoReading::Failed);
+        self
     }
 }
 
@@ -405,25 +416,26 @@ pub async fn antigravity(program: PathBuf, env: HashMap<String, String>) -> Plan
             usage.limits = antigravity_limits(&groups);
         }
         // Signed out: no plan limits, as for the other agents.
-        Ok(Some((Login::SignedOut, _))) => {}
+        Ok(Some((Login::SignedOut, _))) => usage.no_reading = Some(NoReading::SignedOut),
         Ok(Some((Login::ApiKey, _))) => {
+            usage.no_reading = Some(NoReading::ApiKey);
             usage.error = Some(
                 "Antigravity is set to use an API key. Remove \"modelProvider\" from \
                  ~/.gemini/antigravity-cli/settings.json to use your Google AI plan."
                     .into(),
             )
         }
-        Ok(Some((Login::Unknown, _))) => usage.error = Some("Antigravity did not report its quota.".into()),
+        Ok(Some((Login::Unknown, _))) => usage = usage.with_read_error("Antigravity did not report its quota.".into()),
         // Windows: the check never runs there (`local_agents::no_browser_dir`). The desktop says so; it is no failure.
-        Ok(None) if cfg!(windows) => {}
+        Ok(None) if cfg!(windows) => usage.no_reading = Some(NoReading::Unsupported),
         Ok(None) => {
-            usage.error = Some(
+            usage = usage.with_read_error(
                 "Nexus could not run agy's quota check. It needs agy 1.1.11 or later, and a home folder it can \
                  write to."
                     .into(),
             );
         }
-        Err(_) => usage.error = Some("The quota check stopped before it answered.".into()),
+        Err(_) => usage = usage.with_read_error("The quota check stopped before it answered.".into()),
     }
     usage
 }
@@ -554,7 +566,13 @@ fn codex_answer(line: &Value) -> Option<(String, Value)> {
         .or_else(|| id.as_str().map(String::from))?;
     let body = match line.get("result") {
         Some(result) => result.clone(),
-        None => json!({"error": line.pointer("/error/message")}),
+        None => {
+            let mut answer = json!({"error": line.pointer("/error/message")});
+            if let Some(code) = line.pointer("/error/code") {
+                answer["errorCode"] = code.clone();
+            }
+            answer
+        }
     };
     Some((id, body))
 }
@@ -574,6 +592,7 @@ fn error_text(answer: &Value) -> Option<String> {
 
 /// Claude Code's `initialize` and `get_usage` answers as a plan's limits: the account-wide session (five-hour) and
 /// weekly limits, then each model's own weekly limit (`Weekly · Fable`) from the newer `limits` list.
+/// An initialize answer without a plan can mean an API key or a signed-out login. Both use `SignedOut`.
 pub fn read_claude(account: Option<String>, init: &Value, usage: Option<&Value>) -> PlanUsage {
     let who = init.get("account").unwrap_or(&Value::Null);
     let mut plan = PlanUsage {
@@ -585,16 +604,23 @@ pub fn read_claude(account: Option<String>, init: &Value, usage: Option<&Value>)
     };
     plan.signed_in = plan.plan.is_some();
     if !plan.signed_in {
+        plan.no_reading = Some(if init.get("error").is_some() {
+            NoReading::Failed
+        } else {
+            NoReading::SignedOut
+        });
         return plan;
     }
     let Some(usage) = usage else {
-        plan.error = Some("Claude Code did not report its limits.".into());
-        return plan;
+        return plan.with_read_error("Claude Code did not report its limits.".into());
     };
     if let Some(error) = error_text(usage) {
-        plan.error = Some(format!(
+        plan = plan.with_read_error(format!(
             "Claude Code could not report its limits ({error}). Update Claude Code."
         ));
+        if error == "Unknown control request subtype: get_usage" {
+            plan.no_reading = Some(NoReading::Unsupported);
+        }
         return plan;
     }
     if usage.get("rate_limits_available") != Some(&Value::Bool(true)) {
@@ -633,21 +659,29 @@ pub fn read_claude(account: Option<String>, init: &Value, usage: Option<&Value>)
 /// Codex's `account/read` and `account/rateLimits/read` results as a plan's limits. Only a ChatGPT login has a plan.
 pub fn read_codex(account: Option<String>, answer: &Value, limits: Option<&Value>) -> PlanUsage {
     let who = answer.get("account").unwrap_or(&Value::Null);
+    let kind = who.get("type").and_then(Value::as_str);
     let mut plan = PlanUsage {
         email: text(who.get("email")),
         plan: text(who.get("planType")),
-        signed_in: who.get("type").and_then(Value::as_str) == Some("chatgpt"),
+        signed_in: kind == Some("chatgpt"),
         ..PlanUsage::signed_out(SessionAgent::Codex, account)
     };
     if !plan.signed_in {
+        plan.no_reading = Some(if answer.get("error").is_some() {
+            codex_read_error(answer)
+        } else if kind == Some("apiKey") {
+            NoReading::ApiKey
+        } else {
+            NoReading::SignedOut
+        });
         return plan;
     }
     let Some(limits) = limits else {
-        plan.error = Some("Codex did not report its limits.".into());
-        return plan;
+        return plan.with_read_error("Codex did not report its limits.".into());
     };
     if let Some(error) = error_text(limits) {
-        plan.error = Some(format!("Codex could not report its limits ({error})."));
+        plan = plan.with_read_error(format!("Codex could not report its limits ({error})."));
+        plan.no_reading = Some(codex_read_error(limits));
         return plan;
     }
     for key in ["primary", "secondary"] {
@@ -668,6 +702,14 @@ pub fn read_codex(account: Option<String>, answer: &Value, limits: Option<&Value
     }
     plan.resets = limits.get("rateLimitResetCredits").and_then(read_resets);
     plan
+}
+
+fn codex_read_error(answer: &Value) -> NoReading {
+    if answer.get("errorCode").and_then(Value::as_i64) == Some(-32601) {
+        NoReading::Unsupported
+    } else {
+        NoReading::Failed
+    }
 }
 
 /// Codex's `rateLimitResetCredits`: how many, and when the first of the listed available ones expires. The list may be
@@ -867,6 +909,7 @@ mod tests {
                 ],
                 resets: None,
                 error: None,
+                no_reading: None,
                 google_cloud: false,
                 unavailable: false,
                 source: crate::plans::PlanSource::Live,
@@ -883,7 +926,7 @@ mod tests {
 
     /// A home whose `agy` answers `/usage` with `usage`, and whose agy settings are `settings`.
     #[cfg(unix)]
-    fn agy_home(settings: &str, usage: &str) -> (PathBuf, PathBuf, HashMap<String, String>) {
+    pub(super) fn agy_home(settings: &str, usage: &str) -> (PathBuf, PathBuf, HashMap<String, String>) {
         let home = std::env::temp_dir().join(format!("nexus-plans-agy-{}", uuid::Uuid::new_v4()));
         let settings_file = nexus_client::local_agents::antigravity_settings(&home);
         std::fs::create_dir_all(settings_file.parent().expect("dir")).expect("dir");

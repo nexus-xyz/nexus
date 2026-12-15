@@ -12,7 +12,7 @@ use super::{
 use crate::driver::{Protocol, Start, semver};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, Via};
 use crate::mcp_servers::{self, McpServer, Values};
-use crate::plans::{self, PlanUsage};
+use crate::plans::{self, NoReading, PlanUsage};
 
 /// Claude Code's `--mcp-config` for the enabled servers. A local server is itself, with its declared values as `${KEY}`
 /// from the environment; with `launcher`, it is `launcher --mcp-launch=<name>` with none. A remote server's headers
@@ -79,11 +79,12 @@ async fn read_tier(probe: PlanProbe) -> PlanUsage {
             usage.plan = plan;
             usage.email = email;
         }
-        Ok(Some((Login::ApiKey | Login::SignedOut, _, _))) => {}
+        Ok(Some((Login::ApiKey, _, _))) => usage.no_reading = Some(NoReading::ApiKey),
+        Ok(Some((Login::SignedOut, _, _))) => usage.no_reading = Some(NoReading::SignedOut),
         Ok(Some((Login::Unknown, _, _)) | None) => {
-            usage.error = Some("Claude Code did not report its sign-in status.".into());
+            usage = usage.with_read_error("Claude Code did not report its sign-in status.".into());
         }
-        Err(error) => usage.error = Some(error.to_string()),
+        Err(error) => usage = usage.with_read_error(error.to_string()),
     }
     usage
 }

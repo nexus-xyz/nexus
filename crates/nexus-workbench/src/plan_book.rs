@@ -195,6 +195,7 @@ impl PlanBook {
                     {
                         PlanUsage {
                             limits: known.limits.iter().map(|dated| dated.limit.clone()).collect(),
+                            no_reading: None,
                             ..plan.clone()
                         }
                     }
@@ -285,6 +286,7 @@ mod tests {
             limits,
             resets: None,
             error: None,
+            no_reading: None,
             google_cloud: false,
             unavailable: false,
             source: crate::plans::PlanSource::Live,
