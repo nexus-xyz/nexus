@@ -256,13 +256,7 @@ fn the_cpu_figure_is_the_sum_of_the_rows() {
     let (rows, mut used, worktrees) = sample();
     used.insert("big".into(), usage(2000, 320.));
     used.insert("small".into(), usage(400, 80.));
-    let holds = HashMap::new();
-    let all = lines(&Inputs {
-        rows: &rows,
-        holds: &holds,
-        usage: &used,
-        worktrees: &worktrees,
-    });
+    let all = all_lines(&rows, &used, &worktrees, Measuring::Live);
     // 400% of one core is 25% of 16.
     let shown = figures(&rows, &all, 32_000, Some(50.), 16);
     assert_eq!(shown.cpu, Some(25.));
