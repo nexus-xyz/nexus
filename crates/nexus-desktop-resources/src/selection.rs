@@ -80,7 +80,8 @@ impl Selection {
         self.anchor = None;
     }
 
-    /// Forget sessions that left the list, so the bar never counts a row the person cannot see.
+    /// Forget sessions no longer shown (gone, or hidden by the filter or find), so the bar never counts or acts on a row
+    /// the person cannot see.
     pub fn keep_only(&mut self, listed: &[&str]) {
         self.picked.retain(|id| listed.contains(&id.as_str()));
         if self.anchor.as_deref().is_some_and(|anchor| !listed.contains(&anchor)) {

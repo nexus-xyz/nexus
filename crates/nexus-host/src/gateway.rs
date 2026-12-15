@@ -296,7 +296,7 @@ pub struct HeadlessHost {
     /// Session sync's backend while this server is a trusted device ([`crate::session_sync`]); none, the default,
     /// syncs nothing.
     sync: Arc<crate::session_sync::HostSync>,
-    /// The desktop app's service only: the built-in Nexus server its agents get ([`crate::app_relay`]).
+    /// The built-in Nexus server and the app's socket its agents get ([`crate::app_relay`]).
     app_tools: OnceLock<Arc<crate::app_relay::AppTools>>,
     /// A cloud machine only: this binary, which serves its agents the built-in Nexus server, and the notes' read-only
     /// copy ([`crate::cloud_tools`]).
@@ -474,7 +474,7 @@ impl HeadlessHost {
         let _ = self.runners.set(runners);
     }
 
-    /// Gives the agents started from now on the built-in Nexus server. The desktop app's service only.
+    /// Gives the agents started from now on the built-in Nexus server and the app's socket.
     pub fn set_app_tools(&self, tools: crate::app_relay::AppTools) {
         let redaction_dir = self.history_secrets().map(|_| self.data.clone());
         let _ = self.app_tools.set(Arc::new(tools.with_redaction_dir(redaction_dir)));
@@ -808,6 +808,9 @@ impl Host for HeadlessHost {
     }
 
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
+        if let Err(reason) = nexus_workbench::local_acp::require_builtin(request.agent) {
+            return Box::pin(async move { Err(reason) });
+        }
         // A wake writes a fresh token: this launch uses it at once, not on the next heartbeat.
         self.reload_credentials();
         let sign_in = self.current();
@@ -1064,7 +1067,7 @@ impl Host for HeadlessHost {
             // app's tools (the app's service, a person's own server), the built-in server runs on it too, and the tools
             // key makes its own connector link.
             let app_builtin = offers_tools && app_tools.as_ref().is_some_and(|tools| tools.relay.is_some());
-            let tools = if (cloud_tools.is_some() && app_tools.is_none()) || app_builtin {
+            let tools = if cloud_tools.is_some() || app_builtin {
                 agent_tools_key_for(
                     &client,
                     request.agent,
@@ -1135,7 +1138,7 @@ impl Host for HeadlessHost {
                         &fence_env,
                     );
                     args.splice(0..0, launched.args);
-                    env.extend(launched.env);
+                    nexus_workbench::mcp_servers::install_run_env(&mut env, launched.env);
                     app_names = launched.names;
                     session_mcp = launched.session;
                 } else if let Some(source) = cloud_tools.as_ref().filter(|_| offers_tools) {
@@ -1169,6 +1172,8 @@ impl Host for HeadlessHost {
                     env.extend(launched.env);
                     app_names = launched.names;
                     session_mcp = launched.session;
+                } else if !cloud {
+                    nexus_workbench::mcp_servers::install_run_env(&mut env, Vec::new());
                 }
                 // An agent that takes its servers in its session gets only the launched ones: not `mcp.json`'s, and not
                 // the remote servers it skipped.
@@ -1338,6 +1343,10 @@ impl Machine for HeadlessMachine {
                 )),
             }
         })
+    }
+
+    fn switch_refusal(&self, target: &nexus_workbench::agent_switch::AgentSwitch) -> Option<String> {
+        self.host.files.switch_refusal(target)
     }
 }
 
@@ -1656,7 +1665,7 @@ mod tests {
         if let Some(grok) = SessionAgent::parse("grok") {
             assert!(local_only.contains(&grok));
         }
-        for agent in local_only {
+        for agent in local_only.into_iter().chain([SessionAgent::Acp]) {
             for on_server in [true, false] {
                 let host = HeadlessHost::new(
                     None,
@@ -1686,6 +1695,10 @@ mod tests {
                     .ok()
                     .flatten()
                     .unwrap_or_default();
+                if agent == SessionAgent::Acp {
+                    assert_eq!(error, nexus_workbench::local_acp::LOCAL_ONLY);
+                    continue;
+                }
                 assert_eq!(
                     error.contains("must start on this computer"),
                     on_server,
@@ -2180,6 +2193,96 @@ mod tests {
         assert!(
             error.as_deref().is_some_and(|e| e.contains("another organization")),
             "{error:?}"
+        );
+    }
+
+    /// Switching to a cloud destination checks the same files a launch does: unsupported plans and a missing
+    /// provisioned plan sign-in are refused before the old agent stops. A local or self-hosted machine is unchanged.
+    #[test]
+    fn cloud_switch_preflight_refuses_unsupported_plans_and_missing_plan_credentials() {
+        let cloud = tempfile::tempdir().expect("cloud fixture");
+        std::fs::write(cloud.path().join("cloud.json"), r#"{"machineId":"bx_1"}"#).expect("cloud file");
+        let cloud_machine = HeadlessMachine {
+            home: cloud.path().to_path_buf(),
+            host: Arc::new(HeadlessHost::new(
+                None,
+                cloud.path().to_path_buf(),
+                Hub::new(),
+                Shell::sh(),
+                true,
+                LocalProvidersOptIn::Disabled,
+            )),
+        };
+        let choice = |agent, via| nexus_workbench::agent_switch::AgentSwitch {
+            expected_agent: if agent == SessionAgent::Codex {
+                SessionAgent::Claude
+            } else {
+                SessionAgent::Codex
+            },
+            agent,
+            via,
+            model: None,
+            effort: None,
+            account: None,
+            fast: false,
+        };
+        let refused = cloud_machine
+            .switch_refusal(&choice(SessionAgent::Codex, Via::Subscription))
+            .expect("Codex's plan is not available on a cloud machine");
+        assert!(refused.contains("Codex") && refused.contains("Team API"), "{refused}");
+        assert_eq!(
+            cloud_machine.switch_refusal(&choice(SessionAgent::Codex, Via::Nexus)),
+            None
+        );
+
+        let refused = cloud_machine
+            .switch_refusal(&choice(SessionAgent::Claude, Via::Subscription))
+            .expect("Claude has no plan sign-in on this cloud machine");
+        assert!(
+            refused.contains("Claude") && refused.contains("plan sign-in"),
+            "{refused}"
+        );
+        assert_eq!(
+            cloud_machine.switch_refusal(&choice(SessionAgent::Claude, Via::Nexus)),
+            None
+        );
+
+        // A file with only another key still lacks the plan sign-in.
+        nexus_client::config::write_private(&cloud.path().join("agent.env"), b"GH_TOKEN=ghp_fixture\n")
+            .expect("github credential");
+        assert!(
+            cloud_machine
+                .switch_refusal(&choice(SessionAgent::Claude, Via::Subscription))
+                .is_some()
+        );
+        // The provisioned plan sign-in lets the choice through.
+        nexus_client::config::write_private(&cloud.path().join("agent.env"), b"CLAUDE_CODE_OAUTH_TOKEN=fake-plan\n")
+            .expect("plan credential");
+        assert_eq!(
+            cloud_machine.switch_refusal(&choice(SessionAgent::Claude, Via::Subscription)),
+            None
+        );
+
+        // A local or self-hosted host keeps its own sign-ins: no cloud file, no cloud plan admission.
+        let local = tempfile::tempdir().expect("local fixture");
+        let local_machine = HeadlessMachine {
+            home: local.path().to_path_buf(),
+            host: Arc::new(HeadlessHost::new(
+                None,
+                local.path().to_path_buf(),
+                Hub::new(),
+                Shell::sh(),
+                true,
+                LocalProvidersOptIn::Disabled,
+            )),
+        };
+        assert_eq!(
+            local_machine.switch_refusal(&choice(SessionAgent::Claude, Via::Subscription)),
+            None
+        );
+        assert_eq!(
+            local_machine.switch_refusal(&choice(SessionAgent::Codex, Via::Subscription)),
+            None
         );
     }
 

@@ -8,6 +8,9 @@
 //! (`nexus_workbench::app_socket::REPLY_CALL`). With no app connected, the call answers at once that the app is not
 //! open.
 //!
+//! A person's own server and a cloud machine relay their agents' calls the same way, over the app's SSH connection or
+//! Gateway's relay. On a cloud machine, several of the person's apps may be connected: the first answer wins.
+//!
 //! The agents also get the MCP servers from the app's Settings, with their keychain values, which the app hands the
 //! service in its sign-in and again when Settings saves the list ([`AppTools::set_servers`]).
 //!
@@ -223,10 +226,7 @@ impl AppRelay {
     fn ask(&self, grant: Grant, input: &Value) -> Value {
         let message = &input["message"];
         if self.hub.clients() == 0 {
-            return relayed(
-                message,
-                Err("no Nexus app is connected to the background service".into()),
-            );
+            return relayed(message, Err("no Nexus app is connected to this machine".into()));
         }
         let wait = if input["tools"] == SECRET_TOOLS {
             SECRET_WAIT + Duration::from_secs(20)
@@ -309,6 +309,8 @@ impl Drop for AppRelay {
 /// it, and the servers from the app's Settings, as the app last handed them ([`AppTools::set_servers`]).
 pub struct AppTools {
     local_memory: bool,
+    /// A cloud machine only: the read-only copy of the person's notes (`crate::files::Paths::memory_copy`).
+    memory_copy: Option<PathBuf>,
     redaction_dir: Option<PathBuf>,
     pub program: PathBuf,
     pub relay: Option<Arc<AppRelay>>,
@@ -334,6 +336,7 @@ impl AppTools {
     pub(crate) fn with_relay(program: PathBuf, relay: Option<Arc<AppRelay>>) -> AppTools {
         AppTools {
             local_memory: false,
+            memory_copy: None,
             redaction_dir: None,
             program,
             relay,
@@ -343,6 +346,12 @@ impl AppTools {
 
     pub(crate) fn with_local_memory(mut self, local_memory: bool) -> Self {
         self.local_memory = local_memory;
+        self
+    }
+
+    /// On a cloud machine: the memory tools read the notes' copy at `root`, as `crate::cloud_tools` gives them.
+    pub(crate) fn with_memory_copy(mut self, root: Option<PathBuf>) -> Self {
+        self.memory_copy = root;
         self
     }
 
@@ -373,12 +382,10 @@ impl AppTools {
         );
     }
 
-    /// What the run `run` of `thread` starts with, as the app's own agents start: the built-in server on the sign-in
-    /// `gateway` and `token`, with a new credential for the socket (unless Settings has a server named nexus), then
-    /// Settings' servers, then the session's browser server with a credential of its own (unless Settings has a server
-    /// named `nexus_browser`). `tools_key`: the agent's tools key, where Gateway offers one: the built-in server runs on
-    /// it, and asks the socket for its connector link. `memory` is the session's shared memory mode, from its project's
-    /// Memory choice.
+    /// Start the built-in server, the custom servers and the browser server.
+    /// Each built-in gets its own socket credential. When Gateway supplies a tools key,
+    /// the Nexus server uses it and asks the socket for its connector link.
+    /// The project sets the session's shared memory mode.
     #[expect(
         clippy::too_many_arguments,
         reason = "each is one fact of the launch, as the gateway hands them over"
@@ -396,7 +403,11 @@ impl AppTools {
         fence: &[(String, String)],
     ) -> Launched {
         let Some(relay) = self.relay.as_ref() else {
-            return Launched::default();
+            let mut launched = Launched::default();
+            if agent == SessionAgent::Codex {
+                launched.session = mcp_servers::SessionMcp::without_codex_relay(&lock(&self.servers).servers);
+            }
+            return launched;
         };
         let in_session = mcp_servers::in_session(agent);
         if !in_session && !nexus_workbench::harness::harness(agent).app_tools().offered() {
@@ -422,7 +433,9 @@ impl AppTools {
             if mcp_servers::launcher_strips_fence(agent) {
                 mcp_servers::with_fence(&mut server, &mut own, fence);
             }
-            if self.local_memory {
+            if let Some(root) = &self.memory_copy {
+                mcp_servers::with_memory_copy(&mut server, &mut own, agent, thread, root);
+            } else if self.local_memory {
                 mcp_servers::with_shared_memory(&mut server, &mut own, agent, thread, memory);
             }
             app_servers.nexus = true;
@@ -438,10 +451,11 @@ impl AppTools {
             }
         }
         // Claude Code starts each local server through the launcher, which keeps the token out of it (`mcp_launch`).
-        let launched = mcp_servers::through_launcher_or_builtin(agent, &program, &servers, &values, |launchable| {
-            let token = relay.grant_launch(thread, scope, run, &sign_in, launchable);
-            Some((address.clone(), token))
-        });
+        let launched =
+            mcp_servers::through_launcher_or_builtin(agent, &program, &servers, &values, app_servers, |launchable| {
+                let token = relay.grant_launch(thread, scope, run, &sign_in, launchable);
+                Some((address.clone(), token))
+            });
         let left_out = launched
             .as_ref()
             .map(|launched| launched.left_out.clone())
@@ -478,6 +492,7 @@ impl AppTools {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod codex_runs;
     use nexus_workbench::app_socket::INVALID;
     use nexus_workbench::mcp_servers::{APP_ADDRESS_VAR, APP_TOKEN_VAR, PULL_REQUEST_TOOLS};
 
@@ -799,6 +814,37 @@ mod tests {
         json!({"type": "stdio", "command": program, "args": [format!("--mcp-launch={name}")], "env": {}})
     }
 
+    /// A cloud machine's agent gets the app's socket and the browser, as a server's does, and its memory tools read
+    /// the notes' copy the app sent.
+    #[test]
+    fn a_cloud_machines_built_in_server_has_the_apps_socket_and_the_notes_copy() {
+        use nexus_agent_memory::tools::{COPY_ENV, ROOT_ENV};
+        let relay = AppRelay::bind(Hub::new(), signed_in_as("nx_tok")).expect("bind");
+        let copy = PathBuf::from("/var/nexus-host/memory-copy");
+        let tools = AppTools::new("/usr/bin/nexus-host".into(), relay.clone()).with_memory_copy(Some(copy.clone()));
+        let Launched { env, names, .. } = tools.launch(
+            SessionAgent::Claude,
+            "t1",
+            "gw|acme",
+            "ns_1",
+            "https://gw",
+            "nx_tok",
+            None,
+            nexus_agent_memory::Sharing::Off,
+            &[],
+        );
+        assert_eq!(names, vec!["nexus".to_string(), BROWSER.to_string()]);
+        let launch_token = env_value(&env, APP_TOKEN_VAR).expect("a launch credential");
+        let nexus = ask_launch(&relay, &launch_token, "nexus");
+        assert!(nexus["result"]["env"][APP_TOKEN_VAR].is_string(), "{nexus}");
+        assert_eq!(
+            nexus["result"]["env"][ROOT_ENV],
+            copy.to_string_lossy().as_ref(),
+            "{nexus}"
+        );
+        assert!(nexus["result"]["env"][COPY_ENV].is_string(), "{nexus}");
+    }
+
     #[test]
     fn the_agent_gets_the_built_in_server_with_its_credential_only_in_the_launch_answer() {
         let relay = AppRelay::bind(Hub::new(), signed_in_as("nx_tok")).expect("bind");
@@ -925,7 +971,11 @@ mod tests {
         assert_eq!(db["result"]["args"], json!(["--ro"]));
         assert_eq!(db["result"]["env"]["DB_TOKEN"], "s3cret");
 
-        // Codex takes them as `-c` overrides, before its own options.
+        tools.set_servers(handed(
+            json!([{"name":"db","command":"db-mcp","secrets":["DB_TOKEN"]},
+                   {"name":"other","command":"other-mcp","secrets":["DB_TOKEN"]}]),
+            json!({"db":{"DB_TOKEN":"db-own"},"other":{"DB_TOKEN":"other-own"}}),
+        ));
         let codex = tools.launch(
             SessionAgent::Codex,
             "t1",
@@ -937,14 +987,21 @@ mod tests {
             Default::default(),
             &[],
         );
-        assert!(
-            codex
-                .args
-                .iter()
-                .any(|arg| arg.starts_with("mcp_servers.db={command=\"db-mcp\""))
-        );
+        assert!(env_value(&codex.env, "DB_TOKEN").is_none());
+        let token = env_value(&codex.env, mcp_servers::LAUNCH_TOKEN_VAR).expect("launch grant");
+        for (name, value) in [("db", "db-own"), ("other", "other-own")] {
+            assert!(
+                codex
+                    .args
+                    .iter()
+                    .any(|arg| arg.contains(&format!("--mcp-launch={name}")))
+            );
+            let reply = ask_launch(&relay, &token, name);
+            assert_eq!(reply["result"]["env"], json!({"DB_TOKEN":value}));
+            assert!(ask_launch(&relay, &token, name)["error"].is_object());
+        }
 
-        // The person's own server named nexus wins over the built-in one, as in the app.
+        // An older app can still send a reserved name.
         tools.set_servers(handed(json!([{"name": "Nexus", "url": "https://mine/mcp"}]), json!({})));
         let mine = tools.launch(
             SessionAgent::Claude,
@@ -957,15 +1014,13 @@ mod tests {
             Default::default(),
             &[],
         );
-        assert_eq!(mine.names, vec!["Nexus".to_string(), BROWSER.to_string()]);
+        assert_eq!(mine.names, ["nexus", BROWSER]);
         let config = claude_config(&mine.args);
-        assert_eq!(config["mcpServers"]["Nexus"]["type"], "http");
-        assert!(config["mcpServers"].get("nexus").is_none());
-        // No built-in server starts: the launch credential (the browser's) has none to give.
+        assert!(config["mcpServers"].get("Nexus").is_none());
         let launch_token = env_value(&mine.env, APP_TOKEN_VAR).expect("a launch credential");
         assert_eq!(
-            ask_launch(&relay, &launch_token, "nexus")["error"]["code"],
-            json!(-32602)
+            ask_launch(&relay, &launch_token, "nexus")["result"]["env"][nexus_workbench::mcp_servers::TOKEN_VAR],
+            "nx_tok"
         );
 
         // A new list replaces the old one for the next run.
@@ -1056,7 +1111,7 @@ mod tests {
             .expect("answered");
         assert_eq!(caller.join().expect("caller")["result"]["tools"], json!([]));
 
-        // The person's own server of that name wins, and no credential is made for it.
+        // An older app cannot replace the browser server.
         tools.set_servers(handed(
             json!([{"name": "Nexus_Browser", "url": "https://mine/mcp"}]),
             json!({}),
@@ -1072,11 +1127,11 @@ mod tests {
             Default::default(),
             &[],
         );
-        assert_eq!(mine.names, vec!["nexus".to_string(), "Nexus_Browser".to_string()]);
+        assert_eq!(mine.names, ["nexus", BROWSER]);
         let launch_token = env_value(&mine.env, APP_TOKEN_VAR).expect("a launch credential");
         assert_eq!(
-            ask_launch(&relay, &launch_token, BROWSER)["error"]["code"],
-            json!(-32602)
+            ask_launch(&relay, &launch_token, BROWSER)["result"]["args"],
+            json!([BROWSER_ARG])
         );
     }
 
