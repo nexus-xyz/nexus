@@ -155,6 +155,17 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(sandbox_client.driver_port(log), 40002)
         self.assertIsNone(sandbox_client.driver_port("first frame on screen"))
 
+    def test_signed_out_apps_are_up_at_their_first_frame(self):
+        self.assertTrue(sandbox_client.started("", True, True))
+        self.assertFalse(sandbox_client.started("window opened", False, False))
+        self.assertTrue(sandbox_client.started("... first frame on screen (+1918 ms)", False, False))
+        self.assertTrue(sandbox_client.started("debug driver listening on 127.0.0.1:4000", False, False))
+        # Signed in, `--project` needs the socket: a frame is not enough.
+        self.assertFalse(sandbox_client.started("first frame on screen", False, True))
+
+    def test_the_log_filter_keeps_the_driver_line(self):
+        self.assertIn("nexus_desktop_services::debug_driver=info", sandbox_client.LOG_FILTER)
+
 
 if __name__ == "__main__":
     unittest.main()
