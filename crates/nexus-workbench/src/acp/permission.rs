@@ -26,34 +26,61 @@ pub(super) fn valid_generic_options(options: &[Value]) -> bool {
     once.contains(ALLOW_ONCE) && once.contains(REJECT_ONCE)
 }
 
-/// The first reported values of fields that can change what a person approves.
+const APPROVAL_FIELDS: &[&str] = &["kind", "title", "name", "rawInput", "content", "locations"];
+
+/// The latest input shown for a call, fixed for the lifetime of each ask.
 #[derive(Default)]
 pub(super) struct ToolSnapshot {
     fields: Map<String, Value>,
-    conflicted: bool,
+    permission_closed: bool,
 }
 
 impl ToolSnapshot {
-    fn observe(&mut self, update: &Value, pending: bool) -> bool {
-        for key in ["kind", "title", "name", "rawInput", "content", "locations"] {
-            let Some(value) = update.get(key) else { continue };
-            if let Some(previous) = self.fields.get(key) {
-                self.conflicted |= value != previous;
-            } else if !value.is_null() && !value.as_array().is_some_and(Vec::is_empty) {
-                self.conflicted |= pending;
+    fn conflicts(&self, frame: &Value, pending: bool) -> bool {
+        APPROVAL_FIELDS.iter().any(|key| {
+            let Some(value) = frame.get(*key) else { return false };
+            let previous = self.fields.get(*key);
+            (pending || previous.is_some()) && previous != material(value)
+        })
+    }
+
+    pub(super) fn record(&mut self, frame: &Value) {
+        for &key in APPROVAL_FIELDS {
+            let Some(value) = frame.get(key) else { continue };
+            if let Some(value) = material(value) {
                 self.fields.insert(key.into(), value.clone());
+            } else {
+                self.fields.remove(key);
             }
         }
-        self.conflicted
+    }
+
+    pub(super) fn approval_input(&self) -> Value {
+        // Keep raw input nested so command previews cannot hide the other fields.
+        Value::Object(self.fields.clone())
     }
 }
 
+fn material(value: &Value) -> Option<&Value> {
+    (!value.is_null() && !value.as_array().is_some_and(Vec::is_empty) && !value.as_object().is_some_and(Map::is_empty))
+        .then_some(value)
+}
+
 impl Driver {
-    pub(super) fn conflicting_tool_snapshot(&mut self, id: &str, update: &Value) -> bool {
+    pub(super) fn tool_approval_blocked(&mut self, id: &str, frame: &Value, asking: bool) -> bool {
         let pending = self.asking.values().any(|ask| ask.call.as_deref() == Some(id));
-        let snapshot = &mut self.calls.entry(id.into()).or_default().permission_snapshot;
-        snapshot.conflicted |= pending && field(update, "status").is_some_and(|status| status != "pending");
-        snapshot.observe(update, pending)
+        let call = self.calls.entry(id.into()).or_default();
+        let snapshot = &mut call.permission_snapshot;
+        // Once the agent has moved past pending, it cannot request permission for this call again.
+        snapshot.permission_closed |= frame
+            .get("status")
+            .is_some_and(|status| status.as_str() != Some("pending"));
+        let blocked =
+            call.ended || snapshot.permission_closed || ((pending || asking) && snapshot.conflicts(frame, pending));
+        if !asking {
+            snapshot.record(frame);
+        }
+        blocked
     }
 
     pub(super) fn cancel_tool_approvals(&mut self, id: &str) -> Vec<Out> {

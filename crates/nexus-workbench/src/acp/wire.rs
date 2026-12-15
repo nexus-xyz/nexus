@@ -14,17 +14,22 @@ impl Driver {
         let has_result = message.get("result").is_some();
         let has_error = message.get("error").is_some();
 
-        if message.get("method").is_some() {
+        let method = message.get("method");
+        let params = message.get("params");
+        let response_fields = has_result || has_error;
+        let request = method.is_some() || params.is_some() || (!response_fields && id.is_some() && !pending);
+        if request {
             if let Some(id) = id
                 && self.asking.values().any(|ask| &ask.rpc == id)
             {
                 return Some(self.reject_generic_run("The agent reused a pending request ID."));
             }
 
-            let method = field(message, "method").filter(|method| !method.trim().is_empty());
-            let params_ok = message
-                .get("params")
-                .is_none_or(|params| params.is_object() || params.is_array());
+            let method_present = method.is_some();
+            let method = method
+                .and_then(Value::as_str)
+                .filter(|method| !method.trim().is_empty());
+            let params_ok = params.is_none_or(|params| params.is_object() || params.is_array());
             if version_ok
                 && method.is_some()
                 && !has_result
@@ -35,7 +40,7 @@ impl Driver {
                 return None;
             }
 
-            if pending && (has_result || has_error || method.is_none()) {
+            if pending && method.is_none() || response_fields && (pending || !method_present) {
                 return Some(self.reject_generic_run("The agent sent an ambiguous RPC frame."));
             }
             if let Some(id) = id {
@@ -52,7 +57,7 @@ impl Driver {
                 };
                 return Some(vec![reply]);
             }
-            if message.get("id").is_some() || method == Some(PERMISSION_METHOD) {
+            if message.get("id").is_some() || !method_present || method == Some(PERMISSION_METHOD) {
                 return Some(self.reject_generic_run("The agent sent a request without a usable ID."));
             }
             return Some(Vec::new());
@@ -61,7 +66,7 @@ impl Driver {
         let error_ok = message.get("error").is_none_or(|error| {
             error.get("code").and_then(Value::as_i64).is_some() && field(error, "message").is_some()
         });
-        if version_ok && id.is_some() && (has_result ^ has_error) && error_ok && message.get("params").is_none() {
+        if version_ok && id.is_some() && (has_result ^ has_error) && error_ok && params.is_none() {
             return None;
         }
         let uncorrelatable = id.is_none() && (has_result || has_error || message.get("id").is_some());
@@ -74,7 +79,16 @@ impl Driver {
     pub(super) fn reject_generic_run(&mut self, reason: &str) -> Vec<Out> {
         self.asked.clear();
         if self.prompt_state != PromptState::Idle {
-            self.end_turn(None, Some(format!("{}: {reason}", self.profile.name)))
+            self.closed = true;
+            self.waiting.clear();
+            let mut out = self.end_turn(None, Some(format!("{}: {reason}", self.profile.name)));
+            out.push(Out::Close);
+            out
+        } else if self.session.is_some() {
+            self.fail_opening(format!(
+                "Nexus closed the ACP connection to {}. {reason}",
+                self.profile.name
+            ))
         } else if self.resume {
             self.refuse_resume(reason)
         } else {

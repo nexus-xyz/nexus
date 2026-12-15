@@ -988,7 +988,6 @@ impl Driver {
             out.push(Out::Cancelled { request_id });
         }
         self.running = false;
-        let close = self.profile.is_generic() && error.is_some();
         out.push(Out::Result {
             total_cost_usd: None,
             duration_ms: self
@@ -999,11 +998,7 @@ impl Driver {
             interrupted,
             context_window: self.context_window,
         });
-        if close {
-            self.closed = true;
-            self.waiting.clear();
-            out.push(Out::Close);
-        } else if !self.waiting.is_empty() {
+        if !self.waiting.is_empty() {
             let (text, images) = self.waiting.remove(0);
             out.extend(self.prompt(text, images));
         }
@@ -1437,7 +1432,8 @@ impl Driver {
         let Some(id) = update.get("toolCallId").and_then(Value::as_str).map(String::from) else {
             return Vec::new();
         };
-        let mut out = if self.profile.is_generic() && !asked && self.conflicting_tool_snapshot(&id, update) {
+        let generic = self.profile.is_generic();
+        let mut out = if generic && !asked && self.tool_approval_blocked(&id, update, false) {
             self.cancel_tool_approvals(&id)
         } else {
             Vec::new()
@@ -1449,6 +1445,9 @@ impl Driver {
             .mcp_tool_name
             .and_then(|normalize| normalize(update, &self.mcp.names()));
         let call = self.calls.entry(id.clone()).or_default();
+        if generic && asked {
+            call.permission_snapshot.record(update);
+        }
         let native_shell = self.profile.app_http.is_some_and(|app| {
             update["title"]
                 .as_str()
@@ -1486,7 +1485,9 @@ impl Driver {
                 call.mcp_input = Some(input.into_owned());
             }
         }
-        if let Some(status) = text("status") {
+        if (!generic || !call.ended)
+            && let Some(status) = text("status")
+        {
             call.status = status;
         }
         if let Some(path) = update.pointer("/locations/0/path").and_then(Value::as_str) {
@@ -1500,7 +1501,7 @@ impl Driver {
         }
         // The first diff is what the person approved; the agent's last one can differ in its trailing line breaks.
         let ended = matches!(call.status.as_str(), "completed" | "failed");
-        let take_content = if call.kind == "edit" {
+        let take_content = if !generic && call.kind == "edit" {
             call.content.is_empty()
         } else {
             self.profile.tool_presentation.is_none() || (ended && !asked)
@@ -1600,8 +1601,7 @@ impl Driver {
         }
         if generic
             && let Some(id) = tool_use_id
-            && (field(call, "status").is_some_and(|status| status != "pending")
-                || self.conflicting_tool_snapshot(id, call))
+            && self.tool_approval_blocked(id, call, true)
         {
             let mut out = self.cancel_tool_approvals(id);
             self.open_calls.remove(id);
@@ -1624,9 +1624,14 @@ impl Driver {
         let (tool, input) = tool_use_id
             .as_ref()
             .and_then(|id| self.calls.get(id))
-            .map(|call| match call.result_wrapper {
-                Some(wrapper) => (wrapper.into(), call.raw_input.clone()),
-                None => Self::shown_as(call, &self.profile),
+            .map(|call| {
+                if generic {
+                    return ("ACP tool".into(), call.permission_snapshot.approval_input());
+                }
+                match call.result_wrapper {
+                    Some(wrapper) => (wrapper.into(), call.raw_input.clone()),
+                    None => Self::shown_as(call, &self.profile),
+                }
             })
             .unwrap_or_else(|| (self.profile.name.to_string(), Value::Null));
         let suggestions = options
@@ -2028,7 +2033,11 @@ impl Protocol for Driver {
             return Vec::new();
         }
         let Ok(message) = serde_json::from_str::<Value>(line) else {
-            return Vec::new();
+            return if self.profile.is_generic() && !self.asked.is_empty() {
+                self.reject_generic_run("The agent sent invalid JSON.")
+            } else {
+                Vec::new()
+            };
         };
         let method = field(&message, "method");
         if self.profile.is_generic()

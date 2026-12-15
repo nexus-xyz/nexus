@@ -282,13 +282,12 @@ fn generic_client_services_are_refused_and_provider_errors_stay_visible() {
         assert_eq!(reply[0]["error"]["code"], NO_SUCH_METHOD);
     }
     driver.say(user("run"));
-    assert!(driver.read("{invalid JSON").is_empty());
     let error = frame(
         &mut driver,
         json!({"jsonrpc": "2.0", "id": 3, "error": {"code": -32603, "message": "rate limit"}}),
     );
     assert!(
-        matches!(error.as_slice(), [Out::Result { error: Some(text), context_window: None, total_cost_usd: None, .. }, Out::Close]
+        matches!(error.as_slice(), [Out::Result { error: Some(text), context_window: None, total_cost_usd: None, .. }]
         if text == "rate limit")
     );
 }

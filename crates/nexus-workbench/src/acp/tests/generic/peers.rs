@@ -112,7 +112,7 @@ fn offline_peers_stream_live_turns_without_replaying_or_collecting_usage() {
             Out::Delta { .. } | Out::Taken { .. } | Out::Event(WbEvent::Text { .. })
         )));
 
-        for script in ["missing", "partial", "complete", "invalid-json"] {
+        for script in ["missing", "partial", "complete"] {
             let mut out = peer.say(user(script));
             out.extend(peer.asked());
             let request = approval(&out);
@@ -205,4 +205,19 @@ fn early_eof_leaves_no_successful_protocol_result() {
     assert!(!out.iter().any(|item| matches!(item, Out::Result { .. })));
     assert!(peer.next().is_none());
     assert_eq!(peer.child.wait().expect("peer exit code").code(), Some(17));
+}
+
+#[test]
+fn invalid_json_from_a_peer_fails_the_waiting_turn() {
+    let mut peer = Peer::new(false);
+    peer.opened();
+    peer.say(user("invalid-json"));
+    peer.say(user("queued"));
+    let out = peer.finished();
+    assert!(
+        out.iter()
+            .any(|out| matches!(out, Out::Result { error: Some(text), .. } if text.contains("invalid JSON")))
+    );
+    assert!(matches!(out.last(), Some(Out::Close)));
+    assert!(sent(&out).is_empty());
 }
