@@ -36,6 +36,8 @@ pub struct Host {
     pub memory: Vec<(Value, usize)>,
     /// `host_memory` is refused by the host (as an older host, or a failed write), and its copy is not taken.
     pub refuse_memory: bool,
+    /// The host's schedules, as `wb_schedules` lists them; `wb_schedule_save` and `wb_schedule_delete` change them.
+    pub schedules: Vec<Value>,
     events: Vec<Value>,
     /// The newest connection's push channel: pushes go here, as to the machine the app talks to now.
     client: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
@@ -261,6 +263,9 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
             "path": format!("/srv/api/{}", args["path"].as_str().unwrap_or_default()), "mediaType": "text/markdown",
             "size": 7, "outsideProject": false, "text": "# Notes", "data": null, "truncated": false, "status": "ready",
         })),
+        // A file that holds "old": a save from another text is refused, as `output_files::write` refuses it.
+        "wb_file_write" if args["expected"] == "old" => Ok(Value::Null),
+        "wb_file_write" => Err("This file changed on disk since it opened. Read it again, then make your edit.".into()),
         "wb_commit" => Ok(json!({
             "path": "/srv/api", "branch": "main", "branches": [], "repos": null, "upstream": null, "base": null,
             "uncommitted": { "files": 0, "insertions": 0, "deletions": 0 },
@@ -278,6 +283,29 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
         "wb_project_scripts_set" => {
             host.scripts = args["scripts"].clone();
             Ok(host.scripts.clone())
+        }
+        // Schedules, kept as nexus-workbench's `schedules` keeps them: a save changes only what the input says.
+        "wb_schedules" => Ok(Value::Array(host.schedules.clone())),
+        "wb_schedule_save" => {
+            let id = args["scheduleId"].clone();
+            let saved = host
+                .schedules
+                .iter_mut()
+                .find(|schedule| schedule["id"] == id)
+                .ok_or("That schedule no longer exists.")?;
+            saved["enabled"] = args["schedule"]["enabled"].clone();
+            if saved["enabled"] == false {
+                saved["nextRunAt"] = Value::Null;
+            }
+            Ok(saved.clone())
+        }
+        "wb_schedule_delete" => {
+            let before = host.schedules.len();
+            host.schedules.retain(|schedule| schedule["id"] != args["scheduleId"]);
+            if host.schedules.len() == before {
+                return Err("That schedule no longer exists.".into());
+            }
+            Ok(Value::Null)
         }
         "wb_project_setup" => Ok(json!(host.project_setup)),
         "wb_project_setup_set" => {
@@ -995,6 +1023,52 @@ async fn a_servers_file_previews_there_in_pieces() {
     assert_eq!(image.bytes(), Some(vec![1, 2, 3, 4, 5]));
     machines.shutdown();
     whole.shutdown();
+}
+
+/// The Files tool saves a server's or cloud machine's file through its host, only on a host that takes the call, and
+/// a change made there since the read is refused, not overwritten.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_servers_file_saves_there_only_over_the_text_read() {
+    use nexus_workbench::output_files::{FEATURE, WRITE_FEATURE};
+    let fake = Fake::with_features(PROTOCOL, &[FEATURE, WRITE_FEATURE]);
+    let machines = machines(&fake);
+    machines.sync(&settings(&[("m1", "me@box")]));
+    until("connected", || matches!(status(&machines), Status::Connected { .. })).await;
+    let place = crate::code_media::server::ServerPlace {
+        machines: machines.clone(),
+        machine: "m1".into(),
+        thread: Some("t1".into()),
+        project: None,
+    };
+    assert!(place.writes());
+    place
+        .write("src/a.rs", "old", "new")
+        .await
+        .expect("saved over the text read");
+    let stale = place
+        .write("src/a.rs", "older", "lost")
+        .await
+        .expect_err("a changed file");
+    assert!(stale.contains("changed on disk"), "{stale}");
+    let project = crate::code_media::server::ServerPlace {
+        thread: None,
+        project: Some("p1".into()),
+        ..place
+    };
+    assert!(!project.writes(), "a project's files save in its sessions");
+    // A host without the call keeps its files read-only.
+    let fake = Fake::with_features(PROTOCOL, &[FEATURE]);
+    let older = self::machines(&fake);
+    older.sync(&settings(&[("m1", "me@box")]));
+    until("connected", || matches!(status(&older), Status::Connected { .. })).await;
+    let place = crate::code_media::server::ServerPlace {
+        machines: older.clone(),
+        thread: Some("t1".into()),
+        ..project
+    };
+    assert!(!place.writes());
+    machines.shutdown();
+    older.shutdown();
 }
 
 /// Events of a session Gateway holds up to `gateway`, shown as its Gateway-read first page, on a machine `fake` that
