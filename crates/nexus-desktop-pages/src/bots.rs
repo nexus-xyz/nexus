@@ -7,10 +7,11 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::bot_sessions::{CardRole, RunCard};
-use nexus_client::bots::{Bot, BotOwnerKind, BotRunStatus};
+use nexus_client::bots::{Bot, BotOwnerKind};
 use nexus_desktop_core::chat_width::GUTTERS;
 use nexus_desktop_models::bots::{Bots, BotsEvent, Load, WriteState};
 use nexus_desktop_models::bots_rows::Status;
+use nexus_desktop_models::bots_run_state::Said;
 use nexus_desktop_ui::facet::{Look, facet};
 use nexus_desktop_ui::floating_dock::{DockHeight, floating_dock};
 use nexus_desktop_ui::frost::top_fade;
@@ -261,29 +262,15 @@ impl BotPage {
     }
 }
 
-/// A run's state as its card says it.
-fn run_word(status: BotRunStatus) -> &'static str {
-    match status {
-        BotRunStatus::Queued => "Queued",
-        BotRunStatus::Running => "Working…",
-        BotRunStatus::Done => "Done",
-        BotRunStatus::Failed => "Failed",
-        BotRunStatus::NeedsDecision => "Needs your decision",
-        BotRunStatus::Cancelled => "Cancelled",
-        BotRunStatus::Expired => "Expired",
-        BotRunStatus::Unknown => "Unknown state",
-    }
-}
-
 /// What a run's foot says of it: its state, its attempt, its workers, and a trigger that started it.
-fn run_facts(card: &RunCard) -> String {
+fn run_facts(card: &RunCard, said: &Said) -> String {
     let run = &card.run;
     let workers = card
         .sessions
         .iter()
         .filter(|session| session.role == CardRole::Worker)
         .count();
-    let mut facts: Vec<String> = vec![run_word(run.status).into()];
+    let mut facts: Vec<String> = vec![said.word.into()];
     if run.attempt > 1 {
         facts.push(format!("attempt {}", run.attempt));
     }
@@ -296,16 +283,6 @@ fn run_facts(card: &RunCard) -> String {
         facts.push("from a trigger".into());
     }
     facts.join(" · ")
-}
-
-/// The bot's answer line on a run whose session is not shown: its outcome, or what it does now.
-fn run_answer(card: &RunCard) -> Option<String> {
-    let run = &card.run;
-    run.outcome_line.clone().or_else(|| match run.status {
-        BotRunStatus::Queued => Some("It starts soon.".into()),
-        BotRunStatus::Running => Some("It is working on it.".into()),
-        _ => None,
-    })
 }
 
 impl Render for BotPage {
