@@ -12,8 +12,11 @@
 mod notes;
 #[cfg(test)]
 mod owed_tests;
+mod read;
 pub(crate) mod stalls;
 mod watch_results;
+
+pub use read::{MAX_RESULT_PAGE_BYTES, SessionResultPage};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, MutexGuard};
@@ -542,6 +545,7 @@ enum Check {
 #[derive(Debug, Clone)]
 struct End {
     seq: i64,
+    turn_id: String,
     status: TurnStatus,
     error: Option<String>,
     /// The turn end before it; 0 for none.
@@ -631,8 +635,12 @@ pub(super) fn fits_result_message(text: &str) -> bool {
 
 /// `text`, cut with [`CUT_MARK`] so it takes at most [`MAX_MESSAGE`] escaped.
 pub fn cut_message(text: &str) -> String {
+    cut_preview(text).unwrap_or_else(|| text.to_owned())
+}
+
+fn cut_preview(text: &str) -> Option<String> {
     if fits_result_message(text) {
-        return text.to_string();
+        return None;
     }
     let room = MAX_MESSAGE - CUT_MARK.len();
     let mut used = 0;
@@ -644,7 +652,7 @@ pub fn cut_message(text: &str) -> String {
         }
         end = at + ch.len_utf8();
     }
-    format!("{}{CUT_MARK}", &text[..end])
+    Some(format!("{}{CUT_MARK}", &text[..end]))
 }
 
 /// The answers of the held turns, `earlier` newest first, then `last`, oldest first and one blank line apart. The
@@ -701,12 +709,6 @@ pub fn receipt_of(output: &str) -> Option<&str> {
 
 /// Each `(session, seq)` the frames in `text` report.
 pub fn framed(text: &str) -> Vec<(String, i64)> {
-    let attribute = |tag: &str, name: &str| -> Option<String> {
-        let key = format!(" {name}=\"");
-        let start = tag.find(&key)? + key.len();
-        let len = tag[start..].find('"')?;
-        Some(tag[start..start + len].to_string())
-    };
     let mut found = Vec::new();
     let mut rest = text;
     while let Some(at) = rest.find("<nexus-session-result ") {
@@ -716,14 +718,20 @@ pub fn framed(text: &str) -> Vec<(String, i64)> {
         };
         let tag = &rest[..close];
         if let (Some(session), Some(seq)) = (
-            attribute(tag, "session"),
-            attribute(tag, "seq").and_then(|seq| seq.parse().ok()),
+            frame_attribute(tag, "session"),
+            frame_attribute(tag, "seq").and_then(|seq| seq.parse().ok()),
         ) {
-            found.push((session, seq));
+            found.push((session.to_owned(), seq));
         }
         rest = &rest[close..];
     }
     found
+}
+
+fn frame_attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let key = format!(" {name}=\"");
+    let (_, value) = tag.split_once(&key)?;
+    value.split_once('"').map(|(value, _)| value)
 }
 
 /// The texts of results a session's kept log shows its agent read, with when each was logged. Only these count:
@@ -1031,11 +1039,14 @@ impl Workbench {
     fn turn_end_through(&self, thread_id: &str, through: i64) -> crate::Result<Option<End>> {
         let ends = self.reader().turn_ends_through(thread_id, through)?;
         let mut ends = ends.into_iter().filter_map(|stored| match stored.event {
-            WbEvent::TurnEnd { status, error, .. } => Some((stored.seq, status, error)),
+            WbEvent::TurnEnd {
+                turn_id, status, error, ..
+            } => Some((stored.seq, turn_id, status, error)),
             _ => None,
         });
-        Ok(ends.next().map(|(seq, status, error)| End {
+        Ok(ends.next().map(|(seq, turn_id, status, error)| End {
             seq,
+            turn_id,
             status,
             error,
             after: ends.next().map_or(0, |(seq, ..)| seq),
