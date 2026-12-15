@@ -182,3 +182,15 @@ fn the_plan_excludes_local_service_credentials() {
     assert!(plan.files.contains(&data.join("token")));
     assert!(plan.files.contains(&data.join("outside-access.json")));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn only_the_bus_rule_hides_its_address() {
+    let runtime = Path::new("/run/user/1000");
+    let mut plan = Plan::default();
+    plan.files.push(runtime.join("token"));
+    assert!(!hides_session_bus(&plan, Some(runtime)));
+    plan.files.push(runtime.join("bus"));
+    assert!(hides_session_bus(&plan, Some(runtime)));
+    assert!(!hides_session_bus(&plan, None));
+}

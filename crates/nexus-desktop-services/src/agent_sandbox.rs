@@ -171,6 +171,11 @@ fn sandboxed(spawn: Spawn, plan: &Plan) -> Spawn {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn hides_session_bus(plan: &Plan, runtime: Option<&Path>) -> bool {
+    runtime.is_some_and(|dir| plan.files.contains(&dir.join("bus")))
+}
+
 /// `bwrap` on `PATH`, when it can make a sandbox here: some systems turn user namespaces off.
 #[cfg(target_os = "linux")]
 fn bwrap() -> Option<&'static Path> {
@@ -206,7 +211,8 @@ fn sandboxed(mut spawn: Spawn, plan: &Plan) -> Spawn {
     };
     let mut args = policy::bwrap_args(plan, &|path| path.exists());
     // The bus socket is covered: an address in the environment would still name an abstract one.
-    if !plan.files.is_empty() {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR");
+    if hides_session_bus(plan, runtime.as_deref().map(Path::new)) {
         spawn.env.remove("DBUS_SESSION_BUS_ADDRESS");
     }
     args.push("--".into());
