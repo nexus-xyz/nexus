@@ -212,6 +212,8 @@ impl Workspace {
                 // A project can be selected after this read started. Let the queued read validate that selection.
                 if !again {
                     this.repick_project_after_overview();
+                    // What the person sent a cloud session is in this list (`cloud_view.rs`).
+                    this.settle_sent();
                 }
                 if let Some(store) = reopened {
                     this.code = Some(store);
@@ -290,8 +292,10 @@ impl Workspace {
         let scope = self.code_scope.clone();
         let machines = self.machine_source.clone();
         let machine = machines.machine_of(&id);
-        // This computer's dev servers, or a server's through an SSH forward (`auto_preview.rs`); not a cloud machine's.
-        let local_preview = machine.as_deref().is_none_or(|machine| machines.is_server(machine));
+        // This computer's dev servers, or a server's or a cloud machine's through an SSH forward (`auto_preview.rs`).
+        let local_preview = machine
+            .as_deref()
+            .is_none_or(|machine| machines.forwards_previews(machine));
         let local = self.code.as_ref().map(CodeStore::reader);
         let last_seq = view.last_seq;
         let loaded = view.loaded;
