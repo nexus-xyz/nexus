@@ -14,7 +14,7 @@
 //! - A bot's "…" menu, in its row and its page's head: the rows from `bots_menu::offer`; [`Bots::rename`] and
 //!   [`Bots::delete`] (`bots_edit.rs`).
 //! - Bot page, Chat: [`Bots::chat`] after [`Bots::open_chat`]; [`Bots::send`] and [`Bots::sending`] for the box
-//!   (`bots_chat.rs`).
+//!   (`bots_chat.rs`), and [`compose::composing`] for what the box can do now.
 //! - Bot page, Overview's When it runs: [`Bots::triggers`] after [`Bots::load_triggers`]; [`Bots::set_trigger_enabled`],
 //!   [`Bots::save_trigger`] and [`Bots::delete_trigger`], with [`Bots::trigger_write`] for their state
 //!   (`bots_trigger_store.rs`).
@@ -41,6 +41,8 @@ use super::bots_rows::{NewBot, NewBotError, Sidebar, Status, sidebar, status};
 
 #[path = "bots_chat.rs"]
 pub mod chat;
+#[path = "bots_compose.rs"]
+pub mod compose;
 pub use chat::Chat;
 
 #[path = "bots_edit.rs"]
