@@ -157,6 +157,14 @@ fn bwrap_hides_what_exists_and_binds_the_open_folders_back() {
 }
 
 #[test]
+fn own_processes_win_and_shared_is_the_fallback() {
+    let never = || -> bool { panic!("Shared is probed only when Own fails") };
+    assert_eq!(choose(true, never), Some(Processes::Own));
+    assert_eq!(choose(false, || true), Some(Processes::Shared));
+    assert_eq!(choose(false, || false), None);
+}
+
+#[test]
 fn icacls_denies_restricted_and_reopens_with_an_explicit_grant() {
     let dir = Path::new("dir");
     assert_eq!(icacls_args(dir, false), ["dir", "/deny", "*S-1-5-12:(OI)(CI)(R)"]);

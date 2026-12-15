@@ -93,14 +93,14 @@ fn can_sandbox() -> bool {
     true
 }
 
-/// Whether bwrap gives the sandbox its own processes here: some containers refuse a process namespace.
+/// Whether bwrap gives the sandbox its own processes here: in some containers it cannot.
 #[cfg(target_os = "linux")]
 fn own_processes() -> bool {
     if !can_sandbox() {
         return false;
     }
     if bwrap().is_some_and(|(_, processes)| processes == policy::Processes::Shared) {
-        eprintln!("bwrap cannot make a process namespace here: the process namespace test is skipped");
+        eprintln!("bwrap could not make its own process namespace and /proc here: the test is skipped");
         return false;
     }
     true
