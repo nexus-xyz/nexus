@@ -199,10 +199,9 @@ fn secret_file_location(
     match mode {
         Mode::Local(_) => {
             let folder = desktop(data);
-            let sandboxed = folder.is_some() && nexus_desktop_core::agent_sandbox::enabled();
             let base = folder.unwrap_or_else(|| data.join("service-secret-files"));
             nexus_workbench::secret_files::clear_files(&base);
-            app_relay::FileLocation::Desktop { base, sandboxed }
+            app_relay::FileLocation::Desktop(base)
         }
         Mode::Server => app_relay::FileLocation::Server(data.join("secret-files")),
     }
@@ -214,7 +213,7 @@ fn configure_secret_files(
     features: &mut Vec<String>,
 ) {
     let Some(relay) = relay else { return };
-    if matches!(location, app_relay::FileLocation::Desktop { .. }) {
+    if matches!(location, app_relay::FileLocation::Desktop(_)) {
         features.push(nexus_workbench::secret_files::SERVICE_FEATURE.into());
     }
     relay.write_secrets_in(location);

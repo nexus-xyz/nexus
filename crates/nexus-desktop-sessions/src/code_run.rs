@@ -964,7 +964,14 @@ impl CodeRunner {
             app: OnceLock::new(),
             sync: Arc::default(),
         });
-        let local = local(&host)?;
+        let mut local = local(&host)?;
+        // Only this service sink can answer a secret request without creating a window-owned file.
+        let sign_in = local.sign_in;
+        local.sign_in = Arc::new(move || {
+            let mut hello = sign_in()?;
+            hello["clientFeatures"] = serde_json::json!([nexus_workbench::secret_files::SERVICE_FEATURE]);
+            Some(hello)
+        });
         if crate::service::held_in_process(&local) {
             return Ok(None);
         }
