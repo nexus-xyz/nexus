@@ -65,12 +65,12 @@ impl Bots {
             cx,
             move |this, answer, cx| match deleted(answer) {
                 Ok(()) => {
-                    this.forget(&key);
-                    cx.emit(BotsEvent::Deleted(key));
+                    let name = this.forget(&key).map(|bot| bot.name).unwrap_or_default();
+                    cx.emit(BotsEvent::Deleted { id: key, name });
                 }
-                Err(line) => {
-                    this.deleting.insert(key.clone(), WriteState::Failed(line.clone()));
-                    cx.emit(BotsEvent::DeleteFailed(key, line));
+                Err(error) => {
+                    this.deleting.insert(key.clone(), WriteState::Failed(error.clone()));
+                    cx.emit(BotsEvent::DeleteFailed { id: key, error });
                 }
             },
         );
@@ -78,11 +78,12 @@ impl Bots {
     }
 
     /// Take bot `id` out of the list, with everything read or sent for it. Its calls still running land in maps nobody
-    /// reads, and go with the next organization.
-    fn forget(&mut self, id: &str) {
-        if let Load::Ready(list) = &mut self.list {
-            list.retain(|bot: &Bot| bot.id != id);
-        }
+    /// reads, and go with the next organization. Returns the bot that left, if it was listed.
+    fn forget(&mut self, id: &str) -> Option<Bot> {
+        let gone = match &mut self.list {
+            Load::Ready(list) => list.iter().position(|bot| bot.id == id).map(|at| list.remove(at)),
+            _ => None,
+        };
         self.runs.remove(id);
         self.memory.remove(id);
         self.chats.remove(id);
@@ -91,6 +92,7 @@ impl Bots {
         self.sending.remove(id);
         self.renaming.remove(id);
         self.deleting.remove(id);
+        gone
     }
 }
 
