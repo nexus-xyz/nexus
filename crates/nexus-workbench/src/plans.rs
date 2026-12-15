@@ -380,7 +380,9 @@ pub const CLOUD_USAGE_NOTE: &str = "Antigravity doesn't report usage for a Googl
 /// browser opened. `env` must hold nothing that bills elsewhere; it runs in the home folder, which a sandboxed `agy`
 /// sees, unlike the temporary folder.
 pub async fn antigravity(program: PathBuf, env: HashMap<String, String>) -> PlanUsage {
-    use nexus_client::local_agents::{Login, antigravity_cloud_project, antigravity_usage};
+    use nexus_client::local_agents::{
+        AntigravityUsageSkip, Login, antigravity_cloud_project, antigravity_usage_with_skip,
+    };
     let home = env
         .get("HOME")
         .or_else(|| env.get("USERPROFILE"))
@@ -389,7 +391,7 @@ pub async fn antigravity(program: PathBuf, env: HashMap<String, String>) -> Plan
     let cwd = home.as_deref().map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     let read = tokio::task::spawn_blocking(move || {
         (
-            antigravity_usage(&program, &env, &cwd),
+            antigravity_usage_with_skip(&program, &env, &cwd),
             antigravity_cloud_project(home.as_deref()),
         )
     })
@@ -402,7 +404,7 @@ pub async fn antigravity(program: PathBuf, env: HashMap<String, String>) -> Plan
     match read {
         // A Google Cloud sign-in answers placeholders, which are no limits. agy's settings keep the last Google Cloud
         // project after a personal sign-in, so the project only names a sign-in the answer shows to be Google Cloud's.
-        Ok(Some((Login::Plan, groups))) if placeholders(&groups) => {
+        Ok(Ok((Login::Plan, groups))) if placeholders(&groups) => {
             usage.signed_in = true;
             usage.google_cloud = true;
             usage.plan = Some(match cloud_project {
@@ -410,14 +412,14 @@ pub async fn antigravity(program: PathBuf, env: HashMap<String, String>) -> Plan
                 None => "Google Cloud".into(),
             });
         }
-        Ok(Some((Login::Plan, groups))) => {
+        Ok(Ok((Login::Plan, groups))) => {
             usage.signed_in = true;
             usage.plan = Some("Google AI".into());
             usage.limits = antigravity_limits(&groups);
         }
         // Signed out: no plan limits, as for the other agents.
-        Ok(Some((Login::SignedOut, _))) => usage.no_reading = Some(NoReading::SignedOut),
-        Ok(Some((Login::ApiKey, _))) => {
+        Ok(Ok((Login::SignedOut, _))) => usage.no_reading = Some(NoReading::SignedOut),
+        Ok(Ok((Login::ApiKey, _))) => {
             usage.no_reading = Some(NoReading::ApiKey);
             usage.error = Some(
                 "Antigravity is set to use an API key. Remove \"modelProvider\" from \
@@ -425,15 +427,19 @@ pub async fn antigravity(program: PathBuf, env: HashMap<String, String>) -> Plan
                     .into(),
             )
         }
-        Ok(Some((Login::Unknown, _))) => usage = usage.with_read_error("Antigravity did not report its quota.".into()),
+        Ok(Ok((Login::Unknown, _))) => usage = usage.with_read_error("Antigravity did not report its quota.".into()),
         // Windows: the check never runs there (`local_agents::no_browser_dir`). The desktop says so; it is no failure.
-        Ok(None) if cfg!(windows) => usage.no_reading = Some(NoReading::Unsupported),
-        Ok(None) => {
+        Ok(Err(_)) if cfg!(windows) => usage.no_reading = Some(NoReading::Unsupported),
+        Ok(Err(skip)) => {
             usage = usage.with_read_error(
                 "Nexus could not run agy's quota check. It needs agy 1.1.11 or later, and a home folder it can \
                  write to."
                     .into(),
             );
+            usage.no_reading = Some(match skip {
+                AntigravityUsageSkip::OlderBuild => NoReading::Unsupported,
+                AntigravityUsageSkip::Failed => NoReading::Failed,
+            });
         }
         Err(_) => usage = usage.with_read_error("The quota check stopped before it answered.".into()),
     }
@@ -592,7 +598,8 @@ fn error_text(answer: &Value) -> Option<String> {
 
 /// Claude Code's `initialize` and `get_usage` answers as a plan's limits: the account-wide session (five-hour) and
 /// weekly limits, then each model's own weekly limit (`Weekly · Fable`) from the newer `limits` list.
-/// An initialize answer without a plan can mean an API key or a signed-out login. Both use `SignedOut`.
+/// An initialize answer that leaves the sign-in ambiguous has no reason. Older builds answer `get_usage` with
+/// the exact error "Unknown control request subtype: get_usage".
 pub fn read_claude(account: Option<String>, init: &Value, usage: Option<&Value>) -> PlanUsage {
     let who = init.get("account").unwrap_or(&Value::Null);
     let mut plan = PlanUsage {
@@ -604,11 +611,11 @@ pub fn read_claude(account: Option<String>, init: &Value, usage: Option<&Value>)
     };
     plan.signed_in = plan.plan.is_some();
     if !plan.signed_in {
-        plan.no_reading = Some(if init.get("error").is_some() {
-            NoReading::Failed
+        plan.no_reading = if init.get("error").is_some() {
+            Some(NoReading::Failed)
         } else {
-            NoReading::SignedOut
-        });
+            nexus_local_agents::claude_auth(who).map(NoReading::from)
+        };
         return plan;
     }
     let Some(usage) = usage else {
@@ -657,6 +664,7 @@ pub fn read_claude(account: Option<String>, init: &Value, usage: Option<&Value>)
 }
 
 /// Codex's `account/read` and `account/rateLimits/read` results as a plan's limits. Only a ChatGPT login has a plan.
+/// A null account with optional auth leaves the sign-in ambiguous.
 pub fn read_codex(account: Option<String>, answer: &Value, limits: Option<&Value>) -> PlanUsage {
     let who = answer.get("account").unwrap_or(&Value::Null);
     let kind = who.get("type").and_then(Value::as_str);
@@ -667,13 +675,15 @@ pub fn read_codex(account: Option<String>, answer: &Value, limits: Option<&Value
         ..PlanUsage::signed_out(SessionAgent::Codex, account)
     };
     if !plan.signed_in {
-        plan.no_reading = Some(if answer.get("error").is_some() {
-            codex_read_error(answer)
+        plan.no_reading = if answer.get("error").is_some() {
+            Some(codex_read_error(answer))
         } else if kind == Some("apiKey") {
-            NoReading::ApiKey
+            Some(NoReading::ApiKey)
+        } else if answer.get("account") == Some(&Value::Null) && answer["requiresOpenaiAuth"] == true {
+            Some(NoReading::SignedOut)
         } else {
-            NoReading::SignedOut
-        });
+            None
+        };
         return plan;
     }
     let Some(limits) = limits else {

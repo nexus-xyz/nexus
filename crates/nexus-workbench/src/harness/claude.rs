@@ -1,7 +1,7 @@
 //! Claude Code's session: its stream-json control protocol ([`crate::claude`]).
 
-use nexus_agents::{Agent, AgentT, Claude};
-use nexus_local_agents::{LocalAgentT, Login, login_with};
+use nexus_agents::{AgentT, Claude};
+use nexus_local_agents::{ClaudeAuth, ClaudeLogin, LocalAgentT, Login, claude_login_with};
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -71,17 +71,36 @@ async fn read_tier(probe: PlanProbe) -> PlanUsage {
     if let Some(dir) = dir {
         env.insert("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned());
     }
-    let result = tokio::task::spawn_blocking(move || login_with(Agent::Claude, &program, &env, &cwd)).await;
+    let result = tokio::task::spawn_blocking(move || claude_login_with(&program, &env, &cwd)).await;
     let mut usage = PlanUsage::signed_out(SessionAgent::Claude, account);
     match result {
-        Ok(Some((Login::Plan, plan, email))) => {
+        Ok(Some(ClaudeLogin {
+            login: Login::Plan,
+            plan,
+            email,
+            ..
+        })) => {
             usage.signed_in = true;
             usage.plan = plan;
             usage.email = email;
         }
-        Ok(Some((Login::ApiKey, _, _))) => usage.no_reading = Some(NoReading::ApiKey),
-        Ok(Some((Login::SignedOut, _, _))) => usage.no_reading = Some(NoReading::SignedOut),
-        Ok(Some((Login::Unknown, _, _)) | None) => {
+        Ok(Some(ClaudeLogin {
+            login: Login::ApiKey,
+            auth,
+            ..
+        })) => {
+            usage.no_reading = auth.filter(|auth| *auth == ClaudeAuth::ApiKey).map(NoReading::from);
+        }
+        Ok(Some(ClaudeLogin {
+            login: Login::SignedOut,
+            ..
+        })) => usage.no_reading = Some(NoReading::SignedOut),
+        Ok(
+            Some(ClaudeLogin {
+                login: Login::Unknown, ..
+            })
+            | None,
+        ) => {
             usage = usage.with_read_error("Claude Code did not report its sign-in status.".into());
         }
         Err(error) => usage = usage.with_read_error(error.to_string()),

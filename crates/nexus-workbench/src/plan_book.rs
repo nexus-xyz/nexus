@@ -195,7 +195,6 @@ impl PlanBook {
                     {
                         PlanUsage {
                             limits: known.limits.iter().map(|dated| dated.limit.clone()).collect(),
-                            no_reading: None,
                             ..plan.clone()
                         }
                     }
