@@ -304,7 +304,7 @@ chmod 700 "$HOME/.boat/pre-stop"
 # 6c. And sccache, a compiler cache all the machine's Rust builds share: each worktree and branch otherwise compiles the
 # same dependencies again, 5 to 15 minutes a build. It caches no incremental build, hence the two together. From
 # Ubuntu's signed archive. Its cache is under ~/.nexus, which the snapshot keeps (it leaves out ~/.cache), capped at
-# 10 GB. A project opts out with its own build.rustc-wrapper = "" or RUSTC_WRAPPER="".
+# 5 GB. A project opts out with its own build.rustc-wrapper = "" or RUSTC_WRAPPER="".
 sudo -n apt-get update -qq
 sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends sccache
 sudo -n apt-get clean
@@ -313,7 +313,7 @@ cat > "$HOME/.config/sccache/config" <<SCCACHE
 # Written by the Nexus cloud image.
 [cache.disk]
 dir = "$HOME/.nexus/sccache"
-size = 10737418240
+size = 5368709120
 SCCACHE
 mkdir -p "$HOME/.cargo"
 cargo_config="$HOME/.cargo/config.toml"

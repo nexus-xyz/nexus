@@ -280,7 +280,7 @@ async fn builds_the_image_saves_it_twice_keeps_three_versions_and_deletes_every_
     assert!(apt.contains("sccache"), "{apt}");
     let sccache = std::fs::read_to_string(home.join(".config/sccache/config")).unwrap_or_default();
     assert!(sccache.contains(&format!("dir = \"{}/.nexus/sccache\"", home.display())), "{sccache}");
-    assert!(sccache.contains("size = 10737418240"), "{sccache}");
+    assert!(sccache.contains("size = 5368709120"), "{sccache}");
     // The Nexus CLI, in the installer's layout and on the agents' PATH, not signed in.
     let nexus = nexus_workbench::process::command(home.join(".local/bin/nexus"))
         .arg("--version")
