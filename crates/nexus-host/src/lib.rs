@@ -24,6 +24,7 @@ pub mod app_relay;
 mod child_gateway;
 pub mod client;
 pub mod cloud;
+pub mod cloud_browser;
 pub mod cloud_history;
 pub mod cloud_tools;
 pub mod files;
@@ -311,6 +312,10 @@ pub async fn serve_as(
     if shells.is_some() {
         features.push(nexus_workbench::shell_pty::FEATURE.into());
     }
+    // A cloud machine's agents drive a browser of its own, whose tabs the app shows (`cloud_browser`).
+    if local.is_none() && cloud::CloudFile::load(&paths.cloud()).is_some() {
+        features.push(nexus_workbench::browser_routing::machine::FEATURE.into());
+    }
     // A server runs native sessions (`/v1/sessions`) when Gateway starts them on it: it holds each one's runner lease,
     // as this machine. The app's own service runs none.
     // On a cloud machine Nexus made (`cloud.json`, not a paired server), an agent outside a native session runs in the
@@ -398,6 +403,10 @@ pub async fn serve_as(
                 && let Some(relay) = &relay
             {
                 relay.write_secrets_in(paths.dir.join("secret-files"));
+            }
+            // A cloud machine's agents drive a browser on the machine; a server's drive the app's.
+            if on_cloud && let Some(relay) = &relay {
+                relay.browse_here(cloud_browser::Browsers::new(hub.clone(), paths.dir.join("browser")));
             }
             if !on_cloud || relay.is_some() {
                 host.set_app_tools(

@@ -100,6 +100,8 @@ pub struct AppRelay {
     /// whose app writes them on its own computer.
     secret_files: std::sync::OnceLock<PathBuf>,
     written: Mutex<Vec<(String, PathBuf)>>,
+    /// On a cloud machine: the machine's own browser, which answers the browser's calls here ([`AppRelay::browse_here`]).
+    browser: std::sync::OnceLock<Arc<crate::cloud_browser::Browsers>>,
 }
 
 impl AppRelay {
@@ -118,6 +120,7 @@ impl AppRelay {
             current,
             secret_files: std::sync::OnceLock::new(),
             written: Mutex::default(),
+            browser: std::sync::OnceLock::new(),
         });
         let weak: Weak<AppRelay> = Arc::downgrade(&relay);
         std::thread::Builder::new()
@@ -177,6 +180,16 @@ impl AppRelay {
         let _ = self.secret_files.set(base);
     }
 
+    /// On a cloud machine: the agents' browser calls run on `browsers`, the machine's own, not in the app.
+    pub fn browse_here(&self, browsers: Arc<crate::cloud_browser::Browsers>) {
+        let _ = self.browser.set(browsers);
+    }
+
+    /// The machine's own browser, when it has one ([`AppRelay::browse_here`]).
+    pub fn browsers(&self) -> Option<&Arc<crate::cloud_browser::Browsers>> {
+        self.browser.get()
+    }
+
     /// The run `run` ended: its credentials go, and the app hears it.
     pub fn end_run(&self, run: &str) {
         lock(&self.written).retain(|(of, path)| {
@@ -217,7 +230,11 @@ impl AppRelay {
         let checked = lock(&self.grants).check(&input, &scope, &sign_in);
         let reply = match checked {
             Checked::Answered(reply) => reply,
-            Checked::Call(grant) => self.ask(grant, &input),
+            // A browser call (no `tools`) on a cloud machine runs on the machine's own browser.
+            Checked::Call(grant) => match self.browser.get() {
+                Some(browsers) if input["tools"].is_null() => browsers.answer(&grant.thread, &input["message"]),
+                _ => self.ask(grant, &input),
+            },
         };
         writeln!(stream, "{reply}").map_err(|error| error.to_string())
     }
