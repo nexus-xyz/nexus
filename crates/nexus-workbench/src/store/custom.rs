@@ -1,8 +1,9 @@
 //! Local profile history stays outside the legacy thread, search and sync tables.
 
-use super::{Connection, Result, Store, ThreadStatus, params, sql};
+use super::{Connection, Result, Store, Target, ThreadStatus, params, sql};
 use crate::event::WbEvent;
 use crate::local_acp::Start;
+use rusqlite::types::ValueRef;
 use rusqlite::{OptionalExtension, Row, Transaction, TransactionBehavior};
 use uuid::Uuid;
 
@@ -18,6 +19,7 @@ create table if not exists custom_threads (
   project_id text not null,
   title text not null,
   status text not null,
+  run_token blob,
   unique(scope,installation,owner,profile,native_id)
 );
 create table if not exists custom_events (
@@ -28,17 +30,27 @@ create table if not exists custom_events (
   primary key(thread_id,seq)
 );";
 
+fn schema_state(db: &Connection) -> Result<(bool, bool)> {
+    db.query_row(
+        r#"select
+            exists(select 1 from pragma_table_info('custom_threads') where name='native_id' and "notnull"),
+            exists(select 1 from pragma_table_info('custom_threads') where name='run_token')
+                and exists(select 1 from sqlite_schema where type='table' and name='custom_events')"#,
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .map_err(sql)
+}
+
 pub(super) fn initialize(db: &Connection) -> Result<()> {
+    if schema_state(db)? == (false, true) {
+        return Ok(());
+    }
     let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(sql)?;
-    let requires_native_id = tx
-        .query_row(
-            "select \"notnull\" from pragma_table_info('custom_threads') where name='native_id'",
-            [],
-            |row| row.get::<_, bool>(0),
-        )
-        .optional()
-        .map_err(sql)?
-        .unwrap_or(false);
+    let (requires_native_id, current) = schema_state(&tx)?;
+    if !requires_native_id && current {
+        return Ok(());
+    }
     if requires_native_id {
         tx.execute_batch("alter table custom_threads rename to custom_threads_previous;")
             .map_err(sql)?;
@@ -52,6 +64,9 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
              drop table custom_threads_previous;",
         )
         .map_err(sql)?;
+    } else if !schema_state(&tx)?.1 {
+        tx.execute_batch("alter table custom_threads add column run_token blob;")
+            .map_err(sql)?;
     }
     tx.commit().map_err(sql)
 }
@@ -95,13 +110,28 @@ pub struct CustomThread {
     pub native_id: Option<String>,
     pub project_id: String,
     pub title: String,
-    pub status: ThreadStatus,
-    pub(crate) known_status: bool,
+    pub status: CustomThreadStatus,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CustomThreadStatus {
+    Known(ThreadStatus),
+    Unsupported(String),
+}
+
+impl CustomThreadStatus {
+    fn read(value: ValueRef<'_>) -> Self {
+        if let Ok(text) = value.as_str() {
+            let status = ThreadStatus::parse(text);
+            if status.as_str() == text {
+                return Self::Known(status);
+            }
+        }
+        Self::Unsupported(super::identity::display(value))
+    }
 }
 
 fn thread(row: &Row<'_>) -> rusqlite::Result<CustomThread> {
-    let stored_status: String = row.get(6)?;
-    let status = ThreadStatus::parse(&stored_status);
     Ok(CustomThread {
         id: row.get(0)?,
         profile: super::identity::display(row.get_ref(1)?),
@@ -109,8 +139,7 @@ fn thread(row: &Row<'_>) -> rusqlite::Result<CustomThread> {
         native_id: row.get_ref(3)?.as_str().ok().map(str::to_owned),
         project_id: row.get(4)?,
         title: row.get(5)?,
-        status,
-        known_status: status.as_str() == stored_status,
+        status: CustomThreadStatus::read(row.get_ref(6)?),
     })
 }
 
@@ -119,21 +148,40 @@ pub enum CustomEventBody {
     Event(WbEvent),
     /// The original event remains stored at this sequence number.
     Gap,
+    /// Absent events from this entry's sequence through the last missing sequence, inclusive.
+    Missing {
+        through: i64,
+    },
 }
 
 #[derive(Debug)]
 pub struct CustomEvent {
     pub seq: i64,
-    pub at: i64,
+    pub at: Option<i64>,
     pub body: CustomEventBody,
 }
 
 impl Store {
-    pub(crate) fn insert_custom(&self, start: &Start<'_>, project_id: &str, title: &str) -> Result<String> {
+    pub(crate) fn lock_custom_history(&self) -> Result<Option<crate::owner::StoreOwner>> {
+        let Target::File(path) = self.target.as_ref() else {
+            return Ok(None);
+        };
+        let mut lock = path.canonicalize().map_err(sql)?.into_os_string();
+        lock.push(".custom-acp.lock");
+        crate::owner::StoreOwner::take_lock(std::path::Path::new(&lock)).map(Some)
+    }
+
+    pub(crate) fn insert_custom(
+        &self,
+        start: &Start<'_>,
+        project_id: &str,
+        title: &str,
+        token: Uuid,
+    ) -> Result<String> {
         let id = Uuid::now_v7().to_string();
         self.db.execute(
-            "insert into custom_threads(id,scope,installation,owner,profile,revision,native_id,project_id,title,status)
-             values(?1,?2,?3,?4,?5,?6,null,?7,?8,'starting')",
+            "insert into custom_threads(id,scope,installation,owner,profile,revision,native_id,project_id,title,status,run_token)
+             values(?1,?2,?3,?4,?5,?6,null,?7,?8,'starting',?9)",
             params![
                 id,
                 start.scope.workbench,
@@ -142,7 +190,8 @@ impl Store {
                 start.profile.id().to_string(),
                 start.profile.revision().to_string(),
                 project_id,
-                title
+                title,
+                token.as_bytes()
             ],
         )
         .map_err(sql)?;
@@ -179,18 +228,25 @@ impl Store {
             .ok_or_else(|| "Unknown custom session.".into())
     }
 
-    pub(crate) fn bind_custom_native(&self, scope: &HistoryScope, id: &str, native_id: &str) -> Result<()> {
+    pub(crate) fn bind_custom_native(
+        &self,
+        scope: &HistoryScope,
+        id: &str,
+        token: Uuid,
+        native_id: &str,
+    ) -> Result<()> {
         let changed = self
             .db
             .execute(
                 "update custom_threads set native_id=?5
-             where scope=?1 and installation=?2 and owner=?3 and id=?4 and status='starting' and native_id is null",
+             where scope=?1 and installation=?2 and owner=?3 and id=?4 and status='starting' and native_id is null and run_token=?6",
                 params![
                     scope.workbench,
                     scope.installation.as_bytes(),
                     scope.user.as_bytes(),
                     id,
-                    native_id
+                    native_id,
+                    token.as_bytes()
                 ],
             )
             .map_err(sql)?;
@@ -205,7 +261,7 @@ impl Store {
     pub(crate) fn recover_custom(&self, scope: &HistoryScope) -> Result<()> {
         self.db
             .execute(
-                "update custom_threads set status='interrupted'
+                "update custom_threads set status='interrupted',run_token=null
              where scope=?1 and installation=?2 and owner=?3 and status in ('starting','running','approval')",
                 params![scope.workbench, scope.installation.as_bytes(), scope.user.as_bytes()],
             )
@@ -218,6 +274,7 @@ impl Store {
         &self,
         scope: &HistoryScope,
         id: &str,
+        token: Uuid,
         at: i64,
         body: &WbEvent,
         status: ThreadStatus,
@@ -226,8 +283,10 @@ impl Store {
             return Err("Custom session history does not accept usage or cost.".into());
         }
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(sql)?;
-        let saved = self.custom_thread(scope, id)?;
-        if !saved.known_status || saved.status == ThreadStatus::Interrupted {
+        if !matches!(
+            self.custom_run_status(scope, id, token)?,
+            CustomThreadStatus::Known(status) if status != ThreadStatus::Interrupted
+        ) {
             return Err("This custom run was interrupted.".into());
         }
         let seq = tx
@@ -259,19 +318,105 @@ impl Store {
         let Some(first) = rows.next().map_err(sql)? else {
             return Err("Unknown custom session.".into());
         };
-        if first.get::<_, Option<i64>>(0).map_err(sql)?.is_none() {
+        let Some(seq) = first.get::<_, Option<i64>>(0).map_err(sql)? else {
             return Ok(Vec::new());
-        }
-        let mut events = vec![custom_event(first)?];
+        };
+        let mut events = Vec::new();
+        push_custom_event(&mut events, 0, first, seq)?;
+        let mut previous = seq.max(0);
         while let Some(row) = rows.next().map_err(sql)? {
-            events.push(custom_event(row)?);
+            let seq = row.get(0).map_err(sql)?;
+            push_custom_event(&mut events, previous, row, seq)?;
+            previous = previous.max(seq);
         }
         Ok(events)
     }
 
+    pub(crate) fn claim_custom_resume<T>(
+        &self,
+        scope: &HistoryScope,
+        id: &str,
+        token: Uuid,
+        approve: impl FnOnce(CustomThread) -> Result<T>,
+    ) -> Result<T> {
+        let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(sql)?;
+        let thread = self.custom_thread(scope, id)?;
+        let CustomThreadStatus::Known(status) = thread.status else {
+            return Err("This custom session has an unknown status.".into());
+        };
+        if status.busy() {
+            return Err("Stop this custom session before resuming it.".into());
+        }
+        if self
+            .custom_events(scope, id)?
+            .iter()
+            .any(|event| event.seq < 1 || !matches!(event.body, CustomEventBody::Event(_)))
+        {
+            return Err("This session has a gap in its history. Start a new session.".into());
+        }
+        let start = approve(thread)?;
+        let changed = tx
+            .execute(
+                "update custom_threads set status='starting',run_token=?5
+             where scope=?1 and installation=?2 and owner=?3 and id=?4 and status=?6",
+                params![
+                    scope.workbench,
+                    scope.installation.as_bytes(),
+                    scope.user.as_bytes(),
+                    id,
+                    token.as_bytes(),
+                    status.as_str()
+                ],
+            )
+            .map_err(sql)?;
+        if changed != 1 {
+            return Err("This custom session changed before resume.".into());
+        }
+        tx.commit().map_err(sql)?;
+        Ok(start)
+    }
+
+    fn custom_run_status(&self, scope: &HistoryScope, id: &str, token: Uuid) -> Result<CustomThreadStatus> {
+        self.db.query_row(
+            "select status from custom_threads where scope=?1 and installation=?2 and owner=?3 and id=?4 and run_token=?5",
+            params![scope.workbench, scope.installation.as_bytes(), scope.user.as_bytes(), id, token.as_bytes()],
+            |row| Ok(CustomThreadStatus::read(row.get_ref(0)?)),
+        ).optional().map_err(sql)?.ok_or_else(|| "This custom run is no longer active.".into())
+    }
+
+    pub(crate) fn fail_custom_start(&self, scope: &HistoryScope, id: &str, token: Uuid) -> Result<()> {
+        let changed = self
+            .db
+            .execute(
+                "update custom_threads set status='interrupted',run_token=null
+             where scope=?1 and installation=?2 and owner=?3 and id=?4 and run_token=?5 and status='starting'",
+                params![
+                    scope.workbench,
+                    scope.installation.as_bytes(),
+                    scope.user.as_bytes(),
+                    id,
+                    token.as_bytes()
+                ],
+            )
+            .map_err(sql)?;
+        if changed != 1 {
+            return Err("This custom start is no longer pending.".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn delete_custom(&self, scope: &HistoryScope, id: &str) -> Result<()> {
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(sql)?;
-        if self.custom_thread(scope, id)?.status.busy() {
+        let status = tx
+            .query_row(
+                "select status from custom_threads where scope=?1 and installation=?2 and owner=?3 and id=?4",
+                scope.params(id),
+                |row| Ok(CustomThreadStatus::read(row.get_ref(0)?)),
+            )
+            .optional()
+            .map_err(sql)?
+            .ok_or("Unknown custom session.")?;
+        if matches!(status, CustomThreadStatus::Known(status) if status.busy()) {
             return Err("Stop this custom session before deleting its history.".into());
         }
         tx.execute("delete from custom_events where thread_id=?1", [id])
@@ -282,7 +427,20 @@ impl Store {
     }
 }
 
-fn custom_event(row: &Row<'_>) -> Result<CustomEvent> {
+fn push_custom_event(events: &mut Vec<CustomEvent>, previous: i64, row: &Row<'_>, seq: i64) -> Result<()> {
+    let expected = previous.saturating_add(1);
+    if seq > expected {
+        events.push(CustomEvent {
+            seq: expected,
+            at: None,
+            body: CustomEventBody::Missing { through: seq - 1 },
+        });
+    }
+    events.push(custom_event(row, seq)?);
+    Ok(())
+}
+
+fn custom_event(row: &Row<'_>, seq: i64) -> Result<CustomEvent> {
     let body = match row.get_ref(2).map_err(sql)? {
         rusqlite::types::ValueRef::Text(bytes) | rusqlite::types::ValueRef::Blob(bytes) => {
             match serde_json::from_slice(bytes) {
@@ -293,8 +451,8 @@ fn custom_event(row: &Row<'_>) -> Result<CustomEvent> {
         _ => CustomEventBody::Gap,
     };
     Ok(CustomEvent {
-        seq: row.get(0).map_err(sql)?,
-        at: row.get(1).map_err(sql)?,
+        seq,
+        at: Some(row.get(1).map_err(sql)?),
         body,
     })
 }

@@ -203,6 +203,17 @@ mod tests {
         assert!(ui.sign_out_args().is_none());
         assert!(ui.login_args(None, Mode::Browser).is_err());
         assert!(ui.server_setup("fixture").is_none());
+        assert_eq!(
+            modes::mode_for_agent(
+                SessionAgent::Acp,
+                Some(nexus_workbench::event::PermissionMode::BypassPermissions)
+            ),
+            nexus_workbench::event::PermissionMode::Default
+        );
+        assert_eq!(
+            modes::mode_words(SessionAgent::Acp, nexus_workbench::event::PermissionMode::Default).0,
+            "Agent managed"
+        );
     }
 
     #[test]

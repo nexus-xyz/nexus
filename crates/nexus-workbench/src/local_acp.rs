@@ -59,15 +59,8 @@ impl SessionIdentity {
 /// Request on the Desktop-only route. It carries no Gateway payer, account folder or provider.
 pub struct LaunchRequest {
     profile: ProfileId,
-}
-
-impl LaunchRequest {
-    pub fn new(identity: SessionIdentity) -> Result<Self, &'static str> {
-        match identity {
-            SessionIdentity::Acp(profile) => Ok(Self { profile }),
-            SessionIdentity::Builtin(_) => Err("Choose a local ACP profile."),
-        }
-    }
+    revision: Uuid,
+    scope: HistoryScope,
 }
 
 /// The approval projected for one session. Refresh it from the registry at admission.
@@ -99,29 +92,41 @@ impl Start<'_> {
     }
 }
 
-fn resolve<'a>(
-    request: LaunchRequest,
-    scope: HistoryScope,
-    owner: LocalScope,
+fn approved<'a>(
     profiles: &'a mut Profiles,
-    previous: Option<(Uuid, String)>,
-) -> crate::Result<Start<'a>> {
-    let profile = profiles
-        .resolve(request.profile, owner)
-        .ok_or("Approve this local ACP profile before starting a session.")?;
-    let native_id = match previous {
-        Some((revision, id)) if profile.revision() == revision => Some(id),
-        Some(_) => return Err("This session belongs to an earlier approval. Start a new session.".into()),
-        None => None,
-    };
-    Ok(Start {
-        profile,
-        scope,
-        native_id,
-    })
+    profile: ProfileId,
+    owner: LocalScope,
+) -> crate::Result<ApprovedProfile<'a>> {
+    profiles
+        .resolve(profile, owner)
+        .ok_or_else(|| "Approve this local ACP profile before starting a session.".into())
+}
+
+impl LaunchRequest {
+    fn resolve<'a>(
+        self,
+        scope: HistoryScope,
+        owner: LocalScope,
+        profiles: &'a mut Profiles,
+        native_id: Option<String>,
+    ) -> crate::Result<Start<'a>> {
+        if self.scope != scope {
+            return Err("The active account changed after selecting the local ACP profile.".into());
+        }
+        let profile = approved(profiles, self.profile, owner)?;
+        if profile.revision() != self.revision {
+            return Err("The local ACP profile approval changed. Select the profile again.".into());
+        }
+        Ok(Start {
+            profile,
+            scope,
+            native_id,
+        })
+    }
 }
 
 mod history;
+pub(crate) use history::Recovery;
 pub use history::{History, Run};
 
 #[cfg(test)]

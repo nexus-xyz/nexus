@@ -1332,7 +1332,7 @@ struct Inner {
     host: Arc<dyn Host>,
     agent_models: Option<Arc<agent_models::Cache>>,
     config: Mutex<Config>,
-    custom_recovery: Option<Mutex<std::collections::HashSet<store::custom::HistoryScope>>>,
+    custom_recovery: Option<Mutex<local_acp::Recovery>>,
     live: Mutex<HashMap<String, Arc<Live>>>,
     shutting_down: std::sync::atomic::AtomicBool,
     /// Set under `live` before an update installs; agent launch checks it under the same lock.

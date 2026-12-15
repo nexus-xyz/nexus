@@ -1,9 +1,16 @@
-use super::{LaunchRequest, SessionIdentity, Start, resolve};
+use super::{LaunchRequest, SessionIdentity, Start, approved};
 use crate::acp_profile::{LocalScope, ProfileId, Profiles};
 use crate::event::{ThreadStatus, WbEvent};
-use crate::store::custom::{CustomEvent, CustomEventBody, CustomThread, HistoryScope};
+use crate::store::custom::{CustomEvent, CustomThread, HistoryScope};
 use crate::{Result, Store, Workbench};
+use std::collections::HashSet;
 use uuid::Uuid;
+
+#[derive(Default)]
+pub(crate) struct Recovery {
+    lock: Option<crate::owner::StoreOwner>,
+    scopes: HashSet<HistoryScope>,
+}
 
 /// Access to custom sessions through the active Desktop account.
 pub struct History<'a>(&'a Workbench);
@@ -12,6 +19,7 @@ pub struct History<'a>(&'a Workbench);
 pub struct Run {
     id: String,
     scope: HistoryScope,
+    token: Uuid,
 }
 
 impl Run {
@@ -39,11 +47,14 @@ impl History<'_> {
                         let store = wb.store();
                         {
                             let mut recovered = recovery.lock().unwrap_or_else(|err| err.into_inner());
-                            if !recovered.contains(&scope) {
+                            if recovered.lock.is_none() {
+                                recovered.lock = store.lock_custom_history()?;
+                            }
+                            if !recovered.scopes.contains(&scope) {
                                 // The process owns the store. Recover only this account, even if sign-in happened
                                 // after startup. Remote cleanup stays pending in its separate ledger.
                                 store.recover_custom(&scope)?;
-                                recovered.insert(scope.clone());
+                                recovered.scopes.insert(scope.clone());
                             }
                         }
                         operation(&store, owner, scope)
@@ -56,9 +67,24 @@ impl History<'_> {
         result
     }
 
-    /// Resolve the current approval for the picker or a new start.
+    /// Capture the scoped approval while the person selects a local profile.
+    pub fn select(&self, identity: SessionIdentity, profiles: &mut Profiles) -> Result<LaunchRequest> {
+        let SessionIdentity::Acp(profile) = identity else {
+            return Err("Choose a local ACP profile.".into());
+        };
+        self.with_owner(|_, owner, scope| {
+            let revision = approved(profiles, profile, owner)?.revision();
+            Ok(LaunchRequest {
+                profile,
+                revision,
+                scope,
+            })
+        })
+    }
+
+    /// Verify the selected approval and owner immediately before preparing a start.
     pub fn prepare<'a>(&self, request: LaunchRequest, profiles: &'a mut Profiles) -> Result<Start<'a>> {
-        self.with_owner(|_, owner, scope| resolve(request, scope, owner, profiles, None))
+        self.with_owner(|_, owner, scope| request.resolve(scope, owner, profiles, None))
     }
 
     /// Record a fresh start before the agent supplies a native ID.
@@ -67,18 +93,21 @@ impl History<'_> {
             if scope != start.scope || start.native_id().is_some() {
                 return Err("Prepare a fresh start for the active account.".into());
             }
-            let id = store.insert_custom(start, project_id, title)?;
-            Ok(Run { id, scope })
+            let token = Uuid::new_v4();
+            let id = store.insert_custom(start, project_id, title, token)?;
+            Ok(Run { id, scope, token })
         })
     }
 
     pub fn bind_native(&self, run: &Run, native_id: &str) -> Result<()> {
-        self.with_run(run, |store, scope| store.bind_custom_native(scope, run.id(), native_id))
+        self.with_run(run, |store, scope| {
+            store.bind_custom_native(scope, run.id(), run.token, native_id)
+        })
     }
 
     pub fn append(&self, run: &Run, at: i64, event: &WbEvent, status: ThreadStatus) -> Result<i64> {
         self.with_run(run, |store, scope| {
-            store.append_custom(scope, run.id(), at, event, status)
+            store.append_custom(scope, run.id(), run.token, at, event, status)
         })
     }
 
@@ -103,39 +132,45 @@ impl History<'_> {
         self.with_owner(|store, _, scope| store.delete_custom(&scope, id))
     }
 
-    /// Prepare a resume after the protocol has negotiated load support.
-    /// The returned start carries the native ID and approval, and no pending decisions.
-    pub fn prepare_resume<'a>(&self, id: &str, profiles: &'a mut Profiles, supports_load: bool) -> Result<Start<'a>> {
+    /// Claim a saved session after the protocol has negotiated load support.
+    /// Commit the new run before the caller launches it.
+    pub fn claim_resume<'a>(
+        &self,
+        id: &str,
+        profiles: &'a mut Profiles,
+        supports_load: bool,
+    ) -> Result<(Start<'a>, Run)> {
         if !supports_load {
             return Err("This agent does not offer session resume.".into());
         }
         self.with_owner(|store, owner, scope| {
-            let thread = store.custom_thread(&scope, id)?;
-            if !thread.known_status {
-                return Err("This custom session has an unknown status.".into());
-            }
-            if thread.status.busy() {
-                return Err("Stop this custom session before resuming it.".into());
-            }
-            if store
-                .custom_events(&scope, id)?
-                .iter()
-                .any(|event| event.body == CustomEventBody::Gap)
-            {
-                return Err("This session has a gap in its history. Start a new session.".into());
-            }
-            let profile = ProfileId::parse(&thread.profile).ok_or("Unknown custom session profile.")?;
-            let revision = Uuid::parse_str(&thread.revision).map_err(|_| "Unknown profile approval revision.")?;
-            let native_id = thread
-                .native_id
-                .ok_or("This session stopped before the agent supplied its session ID.")?;
-            resolve(
-                LaunchRequest::new(SessionIdentity::Acp(profile))?,
-                scope,
-                owner,
-                profiles,
-                Some((revision, native_id)),
-            )
+            let token = Uuid::new_v4();
+            let start = store.claim_custom_resume(&scope, id, token, |thread| {
+                let profile = ProfileId::parse(&thread.profile).ok_or("Unknown custom session profile.")?;
+                let revision = Uuid::parse_str(&thread.revision).map_err(|_| "Unknown profile approval revision.")?;
+                let native_id = thread
+                    .native_id
+                    .ok_or("This session stopped before the agent supplied its session ID.")?;
+                LaunchRequest {
+                    profile,
+                    revision,
+                    scope: scope.clone(),
+                }
+                .resolve(scope.clone(), owner, profiles, Some(native_id))
+            })?;
+            Ok((
+                start,
+                Run {
+                    id: id.into(),
+                    scope,
+                    token,
+                },
+            ))
         })
+    }
+
+    /// Release a claim after startup fails. Keep the native ID for a later retry.
+    pub fn fail_start(&self, run: &Run) -> Result<()> {
+        self.with_run(run, |store, scope| store.fail_custom_start(scope, run.id(), run.token))
     }
 }
