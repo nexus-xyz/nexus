@@ -1010,10 +1010,14 @@ impl Driver {
             )),
             _ => None,
         });
-        for (request_id, _) in self.asking.drain() {
+        let generic = self.profile.is_generic();
+        for (request_id, asking) in self.asking.drain() {
+            if generic && !self.closed {
+                out.push(Self::cancelled_approval(&asking.rpc));
+            }
             out.push(Out::Cancelled { request_id });
         }
-        if self.profile.is_generic() {
+        if generic {
             // A peer can reuse a tool ID on its next prompt.
             self.calls.clear();
         }

@@ -47,6 +47,9 @@ impl Driver {
         options: &[Value],
         valid_envelope: bool,
     ) -> Result<&'a str, Vec<Out>> {
+        if self.prompt_state == PromptState::Idle {
+            return Err(vec![Self::cancelled_approval(rpc)]);
+        }
         let frame = &params["toolCall"];
         let id = field(frame, "toolCallId").filter(|id| !id.trim().is_empty());
         if self.matches_session(params)

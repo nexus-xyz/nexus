@@ -525,10 +525,26 @@ fn reused_tool_ids_start_with_fresh_state_before_the_next_queued_turn() {
                 out.iter()
                     .any(|out| matches!(out, Out::Event(WbEvent::ToolResult { .. })))
             );
+            assert_eq!(outcome(&out), json!({"outcome": "cancelled"}));
+        } else {
+            approval(&frame(&mut peer, ask(json!("second-rpc"), tool("another"))));
         }
         assert!(matches!(peer.say(user("next")).as_slice(), [Out::TurnQueued(_)]));
         let ended = response(&mut peer, 3, json!({"stopReason": "end_turn"}));
-        assert_eq!(methods(&ended), ["session/prompt"]);
+        let replies = sent(&ended);
+        let (prompt, expired) = replies.split_last().expect("next queued prompt");
+        assert_eq!(prompt["method"], "session/prompt");
+        if completed {
+            assert!(expired.is_empty());
+        } else {
+            assert_eq!(expired.len(), 2);
+            for id in ["rpc-id", "second-rpc"] {
+                let matching: Vec<_> = expired.iter().filter(|reply| reply["id"] == id).collect();
+                assert_eq!(matching.len(), 1);
+                assert_eq!(matching[0]["result"]["outcome"]["outcome"], "cancelled");
+            }
+        }
+        assert!(response(&mut peer, 3, json!({"stopReason": "end_turn"})).is_empty());
 
         let new = frame(&mut peer, ask(json!("rpc-id"), bare.clone()));
         assert_eq!(approval_input(&new), &json!({}));
@@ -598,5 +614,31 @@ fn valid_completion_ends_a_call_even_with_a_malformed_preview() {
                 .iter()
                 .any(|out| matches!(out, Out::Event(WbEvent::ToolResult { .. })))
         );
+    }
+}
+
+#[test]
+fn idle_permission_requests_cannot_close_a_tool_in_the_next_turn() {
+    for valid_envelope in [true, false] {
+        let mut peer = in_turn();
+        response(&mut peer, 3, json!({"stopReason": "end_turn"}));
+        let mut late = ask(
+            json!("same-rpc"),
+            json!({
+                "toolCallId": "reused", "status": "completed", "rawInput": "stale"
+            }),
+        );
+        if !valid_envelope {
+            late["jsonrpc"] = json!("1.0");
+        }
+        let out = frame(&mut peer, late);
+        assert_eq!(outcome(&out), json!({"outcome": "cancelled"}));
+        assert!(peer.calls.is_empty() && peer.asking.is_empty() && peer.open_calls.is_empty());
+
+        assert_eq!(methods(&peer.say(user("second"))), ["session/prompt"]);
+        let out = frame(&mut peer, ask(json!("same-rpc"), tool("reused")));
+        assert!(approval_input(&out).get("rawInput").is_none());
+        let decided = peer.say(allow(approval(&out), None));
+        assert_eq!(outcome(&decided), json!({"outcome": "selected", "optionId": "yes"}));
     }
 }
