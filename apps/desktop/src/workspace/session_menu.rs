@@ -1981,7 +1981,7 @@ impl Workspace {
                             self.rename_chat(id, title, cx);
                             return;
                         }
-                        RenameTarget::BotRow(id) => self.rename_bot(&id, &title, cx),
+                        RenameTarget::BotRow(id) => super::sidebar_bot_menu::BotMenu::rename_bot(self, &id, &title, cx),
                         RenameTarget::Session { id, .. } => self.change_session(
                             UpdateArgs {
                                 thread_id: id,

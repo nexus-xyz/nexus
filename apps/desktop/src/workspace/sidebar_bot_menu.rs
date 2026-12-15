@@ -33,10 +33,11 @@ pub(super) struct BotMenu {
     pub confirm: bool,
 }
 
-impl Workspace {
+/// The menu's window-side behavior, as associated fns taking the window, so the feature stays out of `impl Workspace`.
+impl BotMenu {
     /// The window follows its bots' deletes: a deleted bot's row is gone and its page closes, and a failed delete
     /// brings the row back, each with a notice.
-    pub(super) fn follow_bots(bots: &Entity<Bots>, window: &mut Window, cx: &mut Context<Self>) -> Subscription {
+    pub(super) fn follow_bots(bots: &Entity<Bots>, window: &mut Window, cx: &mut Context<Workspace>) -> Subscription {
         cx.subscribe_in(bots, window, |this, _, event: &BotsEvent, window, cx| match event {
             BotsEvent::Deleted { id, name } => {
                 this.sidebar.edit(cx, |sidebar, cx| {
@@ -54,7 +55,7 @@ impl Workspace {
                     sidebar.row_exits.bring_back(id, Instant::now(), reduced);
                     cx.notify();
                 });
-                let name = this.bot_name(id, cx);
+                let name = Self::bot_name(this, id, cx);
                 this.show_notice(
                     row_exit::delete_failed_text(&name, error),
                     None,
@@ -66,8 +67,8 @@ impl Workspace {
         })
     }
 
-    fn bot_name(&self, id: &str, cx: &App) -> String {
-        self.org_scope
+    fn bot_name(ws: &Workspace, id: &str, cx: &App) -> String {
+        ws.org_scope
             .bots
             .as_ref()
             .and_then(|bots| bots.read(cx).bot(id).map(|bot| bot.name.clone()))
@@ -75,11 +76,11 @@ impl Workspace {
     }
 
     /// Open bot `id`'s row menu, or close it when it is open.
-    fn toggle_bot_menu(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.overlay.bot_menu().is_some_and(|menu| menu.id == id) {
-            self.overlay.close_bot_menu();
+    fn toggle_bot_menu(ws: &mut Workspace, id: &str, cx: &mut Context<Workspace>) {
+        if ws.overlay.bot_menu().is_some_and(|menu| menu.id == id) {
+            ws.overlay.close_bot_menu();
         } else {
-            self.open_overlay(Overlay::BotMenu(BotMenu {
+            ws.open_overlay(Overlay::BotMenu(BotMenu {
                 id: id.to_string(),
                 confirm: false,
             }));
@@ -90,14 +91,14 @@ impl Workspace {
     /// A bot row's tail: its state `mark`, with "…" over it on hover (`group`) and while its menu is open. Both keep
     /// their layout, so a hover changes only what paints, as the session rows do.
     pub(super) fn bot_row_tail(
-        &self,
+        ws: &Workspace,
         bot: &Bot,
         group: SharedString,
         mark: AnyElement,
         palette: Palette,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workspace>,
     ) -> AnyElement {
-        let menu_open = self.overlay.bot_menu().is_some_and(|menu| menu.id == bot.id);
+        let menu_open = ws.overlay.bot_menu().is_some_and(|menu| menu.id == bot.id);
         let more = small_button(
             SharedString::from(format!("bot-more-{}", bot.id)),
             Lucide::Ellipsis,
@@ -116,7 +117,7 @@ impl Workspace {
             },
             {
                 let id = bot.id.clone();
-                move |this, _, cx| this.toggle_bot_menu(&id, cx)
+                move |this, _, cx| Self::toggle_bot_menu(this, &id, cx)
             },
         );
         h_flex()
@@ -150,12 +151,11 @@ impl Workspace {
 
     /// A right-click on bot `id`'s row opens its menu, as on a session's row.
     pub(super) fn open_bot_menu_listener(
-        &self,
         id: &str,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workspace>,
     ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
         let id = id.to_string();
-        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+        cx.listener(move |this: &mut Workspace, _: &MouseDownEvent, _, cx| {
             cx.stop_propagation();
             this.open_overlay(Overlay::BotMenu(BotMenu {
                 id: id.clone(),
@@ -166,8 +166,13 @@ impl Workspace {
     }
 
     /// Bot `id`'s row while its name is renamed in place: the field. None otherwise.
-    pub(super) fn bot_rename_row(&self, id: &str, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let form = self.rename.as_ref().and_then(|open| open.bot_row(id))?;
+    pub(super) fn bot_rename_row(
+        ws: &Workspace,
+        id: &str,
+        palette: Palette,
+        cx: &mut Context<Workspace>,
+    ) -> Option<AnyElement> {
+        let form = ws.rename.as_ref().and_then(|open| open.bot_row(id))?;
         Some(
             h_flex()
                 .h(px(ROW))
@@ -176,7 +181,7 @@ impl Workspace {
                 .rounded(px(crate::tokens::radius::CONTROL))
                 .bg(palette.selected)
                 .text_size(px(ROW_TEXT))
-                .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                .on_mouse_down_out(cx.listener(|this: &mut Workspace, _: &MouseDownEvent, _, cx| {
                     this.rename = None;
                     cx.notify();
                 }))
@@ -186,8 +191,8 @@ impl Workspace {
     }
 
     /// A rename's Enter on bot `id`'s field: send the new name, when there is one.
-    pub(super) fn rename_bot(&mut self, id: &str, title: &str, cx: &mut Context<Self>) {
-        let Some(bots) = self.org_scope.bots.clone() else {
+    pub(super) fn rename_bot(ws: &mut Workspace, id: &str, title: &str, cx: &mut Context<Workspace>) {
+        let Some(bots) = ws.org_scope.bots.clone() else {
             return;
         };
         let old = bots.read(cx).bot(id).map(|bot| bot.name.clone()).unwrap_or_default();
@@ -197,12 +202,12 @@ impl Workspace {
     }
 
     /// Delete bot `id`: its row starts to leave now, not when Gateway answers.
-    fn delete_bot(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.overlay.close_bot_menu();
-        let Some(bots) = self.org_scope.bots.clone() else {
+    fn delete_bot(ws: &mut Workspace, id: &str, cx: &mut Context<Workspace>) {
+        ws.overlay.close_bot_menu();
+        let Some(bots) = ws.org_scope.bots.clone() else {
             return;
         };
-        self.sidebar.edit(cx, |sidebar, cx| {
+        ws.sidebar.edit(cx, |sidebar, cx| {
             sidebar.row_exits.start(id, row_exit::Leave::Delete, Instant::now());
             cx.notify();
         });
@@ -211,17 +216,22 @@ impl Workspace {
     }
 
     /// Bot `bot`'s row menu, under its "…", while it is open or leaving (`motion::presence_of`).
-    pub(super) fn render_bot_menu(&self, bot: &Bot, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let open = self
+    pub(super) fn render_bot_menu(
+        ws: &Workspace,
+        bot: &Bot,
+        palette: Palette,
+        cx: &mut Context<Workspace>,
+    ) -> Option<AnyElement> {
+        let open = ws
             .overlay
             .bot_menu()
             .filter(|menu| menu.id == bot.id)
             .map(|menu| menu.confirm);
         let (phase, confirm) = motion::presence_of(format!("bot-menu-{}", bot.id), open, cx)?;
         let body = if confirm {
-            self.bot_confirm(bot, palette, cx)
+            Self::bot_confirm(ws, bot, palette, cx)
         } else {
-            self.bot_menu_rows(bot, palette, cx)
+            Self::bot_menu_rows(ws, bot, palette, cx)
         };
         Some(
             div()
@@ -243,21 +253,21 @@ impl Workspace {
     }
 
     /// The menu's box: the session menu's, closed by a press outside.
-    fn bot_menu_box(&self, bot: &Bot, width: f32, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn bot_menu_box(bot: &Bot, width: f32, palette: Palette, cx: &mut Context<Workspace>) -> Stateful<Div> {
         menu_box(SharedString::from(format!("bot-menu-{}", bot.id)), width, palette)
             .text_size(px(ROW_TEXT))
-            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+            .on_mouse_down_out(cx.listener(|this: &mut Workspace, _: &MouseDownEvent, _, cx| {
                 this.overlay.close_bot_menu();
                 cx.notify();
             }))
     }
 
-    fn bot_menu_rows(&self, bot: &Bot, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let Some(bots) = self.org_scope.bots.clone() else {
-            return self.bot_menu_box(bot, crate::tokens::menu::MIN_WIDTH, palette, cx);
+    fn bot_menu_rows(ws: &Workspace, bot: &Bot, palette: Palette, cx: &mut Context<Workspace>) -> Stateful<Div> {
+        let Some(bots) = ws.org_scope.bots.clone() else {
+            return Self::bot_menu_box(bot, crate::tokens::menu::MIN_WIDTH, palette, cx);
         };
         let toggling = *bots.read(cx).toggling(&bot.id) == crate::models::bots::WriteState::Sending;
-        let groups = bots_menu::offer(bot, self.org_admin(cx), false);
+        let groups = bots_menu::offer(bot, ws.org_admin(cx), false);
         let groups: Vec<Vec<AnyElement>> = groups
             .into_iter()
             .map(|group| {
@@ -285,7 +295,7 @@ impl Workspace {
                                 })
                                 .into_any_element(),
                             None => row
-                                .on_click(self.bot_row_click(bot, item.row, &bots, cx))
+                                .on_click(Self::bot_row_click(bot, item.row, &bots, cx))
                                 .into_any_element(),
                         }
                     })
@@ -300,20 +310,19 @@ impl Workspace {
                 .bg(palette.menu_ring())
                 .into_any_element()
         };
-        self.bot_menu_box(bot, crate::tokens::menu::MIN_WIDTH, palette, cx)
+        Self::bot_menu_box(bot, crate::tokens::menu::MIN_WIDTH, palette, cx)
             .children(super::session_menu::with_separators(groups, sep))
     }
 
     /// What a click on `row` does.
     fn bot_row_click(
-        &self,
         bot: &Bot,
         row: Row,
         bots: &Entity<Bots>,
-        cx: &mut Context<Self>,
+        cx: &mut Context<Workspace>,
     ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
         let (id, name, bots) = (bot.id.clone(), bot.name.clone(), bots.clone());
-        cx.listener(move |this, _: &ClickEvent, window, cx| {
+        cx.listener(move |this: &mut Workspace, _: &ClickEvent, window, cx| {
             cx.stop_propagation();
             match row {
                 Row::Open => {
@@ -345,17 +354,17 @@ impl Workspace {
     }
 
     /// The confirm page: "Delete “name”?", what Delete does to it, then Cancel and Delete, as the session menu's.
-    fn bot_confirm(&self, bot: &Bot, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let newest = self
+    fn bot_confirm(ws: &Workspace, bot: &Bot, palette: Palette, cx: &mut Context<Workspace>) -> Stateful<Div> {
+        let newest = ws
             .org_scope
             .bots
             .as_ref()
             .and_then(|bots| bots.read(cx).runs(&bot.id).ready().and_then(|runs| runs.first()))
             .map(|run| run.status);
-        let org = self.org_scope.account(cx).map(|account| account.org_name.clone());
+        let org = ws.org_scope.account(cx).map(|account| account.org_name.clone());
         let text = bots_menu::confirm_text(bot, newest, org.as_deref());
         let id = bot.id.clone();
-        self.bot_menu_box(bot, crate::tokens::menu::CONFIRM_WIDTH, palette, cx)
+        Self::bot_menu_box(bot, crate::tokens::menu::CONFIRM_WIDTH, palette, cx)
             .child(
                 div()
                     .px(px(8.))
@@ -371,17 +380,19 @@ impl Workspace {
                     .gap(px(6.))
                     .justify_end()
                     .child(
-                        menu_item(&id, "keep-it", "Cancel", false, palette).on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.overlay.close_bot_menu();
-                            cx.notify();
-                        })),
+                        menu_item(&id, "keep-it", "Cancel", false, palette).on_click(cx.listener(
+                            |this: &mut Workspace, _, _, cx| {
+                                cx.stop_propagation();
+                                this.overlay.close_bot_menu();
+                                cx.notify();
+                            },
+                        )),
                     )
                     .child(menu_item(&id, "delete-it", "Delete", true, palette).on_click({
                         let id = id.clone();
                         cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.delete_bot(&id, cx);
+                            Self::delete_bot(this, &id, cx);
                         })
                     })),
             )

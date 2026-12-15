@@ -17,6 +17,7 @@ use nexus_desktop_ui::facet::{Look, facet};
 use super::folder_motion::Transition;
 use super::row_exit;
 use super::sidebar::{ROW, ROW_TEXT, Sidebar, SidebarEvent, group_head, loudest, state_slot, status_mark};
+use super::sidebar_bot_menu::BotMenu;
 use super::{Workspace, glyph};
 use crate::code::Status;
 use crate::models::bots::Bots;
@@ -205,18 +206,18 @@ fn menu_row(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
-    if let Some(field) = ws.bot_rename_row(&bot.id, palette, cx) {
+    if let Some(field) = BotMenu::bot_rename_row(ws, &bot.id, palette, cx) {
         return field;
     }
     let group = SharedString::from(format!("sidebar-bot-row-{}", bot.id));
     let mark = state_slot(trailing(&bot.id, status, palette)).into_any_element();
-    let tail = ws.bot_row_tail(bot, group.clone(), mark, palette, cx);
+    let tail = BotMenu::bot_row_tail(ws, bot, group.clone(), mark, palette, cx);
     let row = bot_row(bot, status, picked, palette)
         .group(group)
         .child(tail)
         .on_click(sb.ask(SidebarEvent::OpenBot(bot.id.clone())))
-        .on_mouse_down(MouseButton::Right, ws.open_bot_menu_listener(&bot.id, cx))
-        .children(ws.render_bot_menu(bot, palette, cx))
+        .on_mouse_down(MouseButton::Right, BotMenu::open_bot_menu_listener(&bot.id, cx))
+        .children(BotMenu::render_bot_menu(ws, bot, palette, cx))
         .into_any_element();
     match sb.row_exits.frame(&bot.id, Instant::now(), cx.reduce_motion()) {
         Some(frame) => row_exit::draw(row, &bot.id, ROW, frame, palette, window),
