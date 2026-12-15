@@ -48,13 +48,32 @@ pub fn secrets_dir() -> PathBuf {
         .unwrap_or_else(|| crate::paths::cache_dir().join(FOLDER))
 }
 
-/// Deletes the requested secrets that earlier builds kept in the app's cache folder. `remove_dir_all` does not follow
-/// a link.
+/// Deletes the requested secrets that earlier builds kept in the app's cache folder.
 pub fn remove_old_secret_files() {
-    let old = crate::paths::cache_dir().join(FOLDER);
-    if old != secrets_dir() {
-        let _ = std::fs::remove_dir_all(old);
+    let app_cache = crate::paths::cache_dir();
+    let old = app_cache.join(FOLDER);
+    if old == secrets_dir() {
+        return;
     }
+    remove_unless_linked(app_cache.parent().unwrap_or(&app_cache), &old);
+}
+
+/// Removes `dir` with everything in it, unless `root`, `dir` or a folder between them is a link: an agent could have
+/// put one there to have another folder deleted. `remove_dir_all` itself does not follow a link inside `dir`.
+fn remove_unless_linked(root: &Path, dir: &Path) {
+    let linked = dir
+        .ancestors()
+        .take_while(|folder| folder.starts_with(root))
+        .find(|folder| std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.file_type().is_symlink()));
+    if let Some(link) = linked {
+        log::warn!(
+            "agent sandbox: {} is a link, so the old requested-secrets folder {} stays",
+            link.display(),
+            dir.display()
+        );
+        return;
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// This computer's plan, with `session` the launching session's secrets folder. An open folder whose link leads out
