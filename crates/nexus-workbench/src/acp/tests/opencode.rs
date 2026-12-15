@@ -380,7 +380,7 @@ fn opencode_shows_its_execute_wrapper_as_one_mcp_row() {
                 "jsonrpc":"2.0","id":id,"method":"session/request_permission","params":{
                     "sessionId":"session-1","toolCall":{
                         "toolCallId":id,"name":"execute","kind":"other","rawInput":args
-                    },"options":[{"optionId":"once","kind":"allow_once","name":"Allow"}]
+                    },"options":[]
                 }
             })
             .to_string(),

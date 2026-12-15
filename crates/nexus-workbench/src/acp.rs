@@ -22,6 +22,7 @@ mod levels;
 mod permission;
 mod profile;
 mod steering;
+mod wire;
 use levels::{DefaultSource, HeldLevel, LevelPick, LevelState, ModelOutcome, field, option};
 pub use profile::ProfileKind;
 use steering::SteerOrigin;
@@ -44,10 +45,12 @@ pub struct AppHttpProbe {
     pub stale: Arc<AtomicBool>,
 }
 
-/// The ACP capabilities Nexus sends when it initializes without client filesystem or terminal services.
+const PROTOCOL_VERSION: u64 = 1;
+
+/// The ACP capabilities Nexus sends when it initializes.
 pub(crate) fn initialize_params() -> Value {
     json!({
-        "protocolVersion": 1,
+        "protocolVersion": PROTOCOL_VERSION,
         "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
     })
 }
@@ -273,6 +276,7 @@ struct Call {
     content: Vec<Value>,
     raw_output: Value,
     status: String,
+    permission_snapshot: permission::ToolSnapshot,
     /// Its `Tool` event went out.
     shown: bool,
     /// Its `ToolResult` went out.
@@ -293,6 +297,13 @@ impl StartupInstructions {
             Self::None | Self::IgnoreEarlierMemory => None,
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PromptState {
+    Idle,
+    Running,
+    Stopping,
 }
 
 pub struct Driver {
@@ -341,7 +352,7 @@ pub struct Driver {
     /// Settings sent as the conversation opened that the agent has not answered: the first turn waits for them.
     settling: usize,
     first_prompt_sent: bool,
-    opening_failed: bool,
+    closed: bool,
     reported_opening_mode: Option<PermissionMode>,
     /// Thinking levels that wait for a model change the agent has not answered ([`Driver::set_level`]).
     held_levels: Vec<HeldLevel>,
@@ -350,7 +361,7 @@ pub struct Driver {
     /// The last prompt while its read receipt is pending. The first action can serve as the receipt.
     prompted: Option<String>,
     steering: Steering,
-    prompt_rpc: Option<u64>,
+    prompt_state: PromptState,
     /// The agent runs a turn it started itself, as it does when one of its background tasks ends. No `session/prompt`
     /// stands for it, so no answer ends it: a silence does ([`Protocol::quiet`]), or Stop.
     own_turn: bool,
@@ -421,12 +432,12 @@ impl Driver {
             signed_in: false,
             settling: 0,
             first_prompt_sent: false,
-            opening_failed: false,
+            closed: false,
             reported_opening_mode: None,
             held_levels: Vec::new(),
             echo: None,
             prompted: None,
-            prompt_rpc: None,
+            prompt_state: PromptState::Idle,
             own_turn: false,
             tool_failure: None,
             agent_temp_dir: crate::process::child_temp_dir(&HashMap::new(), Path::new(start.cwd)),
@@ -615,6 +626,9 @@ impl Driver {
         self.loading = false;
         let reported = field(result, "sessionId").filter(|id| !id.is_empty());
         if self.profile.is_generic() {
+            if self.resume && !result.is_object() {
+                return self.refuse_resume("The agent returned an invalid load result.");
+            }
             if self.resume && result.get("sessionId").is_some() && reported != Some(self.native_id.as_str()) {
                 return self.refuse_resume("The agent returned a different or invalid session ID.");
             }
@@ -762,7 +776,7 @@ impl Driver {
     }
 
     fn fail_opening(&mut self, reason: String) -> Vec<Out> {
-        self.opening_failed = true;
+        self.closed = true;
         self.session = None;
         self.deferred = None;
         self.waiting.clear();
@@ -890,7 +904,7 @@ impl Driver {
         }
         self.first_prompt_sent = true;
         let request = self.request(Asked::Prompt, "session/prompt", params);
-        self.prompt_rpc = Some(self.next_rpc);
+        self.prompt_state = PromptState::Running;
         vec![request]
     }
 
@@ -919,14 +933,15 @@ impl Driver {
         let stop = result
             .and_then(|result| result.get("stopReason"))
             .and_then(Value::as_str);
+        let stopped = self.prompt_state == PromptState::Stopping || stop == Some("cancelled");
         // A turn that ran took its message. One refused or cancelled may not have: only an echo says so then.
-        let mut out = self.taken(error.is_none() && stop != Some("cancelled"));
+        let mut out = self.taken(error.is_none() && !stopped);
         self.prompted = None;
-        self.prompt_rpc = None;
+        self.prompt_state = PromptState::Idle;
         // The prompt's answer ends the turn the agent may have run before it too: it streamed into this one.
         self.own_turn = false;
         let tool_failure = self.tool_failure.take();
-        let interrupted = tool_failure.is_none() && stop == Some("cancelled");
+        let interrupted = tool_failure.is_none() && stopped;
         out.extend(self.end_text());
         for id in self.open_calls.drain() {
             if let Some(call) = self.calls.get_mut(&id)
@@ -973,6 +988,7 @@ impl Driver {
             out.push(Out::Cancelled { request_id });
         }
         self.running = false;
+        let close = self.profile.is_generic() && error.is_some();
         out.push(Out::Result {
             total_cost_usd: None,
             duration_ms: self
@@ -983,7 +999,11 @@ impl Driver {
             interrupted,
             context_window: self.context_window,
         });
-        if !self.waiting.is_empty() {
+        if close {
+            self.closed = true;
+            self.waiting.clear();
+            out.push(Out::Close);
+        } else if !self.waiting.is_empty() {
             let (text, images) = self.waiting.remove(0);
             out.extend(self.prompt(text, images));
         }
@@ -1039,6 +1059,9 @@ impl Driver {
         let result = message.get("result").cloned().unwrap_or(Value::Null);
         match (asked, error) {
             (Asked::Initialize, None) => {
+                if self.profile.is_generic() && result["protocolVersion"].as_u64() != Some(PROTOCOL_VERSION) {
+                    return self.reject_generic_run("The agent returned an unsupported ACP protocol version.");
+                }
                 #[cfg(feature = "grok")]
                 if self.profile.plan_usage().is_some() && crate::plans::grok::auth_required(message) {
                     let mut out = vec![Out::PlanReply(Some(crate::plans::grok::BillingReply::Usage(
@@ -1072,8 +1095,8 @@ impl Driver {
                 self.initialize_app_http(&result)
             }
             (Asked::Initialize, Some(error)) => {
-                if self.profile.is_generic() && self.resume {
-                    return self.refuse_resume(&error);
+                if self.profile.is_generic() {
+                    return self.reject_generic_run(&error);
                 }
                 #[cfg(feature = "grok")]
                 if self.profile.plan_usage().is_some() && crate::plans::grok::auth_required(message) {
@@ -1126,6 +1149,15 @@ impl Driver {
                     "{} could not {what} this conversation: {error}",
                     self.profile.name
                 ))
+            }
+            (Asked::Prompt, None)
+                if self.profile.is_generic()
+                    && !matches!(
+                        field(&result, "stopReason"),
+                        Some("end_turn" | "max_tokens" | "max_turn_requests" | "refusal" | "cancelled")
+                    ) =>
+            {
+                self.reject_generic_run("The agent returned an invalid prompt result.")
             }
             (Asked::Prompt, error) => {
                 let error = error.map(|error| if signed_out { self.sign_in(&error) } else { error });
@@ -1405,7 +1437,12 @@ impl Driver {
         let Some(id) = update.get("toolCallId").and_then(Value::as_str).map(String::from) else {
             return Vec::new();
         };
-        let mut out = self.end_text();
+        let mut out = if self.profile.is_generic() && !asked && self.conflicting_tool_snapshot(&id, update) {
+            self.cancel_tool_approvals(&id)
+        } else {
+            Vec::new()
+        };
+        out.extend(self.end_text());
         let text = |key: &str| update.get(key).and_then(Value::as_str).map(String::from);
         let mcp_tool = self
             .profile
@@ -1556,15 +1593,24 @@ impl Driver {
     /// The agent asks before a tool runs.
     fn approve(&mut self, rpc: Value, params: &Value) -> Vec<Out> {
         let call = &params["toolCall"];
-        let tool_use_id = field(call, "toolCallId").filter(|id| !id.trim().is_empty());
         let generic = self.profile.is_generic();
-        if generic && (!self.matches_session(params) || self.prompt_rpc.is_none()) {
+        let tool_use_id = field(call, "toolCallId").filter(|id| !generic || !id.trim().is_empty());
+        if generic && (!self.matches_session(params) || self.prompt_state != PromptState::Running) {
             return vec![Self::cancelled_approval(&rpc)];
+        }
+        if generic
+            && let Some(id) = tool_use_id
+            && (field(call, "status").is_some_and(|status| status != "pending")
+                || self.conflicting_tool_snapshot(id, call))
+        {
+            let mut out = self.cancel_tool_approvals(id);
+            self.open_calls.remove(id);
+            out.push(Self::cancelled_approval(&rpc));
+            return out;
         }
         let options = params["options"].as_array().map_or(&[][..], Vec::as_slice);
         if self.tool_failure.is_some()
-            || (generic && tool_use_id.is_none())
-            || !permission::valid_options(options, generic)
+            || (generic && (tool_use_id.is_none() || !permission::valid_generic_options(options)))
         {
             if let Some(call) = tool_use_id {
                 self.open_calls.remove(call);
@@ -1776,7 +1822,7 @@ impl Protocol for Driver {
         self.profile.plan_usage()?;
         self.session.as_ref()?;
         if self.settling != 0
-            || self.opening_failed
+            || self.closed
             || (self.confirming_opening_mode()
                 && (self.in_force.1 != self.mode
                     || self.asked.values().any(|asked| matches!(asked, Asked::Mode { .. }))))
@@ -1816,7 +1862,7 @@ impl Protocol for Driver {
         if let Say::LinkedSteer { seq, text } = say {
             return self.steer(SteerOrigin::Linked(seq), text);
         }
-        if self.opening_failed {
+        if self.closed {
             return Vec::new();
         }
         let ack = |request: String| {
@@ -1978,25 +2024,17 @@ impl Protocol for Driver {
     }
 
     fn read(&mut self, line: &str) -> Vec<Out> {
-        if self.opening_failed {
+        if self.closed {
             return Vec::new();
         }
         let Ok(message) = serde_json::from_str::<Value>(line) else {
             return Vec::new();
         };
         let method = field(&message, "method");
-        if self.profile.is_generic() {
-            let valid_version = field(&message, "jsonrpc") == Some("2.0");
-            let valid_kind = match method {
-                Some(_) => true,
-                None => {
-                    message.get("method").is_none()
-                        && (message.get("result").is_some() ^ message.get("error").is_some())
-                }
-            };
-            if !valid_version || !valid_kind {
-                return Vec::new();
-            }
+        if self.profile.is_generic()
+            && let Some(out) = self.reject_generic_frame(&message)
+        {
+            return out;
         }
         #[cfg(feature = "grok")]
         if self.profile.plan_usage().is_some()
@@ -2012,7 +2050,7 @@ impl Protocol for Driver {
         let rpc = message.get("id").cloned();
         match (method, rpc) {
             // the agent's own request: an approval, or something this client does not offer.
-            (Some("session/request_permission"), Some(rpc)) => {
+            (Some(wire::PERMISSION_METHOD), Some(rpc)) => {
                 let params = message.get("params").cloned().unwrap_or(Value::Null);
                 self.approve(rpc, &params)
             }
@@ -2032,7 +2070,7 @@ impl Protocol for Driver {
                     return Vec::new();
                 }
                 // A load replays the conversation the session's log already holds.
-                if self.loading || (self.profile.is_generic() && self.prompt_rpc.is_none()) {
+                if self.loading || (self.profile.is_generic() && self.prompt_state == PromptState::Idle) {
                     return Vec::new();
                 }
                 self.update(update)

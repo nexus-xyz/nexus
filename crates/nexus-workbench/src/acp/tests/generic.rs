@@ -2,6 +2,7 @@ use super::*;
 
 #[cfg(unix)]
 mod peers;
+mod validation;
 
 fn driver(resume: bool) -> Driver {
     Driver::new(
@@ -134,7 +135,11 @@ fn generic_resume_requires_advertised_load_and_leaves_new_session_separate() {
         let mut driver = driver(true);
         driver.open();
         assert!(driver.say(user("must not send")).is_empty());
-        let open = response(&mut driver, 1, json!({"agentCapabilities": {"loadSession": true}}));
+        let open = response(
+            &mut driver,
+            1,
+            json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}),
+        );
         assert_eq!(methods(&open), ["session/load"]);
         assert_eq!(sent(&open)[0]["params"]["sessionId"], "saved");
         let mut reply = reply;
@@ -204,7 +209,7 @@ fn outcome(out: &[Out]) -> Value {
 fn generic_permissions_cancel_ambiguous_requests_and_use_only_the_offered_once_choice() {
     let mut driver = driver(false);
     driver.open();
-    response(&mut driver, 1, json!({}));
+    response(&mut driver, 1, json!({"protocolVersion": 1}));
     response(&mut driver, 2, json!({"sessionId": "sample"}));
     driver.say(user("run"));
     let yes = choice("allow-id", "allow_once");
@@ -263,7 +268,7 @@ fn generic_permissions_cancel_ambiguous_requests_and_use_only_the_offered_once_c
 fn generic_client_services_are_refused_and_provider_errors_stay_visible() {
     let mut driver = driver(false);
     driver.open();
-    response(&mut driver, 1, json!({}));
+    response(&mut driver, 1, json!({"protocolVersion": 1}));
     response(&mut driver, 2, json!({"sessionId": "sample"}));
     for method in [
         "fs/read_text_file",
@@ -278,13 +283,12 @@ fn generic_client_services_are_refused_and_provider_errors_stay_visible() {
     }
     driver.say(user("run"));
     assert!(driver.read("{invalid JSON").is_empty());
-    assert!(frame(&mut driver, json!({"jsonrpc": "2.0", "id": 3})).is_empty());
     let error = frame(
         &mut driver,
         json!({"jsonrpc": "2.0", "id": 3, "error": {"code": -32603, "message": "rate limit"}}),
     );
     assert!(
-        matches!(error.as_slice(), [Out::Result { error: Some(text), context_window: None, total_cost_usd: None, .. }]
+        matches!(error.as_slice(), [Out::Result { error: Some(text), context_window: None, total_cost_usd: None, .. }, Out::Close]
         if text == "rate limit")
     );
 }

@@ -34,7 +34,7 @@ pub(super) enum SteerOrigin {
 
 impl Driver {
     pub(super) fn steer(&mut self, origin: SteerOrigin, text: String) -> Vec<Out> {
-        if self.opening_failed {
+        if self.closed {
             return self.steer_refused(origin, text);
         }
         let Some(session) = &self.session else {
@@ -42,7 +42,7 @@ impl Driver {
         };
         let params = Self::prompt_params(session, &text, Vec::new());
         match self.steering {
-            Steering::Extension if self.prompt_rpc.is_some() || self.own_turn => {
+            Steering::Extension if self.prompt_state != super::PromptState::Idle || self.own_turn => {
                 vec![self.request(Asked::Steer { origin, text }, "_session/steering", params)]
             }
             Steering::None | Steering::Extension => self.steer_refused(origin, text),

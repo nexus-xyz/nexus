@@ -230,7 +230,7 @@ fn antigravity_keeps_the_mcp_name_and_arguments_for_read_and_edit_kinds() {
         let out = acp.read(
             &json!({
                 "jsonrpc":"2.0","id":kind,"method":"session/request_permission",
-                "params":{"sessionId":SESSION,"toolCall":call,"options":[{"optionId":"once","kind":"allow_once","name":"Allow"}]},
+                "params":{"sessionId":SESSION,"toolCall":call,"options":[]},
             })
             .to_string(),
         );
@@ -961,12 +961,20 @@ fn message_without_an_echo_is_read_once_agy_acts() {
 fn allow_picks_always_only_when_the_person_did() {
     let mut acp = antigravity(&start());
     opened(&mut acp);
-    let ask = |acp: &mut Driver, id: &str| -> String {
-        let line = json!({ "jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
+    let ask = |acp: &mut Driver, id: &str, offers_once: bool| -> String {
+        let mut line = json!({ "jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
             "sessionId": SESSION,
             "toolCall": { "toolCallId": format!("call-{id}"), "kind": "execute", "title": "ls" },
-            "options": [{ "optionId": "always", "name": "Always", "kind": "allow_always" }, { "optionId": "no", "kind": "reject_once" }],
+            "options": [{ "optionId": "always", "name": "Always", "kind": "allow_always" },
+                         { "optionId": "always-alt", "name": "Always here", "kind": "allow_always" },
+                         { "optionId": "no", "kind": "reject_once" }],
         }});
+        if offers_once {
+            line["params"]["options"]
+                .as_array_mut()
+                .expect("options array")
+                .push(json!({ "optionId": "once", "name": "Once", "kind": "allow_once" }));
+        }
         acp.read(&line.to_string())
             .iter()
             .find_map(|out| match out {
@@ -976,6 +984,7 @@ fn allow_picks_always_only_when_the_person_did() {
                     ..
                 }) => {
                     assert_eq!(suggestions[0].raw, json!("always"));
+                    assert_eq!(suggestions[1].raw, json!("always-alt"));
                     Some(request_id.clone())
                 }
                 _ => None,
@@ -988,12 +997,15 @@ fn allow_picks_always_only_when_the_person_did() {
         answers: None,
         remember,
     };
-    let once = ask(&mut acp, "1");
+    let once = ask(&mut acp, "1", false);
     let answer = sent(&acp.say(allow(once, None)));
     assert_eq!(answer[0]["result"]["outcome"]["outcome"], "cancelled");
-    let always = ask(&mut acp, "2");
-    let answer = sent(&acp.say(allow(always, Some(json!("always")))));
-    assert_eq!(answer[0]["result"]["outcome"]["optionId"], "always");
+    let always = ask(&mut acp, "2", true);
+    let answer = sent(&acp.say(allow(always, Some(json!("always-alt")))));
+    assert_eq!(answer[0]["result"]["outcome"]["optionId"], "always-alt");
+    let stale = ask(&mut acp, "3", true);
+    let answer = sent(&acp.say(allow(stale, Some(json!("stale")))));
+    assert_eq!(answer[0]["result"]["outcome"]["optionId"], "once");
 }
 
 /// The picker's row for `agy models`' `gemini-4-hydrogen-xhigh` is `gemini-4-hydrogen` at Extra high: the model and
