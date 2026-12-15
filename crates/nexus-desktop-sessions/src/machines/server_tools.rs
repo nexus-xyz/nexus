@@ -87,7 +87,7 @@ impl Machines {
 
     /// What this build knows of machine `machine` for its agents' window commands: the sessions and projects read of
     /// it, and a cloud session's Gateway id. None: no such machine.
-    pub(super) fn window_ids(&self, machine: &str) -> Option<window_ids::MachineIds> {
+    fn window_ids(&self, machine: &str) -> Option<window_ids::MachineIds> {
         let state = self.state.lock().ok()?;
         let server = state.servers.iter().find(|server| server.setting.id == machine)?;
         let mut ids = window_ids::MachineIds {
