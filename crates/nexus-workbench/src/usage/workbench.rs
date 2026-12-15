@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use futures::FutureExt;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::PlanLogin;
@@ -28,8 +28,8 @@ enum RefreshFailure {
 impl RefreshFailure {
     fn note(self) -> &'static str {
         match self {
-            Self::Timeout => "The usage read timed out. This report uses the last known readings.",
-            Self::Panic => "The usage read failed. This report uses the last known readings.",
+            Self::Timeout => "A previous usage read timed out. This report uses the last known readings.",
+            Self::Panic => "A previous usage read failed. This report uses the last known readings.",
         }
     }
 }
@@ -37,7 +37,12 @@ impl RefreshFailure {
 #[derive(Default)]
 pub(crate) struct Usage {
     state: Mutex<State>,
-    refresh: AsyncMutex<()>,
+}
+
+#[derive(Clone)]
+struct ReportRead {
+    deadline: Instant,
+    finished: watch::Receiver<()>,
 }
 
 #[derive(Default)]
@@ -46,6 +51,7 @@ struct State {
     plans: Vec<PlanUsage>,
     last_host_read: Option<Instant>,
     refresh_failure: Option<RefreshFailure>,
+    report_read: Option<ReportRead>,
     received: HashMap<PlanLogin, std::time::Instant>,
     stops: Stops,
 }
@@ -56,6 +62,10 @@ impl Usage {
     }
 
     fn accept(&self, plans: &[PlanUsage], started: std::time::Instant) {
+        self.accept_at(plans, started, std::time::Instant::now());
+    }
+
+    fn accept_at(&self, plans: &[PlanUsage], started: std::time::Instant, received: std::time::Instant) {
         let mut state = self.state();
         state.last_host_read = Some(Instant::now());
         if plans.is_empty() {
@@ -63,14 +73,11 @@ impl Usage {
         }
         let mut plans = plans.to_vec();
         let mut fresh = Vec::with_capacity(plans.len());
-        let received = std::time::Instant::now();
         let mut batch_received = HashMap::with_capacity(plans.len());
         for plan in &mut plans {
             let login = (plan.agent, plan.account.clone());
             let mut receipt = received;
-            if let Some(reset) = state.book.reset_boundary(login.0, &login.1)
-                && reset.follows(plan.fetched_at, started)
-            {
+            if state.book.excludes_probe(plan, started) {
                 // Keep the login in the batch and leave rotation's raw result intact.
                 if let Some(previous) = state
                     .plans
@@ -80,14 +87,14 @@ impl Usage {
                     *plan = previous.clone();
                     receipt = state.received[&login];
                 } else {
-                    clear_limits(plan);
+                    plan.clear_limit_reading();
                 }
             } else {
                 fresh.push(plan.clone());
             }
             batch_received.insert(login, receipt);
         }
-        state.book.read(&fresh);
+        state.book.read_at(&fresh, received);
         state.plans = plans;
         state.received = batch_received;
         state.refresh_failure = None;
@@ -112,17 +119,11 @@ impl Usage {
         if let Some(received) = state.received.get(&login).copied() {
             for plan in &mut state.plans {
                 if plan.agent == agent && plan.account == login.1 && boundary.follows(plan.fetched_at, received) {
-                    clear_limits(plan);
+                    plan.clear_limit_reading();
                 }
             }
         }
     }
-}
-
-fn clear_limits(plan: &mut PlanUsage) {
-    plan.limits.clear();
-    plan.resets = None;
-    plan.fetched_at = None;
 }
 
 impl Workbench {
@@ -133,7 +134,7 @@ impl Workbench {
         model: Option<&str>,
         via: Option<Via>,
     ) -> Result<UsageReport> {
-        self.refresh_usage().await;
+        let timeout = self.refresh_usage().await;
         let now = Utc::now();
         let config = self.config();
         let mut stops = self.plan_stops(&config.scope, now)?;
@@ -166,7 +167,7 @@ impl Workbench {
                 stops: &stops,
             },
         );
-        if let Some(failure) = state.refresh_failure {
+        if let Some(failure) = timeout.or(state.refresh_failure) {
             for row in &mut report.agents {
                 row.note = Some(match row.note.take() {
                     Some(note) => format!("{} {note}", failure.note()),
@@ -250,6 +251,18 @@ impl Workbench {
         self.forget_plan_usage_before(agent, account, ResetBoundary::capture());
     }
 
+    /// Mark the reset boundary before this login's next reading can arrive.
+    pub fn begin_plan_usage_reset(&self, agent: SessionAgent, account: &Option<String>) -> ResetBoundary {
+        let mut state = self.inner.usage.state();
+        let boundary = ResetBoundary::capture();
+        state.book.begin_reset(agent, account, boundary);
+        boundary
+    }
+
+    pub fn cancel_plan_usage_reset(&self, agent: SessionAgent, account: &Option<String>, boundary: ResetBoundary) {
+        self.inner.usage.state().book.cancel_reset(agent, account, boundary);
+    }
+
     /// Forget evidence older than the start of a successful reset request.
     pub fn forget_plan_usage_before(&self, agent: SessionAgent, account: Option<String>, boundary: ResetBoundary) {
         self.inner.usage.forget(agent, account, boundary);
@@ -277,30 +290,59 @@ impl Workbench {
         plans
     }
 
-    async fn refresh_usage(&self) {
-        // Keep a started read alive if its caller stops waiting. Later callers wait on the same gate.
+    async fn refresh_usage(&self) -> Option<RefreshFailure> {
+        let mut read = self.report_read()?;
+        tokio::time::timeout_at(read.deadline, read.finished.changed())
+            .await
+            .is_err()
+            .then_some(RefreshFailure::Timeout)
+    }
+
+    fn report_read(&self) -> Option<ReportRead> {
+        let mut state = self.inner.usage.state();
+        if let Some(read) = &state.report_read {
+            return Some(read.clone());
+        }
+        if state.last_host_read.is_some_and(|at| at.elapsed() < REPORT_COOLDOWN) {
+            return None;
+        }
+        let deadline = Instant::now() + REPORT_TIMEOUT;
+        let (finished, wait) = watch::channel(());
+        let read = ReportRead {
+            deadline,
+            finished: wait,
+        };
+        state.report_read = Some(read.clone());
         let workbench = self.clone();
-        let read = tokio::spawn(async move {
-            let usage = &workbench.inner.usage;
-            let _refresh = usage.refresh.lock().await;
-            if usage
-                .state()
-                .last_host_read
-                .is_some_and(|at| at.elapsed() < REPORT_COOLDOWN)
-            {
-                return;
-            }
-            let read = AssertUnwindSafe(workbench.read_plans()).catch_unwind();
-            let failure = match tokio::time::timeout(REPORT_TIMEOUT, read).await {
-                Ok(Ok(_)) => return,
-                Ok(Err(_)) => RefreshFailure::Panic,
-                Err(_) => RefreshFailure::Timeout,
-            };
-            let mut state = usage.state();
-            state.last_host_read = Some(Instant::now());
-            state.refresh_failure = Some(failure);
+        tokio::spawn(async move {
+            workbench.complete_report_read(deadline).await;
+            finished.send_replace(());
         });
-        let _ = read.await;
+        Some(read)
+    }
+
+    async fn complete_report_read(&self, deadline: Instant) {
+        // The host can start blocking work. Keep polling it after callers run out of time.
+        let mut read = std::pin::pin!(AssertUnwindSafe(self.read_plans()).catch_unwind());
+        let result = tokio::select! {
+            biased;
+            _ = tokio::time::sleep_until(deadline) => {
+                // Record the missed deadline even if an empty reply is ready at the same time.
+                {
+                    let mut state = self.inner.usage.state();
+                    state.last_host_read = state.last_host_read.max(Some(deadline));
+                    state.refresh_failure = Some(RefreshFailure::Timeout);
+                }
+                read.await
+            },
+            result = &mut read => result,
+        };
+        let mut state = self.inner.usage.state();
+        if result.is_err() {
+            state.last_host_read = Some(Instant::now());
+            state.refresh_failure = Some(RefreshFailure::Panic);
+        }
+        state.report_read = None;
     }
 }
 

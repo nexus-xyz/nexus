@@ -146,14 +146,15 @@ impl PlanBook {
 impl super::Known {
     fn projected_limits(&self, session_only: bool) -> Vec<LimitReading<'_>> {
         let eligible = |value: &&super::Dated| {
-            (!session_only || value.reported)
-                && self
-                    .signed_out_at
-                    .is_none_or(|at| value.at.unwrap_or(value.received_at) > at)
+            self.signed_out_at
+                .is_none_or(|at| value.at.unwrap_or(value.received_at) > at)
                 && self
                     .identity_at
                     .is_none_or(|at| value.at.unwrap_or(value.received_at) >= at)
         };
+        if session_only && !self.session_limits.iter().any(|value| eligible(&value)) {
+            return Vec::new();
+        }
         let mut limits: Vec<_> = self.limits.iter().filter(eligible).collect();
         for omitted in self.session_limits.iter().filter(eligible) {
             match limits

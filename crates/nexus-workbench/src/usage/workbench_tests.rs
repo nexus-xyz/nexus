@@ -13,6 +13,7 @@ struct TestHost {
     reads: AtomicUsize,
     started: Semaphore,
     replies: Arc<Semaphore>,
+    finished: Arc<Semaphore>,
     used: AtomicUsize,
     empty: AtomicBool,
     panics: AtomicBool,
@@ -36,8 +37,10 @@ impl Host for TestHost {
         let empty = self.empty.load(Ordering::SeqCst);
         let used = self.used.load(Ordering::SeqCst);
         let replies = self.replies.clone();
+        let finished = self.finished.clone();
         Box::pin(async move {
             replies.acquire().await.expect("the fake host can reply").forget();
+            finished.add_permits(1);
             if empty {
                 return vec![];
             }
@@ -60,6 +63,7 @@ fn workbench() -> (Workbench, Arc<TestHost>) {
         reads: AtomicUsize::new(0),
         started: Semaphore::new(0),
         replies: Arc::new(Semaphore::new(0)),
+        finished: Arc::new(Semaphore::new(0)),
         used: AtomicUsize::new(100),
         empty: AtomicBool::new(false),
         panics: AtomicBool::new(false),
@@ -107,6 +111,62 @@ async fn a_hung_host_times_out_once_for_all_waiters_and_keeps_cached_usage() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_report_worker_survives_a_cancelled_waiter_and_remains_single_flight_past_cooldown() {
+    let (workbench, host) = workbench();
+    host.used.store(5, Ordering::SeqCst);
+    let first = tokio::spawn({
+        let workbench = workbench.clone();
+        async move { codex(&workbench).await }
+    });
+    host.started.acquire().await.expect("the read started").forget();
+    first.abort();
+    assert!(first.await.expect_err("the first waiter was cancelled").is_cancelled());
+    tokio::time::advance(REPORT_TIMEOUT + Duration::from_secs(1)).await;
+    workbench
+        .usage_report(Some(SessionAgent::Codex), None, None)
+        .await
+        .expect("finish the first timeout");
+    tokio::time::advance(REPORT_COOLDOWN + Duration::from_secs(1)).await;
+
+    let before = Instant::now();
+    let timed_out = tokio::time::timeout(
+        Duration::from_secs(1),
+        workbench.usage_report(Some(SessionAgent::Codex), None, None),
+    )
+    .await
+    .expect("do not wait for another read")
+    .expect("read the report while the original worker still runs");
+    assert_eq!(host.reads.load(Ordering::SeqCst), 1);
+    assert_eq!(before.elapsed(), Duration::ZERO);
+    assert!(
+        timed_out.agents[0]
+            .note
+            .as_deref()
+            .is_some_and(|note| note.contains("timed out"))
+    );
+
+    host.replies.add_permits(1);
+    tokio::time::timeout(Duration::from_secs(1), host.finished.acquire())
+        .await
+        .expect("the original worker delivered its reply")
+        .expect("the host can signal completion")
+        .forget();
+    let recovered = workbench
+        .usage_report(Some(SessionAgent::Codex), None, None)
+        .await
+        .expect("read the late result");
+    assert_eq!(recovered.agents[0].status, Status::Ok);
+    assert!(recovered.agents[0].note.is_none());
+    assert_eq!(host.reads.load(Ordering::SeqCst), 1);
+
+    tokio::time::advance(REPORT_COOLDOWN).await;
+    host.used.store(100, Ordering::SeqCst);
+    host.replies.add_permits(1);
+    assert_eq!(codex(&workbench).await, Status::Exhausted);
+    assert_eq!(host.reads.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_panicking_host_records_one_attempt_without_exposing_the_panic() {
     let (workbench, host) = workbench();
     host.panics.store(true, Ordering::SeqCst);
@@ -120,6 +180,40 @@ async fn a_panicking_host_records_one_attempt_without_exposing_the_panic() {
         assert!(json.contains("usage read failed"));
         assert!(!json.contains("private fake host failure"));
     }
+    assert_eq!(host.reads.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_empty_result_keeps_the_previous_timeout_note() {
+    let (workbench, host) = workbench();
+    host.empty.store(true, Ordering::SeqCst);
+    let before = workbench
+        .usage_report(Some(SessionAgent::Codex), None, None)
+        .await
+        .expect("report after the read times out");
+    assert!(
+        before.agents[0]
+            .note
+            .as_deref()
+            .is_some_and(|note| note.contains("timed out"))
+    );
+    host.replies.add_permits(1);
+    tokio::time::timeout(Duration::from_secs(1), host.finished.acquire())
+        .await
+        .expect("the host returns its empty result")
+        .expect("the host can signal completion")
+        .forget();
+    let after = workbench
+        .usage_report(Some(SessionAgent::Codex), None, None)
+        .await
+        .expect("report after the empty read");
+    assert_eq!(after.agents[0].note, before.agents[0].note);
+    assert!(
+        after.agents[0]
+            .note
+            .as_deref()
+            .is_some_and(|note| note.starts_with("A previous usage read timed out"))
+    );
     assert_eq!(host.reads.load(Ordering::SeqCst), 1);
 }
 
@@ -141,7 +235,7 @@ fn reading(agent: SessionAgent, label: &str, used: f64, at: Option<i64>) -> Plan
 fn overlapping_completions_feed_the_book_and_the_last_nonempty_batch_owns_the_list() {
     let usage = Usage::default();
     let earlier = std::time::Instant::now();
-    let later = std::time::Instant::now();
+    let later = earlier + Duration::from_millis(1);
     usage.accept(
         &[
             reading(SessionAgent::Claude, "Weekly", 90., Some(200)),
@@ -171,11 +265,11 @@ fn overlapping_completions_feed_the_book_and_the_last_nonempty_batch_owns_the_li
 #[test]
 fn reset_keeps_later_session_and_undated_probe_evidence_for_that_login() {
     let usage = Usage::default();
-    let before = std::time::Instant::now();
-    usage.accept(&[reading(SessionAgent::Codex, "Session", 100., None)], before);
     let boundary = ResetBoundary::capture();
-    let after = std::time::Instant::now();
-    usage.accept(&[reading(SessionAgent::Codex, "Session", 5., None)], after);
+    let before = boundary.started - Duration::from_millis(1);
+    usage.accept_at(&[reading(SessionAgent::Codex, "Session", 100., None)], before, before);
+    let after = boundary.started + Duration::from_millis(1);
+    usage.accept_at(&[reading(SessionAgent::Codex, "Session", 5., None)], after, after);
     let weekly = reading(SessionAgent::Codex, "Weekly", 10., None).limits;
     usage.state().book.reported(&PlanReport {
         agent: SessionAgent::Codex,
@@ -200,8 +294,8 @@ fn reset_keeps_later_session_and_undated_probe_evidence_for_that_login() {
 #[test]
 fn a_reset_drops_older_evidence_for_just_that_login_in_an_inflight_batch() {
     let usage = Usage::default();
-    let started = std::time::Instant::now();
     let boundary = ResetBoundary::capture();
+    let started = boundary.started - Duration::from_millis(1);
     usage.forget(SessionAgent::Codex, None, boundary);
     let mut extra = reading(SessionAgent::Codex, "Session", 20., None);
     extra.account = Some("a_1".into());
@@ -210,6 +304,42 @@ fn a_reset_drops_older_evidence_for_just_that_login_in_an_inflight_batch() {
     let readings = state.book.readings(&state.plans);
     assert!(readings[0].limits.is_empty());
     assert_eq!(readings[1].limits[0].limit.used_percent, 20.);
+}
+
+#[test]
+fn reset_recovers_a_same_window_decrease_that_the_old_window_hid() {
+    let (workbench, _) = workbench();
+    let usage = &workbench.inner.usage;
+    let mut plan = reading(SessionAgent::Codex, "Session", 100., None);
+    plan.limits[0].resets_at = Some(crate::now_ms() + 3_600_000);
+    let before = std::time::Instant::now() - Duration::from_millis(1);
+    usage.accept_at(std::slice::from_ref(&plan), before, before);
+    let boundary = workbench.begin_plan_usage_reset(plan.agent, &plan.account);
+    plan.limits[0].used_percent = 5.;
+    let after = boundary.started + Duration::from_millis(1);
+    usage.accept_at(std::slice::from_ref(&plan), after, after);
+    workbench.report_plan(PlanReport {
+        agent: plan.agent,
+        account: None,
+        at: boundary.at + 1,
+        limits: reading(plan.agent, "Weekly", 20., None).limits,
+        snapshot: None,
+    });
+    assert_eq!(
+        usage.state().book.shown(std::slice::from_ref(&plan))[0].limits[0].used_percent,
+        100.
+    );
+    workbench.forget_plan_usage_before(plan.agent, None, boundary);
+    let state = usage.state();
+    let rows = state.book.readings(&state.plans);
+    assert_eq!(
+        rows[0]
+            .limits
+            .iter()
+            .map(|read| read.limit.used_percent)
+            .collect::<Vec<_>>(),
+        [5., 20.]
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -245,8 +375,11 @@ async fn active_uses_rotation_for_the_requested_model() {
     assert_eq!(host.reads.load(Ordering::SeqCst), 0);
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_refusal_keeps_its_reset_when_rotation_offers_an_alternate_account() {
+fn subscription_session(
+    workbench: &Workbench,
+    agent: SessionAgent,
+    model: Option<&str>,
+) -> (crate::store::ThreadRecord, Arc<crate::Live>) {
     use crate::driver::{Out, Protocol, Say};
 
     struct Silent;
@@ -262,12 +395,10 @@ async fn a_refusal_keeps_its_reset_when_rotation_offers_an_alternate_account() {
         }
     }
 
-    let (workbench, _) = workbench();
-    let resets_at = crate::now_ms() + 3_600_000;
     let mut thread = crate::store::test_record("t_refused", &workbench.config().scope);
-    thread.summary.agent = SessionAgent::Claude;
+    thread.summary.agent = agent;
     thread.summary.via = Via::Subscription;
-    thread.summary.model = Some("claude-fable-5-2".into());
+    thread.summary.model = model.map(str::to_owned);
     workbench
         .store()
         .insert_thread(&thread)
@@ -279,6 +410,16 @@ async fn a_refusal_keeps_its_reset_when_rotation_offers_an_alternate_account() {
         .lock()
         .expect("access the live producer registry")
         .insert(thread.summary.id.clone(), live.clone());
+    (thread, live)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refusal_keeps_its_reset_when_rotation_offers_an_alternate_account() {
+    use crate::driver::Out;
+
+    let (workbench, _) = workbench();
+    let resets_at = crate::now_ms() + 3_600_000;
+    let (thread, live) = subscription_session(&workbench, SessionAgent::Claude, Some("claude-fable-5-2"));
     let mut own = reading(SessionAgent::Claude, "Weekly", 65., None);
     own.limits[0].resets_at = Some(resets_at);
     let mut extra = reading(SessionAgent::Claude, "Weekly", 5., None);
@@ -317,6 +458,92 @@ async fn a_refusal_keeps_its_reset_when_rotation_offers_an_alternate_account() {
         resets_at
     );
     assert_eq!(report.agents[1].status, Status::Ok);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refusal_binds_to_the_window_in_the_refusing_event() {
+    use crate::driver::Out;
+
+    let (workbench, _) = workbench();
+    let (thread, live) = subscription_session(&workbench, SessionAgent::Claude, Some("claude-fable-5-2"));
+    let at = crate::now_ms();
+    let resets_at = Some(at + 3_600_000);
+    let mut plan = reading(thread.summary.agent, "Session", 90., Some(at - 1000));
+    plan.limits[0].resets_at = resets_at;
+    plan.limits.push(Limit {
+        label: "Weekly".into(),
+        used_percent: 40.,
+        ..plan.limits[0].clone()
+    });
+    let usage = &workbench.inner.usage;
+    usage.accept(&[plan], std::time::Instant::now());
+    workbench
+        .handle(
+            &thread.summary.id,
+            &live,
+            Out::RateLimit {
+                session: Some(20.),
+                weekly: Some(100.),
+                session_resets: resets_at,
+                weekly_resets: resets_at,
+                refused: true,
+                resets_at,
+            },
+        )
+        .expect("handle the provider refusal");
+    let mut session = reading(thread.summary.agent, "Session", 5., None).limits;
+    session[0].resets_at = resets_at;
+    workbench.report_plan(PlanReport {
+        agent: thread.summary.agent,
+        account: None,
+        at: crate::now_ms() + 1,
+        limits: session,
+        snapshot: None,
+    });
+    let state = usage.state();
+    let stop = state
+        .stops
+        .for_login(&(thread.summary.agent, None))
+        .next()
+        .expect("the live refusal");
+    assert_eq!(stop.window_label.as_deref(), Some("Weekly"));
+    assert!(!stop.cleared);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_undated_codex_probe_cannot_clear_an_unknown_window_refusal() {
+    use crate::driver::Out;
+
+    let (workbench, _) = workbench();
+    let (thread, live) = subscription_session(&workbench, SessionAgent::Codex, None);
+    let probe = reading(thread.summary.agent, "Session", 5., None);
+    workbench
+        .handle(
+            &thread.summary.id,
+            &live,
+            Out::RateLimit {
+                session: None,
+                weekly: None,
+                session_resets: None,
+                weekly_resets: None,
+                refused: true,
+                resets_at: None,
+            },
+        )
+        .expect("handle the refusal with no window");
+    workbench
+        .inner
+        .usage
+        .accept(std::slice::from_ref(&probe), std::time::Instant::now());
+    assert_eq!(codex(&workbench).await, Status::Exhausted);
+    workbench.report_plan(PlanReport {
+        agent: probe.agent,
+        account: None,
+        at: crate::now_ms() + 1,
+        limits: probe.limits,
+        snapshot: None,
+    });
+    assert_eq!(codex(&workbench).await, Status::Ok);
 }
 
 async fn codex(workbench: &Workbench) -> Status {

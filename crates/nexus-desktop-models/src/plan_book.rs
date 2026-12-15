@@ -4,6 +4,8 @@
 //!
 //! [`Emit::Plan`]: nexus_workbench::Emit::Plan
 
+use std::time::Instant;
+
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::plan_book::{PlanBook, PlanReport, ResetBoundary};
 use nexus_workbench::plans::PlanUsage;
@@ -12,12 +14,11 @@ use nexus_workbench::plans::PlanUsage;
 #[derive(Default)]
 struct Book {
     book: PlanBook,
-    readings: Vec<(PlanUsage, std::time::Instant)>,
+    readings: Vec<(PlanUsage, Instant)>,
 }
 
 impl Book {
-    fn keep(&mut self, plans: &[PlanUsage]) {
-        let received = std::time::Instant::now();
+    fn learn_at(&mut self, plans: &[PlanUsage], received: Instant) {
         for plan in plans {
             if !nexus_workbench::harness::harness(plan.agent).uses_plan_limits_for_launch() {
                 continue;
@@ -31,6 +32,14 @@ impl Book {
                 None => self.readings.push((plan.clone(), received)),
             }
         }
+        self.book.read_at(plans, received);
+    }
+
+    fn latest(&self, agent: SessionAgent, account: &Option<String>) -> Option<&PlanUsage> {
+        self.readings
+            .iter()
+            .find(|(plan, _)| plan.agent == agent && &plan.account == account)
+            .map(|(plan, _)| plan)
     }
 }
 
@@ -38,18 +47,36 @@ impl Book {
 /// learning it again would undo [`forget`].
 pub fn read(plans: &[PlanUsage]) -> Vec<PlanUsage> {
     with(|book| {
-        book.keep(plans);
-        book.book.read(plans);
+        book.learn_at(plans, Instant::now());
         book.book.shown(plans)
     })
 }
 
 /// A probe's fresh readings, for a view that shows more than they cover.
 pub fn learn(plans: &[PlanUsage]) {
+    with(|book| book.learn_at(plans, Instant::now()));
+}
+
+/// Learn the fresh part of a Settings check and show its full set of logins.
+pub fn checked(fresh: &[PlanUsage], mut plans: Vec<PlanUsage>, started: Instant) -> Vec<PlanUsage> {
     with(|book| {
-        book.keep(plans);
-        book.book.read(plans);
-    });
+        let accepted: Vec<_> = fresh
+            .iter()
+            .filter(|plan| !book.book.excludes_probe(plan, started))
+            .cloned()
+            .collect();
+        book.learn_at(&accepted, Instant::now());
+        for plan in &mut plans {
+            if book.book.excludes_probe(plan, started) {
+                if let Some(current) = book.latest(plan.agent, &plan.account) {
+                    *plan = current.clone();
+                } else {
+                    plan.clear_limit_reading();
+                }
+            }
+        }
+        book.book.shown(&plans)
+    })
 }
 
 /// `plans` with what is known now.
@@ -60,13 +87,8 @@ pub fn shown(plans: &[PlanUsage]) -> Vec<PlanUsage> {
 /// The login's limits as known now (`account`: None for the agent's own login); None when this app never read it.
 pub fn current(agent: SessionAgent, account: &Option<String>) -> Option<PlanUsage> {
     with(|book| {
-        let reading = book
-            .readings
-            .iter()
-            .find(|(plan, _)| plan.agent == agent && &plan.account == account)?
-            .0
-            .clone();
-        book.book.shown(&[reading]).into_iter().next()
+        let reading = book.latest(agent, account)?;
+        book.book.shown(std::slice::from_ref(reading)).into_iter().next()
     })
 }
 
@@ -80,6 +102,14 @@ pub fn forget(agent: SessionAgent, account: Option<String>) {
             .retain(|(plan, _)| !(plan.agent == agent && plan.account == account));
         book.book.forget(agent, account);
     });
+}
+
+pub fn begin_reset(agent: SessionAgent, account: &Option<String>, boundary: ResetBoundary) {
+    with(|book| book.book.begin_reset(agent, account, boundary));
+}
+
+pub fn cancel_reset(agent: SessionAgent, account: &Option<String>, boundary: ResetBoundary) {
+    with(|book| book.book.cancel_reset(agent, account, boundary));
 }
 
 pub fn forget_before(agent: SessionAgent, account: &Option<String>, boundary: ResetBoundary) {
@@ -112,11 +142,15 @@ fn with<T>(f: impl FnOnce(&mut Book) -> T) -> T {
 }
 
 #[cfg(test)]
+#[path = "plan_book_reset_tests.rs"]
+mod reset_tests;
+
+#[cfg(test)]
 mod tests {
     use nexus_workbench::event::SessionAgent;
     use nexus_workbench::plans::{Limit, PlanUsage};
 
-    fn plan(account: Option<&str>, used: f64) -> PlanUsage {
+    pub(super) fn plan(account: Option<&str>, used: f64) -> PlanUsage {
         PlanUsage {
             agent: SessionAgent::Claude,
             account: account.map(String::from),

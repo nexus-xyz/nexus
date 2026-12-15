@@ -19,32 +19,16 @@ use crate::harness::harness;
 use crate::plans::{Limit, PlanUsage};
 
 mod projection;
+mod reset;
 pub use projection::{LimitReading, LimitSource, LoginReading};
+pub use reset::ResetBoundary;
+
+/// An agent and its extra account ID, if it uses one.
+pub type PlanLogin = (SessionAgent, Option<String>);
 
 /// Two reset times this close apart are one window: Claude Code says a window's reset in whole seconds in its
 /// `rate_limit_event` and with microseconds in its `get_usage` answer.
 pub(crate) const SAME_WINDOW_MS: i64 = 60_000;
-
-/// The start of a reset request. Agent timestamps use epoch milliseconds.
-/// Local ordering also needs a monotonic clock for undated reads.
-#[derive(Clone, Copy, Debug)]
-pub struct ResetBoundary {
-    pub(crate) at: i64,
-    pub(crate) started: Instant,
-}
-
-impl ResetBoundary {
-    pub fn capture() -> Self {
-        Self {
-            at: crate::now_ms(),
-            started: Instant::now(),
-        }
-    }
-
-    pub fn follows(self, fetched_at: Option<i64>, received: Instant) -> bool {
-        fetched_at.map_or(received < self.started, |at| at <= self.at)
-    }
-}
 
 /// The limits a running session's agent reported for the login it runs on: Claude Code's `rate_limit_event`, Codex's
 /// `account/rateLimits/updated`. Its labels are a probe's (`Session`, `Weekly`).
@@ -66,13 +50,14 @@ pub struct PlanReport {
 #[derive(Debug, Default)]
 pub struct PlanBook {
     /// By agent and account: a computer has a few logins.
-    logins: Vec<((SessionAgent, Option<String>), Known)>,
+    logins: Vec<(PlanLogin, Known)>,
+    pending_resets: Vec<(PlanLogin, Known)>,
     changes: u64,
     snapshots: Vec<PlanReport>,
     report_snapshots: Vec<projection::Snapshot>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Known {
     /// Who the login was signed in as when it was read; None until a probe reads it.
     email: Option<String>,
@@ -99,6 +84,77 @@ impl Known {
     fn is(&self, plan: &PlanUsage) -> bool {
         (self.email.is_none() || self.email == plan.email) && (self.plan.is_none() || self.plan == plan.plan)
     }
+    fn sign_out(&mut self, at: i64) {
+        self.signed_out_at = Some(self.signed_out_at.map_or(at, |old| old.max(at)));
+    }
+
+    fn read(&mut self, plan: &PlanUsage, received: Instant, now: i64) -> bool {
+        if self.reset.is_some_and(|reset| reset.follows(plan.fetched_at, received)) {
+            return false;
+        }
+        if !self.is(plan) {
+            *self = Self {
+                signed_out_at: self.signed_out_at,
+                identity_at: Some(plan.checked_at().unwrap_or(now)),
+                reset: self.reset,
+                ..Known::default()
+            };
+        }
+        self.email = plan.email.clone();
+        self.plan = plan.plan.clone();
+        if plan.limits.is_empty() {
+            return false;
+        }
+        // A limit the reading lacks is gone, unless the reading is older than what is known.
+        let newest = self.limits.iter().filter_map(|old| old.at).max();
+        if plan.fetched_at.zip(newest).is_none_or(|(at, newest)| at >= newest) {
+            self.limits
+                .retain(|old| plan.limits.iter().any(|fresh| fresh.label == old.limit.label));
+        }
+        for fresh in &plan.limits {
+            take(
+                &mut self.limits,
+                Dated {
+                    limit: fresh.clone(),
+                    at: plan.fetched_at,
+                    received,
+                    received_at: now,
+                    reported: false,
+                },
+            );
+        }
+        if let Some(at) = plan.fetched_at {
+            self.session_limits.retain(|old| {
+                old.at.is_some_and(|old| old > at) || plan.limits.iter().any(|fresh| fresh.label == old.limit.label)
+            });
+        }
+        // In the reading's order.
+        self.limits.sort_by_key(|old| {
+            plan.limits
+                .iter()
+                .position(|fresh| fresh.label == old.limit.label)
+                .unwrap_or(usize::MAX)
+        });
+        true
+    }
+
+    fn reported(&mut self, report: &PlanReport, received: Instant) -> bool {
+        if self.reset.is_some_and(|reset| reset.follows(Some(report.at), received)) {
+            return false;
+        }
+        for fresh in &report.limits {
+            let value = Dated {
+                limit: fresh.clone(),
+                at: Some(report.at),
+                received,
+                received_at: report.at,
+                reported: true,
+            };
+            take(&mut self.session_limits, value.clone());
+            take(&mut self.limits, value);
+        }
+        true
+    }
 }
 
 /// Join a limit to its latest reading by label.
@@ -115,7 +171,11 @@ impl PlanBook {
     /// limits (a failed one, or Claude Code's "unavailable" during a turn) changes nothing. A limit the reading no
     /// longer has is gone, such as a model's own week that ended.
     pub fn read(&mut self, plans: &[PlanUsage]) {
-        let received = Instant::now();
+        self.read_at(plans, Instant::now());
+    }
+
+    /// Merge a probe batch received at `received`.
+    pub fn read_at(&mut self, plans: &[PlanUsage], received: Instant) {
         let now = crate::now_ms();
         let before = self.snapshots.len();
         self.snapshots.retain(|report| {
@@ -140,8 +200,12 @@ impl PlanBook {
             if harness(plan.agent).reports_plan_snapshots() {
                 self.sign_out_snapshot(plan, at);
             } else {
-                let known = self.known_mut(plan.agent, &plan.account);
-                known.signed_out_at = Some(known.signed_out_at.map_or(at, |old| old.max(at)));
+                self.known_mut(plan.agent, &plan.account).sign_out(at);
+                if let Some(pending) = self.pending_reset_mut(plan.agent, &plan.account)
+                    && pending.reset.is_some_and(|reset| at > reset.at)
+                {
+                    pending.sign_out(at);
+                }
             }
         }
         for plan in plans.iter().filter(|plan| plan.signed_in && plan.error.is_none()) {
@@ -149,58 +213,11 @@ impl PlanBook {
                 self.read_snapshot(plan);
                 continue;
             }
-            let known = self.known_mut(plan.agent, &plan.account);
-            if known
-                .reset
-                .is_some_and(|reset| reset.follows(plan.fetched_at, received))
-            {
-                continue;
+            if let Some(pending) = self.pending_reset_mut(plan.agent, &plan.account) {
+                pending.read(plan, received, now);
             }
-            if !known.is(plan) {
-                *known = Known {
-                    signed_out_at: known.signed_out_at,
-                    identity_at: Some(plan.checked_at().unwrap_or(now)),
-                    reset: known.reset,
-                    ..Known::default()
-                };
-            }
-            known.email = plan.email.clone();
-            known.plan = plan.plan.clone();
-            if plan.limits.is_empty() {
-                continue;
-            }
-            // A limit the reading lacks is gone, unless the reading is older than what is known.
-            let newest = known.limits.iter().filter_map(|old| old.at).max();
-            if plan.fetched_at.zip(newest).is_none_or(|(at, newest)| at >= newest) {
-                known
-                    .limits
-                    .retain(|old| plan.limits.iter().any(|fresh| fresh.label == old.limit.label));
-            }
-            for fresh in &plan.limits {
-                take(
-                    &mut known.limits,
-                    Dated {
-                        limit: fresh.clone(),
-                        at: plan.fetched_at,
-                        received,
-                        received_at: now,
-                        reported: false,
-                    },
-                );
-            }
-            if let Some(at) = plan.fetched_at {
-                known.session_limits.retain(|old| {
-                    old.at.is_some_and(|old| old > at) || plan.limits.iter().any(|fresh| fresh.label == old.limit.label)
-                });
-            }
-            // In the reading's order.
-            known.limits.sort_by_key(|old| {
-                plan.limits
-                    .iter()
-                    .position(|fresh| fresh.label == old.limit.label)
-                    .unwrap_or(usize::MAX)
-            });
-            self.changes += 1;
+            let changed = self.known_mut(plan.agent, &plan.account).read(plan, received, now);
+            self.changes += u64::from(changed);
         }
     }
 
@@ -222,53 +239,23 @@ impl PlanBook {
             }
             return;
         }
-        let known = self.known_mut(report.agent, &report.account);
         let received = Instant::now();
-        if known
-            .reset
-            .is_some_and(|reset| reset.follows(Some(report.at), received))
-        {
-            return;
+        if let Some(pending) = self.pending_reset_mut(report.agent, &report.account) {
+            pending.reported(report, received);
         }
-        for fresh in &report.limits {
-            let value = Dated {
-                limit: fresh.clone(),
-                at: Some(report.at),
-                received,
-                received_at: report.at,
-                reported: true,
-            };
-            take(&mut known.session_limits, value.clone());
-            take(&mut known.limits, value);
-        }
-        self.changes += 1;
+        let changed = self.known_mut(report.agent, &report.account).reported(report, received);
+        self.changes += u64::from(changed);
     }
 
     /// The login's limits are no longer what is known: a Codex limit reset was used, which clears them in their window.
     pub fn forget(&mut self, agent: SessionAgent, account: Option<String>) {
         let before = self.logins.len();
-        self.logins.retain(|(login, _)| *login != (agent, account.clone()));
+        let login = (agent, account);
+        self.logins.retain(|(key, _)| *key != login);
+        self.pending_resets.retain(|(key, _)| *key != login);
         if self.logins.len() != before {
             self.changes += 1;
         }
-    }
-
-    /// Drop the login's evidence from before the reset request.
-    pub fn forget_before(&mut self, agent: SessionAgent, account: &Option<String>, boundary: ResetBoundary) {
-        let known = self.known_mut(agent, account);
-        if known.reset.is_some_and(|reset| reset.started >= boundary.started) {
-            return;
-        }
-        known.reset = Some(boundary);
-        known.limits.retain(|value| !boundary.follows(value.at, value.received));
-        known
-            .session_limits
-            .retain(|value| !boundary.follows(value.at, value.received));
-        self.changes += 1;
-    }
-
-    pub(crate) fn reset_boundary(&self, agent: SessionAgent, account: &Option<String>) -> Option<ResetBoundary> {
-        self.known(agent, account)?.reset
     }
 
     pub(crate) fn refusal_cutoff(&self, agent: SessionAgent, account: &Option<String>) -> Option<i64> {

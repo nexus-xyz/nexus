@@ -210,36 +210,29 @@ pub(super) fn effect<'a>(
     if stop.has_newer_evidence(&candidates, matched) {
         return None;
     }
+    if let Some(read) = matched {
+        return super::report::applies(agent, read.limit, model).then_some(Effect::Limit(read.limit, stop.resets_at));
+    }
+    // Without a match, a model-free refusal cannot identify a provider quota group.
+    if agent == SessionAgent::Antigravity && spec.is_none() && readings.iter().any(|read| !read.limit.models.is_empty())
+    {
+        return None;
+    }
     if let Some(spec) = spec {
-        let same_scope = model.map_or_else(
-            || agent == SessionAgent::Codex && readings.iter().all(|read| read.limit.models.is_empty()),
-            |model| {
-                same_model(spec, model)
-                    || readings.iter().any(|read| {
-                        (!read.limit.models.is_empty()
-                            || (agent == SessionAgent::Claude && read.limit.label.starts_with("Weekly · ")))
-                            && super::report::applies(agent, read.limit, Some(spec))
-                            && super::report::applies(agent, read.limit, Some(model))
-                    })
-            },
-        );
+        let same_scope = model.is_some_and(|model| {
+            same_model(spec, model)
+                || readings.iter().any(|read| {
+                    (!read.limit.models.is_empty()
+                        || (agent == SessionAgent::Claude && read.limit.label.starts_with("Weekly · ")))
+                        && super::report::applies(agent, read.limit, Some(spec))
+                        && super::report::applies(agent, read.limit, Some(model))
+                })
+        });
         if !same_scope {
             return None;
         }
     }
-    match matched {
-        Some(read) if super::report::applies(agent, read.limit, model) => {
-            Some(Effect::Limit(read.limit, stop.resets_at))
-        }
-        Some(_) => None,
-        None if agent == SessionAgent::Antigravity
-            && model.is_none()
-            && readings.iter().any(|read| !read.limit.models.is_empty()) =>
-        {
-            None
-        }
-        None => Some(Effect::Login(stop.resets_at)),
-    }
+    Some(Effect::Login(stop.resets_at))
 }
 
 fn same_model(a: &str, b: &str) -> bool {

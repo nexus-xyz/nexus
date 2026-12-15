@@ -897,6 +897,7 @@ impl Plans {
         cx.spawn(async move |this, cx| {
             use futures::StreamExt;
             let (send, mut progress) = futures::channel::mpsc::unbounded();
+            let started = std::time::Instant::now();
             let done = probe(send);
             while let Some(read) = progress.next().await {
                 let open = this.update(cx, |page, cx| {
@@ -914,8 +915,7 @@ impl Plans {
                     }
                     page.waiting = read.waiting();
                     // An older or limitless reading does not replace newer limits (`plan_book.rs`).
-                    crate::plan_book::learn(read.fresh());
-                    page.plans = Load::Ready(crate::plan_book::shown(&plans));
+                    page.plans = Load::Ready(crate::plan_book::checked(read.fresh(), plans, started));
                     cx.notify();
                 });
                 if open.is_err() {
@@ -1211,7 +1211,12 @@ impl Plans {
         self.busy = true;
         self.problem = None;
         let login = (plan.agent, plan.account.clone());
-        let boundary = nexus_workbench::plan_book::ResetBoundary::capture();
+        let projects = self.code.as_ref().and_then(|code| code(cx).projects);
+        let boundary = projects
+            .as_ref()
+            .and_then(|projects| projects.begin_plan_usage_reset(login.0, &login.1))
+            .unwrap_or_else(nexus_workbench::plan_book::ResetBoundary::capture);
+        crate::plan_book::begin_reset(login.0, &login.1, boundary);
         cx.spawn(async move |this, cx| {
             let used = off_thread(move || {
                 let program = find(SessionAgent::Codex).ok_or("Codex is not on this computer.")?;
@@ -1223,16 +1228,22 @@ impl Plans {
                 ))
             })
             .await;
+            if used.is_ok() {
+                crate::plan_book::forget_before(login.0, &login.1, boundary);
+                if let Some(projects) = projects {
+                    projects.forget_plan_usage(login.0, login.1, boundary);
+                }
+            } else {
+                crate::plan_book::cancel_reset(login.0, &login.1, boundary);
+                if let Some(projects) = projects {
+                    projects.cancel_plan_usage_reset(login.0, &login.1, boundary);
+                }
+            }
             this.update(cx, |page, cx| {
                 page.busy = false;
                 match used {
                     Ok(note) => {
                         page.reset_attempts.remove(&key);
-                        // The reset cleared the login's limits in their window: what was known no longer holds.
-                        crate::plan_book::forget_before(login.0, &login.1, boundary);
-                        if let Some(projects) = page.code.as_ref().and_then(|code| code(cx).projects) {
-                            projects.forget_plan_usage(login.0, login.1, boundary);
-                        }
                         page.reset_note = Some((key, note.into()));
                     }
                     // The attempt stays, so pressing again retries it.

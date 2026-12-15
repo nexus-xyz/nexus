@@ -414,6 +414,29 @@ fn antigravity_without_a_model_lists_every_group_and_uses_the_one_with_most_left
 }
 
 #[test]
+fn antigravity_compares_each_groups_tightest_live_window() {
+    let grouped = |label: &str, models: &[&str], used, reset| Limit {
+        models: models.iter().map(|name| (*name).into()).collect(),
+        ..limit(label, used, Some(reset))
+    };
+    let plan = plan(
+        SessionAgent::Antigravity,
+        vec![
+            grouped("Daily · Gemini", &["Gemini Flash", "Gemini Pro"], 10., RESET),
+            grouped("Weekly · Gemini", &["Gemini Pro", "Gemini Flash"], 100., RESET + 60_000),
+            grouped("Weekly · Claude", &["Claude Opus"], 90., RESET + 120_000),
+            grouped("Daily · Claude", &["Claude Opus"], 100., NOW),
+        ],
+    );
+    let row = show(&PlanBook::default(), &plan, None, None);
+    assert_eq!(
+        (row.status, row.left_percent, row.limits.len()),
+        (Status::Low, Some(10.), 4)
+    );
+    assert_eq!(row.resets_at, DateTime::from_timestamp_millis(RESET + 120_000));
+}
+
+#[test]
 fn session_only_logins_respect_sign_out_and_changes_to_the_login_identity() {
     let mut book = PlanBook::default();
     let mut plan = plan(SessionAgent::Claude, vec![]);
@@ -470,6 +493,33 @@ fn an_undated_probe_lacking_a_session_limit_preserves_it_in_the_report() {
             .any(|limit| limit.label == "Weekly" && limit.source == LimitSource::Session)
     );
     assert_eq!(book.shown(std::slice::from_ref(&plan)), [plan]);
+}
+
+#[test]
+fn a_login_kept_by_a_session_uses_its_newer_probe_after_a_partial_batch() {
+    let mut book = PlanBook::default();
+    let mut claude = PlanUsage {
+        fetched_at: Some(NOW - 1),
+        ..plan(SessionAgent::Claude, vec![limit("Weekly", 20., Some(RESET))])
+    };
+    claude.account = Some("a_1".into());
+    book.reported(&PlanReport {
+        agent: claude.agent,
+        account: claude.account.clone(),
+        limits: vec![limit("Weekly", 100., Some(RESET))],
+        at: NOW - 5,
+        snapshot: None,
+    });
+    book.read(std::slice::from_ref(&claude));
+    let next = [plan(SessionAgent::Codex, vec![])];
+    book.read(&next);
+    let readings = book.readings(&next);
+    let row = readings
+        .iter()
+        .find(|row| row.plan.agent == SessionAgent::Claude)
+        .expect("session login");
+    assert_eq!(row.limits[0].limit.used_percent, 20.);
+    assert_eq!(row.limits[0].source, LimitSource::Probe);
 }
 
 #[cfg(feature = "grok")]
@@ -550,6 +600,47 @@ fn refusal_matches_the_most_used_limit_in_its_window_and_never_exhausts_another_
         (opus.status, opus.limits[0].left_percent, opus.limits[1].left_percent),
         (Status::Ok, 34., 60.)
     );
+}
+
+#[test]
+fn a_refusal_matched_to_a_shared_session_window_applies_to_every_model() {
+    for (agent, refused, other) in [
+        (SessionAgent::Claude, "claude-fable-5-2", "claude-opus-5-5"),
+        (SessionAgent::Codex, "gpt-5.4", "gpt-5.2"),
+    ] {
+        let plan = plan(agent, vec![limit("Session", 40., Some(RESET))]);
+        let stops = refusal(&plan, Some(refused), Some(RESET));
+        let book = PlanBook::default();
+        for model in [None, Some(refused), Some(other)] {
+            let row = stopped(&plan, &book, model, &stops);
+            assert_eq!((row.status, row.limits[0].left_percent), (Status::Exhausted, 0.));
+        }
+    }
+}
+
+#[test]
+fn an_antigravity_refusal_without_a_model_does_not_block_any_named_group() {
+    let group = |label: &str, model: &str, used| Limit {
+        models: vec![model.into()],
+        ..limit(label, used, Some(RESET))
+    };
+    let plan = plan(
+        SessionAgent::Antigravity,
+        vec![
+            group("Weekly · Gemini", "Gemini Flash", 10.),
+            group("Weekly · Claude", "Claude Opus", 50.),
+        ],
+    );
+    let stops = refusal(&plan, None, Some(RESET));
+    let book = PlanBook::default();
+    for (model, left) in [(None, 90.), (Some("gemini-flash"), 90.), (Some("claude-opus"), 50.)] {
+        let row = stopped(&plan, &book, model, &stops);
+        assert_eq!((row.status, row.left_percent), (Status::Ok, Some(left)));
+    }
+    let unscoped = PlanUsage { limits: vec![], ..plan };
+    for model in [None, Some("gemini-flash")] {
+        assert_eq!(stopped(&unscoped, &book, model, &stops).status, Status::Exhausted);
+    }
 }
 
 #[test]

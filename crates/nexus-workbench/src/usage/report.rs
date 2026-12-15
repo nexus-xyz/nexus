@@ -199,53 +199,50 @@ fn entry(
             .filter(|_| plan.is_none_or(|plan| plan.signed_in || plan.error.is_some()))
             .filter_map(move |stop| stops::effect(stop, agent, raw_limits, model, now))
     };
-    let login_stop = |model| {
-        effects(model)
-            .filter_map(|effect| match effect {
-                Effect::Login(at) => Some(at),
-                Effect::Limit(..) => None,
-            })
-            .max()
+    let models: Vec<_> = if best_group {
+        let mut seen = HashSet::new();
+        raw_limits
+            .iter()
+            .flat_map(|read| &read.limit.models)
+            .map(String::as_str)
+            .filter(|model| seen.insert(*model))
+            .map(Some)
+            .collect()
+    } else if unmatched {
+        Vec::new()
+    } else {
+        vec![options.model]
     };
-    let mut limits = Vec::new();
-    let mut limiting: Option<(i64, Option<DateTime<Utc>>)> = None;
-    for read in raw_limits
+
+    let by_model: Vec<_> = models
+        .into_iter()
+        .map(|model| (model, effects(model).collect::<Vec<_>>()))
+        .collect();
+    let limiting = by_model
+        .iter()
+        .filter_map(|(model, effects)| limiting_window(agent, raw_limits, *model, effects, now))
+        .fold(None, |best, group| {
+            if best.is_none_or(|best: Remaining| group.percent > best.percent) {
+                Some(group)
+            } else {
+                best
+            }
+        });
+    let limits: Vec<_> = raw_limits
         .iter()
         .filter(|read| !unmatched && applies(agent, read.limit, options.model))
-    {
-        let Some(mut limit) = usage_limit(read, now) else {
-            continue;
-        };
-        let model = if best_group {
-            read.limit.models.first().map(String::as_str)
-        } else {
-            options.model
-        };
-        let refused_until = effects(model)
-            .filter_map(|effect| match effect {
-                Effect::Limit(target, reset) if std::ptr::eq(target, read.limit) => reset,
-                _ => None,
-            })
-            .max();
-        if refused_until.is_some() {
-            limit.used_percent = 100.0;
-            limit.left_percent = 0.0;
-        }
-        let reset = refused_until.or(limit.resets_at);
-        if reset.is_none_or(|at| at > now) && (!best_group || !read.limit.models.is_empty()) {
-            let remaining = limit.left_percent as i64;
-            let (remaining, reset) = if best_group && let Some(reset) = login_stop(model) {
-                (0, reset)
-            } else {
-                (remaining, reset)
-            };
-            if limiting.is_none_or(|(left, _)| if best_group { remaining > left } else { remaining < left }) {
-                limiting = Some((remaining, reset));
+        .filter_map(|read| {
+            let mut limit = usage_limit(read, now)?;
+            if by_model
+                .iter()
+                .any(|(_, effects)| refused_until(read.limit, effects).is_some())
+            {
+                limit.used_percent = 100.0;
+                limit.left_percent = 0.0;
             }
-        }
-        limits.push(limit);
-    }
-    let stop = (!best_group && !unmatched).then(|| login_stop(options.model)).flatten();
+            Some(limit)
+        })
+        .collect();
     let missing = || {
         if google_cloud {
             Reason::GoogleCloud
@@ -265,13 +262,18 @@ fn entry(
             Reason::NotRead
         }
     };
-    let (status, left_percent, resets_at) = match (payer, stop, limiting) {
-        (Payer::Nexus, _, _) if options.via.is_none() && !harness(agent).reads_plan_usage() => {
+    let (status, left_percent, resets_at) = match (payer, limiting) {
+        (Payer::Nexus, _) if options.via.is_none() && !harness(agent).reads_plan_usage() => {
             (Status::Unknown(Reason::NoReader), None, None)
         }
-        (Payer::Nexus, _, _) => (Status::Ok, None, None),
-        (Payer::Plan, Some(at), _) => (Status::Exhausted, Some(0.0), at),
-        (Payer::Plan, None, Some((left, resets_at))) => {
+        (Payer::Nexus, _) => (Status::Ok, None, None),
+        (
+            Payer::Plan,
+            Some(Remaining {
+                percent: left,
+                resets_at,
+            }),
+        ) => {
             let status = if left == 0 {
                 Status::Exhausted
             } else if left <= LOW_ALLOWANCE {
@@ -281,7 +283,7 @@ fn entry(
             };
             (status, Some(left as f64), resets_at)
         }
-        (Payer::Plan, None, None) => (Status::Unknown(missing()), None, None),
+        (Payer::Plan, None) => (Status::Unknown(missing()), None, None),
     };
     let note = if payer == Payer::Nexus {
         Some("This subsession runs through Nexus and does not use the plan's quota.".into())
@@ -326,6 +328,55 @@ fn entry(
             .map(|resets| resets.available),
         note,
     }
+}
+
+#[derive(Clone, Copy)]
+struct Remaining {
+    percent: i64,
+    resets_at: Option<DateTime<Utc>>,
+}
+
+fn limiting_window(
+    agent: SessionAgent,
+    readings: &[LimitReading<'_>],
+    model: Option<&str>,
+    effects: &[Effect<'_>],
+    now: DateTime<Utc>,
+) -> Option<Remaining> {
+    let login_stop = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Login(at) => Some(*at),
+            Effect::Limit(..) => None,
+        })
+        .max();
+    if let Some(resets_at) = login_stop {
+        return Some(Remaining { percent: 0, resets_at });
+    }
+
+    readings
+        .iter()
+        .filter(|read| applies(agent, read.limit, model))
+        .filter_map(|read| {
+            let refusal = refused_until(read.limit, effects);
+            let resets_at = refusal.or_else(|| read.limit.resets_at.and_then(DateTime::from_timestamp_millis));
+            if resets_at.is_some_and(|at| at <= now) {
+                return None;
+            }
+            let percent = if refusal.is_some() { 0 } else { left(read.limit)? };
+            Some(Remaining { percent, resets_at })
+        })
+        .min_by_key(|window| window.percent)
+}
+
+fn refused_until(limit: &Limit, effects: &[Effect<'_>]) -> Option<DateTime<Utc>> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Limit(target, reset) if std::ptr::eq(*target, limit) => *reset,
+            _ => None,
+        })
+        .max()
 }
 
 fn public_tier(plan: &crate::plans::PlanUsage) -> Option<&'static str> {

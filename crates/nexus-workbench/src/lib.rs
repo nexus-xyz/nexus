@@ -7564,10 +7564,6 @@ impl Workbench {
             } => {
                 let summary = self.record(thread_id)?.summary;
                 let at = now_ms();
-                if summary.provider.is_none() && summary.via == Via::Subscription && refused {
-                    let model = live.state().connection.model.clone().or_else(|| summary.model.clone());
-                    self.record_plan_refusal(&summary, model, at, resets_at);
-                }
                 if summary.provider.is_none()
                     && summary.via == Via::Subscription
                     && let Some(mut rotation) = self.rotation_of(summary.agent)
@@ -7597,6 +7593,10 @@ impl Workbench {
                     }
                 }
                 if summary.provider.is_none() && summary.via == Via::Subscription {
+                    if refused {
+                        let model = live.state().connection.model.clone().or_else(|| summary.model.clone());
+                        self.record_plan_refusal(&summary, model, at, resets_at);
+                    }
                     live.state().refused = refused.then_some(resets_at);
                 }
             }
