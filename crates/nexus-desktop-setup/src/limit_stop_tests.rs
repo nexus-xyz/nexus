@@ -183,7 +183,7 @@ fn billing_stops_ask_the_owners_and_only_a_failed_charge_is_red() {
         assert!(words.billing.is_some(), "{stop:?} asks the owners' inboxes");
         assert_eq!(words.fix.as_ref().and_then(|(_, fix)| fix.required()), Some(BILLING));
         assert_eq!(words.tone == Tone::Failed, stop == Stop::PaymentFailed, "{stop:?}");
-        assert!(words.what.contains("Acme"), "{}", words.what);
+        assert!(words.what.contains("Acme"), "{stop:?} names the account");
     }
     let waiting = words(&Stop::Processing, "Acme");
     assert_eq!(waiting.tone, Tone::Info);
