@@ -15,7 +15,11 @@ fn query(program: &str, args: &[&OsStr]) -> Option<QueryOutput> {
 }
 
 pub(super) fn system_owner(path: &Path) -> Ownership {
-    // Package ownership comes from the host's package database.
+    // Ownership decides whether Nexus runs an update or shows manual guidance, so query the host package database.
+    // Current distros install these tools at fixed paths. The desktop PATH can differ from the terminal PATH.
+    // PATH may select a wrapper in ~/.local/bin, a container shim, or a script instead of the system tool.
+    // If no manager answers conclusively, return Inconclusive and show manual guidance.
+    // Add each new manager's fixed path, owner query, and parser here. Keep lookup independent of PATH.
     let mut answer = None;
     for (manager, program) in [
         (PackageManager::Pacman(PacmanSource::Unknown), "/usr/bin/pacman"),
