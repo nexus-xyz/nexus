@@ -4,7 +4,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::catalog_browse::{BrowsePage, Card, KINDS, Section, Shown, trust_mark};
+use super::catalog_browse::{BrowsePage, Card, Section, Shown, offered_kinds, trust_mark};
 use super::{Load, PageId, palette, ui};
 use crate::palette::Palette;
 
@@ -59,7 +59,7 @@ impl Render for BrowsePage {
 impl BrowsePage {
     fn kinds(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
         let mut row = h_flex().gap(px(6.)).flex_wrap();
-        for (kind, label) in KINDS {
+        for (kind, label) in offered_kinds(&self.kinds_off) {
             row = row.child(
                 ui::chip(
                     SharedString::from(format!("browse-kind-{}", kind.unwrap_or("all"))),

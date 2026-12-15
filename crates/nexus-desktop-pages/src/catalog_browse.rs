@@ -196,6 +196,22 @@ pub(crate) fn sections(picks: Vec<Card>, popular: Vec<Card>, newest: Vec<Card>) 
     out
 }
 
+/// Kinds newer than the first catalog, each probed once: a Gateway that refuses one leaves its filter out.
+pub(crate) const NEWER_KINDS: [&str; 1] = ["mcp"];
+
+/// The filter's kinds, without the ones this Gateway refused.
+pub(crate) fn offered_kinds(off: &BTreeSet<&'static str>) -> Vec<(Option<&'static str>, &'static str)> {
+    KINDS
+        .into_iter()
+        .filter(|(kind, _)| kind.is_none_or(|kind| !off.contains(kind)))
+        .collect()
+}
+
+/// The cheapest read that tells whether Gateway knows `kind`.
+pub(crate) fn kind_probe(kind: &str) -> String {
+    format!("{}?kind={kind}&limit=1", nexus_client::profile::CATALOG)
+}
+
 /// The catalog read for a kind and a search, at `cursor` when it continues a list.
 pub(crate) fn list_path(sort: &str, kind: Option<&str>, search: &str, cursor: Option<&str>) -> String {
     let mut query = url::form_urlencoded::Serializer::new(String::new());
@@ -222,7 +238,9 @@ pub(crate) enum Problem {
     Off,
     /// Nexus could not be reached.
     Offline,
-    /// Gateway answered with an error.
+    /// Gateway refused the query (400): an older Gateway that does not know a kind yet.
+    Refused(String),
+    /// Gateway answered with another error.
     Said(String),
 }
 
@@ -230,6 +248,7 @@ impl Problem {
     pub(crate) fn of(error: &nexus_client::Error) -> Problem {
         match error {
             nexus_client::Error::Core(core) if core.status == 404 => Problem::Off,
+            nexus_client::Error::Core(core) if core.status == 400 => Problem::Refused(core.message.clone()),
             nexus_client::Error::Core(core) => Problem::Said(core.message.clone()),
             nexus_client::Error::Transport(_) => Problem::Offline,
         }
@@ -239,7 +258,7 @@ impl Problem {
         match self {
             Problem::Off => "This Gateway has no catalog yet.".into(),
             Problem::Offline => "Nexus could not be reached. Check your connection and try again.".into(),
-            Problem::Said(message) => message.clone(),
+            Problem::Refused(message) | Problem::Said(message) => message.clone(),
         }
     }
 }
@@ -287,6 +306,8 @@ pub(crate) struct BrowsePage {
     pub(crate) account: Option<Ctx>,
     reader: Reader,
     pub(crate) kind: Option<&'static str>,
+    /// Kinds this Gateway refused (an older Gateway): their filter is left out.
+    pub(crate) kinds_off: BTreeSet<&'static str>,
     pub(crate) search: Entity<InputState>,
     pub(crate) shown: Shown,
     /// Bumped on each new read, so an older answer is dropped.
@@ -313,6 +334,7 @@ impl BrowsePage {
             account,
             reader,
             kind: None,
+            kinds_off: BTreeSet::new(),
             search,
             shown: Shown::Idle,
             epoch: 0,
@@ -363,14 +385,27 @@ impl BrowsePage {
                 (self.reader)(list_path("installs", None, "", None)),
                 (self.reader)(list_path("recent", None, "", None)),
             ];
+            let probes: Vec<_> = NEWER_KINDS
+                .into_iter()
+                .map(|kind| {
+                    let read = (self.reader)(kind_probe(kind));
+                    async move { (kind, read.await) }
+                })
+                .collect();
             cx.spawn(async move |this, cx| {
-                let [picks, popular, newest] = futures::future::join_all(reads)
-                    .await
+                let (answers, probed) =
+                    futures::future::join(futures::future::join_all(reads), futures::future::join_all(probes)).await;
+                let [picks, popular, newest] = answers
                     .try_into()
                     .unwrap_or_else(|_| [Err(Problem::Offline), Err(Problem::Offline), Err(Problem::Offline)]);
                 this.update(cx, |this, cx| {
                     if this.epoch != epoch {
                         return;
+                    }
+                    for (kind, answer) in probed {
+                        if matches!(answer, Err(Problem::Refused(_))) {
+                            this.kinds_off.insert(kind);
+                        }
                     }
                     this.shown = Shown::Explore(explore(picks, popular, newest));
                     cx.notify();
@@ -390,6 +425,13 @@ impl BrowsePage {
                 let answer = read.await;
                 this.update(cx, |this, cx| {
                     if this.epoch != epoch {
+                        return;
+                    }
+                    if let (Err(Problem::Refused(_)), Some(kind)) = (&answer, this.kind) {
+                        // An older Gateway that does not know this kind: leave its filter out and show everything.
+                        this.kinds_off.insert(kind);
+                        this.kind = None;
+                        this.load(cx);
                         return;
                     }
                     this.shown = match answer {

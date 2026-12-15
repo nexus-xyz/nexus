@@ -1,6 +1,11 @@
 use serde_json::json;
 
-use super::{Card, Load, Problem, ROW, Section, cards, explore, installs, list_path, sections, trust_mark};
+use std::collections::BTreeSet;
+
+use super::{
+    Card, Load, Problem, ROW, Section, cards, explore, installs, kind_probe, list_path, offered_kinds, sections,
+    trust_mark,
+};
 
 fn card(handle: &str, slug: &str) -> Card {
     Card {
@@ -115,4 +120,19 @@ fn explore_works_without_picks_and_fails_only_when_both_lists_fail() {
         Load::Failed(why) => assert!(why.contains("could not be reached")),
         _ => panic!("offline is said"),
     }
+}
+
+#[test]
+fn an_older_gateway_that_refuses_a_kind_loses_only_that_filter() {
+    let all: Vec<&str> = offered_kinds(&BTreeSet::new())
+        .into_iter()
+        .map(|(_, label)| label)
+        .collect();
+    assert_eq!(all, ["All", "Setups", "MCP servers", "Themes", "Bots"]);
+    let without: Vec<&str> = offered_kinds(&BTreeSet::from(["mcp"]))
+        .into_iter()
+        .map(|(_, label)| label)
+        .collect();
+    assert_eq!(without, ["All", "Setups", "Themes", "Bots"]);
+    assert_eq!(kind_probe("mcp"), "/v1/catalog?kind=mcp&limit=1");
 }
