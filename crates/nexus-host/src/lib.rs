@@ -38,6 +38,7 @@ mod plan_accounts;
 pub mod project_secrets;
 pub mod provision;
 pub mod relay;
+mod saved_mcp;
 mod secrets;
 pub mod server;
 pub mod service;
@@ -405,7 +406,9 @@ pub async fn serve_as(
                 host.set_app_tools(
                     app_relay::AppTools::with_relay(program, relay.clone())
                         .with_local_memory(local.is_some())
-                        .with_memory_copy(on_cloud.then(|| paths.memory_copy())),
+                        .with_memory_copy(on_cloud.then(|| paths.memory_copy()))
+                        // A server or a cloud machine keeps Settings' MCP servers across a restart or a wake.
+                        .with_saved_servers(local.is_none().then(|| paths.mcp_servers())),
                 );
             }
             relay

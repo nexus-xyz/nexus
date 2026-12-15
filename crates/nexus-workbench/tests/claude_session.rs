@@ -7113,7 +7113,7 @@ async fn a_token_account_takes_a_fork_and_a_pick_and_never_moves_by_itself() {
         workbench.update(&fork.id, pick(account)).expect("the pick");
         workbench.send(&fork.id, "again").await.expect("token account fixture");
         wait_for(&workbench, &fork.id, |e| turn_ends(e).len() == turns).await;
-        assert_eq!(last_dir(), dir, "{account:?}");
+        assert_eq!(last_dir(), dir, "after {turns} turns");
     }
     assert_eq!(
         workbench.active_account(),
