@@ -373,12 +373,10 @@ impl AppTools {
         );
     }
 
-    /// What the run `run` of `thread` starts with, as the app's own agents start: the built-in server on the sign-in
-    /// `gateway` and `token`, with a new credential for the socket (unless Settings has a server named nexus), then
-    /// Settings' servers, then the session's browser server with a credential of its own (unless Settings has a server
-    /// named `nexus_browser`). `tools_key`: the agent's tools key, where Gateway offers one: the built-in server runs on
-    /// it, and asks the socket for its connector link. `memory` is the session's shared memory mode, from its project's
-    /// Memory choice.
+    /// Start the built-in server, the custom servers and the browser server.
+    /// Each built-in gets its own socket credential. When Gateway supplies a tools key,
+    /// the Nexus server uses it and asks the socket for its connector link.
+    /// The project sets the session's shared memory mode.
     #[expect(
         clippy::too_many_arguments,
         reason = "each is one fact of the launch, as the gateway hands them over"
@@ -396,7 +394,11 @@ impl AppTools {
         fence: &[(String, String)],
     ) -> Launched {
         let Some(relay) = self.relay.as_ref() else {
-            return Launched::default();
+            let mut launched = Launched::default();
+            if agent == SessionAgent::Codex {
+                launched.session = mcp_servers::SessionMcp::without_codex_relay(&lock(&self.servers).servers);
+            }
+            return launched;
         };
         let in_session = mcp_servers::in_session(agent);
         if !in_session && !nexus_workbench::harness::harness(agent).app_tools().offered() {
@@ -438,10 +440,11 @@ impl AppTools {
             }
         }
         // Claude Code starts each local server through the launcher, which keeps the token out of it (`mcp_launch`).
-        let launched = mcp_servers::through_launcher_or_builtin(agent, &program, &servers, &values, |launchable| {
-            let token = relay.grant_launch(thread, scope, run, &sign_in, launchable);
-            Some((address.clone(), token))
-        });
+        let launched =
+            mcp_servers::through_launcher_or_builtin(agent, &program, &servers, &values, app_servers, |launchable| {
+                let token = relay.grant_launch(thread, scope, run, &sign_in, launchable);
+                Some((address.clone(), token))
+            });
         let left_out = launched
             .as_ref()
             .map(|launched| launched.left_out.clone())
@@ -478,6 +481,7 @@ impl AppTools {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod codex_runs;
     use nexus_workbench::app_socket::INVALID;
     use nexus_workbench::mcp_servers::{APP_ADDRESS_VAR, APP_TOKEN_VAR, PULL_REQUEST_TOOLS};
 
@@ -925,7 +929,11 @@ mod tests {
         assert_eq!(db["result"]["args"], json!(["--ro"]));
         assert_eq!(db["result"]["env"]["DB_TOKEN"], "s3cret");
 
-        // Codex takes them as `-c` overrides, before its own options.
+        tools.set_servers(handed(
+            json!([{"name":"db","command":"db-mcp","secrets":["DB_TOKEN"]},
+                   {"name":"other","command":"other-mcp","secrets":["DB_TOKEN"]}]),
+            json!({"db":{"DB_TOKEN":"db-own"},"other":{"DB_TOKEN":"other-own"}}),
+        ));
         let codex = tools.launch(
             SessionAgent::Codex,
             "t1",
@@ -937,14 +945,21 @@ mod tests {
             Default::default(),
             &[],
         );
-        assert!(
-            codex
-                .args
-                .iter()
-                .any(|arg| arg.starts_with("mcp_servers.db={command=\"db-mcp\""))
-        );
+        assert!(env_value(&codex.env, "DB_TOKEN").is_none());
+        let token = env_value(&codex.env, mcp_servers::LAUNCH_TOKEN_VAR).expect("launch grant");
+        for (name, value) in [("db", "db-own"), ("other", "other-own")] {
+            assert!(
+                codex
+                    .args
+                    .iter()
+                    .any(|arg| arg.contains(&format!("--mcp-launch={name}")))
+            );
+            let reply = ask_launch(&relay, &token, name);
+            assert_eq!(reply["result"]["env"], json!({"DB_TOKEN":value}));
+            assert!(ask_launch(&relay, &token, name)["error"].is_object());
+        }
 
-        // The person's own server named nexus wins over the built-in one, as in the app.
+        // An older app can still send a reserved name.
         tools.set_servers(handed(json!([{"name": "Nexus", "url": "https://mine/mcp"}]), json!({})));
         let mine = tools.launch(
             SessionAgent::Claude,
@@ -957,15 +972,13 @@ mod tests {
             Default::default(),
             &[],
         );
-        assert_eq!(mine.names, vec!["Nexus".to_string(), BROWSER.to_string()]);
+        assert_eq!(mine.names, ["nexus", BROWSER]);
         let config = claude_config(&mine.args);
-        assert_eq!(config["mcpServers"]["Nexus"]["type"], "http");
-        assert!(config["mcpServers"].get("nexus").is_none());
-        // No built-in server starts: the launch credential (the browser's) has none to give.
+        assert!(config["mcpServers"].get("Nexus").is_none());
         let launch_token = env_value(&mine.env, APP_TOKEN_VAR).expect("a launch credential");
         assert_eq!(
-            ask_launch(&relay, &launch_token, "nexus")["error"]["code"],
-            json!(-32602)
+            ask_launch(&relay, &launch_token, "nexus")["result"]["env"][nexus_workbench::mcp_servers::TOKEN_VAR],
+            "nx_tok"
         );
 
         // A new list replaces the old one for the next run.
@@ -1056,7 +1069,7 @@ mod tests {
             .expect("answered");
         assert_eq!(caller.join().expect("caller")["result"]["tools"], json!([]));
 
-        // The person's own server of that name wins, and no credential is made for it.
+        // An older app cannot replace the browser server.
         tools.set_servers(handed(
             json!([{"name": "Nexus_Browser", "url": "https://mine/mcp"}]),
             json!({}),
@@ -1072,11 +1085,11 @@ mod tests {
             Default::default(),
             &[],
         );
-        assert_eq!(mine.names, vec!["nexus".to_string(), "Nexus_Browser".to_string()]);
+        assert_eq!(mine.names, ["nexus", BROWSER]);
         let launch_token = env_value(&mine.env, APP_TOKEN_VAR).expect("a launch credential");
         assert_eq!(
-            ask_launch(&relay, &launch_token, BROWSER)["error"]["code"],
-            json!(-32602)
+            ask_launch(&relay, &launch_token, BROWSER)["result"]["args"],
+            json!([BROWSER_ARG])
         );
     }
 

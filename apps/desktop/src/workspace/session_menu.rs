@@ -356,9 +356,16 @@ impl Workspace {
                 .into_any_element()
         };
         let agent_name = crate::paths::agent_logos();
-        let pull = pull_icon_of(&session.id, palette);
-        let ended = pull_ended(&session.id);
         let local = gateway_here == Some(true);
+        // A parent counts its subsessions' pull requests with its own (`pull_rollup.rs`).
+        let rollup = self.pull_card.rollups.get(&session.id);
+        let own = rollup
+            .is_none()
+            .then(|| crate::pr_watch::aggregate(&session.id))
+            .flatten();
+        let pulls = rollup.as_ref().map(|rollup| &rollup.aggregate).or(own.as_deref());
+        let ended = pulls.is_some_and(|pulls| pulls.ended());
+        let pull = pulls.map(|pulls| pull_marks(&session.id, pulls, palette));
         // A parent's caret, after its title (canon `session_row` "parent-chevron": "⌄ after a parent's title"), then how
         // many subsessions sit under it, as a project's head counts its sessions. The caret folds them under the row.
         let parent_caret = (family.children > 0).then(|| {
@@ -1881,26 +1888,29 @@ impl Workspace {
     }
 }
 
-/// The session's pull request before its state (canon `session_row` `pr`): its [`pull_mark`] at 14px, from the
-/// watch's last read. The row's card ([`pull_card`]) says the state, the number and any other pull requests in words.
-/// None before the watch read one.
-fn pull_icon_of(thread_id: &str, palette: Palette) -> Option<AnyElement> {
-    let watch = crate::pr_watch::known(thread_id)?;
-    let pull = watch.status.as_ref()?;
-    Some(pull_mark(
+/// The session's pull requests before its state (canon `session_row` `pr`): the [`pull_mark`] of all of them at 14px
+/// (`nexus_pull_requests::aggregate`, so one merged among open ones never reads as done). The row shows no count: with
+/// several, the tooltip says how many are open, and the row's card lists every one in words.
+fn pull_marks(thread_id: &str, pulls: &nexus_pull_requests::aggregate::Aggregate, palette: Palette) -> AnyElement {
+    let mark = pull_mark(
         SharedString::from(format!("session-pull-{thread_id}")),
-        pull,
+        &pulls.lead,
         14.,
         palette,
-    ))
-}
-
-/// Whether the session's pull request is merged or closed: its row's title recedes, so open work stands out.
-fn pull_ended(thread_id: &str) -> bool {
-    use nexus_pull_requests::badge::Badge;
-    crate::pr_watch::known(thread_id)
-        .and_then(|watch| watch.status)
-        .is_some_and(|pull| matches!(Badge::of(&pull), Badge::Merged | Badge::Closed))
+    );
+    let tip = pulls.count_text();
+    let selector = format!("session-pulls-{thread_id}");
+    h_flex()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector.clone())
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .child(mark)
+        .when_some(tip, |marks, tip| {
+            marks.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        })
+        .into_any_element()
 }
 
 /// Show a red dot for failed checks or a conflict on an open pull request.
