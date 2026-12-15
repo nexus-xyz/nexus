@@ -21,6 +21,7 @@ mod assistant_title;
 mod backdrop;
 mod backdrop_live;
 mod blocked_models;
+mod bulk_delete;
 mod chat_attachments;
 mod chat_choices;
 mod chat_column;
@@ -40,6 +41,7 @@ mod cloud_default;
 #[path = "cloud_default_view_tests.rs"]
 mod cloud_default_view_tests;
 mod cloud_memory;
+mod cloud_questions;
 #[cfg(test)]
 #[path = "cloud_stale_tests.rs"]
 mod cloud_stale_tests;
@@ -121,6 +123,7 @@ pub(crate) mod browser_detach;
 mod code_session;
 #[cfg(test)]
 mod code_start_tests;
+mod code_stop;
 mod code_title;
 mod code_view;
 pub(crate) mod commands_detach;
@@ -224,6 +227,7 @@ mod artifact_switcher;
 mod dispatch;
 #[cfg(test)]
 mod dispatch_tests;
+pub(crate) mod folder_setup_run;
 mod notice_host;
 mod open_chat;
 mod opencode_rows;
@@ -260,6 +264,8 @@ mod picker_navigation;
 mod place_links;
 mod plans_off;
 mod project_clone_here;
+mod project_clone_here_folder;
+mod project_clone_here_setup;
 #[cfg(test)]
 mod project_clone_here_tests;
 mod project_delete;
@@ -276,9 +282,11 @@ mod pull_card;
 mod pull_stack;
 mod pull_view;
 mod read_only;
+mod resources_host;
 use nexus_desktop_sessions::repo_groups;
 mod review_pick;
 use crate::ui::row_exit;
+mod pull_rollup;
 mod runs;
 mod search;
 mod secret_card;
@@ -288,6 +296,7 @@ mod server_folder;
 mod session_export;
 pub(crate) mod session_keys;
 mod session_menu;
+mod session_menu_offer;
 pub(crate) use session_menu::pull_color;
 #[cfg(test)]
 mod browser_origin_tests;
@@ -305,6 +314,7 @@ use nexus_desktop_sessions::queue_hold;
 mod queued_edit;
 const REQUIRES_SIGN_IN: &str = "Requires sign-in";
 mod action_card;
+mod card_input;
 mod chat_voice;
 mod restart_prompt;
 mod revoked_notice;
@@ -347,6 +357,7 @@ mod side_chat_status;
 mod side_pane;
 mod sidebar;
 mod sidebar_awake;
+mod sidebar_bots;
 mod sidebar_budget;
 mod sidebar_edge_cue;
 mod sidebar_filter;
@@ -491,6 +502,8 @@ enum Place {
     Page(crate::pages::PageId),
     /// A Code session's pull request page, by the session's id.
     Pull(String),
+    /// What sessions hold on this computer (More › Resources).
+    Resources,
 }
 
 /// Resources retained from the primary window; no Workspace or window-bound entities.
@@ -565,6 +578,10 @@ enum View {
     Page(crate::pages::PageId),
     /// A Code session's pull request page (`pull_view.rs`).
     Pull(Entity<crate::pages::pull_request::PullRequestPage>),
+    /// What sessions hold on this computer (`nexus-desktop-resources`). It owns its sampler: leaving it stops sampling.
+    Resources(Entity<nexus_desktop_resources::page::ResourcesPage>),
+    /// A bot's page, from its sidebar row (`NEXUS_UI_BOTS`).
+    Bot(Entity<crate::pages::bots::BotPage>),
 }
 
 /// The same resolver used by settings navigation also determines account links' action labels.
@@ -872,7 +889,7 @@ impl Workspace {
         let library_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search titles and people"));
         let projects_mode = cx.new(|_| crate::models::projects_mode::ProjectsMode::default());
         let org = cx.new(|_| org_scope::OrgScope::default());
-        // The organization's bots, only behind their switch (`models/bots.rs`).
+        // The organization's bots, only with `NEXUS_UI_BOTS` on (`models/bots.rs`); `sync_bots` decides per sign-in.
         let bots = crate::services::config::bots_enabled().then(|| cx.new(|_| crate::models::bots::Bots::default()));
         let composer = composer::ComposerFrame::new(
             &cx.entity(),
@@ -934,6 +951,7 @@ impl Workspace {
                     this.activated(cx);
                 }
                 if !window.is_window_active() {
+                    this.code_state.card_input.blur();
                     this.dismiss_cite(cx);
                 }
                 // What the person looks at, so its session is not notified (`seen.rs`).
@@ -1007,7 +1025,13 @@ impl Workspace {
         let this = cx.entity().downgrade();
         subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
             nexus_desktop_core::signals::input(&usage::window_key(window));
-            let _ = this.update(cx, |this, cx| this.on_keystroke(&event.keystroke, window, cx));
+            let _ = this.update(cx, |this, cx| {
+                // A binding can consume the press before the workspace receives key-down.
+                if this.window_handle.window_id() == window.window_handle().window_id() {
+                    this.code_state.card_input.press(&event.keystroke);
+                }
+                this.on_keystroke(&event.keystroke, window, cx);
+            });
         }));
         let events_task = Self::listen(events, window, cx);
         // A later launch, with or without prompt links (`links.rs`).
@@ -1246,7 +1270,7 @@ impl Workspace {
             code: None,
             code_list: Default::default(),
             projects: Vec::new(),
-            code_state: code_session::CodeSessionState::new(code_transcript),
+            code_state: code_session::CodeSessionState::new(code_transcript, window),
             peek: session_peek::Peek::default(),
             new_session_unsettled: false,
             runner: None,
@@ -2341,7 +2365,7 @@ impl Workspace {
             .map(Into::into)
             .unwrap_or_else(|| "Code session".into());
         self.open_chat.edit_head(cx, |head| head.set_title(title));
-        let view = View::Code(CodeView::new(id.to_string(), window, cx));
+        let view = View::Code(crate::workspace::code_view::new_code_view(id.to_string(), window, cx));
         self.set_view(view, cx);
         self.load_diff_comments(cx);
         self.sync_draft(window, cx);
@@ -2496,6 +2520,9 @@ impl Workspace {
             return;
         }
         if self.project_dialog_key(keystroke, window, cx) {
+            return;
+        }
+        if self.new_bot_key(keystroke, cx) {
             return;
         }
         if self.new_project_key(keystroke, window, cx) || self.import_sheet_key(keystroke, window, cx) {
@@ -3119,6 +3146,7 @@ impl Render for Workspace {
         let _timed = crate::measure::renders::workspace();
         // GPUI draws the Workspace on every frame where anything in the window changed. What it derives from its own
         // state is brought up to date only when that state or the window changed (`render_sync.rs`).
+        self.code_state.card_input.begin_draw(window);
         let due = self.render_sync.due(window.is_refreshing());
         if due {
             crate::measure::renders::workspace_synced();
@@ -3202,6 +3230,7 @@ impl Render for Workspace {
             self.render_bottom_panel(palette, window, cx)
         };
         let bottom_maximized = self.bottom_maximized();
+        let mut shows_center = false;
         let body = match self.auth {
             // First-run onboarding, in place of the workspace (`onboarding.rs`).
             Auth::SignedIn if onboarding => self.render_onboarding(palette, window, cx),
@@ -3223,6 +3252,7 @@ impl Render for Workspace {
                 ))
                 .into_any_element(),
             Auth::SignedIn | Auth::Local => {
+                shows_center = self.panes.is_some() && !(bottom_maximized && bottom.is_some());
                 let landing = self.onboarding.landing();
                 // The main area is a cached view (`pane.rs`): a page's frame does not lay it out again. After
                 // onboarding it rises in once, as the sidebar opens (`onboarding.rs`).
@@ -3263,6 +3293,9 @@ impl Render for Workspace {
             Auth::Restoring => self.render_startup_shell(palette),
             _ => self.render_signed_out(palette, cx),
         };
+        if !shows_center {
+            self.hide_cards();
+        }
         v_flex()
             .id("workspace")
             .key_context("Workspace")
@@ -3292,6 +3325,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_side_tool_6))
             .on_action(cx.listener(Self::on_side_tool_7))
             .map(|root| self.session_key_actions(root, cx))
+            .capture_key_up(cx.listener(|this, event, _, _| this.code_state.card_input.release(event)))
             .on_key_down(cx.listener(Self::on_command_key))
             .on_action(cx.listener(|this, _: &GoBack, window, cx| {
                 // Right after a switch with the Assistant open, ⌘[ switches back.
@@ -3397,6 +3431,7 @@ impl Render for Workspace {
             .child(self.prompts.usage_prompt.clone())
             .children(self.render_link_menu())
             .children(self.render_feedback())
+            .children(self.render_new_bot())
             .children(self.render_project_dialog())
             .children(self.groups.new_project.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.groups.import_sheet.as_ref().map(|(sheet, _)| sheet.clone()))
@@ -3431,8 +3466,6 @@ impl Workspace {
         if let Some(page) = self.render_project_page(cx) {
             return page;
         }
-        self.follow_session_start(window, cx);
-        self.follow_action_request(window, cx);
         self.refresh_code_find(cx);
         self.refresh_code_jump(cx);
         if matches!(self.view, View::NewCode | View::Code(_))
@@ -3479,6 +3512,8 @@ impl Workspace {
             }
             View::Models => self.render_models(palette, cx).into_any_element(),
             View::Pull(page) => div().size_full().child(page.clone()).into_any_element(),
+            View::Resources(page) => div().size_full().child(page.clone()).into_any_element(),
+            View::Bot(page) => div().size_full().child(page.clone()).into_any_element(),
             View::Page(_) => match &self.native_page {
                 // The Assistant's views, under the strip that moves between them; the thread without it (`assistant.rs`).
                 Some((id, view)) if self.assistant_strip(*id) => self.render_assistant(*id, view.clone(), palette, cx),

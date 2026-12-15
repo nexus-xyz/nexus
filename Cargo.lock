@@ -5766,15 +5766,18 @@ dependencies = [
 name = "nexus-desktop-code-view"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "gpui-kit",
  "gpui-pre",
  "log",
+ "nexus-desktop-agents",
  "nexus-desktop-command-tray",
  "nexus-desktop-composer",
  "nexus-desktop-mcp",
  "nexus-desktop-models",
  "nexus-desktop-services",
  "nexus-desktop-sessions",
+ "nexus-desktop-setup",
  "nexus-desktop-ui",
  "nexus-workbench",
  "regex",
@@ -5903,6 +5906,7 @@ dependencies = [
  "nexus-desktop-new-session",
  "nexus-desktop-pages",
  "nexus-desktop-record",
+ "nexus-desktop-resources",
  "nexus-desktop-rich-text",
  "nexus-desktop-services",
  "nexus-desktop-sessions",
@@ -6025,6 +6029,7 @@ dependencies = [
  "futures",
  "gpui-kit",
  "gpui-pre",
+ "iana-time-zone",
  "libc",
  "log",
  "nexus-agent-memory",
@@ -6078,6 +6083,20 @@ dependencies = [
  "png 0.18.1",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "nexus-desktop-resources"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "gpui-kit",
+ "gpui-pre",
+ "log",
+ "nexus-desktop-services",
+ "nexus-desktop-ui",
+ "nexus-resources",
+ "nexus-workbench",
 ]
 
 [[package]]
@@ -6438,8 +6457,11 @@ dependencies = [
 name = "nexus-importers"
 version = "0.1.0"
 dependencies = [
+ "percent-encoding",
+ "serde",
  "serde_json",
  "toml 1.1.8+spec-1.1.0",
+ "url",
 ]
 
 [[package]]
@@ -6472,6 +6494,7 @@ dependencies = [
  "nexus-agents",
  "nexus-credentials",
  "nexus-providers",
+ "nix 0.31.3",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -6538,6 +6561,7 @@ dependencies = [
 name = "nexus-resources"
 version = "0.1.0"
 dependencies = [
+ "nix 0.31.3",
  "serde",
  "serde_json",
 ]
@@ -6563,6 +6587,7 @@ dependencies = [
  "nexus-local-agents",
  "nexus-process-tree",
  "nexus-providers",
+ "nexus-resources",
  "nix 0.31.3",
  "portable-pty",
  "reqwest",
@@ -6570,6 +6595,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "tempfile",
  "tokio",
  "toml 1.1.8+spec-1.1.0",
  "url",

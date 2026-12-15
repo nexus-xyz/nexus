@@ -1697,6 +1697,7 @@ fn check_plan_login(agent: Agent, login: Option<Login>) -> std::result::Result<O
                 installed: true,
                 path: None,
                 version: None,
+                installation: None,
                 login: Some(login),
                 plan: None,
             };

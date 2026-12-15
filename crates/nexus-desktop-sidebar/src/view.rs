@@ -27,6 +27,10 @@ pub enum SidebarEvent {
     OpenInbox,
     /// The Artifacts row.
     OpenLibrary,
+    /// A bot's row (the app's `sidebar_bots.rs`), by the bot's id.
+    OpenBot(String),
+    /// The Bots group's "+", or its "Make a bot" row: the New bot dialog.
+    NewBot,
     /// A chat's row.
     OpenChat(SessionSummary),
     /// The pointer rests on a chat's row: read the chat ahead.
@@ -48,6 +52,8 @@ pub enum SidebarEvent {
     ProjectHeadClicked,
     /// More's New section: a section under all the others, its name to type (`more.rs`).
     NewSection,
+    /// More's Resources: the page of what sessions hold on this computer.
+    OpenResources,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}

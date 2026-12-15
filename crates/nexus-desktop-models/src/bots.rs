@@ -1,15 +1,18 @@
 //! The bots of the organization a window shows: the list, each bot's runs and memory, and the New bot form's send.
 //! State with no view. The sidebar and the bot page read it; they never call Gateway for bots themselves.
 //!
-//! The app makes one [`Bots`] per window only while the bots switch is on (`config::bots_enabled`,
-//! `NEXUS_DESKTOP_BOTS=on`), and follows the window's organization scope with it: [`Bots::enter`] on an account read,
-//! [`Bots::leave`] on every way out. With the switch off there is no model and nothing reads bots.
+//! The app makes one [`Bots`] per window only while the bots UI is on (`config::bots_enabled`, `NEXUS_UI_BOTS`), and
+//! follows the window's account with it: [`Bots::enter`] on an account read that has bots on
+//! ([`shown`](super::bots_rows::shown)), [`Bots::leave`] on one that has them off and on every way out. With the flag
+//! off there is no model and nothing reads bots.
 //!
 //! For the screens:
 //!
 //! - Sidebar: [`Bots::sidebar`] (Nexus pinned, the other bots by name), [`Bots::status`] for each row's dot.
 //! - Bot page, Overview: [`Bots::bot`], [`Bots::status`], [`Bots::runs`] after [`Bots::load_runs`];
 //!   [`Bots::set_paused`] for Pause and Resume.
+//! - Bot page, Chat: [`Bots::chat`] after [`Bots::open_chat`]; [`Bots::send`] and [`Bots::sending`] for the box
+//!   (`bots_chat.rs`).
 //! - Bot page, memory timeline: [`Bots::memory`] after [`Bots::load_memory`].
 //! - New bot form: the view keeps a [`NewBot`](super::bots_rows::NewBot) draft and calls [`Bots::create`].
 //!   While it sends, [`Bots::creating`] is [`WriteState::Sending`]. It ends with [`BotsEvent::Created`] or
@@ -24,11 +27,16 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::{Context, EventEmitter, Task};
+use nexus_client::bot_triggers::{self, BotTriggerRequest};
 use nexus_client::bots::{self, Bot, BotMemoryItem, BotRun};
 use nexus_desktop_services::gateway_call::{DetailedRequest, Verb};
 use serde_json::Value;
 
 use super::bots_rows::{NewBot, NewBotError, Sidebar, Status, sidebar, status};
+
+#[path = "bots_chat.rs"]
+pub mod chat;
+pub use chat::Chat;
 
 /// The Gateway calls the bots model makes, for the account it reads. Paths come from `nexus_client::bots`. The
 /// window's account Gateway answers them; tests use a fake.
@@ -101,6 +109,8 @@ pub enum BotsEvent {
     Created(String),
     /// Bot `id` was paused or resumed, or the change failed ([`Bots::toggling`]).
     Updated(String),
+    /// Bot `id`'s chat was read, or a message to it was sent or failed ([`Bots::chat`], [`Bots::sending`]).
+    Chat(String),
 }
 
 /// What a running call is for. A new call for the same thing replaces the old one, which stops.
@@ -111,6 +121,11 @@ enum Call {
     Memory(String),
     Create,
     Toggle(String),
+    Save(String),
+    Chat(String),
+    Send(String),
+    /// The wait before a live chat is read again.
+    Follow(String),
 }
 
 /// One window's bots for one organization.
@@ -123,6 +138,9 @@ pub struct Bots {
     memory: HashMap<String, Load<Vec<BotMemoryItem>>>,
     creating: WriteState,
     toggling: HashMap<String, WriteState>,
+    saving: HashMap<String, WriteState>,
+    chats: HashMap<String, Load<Chat>>,
+    sending: HashMap<String, WriteState>,
     calls: HashMap<Call, Task<()>>,
 }
 
@@ -210,6 +228,11 @@ impl Bots {
         self.list.start();
         self.call(Call::List, request, cx, |this, answer, cx| {
             this.list.finish(answer.map(|value| bots::read_list(&value)));
+            // The sidebar's rows show each bot's state, which its newest run tells: read those runs.
+            let shown: Vec<String> = this.sidebar().shown().0.iter().map(|bot| bot.id.clone()).collect();
+            for id in shown {
+                this.load_runs(&id, cx);
+            }
             cx.emit(BotsEvent::Listed);
         });
         cx.notify();
@@ -265,12 +288,14 @@ impl Bots {
         let body = serde_json::to_value(&request).ok();
         let call = gateway.write_keyed(Verb::Post, bots::BOTS.into(), body, uuid::Uuid::new_v4().to_string());
         self.creating = WriteState::Sending;
-        self.call(Call::Create, call, cx, |this, answer, cx| {
+        let triggers = draft.triggers.clone();
+        self.call(Call::Create, call, cx, move |this, answer, cx| {
             match answer.map(|value| bots::read_bot(&value)) {
                 Ok(Some(bot)) => {
                     this.creating = WriteState::Idle;
                     let id = bot.id.clone();
                     this.put(bot);
+                    this.add_triggers(&id, triggers, cx);
                     cx.emit(BotsEvent::Created(id));
                 }
                 Ok(None) => this.creating = WriteState::Failed("Nexus answered with no bot. Try again.".into()),
@@ -303,6 +328,50 @@ impl Bots {
             cx.emit(BotsEvent::Updated(key));
         });
         cx.notify();
+    }
+
+    /// Bot `id`'s last settings write: its triggers after New bot, and later edits ([`WriteState::Failed`] has the
+    /// line its page shows).
+    pub fn saving(&self, id: &str) -> &WriteState {
+        self.saving.get(id).unwrap_or(&WriteState::Idle)
+    }
+
+    /// Save `triggers` on bot `id`, one call each, in order. The first that fails stops the rest and says which.
+    fn add_triggers(&mut self, id: &str, triggers: Vec<BotTriggerRequest>, cx: &mut Context<Self>) {
+        let Some(gateway) = self.gateway.clone() else {
+            return;
+        };
+        if triggers.is_empty() {
+            return;
+        }
+        let key = id.to_string();
+        let path = bot_triggers::triggers(id);
+        self.saving.insert(key.clone(), WriteState::Sending);
+        let org = self.org.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let mut state = WriteState::Idle;
+            for trigger in triggers {
+                let body = serde_json::to_value(&trigger).ok();
+                let sent = gateway
+                    .write_keyed(Verb::Post, path.clone(), body, uuid::Uuid::new_v4().to_string())
+                    .await;
+                if let Err(error) = sent {
+                    state = WriteState::Failed(format!(
+                        "The bot was made, but a trigger was not saved: {error}. Add it again from Overview."
+                    ));
+                    break;
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                if this.org != org {
+                    return;
+                }
+                this.saving.insert(key.clone(), state);
+                cx.emit(BotsEvent::Updated(key));
+                cx.notify();
+            });
+        });
+        self.calls.insert(Call::Save(id.to_string()), task);
     }
 
     /// Put `bot` in the list in place of the one with its id, or add it. No list read yet makes a list of it.

@@ -222,7 +222,7 @@ impl Machine for SlowDiscovery {
                 #[cfg(feature = "grok")]
                 SessionAgent::Grok => Some(one_model("grok-model")),
                 SessionAgent::Claude => Some(one_model("claude-model")),
-                SessionAgent::Nexus => None,
+                SessionAgent::Nexus | SessionAgent::Acp => None,
             }
         })
     }
@@ -502,19 +502,21 @@ async fn a_sessions_files_are_read_and_searched_inside_its_folder_only() {
 async fn a_session_that_never_starts_leaves_no_attachments_folder() {
     let s = setup("files-failed");
     let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
-    // Files are saved before the arguments are checked: an unknown agent fails after them.
-    let created = s
-        .api
-        .call(
-            "wb_thread_create_files",
-            json!({
-                "projectId": project["id"], "agent": "nope", "model": null, "permissionMode": "default",
-                "effort": null, "via": "nexus", "text": "Read this", "images": [], "worktree": null,
-                "files": [{ "name": "notes.txt", "data": "aGk=" }]
-            }),
-        )
-        .await;
-    assert!(created.is_err());
+    let args = json!({
+        "projectId": project["id"], "agent": "nope", "model": null, "permissionMode": "default",
+        "effort": null, "via": "nexus", "text": "Read this", "images": [], "worktree": null,
+        "files": [{ "name": "notes.txt", "data": "aGk=" }]
+    });
+    assert!(s.api.call("wb_thread_create_files", args.clone()).await.is_err());
+    let mut custom = args.clone();
+    custom["agent"] = json!("acp");
+    let mut builtin_with_profile = args;
+    builtin_with_profile["agent"] = json!("claude");
+    builtin_with_profile["profileId"] = json!(nexus_workbench::acp_profile::ProfileId::generate().to_string());
+    for request in [custom, builtin_with_profile] {
+        let refused = s.api.call("wb_thread_create_files", request).await;
+        assert_eq!(refused.err().as_deref(), Some(nexus_workbench::local_acp::LOCAL_ONLY));
+    }
     let root = s.root.join("home/.nexus/attachments");
     assert_eq!(std::fs::read_dir(&root).map(Iterator::count).unwrap_or_default(), 0);
     s.api.workbench().shutdown().await;
@@ -1278,6 +1280,10 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ),
         ("wb_app_action", json!({ "client": "test", "id": "session.list" })),
         ("wb_project_setup_set", json!({ "projectId": p, "script": null })),
+        (
+            "wb_folder_setup_run_set",
+            json!({ "folder": "/srv/shop", "run": { "atMs": 1, "status": "done", "exitCode": 0, "log": "" } }),
+        ),
         ("wb_project_scripts", json!({ "projectId": p })),
         (
             "wb_project_scripts_set",
@@ -1368,6 +1374,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ("wb_worktree_remove", json!({ "threadId": t })),
         ("wb_worktrees", json!({})),
         ("wb_worktree_remove_orphan", json!({ "path": "/nowhere" })),
+        ("wb_worktree_clear_output", json!({ "path": "/nowhere" })),
         (
             "wb_worktree_cleanup",
             json!({ "rules": { "merged": false, "archived": true, "idleDays": 14 } }),
@@ -1412,6 +1419,8 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ("wb_task_stop", json!({ "threadId": t, "taskId": "a1" })),
         ("wb_task_background", json!({ "threadId": t, "toolUseId": "toolu_1" })),
         ("wb_task_output", json!({ "threadId": t, "taskId": "b1" })),
+        ("wb_process_stop", json!({ "threadId": t, "pid": 1 })),
+        ("wb_idle_holds", json!({})),
         ("wb_connection", json!({ "threadId": t })),
         ("wb_compact", json!({ "threadId": t, "instructions": null })),
         ("wb_stop", json!({ "threadId": t })),
@@ -1501,10 +1510,10 @@ impl nexus_workbench::cloud_setup::TokenSource for Withdrawn {
     }
 }
 
-/// Try again after `.agents/setup` failed, with its clone kept, runs on that clone without asking Gateway for a token:
+/// Try again after the setup script failed, with its clone kept, runs on that clone without asking Gateway for a token:
 /// after the grant's hour Gateway refuses one, and the setup must not go `withdrawn` and leave the app a taken folder.
 #[tokio::test]
-async fn try_again_after_a_failed_agents_setup_needs_no_token() {
+async fn try_again_after_a_failed_setup_script_needs_no_token() {
     let s = setup("cloud-setup-retry");
     let clone = s.machine.home.join("web");
     std::fs::create_dir_all(&clone).unwrap_or_else(|e| panic!("{e}"));
@@ -1516,7 +1525,7 @@ async fn try_again_after_a_failed_agents_setup_needs_no_token() {
     assert!(init, "git init");
     let file = s.root.join("host/setup.json");
     std::fs::create_dir_all(s.root.join("host")).unwrap_or_else(|e| panic!("{e}"));
-    let saved = json!({ "repo": "acme/web", "state": "failed", "path": clone, "reason": ".agents/setup failed", "cloned": true });
+    let saved = json!({ "repo": "acme/web", "state": "failed", "path": clone, "reason": "The project's setup script failed", "cloned": true });
     std::fs::write(&file, saved.to_string()).unwrap_or_else(|e| panic!("{e}"));
     let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     s.api

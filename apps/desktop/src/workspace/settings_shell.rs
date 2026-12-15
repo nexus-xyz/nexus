@@ -25,7 +25,7 @@ use gpui_kit::*;
 
 use super::overlay::OverlaySlot;
 use super::settings_registry::{Dest, NavItem, Part, Visibility, layout, nav_items};
-use super::settings_results::{NARROW_WIDTH, page_title, settings_gutter};
+use super::settings_results::{NARROW_WIDTH, SETTINGS_TOP, page_title, settings_gutter};
 use super::settings_search::{Hit, search};
 use super::settings_view::SettingsSection;
 use super::{Place, View, Workspace, glyph, settings_registry};
@@ -951,6 +951,7 @@ impl Workspace {
                         cx.notify();
                     }))
                     .px(settings_gutter(narrow))
+                    .pt(px(SETTINGS_TOP))
                     .pb(px(64.))
                     .child(
                         v_flex()
@@ -1361,8 +1362,9 @@ impl Workspace {
                     .into();
                 let initials = super::initials(&name);
                 // Nexus's own organization wears the app's icon, never a redrawn mark. It is
-                // matched by the tenant slug: a customer organization may be named "Nexus" too.
-                let is_nexus = account.is_some_and(|account| account.org == "nexus-xyz");
+                // matched by the tenant slug: a customer organization may be named "Nexus" too. The slug is
+                // `nexus`, or `nexus-xyz` before the rename; both are reserved, so no one else holds them.
+                let is_nexus = account.is_some_and(|account| matches!(account.org.as_str(), "nexus" | "nexus-xyz"));
                 let lead = match account.and_then(|account| account.org_logo.clone()) {
                     // On a white tile, like the account row: a logo made for a white ground stays visible. The
                     // initials show while it loads and when it fails to load.
