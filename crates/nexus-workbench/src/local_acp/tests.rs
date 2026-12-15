@@ -223,11 +223,11 @@ mod unix {
         })?;
         assert_eq!(
             history.events(run1.id())?[0].body,
-            CustomEventBody::Event(text("first only"))
+            CustomEventBody::Event(Box::new(text("first only")))
         );
         assert_eq!(
             history.events(run2.id())?[0].body,
-            CustomEventBody::Event(text("second only"))
+            CustomEventBody::Event(Box::new(text("second only")))
         );
 
         assert!(history.claim_resume(run1.id(), &mut fixture.registry, false).is_err());
@@ -321,7 +321,10 @@ mod unix {
                 .append(&streaming, 3, &text("abandoned run"), ThreadStatus::Idle)
                 .is_err()
         );
-        assert_eq!(history.events(approval.id())?[0].body, CustomEventBody::Event(ask));
+        assert_eq!(
+            history.events(approval.id())?[0].body,
+            CustomEventBody::Event(Box::new(ask))
+        );
         assert_eq!(
             history
                 .claim_resume(approval.id(), &mut fixture.registry, true)?
@@ -376,9 +379,9 @@ mod unix {
         assert_eq!(
             bodies,
             [
-                CustomEventBody::Event(text("before")),
+                CustomEventBody::Event(Box::new(text("before"))),
                 CustomEventBody::Gap,
-                CustomEventBody::Event(text("after"))
+                CustomEventBody::Event(Box::new(text("after")))
             ]
         );
         let persisted: String = db
@@ -482,9 +485,9 @@ mod unix {
             events.iter().map(|event| (event.seq, event.at)).collect::<Vec<_>>(),
             [(Some(1), Some(1)), (Some(2), None), (Some(3), Some(3))]
         );
-        assert_eq!(events[0].body, CustomEventBody::Event(text("first")));
+        assert_eq!(events[0].body, CustomEventBody::Event(Box::new(text("first"))));
         assert_eq!(events[1].body, CustomEventBody::Missing { through: 2 });
-        assert_eq!(events[2].body, CustomEventBody::Event(text("third")));
+        assert_eq!(events[2].body, CustomEventBody::Event(Box::new(text("third"))));
         assert!(
             history
                 .claim_resume(run.id(), &mut fixture.registry, true)
@@ -499,7 +502,7 @@ mod unix {
         assert_eq!(events.len(), 2);
         assert_eq!((events[0].seq, events[0].at), (Some(1), None));
         assert_eq!(events[0].body, CustomEventBody::Missing { through: 2 });
-        assert_eq!(events[1].body, CustomEventBody::Event(text("third")));
+        assert_eq!(events[1].body, CustomEventBody::Event(Box::new(text("third"))));
         assert!(
             history
                 .claim_resume(run.id(), &mut fixture.registry, true)
@@ -746,9 +749,9 @@ mod unix {
         .map_err(crate::store::sql)?;
         let events = history.events(run.id())?;
         assert_eq!(events.len(), 4);
-        assert_eq!(events[0].body, CustomEventBody::Event(text("first")));
+        assert_eq!(events[0].body, CustomEventBody::Event(Box::new(text("first"))));
         assert_eq!(events[1].body, CustomEventBody::Missing { through: 2 });
-        assert_eq!(events[2].body, CustomEventBody::Event(text("third")));
+        assert_eq!(events[2].body, CustomEventBody::Event(Box::new(text("third"))));
         assert_eq!((events[2].seq, events[2].at), (Some(3), None));
         assert_eq!(events[3].body, CustomEventBody::Gap);
         assert_eq!(events[3].seq, None);

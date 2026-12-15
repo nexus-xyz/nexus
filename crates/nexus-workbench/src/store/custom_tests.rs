@@ -63,7 +63,7 @@ fn unchanged(store: &Store, row: &FixtureThread) -> Result<()> {
     let events = store.custom_events(&row.scope, &row.id)?;
     assert_eq!(events.len(), 1);
     assert_eq!((events[0].seq, events[0].at), (Some(1), Some(1)));
-    assert_eq!(events[0].body, CustomEventBody::Event(text(&row.title)));
+    assert_eq!(events[0].body, CustomEventBody::Event(Box::new(text(&row.title))));
     Ok(())
 }
 

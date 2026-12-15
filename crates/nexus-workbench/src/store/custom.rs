@@ -147,7 +147,7 @@ fn thread(row: &Row<'_>) -> rusqlite::Result<CustomThread> {
 
 #[derive(Debug, PartialEq)]
 pub enum CustomEventBody {
-    Event(WbEvent),
+    Event(Box<WbEvent>),
     /// The original event remains stored at this sequence number.
     Gap,
     /// Absent events from this entry's sequence through the last missing sequence, inclusive.
@@ -462,7 +462,7 @@ fn push_custom_event(events: &mut Vec<CustomEvent>, previous: &mut i64, row: &Ro
         });
     }
     let body = match row.get_ref(2).map_err(sql)? {
-        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => match serde_json::from_slice(bytes) {
+        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => match serde_json::from_slice::<Box<WbEvent>>(bytes) {
             Ok(event) if supported_event(&event) => CustomEventBody::Event(event),
             _ => CustomEventBody::Gap,
         },
