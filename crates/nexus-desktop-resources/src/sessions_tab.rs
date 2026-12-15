@@ -127,11 +127,14 @@ impl ResourcesPage {
         self.ensure_find(window, cx);
         let (lines, figures) = self.session_lines(cx);
         let counts = session_list::counts(&lines);
-        let listed: Vec<&str> = lines.iter().map(|line| line.row.id.as_str()).collect();
-        self.sessions_ui.selection.keep_only(&listed);
         let ui = &self.sessions_ui;
         let shown = session_list::shown(lines, ui.filter, &ui.find_text, ui.sort);
         self.sessions_ui.shown = shown.iter().map(|line| line.row.id.clone()).collect();
+        // Prune against the shown rows, not every listed one: a row the filter or find hides drops out of the pick,
+        // so the bar's count and its Stop and Archive cover only rows the person sees.
+        let ui = &mut self.sessions_ui;
+        let visible: Vec<&str> = ui.shown.iter().map(String::as_str).collect();
+        ui.selection.keep_only(&visible);
         let cores = figures.cores.max(1);
         v_flex()
             .child(render_figures(figures, palette))

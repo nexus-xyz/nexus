@@ -7,7 +7,8 @@
 //! 2. Then requests `{ "id", "call", "args" }` (the `wb_*` commands, [`nexus_workbench::api::COMMANDS`], and
 //!    `host_status`), each answered `{ "id", "ok" }` or `{ "id", "error" }`, in the order they finish.
 //!    On a server or a cloud machine, the `wb_shell_*` calls also open and drive the person's own shells there
-//!    ([`nexus_workbench::shell_pty`]), for the person's own app only ([`Peer::is_the_person`]).
+//!    ([`nexus_workbench::shell_pty`]), for the person's own app only ([`Peer::is_the_person`]). `host_terminal`
+//!    takes the person's actions on a session's shared terminal, for the person's own app only too.
 //! 3. Pushed between them: `{ "event": "wb:event", "payload": … }` and the other `wb:*` events ([`Hub`]).
 //!
 //! Catching up after a disconnect is the client's: it reconnects (the host is subscribed before it answers the hello),
@@ -311,9 +312,9 @@ pub struct Server {
     pub shells: Option<nexus_workbench::shell_pty::Shells>,
     /// The native sessions this server runs ([`crate::session_runner`]). None: the app's own service.
     pub runners: Option<Arc<crate::session_runner::SessionRunners>>,
-    /// The host whose agents may get the app's tools: the app's own service or a person's own server
+    /// The host whose agents may get the app's tools: the app's own service, a person's own server or a cloud machine
     /// ([`crate::app_relay`]). It takes Settings' MCP servers and the app's answers only once it has them
-    /// (`app_tools()`), which a cloud machine never does. None: none (tests).
+    /// (`app_tools()`). None: none (tests).
     pub tools_host: Option<Arc<crate::gateway::HeadlessHost>>,
 }
 
@@ -321,6 +322,13 @@ impl Server {
     /// The app's tools of this host's agents, when they get them.
     fn app_tools(&self) -> Option<Arc<crate::app_relay::AppTools>> {
         self.tools_host.as_ref().and_then(|host| host.app_tools())
+    }
+
+    /// Whether this host is a cloud machine Nexus made (`cloud.json`): not a paired server, not the app's own service.
+    fn on_cloud(&self) -> bool {
+        self.provision
+            .as_ref()
+            .is_some_and(|places| places.root.join(crate::files::CLOUD).exists())
     }
 }
 
@@ -473,7 +481,7 @@ impl Server {
             },
             nexus_workbench::terminal::SERVICE_CALL => Reply {
                 id: request.id,
-                answer: match self.terminal(request.args).await {
+                answer: match self.terminal(request.args, peer).await {
                     Ok(value) => Answer::Ok(value),
                     Err(error) => Answer::Error(error),
                 },
@@ -601,10 +609,13 @@ impl Server {
     }
 
     /// `host_terminal`: the person's action on a session's shared terminal, from the app's window. Only a host whose
-    /// sessions have the shared terminal takes it: the app's own service and a person's own server. The connection
-    /// refuses it from a client Gateway relays ([`RELAYED_TERMINAL`]), so the caller passed the hello's token: the
-    /// person's app. A cloud machine refuses it too: its sessions have no shared terminal.
-    async fn terminal(&self, args: Value) -> Result<Value, String> {
+    /// sessions have the shared terminal takes it: the app's own service, a person's own server and a cloud machine.
+    /// Only the person's own app takes these actions ([`Peer::is_the_person`]), as with shells: a client that passed
+    /// the hello's token, or one Gateway relays after it checked the person.
+    async fn terminal(&self, args: Value, peer: Peer) -> Result<Value, String> {
+        if !peer.is_the_person() {
+            return Err(NOT_THE_PERSON_TERMINAL.into());
+        }
         if !self
             .api
             .workbench()
@@ -737,8 +748,9 @@ fn close(code: CloseCode, reason: &str) -> Message {
     }))
 }
 
-/// Why a relayed client's `host_terminal` is refused: Gateway relays it, so it never passed the hello's token.
-pub const RELAYED_TERMINAL: &str = "terminal_unavailable: A client Gateway relays takes no terminal actions.";
+/// Why a `host_terminal` from a client that is not the person's own app is refused.
+pub const NOT_THE_PERSON_TERMINAL: &str =
+    "terminal_unavailable: Only the person's own app takes terminal actions here.";
 
 /// A `host_terminal` call's body.
 #[derive(Debug, Deserialize)]
@@ -755,10 +767,11 @@ fn parse_terminal_call(args: Value) -> Result<TerminalCall, String> {
 }
 
 /// Why a client Gateway relays may not make `call`: Settings' MCP servers with their secrets, and the app's answers to
-/// its agents' tool calls, come only from the person's own app over SSH, whose hello carried the host's token
-///. None: it may.
-pub fn relayed_refusal(relayed: bool, call: &str) -> Option<&'static str> {
-    if !relayed {
+/// its agents' tool calls, come only from the person's own app over SSH, whose hello carried the host's token. A cloud
+/// machine (`on_cloud`) takes both through Gateway's relay, which lets only the machine's owner in; a paired server does
+/// not. None: it may.
+pub fn relayed_refusal(relayed: bool, on_cloud: bool, call: &str) -> Option<&'static str> {
+    if !relayed || on_cloud {
         return None;
     }
     match call {
@@ -952,6 +965,7 @@ pub async fn serve_socket<S>(
     }
     let (replies, mut answered) = mpsc::unbounded_channel::<Reply>();
     let relayed = peer == Peer::Relayed;
+    let on_cloud = server.on_cloud();
     let ping = nexus_remote::relay::PING;
     let mut pings = tokio::time::interval_at(tokio::time::Instant::now() + ping, ping);
     let silence = tokio::time::sleep(nexus_remote::relay::SILENCE);
@@ -976,21 +990,14 @@ pub async fn serve_socket<S>(
                 Some(Ok(Message::Text(body))) => match serde_json::from_str::<Request>(body.as_str()) {
                     // What only the person's own app may hand the host comes only from a client that passed the
                     // hello's token.
-                    Ok(request) if relayed_refusal(relayed, &request.call).is_some() => {
-                        let refusal = relayed_refusal(relayed, &request.call).unwrap_or_default();
+                    Ok(request) if relayed_refusal(relayed, on_cloud, &request.call).is_some() => {
+                        let refusal = relayed_refusal(relayed, on_cloud, &request.call).unwrap_or_default();
                         let _ = replies.send(Reply {
                             id: request.id,
                             answer: Answer::Error(refusal.into()),
                         });
                     }
                     // Each call runs on its own: a long one (starting a session) does not hold up the others.
-                    // The person's terminal actions come only from a client that passed the hello's token.
-                    Ok(request) if relayed && request.call == nexus_workbench::terminal::SERVICE_CALL => {
-                        let _ = replies.send(Reply {
-                            id: request.id,
-                            answer: Answer::Error(RELAYED_TERMINAL.into()),
-                        });
-                    }
                     Ok(request) => {
                         let (server, replies) = (server.clone(), replies.clone());
                         tokio::spawn(async move {
