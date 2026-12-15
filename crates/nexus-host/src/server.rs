@@ -322,7 +322,7 @@ pub struct Server {
 
 impl Server {
     /// The app's tools of this host's agents, when they get them.
-    fn app_tools(&self) -> Option<Arc<crate::app_relay::AppTools>> {
+    pub(crate) fn app_tools(&self) -> Option<Arc<crate::app_relay::AppTools>> {
         self.tools_host.as_ref().and_then(|host| host.app_tools())
     }
 

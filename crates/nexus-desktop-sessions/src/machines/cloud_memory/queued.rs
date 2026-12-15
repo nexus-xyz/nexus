@@ -6,6 +6,7 @@
 //! The changes of another organization's machine wait. So does every change from the first one that could not be
 //! judged: they keep their order for the next connect. The log names a change by its id, never by its words.
 
+use std::future::Future;
 use std::path::Path;
 
 use nexus_agent_memory::{Applied, QueuedChange, Store};
@@ -26,11 +27,15 @@ struct Waiting {
 
 /// Takes the changes of a machine of organization `scope` until none waits: `call` is `host_memory_changes`, and
 /// `apply` writes one change here. Answers the ids of the changes that were left out, and why.
-async fn take(
+async fn take<Answer, Written>(
     scope: &str,
-    call: impl AsyncFn(Value) -> Result<Value, String>,
-    apply: impl AsyncFn(QueuedChange) -> Result<Applied, String>,
-) -> Result<Vec<String>, String> {
+    call: impl Fn(Value) -> Answer,
+    apply: impl Fn(QueuedChange) -> Written,
+) -> Result<Vec<String>, String>
+where
+    Answer: Future<Output = Result<Value, String>>,
+    Written: Future<Output = Result<Applied, String>>,
+{
     let (mut done, mut left_out) = (None, Vec::new());
     loop {
         let answer = call(json!({ "done": done })).await?;
@@ -58,10 +63,11 @@ impl Machines {
         let Some(tools) = self.server_tools.lock().ok().and_then(|held| held.tools()) else {
             return;
         };
+        let data = tools.data.as_path();
         let taken = take(
             &(tools.scope)(),
-            async |args| self.caller(machine)?.call(MEMORY_CHANGES_CALL, args).await,
-            async |change| self.apply_here(machine, &tools.data, change).await,
+            |args| async move { self.caller(machine)?.call(MEMORY_CHANGES_CALL, args).await },
+            |change| self.apply_here(machine, data, change),
         )
         .await;
         match taken {
@@ -96,6 +102,7 @@ impl Machines {
 
 #[cfg(test)]
 mod tests {
+    use std::future::{Ready, ready};
     use std::sync::Mutex;
 
     use nexus_agent_memory::{ChangeQueue, Scope, Sharing, Source};
@@ -143,20 +150,19 @@ mod tests {
             for text in ["one", "two", "three"] {
                 queue.push(remember(text)).expect("kept");
             }
-            let apply = async |change: QueuedChange| {
-                store
-                    .apply_queued(&change, None, Sharing::Shared)
-                    .map_err(|error| error.to_string())
+            let apply = |change: QueuedChange| {
+                let applied = store.apply_queued(&change, None, Sharing::Shared);
+                ready(applied.map_err(|error| error.to_string()))
             };
             let mut machine = Machine {
                 queue: queue.clone(),
                 calls: Mutex::new(0),
                 drop_at,
             };
-            let first = take("gw|acme", async |args| machine.answer(args).await, apply).await;
+            let first = take("gw|acme", |args| machine.answer(args), apply).await;
             assert_eq!(first.is_err(), drop_at.is_some());
             machine.drop_at = None;
-            let second = take("gw|acme", async |args| machine.answer(args).await, apply).await;
+            let second = take("gw|acme", |args| machine.answer(args), apply).await;
             assert_eq!(second, Ok(Vec::new()));
             assert!(queue.changes().expect("read").is_empty());
             let mut saved: Vec<String> = store
@@ -180,15 +186,15 @@ mod tests {
             drop_at: None,
         };
         machine.queue.push(remember("wait")).expect("kept");
-        let never = async |_: QueuedChange| -> Result<Applied, String> { panic!("another organization's change") };
-        let other = take("gw|other", async |args| machine.answer(args).await, never).await;
+        let never = |_: QueuedChange| -> Ready<Result<Applied, String>> { panic!("another organization's change") };
+        let other = take("gw|other", |args| machine.answer(args), never).await;
         assert!(other.is_err());
-        let broken = async |_: QueuedChange| Err("the disk is full".to_string());
-        let failed = take("gw|acme", async |args| machine.answer(args).await, broken).await;
+        let broken = |_: QueuedChange| ready(Err("the disk is full".to_string()));
+        let failed = take("gw|acme", |args| machine.answer(args), broken).await;
         assert_eq!(failed, Err("the disk is full".into()));
         assert_eq!(machine.queue.changes().expect("read").len(), 1);
         // An older host does not know the call: nothing is taken, and the connect goes on.
-        let old = take("gw|acme", async |_| Err("Unknown command".to_string()), broken).await;
+        let old = take("gw|acme", |_| ready(Err("Unknown command".to_string())), broken).await;
         assert!(old.is_err());
     }
 
@@ -209,12 +215,11 @@ mod tests {
         };
         machine.queue.push(edit.clone()).expect("kept");
         machine.queue.push(remember("Next")).expect("kept");
-        let apply = async |change: QueuedChange| {
-            store
-                .apply_queued(&change, None, Sharing::Shared)
-                .map_err(|error| error.to_string())
+        let apply = |change: QueuedChange| {
+            let applied = store.apply_queued(&change, None, Sharing::Shared);
+            ready(applied.map_err(|error| error.to_string()))
         };
-        let left_out = take("gw|acme", async |args| machine.answer(args).await, apply)
+        let left_out = take("gw|acme", |args| machine.answer(args), apply)
             .await
             .expect("taken");
         assert_eq!(left_out.len(), 1);

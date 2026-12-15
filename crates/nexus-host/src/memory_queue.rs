@@ -43,7 +43,9 @@ impl MemoryQueue {
 
     /// The queue in the host's folder, with the sessions in `sessions`.
     pub(crate) fn of_machine(paths: &Paths, sessions: nexus_workbench::store::Store) -> Self {
+        let sessions = Mutex::new(sessions);
         let session = move |thread: &str| {
+            let sessions = sessions.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let agent = sessions.thread(thread).ok()??.summary.agent.as_str().to_string();
             let folder = nexus_workbench::reader::folder(&sessions, thread).ok()?;
             Some((agent, folder.path))
