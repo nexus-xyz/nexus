@@ -64,6 +64,8 @@ image = { version = "=0.25.10", default-features = false, features = ["png", "jp
 # Codex's own config.toml, read to hand a native session's fence to the person's MCP servers (src/agent_files.rs).
 toml = { version = "=1.1.8", default-features = false, features = ["std", "parse", "serde"] }
 tempfile = "=3.27.0"
+# The ids of a cloud machine's kept note changes (src/memory_queue.rs).
+uuid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 # tests/remote.rs: a file attached in pieces is checked by its SHA-256.

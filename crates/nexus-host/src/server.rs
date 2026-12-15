@@ -480,6 +480,13 @@ impl Server {
                     Err(error) => Answer::Error(error),
                 },
             },
+            nexus_workbench::provision::MEMORY_CHANGES_CALL => Reply {
+                id: request.id,
+                answer: match self.memory_changes(request.args, peer).await {
+                    Ok(next) => Answer::Ok(next),
+                    Err(error) => Answer::Error(error),
+                },
+            },
             "host_folder" => Reply {
                 id: request.id,
                 answer: match self.folder(&request.args) {
@@ -555,10 +562,15 @@ impl Server {
             .map_err(|e| format!("Not a copy of shared notes: {e}."))?;
         let store = nexus_agent_memory::Store::new(places.root.join(crate::files::MEMORY_COPY));
         let report = json!({ "notes": copy.notes.len(), "leftOut": copy.left_out });
-        tokio::task::spawn_blocking(move || store.install_copy(&copy))
-            .await
-            .map_err(|e| format!("Keeping the notes stopped: {e}"))?
-            .map_err(|e| format!("Could not keep the notes: {e}"))?;
+        let queue = self.memory_queue();
+        tokio::task::spawn_blocking(move || match queue {
+            // With the changes the app has not taken yet, so the copy hides none of them.
+            Some(queue) => queue.install(copy),
+            None => store.install_copy(&copy),
+        })
+        .await
+        .map_err(|e| format!("Keeping the notes stopped: {e}"))?
+        .map_err(|e| format!("Could not keep the notes: {e}"))?;
         Ok(report)
     }
 
