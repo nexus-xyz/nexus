@@ -24,6 +24,7 @@ pub mod local_acp;
 pub mod local_provider;
 pub mod opencode_config;
 pub use nexus_local_agents::antigravity_models;
+pub mod antigravity_usage;
 pub mod api;
 pub mod app_actions;
 pub mod app_socket;
@@ -172,6 +173,7 @@ mod steered_notices;
 pub mod store;
 pub mod stream_snapshot;
 pub mod subagent;
+pub mod subscription_usage;
 pub mod sync;
 pub mod terminal;
 pub mod tied_spawn;
@@ -180,6 +182,7 @@ mod tool_images;
 pub mod tool_rows;
 pub mod turn_files;
 pub mod update_restart;
+pub mod usage;
 mod voice_call;
 pub mod wake;
 pub mod work_folds;
@@ -210,8 +213,8 @@ pub use crate::linked::handoff::HandOff;
 pub use crate::linked::messages::{MessageStatus, SentMessage};
 pub use crate::linked::outbox::{MessageEdit, MessageProgress};
 pub use crate::linked::results::{
-    BlockReason, Blocked, ChildInfo, Children, LimitsLeft, ResultStatus, Running, SessionResult, Wait, WaitAnswer,
-    WaitMode,
+    BlockReason, Blocked, ChildInfo, Children, LimitsLeft, ResultStatus, Running, SessionResult, SessionResultPage,
+    Wait, WaitAnswer, WaitMode,
 };
 pub use crate::linked::{Halt, Limits, Link, OrchCode, OrchError, StartChild, SubsessionAgents, Subsessions};
 use crate::plans::PlanUsage;
@@ -470,6 +473,7 @@ pub struct Launch {
     pub attribution: Option<event::SessionAttribution>,
     pub spawn: Spawn,
     pub nexus_session: Option<String>,
+    pub subscription_usage: Option<subscription_usage::Reporter>,
     /// The signed-out run's in-memory launcher ID.
     pub local_run: Option<String>,
     pub local_provider: Option<local_provider::Run>,
@@ -985,6 +989,7 @@ struct LiveState {
     /// Priced calls since the last finished turn.
     estimate: f64,
     nexus_session: Option<String>,
+    subscription_usage: Option<subscription_usage::Run>,
     local_run: Option<LocalRun>,
     initialized: bool,
     grok_memory_rules: Option<bool>,
@@ -5998,6 +6003,7 @@ impl Workbench {
                 confirmed: 0.0,
                 estimate: 0.0,
                 nexus_session: None,
+                subscription_usage: None,
                 local_run: None,
                 initialized: false,
                 grok_memory_rules: None,
@@ -6429,6 +6435,19 @@ impl Workbench {
                 .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx)
                 .await;
         }
+        let usage_run = match launch.subscription_usage.take() {
+            Some(reporter) => {
+                reporter
+                    .prepare(
+                        self,
+                        &thread_id,
+                        &launch.spawn,
+                        resumed.then_some(record.native_id.as_str()),
+                    )
+                    .await
+            }
+            None => None,
+        };
         // Claude Code's transcript, put back where it will look when it is elsewhere ([`claude_transcripts`]).
         if agent == SessionAgent::Claude {
             let place = claude_transcripts::Place::of(&launch.spawn.env, &launch.spawn.cwd);
@@ -6516,6 +6535,7 @@ impl Workbench {
             let mut state = live.state();
             state.pid = child.id();
             state.nexus_session = launch.nexus_session.clone();
+            state.subscription_usage = usage_run;
             state.connection.attribution = launch.attribution.clone().unwrap_or_default();
             state.connection.selected_account = account.clone();
 
@@ -7108,7 +7128,7 @@ impl Workbench {
                         Instant::now(),
                     )
                 };
-                self.append_from(
+                let stored = self.append_from(
                     thread_id,
                     live,
                     WbEvent::Usage {
@@ -7122,6 +7142,19 @@ impl Workbench {
                         parent,
                     },
                 )?;
+                {
+                    let mut state = live.state();
+                    let LiveState {
+                        subscription_usage,
+                        connection,
+                        ..
+                    } = &mut *state;
+                    if let (Some(run), Some(id)) = (subscription_usage, connection.native_id.as_deref())
+                        && !id.is_empty()
+                    {
+                        run.call(id, &model, usage, stored.at);
+                    }
+                }
                 // A linked tree's spend cap is checked at every call ([`linked::spend`]).
                 self.count_call(thread_id, live, &model, &usage);
                 // At most once a second: each write is a read and a write of the session and a `wb:thread` that wakes
@@ -7142,6 +7175,12 @@ impl Workbench {
                 interrupted,
                 context_window,
             } => {
+                {
+                    let state = live.state();
+                    if let (Some(run), Some(id)) = (&state.subscription_usage, state.connection.native_id.as_deref()) {
+                        run.turn_ended(id, state.connection.model.as_deref(), now_ms());
+                    }
+                }
                 let error = self.signed_out_error(thread_id, error);
                 // What the tasks did since their last row is in the log before the turn ends (in `recorded`).
                 let held = live.state().book.due(None);
@@ -7589,6 +7628,7 @@ impl Workbench {
             initialized,
             stderr,
             nexus_session,
+            subscription_usage,
             total,
             cut_short,
             spawned,
@@ -7638,6 +7678,7 @@ impl Workbench {
                 state.initialized,
                 state.stderr.trim().to_string(),
                 state.nexus_session.take(),
+                state.subscription_usage.take(),
                 state.base_cost + state.confirmed + state.estimate,
                 state.cut_short,
                 state.spawned,
@@ -7799,6 +7840,16 @@ impl Workbench {
             .and(resend.as_ref())
             .filter(|resend| resend.is_idle_result())
             .map(|resend| resend.seq());
+        // Read agy's last rows before the next run can resume this conversation.
+        if let Some(run) = subscription_usage {
+            {
+                let state = live.state();
+                if let Some(id) = state.connection.native_id.as_deref() {
+                    run.turn_ended(id, state.connection.model.as_deref(), now_ms());
+                }
+            }
+            run.finish().await;
+        }
         if self.live(thread_id).is_some_and(|current| Arc::ptr_eq(&current, live)) {
             if retry_result.is_none()
                 && let Some(seq) = failed_result

@@ -78,7 +78,7 @@ pub struct ResourcesPage {
 impl ResourcesPage {
     /// The page, sampling from now on.
     pub fn new(host: Rc<dyn ResourcesHost>, tab: Tab, cx: &mut Context<Self>) -> Self {
-        let sampling = cx.new(Sampling::new);
+        let sampling = Sampling::shared(cx);
         let disk = cx.new(|_| DiskScan::new());
         Self::with(host, tab, sampling, disk, cx)
     }
@@ -95,8 +95,11 @@ impl ResourcesPage {
         // window still reading its list would otherwise leave it empty.
         let subscriptions = vec![
             cx.subscribe(&sampling, |this, _, event: &SamplingEvent, cx| {
-                if let SamplingEvent::Failed(error) = event {
-                    this.sampling_failed = Some(error.clone());
+                match event {
+                    SamplingEvent::Failed(error) => this.sampling_failed = Some(error.clone()),
+                    // The open sheet's numbers are built once per sample, not per frame.
+                    SamplingEvent::Sampled => this.sheet_sampled(cx),
+                    _ => {}
                 }
                 this.recompute_sessions(cx);
                 cx.notify();
@@ -189,14 +192,21 @@ impl ResourcesPage {
         cx.notify();
     }
 
-    /// List the worktrees again and measure them.
+    /// List the worktrees again and measure them. A list that fails shows on the tab, with "Try again".
     pub fn rescan(&mut self, cx: &mut Context<Self>) {
         let reply = self.host.worktrees(cx);
         let roots = self.host.roots(cx);
+        self.disk.update(cx, |disk, cx| disk.listing(cx));
         self._list = Some(cx.spawn(async move |this, cx| {
-            let Ok(Ok(listed)) = reply.await else { return };
+            let listed = match reply.await {
+                Ok(listed) => listed,
+                Err(_) => Err("the app stopped listing worktrees".to_string()),
+            };
             this.update(cx, |this, cx| {
-                this.disk.update(cx, |disk, cx| disk.scan(listed, roots, cx));
+                this.disk.update(cx, |disk, cx| match listed {
+                    Ok(listed) => disk.scan(listed, roots, cx),
+                    Err(error) => disk.list_failed(error, cx),
+                });
             })
             .ok();
         }));
