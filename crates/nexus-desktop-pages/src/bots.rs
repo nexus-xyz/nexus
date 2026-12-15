@@ -9,11 +9,12 @@ use gpui_kit::*;
 use nexus_client::bot_sessions::{CardRole, RunCard};
 use nexus_client::bots::{Bot, BotOwnerKind, BotRunStatus};
 use nexus_desktop_core::chat_width::GUTTERS;
-use nexus_desktop_models::bots::chat::live;
 use nexus_desktop_models::bots::{Bots, BotsEvent, Load, WriteState};
 use nexus_desktop_models::bots_rows::Status;
 use nexus_desktop_ui::facet::{Look, facet};
 use nexus_desktop_ui::floating_dock::{DockHeight, floating_dock};
+use nexus_desktop_ui::frost::top_fade;
+use nexus_desktop_ui::glass::jump_circle;
 
 use super::{palette, ui};
 use crate::palette::Palette;
@@ -21,7 +22,10 @@ use crate::palette::Palette;
 mod composer;
 #[cfg(test)]
 mod fixture;
+mod run_blocks;
+mod transcript;
 use composer::BotComposer;
+use transcript::BotChat;
 
 /// The title row's height, as the other pages' heads.
 const HEAD: f32 = 44.;
@@ -45,6 +49,8 @@ pub struct BotPage {
     composer: Option<BotComposer>,
     /// The box's height at the last frame: the chat leaves that much room under its end.
     dock_height: DockHeight,
+    /// The chat's runs, drawn with the session's transcript.
+    transcript: BotChat,
     _watch: Subscription,
 }
 
@@ -53,6 +59,9 @@ impl BotPage {
         let watch = cx.subscribe(&bots, |this: &mut Self, _, event: &BotsEvent, cx| match event {
             BotsEvent::Chat(id) if *id == this.id => {
                 this.follow_send(cx);
+                // What each run did: the newest runs and the live ones, read while the page shows.
+                let id = id.clone();
+                this.bots.update(cx, |bots, cx| bots.follow_runs(&id, cx));
                 cx.notify();
             }
             BotsEvent::Runs(id) | BotsEvent::Updated(id) if *id == this.id => cx.notify(),
@@ -70,6 +79,7 @@ impl BotPage {
             tab: Tab::default(),
             composer: None,
             dock_height: DockHeight::default(),
+            transcript: BotChat::default(),
             _watch: watch,
         }
     }
@@ -205,20 +215,36 @@ impl BotPage {
                     palette,
                 )
                 .into_any_element(),
-            Load::Ready(chat) => div()
-                .id("bot-chat-cards")
-                .size_full()
-                .overflow_y_scroll()
-                .child(
-                    column(widths.column)
-                        .debug_selector(|| "bot-chat-column".into())
-                        .pt(px(28.))
-                        .pb(self.dock_height.room() + px(20.))
-                        .gap(px(18.))
-                        // Oldest at the top, as a conversation reads.
-                        .children(chat.cards.iter().rev().map(|card| render_card(bot, card, palette))),
-                )
-                .into_any_element(),
+            // The session's transcript: oldest run at the top, as a conversation reads.
+            Load::Ready(_) => {
+                self.sync_transcript(palette, cx);
+                let jump = h_flex()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(self.dock_height.room() + px(12.))
+                    .justify_center()
+                    .child(
+                        jump_circle("bot-jump-latest", palette).on_click(cx.listener(|this, _, _, cx| {
+                            this.transcript.list().to_end();
+                            cx.notify();
+                        })),
+                    );
+                div()
+                    .id("bot-chat-log")
+                    .relative()
+                    .size_full()
+                    .child(
+                        list(
+                            self.transcript.list().list.clone(),
+                            cx.processor(|this: &mut Self, ix: usize, window, cx| this.transcript_row(ix, window, cx)),
+                        )
+                        .size_full(),
+                    )
+                    .child(top_fade(palette))
+                    .when(!self.transcript.list().at_end(), |log| log.child(jump))
+                    .into_any_element()
+            }
         };
         let dock = column(widths.composer)
             .debug_selector(|| "bot-chat-dock".into())
@@ -249,8 +275,8 @@ fn run_word(status: BotRunStatus) -> &'static str {
     }
 }
 
-/// One run: the message that woke it, then the bot's answer line.
-fn render_card(bot: &Bot, card: &RunCard, palette: Palette) -> Div {
+/// What a run's foot says of it: its state, its attempt, its workers, and a trigger that started it.
+fn run_facts(card: &RunCard) -> String {
     let run = &card.run;
     let workers = card
         .sessions
@@ -269,67 +295,17 @@ fn render_card(bot: &Bot, card: &RunCard, palette: Palette) -> Div {
     if run.trigger_id.is_some() && card.message.is_none() {
         facts.push("from a trigger".into());
     }
-    let answer = run.outcome_line.clone().or_else(|| match run.status {
+    facts.join(" · ")
+}
+
+/// The bot's answer line on a run whose session is not shown: its outcome, or what it does now.
+fn run_answer(card: &RunCard) -> Option<String> {
+    let run = &card.run;
+    run.outcome_line.clone().or_else(|| match run.status {
         BotRunStatus::Queued => Some("It starts soon.".into()),
         BotRunStatus::Running => Some("It is working on it.".into()),
         _ => None,
-    });
-    v_flex()
-        .gap(px(10.))
-        .children(card.message.clone().map(|text| {
-            h_flex().justify_end().child(
-                div()
-                    .max_w(relative(0.75))
-                    .px(px(12.))
-                    .py(px(8.))
-                    .rounded(px(12.))
-                    .bg(palette.hover)
-                    .text_size(px(13.5))
-                    .text_color(palette.strong)
-                    .child(text),
-            )
-        }))
-        .child(
-            h_flex()
-                .items_start()
-                .gap(px(10.))
-                .child(div().pt(px(2.)).child(facet(
-                    SharedString::from(format!("bot-card-mark-{}", run.id)),
-                    Look::of(bot.avatar.as_deref(), &bot.id),
-                    16.,
-                    palette.foreground,
-                    run.status == BotRunStatus::Running,
-                )))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .gap(px(4.))
-                        .child(
-                            h_flex()
-                                .gap(px(8.))
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(palette.faint)
-                                        .child(facts.join(" · ")),
-                                )
-                                .when(run.read_only, |row| {
-                                    row.child(ui::scope_tag(Lucide::Lock, "Read-only", palette))
-                                }),
-                        )
-                        .children(answer.map(|line| {
-                            div()
-                                .text_size(px(13.5))
-                                .text_color(if live(run.status) {
-                                    palette.muted
-                                } else {
-                                    palette.foreground
-                                })
-                                .child(line)
-                        })),
-                ),
-        )
+    })
 }
 
 impl Render for BotPage {
