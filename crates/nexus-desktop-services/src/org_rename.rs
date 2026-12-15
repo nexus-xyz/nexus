@@ -122,7 +122,8 @@ pub fn previous(dirs: &Dirs, gateway: &str, org_id: &str, current: &str) -> Know
     }
 }
 
-/// Record that organization `org_id` is named `handle` now.
+/// Record that organization `org_id` is named `handle` now. Call it only when every old handle was settled: each
+/// Gateway lookup got an answer and each [`carry`] was complete. Else the next sign-in would not look again.
 pub fn remember(dirs: &Dirs, gateway: &str, org_id: &str, handle: &str) -> Result<(), String> {
     let file = dirs.own.join(HANDLES_FILE);
     let mut handles: BTreeMap<String, String> = read_map(&file);
@@ -134,11 +135,22 @@ pub fn remember(dirs: &Dirs, gateway: &str, org_id: &str, handle: &str) -> Resul
     write_json(&file, &handles)
 }
 
-/// Move the data of `rename.from` to `rename.to`. Each part moves on its own: one that fails is logged and tried
-/// again at the next sign-in, as it is still under the old handle. Answers whether the sessions or the sidebar moved.
-pub fn carry(dirs: &Dirs, rename: &Rename) -> bool {
+/// What [`carry`] did.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Carried {
+    /// The sessions or the sidebar moved: read them again.
+    pub shown: bool,
+    /// Every part moved or had nothing to move. When false, the caller must not [`remember`] the new handle, so the
+    /// next sign-in tries the old handle again.
+    pub complete: bool,
+}
+
+/// Move the data of `rename.from` to `rename.to`. Each part moves on its own: one that fails is logged, and
+/// [`Carried::complete`] is false.
+pub fn carry(dirs: &Dirs, rename: &Rename) -> Carried {
     let Rename { gateway, from, to, .. } = rename;
     let mut shown = false;
+    let mut complete = true;
     let store = dirs.data.join(nexus_workbench::reader::STORE_FILE);
     match nexus_workbench::scope_rename::rename(&store, &format!("{gateway}|{from}"), &format!("{gateway}|{to}")) {
         Ok(moved) => {
@@ -149,11 +161,17 @@ pub fn carry(dirs: &Dirs, rename: &Rename) -> bool {
             );
             shown |= moved.rows > 0;
         }
-        Err(error) => log::warn!("org rename {from} -> {to}: the sessions did not move: {error}"),
+        Err(error) => {
+            log::warn!("org rename {from} -> {to}: the sessions did not move: {error}");
+            complete = false;
+        }
     }
     match move_groups(&dirs.own.join(GROUPS_FILE), from, to) {
         Ok(moved) => shown |= moved,
-        Err(error) => log::warn!("org rename {from} -> {to}: the sidebar's groups did not move: {error}"),
+        Err(error) => {
+            log::warn!("org rename {from} -> {to}: the sidebar's groups did not move: {error}");
+            complete = false;
+        }
     }
     let base = gateway.trim_end_matches('/');
     let rekey = |text: &str| {
@@ -164,9 +182,11 @@ pub fn carry(dirs: &Dirs, rename: &Rename) -> bool {
     };
     if let Err(error) = move_keys(&dirs.own.join(MODES_FILE), &rekey) {
         log::warn!("org rename {from} -> {to}: Projects mode did not move: {error}");
+        complete = false;
     }
     if let Err(error) = move_values(&dirs.own.join(ACCOUNTS_FILE), &rekey) {
         log::warn!("org rename {from} -> {to}: the last account did not move: {error}");
+        complete = false;
     }
     if let Some(settings) = &dirs.settings {
         if let Some(person) = &rename.person {
@@ -177,7 +197,7 @@ pub fn carry(dirs: &Dirs, rename: &Rename) -> bool {
                     hex(&sha2::Sha256::digest(scope.as_bytes()))
                 ))
             };
-            move_path(&marks(from), &marks(to));
+            complete &= move_path(&marks(from), &marks(to));
         }
         if let Some(marker) = &rename.marker {
             let drafts = |org: &str| {
@@ -185,11 +205,11 @@ pub fn carry(dirs: &Dirs, rename: &Rename) -> bool {
                     .map(|scope| settings.join("composer-drafts").join(scope))
             };
             if let (Some(old), Some(new)) = (drafts(from), drafts(to)) {
-                move_path(&old, &new);
+                complete &= move_path(&old, &new);
             }
         }
     }
-    shown
+    Carried { shown, complete }
 }
 
 /// The settings part of [`carry`]: the plan account each agent uses in the organization, the organization last
@@ -287,13 +307,17 @@ fn move_values(file: &Path, rekey: &dyn Fn(&str) -> Option<String>) -> Result<()
     if changed { write_json(file, &all) } else { Ok(()) }
 }
 
-/// Rename a file or folder when the new one is not there yet.
-fn move_path(old: &Path, new: &Path) {
+/// Rename a file or folder when the new one is not there yet. False when the rename failed.
+fn move_path(old: &Path, new: &Path) -> bool {
     if !old.exists() || new.exists() {
-        return;
+        return true;
     }
-    if let Err(error) = std::fs::rename(old, new) {
-        log::warn!("org rename: {} did not move: {error}", old.display());
+    match std::fs::rename(old, new) {
+        Ok(()) => true,
+        Err(error) => {
+            log::warn!("org rename: {} did not move: {error}", old.display());
+            false
+        }
     }
 }
 

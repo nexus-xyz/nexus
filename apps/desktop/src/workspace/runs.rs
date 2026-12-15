@@ -586,20 +586,29 @@ impl Workspace {
                 })
                 .await;
             let mut from: Vec<String> = known.recorded.into_iter().collect();
-            if known.first
-                && let Some(lookup) = lookup
-            {
-                for handle in known.others {
-                    let answer = lookup
-                        .request(
-                            crate::gateway::Verb::Get,
-                            nexus_client::account::handle_redirect(&handle),
-                            None,
-                        )
-                        .await;
-                    if answer.is_ok_and(|answer| answer.get("handle").and_then(|now| now.as_str()) == Some(&to)) {
-                        from.push(handle);
+            // Every old handle got a definite answer. Only then is the new handle recorded: an unanswered lookup is
+            // asked again at the next sign-in.
+            let mut settled = true;
+            if known.first && !known.others.is_empty() {
+                match lookup {
+                    Some(lookup) => {
+                        for handle in known.others {
+                            let path = nexus_client::account::handle_redirect(&handle);
+                            match lookup.request_detailed(crate::gateway::Verb::Get, path, None).await {
+                                Ok(answer) => {
+                                    if answer.get("handle").and_then(|now| now.as_str()) == Some(to.as_str()) {
+                                        from.push(handle);
+                                    }
+                                }
+                                Err(error) if definite(&error) => {}
+                                Err(error) => {
+                                    log::warn!("org rename: Gateway did not say where {handle} went: {error}");
+                                    settled = false;
+                                }
+                            }
+                        }
                     }
+                    None => settled = false,
                 }
             }
             let moved = cx
@@ -615,10 +624,13 @@ impl Workspace {
                                 person: person.clone(),
                                 marker: marker.clone(),
                             };
-                            moved |= org_rename::carry(&dirs, &rename);
+                            let carried = org_rename::carry(&dirs, &rename);
                             org_rename::carry_settings(&rename);
+                            moved |= carried.shown;
+                            settled &= carried.complete;
                         }
-                        if let Err(error) = org_rename::remember(&dirs, &gateway, &org_id, &to) {
+                        // A failed part keeps the old record (or none), so the next sign-in moves what is left.
+                        if settled && let Err(error) = org_rename::remember(&dirs, &gateway, &org_id, &to) {
                             log::warn!("org rename: the handle was not recorded: {error}");
                         }
                         moved
@@ -642,4 +654,10 @@ impl Workspace {
         self.open_code_store(org, window, cx);
         cx.notify();
     }
+}
+
+/// Gateway answered the old-handle lookup with a refusal that will not change on a retry: 404 (no redirect, or the
+/// route is off) and other 4xx but 429. A transport failure, 429 or 5xx is asked again at the next sign-in.
+fn definite(error: &nexus_client::error::Error) -> bool {
+    matches!(error, nexus_client::error::Error::Core(core) if (400..500).contains(&core.status) && core.status != 429)
 }

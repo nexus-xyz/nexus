@@ -92,7 +92,13 @@ fn a_rename_keeps_every_session_section_and_draft_visible() {
     std::fs::create_dir_all(draft("nexus-xyz")).expect("test setup");
     std::fs::write(draft("nexus-xyz").join("drafts.json"), "{}").expect("test setup");
 
-    assert!(carry(&dirs, &rename("nexus-xyz", "nexus")));
+    assert_eq!(
+        carry(&dirs, &rename("nexus-xyz", "nexus")),
+        Carried {
+            shown: true,
+            complete: true
+        }
+    );
 
     assert_eq!(sessions(&dirs, "nexus"), ["t1", "t2"]);
     assert!(sessions(&dirs, "nexus-xyz").is_empty());
@@ -113,7 +119,13 @@ fn a_rename_keeps_every_session_section_and_draft_visible() {
     assert!(!draft("nexus-xyz").exists());
 
     // Again: nothing more to move.
-    assert!(!carry(&dirs, &rename("nexus-xyz", "nexus")));
+    assert_eq!(
+        carry(&dirs, &rename("nexus-xyz", "nexus")),
+        Carried {
+            shown: false,
+            complete: true
+        }
+    );
     assert_eq!(sessions(&dirs, "nexus"), ["t1", "t2"]);
 }
 
@@ -174,4 +186,19 @@ fn two_organizations_never_mix() {
     let all = json(&dirs.own.join(GROUPS_FILE));
     assert!(all.get("globex").is_some());
     assert!(all.get("acme").is_none());
+}
+
+#[test]
+fn a_part_that_fails_leaves_the_move_incomplete() {
+    let (_temp, dirs) = dirs();
+    session(&dirs, "t1", "old");
+    // A sidebar file that does not read: it stays as it is, and the move is not complete.
+    std::fs::write(dirs.own.join(GROUPS_FILE), "{not json").expect("test setup");
+    let carried = carry(&dirs, &rename("old", "new"));
+    assert!(carried.shown);
+    assert!(!carried.complete);
+    assert_eq!(
+        std::fs::read_to_string(dirs.own.join(GROUPS_FILE)).expect("test setup"),
+        "{not json"
+    );
 }
