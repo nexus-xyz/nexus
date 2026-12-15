@@ -194,8 +194,15 @@ fn the_queue_survives_a_restart_is_private_and_is_bounded() {
     assert_eq!(reopened.changes().expect("read"), [first.clone(), second.clone()]);
     assert_eq!(
         reopened.push(note(&"x".repeat(QUEUE_BYTES))),
+        Err(tools::TOO_LARGE.into())
+    );
+    let half = note(&"x".repeat(QUEUE_BYTES / 2));
+    reopened.push(half.clone()).expect("kept");
+    assert_eq!(
+        reopened.push(note(&"x".repeat(QUEUE_BYTES / 2))),
         Err(tools::QUEUE_FULL.into())
     );
+    reopened.done(half.id).expect("removed");
     reopened.done(first.id).expect("removed");
     reopened.done(first.id).expect("gone already");
     assert_eq!(reopened.changes().expect("read"), std::slice::from_ref(&second));

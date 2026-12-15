@@ -330,10 +330,15 @@ impl ChangeQueue {
         }
     }
 
-    /// Adds `change` at the end, on disk before this returns. Refuses with [`tools::QUEUE_FULL`] past the bounds.
+    /// Adds `change` at the end, on disk before this returns. Refuses past the bounds: with [`tools::TOO_LARGE`]
+    /// when the change alone is, else with [`tools::QUEUE_FULL`].
     pub fn push(&self, change: QueuedChange) -> Result<(), String> {
         let failed = |error: &dyn std::fmt::Display| format!("The note was not saved: {error}");
         let mut changes = self.changes().map_err(|error| failed(&error))?;
+        let alone = serde_json::to_vec(std::slice::from_ref(&change)).map_err(|error| failed(&error))?;
+        if alone.len() > QUEUE_BYTES {
+            return Err(tools::TOO_LARGE.into());
+        }
         changes.push(change);
         let bytes = serde_json::to_vec(&changes).map_err(|error| failed(&error))?;
         if changes.len() > QUEUE_CHANGES || bytes.len() > QUEUE_BYTES {

@@ -26,6 +26,8 @@ pub const QUEUED: &str = "Kept on this machine. It reaches the person's notes wh
 /// What a cloud session's write answers when no more changes fit the machine's queue ([`crate::QUEUE_CHANGES`],
 /// [`crate::QUEUE_BYTES`]).
 pub const QUEUE_FULL: &str = "The note was not saved: no Nexus app of the person's has taken this machine's earlier note changes, and it keeps no more than 100 changes or 64 KB of them. Ask the person to open Nexus on their computer, then try again.";
+/// What a cloud session's write answers when the change alone is over [`crate::QUEUE_BYTES`].
+pub const TOO_LARGE: &str = "The note was not saved: it is larger than the 64 KB of note changes this machine keeps for the person's Nexus app. Save a shorter note, or ask the person to open Nexus on their computer, then try again.";
 pub(crate) const NO_TEXT: &str = "Enter text for the memory.";
 pub(crate) const NOT_FOUND: &str = "That shared memory entry was not found.";
 pub(crate) const NO_REPOSITORY: &str = "Open a Git repository to save a repository memory.";
