@@ -32,8 +32,8 @@ use nexus_remote::machine::{Sink, Status};
 use serde_json::{Value, json};
 
 pub use nexus_cloud::desktop::{
-    Cloud, CloudAccount, CloudEnv, CloudInfo, CloudPort, CloudProgress, CloudRepo, CloudState, CloudStep,
-    GITHUB_NOT_CONNECTED, Options,
+    Cloud, CloudAccount, CloudClaudeAccount, CloudEnv, CloudInfo, CloudPort, CloudProgress, CloudRepo, CloudState,
+    CloudStep, GITHUB_NOT_CONNECTED, Options,
 };
 
 use crate::code_run::NewSession;
