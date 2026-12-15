@@ -49,7 +49,11 @@ fn linux_closes_the_config_folder_and_the_bus_only_with_the_keyring() {
     let plan_file = plan(Os::Linux, home, &vars, None, false, None);
     assert_eq!(
         plan_file.closed,
-        [home.join(".nexus"), home.join(".config").join("xyz.nexus.desktop")]
+        [
+            home.join(".nexus"),
+            home.join(".config").join("xyz.nexus.desktop"),
+            home.join(".nexus-secrets")
+        ]
     );
     assert!(plan_file.files.is_empty());
 
@@ -69,34 +73,65 @@ fn linux_closes_the_config_folder_and_the_bus_only_with_the_keyring() {
 }
 
 #[test]
-fn windows_closes_the_sealed_vault_and_macos_nothing_more() {
+fn windows_closes_the_sealed_vault_and_macos_only_the_secrets() {
     let home = Path::new("/home/a");
     let sealed = Path::new("/local/nexus-desktop-gpui/sealed");
     let windows = plan(Os::Windows, home, &env(&[]), Some(sealed), false, None);
     assert_eq!(windows.closed, [home.join(".nexus"), sealed.to_path_buf()]);
     let mac = plan(Os::Mac, home, &env(&[]), Some(sealed), true, None);
-    assert_eq!(mac.closed, [home.join(".nexus")]);
+    assert_eq!(mac.closed, [home.join(".nexus"), home.join(".nexus-secrets")]);
     assert!(mac.files.is_empty());
 }
 
 #[test]
 fn only_the_launching_sessions_folder_is_open_in_the_secrets_base() {
     let home = Path::new("/home/a");
-    let base = home.join("cache/secret-files");
+    let base = secrets_base(home);
+    assert_eq!(base, home.join(".nexus-secrets"));
     let session = base.join("launching");
     let other = base.join("other");
     for os in [Os::Linux, Os::Mac, Os::Windows] {
         let baseline = plan(os, home, &env(&[]), None, false, None);
-        let with_secrets = plan(os, home, &env(&[]), None, false, Some((&base, &session)));
-        assert!(!with_secrets.closed.contains(&other));
-        assert!(!with_secrets.open.contains(&other));
+        let with_session = plan(os, home, &env(&[]), None, false, Some(&session));
+        assert!(!with_session.closed.contains(&other), "{os:?}");
+        assert!(!with_session.open.contains(&other), "{os:?}");
         if os == Os::Windows {
-            assert_eq!(with_secrets, baseline);
+            // All sandboxed agents share the RESTRICTED SID there: the folder stays open.
+            assert!(!with_session.closed.contains(&base));
+            assert_eq!(with_session, baseline);
         } else {
-            assert_eq!(with_secrets.closed, [baseline.closed, vec![base.clone()]].concat());
-            assert_eq!(with_secrets.open, [baseline.open, vec![session.clone()]].concat());
+            assert!(with_session.closed.contains(&base), "{os:?}");
+            assert_eq!(with_session.closed, baseline.closed, "{os:?}");
+            assert_eq!(with_session.open, [baseline.open, vec![session.clone()]].concat());
         }
     }
+}
+
+#[test]
+fn an_open_folder_whose_link_leaves_its_closed_folder_is_dropped() {
+    let home = Path::new("/home/a");
+    let base = secrets_base(home);
+    let session = base.join("launching");
+    let plan = plan(Os::Linux, home, &env(&[]), None, false, Some(&session));
+    let pages = home.join(".nexus").join("pages");
+    let no_links = |_: &Path| None;
+    assert_eq!(without_escaping_open(&plan, &no_links), (plan.clone(), Vec::new()));
+
+    // `~/.nexus/pages` is a link to the secrets base, or to another session's folder in it.
+    for target in [base.clone(), base.join("other")] {
+        let linked = |path: &Path| (path == pages).then(|| target.clone());
+        let (safe, dropped) = without_escaping_open(&plan, &linked);
+        assert_eq!(dropped, std::slice::from_ref(&pages), "{target:?}");
+        assert!(!safe.open.contains(&pages));
+        assert!(safe.open.contains(&session));
+        assert_eq!(safe.closed, plan.closed);
+    }
+    // A link inside the closed folder that holds another open folder is dropped too.
+    let holder = |path: &Path| (path == pages).then(|| home.join(".nexus"));
+    assert_eq!(without_escaping_open(&plan, &holder).1, std::slice::from_ref(&pages));
+    // The session folder as a link out of the secrets base is dropped. (`secret_files` refuses a linked one.)
+    let moved = |path: &Path| (path == session).then(|| home.join("elsewhere"));
+    assert_eq!(without_escaping_open(&plan, &moved).1, std::slice::from_ref(&session));
 }
 
 #[test]
@@ -277,29 +312,36 @@ fn claude_code_s_own_sandbox_gets_the_closed_folders() {
 #[test]
 fn claude_closes_the_secrets_base_only_in_its_shell_sandbox() {
     let home = Path::new("/home/a");
-    let base = home.join("cache/secret-files");
-    let session = base.join("launching");
-    let plan = plan(Os::Mac, home, &env(&[]), None, false, Some((&base, &session)));
-    let mut args = Vec::new();
-    with_claude_denies(&mut args, &plan, home, true, &[base]);
-    let settings: serde_json::Value = serde_json::from_str(&args[1]).expect("JSON");
-    assert_eq!(
-        settings["permissions"]["deny"],
-        serde_json::json!(["Read(~/.nexus/**)"])
-    );
-    assert_eq!(
-        settings["sandbox"]["filesystem"]["denyRead"],
-        serde_json::json!(["~/.nexus", "~/cache/secret-files"])
-    );
-    assert_eq!(
-        settings["sandbox"]["filesystem"]["allowRead"],
-        serde_json::json!([
-            "~/.nexus/pages",
-            "~/.nexus/bin",
-            "~/.nexus/lib",
-            "~/cache/secret-files/launching"
-        ])
-    );
+    let session = secrets_base(home).join("launching");
+    for os in [Os::Mac, Os::Linux, Os::Windows] {
+        let plan = plan(os, home, &env(&[]), None, false, Some(&session));
+        for own_sandbox in [false, true] {
+            let mut args = Vec::new();
+            with_claude_denies(&mut args, &plan, home, own_sandbox, &[]);
+            let settings: serde_json::Value = serde_json::from_str(&args[1]).expect("JSON");
+            let deny = settings["permissions"]["deny"].as_array().expect("deny rules");
+            assert!(deny.contains(&serde_json::json!("Read(~/.nexus/**)")), "{os:?}");
+            assert!(
+                deny.iter()
+                    .all(|rule| !rule.as_str().unwrap_or("").contains(".nexus-secrets")),
+                "{os:?}: a Read deny would also block the agent's own secret in Bash"
+            );
+            if os == Os::Windows {
+                continue;
+            }
+            let deny_read = settings["sandbox"]["filesystem"]["denyRead"]
+                .as_array()
+                .expect("denyRead");
+            assert!(deny_read.contains(&serde_json::json!("~/.nexus-secrets")), "{os:?}");
+            let allow_read = settings["sandbox"]["filesystem"]["allowRead"]
+                .as_array()
+                .expect("allowRead");
+            assert!(
+                allow_read.contains(&serde_json::json!("~/.nexus-secrets/launching")),
+                "{os:?}"
+            );
+        }
+    }
 }
 
 #[test]

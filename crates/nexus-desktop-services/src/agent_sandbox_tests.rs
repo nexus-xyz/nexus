@@ -193,11 +193,27 @@ fn a_running_sandbox_reads_only_its_own_secret_files_through_cleanup() {
         return;
     }
     let tree = Tree::new("secret-files");
-    let base = tree.root.join("secret-files");
+    let base = policy::secrets_base(&tree.root);
     let first = secret_files::write(&base, "own", "first\n").expect("first file");
     let other = secret_files::write(&base, "other", "other\n").expect("other file");
     let own = secret_files::session_dir(&base, "own");
-    let plan = policy::plan(Os::this(), &tree.root, &|_| None, None, false, Some((&base, &own)));
+    let plan = policy::plan(Os::this(), &tree.root, &|_| None, None, false, Some(&own));
+    assert!(
+        !run(&sandboxed(cat(&other), &plan)).0,
+        "the other session's file was read"
+    );
+    // Moving the closed folder or the open one aside from inside fails: the app's next files land where they were.
+    #[cfg(target_os = "linux")]
+    for (from, to) in [(&base, tree.root.join("moved")), (&own, base.join("moved"))] {
+        let rename = Spawn {
+            program: "/bin/mv".into(),
+            args: vec![from.to_string_lossy().into_owned(), to.to_string_lossy().into_owned()],
+            env: Default::default(),
+            cwd: tree.root.clone(),
+        };
+        assert!(!run(&sandboxed(rename, &plan)).0, "{} was moved", from.display());
+        assert!(from.is_dir() && !to.exists());
+    }
     assert!(
         !run(&sandboxed(cat(&other), &plan)).0,
         "the other session's file was read"

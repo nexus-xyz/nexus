@@ -189,6 +189,8 @@ mod tests {
         );
 
         assert!(!file.exists());
+        // A running sandbox (Linux, macOS) may have the session's folder mounted: it stays.
+        #[cfg(unix)]
         assert!(secret_files::session_dir(&base, "session").is_dir());
         assert!(outside.is_file());
         #[cfg(unix)]

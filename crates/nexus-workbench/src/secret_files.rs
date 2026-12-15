@@ -29,19 +29,20 @@ pub fn provided(reply: &Value, name: &str, path: &Path) -> Value {
 
 /// A folder that only this user can enter: made with mode 0700, or set to it. Refuses a link in its place.
 fn private_dir(dir: &Path) -> Result<(), String> {
+    let failed = |error: std::io::Error| format!("{}: {error}", dir.display());
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir).map_err(|error| error.to_string())?;
-    let meta = std::fs::symlink_metadata(dir).map_err(|error| error.to_string())?;
+    builder.create(dir).map_err(failed)?;
+    let meta = std::fs::symlink_metadata(dir).map_err(failed)?;
     if !is_plain_dir(&meta) {
         return Err(format!("{} is not a folder.", dir.display()));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|error| error.to_string())?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(failed)?;
     }
     Ok(())
 }
@@ -68,11 +69,12 @@ pub fn session_dir(base: &Path, thread: &str) -> PathBuf {
     base.join(if name.is_empty() { "session".into() } else { name })
 }
 
-/// Makes the secrets base and the session's folder private before a write or a sandboxed launch.
+/// Makes the secrets base and the session's folder private before a write or a sandboxed launch. The error is the
+/// cause, naming the folder: a link in its place is refused, never removed.
 pub fn prepare_session_dir(base: &Path, thread: &str) -> Result<PathBuf, String> {
-    private_dir(base).map_err(|_| "Nexus could not make the secrets folder.".to_string())?;
+    private_dir(base)?;
     let dir = session_dir(base, thread);
-    private_dir(&dir).map_err(|_| "Nexus could not make the session's secrets folder.".to_string())?;
+    private_dir(&dir)?;
     Ok(dir)
 }
 
@@ -89,7 +91,8 @@ pub fn write_for_host(base: &Path, thread: &str, value: &str) -> Result<PathBuf,
 
 fn write_with_cleanup(base: &Path, thread: &str, value: &str, cleanup: fn(&Path)) -> Result<PathBuf, String> {
     let failed = |error: std::io::Error| format!("Nexus could not write the secret's file: {}", error.kind());
-    let dir = prepare_session_dir(base, thread)?;
+    let dir = prepare_session_dir(base, thread)
+        .map_err(|cause| format!("Nexus could not make the session's secrets folder: {cause}"))?;
     let path = dir.join(uuid::Uuid::new_v4().simple().to_string());
     let mut options = std::fs::OpenOptions::new();
     // A new file only: never one that is there already, or a link.
@@ -147,27 +150,11 @@ pub fn clear_files(base: &Path) {
     }
 }
 
-/// Deletes leftover files at app start and keeps the session folders.
+/// Deletes leftover secrets at app start, folders included: no sandbox mounts them here. `remove_dir_all` does not
+/// follow a junction or a link.
 #[cfg(not(unix))]
 pub fn clear_files(base: &Path) {
-    if !std::fs::symlink_metadata(base).is_ok_and(|meta| is_plain_dir(&meta)) {
-        return;
-    }
-    let Ok(sessions) = std::fs::read_dir(base) else {
-        return;
-    };
-    for session in sessions.flatten() {
-        if !session.metadata().is_ok_and(|meta| is_plain_dir(&meta)) {
-            continue;
-        }
-        if let Ok(files) = std::fs::read_dir(session.path()) {
-            for file in files.flatten() {
-                if file.file_type().is_ok_and(|kind| kind.is_file() || kind.is_symlink()) {
-                    remove(&file.path());
-                }
-            }
-        }
-    }
+    let _ = std::fs::remove_dir_all(base);
 }
 
 /// What the agent reads when the person provided the secret: the path and how to use it. Never the value.
@@ -206,7 +193,9 @@ mod tests {
         let outside = temp.path().join("outside");
         std::fs::create_dir(&outside).expect("outside folder");
         symlink(&outside, session_dir(&base, "session")).expect("session link");
-        assert!(prepare_session_dir(&base, "session").is_err());
+        let error = prepare_session_dir(&base, "session").expect_err("a linked session folder");
+        assert!(error.ends_with("is not a folder."), "the cause stays: {error}");
+        assert!(session_dir(&base, "session").is_symlink(), "the link is not removed");
         let linked_base = temp.path().join("linked-base");
         symlink(&outside, &linked_base).expect("base link");
         assert!(prepare_session_dir(&linked_base, "session").is_err());
