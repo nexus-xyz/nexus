@@ -67,7 +67,7 @@ pub struct ResourcesPage {
 impl ResourcesPage {
     /// The page, sampling from now on.
     pub fn new(host: Rc<dyn ResourcesHost>, tab: Tab, cx: &mut Context<Self>) -> Self {
-        let sampling = cx.new(Sampling::new);
+        let sampling = Sampling::shared(cx);
         let disk = cx.new(|_| DiskScan::new());
         Self::with(host, tab, sampling, disk, cx)
     }
@@ -84,6 +84,7 @@ impl ResourcesPage {
             cx.subscribe(&sampling, |this, _, event, cx| {
                 if *event == SamplingEvent::Sampled {
                     this.refresh_sessions(cx);
+                    this.sheet_sampled(cx);
                 }
                 cx.notify();
             }),
