@@ -338,7 +338,9 @@ fn brew_kind(agent: Agent, real: &Path, configured_prefix: Option<&Path>) -> Opt
                 "Caskroom" => BrewKind::Cask,
                 _ => return None,
             };
-            if parts.next()? != name || !parts.next()?.to_str()?.starts_with(|c: char| c.is_ascii_digit()) {
+            let package = parts.next()?;
+            let expected = package == name || (agent == Agent::Opencode && package == "opencode-v2");
+            if !expected || !parts.next()?.to_str()?.starts_with(|c: char| c.is_ascii_digit()) {
                 return None;
             }
             parts.next()?;

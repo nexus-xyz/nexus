@@ -347,6 +347,27 @@ fn opencode_installer_runs_upgrade_against_the_launcher() {
     assert_eq!(command.as_std().get_args().collect::<Vec<_>>(), ["upgrade"]);
 }
 
+#[test]
+fn package_managed_opencode_has_manual_update_commands() {
+    let mut brew = installation(InstallMethod::Homebrew(BrewKind::Formula));
+    brew.binary = "/opt/homebrew/Cellar/opencode-v2/2.5.1/bin/opencode".into();
+    assert!(matches!(
+        plan(Agent::Opencode, &brew, Some("2.5.1"), true),
+        UpdatePlan::Show { command: Some(command), .. } if command == "brew upgrade opencode-v2"
+    ));
+
+    let npm = installation(InstallMethod::Npm {
+        prefix: "/home/x/npm".into(),
+    });
+    for (version, package) in [("1.19.3", "opencode-ai"), ("2.5.1", "@opencode/cli")] {
+        assert!(matches!(
+            plan(Agent::Opencode, &npm, Some(version), true),
+            UpdatePlan::Show { command: Some(command), .. }
+                if command == format!("npm update -g --prefix '/home/x/npm' {package}")
+        ));
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn foreign_packages_show_only_available_helper_examples() {

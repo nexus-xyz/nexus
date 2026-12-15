@@ -54,6 +54,17 @@ fn plan(agent: Agent, installation: &Installation, version: Option<&str>, writab
     };
     let terminal = |command: String| show(&format!("Update {name} in your terminal."), Some(command));
     let managed = |manager: &str| show(&format!("Update {name} with {manager}."), None);
+    let opencode_method = |method: &str| {
+        terminal(format!(
+            "{} --method {method}",
+            native_command(&installation.launcher, OPENCODE_ARGUMENT)
+        ))
+    };
+    let opencode_package = version.and_then(|version| match version.split('.').next()? {
+        "1" => Some("opencode-ai"),
+        "2" => Some("@opencode/cli"),
+        _ => None,
+    });
     let managed_node = |manager: &str, command: &str| match agent {
         Agent::Claude => terminal(format!("{command} {CLAUDE_NPM_PACKAGE}")),
         Agent::Codex => terminal(format!("{command} {CODEX_NPM_PACKAGE}")),
@@ -124,7 +135,12 @@ fn plan(agent: Agent, installation: &Installation, version: Option<&str>, writab
                 }
                 .into(),
             ),
-            Agent::Antigravity | Agent::Grok | Agent::Opencode => managed("Homebrew"),
+            Agent::Opencode => {
+                let cask = if *kind == BrewKind::Cask { " --cask" } else { "" };
+                let package = opencode_brew_package(&installation.binary);
+                terminal(format!("brew upgrade{cask} {package}"))
+            }
+            Agent::Antigravity | Agent::Grok => managed("Homebrew"),
         },
         Method::Npm { prefix } => match agent {
             Agent::Claude if writable => run(Action::Native(NATIVE_ARGUMENT)),
@@ -141,7 +157,11 @@ fn plan(agent: Agent, installation: &Installation, version: Option<&str>, writab
                     shell_path(prefix)
                 )),
             ),
-            Agent::Antigravity | Agent::Grok | Agent::Opencode => managed("npm"),
+            Agent::Opencode => opencode_package.map_or_else(
+                || managed("npm"),
+                |package| terminal(format!("npm update -g --prefix {} {package}", shell_path(prefix))),
+            ),
+            Agent::Antigravity | Agent::Grok => managed("npm"),
         },
         Method::ClaudeInstaller => native(Agent::Claude, NATIVE_ARGUMENT),
         Method::GrokInstaller => native(Agent::Grok, NATIVE_ARGUMENT),
@@ -162,10 +182,17 @@ fn plan(agent: Agent, installation: &Installation, version: Option<&str>, writab
             }
         },
         Method::Nix => managed("Nix"),
+        Method::Volta if agent == Agent::Opencode => opencode_package.map_or_else(
+            || managed("Volta"),
+            |package| terminal(format!("volta install {package}@latest")),
+        ),
         Method::Volta => managed_node("Volta", "volta install"),
+        Method::Bun if agent == Agent::Opencode => opencode_method("bun"),
         Method::Bun => managed_node("Bun", "bun add -g"),
+        Method::Pnpm if agent == Agent::Opencode => opencode_method("pnpm"),
         Method::Pnpm => managed_node("pnpm", "pnpm add -g"),
         Method::Cargo => managed("Cargo"),
+        Method::Mise if agent == Agent::Opencode => terminal("mise upgrade opencode".into()),
         Method::Mise => managed("mise"),
         Method::WinGet => match agent {
             Agent::Claude => terminal("winget upgrade --id Anthropic.ClaudeCode --exact".into()),
@@ -174,6 +201,22 @@ fn plan(agent: Agent, installation: &Installation, version: Option<&str>, writab
         },
         Method::Unknown => show(&format!("Update {name} the same way you installed it."), None),
     }
+}
+
+fn opencode_brew_package(binary: &Path) -> &'static str {
+    for path in binary.ancestors() {
+        if path.file_name() == Some("opencode-v2".as_ref())
+            && matches!(
+                path.parent()
+                    .and_then(Path::file_name)
+                    .and_then(std::ffi::OsStr::to_str),
+                Some("Cellar" | "Caskroom")
+            )
+        {
+            return "opencode-v2";
+        }
+    }
+    "opencode"
 }
 
 fn codex_installer_command(installation: &Installation, root: &Path) -> String {

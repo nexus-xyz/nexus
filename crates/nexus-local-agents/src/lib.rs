@@ -914,7 +914,11 @@ pub fn detect_setup_agents(env: &dyn Fn(&str) -> Option<String>) -> Vec<LocalAge
     })
 }
 
-fn detect_agents(env: &dyn Fn(&str) -> Option<String>, inspect: bool, include: impl FnMut(&Agent) -> bool) -> Vec<LocalAgent> {
+fn detect_agents(
+    env: &dyn Fn(&str) -> Option<String>,
+    inspect: bool,
+    include: impl FnMut(&Agent) -> bool,
+) -> Vec<LocalAgent> {
     let mut dirs = search_path(env);
     let mut agents: Vec<_> = Agent::ALL
         .into_iter()
@@ -991,10 +995,15 @@ mod tests {
         let launchers = detect_all(&env);
         assert_eq!(shell_lookups.get(), 1);
         assert!(!launchers.iter().any(|agent| agent.agent == "opencode"));
+        assert!(launchers.iter().all(|agent| agent.installation.is_none()));
 
         let setup = detect_setup_agents(&env);
         assert_eq!(shell_lookups.get(), 2);
-        assert!(setup.iter().any(|agent| agent.agent == "opencode" && agent.installed));
+        assert!(
+            setup
+                .iter()
+                .any(|agent| agent.agent == "opencode" && agent.installed && agent.installation.is_some())
+        );
         assert!(!Agent::commands("|").split('|').any(|command| command == "opencode"));
     }
 

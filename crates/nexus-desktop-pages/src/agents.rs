@@ -1377,7 +1377,9 @@ mod tests {
         use nexus_client::{agent_entries::Agent, local_agents};
 
         let dir = tempfile::tempdir().expect("test directory");
-        let program = dir.path().join("opencode");
+        let bin = dir.path().join(".opencode/bin");
+        std::fs::create_dir_all(&bin).expect("OpenCode installer folder");
+        let program = bin.join("opencode");
         nexus_workbench::process::write_fake_script(
             &program,
             r#"#!/bin/sh
@@ -1388,7 +1390,14 @@ else
 fi
 "#,
         );
-        let local = local_agents::local_with(Agent::Opencode, Some(&program), &Default::default(), dir.path());
+        let env = |key: &str| (key == "HOME").then(|| dir.path().to_string_lossy().into_owned());
+        let opencode = local_agents::detect_setup_agents(&env)
+            .into_iter()
+            .find(|local| local.agent == Agent::Opencode.as_str())
+            .expect("OpenCode in Settings");
+        let computer = ComputerAgent::read(opencode);
+        assert!(matches!(computer.update, Some(UpdatePlan::Run(_))));
+        let local = computer.local;
         let access = read_access(&serde_json::json!({
             "agentSubscriptions": true,
             "agents": [{
