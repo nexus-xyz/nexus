@@ -349,10 +349,18 @@ enum Profiles {
 }
 
 impl Profiles {
-    fn before_list(self, mut adopt: impl FnMut(&Path, SessionAgent)) -> impl FnMut(&Path, SessionAgent) {
-        move |root, agent| match self {
-            Self::Discover => adopt(root, agent),
-            Self::Existing => (),
+    fn prepare(
+        self,
+        agents: impl IntoIterator<Item = SessionAgent>,
+        find: impl FnMut(SessionAgent) -> Option<PathBuf>,
+        adopt: impl FnMut(&Path, SessionAgent),
+        env: impl FnMut(SessionAgent) -> HashMap<String, String>,
+        root: Option<&Path>,
+        allow_live_probe: bool,
+    ) -> usage::PlanReads {
+        match self {
+            Self::Discover => usage::prepare(agents, find, adopt, env, root, allow_live_probe),
+            Self::Existing => usage::prepare_desktop_report(agents, find, env, root),
         }
     }
 }
@@ -364,10 +372,10 @@ fn probe_each_with(
 ) -> Result<(), String> {
     use futures::StreamExt;
     let root = accounts_root();
-    let reads = usage::prepare(
+    let reads = profiles.prepare(
         nexus_desktop_agents::plan_agents(),
         find,
-        profiles.before_list(adopt_profiles),
+        adopt_profiles,
         plan_env,
         root.as_deref(),
         allow_live_probe,
