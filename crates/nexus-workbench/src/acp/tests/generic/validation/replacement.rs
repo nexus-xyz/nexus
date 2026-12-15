@@ -319,3 +319,117 @@ fn malformed_first_ask_cannot_drop_input_on_retry() {
         assert_eq!(approval_input(&out)["rawInput"], call["rawInput"]);
     }
 }
+
+#[test]
+fn refused_complete_replacement_cannot_leave_the_previous_diff_authorized() {
+    for invalid_envelope in [false, true] {
+        let mut peer = in_turn();
+        let mut initial = edit("a");
+        initial["sessionUpdate"] = json!("tool_call");
+        update(&mut peer, initial);
+
+        let input_only = json!({"toolCallId": "edit", "rawInput": {"replacement": "b"}});
+        assert_eq!(
+            outcome(&frame(&mut peer, ask(json!("conflict"), input_only.clone()))),
+            json!({"outcome": "cancelled"})
+        );
+        let mut invalid = ask(json!("invalid"), edit("b"));
+        if invalid_envelope {
+            invalid["jsonrpc"] = json!("1.0");
+        } else {
+            invalid["params"]["options"] = json!([]);
+        }
+        assert_eq!(outcome(&frame(&mut peer, invalid)), json!({"outcome": "cancelled"}));
+
+        let mut partial_update = input_only;
+        partial_update["sessionUpdate"] = json!("tool_call_update");
+        update(&mut peer, partial_update);
+        let out = frame(&mut peer, ask(json!("bare"), json!({"toolCallId": "edit"})));
+        assert!(matches!(out.as_slice(), [Out::Reply(_)]));
+        assert_eq!(outcome(&out), json!({"outcome": "cancelled"}));
+
+        let mut complete = edit("b");
+        complete["sessionUpdate"] = json!("tool_call_update");
+        update(&mut peer, complete.clone());
+        let out = frame(&mut peer, ask(json!("recovered"), json!({"toolCallId": "edit"})));
+        assert_eq!(approval_input(&out)["content"], complete["content"]);
+    }
+}
+
+#[test]
+fn malformed_preview_shapes_never_resolve_a_dispute() {
+    for (key, malformed, valid) in [
+        ("content", json!(false), edit("b")["content"].clone()),
+        ("content", json!([false]), edit("b")["content"].clone()),
+        (
+            "content",
+            json!([{"type": "diff", "path": "sample.txt", "newText": false}]),
+            edit("b")["content"].clone(),
+        ),
+        (
+            "content",
+            json!([{"type": "diff", "path": "sample.txt", "newText": "new", "oldText": []}]),
+            edit("b")["content"].clone(),
+        ),
+        (
+            "content",
+            json!([{"type": "content", "content": {"type": "text", "text": false}}]),
+            json!([{"type": "content", "content": {"type": "text", "text": "new"}}]),
+        ),
+        (
+            "content",
+            json!([{"type": "content", "content": {"type": "resource", "resource": {"uri": "file:///sample", "blob": false}}}]),
+            json!([{"type": "content", "content": {"type": "resource", "resource": {"uri": "file:///sample", "blob": "AA=="}}}]),
+        ),
+        (
+            "content",
+            json!([{"type": "terminal", "terminalId": false}]),
+            json!([{"type": "terminal", "terminalId": "sample"}]),
+        ),
+        ("locations", json!(false), json!([{"path": "sample.txt", "line": 1}])),
+        (
+            "locations",
+            json!([{"path": "sample.txt", "line": -1}]),
+            json!([{"path": "sample.txt", "line": null}]),
+        ),
+        ("locations", json!([{"path": false}]), json!([{"path": "sample.txt"}])),
+    ] {
+        for malformed_update in [false, true] {
+            let mut peer = in_turn();
+            update(
+                &mut peer,
+                json!({
+                    "sessionUpdate": "tool_call", "toolCallId": "edit",
+                    "rawInput": "a"
+                }),
+            );
+            let mut fresh = json!({"toolCallId": "edit", "rawInput": false});
+            fresh[key] = valid.clone();
+            assert_eq!(
+                outcome(&frame(&mut peer, ask(json!("conflict"), fresh.clone()))),
+                json!({"outcome": "cancelled"})
+            );
+
+            let mut bad = fresh.clone();
+            bad[key] = malformed.clone();
+            if malformed_update {
+                bad["sessionUpdate"] = json!("tool_call_update");
+                update(&mut peer, bad);
+            } else {
+                let out = frame(&mut peer, ask(json!("malformed"), bad));
+                assert!(matches!(out.as_slice(), [Out::Reply(_)]), "{key}");
+                assert_eq!(outcome(&out), json!({"outcome": "cancelled"}));
+            }
+            let out = frame(&mut peer, ask(json!("bare"), json!({"toolCallId": "edit"})));
+            assert!(
+                matches!(out.as_slice(), [Out::Reply(_)]),
+                "{key}, update={malformed_update}"
+            );
+            assert_eq!(outcome(&out), json!({"outcome": "cancelled"}));
+
+            let out = frame(&mut peer, ask(json!("complete"), fresh));
+            assert_eq!(approval_input(&out)[key], valid);
+            assert_eq!(approval_input(&out)["rawInput"], false);
+        }
+    }
+}

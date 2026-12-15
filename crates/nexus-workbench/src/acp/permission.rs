@@ -1,15 +1,16 @@
 use std::collections::HashSet;
 
-use serde_json::Map;
+use super::{Asking, Driver, Out, PromptState, Value, WbEvent, field, json};
 
-use super::{Asking, Driver, Out, Value, WbEvent, field, json};
+mod preview;
+pub(super) use preview::{ToolSnapshot, ToolUpdate};
 
 const ALLOW_ONCE: &str = "allow_once";
 const REJECT_ONCE: &str = "reject_once";
 pub(super) const ALLOW_ALWAYS: &str = "allow_always";
 const REJECT_ALWAYS: &str = "reject_always";
 
-pub(super) fn valid_generic_options(options: &[Value]) -> bool {
+fn valid_generic_options(options: &[Value]) -> bool {
     let mut once = HashSet::new();
     let mut ids = HashSet::new();
     for option in options {
@@ -19,129 +20,55 @@ pub(super) fn valid_generic_options(options: &[Value]) -> bool {
         let Some(id) = field(option, "optionId").filter(|id| !id.trim().is_empty()) else {
             return false;
         };
-        if !ids.insert(id) || (matches!(kind, ALLOW_ONCE | REJECT_ONCE) && !once.insert(kind)) {
+        if field(option, "name").is_none()
+            || !ids.insert(id)
+            || (matches!(kind, ALLOW_ONCE | REJECT_ONCE) && !once.insert(kind))
+        {
             return false;
         }
     }
     once.contains(ALLOW_ONCE) && once.contains(REJECT_ONCE)
 }
 
-const APPROVAL_FIELDS: &[&str] = &["kind", "title", "name", "rawInput", "content", "locations"];
-
-/// The latest input shown for a call, fixed for the lifetime of each ask.
-#[derive(Default)]
-pub(super) struct ToolSnapshot {
-    fields: Map<String, Value>,
-    disputed: HashSet<&'static str>,
-    permission_closed: bool,
-}
-
-impl ToolSnapshot {
-    fn disagrees(&self, key: &str, value: &Value, pending: bool) -> bool {
-        let previous = self.fields.get(key);
-        !value.is_null() && (pending || previous.is_some()) && previous != material(value)
-    }
-
-    fn check_ask(&mut self, frame: &Value, pending: bool) -> bool {
-        if !pending && !self.disputed.is_empty() && self.complete_replacement(frame) {
-            return false;
-        }
-        for &key in APPROVAL_FIELDS {
-            if !self.disputed.contains(key) && frame.get(key).is_some_and(|value| self.disagrees(key, value, pending)) {
-                self.fields.remove(key);
-                self.disputed.insert(key);
-            }
-        }
-        !self.disputed.is_empty()
-    }
-
-    /// A retry supplies the full preview so it cannot reuse part of a disputed snapshot.
-    fn complete_replacement(&self, frame: &Value) -> bool {
-        self.fields
-            .keys()
-            .map(String::as_str)
-            .chain(self.disputed.iter().copied())
-            .all(|key| frame.get(key).and_then(material).is_some())
-    }
-
-    fn require_disclosed_fields(&mut self, frame: &Value) {
-        // A refused ask can reveal new input. Remember its field names without accepting its values.
-        self.disputed.extend(
-            APPROVAL_FIELDS
-                .iter()
-                .copied()
-                .filter(|key| !self.fields.contains_key(*key) && frame.get(*key).and_then(material).is_some()),
-        );
-    }
-
-    pub(super) fn record(&mut self, frame: &Value) {
-        for &key in APPROVAL_FIELDS {
-            let Some(value) = frame.get(key).filter(|value| !value.is_null()) else {
-                continue;
-            };
-            if let Some(value) = material(value) {
-                self.fields.insert(key.into(), value.clone());
-                self.disputed.remove(key);
-            } else {
-                self.fields.remove(key);
-            }
-        }
-    }
-
-    pub(super) fn approval_input(&self) -> Value {
-        // Keep raw input nested so command previews cannot hide the other fields.
-        Value::Object(self.fields.clone())
-    }
-}
-
-fn material(value: &Value) -> Option<&Value> {
-    (!value.is_null() && !value.as_array().is_some_and(Vec::is_empty) && !value.as_object().is_some_and(Map::is_empty))
-        .then_some(value)
-}
-
 impl Driver {
-    pub(super) fn tool_approval_blocked(&mut self, id: &str, frame: &Value, asking: bool) -> bool {
+    pub(super) fn apply_tool_update(&mut self, id: &str, frame: &Value) -> ToolUpdate {
         let pending = self.asking.values().any(|ask| ask.call.as_deref() == Some(id));
-        let call = self.calls.entry(id.into()).or_default();
-        let snapshot = &mut call.permission_snapshot;
-        // Once the agent has moved past pending, it cannot request permission for this call again.
-        snapshot.permission_closed |= frame
-            .get("status")
-            .is_some_and(|status| status.as_str() != Some("pending"));
-        let conflict = if asking {
-            snapshot.check_ask(frame, pending)
-        } else {
-            let changed = pending
-                && APPROVAL_FIELDS.iter().any(|key| {
-                    frame
-                        .get(*key)
-                        .is_some_and(|value| snapshot.disagrees(key, value, true))
-                });
-            snapshot.record(frame);
-            changed
-        };
-        call.ended || snapshot.permission_closed || conflict
+        self.calls
+            .entry(id.into())
+            .or_default()
+            .permission_snapshot
+            .apply_update(frame, pending)
     }
 
-    pub(super) fn observe_permission<'a>(&mut self, params: &'a Value) -> Option<(&'a str, bool)> {
-        if !self.matches_session(params) {
-            return None;
-        }
-        let call = &params["toolCall"];
-        let id = field(call, "toolCallId").filter(|id| !id.trim().is_empty())?;
-        Some((id, self.tool_approval_blocked(id, call, true)))
-    }
-
-    pub(super) fn cancel_permission(&mut self, rpc: &Value, frame: &Value, call: Option<&str>) -> Vec<Out> {
-        let mut out = Vec::new();
-        if let Some(id) = call {
-            if let Some(call) = self.calls.get_mut(id) {
-                call.permission_snapshot.require_disclosed_fields(frame);
+    pub(super) fn generic_permission<'a>(
+        &mut self,
+        rpc: &Value,
+        params: &'a Value,
+        options: &[Value],
+        valid_envelope: bool,
+    ) -> Result<&'a str, Vec<Out>> {
+        let frame = &params["toolCall"];
+        let id = field(frame, "toolCallId").filter(|id| !id.trim().is_empty());
+        if self.matches_session(params)
+            && let Some(id) = id
+        {
+            let eligible = valid_envelope
+                && self.prompt_state == PromptState::Running
+                && self.tool_failure.is_none()
+                && valid_generic_options(options);
+            let pending = self.asking.values().any(|ask| ask.call.as_deref() == Some(id));
+            let call = self.calls.entry(id.into()).or_default();
+            if call
+                .permission_snapshot
+                .apply_ask(frame, pending, eligible && !call.ended)
+            {
+                return Ok(id);
             }
-            out = self.cancel_tool_approvals(id);
+            let mut out = self.cancel_tool_approvals(id);
+            out.push(Self::cancelled_approval(rpc));
+            return Err(out);
         }
-        out.push(Self::cancelled_approval(rpc));
-        out
+        Err(vec![Self::cancelled_approval(rpc)])
     }
 
     pub(super) fn cancel_tool_approvals(&mut self, id: &str) -> Vec<Out> {

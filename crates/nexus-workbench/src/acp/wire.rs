@@ -45,9 +45,7 @@ impl Driver {
             }
             if let Some(id) = id {
                 if method == Some(PERMISSION_METHOD) {
-                    let params = &message["params"];
-                    let call = self.observe_permission(params);
-                    return Some(self.cancel_permission(id, &params["toolCall"], call.map(|(id, _)| id)));
+                    return Some(self.approve(id.clone(), &message["params"], false));
                 }
                 return Some(vec![Out::Reply(
                     json!({

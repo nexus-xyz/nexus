@@ -1458,15 +1458,19 @@ impl Driver {
 
     /// Takes in one tool call update; shows the call once enough is known, and its result once it ends.
     fn tool(&mut self, update: &Value, asked: bool) -> Vec<Out> {
-        let Some(id) = update.get("toolCallId").and_then(Value::as_str).map(String::from) else {
+        let generic = self.profile.is_generic();
+        let Some(id) = field(update, "toolCallId").filter(|id| !generic || !id.trim().is_empty()) else {
             return Vec::new();
         };
-        let generic = self.profile.is_generic();
-        let mut out = if generic && !asked && self.tool_approval_blocked(&id, update, false) {
-            self.cancel_tool_approvals(&id)
-        } else {
-            Vec::new()
-        };
+        let mut out = Vec::new();
+        if generic && !asked {
+            match self.apply_tool_update(id, update) {
+                permission::ToolUpdate::Accepted => {}
+                permission::ToolUpdate::CancelApproval => out = self.cancel_tool_approvals(id),
+                permission::ToolUpdate::Refused => return self.cancel_tool_approvals(id),
+            }
+        }
+        let id = id.to_string();
         out.extend(self.end_text());
         let text = |key: &str| update.get(key).and_then(Value::as_str).map(String::from);
         let mcp_tool = self
@@ -1474,9 +1478,6 @@ impl Driver {
             .mcp_tool_name
             .and_then(|normalize| normalize(update, &self.mcp.names()));
         let call = self.calls.entry(id.clone()).or_default();
-        if generic && asked {
-            call.permission_snapshot.record(update);
-        }
         let native_shell = self.profile.app_http.is_some_and(|app| {
             update["title"]
                 .as_str()
@@ -1621,21 +1622,14 @@ impl Driver {
     }
 
     /// The agent asks before a tool runs.
-    fn approve(&mut self, rpc: Value, params: &Value) -> Vec<Out> {
+    fn approve(&mut self, rpc: Value, params: &Value, valid_envelope: bool) -> Vec<Out> {
         let call = &params["toolCall"];
         let generic = self.profile.is_generic();
         let options = params["options"].as_array().map_or(&[][..], Vec::as_slice);
         let tool_use_id = if generic {
-            let observed = self.observe_permission(params);
-            match observed {
-                Some((id, false))
-                    if self.prompt_state == PromptState::Running
-                        && self.tool_failure.is_none()
-                        && permission::valid_generic_options(options) =>
-                {
-                    Some(id)
-                }
-                _ => return self.cancel_permission(&rpc, call, observed.map(|(id, _)| id)),
+            match self.generic_permission(&rpc, params, options, valid_envelope) {
+                Ok(id) => Some(id),
+                Err(out) => return out,
             }
         } else {
             let id = field(call, "toolCallId");
@@ -2090,7 +2084,7 @@ impl Protocol for Driver {
             // the agent's own request: an approval, or something this client does not offer.
             (Some(wire::PERMISSION_METHOD), Some(rpc)) => {
                 let params = message.get("params").cloned().unwrap_or(Value::Null);
-                self.approve(rpc, &params)
+                self.approve(rpc, &params, true)
             }
             (Some(_), Some(rpc)) => vec![Out::Reply(
                 json!({ "jsonrpc": "2.0", "id": rpc, "error": { "code": NO_SUCH_METHOD, "message": format!("Nexus does not offer this to {}.", self.profile.name) } })
