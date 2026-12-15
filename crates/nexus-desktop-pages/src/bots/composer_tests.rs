@@ -53,6 +53,8 @@ fn an_empty_box_sends_nothing(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn while_a_run_is_live_the_message_queues(cx: &mut TestAppContext) {
     let (_, gateway, cx) = open(cx, bot(None), vec![card("brun_1", "running", Some("first"))]);
+    // Queue slides in: with less motion it is in its final place when the click lands.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
     cx.simulate_input("second");
     draw(cx);
     let queue = cx.debug_bounds("bot-chat-queue").expect("Queue shows");
