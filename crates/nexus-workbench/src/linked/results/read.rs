@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use super::prompt_queue::PromptQueue;
 use super::{
     End, FILES_TAG, OrchCode, OrchError, ResultStatus, Workbench, cut_preview, escape, frame_attribute, read_in, refuse,
 };
@@ -74,14 +75,23 @@ impl Workbench {
         let text = reader.last_text(child_id, start, end.seq)?.ok_or_else(unavailable)?;
         let preview = cut_preview(&text).ok_or_else(unavailable)?;
         let status = ResultStatus::of(end.status);
-        let in_answered_wait = self.links().slots.get(parent_id).is_some_and(|slot| {
-            !slot.open
-                && slot.results.iter().any(|result| {
-                    result.session_id == child_id
-                        && result.seq == end.seq
-                        && result.status == status
-                        && result.last_message == preview
-                })
+        let answered_run = self
+            .links()
+            .slots
+            .get(parent_id)
+            .filter(|slot| {
+                !slot.open
+                    && slot.results.iter().any(|result| {
+                        result.session_id == child_id
+                            && result.seq == end.seq
+                            && result.status == status
+                            && result.last_message == preview
+                    })
+            })
+            .map(|slot| slot.run.clone());
+        let in_answered_wait = answered_run.is_some_and(|answered_run| {
+            self.live(parent_id)
+                .is_some_and(|live| std::ptr::eq(answered_run.as_ptr(), live.as_ref()))
         });
         if !in_answered_wait {
             let events = reader.events_after(parent_id, 0)?;
@@ -95,6 +105,9 @@ impl Workbench {
             }
         }
 
+        if offset > text.len() {
+            return refuse(OrchCode::BadInput, "The byte offset is past the end of the answer.");
+        }
         if !text.is_char_boundary(offset) {
             return refuse(
                 OrchCode::BadInput,
@@ -130,30 +143,39 @@ impl Workbench {
             return Ok(None);
         }
 
-        // A prompt can be queued during an earlier turn and read or steered into this one.
-        // Require positive parent provenance after the last person input, even for a held continuation.
-        let mut person_input = HashSet::new();
-        let mut person_after = 0;
-        let mut cut = 0;
-        let mut last_end = 0;
-        for row in events
+        let kept: Vec<_> = events
             .iter()
             .take_while(|row| row.seq < end.seq)
             .filter(|row| !undone(row, &spans))
-        {
+            .collect();
+        let mut queue = PromptQueue::new(&kept);
+        // A prompt can be queued during an earlier turn and read or steered into this one.
+        // Require positive parent provenance after the last person input, even for a held continuation.
+        let mut person_prompts = HashSet::new();
+        let mut pending_person = HashSet::new();
+        let mut person_after = 0;
+        let mut cut = 0;
+        let mut last_end = 0;
+        for row in kept {
+            if let Some(seq) = queue.advance(row).filter(|seq| person_prompts.contains(seq)) {
+                // A steer can reach a later turn. Wait for its echo before dropping the pending input.
+                if !queue.was_steered(seq) {
+                    pending_person.remove(&seq);
+                }
+                person_after = row.seq;
+            }
             match row.event {
                 WbEvent::User { from: None, .. } => {
-                    person_input.insert(row.seq);
+                    person_prompts.insert(row.seq);
+                    pending_person.insert(row.seq);
+                }
+                WbEvent::Read { seq } if person_prompts.contains(&seq) => {
+                    pending_person.remove(&seq);
                     person_after = row.seq;
                 }
-                WbEvent::Read { seq } | WbEvent::QueueSteer { seq } if person_input.contains(&seq) => {
-                    if matches!(row.event, WbEvent::Read { .. }) {
-                        person_input.remove(&seq);
-                    }
-                    person_after = row.seq;
-                }
+                WbEvent::QueueSteer { seq } if person_prompts.contains(&seq) => person_after = row.seq,
                 WbEvent::QueueCancel { seq } => {
-                    person_input.remove(&seq);
+                    pending_person.remove(&seq);
                 }
                 WbEvent::Rewind { .. } | WbEvent::Revert { .. } => cut = row.seq,
                 WbEvent::TurnEnd { .. } => {
@@ -165,7 +187,7 @@ impl Workbench {
                 _ => {}
             }
         }
-        Ok((person_input.is_empty()
+        Ok((pending_person.is_empty()
             && person_after <= end.after
             && cut < start.seq
             && reader.has_parent_message(id, parent, cut.max(person_after), end.seq)?)

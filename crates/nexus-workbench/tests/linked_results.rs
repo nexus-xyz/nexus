@@ -4,6 +4,8 @@
 //! `relay` turn: each answer the test hands it comes back as its tool's result, as the app's server would
 //! log it. Each test replays one scenario.
 
+#[path = "linked_results/prompt_privacy.rs"]
+mod prompt_privacy;
 mod support;
 
 use std::time::Duration;
@@ -782,6 +784,12 @@ async fn a_long_last_message_is_cut_at_8_kib() {
     assert_eq!(
         read(result.seq, inside).expect_err("inside a code point").code,
         OrchCode::BadInput
+    );
+    assert_eq!(
+        read(result.seq, expected.len() + 1)
+            .expect_err("past the answer")
+            .message,
+        "The byte offset is past the end of the answer."
     );
     for invalid in [0, -1, result.seq - 1, result.seq + 1] {
         assert_eq!(read(invalid, 0).expect_err("invalid sequence").code, OrchCode::BadInput);
