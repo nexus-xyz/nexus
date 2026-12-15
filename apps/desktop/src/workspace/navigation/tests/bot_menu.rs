@@ -47,6 +47,8 @@ fn listed<'a>(cx: &'a mut TestAppContext, backend: &BackendProbe) -> (Entity<Wor
     }
     let (workspace, cx) = fixture(cx, backend);
     workspace.update_in(cx, |workspace, window, cx| {
+        // A closed menu leaves at once: one still fading would cover the next menu's rows and take their clicks.
+        cx.set_reduce_motion(true);
         let bots = cx.new(|_| Bots::default());
         // `Workspace::new` follows the model with `NEXUS_UI_BOTS=1`; the test window holds it the same way.
         Workspace::follow_bots(&bots, window, cx).detach();
