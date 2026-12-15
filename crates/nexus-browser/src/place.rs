@@ -1,11 +1,11 @@
 //! Where a Code session's browser shows pages: a session on this computer, one on a cloud machine, or one on a server.
 //! A cloud session's browser opens the machine's ports, forwarded to this computer over SSH (`cloud_preview`). It keeps
 //! them in the machine's own unsaved profile ([`crate::profile::cloud_scope`]). The agent does not drive it: the agent
-//! runs on the machine, with its own browser. The person's browser sign-ins are not copied into it: the page is the
-//! machine's. A server session's browser is the same, except that the local addresses its agent prints are the
-//! server's: Nexus GPUI checks and opens them through an SSH forward ([`session_with_servers`]). Its agent drives it
-//! too: the server's host passes the agent's browser calls to the app over the SSH connection. Nexus GPUI
-//! (`side_pane.rs`) decides here.
+//! runs on the machine, with its own browser, which the Browser tab shows read-only.
+//! The person's browser sign-ins are not copied into it: the page is the machine's. A server session's browser is the
+//! same, except that the local addresses its agent prints are the server's: Nexus GPUI checks and opens them through
+//! an SSH forward ([`session_with_servers`]). Its agent drives it too: the server's host
+//! passes the agent's browser calls to the app over the SSH connection. Nexus GPUI (`side_pane.rs`) decides here.
 
 use serde_json::Value;
 
