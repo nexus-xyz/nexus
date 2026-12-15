@@ -204,3 +204,118 @@ fn null_preview_fields_do_not_erase_input_or_resolve_a_dispute() {
     assert_eq!(approval_input(&out)["rawInput"], json!({"command": ["check"]}));
     assert_eq!(approval_input(&out)["content"], content);
 }
+
+#[test]
+fn conflicting_replacement_cannot_hide_a_newly_disclosed_diff() {
+    let mut peer = in_turn();
+    let before = json!({
+        "sessionUpdate": "tool_call", "toolCallId": "edit", "kind": "edit",
+        "rawInput": {"replacement": "a"}
+    });
+    update(&mut peer, before);
+    let mut after = edit("b");
+    assert_eq!(
+        outcome(&frame(&mut peer, ask(json!("conflicting"), after.clone()))),
+        json!({"outcome": "cancelled"})
+    );
+
+    let mut incomplete = after.clone();
+    incomplete.as_object_mut().expect("edit object").remove("content");
+    let retry = frame(&mut peer, ask(json!("without-diff"), incomplete));
+    assert!(matches!(retry.as_slice(), [Out::Reply(_)]));
+    assert_eq!(outcome(&retry), json!({"outcome": "cancelled"}));
+
+    after["sessionUpdate"] = json!("tool_call_update");
+    update(&mut peer, after.clone());
+    let out = frame(&mut peer, ask(json!("updated"), json!({"toolCallId": "edit"})));
+    assert_eq!(approval_input(&out)["content"], after["content"]);
+    assert_eq!(approval_input(&out)["rawInput"], after["rawInput"]);
+}
+
+#[test]
+fn all_new_preview_fields_survive_omitted_null_and_repeated_partial_retries() {
+    for (key, value) in [
+        ("kind", json!("edit")),
+        ("title", json!("Apply changes")),
+        ("name", json!("sample_tool")),
+        ("rawInput", json!({"value": "new"})),
+        (
+            "content",
+            json!([{"type": "diff", "path": "sample.txt", "newText": "new"}]),
+        ),
+        ("locations", json!([{"path": "sample.txt"}])),
+    ] {
+        for recover_with_update in [false, true] {
+            let mut peer = in_turn();
+            let anchor = if key == "title" { "name" } else { "title" };
+            let extra = if key == "locations" { "content" } else { "locations" };
+            let extra_value = if extra == "content" {
+                json!([{"type": "diff", "path": "other.txt", "newText": "new"}])
+            } else {
+                json!([{"path": "other.txt"}])
+            };
+            let mut known = json!({"sessionUpdate": "tool_call", "toolCallId": "sample"});
+            known[anchor] = json!("before");
+            update(&mut peer, known);
+
+            let mut complete = json!({"toolCallId": "sample"});
+            complete[anchor] = json!("after");
+            complete[key] = value.clone();
+            let first = frame(&mut peer, ask(json!("first"), complete.clone()));
+            assert_eq!(outcome(&first), json!({"outcome": "cancelled"}), "{key}");
+
+            let mut omitted = json!({"toolCallId": "sample"});
+            omitted[anchor] = json!("after");
+            let mut null = omitted.clone();
+            null[key] = Value::Null;
+            null[extra] = extra_value.clone();
+
+            for (id, partial) in [
+                ("omitted", omitted.clone()),
+                ("null-and-new", null),
+                ("repeated", omitted),
+            ] {
+                let out = frame(&mut peer, ask(json!(id), partial));
+                assert!(matches!(out.as_slice(), [Out::Reply(_)]), "{key}, {id}");
+                assert_eq!(outcome(&out), json!({"outcome": "cancelled"}), "{key}, {id}");
+            }
+            let out = frame(&mut peer, ask(json!("now-missing-extra"), complete.clone()));
+            assert_eq!(outcome(&out), json!({"outcome": "cancelled"}), "{key}");
+
+            complete[extra] = extra_value.clone();
+            let retry = if recover_with_update {
+                complete["sessionUpdate"] = json!("tool_call_update");
+                update(&mut peer, complete.clone());
+                json!({"toolCallId": "sample"})
+            } else {
+                complete
+            };
+            let out = frame(&mut peer, ask(json!("complete"), retry));
+            let input = approval_input(&out);
+            assert_eq!(input[key], value, "{key}");
+            assert_eq!(input[extra], extra_value, "{key}");
+            assert_eq!(input[anchor], "after", "{key}");
+        }
+    }
+}
+
+#[test]
+fn malformed_first_ask_cannot_drop_input_on_retry() {
+    for malformed_version in [true, false] {
+        let mut peer = in_turn();
+        let call = edit("new");
+        let mut malformed = ask(json!("malformed"), call.clone());
+        if malformed_version {
+            malformed["jsonrpc"] = json!("1.0");
+        } else {
+            malformed["params"]["options"] = json!([]);
+        }
+        assert_eq!(outcome(&frame(&mut peer, malformed)), json!({"outcome": "cancelled"}));
+
+        let out = frame(&mut peer, ask(json!("bare"), json!({"toolCallId": "edit"})));
+        assert_eq!(outcome(&out), json!({"outcome": "cancelled"}));
+        let out = frame(&mut peer, ask(json!("complete"), call.clone()));
+        assert_eq!(approval_input(&out)["content"], call["content"]);
+        assert_eq!(approval_input(&out)["rawInput"], call["rawInput"]);
+    }
+}

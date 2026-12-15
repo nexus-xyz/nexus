@@ -64,6 +64,16 @@ impl ToolSnapshot {
             .all(|key| frame.get(key).and_then(material).is_some())
     }
 
+    fn require_disclosed_fields(&mut self, frame: &Value) {
+        // A refused ask can reveal new input. Remember its field names without accepting its values.
+        self.disputed.extend(
+            APPROVAL_FIELDS
+                .iter()
+                .copied()
+                .filter(|key| !self.fields.contains_key(*key) && frame.get(*key).and_then(material).is_some()),
+        );
+    }
+
     pub(super) fn record(&mut self, frame: &Value) {
         for &key in APPROVAL_FIELDS {
             let Some(value) = frame.get(key).filter(|value| !value.is_null()) else {
@@ -122,8 +132,14 @@ impl Driver {
         Some((id, self.tool_approval_blocked(id, call, true)))
     }
 
-    pub(super) fn cancel_permission(&mut self, rpc: &Value, call: Option<&str>) -> Vec<Out> {
-        let mut out = call.map_or_else(Vec::new, |id| self.cancel_tool_approvals(id));
+    pub(super) fn cancel_permission(&mut self, rpc: &Value, frame: &Value, call: Option<&str>) -> Vec<Out> {
+        let mut out = Vec::new();
+        if let Some(id) = call {
+            if let Some(call) = self.calls.get_mut(id) {
+                call.permission_snapshot.require_disclosed_fields(frame);
+            }
+            out = self.cancel_tool_approvals(id);
+        }
         out.push(Self::cancelled_approval(rpc));
         out
     }

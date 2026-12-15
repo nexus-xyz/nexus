@@ -1606,7 +1606,7 @@ impl Driver {
                 {
                     Some(id)
                 }
-                _ => return self.cancel_permission(&rpc, observed.map(|(id, _)| id)),
+                _ => return self.cancel_permission(&rpc, call, observed.map(|(id, _)| id)),
             }
         } else {
             let id = field(call, "toolCallId");
