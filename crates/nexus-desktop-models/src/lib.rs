@@ -10,6 +10,7 @@ pub mod agent;
 pub mod agent_questions;
 pub mod attached_files;
 pub mod bots;
+pub mod bots_menu;
 pub mod bots_rows;
 pub mod bots_triggers;
 pub mod code_blocks;
