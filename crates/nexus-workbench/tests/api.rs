@@ -1334,6 +1334,10 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             "wb_file_media",
             json!({ "threadId": t, "path": "shot.png", "offset": 0 }),
         ),
+        (
+            "wb_file_write",
+            json!({ "threadId": t, "path": "missing.rs", "expected": "", "text": "fn main() {}" }),
+        ),
         ("wb_file_read", json!({ "threadId": t, "path": "src/main.rs" })),
         ("wb_file_search", json!({ "threadId": t, "query": "main" })),
         (
