@@ -1,15 +1,19 @@
-//! The app's tools for the agents of a person's own server, as the app answers its background service's
-//! (`code_run.rs`, `ServiceSink`). The server's host passes each granted call over the SSH connection
-//! (`host:app_call`, `nexus_desktop_mcp::service_relay`), and this build answers it with `host_app_reply`:
+//! The app's tools for the agents of a person's own server or a cloud machine, as the app answers its background
+//! service's (`code_run.rs`, `ServiceSink`). The machine's host passes each granted call over the app's connection
+//! (`host:app_call`, `nexus_desktop_mcp::service_relay`): SSH for a server, Gateway's relay for a cloud machine. This
+//! build answers it with `host_app_reply`:
 //!
 //! - `request_secret`: the card opens in the session's window, as for a session here. The value goes back in the answer
 //!   (`secret_request::answer_remote`), and the server's host writes the file the agent reads.
 //! - The pull request tools: the same watch as a session here (`pr_watch.rs`).
 //! - `nexus_browser`: the session's browser in this build, while the person is signed in to the run's organization.
 //!
-//! The server also gets Settings' MCP servers with their values from the keychain (`host_mcp_servers`), when it
-//! connects and after each save. A cloud machine gets none of this: Gateway relays it, and its host refuses both calls
-//! from a relayed client. Several apps connected to one server: the first answer wins, as on the background service.
+//! The machine also gets Settings' MCP servers with their values from the keychain (`host_mcp_servers`), when it
+//! connects and after each save. A cloud machine's go through Gateway's relay, which lets only the machine's owner in.
+//! Several apps connected to one machine: the first answer wins, as on the background service.
+//!
+//! A window command (`do_app_action`) of a server's or a cloud machine's agent is refused: the window's commands name
+//! this computer's projects and sessions, not the machine's.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -20,7 +24,7 @@ use nexus_remote::machine::Remote;
 use nexus_workbench::event::ThreadSummary;
 use serde_json::Value;
 
-use super::{Caller, Machines};
+use super::Machines;
 
 /// What this build answers a server's tool calls with, set by the session runner once it runs (`code_run.rs`).
 #[derive(Clone)]
@@ -60,11 +64,11 @@ impl Machines {
 
     /// Whether a server said its run `run` ended.
     #[cfg(test)]
-    pub(super) fn server_run_ended(&self, run: &str) -> bool {
+    pub(crate) fn server_run_ended(&self, run: &str) -> bool {
         self.server_tools.lock().is_ok_and(|held| held.ended.contains(run))
     }
 
-    /// Every server's sessions, as last read: `request_secret` finds its session's title here.
+    /// Every server's and cloud machine's sessions, as last read: `request_secret` finds its session's title here.
     pub fn server_threads(&self) -> Vec<ThreadSummary> {
         self.state
             .lock()
@@ -72,22 +76,18 @@ impl Machines {
                 state
                     .servers
                     .iter()
-                    .filter(|server| matches!(server.reach, super::Reach::Ssh(_)))
                     .flat_map(|server| server.threads.values().cloned())
                     .collect()
             })
             .unwrap_or_default()
     }
 
-    /// Session `thread` as server `machine` last said, when `machine` is a server reached over SSH: a browser call of
-    /// its agent opens that session's browser. Never a cloud machine's session.
+    /// Session `thread` as machine `machine` (a server or a cloud machine) last said: a browser call of its agent
+    /// opens that session's browser.
     pub fn server_session(&self, machine: &str, thread: &str) -> Option<ThreadSummary> {
         let state = self.state.lock().ok()?;
         let server = state.servers.iter().find(|server| server.setting.id == machine)?;
-        match server.reach {
-            super::Reach::Ssh(_) => server.threads.get(thread).cloned(),
-            super::Reach::Cloud => None,
-        }
+        server.threads.get(thread).cloned()
     }
 
     /// A server reached over SSH that never connects, holding session `summary`: a window test's server session. Its
@@ -133,14 +133,14 @@ impl Machines {
         }
     }
 
-    /// Server `machine`'s push for the app's tools. True when it was one.
+    /// Machine `machine`'s push for the app's tools: a server's or a cloud machine's. True when it was one.
     pub(super) fn app_tool(&self, machine: &str, push: &nexus_remote::client::Pushed) -> bool {
         let Some(pushed) = nexus_desktop_mcp::service_relay::read(&push.event, &push.payload) else {
             return false;
         };
-        let Ok(Caller::Remote(remote)) = self.caller(machine) else {
+        if self.caller(machine).is_err() {
             return true;
-        };
+        }
         match pushed {
             Pushed::Call(call) => {
                 let Some(tools) = self.server_tools.lock().ok().and_then(|held| held.tools.clone()) else {
@@ -151,27 +151,19 @@ impl Machines {
                     let args = reply(&call, &(tools.scope)(), |grant, input| {
                         answer(&tools, &me, &machine, grant, input)
                     });
-                    let answered = tools
-                        .runtime
-                        .block_on(remote.call(nexus_desktop_mcp::app_socket::REPLY_CALL, args));
-                    if let Err(error) = answered {
-                        eprintln!("nexus-desktop-gpui: could not answer a server's tool call: {error}");
-                    }
+                    send_reply(&me, &tools, &machine, args, "tool call");
                 });
             }
-            // A server's sessions reach no window here (its host sends none): refuse what comes anyway.
+            // A machine's sessions reach no window here: the window's commands name this computer's projects and
+            // sessions. Refuse what comes.
             Pushed::Window(relayed) => {
                 let Some(tools) = self.server_tools.lock().ok().and_then(|held| held.tools.clone()) else {
                     return true;
                 };
+                let (me, machine) = (self.me.clone(), machine.to_string());
                 std::thread::spawn(move || {
                     let args = relayed.reply(&Err(nexus_workbench::app_actions::window::unavailable()));
-                    let answered = tools
-                        .runtime
-                        .block_on(remote.call(nexus_desktop_mcp::app_socket::REPLY_CALL, args));
-                    if let Err(error) = answered {
-                        eprintln!("nexus-desktop-gpui: could not answer a server's window command: {error}");
-                    }
+                    send_reply(&me, &tools, &machine, args, "window command");
                 });
             }
             Pushed::RunEnded(run) => {
@@ -187,21 +179,22 @@ impl Machines {
         true
     }
 
-    /// Settings' MCP servers with their values, as `crate::mcp::for_service` makes them: every connected server
-    /// gets them now, and each that connects later.
+    /// Settings' MCP servers with their values, as `crate::mcp::for_service` makes them: every server and every cloud
+    /// machine with a relay gets them now, and each that connects later. A cloud machine's go through Gateway's relay,
+    /// over TLS, to the person's own machine.
     pub fn hand_mcp_servers(&self, handed: Value) {
         if let Ok(mut held) = self.server_tools.lock() {
             held.mcp = Some(handed.clone());
         }
-        for (machine, remote) in self.ssh_remotes() {
+        for (machine, remote) in self.remotes() {
             self.send_mcp_servers(&machine, remote, handed.clone());
         }
     }
 
-    /// Server `machine` connected: it gets Settings' MCP servers as last handed.
+    /// Machine `machine` connected: it gets Settings' MCP servers as last handed.
     pub(super) fn hand_mcp_servers_to(&self, machine: &str) {
         let handed = self.server_tools.lock().ok().and_then(|held| held.mcp.clone());
-        if let (Some(handed), Ok(Caller::Remote(remote))) = (handed, self.caller(machine)) {
+        if let (Some(handed), Ok(remote)) = (handed, self.remote(machine)) {
             self.send_mcp_servers(machine, remote, handed);
         }
     }
@@ -216,21 +209,16 @@ impl Machines {
         });
     }
 
-    /// The servers reached over SSH, with their relays: never a cloud machine.
-    fn ssh_remotes(&self) -> Vec<(String, Remote)> {
-        self.state
+    /// Each server's relay, and each cloud machine's once it has one. A sleeping cloud machine is not woken.
+    fn remotes(&self) -> Vec<(String, Remote)> {
+        let ids: Vec<String> = self
+            .state
             .lock()
-            .map(|state| {
-                state
-                    .servers
-                    .iter()
-                    .filter_map(|server| match &server.reach {
-                        super::Reach::Ssh(remote) => Some((server.setting.id.clone(), remote.clone())),
-                        super::Reach::Cloud => None,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+            .map(|state| state.servers.iter().map(|server| server.setting.id.clone()).collect())
+            .unwrap_or_default();
+        ids.into_iter()
+            .filter_map(|id| Some((id.clone(), self.remote(&id).ok()?)))
+            .collect()
     }
 }
 
@@ -264,6 +252,24 @@ fn answer(
             };
             crate::app_socket::browser(&tools.browser, &tools.data, Some(machine), grant, message, valid)
         }
+    }
+}
+
+/// Sends `args` (`host_app_reply`'s) back to machine `machine` on its connection: a server's SSH relay, or a cloud
+/// machine's relay through Gateway. Runs on the answer's own thread.
+fn send_reply(me: &std::sync::Weak<Machines>, tools: &ServerTools, machine: &str, args: Value, what: &str) {
+    let remote = me
+        .upgrade()
+        .ok_or_else(|| "the app is closing".to_string())
+        .and_then(|machines| machines.remote(machine));
+    let answered = match remote {
+        Ok(remote) => tools
+            .runtime
+            .block_on(remote.call(nexus_desktop_mcp::app_socket::REPLY_CALL, args)),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = answered {
+        eprintln!("nexus-desktop-gpui: could not answer {machine}'s {what}: {error}");
     }
 }
 

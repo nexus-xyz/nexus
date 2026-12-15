@@ -58,6 +58,48 @@ fn shift_click_ranges_and_esc_clears(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_filter_drops_hidden_rows_from_the_pick_so_stop_spares_them(cx: &mut TestAppContext) {
+    let host = rows();
+    let (page, mut cx) = open(host.clone(), Tab::Sessions, cx);
+    click(&mut cx, "resources-check-all", Modifiers::none());
+    page.read_with(&cx, |page, _| assert_eq!(page.sessions_ui.selection.picked.len(), 3));
+    // Only `a` works: `b` (loaded) and `c` (stopped) leave the view, and so the pick.
+    click(&mut cx, "resources-filter-Working", Modifiers::none());
+    page.read_with(&cx, |page, _| {
+        let picked: Vec<&str> = page.sessions_ui.selection.picked.iter().map(String::as_str).collect();
+        assert_eq!(picked, vec!["a"]);
+    });
+    click(&mut cx, "resources-bulk-stop", Modifiers::none());
+    assert_eq!(
+        host.asked(),
+        vec!["stop a".to_string()],
+        "a hidden row is never stopped"
+    );
+}
+
+#[gpui_kit::test]
+fn find_text_drops_hidden_rows_from_the_pick(cx: &mut TestAppContext) {
+    let host = rows();
+    let (page, mut cx) = open(host.clone(), Tab::Sessions, cx);
+    click(&mut cx, "resources-check-all", Modifiers::none());
+    page.update(&mut cx, |page, cx| {
+        page.sessions_ui.find_text = "Session b".into();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    page.read_with(&cx, |page, _| {
+        let picked: Vec<&str> = page.sessions_ui.selection.picked.iter().map(String::as_str).collect();
+        assert_eq!(picked, vec!["b"]);
+    });
+    click(&mut cx, "resources-bulk-archive", Modifiers::none());
+    assert_eq!(
+        host.asked(),
+        vec!["archive b".to_string()],
+        "a hidden row is never archived"
+    );
+}
+
+#[gpui_kit::test]
 fn the_bars_x_clears_and_archive_archives(cx: &mut TestAppContext) {
     let host = rows();
     let (page, mut cx) = open(host.clone(), Tab::Sessions, cx);
