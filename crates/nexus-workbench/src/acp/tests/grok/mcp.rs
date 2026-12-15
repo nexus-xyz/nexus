@@ -68,7 +68,7 @@ fn groks_use_tool_events_show_the_qualified_tool_arguments_and_result() {
     call["_meta"]["x.ai/requestingSessionId"] = json!(SESSION);
     let approval = json!({
         "jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{
-            "sessionId":SESSION,"toolCall":call,"options":[],
+            "sessionId":SESSION,"toolCall":call,"options":[{"optionId":"once","kind":"allow_once","name":"Allow"}],
         },
     });
     let out = driver.read(&approval.to_string());

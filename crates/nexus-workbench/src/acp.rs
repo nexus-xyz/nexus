@@ -19,8 +19,11 @@ use crate::mcp_servers::SessionMcp;
 
 mod interrupt;
 mod levels;
+mod permission;
+mod profile;
 mod steering;
 use levels::{DefaultSource, HeldLevel, LevelPick, LevelState, ModelOutcome, field, option};
+pub use profile::ProfileKind;
 use steering::SteerOrigin;
 pub use steering::Steering;
 
@@ -54,20 +57,17 @@ pub use crate::harness::legacy_acp_args as args;
 
 /// Protocol details supplied by an ACP harness. The driver takes ownership of its profile.
 pub struct Profile {
+    pub kind: ProfileKind,
     pub steering: Steering,
     pub name: Cow<'static, str>,
     pub sign_in: Option<Cow<'static, str>>,
     /// When set, refuse to open if the agent advertises any competing sign-in method.
     pub subscription_auth: Option<SubscriptionAuth>,
-    /// Parse a billing reply if this harness offers plan usage over ACP.
-    #[cfg(feature = "grok")]
-    pub plan_usage: Option<PlanUsageParser>,
     pub sign_in_help: Cow<'static, str>,
     /// The provider id a Gateway launch locks the agent to (OpenCode's `nexus`). A sign-in error on a model under it is
     /// Gateway's refusal, not the agent's missing login, so the agent's own sign-in help would mislead.
     pub gateway_provider: Option<&'static str>,
     pub app_http: Option<&'static AppHttp>,
-    pub meta: fn(PermissionMode, SessionOpen, &crate::mcp_servers::AppServers, Option<&str>) -> Value,
     pub modes: Option<ModeMapping>,
     pub auto: Option<AutoMode>,
     /// Whether mode evidence updates the workbench's launch settings.
@@ -341,7 +341,7 @@ pub struct Driver {
     /// Settings sent as the conversation opened that the agent has not answered: the first turn waits for them.
     settling: usize,
     first_prompt_sent: bool,
-    opening_mode_failed: bool,
+    opening_failed: bool,
     reported_opening_mode: Option<PermissionMode>,
     /// Thinking levels that wait for a model change the agent has not answered ([`Driver::set_level`]).
     held_levels: Vec<HeldLevel>,
@@ -387,6 +387,12 @@ impl Driver {
         let name = &profile.name;
         let refused = (start.resume && start.fork)
             .then(|| format!("{name} can't fork a conversation. Start a new {name} session instead."));
+        let settings_managed_by_agent = profile.is_generic();
+        let mode = if settings_managed_by_agent {
+            PermissionMode::Default
+        } else {
+            start.mode
+        };
         Driver {
             steering: profile.steering.before_initialize(),
             profile,
@@ -396,16 +402,16 @@ impl Driver {
             refused,
             rewind_required: start.resume && start.rewind_required,
             reverted: start.resume && start.rewind.is_some() && !start.rewind_required,
-            mode: start.mode,
-            started_mode: start.mode,
+            mode,
+            started_mode: mode,
             auto_offered: None,
             modes_sent: 0,
             in_force: (0, PermissionMode::Default),
             model: None,
-            wanted_model: start.model.map(String::from),
+            wanted_model: start.model.filter(|_| !settings_managed_by_agent).map(String::from),
             model_values: Vec::new(),
             required_launch_model: false,
-            effort: start.effort,
+            effort: start.effort.filter(|_| !settings_managed_by_agent),
             default_model: None,
             levels: LevelState::default(),
             last_model_reply: 0,
@@ -415,7 +421,7 @@ impl Driver {
             signed_in: false,
             settling: 0,
             first_prompt_sent: false,
-            opening_mode_failed: false,
+            opening_failed: false,
             reported_opening_mode: None,
             held_levels: Vec::new(),
             echo: None,
@@ -474,20 +480,22 @@ impl Driver {
         } else {
             SessionOpen::New
         };
-        let meta = (self.profile.meta)(
-            self.started_mode,
-            open,
-            &self.mcp.app_servers,
-            self.startup_instructions.memory(),
-        );
-        let servers = &self.mcp.servers;
-        if self.resume {
-            self.loading = true;
-            let params = json!({ "sessionId": self.native_id, "cwd": self.cwd, "mcpServers": servers, "_meta": meta });
-            self.request(Asked::Open, "session/load", params)
-        } else {
-            let params = json!({ "cwd": self.cwd, "mcpServers": servers, "_meta": meta });
-            self.request(Asked::Open, "session/new", params)
+        let mut params = json!({ "cwd": self.cwd, "mcpServers": self.mcp.servers });
+        if let ProfileKind::BuiltIn { meta, .. } = self.profile.kind {
+            params["_meta"] = meta(
+                self.started_mode,
+                open,
+                &self.mcp.app_servers,
+                self.startup_instructions.memory(),
+            );
+        }
+        match open {
+            SessionOpen::Load => {
+                self.loading = true;
+                params["sessionId"] = json!(self.native_id);
+                self.request(Asked::Open, "session/load", params)
+            }
+            SessionOpen::New => self.request(Asked::Open, "session/new", params),
         }
     }
 
@@ -605,12 +613,16 @@ impl Driver {
     /// The conversation is open: report it, apply the session's settings, and send the turn that waited for it.
     fn opened(&mut self, result: &Value) -> Vec<Out> {
         self.loading = false;
-        let session = result
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .unwrap_or(&self.native_id)
-            .to_string();
+        let reported = field(result, "sessionId").filter(|id| !id.is_empty());
+        if self.profile.is_generic() {
+            if self.resume && result.get("sessionId").is_some() && reported != Some(self.native_id.as_str()) {
+                return self.refuse_resume("The agent returned a different or invalid session ID.");
+            }
+            if !self.resume && reported.is_none_or(|id| id.trim().is_empty()) {
+                return self.fail_opening(format!("{} did not return a session ID.", self.profile.name));
+            }
+        }
+        let session = reported.unwrap_or(&self.native_id).to_string();
         self.session = Some(session.clone());
         let current = |id| {
             option(result, id)
@@ -618,6 +630,12 @@ impl Driver {
                 .map(String::from)
         };
         self.model = current("model");
+        if self.profile.is_generic() {
+            self.model = self
+                .model
+                .take()
+                .or_else(|| field(&result["models"], "currentModelId").map(String::from));
+        }
         let model_options = option(result, "model").and_then(|option| option.get("options"));
         self.model_values = model_options
             .and_then(Value::as_array)
@@ -674,6 +692,11 @@ impl Driver {
             model: self.model.clone(),
             version: self.version.clone(),
         }];
+        if self.profile.is_generic() && !self.resume {
+            out.push(Out::Event(WbEvent::Notice {
+                text: format!("{} manages its own permission mode.", self.profile.name),
+            }));
+        }
         out.extend(offered);
         out.extend(self.app_discovery_opened());
         out.extend(self.skipped_notices());
@@ -725,14 +748,25 @@ impl Driver {
     }
 
     fn refuse_opening_mode(&mut self, reason: &str) -> Vec<Out> {
-        self.opening_mode_failed = true;
-        self.session = None;
-        self.deferred = None;
-        self.waiting.clear();
-        Driver::fail(format!(
+        self.fail_opening(format!(
             "{} could not start in the requested mode: {reason}",
             self.profile.name
         ))
+    }
+
+    fn refuse_resume(&mut self, reason: &str) -> Vec<Out> {
+        self.fail_opening(format!(
+            "{} could not reopen this conversation. {reason} You can start a separate new session.",
+            self.profile.name
+        ))
+    }
+
+    fn fail_opening(&mut self, reason: String) -> Vec<Out> {
+        self.opening_failed = true;
+        self.session = None;
+        self.deferred = None;
+        self.waiting.clear();
+        Self::fail(reason)
     }
 
     fn confirming_opening_mode(&self) -> bool {
@@ -818,7 +852,7 @@ impl Driver {
             out.extend(self.prompt(text, images));
         }
         #[cfg(feature = "grok")]
-        if self.profile.plan_usage.is_some() {
+        if self.profile.plan_usage().is_some() {
             self.plan_poll.turn_ended(tokio::time::Instant::now());
         }
         out
@@ -847,7 +881,8 @@ impl Driver {
         };
         self.prompted = Some(text.clone());
         let mut params = Self::prompt_params(&session, &text, images);
-        if !self.first_prompt_sent
+        if !self.profile.is_generic()
+            && !self.first_prompt_sent
             && matches!(self.startup_instructions, StartupInstructions::IgnoreEarlierMemory)
             && let Some(prompt) = params["prompt"].as_array_mut()
         {
@@ -905,7 +940,9 @@ impl Driver {
                 out.push(Self::show_tool(&self.profile, id, call));
             }
         }
-        if let Some(usage) = result.and_then(|result| result.get("usage")) {
+        if self.profile.collects_usage()
+            && let Some(usage) = result.and_then(|result| result.get("usage"))
+        {
             let tokens = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
             out.push(Out::Call {
                 model: self.model.clone().unwrap_or_else(|| "unknown".into()),
@@ -951,7 +988,7 @@ impl Driver {
             out.extend(self.prompt(text, images));
         }
         #[cfg(feature = "grok")]
-        if self.profile.plan_usage.is_some() {
+        if self.profile.plan_usage().is_some() {
             self.plan_poll.turn_ended(tokio::time::Instant::now());
         }
         out
@@ -978,7 +1015,7 @@ impl Driver {
             Some(BillingReply::Usage(signed_out()))
         } else {
             self.profile
-                .plan_usage
+                .plan_usage()
                 .zip(message.get("result"))
                 .filter(|_| message.get("error").is_none())
                 .and_then(|(parse, result)| parse(result, crate::now_ms()))
@@ -1003,23 +1040,29 @@ impl Driver {
         match (asked, error) {
             (Asked::Initialize, None) => {
                 #[cfg(feature = "grok")]
-                if self.profile.plan_usage.is_some() && crate::plans::grok::auth_required(message) {
+                if self.profile.plan_usage().is_some() && crate::plans::grok::auth_required(message) {
                     let mut out = vec![Out::PlanReply(Some(crate::plans::grok::BillingReply::Usage(
                         crate::plans::grok::signed_out(),
                     )))];
                     out.extend(Driver::fail(self.profile.sign_in_help.to_string()));
                     return out;
                 }
-                if let Some(auth) = &self.profile.subscription_auth {
-                    if !auth.accepts(&result["authMethods"]) {
-                        return Driver::fail(format!(
-                            "{} could not verify subscription-only authentication. Check the Grok model and API key settings.",
-                            self.profile.name
-                        ));
+                if let Some(auth) = &self.profile.subscription_auth
+                    && !auth.accepts(&result["authMethods"])
+                {
+                    return Driver::fail(format!(
+                        "{} could not verify subscription-only authentication. Check the Grok model and API key settings.",
+                        self.profile.name
+                    ));
+                }
+                if self.resume
+                    && (self.profile.is_generic() || self.profile.subscription_auth.is_some())
+                    && result.pointer("/agentCapabilities/loadSession") != Some(&Value::Bool(true))
+                {
+                    if self.profile.is_generic() {
+                        return self.refuse_resume("The agent does not advertise session loading.");
                     }
-                    if self.resume && result.pointer("/agentCapabilities/loadSession") != Some(&Value::Bool(true)) {
-                        return Driver::fail(format!("{} does not support loading this session.", self.profile.name));
-                    }
+                    return Driver::fail(format!("{} does not support loading this session.", self.profile.name));
                 }
                 self.version = result
                     .pointer("/agentInfo/version")
@@ -1029,8 +1072,11 @@ impl Driver {
                 self.initialize_app_http(&result)
             }
             (Asked::Initialize, Some(error)) => {
+                if self.profile.is_generic() && self.resume {
+                    return self.refuse_resume(&error);
+                }
                 #[cfg(feature = "grok")]
-                if self.profile.plan_usage.is_some() && crate::plans::grok::auth_required(message) {
+                if self.profile.plan_usage().is_some() && crate::plans::grok::auth_required(message) {
                     let mut out = vec![Out::PlanReply(Some(crate::plans::grok::BillingReply::Usage(
                         crate::plans::grok::signed_out(),
                     )))];
@@ -1042,6 +1088,18 @@ impl Driver {
             (Asked::Authenticate, None) => vec![self.open_session()],
             (Asked::Authenticate, Some(error)) => Driver::fail(self.sign_in(&error)),
             (Asked::Open, None) => self.opened(&result),
+            (Asked::Open, Some(error)) if self.profile.is_generic() && self.resume => {
+                let error = if signed_out { self.sign_in(&error) } else { error };
+                self.refuse_resume(&error)
+            }
+            (Asked::Open, Some(error)) if self.profile.is_generic() => {
+                let error = if signed_out {
+                    self.sign_in(&error)
+                } else {
+                    format!("{} could not start this conversation: {error}", self.profile.name)
+                };
+                self.fail_opening(error)
+            }
             // Retry an opening authentication request once, using the profile's method.
             (Asked::Open, Some(_)) if signed_out && self.profile.sign_in.is_some() && !self.signed_in => {
                 self.loading = false;
@@ -1052,7 +1110,7 @@ impl Driver {
             (Asked::Open, Some(error)) if signed_out => {
                 let out = Driver::fail(self.sign_in(&error));
                 #[cfg(feature = "grok")]
-                if self.profile.plan_usage.is_some() {
+                if self.profile.plan_usage().is_some() {
                     return std::iter::once(Out::PlanReply(Some(crate::plans::grok::BillingReply::Usage(
                         crate::plans::grok::signed_out(),
                     ))))
@@ -1489,24 +1547,34 @@ impl Driver {
         out
     }
 
+    fn matches_session(&self, params: &Value) -> bool {
+        self.session
+            .as_deref()
+            .is_some_and(|session| field(params, "sessionId") == Some(session))
+    }
+
     /// The agent asks before a tool runs.
     fn approve(&mut self, rpc: Value, params: &Value) -> Vec<Out> {
-        if self.tool_failure.is_some() {
-            if let Some(call) = params.pointer("/toolCall/toolCallId").and_then(Value::as_str) {
+        let call = &params["toolCall"];
+        let tool_use_id = field(call, "toolCallId").filter(|id| !id.trim().is_empty());
+        let generic = self.profile.is_generic();
+        if generic && (!self.matches_session(params) || self.prompt_rpc.is_none()) {
+            return vec![Self::cancelled_approval(&rpc)];
+        }
+        let options = params["options"].as_array().map_or(&[][..], Vec::as_slice);
+        if self.tool_failure.is_some()
+            || (generic && tool_use_id.is_none())
+            || !permission::valid_options(options, generic)
+        {
+            if let Some(call) = tool_use_id {
                 self.open_calls.remove(call);
             }
             return vec![Self::cancelled_approval(&rpc)];
         }
-        let call = params.get("toolCall").cloned().unwrap_or(Value::Null);
         self.own_output();
         let mut out = self.taken(true);
-        out.extend(self.tool(&call, true));
-        let options: Vec<Value> = params
-            .get("options")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let tool_use_id = call.get("toolCallId").and_then(Value::as_str).map(String::from);
+        out.extend(self.tool(call, true));
+        let tool_use_id = tool_use_id.map(String::from);
         let (tool, input) = tool_use_id
             .as_ref()
             .and_then(|id| self.calls.get(id))
@@ -1517,9 +1585,9 @@ impl Driver {
             .unwrap_or_else(|| (self.profile.name.to_string(), Value::Null));
         let suggestions = options
             .iter()
-            .filter(|option| option.get("kind").and_then(Value::as_str) == Some("allow_always"))
+            .filter(|option| !generic && field(option, "kind") == Some(permission::ALLOW_ALWAYS))
             .map(|option| PermissionSuggestion {
-                kind: "allow_always".into(),
+                kind: permission::ALLOW_ALWAYS.into(),
                 label: option
                     .get("name")
                     .and_then(Value::as_str)
@@ -1533,7 +1601,7 @@ impl Driver {
             request_id.clone(),
             Asking {
                 rpc,
-                options,
+                options: options.to_vec(),
                 call: tool_use_id.clone(),
             },
         );
@@ -1547,26 +1615,6 @@ impl Driver {
             parent: None,
         }));
         out
-    }
-
-    /// The answer to an approval: the option the person picked, else the first offered of these kinds, else
-    /// `cancelled`.
-    fn decide(asking: &Asking, kinds: &[&str], picked: Option<&Value>) -> Out {
-        let offered = |id: &Value| asking.options.iter().any(|option| option.get("optionId") == Some(id));
-        let option = picked.filter(|id| offered(id)).cloned().or_else(|| {
-            kinds.iter().find_map(|kind| {
-                asking
-                    .options
-                    .iter()
-                    .find(|option| option.get("kind").and_then(Value::as_str) == Some(kind))
-                    .and_then(|option| option.get("optionId").cloned())
-            })
-        });
-        let outcome = match option {
-            Some(option) => json!({ "outcome": "selected", "optionId": option }),
-            None => json!({ "outcome": "cancelled" }),
-        };
-        Driver::answer(&asking.rpc, json!({ "outcome": outcome }))
     }
 
     fn update(&mut self, update: &Value) -> Vec<Out> {
@@ -1644,7 +1692,7 @@ impl Driver {
                 out
             }
             "tool_call" | "tool_call_update" => self.tool(update, false),
-            "usage_update" => {
+            "usage_update" if self.profile.collects_usage() => {
                 if let Some(size) = update.get("size").and_then(Value::as_u64) {
                     self.context_window = Some(size);
                 }
@@ -1690,8 +1738,10 @@ impl Driver {
 
 impl Protocol for Driver {
     fn require_launch_model(&mut self, model: &str) {
-        self.wanted_model = Some(model.into());
-        self.required_launch_model = true;
+        if !self.profile.is_generic() {
+            self.wanted_model = Some(model.into());
+            self.required_launch_model = true;
+        }
     }
 
     fn agent_temp_dir(&mut self, path: PathBuf) {
@@ -1723,10 +1773,10 @@ impl Protocol for Driver {
 
     #[cfg(feature = "grok")]
     fn plan_poll_at(&self) -> Option<tokio::time::Instant> {
-        self.profile.plan_usage?;
+        self.profile.plan_usage()?;
         self.session.as_ref()?;
         if self.settling != 0
-            || self.opening_mode_failed
+            || self.opening_failed
             || (self.confirming_opening_mode()
                 && (self.in_force.1 != self.mode
                     || self.asked.values().any(|asked| matches!(asked, Asked::Mode { .. }))))
@@ -1766,7 +1816,7 @@ impl Protocol for Driver {
         if let Say::LinkedSteer { seq, text } = say {
             return self.steer(SteerOrigin::Linked(seq), text);
         }
-        if self.opening_mode_failed {
+        if self.opening_failed {
             return Vec::new();
         }
         let ack = |request: String| {
@@ -1856,6 +1906,14 @@ impl Protocol for Driver {
                     .map(|out| vec![out])
                     .unwrap_or_else(|| ack(request))
             }
+            Say::Model { request, .. } | Say::Effort { request, .. } | Say::Fast { request, .. }
+                if self.profile.is_generic() =>
+            {
+                vec![Out::Ack {
+                    request_id: request,
+                    error: Some(format!("{} manages this setting.", self.profile.name)),
+                }]
+            }
             // Back to the default: the agent's own default, once it named it; a conversation not open yet opens on it.
             Say::Model { request, model: None } => {
                 self.wanted_model = None;
@@ -1907,23 +1965,9 @@ impl Protocol for Driver {
             Say::Fast { request, .. } => ack(request),
             Say::Allow {
                 request_id, remember, ..
-            } => match self.asking.remove(&request_id) {
-                // An "always" option only as the person picked it.
-                Some(asking) => vec![Driver::decide(&asking, &["allow_once"], remember.as_ref())],
-                None => Vec::new(),
-            },
-            // ACP's answer to an approval has no text: the workbench sends the reason as the person's own queued message
-            // (`Workbench::queue_denial_reason`).
-            Say::Deny { request_id, .. } => {
-                let Some(asking) = self.asking.remove(&request_id) else {
-                    return Vec::new();
-                };
-                // A denied call does not run: the agent may send no end for it, and it must not hold the agent's own turn open.
-                if let Some(call) = &asking.call {
-                    self.open_calls.remove(call);
-                }
-                vec![Driver::decide(&asking, &["reject_once", "reject_always"], None)]
-            }
+            } => self.resolve_approval(&request_id, true, remember.as_ref()),
+            // The workbench queues the person's reason separately.
+            Say::Deny { request_id, .. } => self.resolve_approval(&request_id, false, None),
             Say::ForgetInspection { .. } | Say::Rename { .. } => Vec::new(),
             Say::Compact { request, .. } => refuse(request, "compaction"),
             Say::Inspect { request, .. } => refuse(request, "metadata reads"),
@@ -1934,15 +1978,29 @@ impl Protocol for Driver {
     }
 
     fn read(&mut self, line: &str) -> Vec<Out> {
-        if self.opening_mode_failed {
+        if self.opening_failed {
             return Vec::new();
         }
         let Ok(message) = serde_json::from_str::<Value>(line) else {
             return Vec::new();
         };
-        let method = message.get("method").and_then(Value::as_str);
+        let method = field(&message, "method");
+        if self.profile.is_generic() {
+            let valid_version = field(&message, "jsonrpc") == Some("2.0");
+            let valid_kind = match method {
+                Some(_) => true,
+                None => {
+                    message.get("method").is_none()
+                        && (message.get("result").is_some() ^ message.get("error").is_some())
+                }
+            };
+            if !valid_version || !valid_kind {
+                return Vec::new();
+            }
+        }
         #[cfg(feature = "grok")]
-        if method.is_none()
+        if self.profile.plan_usage().is_some()
+            && method.is_none()
             && let Some(id) = message
                 .get("id")
                 .and_then(Value::as_str)
@@ -1963,6 +2021,9 @@ impl Protocol for Driver {
                     .to_string(),
             )],
             (Some("session/update"), None) => {
+                if self.profile.is_generic() && !self.matches_session(&message["params"]) {
+                    return Vec::new();
+                }
                 let Some(update) = message.pointer("/params/update") else {
                     return Vec::new();
                 };
@@ -1971,7 +2032,7 @@ impl Protocol for Driver {
                     return Vec::new();
                 }
                 // A load replays the conversation the session's log already holds.
-                if self.loading {
+                if self.loading || (self.profile.is_generic() && self.prompt_rpc.is_none()) {
                     return Vec::new();
                 }
                 self.update(update)

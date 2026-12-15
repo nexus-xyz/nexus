@@ -6,6 +6,7 @@ use crate::harness::{
 use nexus_agents::Antigravity;
 
 mod antigravity_app;
+mod generic;
 mod grok;
 mod levels;
 
@@ -229,7 +230,7 @@ fn antigravity_keeps_the_mcp_name_and_arguments_for_read_and_edit_kinds() {
         let out = acp.read(
             &json!({
                 "jsonrpc":"2.0","id":kind,"method":"session/request_permission",
-                "params":{"sessionId":SESSION,"toolCall":call,"options":[]},
+                "params":{"sessionId":SESSION,"toolCall":call,"options":[{"optionId":"once","kind":"allow_once","name":"Allow"}]},
             })
             .to_string(),
         );

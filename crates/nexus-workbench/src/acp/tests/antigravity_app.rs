@@ -77,7 +77,7 @@ fn wrapped_call(server: &str, tool: &str, input: &Value) -> Value {
 fn tool_permission(call: &Value) -> String {
     json!({
         "jsonrpc": "2.0", "id": "approval", "method": "session/request_permission",
-        "params": {"sessionId": SESSION, "toolCall": call, "options": []},
+        "params": {"sessionId": SESSION, "toolCall": call, "options": [{"optionId":"once","kind":"allow_once","name":"Allow"}]},
     })
     .to_string()
 }
