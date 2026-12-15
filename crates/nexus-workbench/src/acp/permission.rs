@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use serde_json::Map;
 
-use super::{Asking, Driver, Out, Value, field, json};
+use super::{Asking, Driver, Out, Value, WbEvent, field, json};
 
 const ALLOW_ONCE: &str = "allow_once";
 const REJECT_ONCE: &str = "reject_once";
@@ -157,6 +157,11 @@ impl Driver {
             });
             false
         });
+        if !out.is_empty() {
+            out.push(Out::Event(WbEvent::Notice {
+                text: "The agent changed or replaced the tool request. Nexus cancelled the pending approval.".into(),
+            }));
+        }
         out
     }
 

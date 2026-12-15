@@ -5,7 +5,7 @@
 //! Agents read files and run commands in their process. The client offers no filesystem or terminal services.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -352,6 +352,7 @@ pub struct Driver {
     /// Settings sent as the conversation opened that the agent has not answered: the first turn waits for them.
     settling: usize,
     first_prompt_sent: bool,
+    accepts_images: bool,
     closed: bool,
     reported_opening_mode: Option<PermissionMode>,
     /// Thinking levels that wait for a model change the agent has not answered ([`Driver::set_level`]).
@@ -382,7 +383,7 @@ pub struct Driver {
     /// A turn is under way, or waits for the conversation to open (`deferred`).
     running: bool,
     deferred: Option<(String, Vec<Image>)>,
-    waiting: Vec<(String, Vec<Image>)>,
+    waiting: VecDeque<(String, Vec<Image>)>,
     started: Option<Instant>,
     context_window: Option<u64>,
     /// The MCP servers the host launched with ([`Protocol::session_mcp`]), sent as the conversation opens.
@@ -406,6 +407,7 @@ impl Driver {
         };
         Driver {
             steering: profile.steering.before_initialize(),
+            accepts_images: !profile.is_generic(),
             profile,
             cwd: start.cwd.to_string(),
             native_id: start.native_id.to_string(),
@@ -453,7 +455,7 @@ impl Driver {
             next_block: 0,
             running: false,
             deferred: None,
-            waiting: Vec::new(),
+            waiting: VecDeque::new(),
             started: None,
             context_window: None,
             mcp: SessionMcp::default(),
@@ -797,9 +799,34 @@ impl Driver {
         {
             return Vec::new();
         }
-        match self.deferred.take() {
-            Some((text, images)) => self.send_prompt(text, images),
-            None => Vec::new(),
+        let Some(mut prompt) = self.deferred.take() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        loop {
+            let (text, images) = prompt;
+            if images.is_empty() || self.accepts_images {
+                out.extend(self.send_prompt(text, images));
+                return out;
+            }
+            self.running = false;
+            self.started = None;
+            out.push(Out::Result {
+                total_cost_usd: None,
+                duration_ms: 0,
+                error: Some(format!(
+                    "{} does not support images. Remove the image and send the message again.",
+                    self.profile.name
+                )),
+                interrupted: false,
+                context_window: None,
+            });
+            let Some(next) = self.waiting.pop_front() else {
+                return out;
+            };
+            self.running = true;
+            self.started = Some(Instant::now());
+            prompt = next;
         }
     }
 
@@ -861,8 +888,7 @@ impl Driver {
             interrupted,
             context_window: self.context_window,
         });
-        if !self.waiting.is_empty() {
-            let (text, images) = self.waiting.remove(0);
+        if let Some((text, images)) = self.waiting.pop_front() {
             out.extend(self.prompt(text, images));
         }
         #[cfg(feature = "grok")]
@@ -998,8 +1024,7 @@ impl Driver {
             interrupted,
             context_window: self.context_window,
         });
-        if !self.waiting.is_empty() {
-            let (text, images) = self.waiting.remove(0);
+        if let Some((text, images)) = self.waiting.pop_front() {
             out.extend(self.prompt(text, images));
         }
         #[cfg(feature = "grok")]
@@ -1054,8 +1079,12 @@ impl Driver {
         let result = message.get("result").cloned().unwrap_or(Value::Null);
         match (asked, error) {
             (Asked::Initialize, None) => {
-                if self.profile.is_generic() && result["protocolVersion"].as_u64() != Some(PROTOCOL_VERSION) {
-                    return self.reject_generic_run("The agent returned an unsupported ACP protocol version.");
+                if self.profile.is_generic() {
+                    if result["protocolVersion"].as_u64() != Some(PROTOCOL_VERSION) {
+                        return self.reject_generic_run("The agent returned an unsupported ACP protocol version.");
+                    }
+                    self.accepts_images =
+                        result.pointer("/agentCapabilities/promptCapabilities/image") == Some(&Value::Bool(true));
                 }
                 #[cfg(feature = "grok")]
                 if self.profile.plan_usage().is_some() && crate::plans::grok::auth_required(message) {
@@ -1894,11 +1923,11 @@ impl Protocol for Driver {
             }
             Say::Steer { text, images, person } if self.running => {
                 let queued = crate::driver::QueuedTurn::steer(person, &text);
-                self.waiting.push((text, images));
+                self.waiting.push_back((text, images));
                 vec![Out::TurnQueued(queued)]
             }
             Say::User { text, images } if self.running => {
-                self.waiting.push((text, images));
+                self.waiting.push_back((text, images));
                 vec![Out::TurnQueued(crate::driver::QueuedTurn::Person)]
             }
             Say::User { text, images } | Say::Steer { text, images, .. } => self.prompt(text, images),
@@ -1920,8 +1949,7 @@ impl Protocol for Driver {
                         interrupted: true,
                         context_window: self.context_window,
                     });
-                    if !self.waiting.is_empty() {
-                        let (text, images) = self.waiting.remove(0);
+                    if let Some((text, images)) = self.waiting.pop_front() {
                         out.extend(self.prompt(text, images));
                     }
                 }

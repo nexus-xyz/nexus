@@ -1,5 +1,6 @@
 use super::*;
 
+mod images;
 #[cfg(unix)]
 mod peers;
 mod validation;

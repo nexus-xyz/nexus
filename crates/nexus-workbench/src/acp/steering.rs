@@ -55,7 +55,7 @@ impl Driver {
             SteerOrigin::Notice => {
                 let mut out = vec![Out::TurnQueued(crate::driver::QueuedTurn::Notice(text.clone()))];
                 if self.running || self.own_turn {
-                    self.waiting.push((text, Vec::new()));
+                    self.waiting.push_back((text, Vec::new()));
                 } else {
                     out.extend(self.prompt(text, Vec::new()));
                 }
