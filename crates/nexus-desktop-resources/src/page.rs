@@ -9,8 +9,8 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, Render, SharedString, Subscription, Task,
-    Window, div, px, transparent_black,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, Render, SharedString,
+    Subscription, Task, Window, div, px, transparent_black,
 };
 use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::palette::Palette;
@@ -19,7 +19,7 @@ use nexus_workbench::idle_hold::Hold;
 use crate::disk_scan::DiskScan;
 use crate::host::{ResourcesHost, SessionRow};
 use crate::sampling::{Sampling, SamplingEvent};
-use nexus_desktop_ui::format::disk_size;
+use crate::status::{LoadStatus, StatusAction, count_element, status_body};
 
 /// The page's side padding.
 pub const GUTTER: f32 = 28.;
@@ -42,6 +42,12 @@ pub struct ResourcesPage {
     pub(crate) holds: HashMap<String, Hold>,
     /// The sessions as last read from the host.
     pub(crate) sessions: Vec<SessionRow>,
+    /// The host's session list has been read: an empty list is then "no sessions", not "still reading".
+    pub(crate) sessions_read: bool,
+    /// The first idle-holds answer came: a loaded row without a hold is then plain "Loaded".
+    pub(crate) holds_read: bool,
+    /// Why the sampler stopped, as its `Failed` event said.
+    pub(crate) sampling_failed: Option<String>,
     /// The Sessions tab's filter, find, sort and open menu.
     pub(crate) sessions_ui: crate::sessions_tab::SessionsUi,
     /// The session sheet, when one is open.
@@ -67,7 +73,7 @@ pub struct ResourcesPage {
 impl ResourcesPage {
     /// The page, sampling from now on.
     pub fn new(host: Rc<dyn ResourcesHost>, tab: Tab, cx: &mut Context<Self>) -> Self {
-        let sampling = cx.new(Sampling::new);
+        let sampling = Sampling::shared(cx);
         let disk = cx.new(|_| DiskScan::new());
         Self::with(host, tab, sampling, disk, cx)
     }
@@ -80,14 +86,20 @@ impl ResourcesPage {
         disk: Entity<DiskScan>,
         cx: &mut Context<Self>,
     ) -> Self {
+        // The list follows the window's session list, not the samples: a sampler that fails at once (off Linux) or a
+        // window still reading its list would otherwise leave it empty.
         let subscriptions = vec![
-            cx.subscribe(&sampling, |this, _, event, cx| {
-                if *event == SamplingEvent::Sampled {
-                    this.refresh_sessions(cx);
+            cx.subscribe(&sampling, |this, _, event: &SamplingEvent, cx| {
+                match event {
+                    SamplingEvent::Failed(error) => this.sampling_failed = Some(error.clone()),
+                    // The open sheet's numbers are built once per sample, not per frame.
+                    SamplingEvent::Sampled => this.sheet_sampled(cx),
+                    _ => {}
                 }
                 cx.notify();
             }),
             cx.observe(&disk, |_, _, cx| cx.notify()),
+            host.observe_sessions(cx),
         ];
         let mut this = Self {
             host,
@@ -96,6 +108,9 @@ impl ResourcesPage {
             disk,
             holds: HashMap::new(),
             sessions: Vec::new(),
+            sessions_read: false,
+            holds_read: false,
+            sampling_failed: None,
             sessions_ui: Default::default(),
             sheet: None,
             sheet_leaving: None,
@@ -124,14 +139,16 @@ impl ResourcesPage {
                 let Ok(reply) = this.update(cx, |this, cx| this.host.idle_holds(cx)) else {
                     return;
                 };
-                if let Ok(Ok(holds)) = reply.await
-                    && this
-                        .update(cx, |this, cx| {
-                            this.holds = holds;
-                            cx.notify();
-                        })
-                        .is_err()
-                {
+                // A refused answer is an answer too: the rows stop waiting for a hold that won't come.
+                let reply = reply.await.ok().and_then(Result::ok);
+                let landed = this.update(cx, |this, cx| {
+                    if let Some(holds) = reply {
+                        this.holds = holds;
+                    }
+                    this.holds_read = true;
+                    cx.notify();
+                });
+                if landed.is_err() {
                     return;
                 }
                 cx.background_executor()
@@ -145,6 +162,7 @@ impl ResourcesPage {
     /// Read the sessions again, and tell the sampler each subsession's parent.
     pub fn refresh_sessions(&mut self, cx: &mut Context<Self>) {
         self.sessions = self.host.sessions(cx);
+        self.sessions_read = self.host.sessions_loaded(cx);
         let parents: HashMap<String, String> = self
             .sessions
             .iter()
@@ -155,14 +173,27 @@ impl ResourcesPage {
         }
     }
 
-    /// List the worktrees again and measure them.
+    /// The host says its session list changed: read it again and draw.
+    pub fn sessions_changed(&mut self, cx: &mut Context<Self>) {
+        self.refresh_sessions(cx);
+        cx.notify();
+    }
+
+    /// List the worktrees again and measure them. A list that fails shows on the tab, with "Try again".
     pub fn rescan(&mut self, cx: &mut Context<Self>) {
         let reply = self.host.worktrees(cx);
         let roots = self.host.roots(cx);
+        self.disk.update(cx, |disk, cx| disk.listing(cx));
         self._list = Some(cx.spawn(async move |this, cx| {
-            let Ok(Ok(listed)) = reply.await else { return };
+            let listed = match reply.await {
+                Ok(listed) => listed,
+                Err(_) => Err("the app stopped listing worktrees".to_string()),
+            };
             this.update(cx, |this, cx| {
-                this.disk.update(cx, |disk, cx| disk.scan(listed, roots, cx));
+                this.disk.update(cx, |disk, cx| match listed {
+                    Ok(listed) => disk.scan(listed, roots, cx),
+                    Err(error) => disk.list_failed(error, cx),
+                });
             })
             .ok();
         }));
@@ -223,10 +254,47 @@ impl ResourcesPage {
             )
     }
 
+    /// The open tab's status, at the tab row's right end.
+    pub fn load_status(&self, cx: &App) -> Option<LoadStatus> {
+        match self.tab {
+            Tab::Sessions => self.sessions_status(cx),
+            Tab::Disk => self.disk_status(cx),
+        }
+    }
+
+    /// A status link's click.
+    pub fn run_status_action(&mut self, action: StatusAction, cx: &mut Context<Self>) {
+        match action {
+            StatusAction::RetrySessions => self.retry_sessions(cx),
+            StatusAction::MeasureDiskAgain => self.measure_disk_again(cx),
+        }
+    }
+
+    fn render_status(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let status = self.load_status(cx)?;
+        let (body, action) = status_body(&status, palette);
+        Some(
+            body.when_some(action, |row, (label, action)| {
+                row.child(
+                    div()
+                        .id("resources-status-action")
+                        .debug_selector(|| "resources-status-action".into())
+                        .text_color(palette.muted)
+                        .cursor_pointer()
+                        .hover(|style| style.text_color(palette.foreground))
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| this.run_status_action(action, cx))),
+                )
+            })
+            .into_any_element(),
+        )
+    }
+
     fn render_tabs(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let sessions = self.session_count().to_string();
-        let disk = self.disk_total(cx).map(disk_size).unwrap_or_default();
-        let tab = |id: &'static str, icon: Lucide, label: &'static str, count: String, which: Tab| {
+        let sessions = count_element(&self.sessions_count(cx), palette);
+        let disk = count_element(&self.disk_count(cx), palette);
+        let status = self.render_status(palette, cx);
+        let tab = |id: &'static str, icon: Lucide, label: &'static str, count: Option<AnyElement>, which: Tab| {
             let on = self.tab == which;
             h_flex()
                 .id(id)
@@ -246,14 +314,8 @@ impl ResourcesPage {
                 .on_click(cx.listener(move |this, _, _, cx| this.open_tab(which, cx)))
                 .child(glyph(icon, if on { palette.foreground } else { palette.icon }).size(px(14.)))
                 .child(label)
-                .when(!count.is_empty(), |tab| {
-                    tab.child(
-                        div()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::NORMAL)
-                            .text_color(palette.faint)
-                            .child(count),
-                    )
+                .when_some(count, |tab, count| {
+                    tab.child(div().font_weight(FontWeight::NORMAL).child(count))
                 })
         };
         h_flex()
@@ -270,6 +332,8 @@ impl ResourcesPage {
                 Tab::Sessions,
             ))
             .child(tab("resources-tab-disk", Lucide::HardDrive, "Disk", disk, Tab::Disk))
+            .child(div().flex_1())
+            .children(status.map(|status| div().pb(px(2.)).child(status)))
     }
 }
 
