@@ -475,7 +475,8 @@ mod tests {
             .settle(dir.path(), &request.id, Some(VALUE))
             .expect_err("nobody waits");
         assert!(!error.contains(VALUE));
-        assert_eq!(std::fs::read_dir(dir.path()).expect("dir").count(), 0);
+        let session = session_dir(dir.path(), "a");
+        assert_eq!(std::fs::read_dir(session).expect("session folder").count(), 0);
     }
 
     #[test]
