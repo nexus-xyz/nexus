@@ -119,6 +119,33 @@ fn a_sandboxed_command_cannot_read_a_closed_folder() {
     assert_eq!(std::fs::read_to_string(&written).expect("written").trim(), "hi");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sandboxed_command_gets_its_own_pid_namespace_and_proc() {
+    if !can_sandbox() {
+        return;
+    }
+    let tree = Tree::new("pid");
+    let host_namespace = std::fs::read_link("/proc/self/ns/pid").expect("host PID namespace");
+    let inspect = Spawn {
+        program: "/bin/sh".into(),
+        args: vec![
+            "-c".into(),
+            // The PID reported by procfs must match the PID the kernel gives the shell.
+            r#"read -r pid rest < /proc/self/stat && test "$pid" = "$$" && readlink /proc/self/ns/pid"#.into(),
+        ],
+        env: Default::default(),
+        cwd: std::env::temp_dir(),
+    };
+    let (read, namespace) = run(&sandboxed(inspect, &tree.plan()));
+    assert!(read, "the sandbox's /proc must use its local PIDs");
+    assert_ne!(
+        Path::new(namespace.trim()),
+        host_namespace,
+        "PID namespaces must differ"
+    );
+}
+
 /// Codex and Claude Code start sandboxes of their own (bubblewrap or Landlock on Linux): one must still start inside
 /// this one. macOS cannot start a Seatbelt sandbox inside another, so Codex is left out there
 /// (`nexus_desktop_core::agent_sandbox::left_out`).

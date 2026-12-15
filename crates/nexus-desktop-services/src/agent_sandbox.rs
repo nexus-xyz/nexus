@@ -175,7 +175,8 @@ fn bwrap() -> Option<&'static Path> {
                 .map(|dir| dir.join("bwrap"))
                 .find(|candidate| candidate.is_file())?;
             let works = nexus_workbench::process::command(&bwrap)
-                .args(["--dev-bind", "/", "/", "--", "true"])
+                .args(policy::bwrap_args(&Plan::default(), &|_| false))
+                .args(["--", "true"])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())

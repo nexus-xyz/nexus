@@ -20,7 +20,8 @@
 //! - macOS: `sandbox-exec` with a Seatbelt profile ([`seatbelt_profile`]): everything allowed, then the closed folders
 //!   denied, then the open ones allowed again.
 //! - Linux: bubblewrap ([`bwrap_args`]): the whole file system bound as it is, an empty tmpfs over each closed folder,
-//!   the open ones bound back. Without a working `bwrap` (not installed, or user namespaces off) the agent runs
+//!   the open ones bound back. The agent gets its own process namespace, so it cannot reach other processes' files
+//!   through `/proc`. Without a working `bwrap` (not installed, or user namespaces off) the agent runs
 //!   unsandboxed, and the app logs it once. Landlock is not used: it only grants access below chosen folders, so
 //!   closing `~/.nexus` would mean listing every other entry of the home folder, and closing everything the agent
 //!   creates there later.
@@ -164,7 +165,18 @@ pub fn seatbelt_profile(plan: &Plan) -> String {
 /// are listed: bubblewrap would make a missing one on the real file system.
 pub fn bwrap_args(plan: &Plan, exists: &dyn Fn(&Path) -> bool) -> Vec<String> {
     let text = |path: &Path| path.to_string_lossy().into_owned();
-    let mut args: Vec<String> = ["--dev-bind", "/", "/", "--die-with-parent"].map(String::from).to_vec();
+    // Mount the sandbox's procfs after the root bind so it covers the host's /proc.
+    let mut args = [
+        "--dev-bind",
+        "/",
+        "/",
+        "--unshare-pid",
+        "--proc",
+        "/proc",
+        "--die-with-parent",
+    ]
+    .map(String::from)
+    .to_vec();
     for dir in plan.closed.iter().filter(|dir| exists(dir)) {
         args.extend(["--tmpfs".into(), text(dir)]);
     }
