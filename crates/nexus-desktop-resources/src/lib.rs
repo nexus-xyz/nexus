@@ -8,30 +8,21 @@
 //!   numbers from them.
 //! - [`session_rules`]: which sessions the Sessions tab lists; [`session_list`]: each row's state, words, filter and
 //!   sort.
-//! - [`sheet_rules`]: the session sheet's metrics, words, open groups and sparkline.
 
-mod bulk;
 pub mod disk_rules;
 pub mod disk_scan;
 mod disk_tab;
 pub mod host;
 pub mod page;
 pub mod sampling;
-pub mod selection;
 pub mod session_list;
 pub mod session_rules;
 mod sessions_tab;
-mod sheet;
-pub mod sheet_rules;
 mod widgets;
 
-#[cfg(test)]
-mod bulk_tests;
 #[cfg(test)]
 mod page_tests;
 #[cfg(test)]
 mod sessions_tab_tests;
-#[cfg(test)]
-mod sheet_tests;
 #[cfg(test)]
 mod test_host;
