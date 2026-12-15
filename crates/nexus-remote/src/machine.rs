@@ -107,6 +107,11 @@ pub trait Link: Send + Sync + 'static {
     fn open(&self) -> BoxFuture<'_, Result<Opened>>;
     /// Replaces the running host with this app's version; its sessions stop as when the app quits.
     fn update(&self) -> BoxFuture<'_, Result<()>>;
+    /// Whether the app brings a host of its own build ([`crate::install::Source::Local`]). That host then replaces
+    /// every other version, also the internal host of its release line that [`replaces`] lets a release build keep.
+    fn own_host(&self) -> bool {
+        false
+    }
     /// What a [`Remote`] calls: [`Link::open`] unless the link reaches its host another way (through Gateway).
     fn reach_host(&self) -> BoxFuture<'_, std::result::Result<Reached, OpenError>> {
         Box::pin(async move { self.open().await.map(Reached::Stream).map_err(OpenError::from) })
@@ -141,6 +146,10 @@ impl Link for SshLink {
 
     fn update(&self) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move { self.installer.update().await.map(|_| ()) })
+    }
+
+    fn own_host(&self) -> bool {
+        self.installer.source.is_own_host()
     }
 }
 
@@ -609,7 +618,10 @@ impl Inner {
             }
         };
         let mut update = None;
-        if let Some(wanted) = opened.version.filter(|wanted| replaces(wanted, &host.version)) {
+        if let Some(wanted) = opened.version.filter(|wanted| match self.link.own_host() {
+            true => *wanted != host.version,
+            false => replaces(wanted, &host.version),
+        }) {
             let status = connection.call("host_status", Value::Null).await;
             let idle = status
                 .ok()
