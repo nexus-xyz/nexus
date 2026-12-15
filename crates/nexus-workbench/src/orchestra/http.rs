@@ -494,6 +494,13 @@ async fn answer(checked: Checked) -> Response<Body> {
             let workbench_timing = workbench.config().orchestra_timing.keep_alive;
             match call {
                 None => json_response(&rpc_error(&id, -32602, &format!("Unknown tool: {name}"))),
+                Some(Call::Now(_))
+                    if name == tools::CHECK_USAGE
+                        && (!still_granted(&workbench, &caller, &grant)
+                            || grant.choice_identity != workbench.inner.host.session_choice_identity()) =>
+                {
+                    refuse(StatusCode::UNAUTHORIZED, "Unauthorized.")
+                }
                 Some(Call::Now(result)) => json_response(&rpc_result(&id, result)),
                 Some(Call::Wait(_)) if !still_granted(&workbench, &caller, &grant) => {
                     refuse(StatusCode::UNAUTHORIZED, "Unauthorized.")

@@ -608,7 +608,8 @@ mod tests {
             | tools::INBOX_STATUS
             | tools::INBOX_EDIT
             | tools::INBOX_READ
-            | tools::SCHEDULES => false,
+            | tools::SCHEDULES
+            | tools::CHECK_USAGE => false,
             _ => panic!("{name}: say whether it writes what outlasts the crew"),
         }
     }
@@ -695,7 +696,7 @@ mod tests {
                  mcp__nexus_app__wait_sessions,mcp__nexus_app__list_sessions,mcp__nexus_app__list_projects,mcp__nexus_app__stop_session,\
                  mcp__nexus_app__handoff_session,mcp__nexus_app__archive_session,mcp__nexus_app__subscribe_session,mcp__nexus_app__edit_message,mcp__nexus_app__message_status,\
                  mcp__nexus_app__inbox_send,mcp__nexus_app__inbox_status,mcp__nexus_app__inbox_edit,mcp__nexus_app__inbox_read,\
-                 mcp__nexus_app__list_schedules"
+                 mcp__nexus_app__list_schedules,mcp__nexus_app__check_usage"
                     .to_string(),
             ]
         );
