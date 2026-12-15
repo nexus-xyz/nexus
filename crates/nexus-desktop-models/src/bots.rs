@@ -11,6 +11,8 @@
 //! - Sidebar: [`Bots::sidebar`] (Nexus pinned, the other bots by name), [`Bots::status`] for each row's dot.
 //! - Bot page, Overview: [`Bots::bot`], [`Bots::status`], [`Bots::runs`] after [`Bots::load_runs`];
 //!   [`Bots::set_paused`] for Pause and Resume.
+//! - A bot's "…" menu, in its row and its page's head: the rows from `bots_menu::offer`; [`Bots::rename`] and
+//!   [`Bots::delete`] (`bots_edit.rs`).
 //! - Bot page, Chat: [`Bots::chat`] after [`Bots::open_chat`]; [`Bots::send`] and [`Bots::sending`] for the box
 //!   (`bots_chat.rs`).
 //! - Bot page, Overview's When it runs: [`Bots::triggers`] after [`Bots::load_triggers`]; [`Bots::set_trigger_enabled`],
@@ -41,6 +43,8 @@ use super::bots_rows::{NewBot, NewBotError, Sidebar, Status, sidebar, status};
 pub mod chat;
 pub use chat::Chat;
 
+#[path = "bots_edit.rs"]
+mod edit;
 #[path = "bots_trigger_store.rs"]
 mod trigger_store;
 
@@ -113,8 +117,12 @@ pub enum BotsEvent {
     Memory(String),
     /// The New bot form made bot `id`; it is in the list. The form closes and the bot's page opens.
     Created(String),
-    /// Bot `id` was paused or resumed, or the change failed ([`Bots::toggling`]).
+    /// Bot `id` was paused, resumed or renamed, or the change failed ([`Bots::toggling`], [`Bots::renaming`]).
     Updated(String),
+    /// Bot `id`, named `name`, was deleted and left the list. A view that shows it moves on.
+    Deleted { id: String, name: String },
+    /// Bot `id`'s delete failed, with the line to show. The bot stays in the list.
+    DeleteFailed { id: String, error: String },
     /// Bot `id`'s chat was read, or a message to it was sent or failed ([`Bots::chat`], [`Bots::sending`]).
     Chat(String),
     /// Bot `id`'s triggers were read, or one was saved, turned on or off, or deleted, or that failed
@@ -130,6 +138,8 @@ enum Call {
     Memory(String),
     Create,
     Toggle(String),
+    Rename(String),
+    Delete(String),
     Save(String),
     Chat(String),
     Send(String),
@@ -149,6 +159,8 @@ pub struct Bots {
     memory: HashMap<String, Load<Vec<BotMemoryItem>>>,
     creating: WriteState,
     toggling: HashMap<String, WriteState>,
+    renaming: HashMap<String, WriteState>,
+    deleting: HashMap<String, WriteState>,
     saving: HashMap<String, WriteState>,
     chats: HashMap<String, Load<Chat>>,
     sending: HashMap<String, WriteState>,
@@ -181,7 +193,7 @@ impl Bots {
     /// Bot `id`'s status, from its newest run once its runs were read.
     pub fn status(&self, id: &str) -> Option<Status> {
         let runs = self.runs.get(id).and_then(Load::ready).map(Vec::as_slice);
-        Some(status(self.bot(id)?, runs))
+        Some(status(self.bot(id)?, runs, nexus_desktop_services::clock::now_ms()))
     }
 
     /// Bot `id`'s runs, newest first ([`Bots::load_runs`]).
@@ -407,9 +419,22 @@ impl Bots {
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, Result<Value, String>, &mut Context<Self>) + 'static,
     ) {
+        self.call_detailed(call, request, cx, move |this, answer, cx| {
+            done(this, answer.map_err(|error| error.to_string()), cx)
+        });
+    }
+
+    /// [`Bots::call`], with Gateway's error as it came, for a caller that reads its status.
+    fn call_detailed(
+        &mut self,
+        call: Call,
+        request: DetailedRequest,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, nexus_client::Result<Value>, &mut Context<Self>) + 'static,
+    ) {
         let org = self.org.clone();
         let task = cx.spawn(async move |this, cx| {
-            let answer = request.await.map_err(|error| error.to_string());
+            let answer = request.await;
             let _ = this.update(cx, |this, cx| {
                 if this.org != org {
                     return;
