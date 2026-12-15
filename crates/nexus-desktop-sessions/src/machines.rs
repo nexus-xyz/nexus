@@ -36,6 +36,7 @@ use crate::cloud::{Cloud, CloudInfo, CloudProgress};
 
 mod server_tools;
 pub use server_tools::ServerTools;
+mod subsession_settings;
 
 #[cfg(test)]
 use crate::code::Block;
@@ -121,6 +122,8 @@ pub struct Machines {
     previews: Mutex<HashMap<String, Arc<nexus_remote::forward::Forwards>>>,
     /// What answers the servers' agents' calls of the app's tools (`server_tools.rs`).
     server_tools: server_tools::ServerToolsCell,
+    /// Settings' subsession settings as last handed to the machines (`machines/subsession_settings.rs`).
+    subsessions: Mutex<Option<Value>>,
     me: Weak<Machines>,
 }
 
@@ -324,6 +327,7 @@ impl Machines {
             sign_in_asked: Mutex::new(None),
             previews: Mutex::new(HashMap::new()),
             server_tools: Mutex::default(),
+            subsessions: Mutex::new(None),
             me: me.clone(),
         })
     }
@@ -856,6 +860,7 @@ impl Machines {
         }
         self.with_server(machine, |server| server.since_read = Some(SinceRead::default()));
         self.hand_mcp_servers_to(machine);
+        self.hand_subsessions_to(machine);
         let machine = machine.to_string();
         self.runtime.spawn(async move {
             let Ok(overview) = remote.call("wb_overview", json!({})).await else {
