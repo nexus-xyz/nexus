@@ -33,6 +33,8 @@ pub(super) struct Asks {
     /// The project being read now.
     reading: Option<(String, Task<()>)>,
     pub(super) saving: HashSet<String>,
+    /// Projects whose answer a session's trust notice asked for (`trust_notice_row.rs`): each is read once.
+    pub(super) notice_reads: HashSet<String>,
     /// The same project menu's Memory row: each project's shared memory choice (`project_memory_menu.rs`).
     pub(super) memory: super::project_memory_menu::MemoryMenu,
 }
