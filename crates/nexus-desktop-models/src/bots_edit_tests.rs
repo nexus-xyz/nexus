@@ -81,7 +81,13 @@ fn a_delete_takes_the_bot_and_what_was_read_for_it_out(cx: &mut TestAppContext) 
         assert_eq!(bots.deleting("bot_a"), &WriteState::Idle);
         assert_eq!(bots.list().ready().map(Vec::len), Some(2));
     });
-    assert_eq!(f.take_events(), [BotsEvent::Deleted("bot_a".into())]);
+    assert_eq!(
+        f.take_events(),
+        [BotsEvent::Deleted {
+            id: "bot_a".into(),
+            name: "Alpha".into()
+        }]
+    );
 }
 
 #[gpui_kit::test]
@@ -91,7 +97,7 @@ fn a_bot_gone_already_counts_as_deleted(cx: &mut TestAppContext) {
     f.gateway.answer(BOT_A, refused(404, "not found"));
     cx.run_until_parked();
     f.bots.read_with(cx, |bots, _| assert!(bots.bot("bot_a").is_none()));
-    assert_eq!(f.take_events(), [BotsEvent::Deleted("bot_a".into())]);
+    assert!(matches!(&f.take_events()[..], [BotsEvent::Deleted { id, .. }] if id == "bot_a"));
 }
 
 #[gpui_kit::test]
@@ -109,9 +115,9 @@ fn a_refused_delete_keeps_the_bot_and_says_why(cx: &mut TestAppContext) {
     });
     assert_eq!(
         f.take_events(),
-        [BotsEvent::DeleteFailed(
-            "bot_a".into(),
-            "Nexus can't be deleted.".into()
-        )]
+        [BotsEvent::DeleteFailed {
+            id: "bot_a".into(),
+            error: "Nexus can't be deleted.".into()
+        }]
     );
 }

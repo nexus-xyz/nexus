@@ -114,10 +114,10 @@ pub enum BotsEvent {
     Created(String),
     /// Bot `id` was paused, resumed or renamed, or the change failed ([`Bots::toggling`], [`Bots::renaming`]).
     Updated(String),
-    /// Bot `id` was deleted and left the list. A view that shows it moves on.
-    Deleted(String),
+    /// Bot `id`, named `name`, was deleted and left the list. A view that shows it moves on.
+    Deleted { id: String, name: String },
     /// Bot `id`'s delete failed, with the line to show. The bot stays in the list.
-    DeleteFailed(String, String),
+    DeleteFailed { id: String, error: String },
     /// Bot `id`'s chat was read, or a message to it was sent or failed ([`Bots::chat`], [`Bots::sending`]).
     Chat(String),
 }
