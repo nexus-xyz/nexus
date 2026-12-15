@@ -178,9 +178,7 @@ async fn antigravity_check_usage_requires_the_crew_grant() {
     }
 }
 
-#[tokio::test]
-async fn check_usage_discards_a_report_after_sign_in_changes() {
-    let lead = lead("usage-sign-in-change").await;
+async fn pending_usage(lead: &Lead) -> (Arc<tokio::sync::Semaphore>, tokio::task::JoinHandle<Answer>) {
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
     *lead.s.host.plan_read_gate.lock().expect("fixture plan gate") = Some(gate.clone());
 
@@ -193,8 +191,29 @@ async fn check_usage_discards_a_report_after_sign_in_changes() {
     })
     .await
     .expect("usage read started");
+    (gate, pending)
+}
+
+#[tokio::test]
+async fn check_usage_discards_a_report_after_sign_in_changes() {
+    let lead = lead("usage-sign-in-change").await;
+    let (gate, pending) = pending_usage(&lead).await;
 
     *lead.s.host.choice_identity.lock().expect("identity") = Some("another-person".into());
+    gate.add_permits(1);
+    assert_eq!(pending.await.expect("tool response").status, 401);
+    done(lead).await;
+}
+
+#[tokio::test]
+async fn check_usage_discards_a_report_after_grant_revocation() {
+    let lead = lead("usage-grant-revocation").await;
+    let (gate, pending) = pending_usage(&lead).await;
+    let identity = lead.s.host.choice_identity.lock().expect("identity").clone();
+
+    lead.s.workbench.stop(&lead.id).expect("revoke the session grant");
+    assert_eq!(post(&lead.at, &ping()).await.status, 401);
+    assert_eq!(*lead.s.host.choice_identity.lock().expect("identity"), identity);
     gate.add_permits(1);
     assert_eq!(pending.await.expect("tool response").status, 401);
     done(lead).await;

@@ -424,7 +424,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                 },
                 "additionalProperties": false
             },
-            "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+            "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true}
         }),
     ];
     // The inbox tools go after their aliases, as in `NAMES`.
