@@ -93,6 +93,19 @@ fn can_sandbox() -> bool {
     true
 }
 
+/// Whether bwrap gives the sandbox its own processes here: some containers refuse a process namespace.
+#[cfg(target_os = "linux")]
+fn own_processes() -> bool {
+    if !can_sandbox() {
+        return false;
+    }
+    if bwrap().is_some_and(|(_, processes)| processes == policy::Processes::Shared) {
+        eprintln!("bwrap cannot make a process namespace here: the process namespace test is skipped");
+        return false;
+    }
+    true
+}
+
 #[cfg(unix)]
 #[test]
 fn a_sandboxed_command_cannot_read_a_closed_folder() {
@@ -122,7 +135,7 @@ fn a_sandboxed_command_cannot_read_a_closed_folder() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_sandboxed_command_gets_its_own_pid_namespace_and_proc() {
-    if !can_sandbox() {
+    if !own_processes() {
         return;
     }
     let tree = Tree::new("pid");
@@ -146,6 +159,24 @@ fn a_sandboxed_command_gets_its_own_pid_namespace_and_proc() {
     );
 }
 
+/// Runs `bwrap <inner_args> -- /bin/echo nested` inside the sandbox of a fresh tree `name`, and checks that it
+/// started.
+#[cfg(target_os = "linux")]
+fn assert_nested_starts(name: &str, inner_args: &[&str]) {
+    let tree = Tree::new(name);
+    let plan = tree.plan();
+    let mut args: Vec<String> = inner_args.iter().map(|arg| arg.to_string()).collect();
+    args.extend(["--", "/bin/echo", "nested"].map(String::from));
+    let spawn = Spawn {
+        program: "bwrap".into(),
+        args,
+        env: Default::default(),
+        cwd: std::env::temp_dir(),
+    };
+    let (started, text) = run(&sandboxed(spawn, &plan));
+    assert!(started && text.trim() == "nested", "{inner_args:?}: {text}");
+}
+
 /// Codex and Claude Code start sandboxes of their own (bubblewrap or Landlock on Linux): one must still start inside
 /// this one. macOS cannot start a Seatbelt sandbox inside another, so Codex is left out there
 /// (`nexus_desktop_core::agent_sandbox::left_out`).
@@ -155,17 +186,20 @@ fn a_sandbox_starts_inside_the_sandbox() {
     if !can_sandbox() {
         return;
     }
-    let tree = Tree::new("nested");
-    let plan = tree.plan();
-    let nested = ["bwrap", "--dev-bind", "/", "/", "--", "/bin/echo", "nested"];
-    let spawn = Spawn {
-        program: nested[0].into(),
-        args: nested[1..].iter().map(|arg| arg.to_string()).collect(),
-        env: Default::default(),
-        cwd: std::env::temp_dir(),
-    };
-    let (started, text) = run(&sandboxed(spawn, &plan));
-    assert!(started && text.trim() == "nested", "{text}");
+    assert_nested_starts("nested", &["--dev-bind", "/", "/"]);
+}
+
+/// Claude Code's and Codex's Linux sandboxes make a process namespace and procfs of their own inside this one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sandbox_with_its_own_processes_starts_inside_the_sandbox() {
+    if !own_processes() {
+        return;
+    }
+    assert_nested_starts(
+        "nested-pid",
+        &["--dev-bind", "/", "/", "--unshare-pid", "--proc", "/proc"],
+    );
 }
 
 #[cfg(windows)]

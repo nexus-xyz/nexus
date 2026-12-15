@@ -6,7 +6,8 @@
 //!   this binary (the app and its background service), keeps this process's memory from agents ([`harden`]), and
 //!   runs the Windows launcher when this process is one.
 //! - macOS: the agent starts under `/usr/bin/sandbox-exec -p <profile>`.
-//! - Linux: under `bwrap`, when it is installed and works here. Otherwise the agent runs unsandboxed, logged once.
+//! - Linux: under `bwrap`, when it is installed and works here: with its own process namespace when the system allows
+//!   one, else sharing the host's processes, logged once. Otherwise the agent runs unsandboxed, logged once.
 //! - Windows: under this binary as a launcher ([`OUTER`]): it closes the folders to restricted processes, waits until
 //!   the workbench put it in the run's Job Object, and starts itself again on a restricted token ([`INNER`]), which
 //!   starts the agent. So the agent and everything it starts are in the job, and on the restricted token.
@@ -164,33 +165,41 @@ fn sandboxed(spawn: Spawn, plan: &Plan) -> Spawn {
     }
 }
 
-/// `bwrap` on `PATH`, when it can make a sandbox here: some systems turn user namespaces off.
+/// `bwrap` on `PATH`, when it can make a sandbox here (some systems turn user namespaces off), and which processes
+/// its sandbox sees: its own, or the host's where the system refuses a process namespace or a new procfs.
 #[cfg(target_os = "linux")]
-fn bwrap() -> Option<&'static Path> {
-    static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
+fn bwrap() -> Option<(&'static Path, policy::Processes)> {
+    static FOUND: OnceLock<Option<(PathBuf, policy::Processes)>> = OnceLock::new();
     FOUND
         .get_or_init(|| {
             let path = std::env::var_os("PATH")?;
             let bwrap = std::env::split_paths(&path)
                 .map(|dir| dir.join("bwrap"))
                 .find(|candidate| candidate.is_file())?;
-            let works = nexus_workbench::process::command(&bwrap)
-                .args(policy::bwrap_args(&Plan::default(), &|_| false))
-                .args(["--", "true"])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success());
-            works.then_some(bwrap)
+            let works = |processes| {
+                nexus_workbench::process::command(&bwrap)
+                    .args(policy::bwrap_args(&Plan::default(), processes, &|_| false))
+                    .args(["--", "true"])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|status| status.success())
+            };
+            let processes = [policy::Processes::Own, policy::Processes::Shared]
+                .into_iter()
+                .find(|&processes| works(processes))?;
+            Some((bwrap, processes))
         })
-        .as_deref()
+        .as_ref()
+        .map(|(bwrap, processes)| (bwrap.as_path(), *processes))
 }
 
 #[cfg(target_os = "linux")]
 fn sandboxed(mut spawn: Spawn, plan: &Plan) -> Spawn {
     static MISSING: OnceLock<()> = OnceLock::new();
-    let Some(bwrap) = bwrap() else {
+    static SHARED: OnceLock<()> = OnceLock::new();
+    let Some((bwrap, processes)) = bwrap() else {
         log_once(&MISSING, || {
             "agent sandbox: bubblewrap (bwrap) is not installed or cannot make a sandbox here, so agents run \
              unsandboxed"
@@ -198,7 +207,14 @@ fn sandboxed(mut spawn: Spawn, plan: &Plan) -> Spawn {
         });
         return spawn;
     };
-    let mut args = policy::bwrap_args(plan, &|path| path.exists());
+    if processes == policy::Processes::Shared {
+        log_once(&SHARED, || {
+            "agent sandbox: bubblewrap cannot make a process namespace here, so agents share this computer's \
+             processes and /proc; the closed folders still hold"
+                .into()
+        });
+    }
+    let mut args = policy::bwrap_args(plan, processes, &|path| path.exists());
     // The bus socket is covered: an address in the environment would still name an abstract one.
     if !plan.files.is_empty() {
         spawn.env.remove("DBUS_SESSION_BUS_ADDRESS");

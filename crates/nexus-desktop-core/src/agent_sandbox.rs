@@ -21,7 +21,8 @@
 //!   denied, then the open ones allowed again.
 //! - Linux: bubblewrap ([`bwrap_args`]): the whole file system bound as it is, an empty tmpfs over each closed folder,
 //!   the open ones bound back. The agent gets its own process namespace, so it cannot reach other processes' files
-//!   through `/proc`. Without a working `bwrap` (not installed, or user namespaces off) the agent runs
+//!   through `/proc`; where the system refuses one, the agent shares the host's processes ([`Processes`]) and the
+//!   app logs it once. Without a working `bwrap` (not installed, or user namespaces off) the agent runs
 //!   unsandboxed, and the app logs it once. Landlock is not used: it only grants access below chosen folders, so
 //!   closing `~/.nexus` would mean listing every other entry of the home folder, and closing everything the agent
 //!   creates there later.
@@ -160,23 +161,28 @@ pub fn seatbelt_profile(plan: &Plan) -> String {
     profile
 }
 
-/// bubblewrap's arguments for `plan`, before `--` and the command: the whole file system as it is, an empty tmpfs
-/// over each closed folder, `/dev/null` over each closed file, and each open folder bound back. Only paths that exist
-/// are listed: bubblewrap would make a missing one on the real file system.
-pub fn bwrap_args(plan: &Plan, exists: &dyn Fn(&Path) -> bool) -> Vec<String> {
+/// Which processes a bubblewrap sandbox sees.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Processes {
+    /// Its own process namespace and `/proc`: other processes and their files under `/proc` are out of reach.
+    Own,
+    /// The host's processes and `/proc`, for systems that refuse a process namespace or a new procfs (some
+    /// containers). The closed folders still hold.
+    Shared,
+}
+
+/// bubblewrap's arguments for `plan`, before `--` and the command: the whole file system as it is, the sandbox's own
+/// processes when `processes` is [`Processes::Own`], an empty tmpfs over each closed folder, `/dev/null` over each
+/// closed file, and each open folder bound back. Only paths that exist are listed: bubblewrap would make a missing one
+/// on the real file system.
+pub fn bwrap_args(plan: &Plan, processes: Processes, exists: &dyn Fn(&Path) -> bool) -> Vec<String> {
     let text = |path: &Path| path.to_string_lossy().into_owned();
-    // Mount the sandbox's procfs after the root bind so it covers the host's /proc.
-    let mut args = [
-        "--dev-bind",
-        "/",
-        "/",
-        "--unshare-pid",
-        "--proc",
-        "/proc",
-        "--die-with-parent",
-    ]
-    .map(String::from)
-    .to_vec();
+    let mut args: Vec<String> = ["--dev-bind", "/", "/"].map(String::from).to_vec();
+    if processes == Processes::Own {
+        // Mount the sandbox's procfs after the root bind so it covers the host's /proc.
+        args.extend(["--unshare-pid", "--proc", "/proc"].map(String::from));
+    }
+    args.push("--die-with-parent".into());
     for dir in plan.closed.iter().filter(|dir| exists(dir)) {
         args.extend(["--tmpfs".into(), text(dir)]);
     }

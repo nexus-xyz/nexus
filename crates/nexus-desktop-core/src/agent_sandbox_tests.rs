@@ -125,26 +125,34 @@ fn bwrap_hides_what_exists_and_binds_the_open_folders_back() {
         files: vec![PathBuf::from("/run/user/1/bus"), PathBuf::from("/run/user/1/missing")],
     };
     let exists = |path: &Path| !path.ends_with("missing") && !path.ends_with("xyz.nexus.desktop");
-    let args = bwrap_args(&plan, &exists);
+    let folders = [
+        "--tmpfs",
+        "/home/a/.nexus",
+        "--ro-bind",
+        "/dev/null",
+        "/run/user/1/bus",
+        "--bind",
+        "/home/a/.nexus/pages",
+        "/home/a/.nexus/pages",
+    ];
+    let own = [
+        "--dev-bind",
+        "/",
+        "/",
+        "--unshare-pid",
+        "--proc",
+        "/proc",
+        "--die-with-parent",
+    ];
     assert_eq!(
-        args,
-        [
-            "--dev-bind",
-            "/",
-            "/",
-            "--unshare-pid",
-            "--proc",
-            "/proc",
-            "--die-with-parent",
-            "--tmpfs",
-            "/home/a/.nexus",
-            "--ro-bind",
-            "/dev/null",
-            "/run/user/1/bus",
-            "--bind",
-            "/home/a/.nexus/pages",
-            "/home/a/.nexus/pages",
-        ]
+        bwrap_args(&plan, Processes::Own, &exists),
+        [&own[..], &folders[..]].concat()
+    );
+    // Without a process namespace the closed folders still hold.
+    let shared = ["--dev-bind", "/", "/", "--die-with-parent"];
+    assert_eq!(
+        bwrap_args(&plan, Processes::Shared, &exists),
+        [&shared[..], &folders[..]].concat()
     );
 }
 
