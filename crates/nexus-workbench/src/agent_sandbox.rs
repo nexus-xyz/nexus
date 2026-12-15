@@ -27,3 +27,35 @@ pub(crate) fn wrapped<'a>(spawn: &'a Spawn, agent: SessionAgent, thread: &str) -
     };
     Ok(wrap(spawn, agent, thread)?.map_or(Cow::Borrowed(spawn), Cow::Owned))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_agent_hook_receives_the_session_id_and_can_stop_the_launch() {
+        const TEST_PROGRAM: &str = "agent-sandbox-hook-test";
+        install(|spawn, agent, thread| {
+            if spawn.program.as_os_str() != TEST_PROGRAM {
+                return Ok(None);
+            }
+            assert_eq!(agent, SessionAgent::Claude);
+            if thread == "blocked-session" {
+                return Err(io::Error::other("cannot prepare sandbox"));
+            }
+            let mut spawn = spawn.clone();
+            spawn.args.push(thread.to_string());
+            Ok(Some(spawn))
+        });
+        let spawn = Spawn {
+            program: TEST_PROGRAM.into(),
+            args: Vec::new(),
+            env: Default::default(),
+            cwd: std::env::temp_dir(),
+        };
+        let wrapped_spawn = wrapped(&spawn, SessionAgent::Claude, "session-id").expect("wrapped spawn");
+        assert_eq!(wrapped_spawn.args, ["session-id"]);
+        let error = wrapped(&spawn, SessionAgent::Claude, "blocked-session").expect_err("blocked launch");
+        assert_eq!(error.to_string(), "cannot prepare sandbox");
+    }
+}

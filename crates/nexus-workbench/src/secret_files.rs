@@ -134,13 +134,11 @@ pub fn clear_files(base: &Path) {
     let names = |dir: &mut Dir| {
         dir.iter()
             .flatten()
+            .filter(|entry| !matches!(entry.file_name().to_bytes(), b"." | b".."))
             .map(|entry| entry.file_name().to_owned())
             .collect::<Vec<_>>()
     };
     for name in names(&mut base) {
-        if matches!(name.as_bytes(), b"." | b"..") {
-            continue;
-        }
         if let Ok(mut session) = Dir::openat(&base, name.as_c_str(), flags, Mode::empty()) {
             for file in names(&mut session) {
                 let _ = unlinkat(&session, file.as_c_str(), UnlinkatFlags::NoRemoveDir);
