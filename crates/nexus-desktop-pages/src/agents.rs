@@ -1374,6 +1374,7 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn an_installed_signed_in_opencode_is_ready_on_the_subscription_route() {
+        use super::{ComputerAgent, UpdatePlan};
         use nexus_client::{agent_entries::Agent, local_agents};
 
         let dir = tempfile::tempdir().expect("test directory");
