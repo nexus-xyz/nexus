@@ -1013,6 +1013,10 @@ impl Driver {
         for (request_id, _) in self.asking.drain() {
             out.push(Out::Cancelled { request_id });
         }
+        if self.profile.is_generic() {
+            // A peer can reuse a tool ID on its next prompt.
+            self.calls.clear();
+        }
         self.running = false;
         out.push(Out::Result {
             total_cost_usd: None,
@@ -1463,13 +1467,25 @@ impl Driver {
             return Vec::new();
         };
         let mut out = Vec::new();
-        if generic && !asked {
+        let terminal_update = if generic && !asked {
             match self.apply_tool_update(id, update) {
-                permission::ToolUpdate::Accepted => {}
-                permission::ToolUpdate::CancelApproval => out = self.cancel_tool_approvals(id),
-                permission::ToolUpdate::Refused => return self.cancel_tool_approvals(id),
+                permission::ToolUpdate::Accepted => None,
+                permission::ToolUpdate::CancelApproval => {
+                    out = self.cancel_tool_approvals(id);
+                    None
+                }
+                permission::ToolUpdate::Refused => {
+                    out = self.cancel_tool_approvals(id);
+                    let Some(status @ ("completed" | "failed")) = field(update, "status") else {
+                        return out;
+                    };
+                    Some(json!({ "status": status }))
+                }
             }
-        }
+        } else {
+            None
+        };
+        let update = terminal_update.as_ref().unwrap_or(update);
         let id = id.to_string();
         out.extend(self.end_text());
         let text = |key: &str| update.get(key).and_then(Value::as_str).map(String::from);

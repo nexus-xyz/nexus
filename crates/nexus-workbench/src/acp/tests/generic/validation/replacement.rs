@@ -433,3 +433,28 @@ fn malformed_preview_shapes_never_resolve_a_dispute() {
         }
     }
 }
+
+#[test]
+fn location_lines_accept_the_u32_range_including_zero() {
+    for line in [0, u64::from(u32::MAX), u64::from(u32::MAX) + 1] {
+        let mut peer = in_turn();
+        let locations = json!([{"path": "sample.txt", "line": line}]);
+        let out = frame(
+            &mut peer,
+            ask(json!("line"), json!({"toolCallId": "read", "locations": locations})),
+        );
+        if u32::try_from(line).is_ok() {
+            assert_eq!(approval_input(&out)["locations"], locations);
+        } else {
+            assert_eq!(outcome(&out), json!({"outcome": "cancelled"}));
+        }
+    }
+    let mut peer = in_turn();
+    let request = ask(
+        json!("negative"),
+        json!({
+            "toolCallId": "read", "locations": [{"path": "sample.txt", "line": -1}]
+        }),
+    );
+    assert_eq!(outcome(&frame(&mut peer, request)), json!({"outcome": "cancelled"}));
+}

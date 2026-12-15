@@ -150,10 +150,7 @@ fn tool_kind(value: &Value) -> bool {
 
 fn location(value: &Value) -> bool {
     nonempty_string(value, "path")
-        && provided(value, "line").is_none_or(|line| {
-            line.as_u64()
-                .is_some_and(|line| line > 0 && u32::try_from(line).is_ok())
-        })
+        && provided(value, "line").is_none_or(|line| line.as_u64().is_some_and(|line| u32::try_from(line).is_ok()))
 }
 
 fn tool_content(value: &Value) -> bool {

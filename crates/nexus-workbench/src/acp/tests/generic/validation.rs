@@ -496,3 +496,107 @@ fn invalid_json_while_waiting_fails_open_or_the_active_turn() {
     );
     assert!(peer.say(user("after close")).is_empty());
 }
+
+#[test]
+fn reused_tool_ids_start_with_fresh_state_before_the_next_queued_turn() {
+    for completed in [false, true] {
+        let mut peer = in_turn();
+        let first_content = json!([{"type": "diff", "path": "first.txt", "newText": "first"}]);
+        update(
+            &mut peer,
+            json!({
+                "sessionUpdate": "tool_call", "toolCallId": "reused", "kind": "edit",
+                "status": "pending", "content": first_content
+            }),
+        );
+        let bare = json!({"toolCallId": "reused"});
+        let old = frame(&mut peer, ask(json!("rpc-id"), bare.clone()));
+        assert_eq!(approval_input(&old)["content"], first_content);
+        let old = approval(&old);
+
+        if completed {
+            let out = update(
+                &mut peer,
+                json!({
+                    "sessionUpdate": "tool_call_update", "toolCallId": "reused", "status": "completed"
+                }),
+            );
+            assert!(
+                out.iter()
+                    .any(|out| matches!(out, Out::Event(WbEvent::ToolResult { .. })))
+            );
+        }
+        assert!(matches!(peer.say(user("next")).as_slice(), [Out::TurnQueued(_)]));
+        let ended = response(&mut peer, 3, json!({"stopReason": "end_turn"}));
+        assert_eq!(methods(&ended), ["session/prompt"]);
+
+        let new = frame(&mut peer, ask(json!("rpc-id"), bare.clone()));
+        assert_eq!(approval_input(&new), &json!({}));
+        assert!(
+            new.iter()
+                .any(|out| matches!(out, Out::Event(WbEvent::Tool { id, .. }) if id == "reused"))
+        );
+        let new = approval(&new);
+        assert_ne!(old, new);
+        assert!(peer.say(allow(old, None)).is_empty());
+        assert_eq!(
+            outcome(&peer.say(Say::Deny {
+                request_id: new,
+                message: None
+            })),
+            json!({"outcome": "selected", "optionId": "no"})
+        );
+
+        let second_content = json!([{"type": "diff", "path": "second.txt", "newText": "second"}]);
+        update(
+            &mut peer,
+            json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "reused", "kind": "edit",
+                "status": "pending", "content": second_content
+            }),
+        );
+        let out = frame(&mut peer, ask(json!("new"), bare));
+        assert_eq!(approval_input(&out)["content"], second_content);
+        let approved = peer.say(allow(approval(&out), None));
+        assert_eq!(outcome(&approved), json!({"outcome": "selected", "optionId": "yes"}));
+    }
+}
+
+#[test]
+fn valid_completion_ends_a_call_even_with_a_malformed_preview() {
+    for (status, is_error) in [("completed", false), ("failed", true)] {
+        let mut peer = in_turn();
+        let call = tool("read");
+        let visible = approval(&frame(&mut peer, ask(json!("first"), call.clone())));
+
+        let out = update(
+            &mut peer,
+            json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "read", "status": status,
+                "content": false, "rawInput": {"path": "untrusted"}, "rawOutput": "untrusted"
+            }),
+        );
+        assert!(
+            out.iter()
+                .any(|out| matches!(out, Out::Cancelled { request_id } if request_id == &visible))
+        );
+        assert!(out.iter().any(|out| matches!(out, Out::Event(WbEvent::ToolResult {
+            id, output, is_error: error, ..
+        }) if id == "read" && output.is_empty() && *error == is_error)));
+        assert!(peer.say(allow(visible, None)).is_empty());
+
+        let out = frame(&mut peer, ask(json!("retry"), call));
+        assert_eq!(outcome(&out), json!({"outcome": "cancelled"}));
+        let duplicate = update(
+            &mut peer,
+            json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "read", "status": status
+            }),
+        );
+        assert!(
+            !duplicate
+                .iter()
+                .any(|out| matches!(out, Out::Event(WbEvent::ToolResult { .. })))
+        );
+    }
+}
