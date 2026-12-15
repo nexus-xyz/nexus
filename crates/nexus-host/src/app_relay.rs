@@ -264,6 +264,11 @@ impl AppRelay {
         }
     }
 
+    /// Whether an app is connected now to take a window command.
+    pub fn app_connected(&self) -> bool {
+        self.hub.clients() > 0
+    }
+
     /// Passes an agent's window command to the app ([`WINDOW_EVENT`]) and waits for the window's answer. The service's
     /// `do_app_action` asks it after its checks; nothing on the socket reaches it. With no app connected, or no answer
     /// in time, no window took it: `ui_unavailable`.
@@ -326,6 +331,8 @@ pub struct AppTools {
     pub program: PathBuf,
     pub relay: Option<Arc<AppRelay>>,
     servers: Mutex<Handed>,
+    /// A server's or a cloud machine's saved copy of `servers` (`mcp-servers.json`); None on the app's service.
+    saved_servers: Option<PathBuf>,
 }
 
 /// What a run starts with: arguments to put before the agent's own, variables for its environment, and the enabled
@@ -352,6 +359,7 @@ impl AppTools {
             program,
             relay,
             servers: Mutex::default(),
+            saved_servers: None,
         }
     }
 
@@ -371,9 +379,24 @@ impl AppTools {
         self
     }
 
+    /// On a server or a cloud machine: Settings' servers are saved at `path` on each hand-over, and the ones saved
+    /// there before are used until the app hands them again ([`crate::saved_mcp`]).
+    pub(crate) fn with_saved_servers(mut self, path: Option<PathBuf>) -> Self {
+        if let Some(saved) = path.as_deref().and_then(crate::saved_mcp::load) {
+            *lock(&self.servers) = saved;
+        }
+        self.saved_servers = path;
+        self
+    }
+
     /// Settings' servers and their values, as the app hands them in its sign-in and when Settings saves the list. Runs
     /// started from now on get them; a running agent keeps its own until it starts again, as in the app.
     pub fn set_servers(&self, servers: Handed) {
+        if let Some(path) = &self.saved_servers
+            && let Err(error) = crate::saved_mcp::save(path, &servers)
+        {
+            eprintln!("nexus-host: {error}");
+        }
         *lock(&self.servers) = servers;
     }
 
@@ -646,6 +669,7 @@ mod tests {
     fn a_window_command_with_no_app_connected_is_ui_unavailable_at_once() {
         let relay = AppRelay::bind(Hub::new(), signed_in("gw|acme", "me")).expect("bind");
         let started = std::time::Instant::now();
+        assert!(!relay.app_connected());
         let refused = relay.window(read_call("t1"), "gw|acme").expect_err("no app");
         assert_eq!(refused.code, nexus_workbench::linked::OrchCode::UiUnavailable);
         assert!(started.elapsed() < Duration::from_secs(1), "it does not wait");
@@ -656,6 +680,7 @@ mod tests {
         let hub = Hub::new();
         let mut pushes = hub.subscribe();
         let relay = AppRelay::bind(hub, signed_in("gw|acme", "me")).expect("bind");
+        assert!(relay.app_connected());
         let asking = relay.clone();
         let caller = std::thread::spawn(move || asking.window(read_call("t1"), "gw|acme"));
         let push: Value = serde_json::from_str(&pushes.blocking_recv().expect("the push")).expect("json");
