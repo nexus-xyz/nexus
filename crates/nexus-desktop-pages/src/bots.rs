@@ -14,6 +14,9 @@ use nexus_desktop_models::bots::{Bots, BotsEvent, Load, WriteState};
 use nexus_desktop_models::bots_rows::Status;
 use nexus_desktop_ui::facet::{Look, facet};
 
+#[path = "bots_overview.rs"]
+mod overview;
+
 use super::{palette, ui};
 use crate::palette::Palette;
 
@@ -41,6 +44,8 @@ pub struct BotPage {
     sent: bool,
     /// It landed: the next draw empties the box.
     clear: bool,
+    /// Overview's When it runs, made on its first draw (`bots_overview.rs`).
+    schedules: Option<Entity<overview::BotSchedules>>,
     _watch: Subscription,
     _composer: Option<Subscription>,
 }
@@ -71,6 +76,7 @@ impl BotPage {
             composer: None,
             sent: false,
             clear: false,
+            schedules: None,
             _watch: watch,
             _composer: None,
         }
@@ -414,9 +420,7 @@ impl Render for BotPage {
         let problems: Vec<_> = problems.collect();
         let body = match self.tab {
             Tab::Chat => self.render_chat(&bot, window, cx).into_any_element(),
-            Tab::Overview => self
-                .render_intro(&bot, Some("Its runs, triggers and limits come here next."), palette)
-                .into_any_element(),
+            Tab::Overview => self.render_overview(&bot, window, cx),
         };
         v_flex()
             .id("bot-page")
