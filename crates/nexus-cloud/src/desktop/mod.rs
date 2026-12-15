@@ -43,6 +43,9 @@
 //!   Ready. A machine whose host is not online [`HOST_ONLINE_WAIT`] after it is ready, or a Gateway that does not say,
 //!   is reached over SSH as before. SSH is still reached later for what needs it (previews, ports, the GitHub sign-in).
 //!   A build that brings its own host ([`Source::Local`]) always connects over SSH, so that host is installed.
+//!   While the machine's own setup runs, the SSH script writes no secret, so the host on the machine takes the
+//!   person's setup through Gateway first ([`Inner::hand_over`]). Gateway starts the session as soon as that setup is
+//!   ready, and the agent must not start signed out. The host also waits for the sign-in (nexus-host's `gateway.rs`).
 //! - **Errors that do not heal** ([`CloudError::heals`]: a refused sign-in, a role or an organization without cloud
 //!   machines, no host build) stop a connect's tries; the error shows with "Try again".
 //!
@@ -52,7 +55,10 @@
 pub mod files;
 pub mod gateway;
 pub mod history;
+mod repos;
 pub mod sessions;
+
+pub use repos::RepositoryList;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -114,6 +120,12 @@ pub const GITHUB_NOT_CONNECTED: &str = "Connect GitHub in Settings › Cloud to 
 
 /// How long after a machine is ready its host has to come online at Gateway before the app reaches it over SSH.
 pub const HOST_ONLINE_WAIT: Duration = Duration::from_secs(30);
+/// How long a connect over SSH waits for the machine's host to come online at Gateway, to hand it the person's setup
+/// while the machine's own setup runs ([`Inner::hand_over`]). Shorter than [`HOST_ONLINE_WAIT`]: the setup still
+/// reaches the machine over SSH once that setup ends.
+const HAND_OVER_WAIT: Duration = Duration::from_secs(10);
+/// How long the hand-over's dial, hello and `host_provision` call may take.
+const HAND_OVER_TIMEOUT: Duration = Duration::from_secs(20);
 /// Why nothing creates a machine on its own: Gateway makes one for a session only.
 pub(crate) const MACHINE_ONLY_FOR_A_SESSION: &str = "Gateway makes a machine only for a session.";
 const SIGN_IN: &str = "Sign in to Nexus to use your cloud machine.";
@@ -1593,43 +1605,6 @@ impl Cloud {
         Ok(())
     }
 
-    /// The repositories the person's GitHub sees, newest push first: with the token the sign-in saved, from GitHub's
-    /// API (no machine needed, for a new session); else through `gh` on machine `id`. Signed out, none.
-    pub async fn repos(&self, id: Option<&str>) -> Result<Vec<CloudRepo>, String> {
-        let owner = self.inner.owner()?;
-        if let Some(token) = self.inner.secrets(owner)?.github {
-            let mut repos = Vec::new();
-            for page in 1..=2 {
-                let path = format!(
-                    "/user/repos?affiliation=owner,collaborator,organization_member&sort=pushed&per_page=100&page={page}"
-                );
-                let answer = github_api(&self.inner.options.github_api, token.trim(), &path).await?;
-                let items = answer.as_array().cloned().unwrap_or_default();
-                repos.extend(items.iter().filter_map(github_repo));
-                if items.len() < 100 {
-                    break;
-                }
-            }
-            // A list that arrives after the sign-in changed goes nowhere.
-            self.inner.still(owner)?;
-            return Ok(repos);
-        }
-        let Some(id) = id else {
-            return Err(GITHUB_NOT_CONNECTED.into());
-        };
-        let target = self.awake_as(owner, id).await?;
-        let output = target.run(GH_REPOS, &[], None, Duration::from_secs(60)).await?;
-        self.inner.still(owner)?;
-        if !output.ok {
-            return Err(ssh_error(&output.stderr)
-                .map(|e| format!("Could not list your GitHub repositories: {e}"))
-                .unwrap_or_else(|| {
-                    "Could not list your GitHub repositories. Is GitHub connected on the machine?".into()
-                }));
-        }
-        Ok(parse_repos(&output.stdout))
-    }
-
     /// The ports something listens on, on the machine.
     pub async fn ports(&self, id: &str) -> Result<Vec<CloudPort>, String> {
         let owner = self.inner.owner()?;
@@ -2817,12 +2792,15 @@ impl Inner {
         let provider = self
             .provider(owner)
             .map_err(|e| self.fail_as(owner, id, CloudStep::Start, e))?;
-        let machine = provider.get(id).await.map_err(|e| {
+        let found = provider.machine(id).await.map_err(|e| {
             self.refused(owner, &e);
             self.stop(owner, id, CloudStep::Start, e)
         })?;
+        let machine = found.machine();
         self.still(owner)?;
         self.check_state(owner, id, &live, &machine)?;
+        // A person's own server is not a cloud machine: its host never takes the person's setup through Gateway.
+        let cloud_machine = found.provider != "own";
         let key = keys::load_or_generate(&cloud.key)
             .await
             .map_err(|e| self.stop(owner, id, CloudStep::Ssh, e))?;
@@ -2867,6 +2845,15 @@ impl Inner {
             .await
             .map_err(|e| self.stop(owner, id, CloudStep::Setup, e))?;
         self.still(owner)?;
+        // The machine's own setup still runs, so the script wrote no secret and asks again every few seconds. Gateway
+        // starts the session the moment that setup is ready: the running host takes the sign-in now instead.
+        // The script holds the secrets back from the setup script's user; the host keeps them from it too
+        // (nexus-workbench's setup_user.rs), so this does not weaken that rule.
+        if cloud_machine && fields.get("provisioned").map(String::as_str) == Some("wait") {
+            let wait = Duration::from_millis(self.host_wait.load(Ordering::SeqCst)).min(HAND_OVER_WAIT);
+            self.hand_over(owner, id, &provider, &prepare, wait).await;
+            self.still(owner)?;
+        }
         if fields.get("github").map(String::as_str) == Some("failed") {
             self.progress(
                 id,
@@ -2905,6 +2892,58 @@ impl Inner {
         self.still(owner)?;
         self.progress(id, CloudStep::Connect, Some("Connecting"), None);
         Ok(opened)
+    }
+
+    /// Gives cloud machine `id`'s running host the person's `setup` through Gateway, as [`Inner::relay`] does, waiting
+    /// up to `wait` for that host to be online there. Best effort: a failure is logged, and the SSH script still writes
+    /// the setup once the machine's own setup ends. Returns whether the host took it.
+    async fn hand_over(&self, owner: Owner, id: &str, provider: &Owned, setup: &Provision, wait: Duration) -> bool {
+        let started = Instant::now();
+        loop {
+            if !self.owns(owner) {
+                return false;
+            }
+            match provider.machine(id).await {
+                Ok(machine) if machine.host_online == Some(true) => break,
+                // A Gateway that does not say: no relay to try.
+                Ok(machine) if machine.host_online.is_none() => return false,
+                Ok(_) => {}
+                Err(error) if error.heals() => {}
+                Err(_) => return false,
+            }
+            if started.elapsed() >= wait {
+                return false;
+            }
+            tokio::time::sleep(crate::POLL).await;
+        }
+        let call = async {
+            let link = provider
+                .gateway()
+                .and_then(|gateway| gateway.connect(id))
+                .map_err(|e| e.to_string())?;
+            let socket = nexus_remote::relay::dial(&link.url, &link.headers)
+                .await
+                .map_err(|e| e.message)?;
+            if !self.owns(owner) {
+                return Err(CHANGED.to_string());
+            }
+            let (connection, _, _) = nexus_remote::client::open_socket(socket, "", None, false)
+                .await
+                .map_err(|e| e.to_string())?;
+            let args = serde_json::to_value(setup.host_provision()).map_err(|e| e.to_string())?;
+            connection.call(nexus_workbench::provision::CALL, args).await
+        };
+        match tokio::time::timeout(HAND_OVER_TIMEOUT, call).await {
+            Ok(Ok(_)) => true,
+            Ok(Err(error)) => {
+                eprintln!("nexus-cloud: the machine's host did not take the setup through Gateway: {error}");
+                false
+            }
+            Err(_) => {
+                eprintln!("nexus-cloud: the machine's host did not take the setup through Gateway in time");
+                false
+            }
+        }
     }
 
     /// The link to machine `id` through Gateway: every reach registers this device's key (`POST …/access`).
@@ -3184,5 +3223,7 @@ impl Sink for CloudSink {
 
 #[cfg(test)]
 mod github_tests;
+#[cfg(test)]
+mod handover_tests;
 #[cfg(test)]
 mod tests;
