@@ -550,6 +550,21 @@ fn main() {
                     );
                     continue;
                 }
+                if message.pointer("/request/subtype").and_then(Value::as_str) == Some("initialize") {
+                    if std::env::var_os("FAKE_CLAUDE_FAIL_INIT").is_some() {
+                        out(json!({"type": "control_response", "response": {
+                            "subtype": "error", "request_id": id, "error": "account unavailable"
+                        }}));
+                        continue;
+                    }
+                    if let Ok(status) = std::env::var("FAKE_CLAUDE_AUTH_STATUS") {
+                        let account: Value = serde_json::from_str(&status).expect("Claude account fixture");
+                        out(json!({"type": "control_response", "response": {
+                            "subtype": "success", "request_id": id, "response": {"account": account}
+                        }}));
+                        continue;
+                    }
+                }
                 out(
                     json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": {}}}),
                 );

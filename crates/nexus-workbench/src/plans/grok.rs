@@ -69,16 +69,8 @@ fn read_verified_log(profile: &Path) -> PlanUsage {
     } else {
         PlanUsage::signed_out(SessionAgent::Grok, None)
     };
-    remember_tier(Some(profile), &plan);
+    crate::plan_tier::after_read(Some(profile), &plan);
     plan
-}
-
-fn remember_tier(profile: Option<&Path>, plan: &PlanUsage) {
-    if plan.signed_in {
-        crate::plan_tier::remember(SessionAgent::Grok, profile, plan.plan.as_deref());
-    } else {
-        crate::plan_tier::forget(SessionAgent::Grok, profile);
-    }
 }
 
 #[cfg(test)]
