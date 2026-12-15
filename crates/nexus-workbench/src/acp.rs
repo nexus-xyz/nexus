@@ -1595,28 +1595,29 @@ impl Driver {
     fn approve(&mut self, rpc: Value, params: &Value) -> Vec<Out> {
         let call = &params["toolCall"];
         let generic = self.profile.is_generic();
-        let tool_use_id = field(call, "toolCallId").filter(|id| !generic || !id.trim().is_empty());
-        if generic && (!self.matches_session(params) || self.prompt_state != PromptState::Running) {
-            return vec![Self::cancelled_approval(&rpc)];
-        }
-        if generic
-            && let Some(id) = tool_use_id
-            && self.tool_approval_blocked(id, call, true)
-        {
-            let mut out = self.cancel_tool_approvals(id);
-            self.open_calls.remove(id);
-            out.push(Self::cancelled_approval(&rpc));
-            return out;
-        }
         let options = params["options"].as_array().map_or(&[][..], Vec::as_slice);
-        if self.tool_failure.is_some()
-            || (generic && (tool_use_id.is_none() || !permission::valid_generic_options(options)))
-        {
-            if let Some(call) = tool_use_id {
-                self.open_calls.remove(call);
+        let tool_use_id = if generic {
+            let observed = self.observe_permission(params);
+            match observed {
+                Some((id, false))
+                    if self.prompt_state == PromptState::Running
+                        && self.tool_failure.is_none()
+                        && permission::valid_generic_options(options) =>
+                {
+                    Some(id)
+                }
+                _ => return self.cancel_permission(&rpc, observed.map(|(id, _)| id)),
             }
-            return vec![Self::cancelled_approval(&rpc)];
-        }
+        } else {
+            let id = field(call, "toolCallId");
+            if self.tool_failure.is_some() {
+                if let Some(id) = id {
+                    self.open_calls.remove(id);
+                }
+                return vec![Self::cancelled_approval(&rpc)];
+            }
+            id
+        };
         self.own_output();
         let mut out = self.taken(true);
         out.extend(self.tool(call, true));

@@ -44,18 +44,17 @@ impl Driver {
                 return Some(self.reject_generic_run("The agent sent an ambiguous RPC frame."));
             }
             if let Some(id) = id {
-                let reply = if method == Some(PERMISSION_METHOD) {
-                    Self::cancelled_approval(id)
-                } else {
-                    Out::Reply(
-                        json!({
-                            "jsonrpc": "2.0", "id": id,
-                            "error": {"code": INVALID_REQUEST, "message": "Invalid ACP request."}
-                        })
-                        .to_string(),
-                    )
-                };
-                return Some(vec![reply]);
+                if method == Some(PERMISSION_METHOD) {
+                    let call = self.observe_permission(&message["params"]);
+                    return Some(self.cancel_permission(id, call.map(|(id, _)| id)));
+                }
+                return Some(vec![Out::Reply(
+                    json!({
+                        "jsonrpc": "2.0", "id": id,
+                        "error": {"code": INVALID_REQUEST, "message": "Invalid ACP request."}
+                    })
+                    .to_string(),
+                )]);
             }
             if message.get("id").is_some() || !method_present || method == Some(PERMISSION_METHOD) {
                 return Some(self.reject_generic_run("The agent sent a request without a usable ID."));
@@ -67,6 +66,15 @@ impl Driver {
             error.get("code").and_then(Value::as_i64).is_some() && field(error, "message").is_some()
         });
         if version_ok && id.is_some() && (has_result ^ has_error) && error_ok && params.is_none() {
+            if pending
+                && matches!(
+                    message.pointer("/error/code").and_then(Value::as_i64),
+                    Some(-32700 | INVALID_REQUEST | -32601 | -32602)
+                )
+            {
+                let detail = field(&message["error"], "message").unwrap_or("Invalid ACP exchange.");
+                return Some(self.reject_generic_run(&format!("The agent rejected the ACP request. {detail}")));
+            }
             return None;
         }
         let uncorrelatable = id.is_none() && (has_result || has_error || message.get("id").is_some());

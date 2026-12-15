@@ -1,5 +1,7 @@
 use super::*;
 
+mod replacement;
+
 fn in_turn() -> Driver {
     let mut peer = driver(false);
     peer.open();
