@@ -1,9 +1,10 @@
 use super::{LaunchRequest, SessionIdentity, Start, approved};
 use crate::acp_profile::{LocalScope, ProfileId, Profiles};
 use crate::event::{ThreadStatus, WbEvent};
-use crate::store::custom::{CustomEvent, CustomThread, HistoryScope};
-use crate::{Result, Store, Workbench};
+use crate::store::custom::{CustomEvent, CustomThread, HistoryScope, RunEnd};
+use crate::{Inner, Result, Store, Workbench};
 use std::collections::HashSet;
+use std::sync::{Arc, Weak};
 use uuid::Uuid;
 
 #[derive(Default)]
@@ -20,9 +21,27 @@ pub struct Run {
     id: String,
     scope: HistoryScope,
     token: Uuid,
+    workbench: Weak<Inner>,
 }
 
 impl Run {
+    fn new(workbench: &Workbench, id: String, scope: HistoryScope, token: Uuid) -> Self {
+        Self {
+            id,
+            scope,
+            token,
+            workbench: Arc::downgrade(&workbench.inner),
+        }
+    }
+
+    fn check_workbench(&self, workbench: &Workbench) -> Result<()> {
+        if self.workbench.ptr_eq(&Arc::downgrade(&workbench.inner)) {
+            Ok(())
+        } else {
+            Err("This custom run belongs to a different workbench.".into())
+        }
+    }
+
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -95,10 +114,11 @@ impl History<'_> {
             }
             let token = Uuid::new_v4();
             let id = store.insert_custom(start, project_id, title, token)?;
-            Ok(Run { id, scope, token })
+            Ok(Run::new(self.0, id, scope, token))
         })
     }
 
+    /// Bind or confirm the native ID and mark this process ready for prompts.
     pub fn bind_native(&self, run: &Run, native_id: &str) -> Result<()> {
         self.with_run(run, |store, scope| {
             store.bind_custom_native(scope, run.id(), run.token, native_id)
@@ -112,6 +132,7 @@ impl History<'_> {
     }
 
     fn with_run<T>(&self, run: &Run, operation: impl FnOnce(&Store, &HistoryScope) -> Result<T>) -> Result<T> {
+        run.check_workbench(self.0)?;
         self.with_owner(|store, _, scope| {
             if scope != run.scope {
                 return Err("The active account does not own this custom session.".into());
@@ -158,19 +179,23 @@ impl History<'_> {
                 }
                 .resolve(scope.clone(), owner, profiles, Some(native_id))
             })?;
-            Ok((
-                start,
-                Run {
-                    id: id.into(),
-                    scope,
-                    token,
-                },
-            ))
+            Ok((start, Run::new(self.0, id.into(), scope, token)))
         })
     }
 
-    /// Release a claim after startup fails. Keep the native ID for a later retry.
+    /// Release a pending claim after startup fails. Keep the native ID for a later retry.
     pub fn fail_start(&self, run: &Run) -> Result<()> {
-        self.with_run(run, |store, scope| store.fail_custom_start(scope, run.id(), run.token))
+        self.end_run(run, RunEnd::FailedStart)
+    }
+
+    /// Release the claim after the process exits, including when another account is active.
+    pub fn finish(&self, run: &Run) -> Result<()> {
+        self.end_run(run, RunEnd::ProcessExited)
+    }
+
+    fn end_run(&self, run: &Run, end: RunEnd) -> Result<()> {
+        // An exit callback holds the original claim. It can only release that run's token.
+        run.check_workbench(self.0)?;
+        self.0.store().end_custom_run(&run.scope, run.id(), run.token, end)
     }
 }

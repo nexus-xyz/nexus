@@ -62,7 +62,7 @@ fn unchanged(store: &Store, row: &FixtureThread) -> Result<()> {
     assert_eq!(saved.status, CustomThreadStatus::Known(row.status));
     let events = store.custom_events(&row.scope, &row.id)?;
     assert_eq!(events.len(), 1);
-    assert_eq!((events[0].seq, events[0].at), (1, Some(1)));
+    assert_eq!((events[0].seq, events[0].at), (Some(1), Some(1)));
     assert_eq!(events[0].body, CustomEventBody::Event(text(&row.title)));
     Ok(())
 }
@@ -127,6 +127,7 @@ fn history_requires_a_trusted_account_and_installation() -> Result<()> {
         2
     );
     unchanged(&store, &rows[1])?;
+    store.end_custom_run(&first.scope, &first.id, Uuid::nil(), RunEnd::ProcessExited)?;
     store.delete_custom(&first.scope, &first.id)?;
     drop(store);
     let store = Store::open(&path)?;

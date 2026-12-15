@@ -331,6 +331,7 @@ pub trait Host: Send + Sync + 'static {
         None
     }
     /// Run once with the trusted Desktop account, held stable for the operation.
+    /// Acquire the owner before the callback takes the workbench store lock.
     fn with_local_acp_owner(&self, _f: &mut dyn FnMut(&str, acp_profile::LocalScope)) -> Result<()> {
         Err(local_acp::LOCAL_ONLY.into())
     }

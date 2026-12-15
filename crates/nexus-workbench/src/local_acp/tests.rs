@@ -213,7 +213,7 @@ mod unix {
         let record = |run: &Run, value: &str| -> Result<()> {
             history.bind_native(run, "same")?;
             assert_eq!(history.append(run, 1, &text(value), ThreadStatus::Idle)?, 1);
-            Ok(())
+            history.finish(run)
         };
         std::thread::scope(|scope| -> Result<()> {
             let one = scope.spawn(|| record(&run1, "first only"));
@@ -276,6 +276,8 @@ mod unix {
             parent: None,
         };
         history.append(&approval, 2, &ask, ThreadStatus::Approval)?;
+        let idle = history.record_start(&start, "project", "Idle at restart")?;
+        history.bind_native(&idle, "idle")?;
         drop(wb);
 
         let config = Config {
@@ -300,13 +302,19 @@ mod unix {
         wb.set_scope("another-org");
         assert!(history.threads().is_err());
         wb.set_scope("shared-org");
-        assert_eq!(history.threads()?.len(), 3);
-        assert!(
-            history
-                .threads()?
-                .iter()
-                .all(|thread| thread.status == CustomThreadStatus::Known(ThreadStatus::Interrupted))
-        );
+        let saved = history.threads()?;
+        assert_eq!(saved.len(), 4);
+        for thread in saved {
+            let expected = if thread.id == idle.id() {
+                ThreadStatus::Idle
+            } else {
+                ThreadStatus::Interrupted
+            };
+            assert_eq!(thread.status, CustomThreadStatus::Known(expected));
+        }
+        let (_, reclaimed_idle) = history.claim_resume(idle.id(), &mut fixture.registry, true)?;
+        assert!(history.finish(&idle).is_err());
+        history.fail_start(&reclaimed_idle)?;
         assert!(history.claim_resume(startup.id(), &mut fixture.registry, true).is_err());
         assert!(
             history
@@ -342,6 +350,8 @@ mod unix {
         for (at, message) in [(1, "before"), (2, "future"), (3, "after")] {
             history.append(&gap, at, &text(message), ThreadStatus::Idle)?;
         }
+        history.finish(&gap)?;
+        history.finish(&unknown)?;
         drop(wb);
 
         let db = rusqlite::Connection::open(&path).map_err(crate::store::sql)?;
@@ -463,13 +473,14 @@ mod unix {
         for (at, message) in [(1, "first"), (2, "second"), (3, "third")] {
             history.append(&run, at, &text(message), ThreadStatus::Idle)?;
         }
+        history.finish(&run)?;
         let db = rusqlite::Connection::open(&path).map_err(crate::store::sql)?;
         db.execute("delete from custom_events where thread_id=?1 and seq=2", [run.id()])
             .map_err(crate::store::sql)?;
         let events = history.events(run.id())?;
         assert_eq!(
             events.iter().map(|event| (event.seq, event.at)).collect::<Vec<_>>(),
-            [(1, Some(1)), (2, None), (3, Some(3))]
+            [(Some(1), Some(1)), (Some(2), None), (Some(3), Some(3))]
         );
         assert_eq!(events[0].body, CustomEventBody::Event(text("first")));
         assert_eq!(events[1].body, CustomEventBody::Missing { through: 2 });
@@ -486,7 +497,7 @@ mod unix {
             .map_err(crate::store::sql)?;
         let events = history.events(run.id())?;
         assert_eq!(events.len(), 2);
-        assert_eq!((events[0].seq, events[0].at), (1, None));
+        assert_eq!((events[0].seq, events[0].at), (Some(1), None));
         assert_eq!(events[0].body, CustomEventBody::Missing { through: 2 });
         assert_eq!(events[1].body, CustomEventBody::Event(text("third")));
         assert!(
@@ -518,6 +529,7 @@ mod unix {
             let run = history.record_start(&fixture.start(&wb, id)?, "project", "Unknown")?;
             history.bind_native(&run, "native")?;
             history.append(&run, 1, &text("readable"), ThreadStatus::Idle)?;
+            history.finish(&run)?;
             db.execute(
                 &format!("update custom_threads set status={stored} where id=?1"),
                 [run.id()],
@@ -607,8 +619,146 @@ mod unix {
                 .append(&run, 2, &text("failed run"), ThreadStatus::Idle)
                 .is_err()
         );
+        history.bind_native(&resumed, "native")?;
         assert_eq!(history.append(&resumed, 2, &text("resumed"), ThreadStatus::Running)?, 2);
         assert!(history.fail_start(&resumed).is_err());
+        Ok(())
+    }
+    #[tokio::test]
+    async fn startup_and_exit_cleanup_follow_the_original_run_across_account_switches() -> Result<()> {
+        let dir = tempfile::tempdir().map_err(crate::store::sql)?;
+        let path = dir.path().join("history.sqlite3");
+        let mut a = TestHarness::new(dir.path())?;
+        let mut b = TestHarness::new(dir.path())?;
+        b.owner.installation = a.owner.installation;
+        b.registry = Profiles::new(b.owner)?;
+        let host = Arc::new(TestHost(Mutex::new(a.owner)));
+        let wb = open(&path, &host)?;
+        let history = wb.custom_acp_history();
+        let profile = ProfileId::generate();
+        a.approve(profile, "First")?;
+        b.approve(profile, "Second")?;
+
+        let first = history.record_start(&a.start(&wb, profile)?, "project", "First")?;
+        history.append(&first, 1, &text("early event"), ThreadStatus::Running)?;
+        assert_eq!(
+            history.threads()?[0].status,
+            CustomThreadStatus::Known(ThreadStatus::Starting)
+        );
+        history.bind_native(&first, "native")?;
+        assert!(history.bind_native(&first, "replacement").is_err());
+        assert_eq!(history.threads()?[0].native_id.as_deref(), Some("native"));
+        assert_eq!(
+            history.threads()?[0].status,
+            CustomThreadStatus::Known(ThreadStatus::Idle)
+        );
+        assert!(history.claim_resume(first.id(), &mut a.registry, true).is_err());
+        assert!(history.delete(first.id()).is_err());
+        history.finish(&first)?;
+
+        let (_, failed) = history.claim_resume(first.id(), &mut a.registry, true)?;
+        history.append(&failed, 2, &text("early resume event"), ThreadStatus::Approval)?;
+        assert!(open(&path, &host)?.custom_acp_history().fail_start(&failed).is_err());
+        *host.0.lock().expect("owner") = b.owner;
+        let other = history.record_start(&b.start(&wb, profile)?, "project", "Second")?;
+        assert!(history.events(failed.id()).is_err());
+        assert!(
+            history
+                .append(&failed, 3, &text("wrong account"), ThreadStatus::Running)
+                .is_err()
+        );
+        assert!(history.bind_native(&failed, "native").is_err());
+        assert!(history.delete(failed.id()).is_err());
+        history.fail_start(&failed)?;
+        assert!(history.fail_start(&failed).is_err());
+        assert_eq!(history.threads()?[0].id, other.id());
+        assert_eq!(
+            history.threads()?[0].status,
+            CustomThreadStatus::Known(ThreadStatus::Starting)
+        );
+
+        *host.0.lock().expect("owner") = a.owner;
+        assert_eq!(
+            history.threads()?[0].status,
+            CustomThreadStatus::Known(ThreadStatus::Interrupted)
+        );
+        assert!(history.bind_native(&failed, "native").is_err());
+        let (start, retry) = history.claim_resume(first.id(), &mut a.registry, true)?;
+        assert_eq!(start.native_id(), Some("native"));
+        assert!(history.fail_start(&failed).is_err());
+        assert!(history.finish(&failed).is_err());
+        assert_eq!(
+            history.threads()?[0].status,
+            CustomThreadStatus::Known(ThreadStatus::Starting)
+        );
+        assert!(history.bind_native(&retry, "replacement").is_err());
+        history.bind_native(&retry, "native")?;
+        history.append(&retry, 3, &text("late startup notice"), ThreadStatus::Starting)?;
+        assert_eq!(
+            history.threads()?[0].status,
+            CustomThreadStatus::Known(ThreadStatus::Idle)
+        );
+        assert!(history.fail_start(&retry).is_err());
+
+        *host.0.lock().expect("owner") = b.owner;
+        history.finish(&retry)?;
+        assert_eq!(
+            history.threads()?[0].status,
+            CustomThreadStatus::Known(ThreadStatus::Starting)
+        );
+        *host.0.lock().expect("owner") = a.owner;
+        assert_eq!(history.events(first.id())?.len(), 3);
+        history.delete(first.id())?;
+        assert!(history.threads()?.is_empty());
+        *host.0.lock().expect("owner") = b.owner;
+        assert_eq!(history.threads()?[0].id, other.id());
+        history.fail_start(&other)?;
+        history.delete(other.id())?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn malformed_event_metadata_keeps_readable_events_and_blocks_unsafe_resume() -> Result<()> {
+        let dir = tempfile::tempdir().map_err(crate::store::sql)?;
+        let path = dir.path().join("history.sqlite3");
+        let mut fixture = TestHarness::new(dir.path())?;
+        let host = Arc::new(TestHost(Mutex::new(fixture.owner)));
+        let wb = open(&path, &host)?;
+        let history = wb.custom_acp_history();
+        let profile = ProfileId::generate();
+        fixture.approve(profile, "Peer")?;
+        let run = history.record_start(&fixture.start(&wb, profile)?, "project", "Metadata")?;
+        history.bind_native(&run, "native")?;
+        for (at, message) in [(1, "first"), (2, "second"), (3, "third")] {
+            history.append(&run, at, &text(message), ThreadStatus::Idle)?;
+        }
+        history.finish(&run)?;
+        let db = rusqlite::Connection::open(&path).map_err(crate::store::sql)?;
+        db.execute(
+            "update custom_events set seq=x'32' where thread_id=?1 and seq=2",
+            [run.id()],
+        )
+        .map_err(crate::store::sql)?;
+        db.execute(
+            "update custom_events set at=cast(x'80' as text) where thread_id=?1 and seq=3",
+            [run.id()],
+        )
+        .map_err(crate::store::sql)?;
+        let events = history.events(run.id())?;
+        assert_eq!(events.len(), 4);
+        assert_eq!(events[0].body, CustomEventBody::Event(text("first")));
+        assert_eq!(events[1].body, CustomEventBody::Missing { through: 2 });
+        assert_eq!(events[2].body, CustomEventBody::Event(text("third")));
+        assert_eq!((events[2].seq, events[2].at), (Some(3), None));
+        assert_eq!(events[3].body, CustomEventBody::Gap);
+        assert_eq!(events[3].seq, None);
+        assert!(
+            history
+                .claim_resume(run.id(), &mut fixture.registry, true)
+                .err()
+                .expect("gap rejected")
+                .contains("gap")
+        );
         Ok(())
     }
 }
