@@ -8,7 +8,7 @@ use futures::future::BoxFuture;
 use serde_json::json;
 use std::{
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock, TryLockError, Weak},
     time::Instant,
 };
 #[derive(Default)]
@@ -16,6 +16,7 @@ struct Owner {
     identity: Mutex<String>,
     ended: Mutex<Vec<String>>,
     emitted: Mutex<Vec<Emit>>,
+    locked_delta_producer: OnceLock<Weak<Live>>,
 }
 impl Host for Owner {
     fn session_choice_identity(&self) -> Option<String> {
@@ -32,6 +33,14 @@ impl Host for Owner {
         None
     }
     fn emit(&self, emit: Emit) {
+        if matches!(emit, Emit::Delta(_))
+            && let Some(live) = self.locked_delta_producer.get().and_then(Weak::upgrade)
+        {
+            assert!(
+                matches!(live.state.try_lock(), Err(TryLockError::WouldBlock)),
+                "a timer delta must reach the host while the live state is locked"
+            );
+        }
         self.emitted.lock().expect("fixture emissions").push(emit);
     }
 }
@@ -166,6 +175,10 @@ async fn a_steered_turn_cannot_flush_its_draft_after_completion() {
     assert_eq!(saved_texts, ["answer"]);
 
     // Run the timer's work at its deadline without waiting for wall time.
+    owner
+        .locked_delta_producer
+        .set(Arc::downgrade(&live))
+        .expect("one timer producer");
     wb.flush_due_replies("side", &live, Instant::now() + crate::reply_stream::IDLE_FLUSH);
 
     let emitted = owner.emitted.lock().expect("fixture emissions");
