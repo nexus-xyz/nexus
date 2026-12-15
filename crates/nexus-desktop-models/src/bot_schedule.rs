@@ -159,7 +159,7 @@ impl ScheduleDraft {
                     draft.days[at] = cron
                         .next_runs(sunday(at), 1)
                         .first()
-                        .is_some_and(|run| run.date() == sunday(at).date());
+                        .is_some_and(|run| *run == sunday(at) + chrono::Duration::minutes(1));
                 }
             }
             Mode::Monthly if *weekday == "*" && *month == "*" => {
