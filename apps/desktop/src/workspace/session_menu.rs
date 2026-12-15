@@ -1981,6 +1981,7 @@ impl Workspace {
                             self.rename_chat(id, title, cx);
                             return;
                         }
+                        RenameTarget::BotRow(id) => self.rename_bot(&id, &title, cx),
                         RenameTarget::Session { id, .. } => self.change_session(
                             UpdateArgs {
                                 thread_id: id,
@@ -2075,7 +2076,7 @@ pub(crate) fn pull_mark(
 }
 
 /// A menu's groups in order, with one `sep` between two groups that have rows. A group with no rows leaves no line.
-fn with_separators<T>(groups: impl IntoIterator<Item = Vec<T>>, mut sep: impl FnMut() -> T) -> Vec<T> {
+pub(super) fn with_separators<T>(groups: impl IntoIterator<Item = Vec<T>>, mut sep: impl FnMut() -> T) -> Vec<T> {
     let mut rows = Vec::new();
     for group in groups.into_iter().filter(|group| !group.is_empty()) {
         if !rows.is_empty() {
