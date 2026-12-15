@@ -38,9 +38,14 @@ pub struct Projects {
 
 impl Projects {
     /// Clear the local usage reading after a plan reset.
-    pub fn forget_plan_usage(&self, agent: nexus_workbench::event::SessionAgent, account: Option<String>) {
+    pub fn forget_plan_usage(
+        &self,
+        agent: nexus_workbench::event::SessionAgent,
+        account: Option<String>,
+        boundary: nexus_workbench::plan_book::ResetBoundary,
+    ) {
         if self.api.remote().is_none() {
-            self.api.workbench().forget_plan_usage(agent, account);
+            self.api.workbench().forget_plan_usage_before(agent, account, boundary);
         }
     }
 

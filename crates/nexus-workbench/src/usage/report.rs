@@ -3,8 +3,8 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Serialize, Serializer};
 
-use super::PlanLogin;
-use crate::allowance::LOW_ALLOWANCE;
+use super::stops::{self, Effect};
+use crate::allowance::{LOW_ALLOWANCE, left};
 use crate::event::{SessionAgent, Via};
 use crate::harness::harness;
 use crate::linked::{self, SubsessionAgents};
@@ -18,7 +18,7 @@ pub enum Installation {
 }
 
 pub type Inventory = HashMap<SessionAgent, Installation>;
-pub type Stops = HashMap<PlanLogin, DateTime<Utc>>;
+pub use super::stops::Stops;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct UsageReport {
@@ -133,11 +133,23 @@ pub struct ReportOptions<'a> {
 pub fn report(readings: &[LoginReading<'_>], now: DateTime<Utc>, options: ReportOptions<'_>) -> UsageReport {
     let mut agents = Vec::new();
     let mut seen = HashSet::new();
+    let mut logins = HashSet::new();
     for reading in readings {
-        let plan = reading.plan;
+        let plan = &reading.plan;
         if options.agent.is_none_or(|agent| agent == plan.agent) {
             seen.insert(plan.agent);
-            agents.push(entry(plan.agent, Some(reading), now, &options));
+            let login = (plan.agent, plan.account.clone());
+            agents.push(entry(&login, Some(reading), now, &options));
+            logins.insert(login);
+        }
+    }
+    for login in options.stops.logins(now) {
+        if options.agent.is_none_or(|agent| agent == login.0) && logins.insert(login.clone()) {
+            let row = entry(login, None, now, &options);
+            if row.status == Status::Exhausted {
+                seen.insert(login.0);
+                agents.push(row);
+            }
         }
     }
     let candidates = match options.agent {
@@ -146,7 +158,7 @@ pub fn report(readings: &[LoginReading<'_>], now: DateTime<Utc>, options: Report
     };
     for agent in candidates {
         if !seen.contains(&agent) {
-            agents.push(entry(agent, None, now, &options));
+            agents.push(entry(&(agent, None), None, now, &options));
         }
     }
     UsageReport {
@@ -156,20 +168,18 @@ pub fn report(readings: &[LoginReading<'_>], now: DateTime<Utc>, options: Report
 }
 
 fn entry(
-    agent: SessionAgent,
+    login: &super::PlanLogin,
     reading: Option<&LoginReading<'_>>,
     now: DateTime<Utc>,
     options: &ReportOptions<'_>,
 ) -> AgentUsage {
-    let plan = reading.map(|reading| reading.plan);
-    let account = plan.and_then(|plan| plan.account.clone());
+    let plan = reading.map(|reading| reading.plan.as_ref());
+    let agent = login.0;
     let raw_limits = reading.map(|reading| reading.limits.as_slice()).unwrap_or_default();
     let google_cloud = plan.is_some_and(|plan| plan.google_cloud);
     let unavailable = plan.is_some_and(|plan| plan.unavailable);
-    let payer = if options.via == Some(Via::Nexus)
-        && crate::allowance::source(agent, linked::child_via(agent, Via::Nexus), None)
-            == Some(crate::allowance::Source::Nexus)
-    {
+    let via = linked::child_via(agent, options.via.unwrap_or(Via::Subscription));
+    let payer = if crate::allowance::source(agent, via, None) == Some(crate::allowance::Source::Nexus) {
         Payer::Nexus
     } else {
         Payer::Plan
@@ -179,20 +189,63 @@ fn entry(
             raw_limits.iter().any(|read| !read.limit.models.is_empty())
                 && !raw_limits.iter().any(|read| names_model(read.limit, model))
         });
-    let limits: Vec<_> = raw_limits
+    let best_group = agent == SessionAgent::Antigravity
+        && options.model.is_none()
+        && raw_limits.iter().any(|read| !read.limit.models.is_empty());
+    let effects = |model| {
+        options
+            .stops
+            .for_login(login)
+            .filter(|_| plan.is_none_or(|plan| plan.signed_in || plan.error.is_some()))
+            .filter_map(move |stop| stops::effect(stop, agent, raw_limits, model, now))
+    };
+    let login_stop = |model| {
+        effects(model)
+            .filter_map(|effect| match effect {
+                Effect::Login(at) => Some(at),
+                Effect::Limit(..) => None,
+            })
+            .max()
+    };
+    let mut limits = Vec::new();
+    let mut limiting: Option<(i64, Option<DateTime<Utc>>)> = None;
+    for read in raw_limits
         .iter()
         .filter(|read| !unmatched && applies(agent, read.limit, options.model))
-        .filter_map(|read| usage_limit(read, now))
-        .collect();
-    let limiting = limits
-        .iter()
-        .filter(|limit| limit.resets_at.is_none_or(|at| at > now))
-        .min_by(|a, b| a.left_percent.total_cmp(&b.left_percent));
-    let stop = options
-        .stops
-        .get(&(agent, account.clone()))
-        .copied()
-        .filter(|at| *at > now);
+    {
+        let Some(mut limit) = usage_limit(read, now) else {
+            continue;
+        };
+        let model = if best_group {
+            read.limit.models.first().map(String::as_str)
+        } else {
+            options.model
+        };
+        let refused_until = effects(model)
+            .filter_map(|effect| match effect {
+                Effect::Limit(target, reset) if std::ptr::eq(target, read.limit) => reset,
+                _ => None,
+            })
+            .max();
+        if refused_until.is_some() {
+            limit.used_percent = 100.0;
+            limit.left_percent = 0.0;
+        }
+        let reset = refused_until.or(limit.resets_at);
+        if reset.is_none_or(|at| at > now) && (!best_group || !read.limit.models.is_empty()) {
+            let remaining = limit.left_percent as i64;
+            let (remaining, reset) = if best_group && let Some(reset) = login_stop(model) {
+                (0, reset)
+            } else {
+                (remaining, reset)
+            };
+            if limiting.is_none_or(|(left, _)| if best_group { remaining > left } else { remaining < left }) {
+                limiting = Some((remaining, reset));
+            }
+        }
+        limits.push(limit);
+    }
+    let stop = (!best_group && !unmatched).then(|| login_stop(options.model)).flatten();
     let missing = || {
         if google_cloud {
             Reason::GoogleCloud
@@ -213,18 +266,20 @@ fn entry(
         }
     };
     let (status, left_percent, resets_at) = match (payer, stop, limiting) {
+        (Payer::Nexus, _, _) if options.via.is_none() && !harness(agent).reads_plan_usage() => {
+            (Status::Unknown(Reason::NoReader), None, None)
+        }
         (Payer::Nexus, _, _) => (Status::Ok, None, None),
-        (Payer::Plan, Some(at), _) => (Status::Exhausted, Some(0.0), Some(at)),
-        (Payer::Plan, None, Some(limit)) => {
-            let left = limit.left_percent;
-            let status = if left == 0.0 {
+        (Payer::Plan, Some(at), _) => (Status::Exhausted, Some(0.0), at),
+        (Payer::Plan, None, Some((left, resets_at))) => {
+            let status = if left == 0 {
                 Status::Exhausted
-            } else if left <= LOW_ALLOWANCE as f64 {
+            } else if left <= LOW_ALLOWANCE {
                 Status::Low
             } else {
                 Status::Ok
             };
-            (status, Some(left), limit.resets_at)
+            (status, Some(left as f64), resets_at)
         }
         (Payer::Plan, None, None) => (Status::Unknown(missing()), None, None),
     };
@@ -246,6 +301,8 @@ fn entry(
                 groups.join(", ")
             )
         })
+    } else if best_group {
+        Some("Status uses the quota group with the most allowance left.".into())
     } else if unavailable && !limits.is_empty() {
         Some("Claude did not report current limits. These are the last known readings.".into())
     } else if reading.is_some_and(|reading| reading.cached) {
@@ -255,7 +312,7 @@ fn entry(
     };
     AgentUsage {
         agent,
-        account: account.unwrap_or_else(|| "own".into()),
+        account: public_account(login.1.clone()),
         plan: plan.and_then(public_tier),
         active: reading.is_some_and(|reading| reading.active),
         payer,
@@ -286,7 +343,7 @@ fn names_model(limit: &Limit, model: &str) -> bool {
     nexus_client::local_agents::names_model(&limit.models, model)
 }
 
-fn applies(agent: SessionAgent, limit: &Limit, model: Option<&str>) -> bool {
+pub(super) fn applies(agent: SessionAgent, limit: &Limit, model: Option<&str>) -> bool {
     if !limit.models.is_empty() {
         return model.map_or(agent != SessionAgent::Claude, |model| {
             names_model(limit, model)
@@ -307,9 +364,7 @@ fn applies(agent: SessionAgent, limit: &Limit, model: Option<&str>) -> bool {
 
 fn usage_limit(read: &LimitReading<'_>, now: DateTime<Utc>) -> Option<UsageLimit> {
     let limit = read.limit;
-    if !limit.used_percent.is_finite() {
-        return None;
-    }
+    let remaining = left(limit)?;
     let used = limit.used_percent.clamp(0.0, 100.0);
     Some(UsageLimit {
         label: public_label(&limit.label).unwrap_or("Limit").into(),
@@ -319,12 +374,20 @@ fn usage_limit(read: &LimitReading<'_>, now: DateTime<Utc>) -> Option<UsageLimit
             .filter_map(|model| public_label(model).map(str::to_owned))
             .collect(),
         used_percent: used,
-        left_percent: 100.0 - used,
+        left_percent: remaining as f64,
         resets_at: limit.resets_at.and_then(DateTime::from_timestamp_millis),
         source: read.source,
         fetched_at: read.at,
         age_s: read.at.map(|at| (now - at).num_seconds().max(0)),
     })
+}
+
+fn public_account(account: Option<String>) -> String {
+    match account {
+        None => "own".into(),
+        Some(id) if crate::accounts::valid_id(&id) => id,
+        Some(id) => uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, id.as_bytes()).to_string(),
+    }
 }
 
 /// Model and window names may contain spaces and punctuation. Exclude paths, addresses and control characters.

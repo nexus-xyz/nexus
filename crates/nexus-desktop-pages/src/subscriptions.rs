@@ -1211,6 +1211,7 @@ impl Plans {
         self.busy = true;
         self.problem = None;
         let login = (plan.agent, plan.account.clone());
+        let boundary = nexus_workbench::plan_book::ResetBoundary::capture();
         cx.spawn(async move |this, cx| {
             let used = off_thread(move || {
                 let program = find(SessionAgent::Codex).ok_or("Codex is not on this computer.")?;
@@ -1228,9 +1229,9 @@ impl Plans {
                     Ok(note) => {
                         page.reset_attempts.remove(&key);
                         // The reset cleared the login's limits in their window: what was known no longer holds.
-                        crate::plan_book::forget(login.0, login.1.clone());
+                        crate::plan_book::forget_before(login.0, &login.1, boundary);
                         if let Some(projects) = page.code.as_ref().and_then(|code| code(cx).projects) {
-                            projects.forget_plan_usage(login.0, login.1);
+                            projects.forget_plan_usage(login.0, login.1, boundary);
                         }
                         page.reset_note = Some((key, note.into()));
                     }

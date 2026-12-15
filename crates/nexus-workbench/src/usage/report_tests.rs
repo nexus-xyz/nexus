@@ -368,3 +368,270 @@ fn golden_report_wire_format_has_null_times_for_an_undated_probe() {
         })
     );
 }
+
+#[test]
+fn uses_the_composers_rounded_thresholds() {
+    for (used, status, left) in [(84.5, Status::Low, 15.), (99.5, Status::Exhausted, 0.)] {
+        let plan = plan(SessionAgent::Codex, vec![limit("Session", used, Some(RESET))]);
+        let row = show(&PlanBook::default(), &plan, None, None);
+        assert_eq!((row.status, row.left_percent), (status, Some(left)));
+    }
+}
+
+#[test]
+fn nexus_always_resolves_to_its_own_route() {
+    let plan = plan(SessionAgent::Nexus, vec![]);
+    for via in [None, Some(Via::Subscription), Some(Via::Nexus)] {
+        let row = show(&PlanBook::default(), &plan, None, via);
+        assert_eq!(row.payer, Payer::Nexus);
+        assert_eq!(
+            row.status,
+            if via.is_some() {
+                Status::Ok
+            } else {
+                Status::Unknown(Reason::NoReader)
+            }
+        );
+    }
+}
+
+#[test]
+fn antigravity_without_a_model_lists_every_group_and_uses_the_one_with_most_left() {
+    let group = |name: &str, used| Limit {
+        models: vec![name.into()],
+        ..limit(&format!("Weekly · {name}"), used, Some(RESET))
+    };
+    let plan = plan(
+        SessionAgent::Antigravity,
+        vec![group("Gemini", 100.), group("Claude", 5.)],
+    );
+    let row = show(&PlanBook::default(), &plan, None, None);
+    assert_eq!(
+        (row.status, row.left_percent, row.limits.len()),
+        (Status::Ok, Some(95.), 2)
+    );
+    assert!(row.note.expect("group selection note").contains("most allowance left"));
+}
+
+#[test]
+fn session_only_logins_respect_sign_out_and_changes_to_the_login_identity() {
+    let mut book = PlanBook::default();
+    let mut plan = plan(SessionAgent::Claude, vec![]);
+    plan.account = Some("a_1".into());
+    plan.plan = Some("Claude Max".into());
+    book.read(std::slice::from_ref(&plan));
+    let session = PlanReport {
+        agent: SessionAgent::Claude,
+        account: plan.account.clone(),
+        limits: vec![limit("Session", 30., Some(RESET))],
+        at: NOW - 100,
+        snapshot: None,
+    };
+    book.reported(&session);
+    let absent = book.readings(&[]);
+    assert_eq!(absent.len(), 1);
+    assert_eq!(absent[0].plan.account, plan.account);
+    assert_eq!(absent[0].limits[0].source, LimitSource::Session);
+
+    let signed_out = PlanUsage {
+        fetched_at: Some(NOW - 50),
+        ..PlanUsage::signed_out(plan.agent, plan.account.clone())
+    };
+    book.read(&[signed_out]);
+    assert!(book.readings(&[]).is_empty());
+
+    book.reported(&PlanReport { at: NOW, ..session });
+    assert_eq!(book.readings(&[]).len(), 1);
+    let changed = PlanUsage {
+        plan: Some("Claude Pro".into()),
+        ..plan
+    };
+    book.read(&[changed]);
+    assert!(book.readings(&[]).is_empty());
+}
+
+#[test]
+fn an_undated_probe_lacking_a_session_limit_preserves_it_in_the_report() {
+    let mut book = PlanBook::default();
+    let plan = plan(SessionAgent::Claude, vec![limit("Session", 5., Some(RESET))]);
+    book.reported(&PlanReport {
+        agent: plan.agent,
+        account: None,
+        at: NOW - 100,
+        limits: vec![limit("Weekly", 90., Some(RESET))],
+        snapshot: None,
+    });
+    book.read(std::slice::from_ref(&plan));
+    let row = show(&book, &plan, None, None);
+    assert_eq!(row.status, Status::Low);
+    assert!(
+        row.limits
+            .iter()
+            .any(|limit| limit.label == "Weekly" && limit.source == LimitSource::Session)
+    );
+    assert_eq!(book.shown(std::slice::from_ref(&plan)), [plan]);
+}
+
+#[cfg(feature = "grok")]
+#[test]
+fn grok_report_orders_by_billing_time_while_the_ui_keeps_receipt_order() {
+    let mut book = PlanBook::default();
+    let empty = PlanUsage::signed_out(SessionAgent::Grok, None);
+    for (fetched_at, received, used) in [(NOW - 10, NOW + 5, 88.), (NOW - 20, NOW + 10, 12.)] {
+        let snapshot = PlanUsage {
+            fetched_at: Some(fetched_at),
+            ..plan(SessionAgent::Grok, vec![limit("Weekly", used, Some(RESET))])
+        };
+        book.reported(&PlanReport {
+            agent: SessionAgent::Grok,
+            account: None,
+            at: received,
+            limits: snapshot.limits.clone(),
+            snapshot: Some(Box::new(snapshot)),
+        });
+    }
+    assert_eq!(show(&book, &empty, None, None).left_percent, Some(12.));
+    assert_eq!(book.shown(&[empty])[0].limits[0].used_percent, 12.);
+}
+
+fn stopped(plan: &PlanUsage, book: &PlanBook, model: Option<&str>, stops: &Stops) -> AgentUsage {
+    report(
+        &book.readings(std::slice::from_ref(plan)),
+        now(),
+        ReportOptions {
+            agent: Some(plan.agent),
+            model,
+            via: Some(Via::Subscription),
+            subsessions: SubsessionAgents::default(),
+            inventory: None,
+            stops,
+        },
+    )
+    .agents
+    .remove(0)
+}
+
+fn refusal(plan: &PlanUsage, model: Option<&str>, window: Option<i64>) -> Stops {
+    let mut stops = Stops::new();
+    stops.record(
+        (plan.agent, plan.account.clone()),
+        super::stops::Stop {
+            at: DateTime::from_timestamp_millis(NOW - 10_000),
+            resets_at: window.and_then(DateTime::from_timestamp_millis),
+            model: model.map(str::to_owned),
+            window_label: None,
+            thread: None,
+            cleared: false,
+        },
+        now(),
+    );
+    stops
+}
+
+#[test]
+fn refusal_matches_the_most_used_limit_in_its_window_and_never_exhausts_another_model() {
+    let plan = plan(
+        SessionAgent::Claude,
+        vec![
+            limit("Weekly", 66., Some(RESET)),
+            limit("Weekly · Fable", 89., Some(RESET + 3_000)),
+            limit("Weekly · Opus", 40., Some(RESET)),
+        ],
+    );
+    let stops = refusal(&plan, Some("claude-fable-5-2"), Some(RESET));
+    let book = PlanBook::default();
+    let fable = stopped(&plan, &book, Some("claude-fable-5-2"), &stops);
+    assert_eq!(
+        (fable.status, fable.limits[0].left_percent, fable.limits[1].left_percent),
+        (Status::Exhausted, 34., 0.)
+    );
+    let opus = stopped(&plan, &book, Some("claude-opus-5-5"), &stops);
+    assert_eq!(
+        (opus.status, opus.limits[0].left_percent, opus.limits[1].left_percent),
+        (Status::Ok, 34., 60.)
+    );
+}
+
+#[test]
+fn an_unmatched_stop_blocks_only_its_scope_until_newer_dated_evidence_shows_room() {
+    let mut plan = plan(SessionAgent::Codex, vec![limit("Weekly", 10., Some(RESET + 200_000))]);
+    let stops = refusal(&plan, Some("gpt-5.4"), None);
+    let mut book = PlanBook::default();
+    book.read(std::slice::from_ref(&plan));
+    let blocked = stopped(&plan, &book, Some("gpt-5.4"), &stops);
+    assert_eq!(
+        (blocked.status, blocked.limits[0].left_percent, blocked.resets_at),
+        (Status::Exhausted, 90., None)
+    );
+    assert_eq!(stopped(&plan, &book, Some("gpt-5.2"), &stops).status, Status::Ok);
+    book.reported(&PlanReport {
+        agent: plan.agent,
+        account: None,
+        limits: plan.limits.clone(),
+        at: NOW - 1,
+        snapshot: None,
+    });
+    assert_eq!(stopped(&plan, &book, Some("gpt-5.4"), &stops).status, Status::Ok);
+
+    plan.fetched_at = Some(NOW - 2);
+    assert_eq!(
+        stopped(&plan, &PlanBook::default(), Some("gpt-5.4"), &stops).status,
+        Status::Ok
+    );
+}
+
+#[test]
+fn a_bound_refusal_clears_when_its_specific_window_rolls_over() {
+    let mut plan = plan(
+        SessionAgent::Claude,
+        vec![
+            limit("Weekly", 90., Some(RESET)),
+            limit("Weekly · Fable", 95., Some(RESET)),
+        ],
+    );
+    let mut stop = super::stops::Stop {
+        at: DateTime::from_timestamp_millis(NOW - 1),
+        resets_at: DateTime::from_timestamp_millis(RESET),
+        model: Some("claude-fable-5-2".into()),
+        window_label: None,
+        thread: None,
+        cleared: false,
+    };
+    let book = PlanBook::default();
+    stop.bind(plan.agent, &book.readings(std::slice::from_ref(&plan))[0].limits);
+    let mut stops = Stops::new();
+    stops.record((plan.agent, None), stop, now());
+    plan.limits[1].resets_at = Some(RESET + 604_800_000);
+    plan.limits[1].used_percent = 5.;
+
+    let row = stopped(&plan, &book, Some("claude-fable-5-2"), &stops);
+    assert_eq!(row.status, Status::Low);
+    assert_eq!(row.limits[0].left_percent, 10.);
+}
+
+#[test]
+fn antigravity_refusal_does_not_zero_another_group_with_the_same_reset() {
+    let group = |label: &str, model: &str, used| Limit {
+        models: vec![model.into()],
+        ..limit(label, used, Some(RESET))
+    };
+    let plan = plan(
+        SessionAgent::Antigravity,
+        vec![
+            group("Weekly · Gemini", "Gemini 3.8 Flash", 10.),
+            group("Weekly · Claude", "Claude Opus 4.6", 50.),
+        ],
+    );
+    let stops = refusal(&plan, Some("claude-opus-4-6-thinking"), Some(RESET));
+    let book = PlanBook::default();
+    let all = stopped(&plan, &book, None, &stops);
+    assert_eq!((all.status, all.left_percent), (Status::Ok, Some(90.)));
+    assert_eq!(
+        all.limits.iter().map(|limit| limit.left_percent).collect::<Vec<_>>(),
+        [90., 0.]
+    );
+    assert_eq!(
+        stopped(&plan, &book, Some("gemini-3.8-flash"), &stops).status,
+        Status::Ok
+    );
+}

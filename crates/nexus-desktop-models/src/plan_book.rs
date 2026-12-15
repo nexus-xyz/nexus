@@ -5,18 +5,19 @@
 //! [`Emit::Plan`]: nexus_workbench::Emit::Plan
 
 use nexus_workbench::event::SessionAgent;
-use nexus_workbench::plan_book::{PlanBook, PlanReport};
+use nexus_workbench::plan_book::{PlanBook, PlanReport, ResetBoundary};
 use nexus_workbench::plans::PlanUsage;
 
 /// The book, and the last reading of each login, so a launch can read a login's limits without a probe.
 #[derive(Default)]
 struct Book {
     book: PlanBook,
-    readings: Vec<PlanUsage>,
+    readings: Vec<(PlanUsage, std::time::Instant)>,
 }
 
 impl Book {
     fn keep(&mut self, plans: &[PlanUsage]) {
+        let received = std::time::Instant::now();
         for plan in plans {
             if !nexus_workbench::harness::harness(plan.agent).uses_plan_limits_for_launch() {
                 continue;
@@ -24,10 +25,10 @@ impl Book {
             match self
                 .readings
                 .iter_mut()
-                .find(|kept| kept.agent == plan.agent && kept.account == plan.account)
+                .find(|(kept, _)| kept.agent == plan.agent && kept.account == plan.account)
             {
-                Some(kept) => *kept = plan.clone(),
-                None => self.readings.push(plan.clone()),
+                Some(kept) => *kept = (plan.clone(), received),
+                None => self.readings.push((plan.clone(), received)),
             }
         }
     }
@@ -62,7 +63,8 @@ pub fn current(agent: SessionAgent, account: &Option<String>) -> Option<PlanUsag
         let reading = book
             .readings
             .iter()
-            .find(|plan| plan.agent == agent && &plan.account == account)?
+            .find(|(plan, _)| plan.agent == agent && &plan.account == account)?
+            .0
             .clone();
         book.book.shown(&[reading]).into_iter().next()
     })
@@ -75,8 +77,17 @@ pub fn reported(report: &PlanReport) {
 pub fn forget(agent: SessionAgent, account: Option<String>) {
     with(|book| {
         book.readings
-            .retain(|plan| !(plan.agent == agent && plan.account == account));
+            .retain(|(plan, _)| !(plan.agent == agent && plan.account == account));
         book.book.forget(agent, account);
+    });
+}
+
+pub fn forget_before(agent: SessionAgent, account: &Option<String>, boundary: ResetBoundary) {
+    with(|book| {
+        book.readings.retain(|(plan, received)| {
+            plan.agent != agent || &plan.account != account || !boundary.follows(plan.fetched_at, *received)
+        });
+        book.book.forget_before(agent, account, boundary);
     });
 }
 
