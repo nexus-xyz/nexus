@@ -78,7 +78,14 @@ impl ResourcesPage {
     pub(crate) fn session_lines(&self, cx: &gpui_kit::App) -> (Vec<Line>, Figures) {
         let sampling = self.sampling.read(cx);
         let latest = sampling.latest();
-        let usage = latest.map(|latest| latest.sessions.clone()).unwrap_or_default();
+        let mut usage = latest
+            .map(|latest| latest.sessions.as_ref().clone())
+            .unwrap_or_default();
+        // The rows and the computer's figure average the same samples, so they compare; memory is the latest.
+        let cpu = sampling.history().recent_cpu();
+        for (session, cpu) in cpu.iter().flat_map(|cpu| &cpu.sessions) {
+            usage.entry(session.clone()).or_default().cpu = *cpu;
+        }
         let worktrees: HashMap<String, u64> = self
             .disk
             .read(cx)
@@ -97,7 +104,7 @@ impl ResourcesPage {
             &self.sessions,
             &lines,
             u64::from(system.mem_total_mb),
-            sampling.history().cpu_last_minute(),
+            cpu.map(|cpu| cpu.computer),
             system.cpus,
         );
         (lines, figures)
@@ -722,7 +729,6 @@ fn render_figures(figures: Figures, palette: Palette) -> impl IntoElement {
         }
     };
     let idle = figures.loaded.saturating_sub(figures.working);
-    let cpu = figures.cpu.unwrap_or(0.);
     h_flex()
         .debug_selector(|| "resources-figures".into())
         .mb(px(20.))
@@ -753,18 +759,14 @@ fn render_figures(figures: Figures, palette: Palette) -> impl IntoElement {
         ))
         .child(fig(
             false,
-            "CPU, last minute",
+            "CPU used by sessions",
             match figures.cpu {
                 Some(cpu) => page_motion::tick("resources-figure-cpu", f64::from(cpu), |cpu| percent(cpu as f32))
                     .into_any_element(),
                 None => "–".into_any_element(),
             },
-            if figures.cores > 0 {
-                format!("of {} cores", figures.cores)
-            } else {
-                String::new()
-            },
-            vec![cpu / 100.],
+            figures.cpu_caption(),
+            figures.cpu_meter().to_vec(),
         ))
 }
 
