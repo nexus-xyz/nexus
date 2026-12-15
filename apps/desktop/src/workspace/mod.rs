@@ -980,7 +980,10 @@ impl Workspace {
         // The organization shown, and what leaves with it (`org_scope.rs`).
         subscriptions.extend(Self::follow_org(&org, cx));
         // A bot deleted from its menu: its row and page go, with a notice (`sidebar_bot_menu.rs`).
-        subscriptions.extend(bots.as_ref().map(|bots| Self::follow_bots(bots, window, cx)));
+        subscriptions.extend(
+            bots.as_ref()
+                .map(|bots| sidebar_bot_menu::BotMenu::follow_bots(bots, window, cx)),
+        );
         // New session in a Gateway project follows its cloud default as statuses arrive (`cloud_default.rs`).
         subscriptions.push(cx.observe_in(&projects_mode, window, |this, _, window, cx| {
             this.follow_cloud_default(window, cx)

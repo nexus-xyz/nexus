@@ -51,7 +51,7 @@ fn listed<'a>(cx: &'a mut TestAppContext, backend: &BackendProbe) -> (Entity<Wor
         cx.set_reduce_motion(true);
         let bots = cx.new(|_| Bots::default());
         // `Workspace::new` follows the model with `NEXUS_UI_BOTS=1`; the test window holds it the same way.
-        Workspace::follow_bots(&bots, window, cx).detach();
+        BotMenu::follow_bots(&bots, window, cx).detach();
         workspace.org_scope.bots = Some(bots);
         workspace.org_scope.put_account(Some(account()), cx);
     });
