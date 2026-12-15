@@ -32,11 +32,14 @@ pub type RunEvent = (i64, i64, Option<WbEvent>);
 /// What was read of a run.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum RunLog {
-    /// Not asked for, or the read failed: it can be asked for again.
+    /// Not asked for.
     #[default]
     Unread,
     Reading,
     Read(RunEvents),
+    /// The read of an ended run failed. Only the person asks again: a chat that did it by itself would ask without a
+    /// pause while Gateway is away.
+    Failed,
     /// The person cannot read this run's session, or it kept no history.
     Closed,
 }
@@ -169,6 +172,8 @@ impl Bots {
                     RunLog::Unread => true,
                     // A new attempt has a session of its own.
                     RunLog::Read(read) => Some(read.session.as_str()) != run_session(card),
+                    // A run that works again is followed, with a pause after each read.
+                    RunLog::Failed => live(card.run.status),
                     RunLog::Reading | RunLog::Closed => false,
                 };
                 other && (*at < READ_AT_OPEN || live(card.run.status))
@@ -283,7 +288,7 @@ impl Bots {
             Found::Failed if running => return Next::After(FOLLOW_EVERY),
             Found::Failed => {
                 if *log == RunLog::Reading {
-                    *log = RunLog::Unread;
+                    *log = RunLog::Failed;
                 }
                 return Next::Done;
             }

@@ -216,7 +216,7 @@ impl BotPage {
                 WriteState::Failed(line) => Some(line.clone()),
                 _ => None,
             },
-            unread: *log == RunLog::Unread && run_session(card).is_some() && !live_status(card),
+            unread: matches!(log, RunLog::Unread | RunLog::Failed) && run_session(card).is_some() && !live_status(card),
         })
     }
 
