@@ -18,7 +18,8 @@ use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tokens::radius;
 
 use crate::page::ResourcesPage;
-use crate::session_list::{self, Figures, Filter, Inputs, Line, Sort, State, percent};
+use crate::selection::Selection;
+use crate::session_list::{self, Figures, Filter, Inputs, Line, Sort, State, memory_words as memory, percent};
 use crate::widgets::empty_state;
 
 /// The footer under the list.
@@ -44,16 +45,11 @@ pub struct SessionsUi {
     pub sort_open: bool,
     /// The session whose ⋯ menu is open.
     pub menu: Option<String>,
+    /// The rows picked for a bulk action (board S3).
+    pub selection: Selection,
+    /// The shown rows' ids, in order, as last drawn: a Shift-click ranges over them.
+    pub shown: Vec<String>,
     _find_changed: Option<Subscription>,
-}
-
-/// A number of megabytes as the list shows it: "2.1 GB", "940 MB", "0".
-pub fn memory(mb: u64) -> String {
-    if mb == 0 {
-        "0".into()
-    } else {
-        disk_size(mb * 1024 * 1024)
-    }
 }
 
 impl ResourcesPage {
@@ -131,6 +127,12 @@ impl ResourcesPage {
         let counts = session_list::counts(&lines);
         let ui = &self.sessions_ui;
         let shown = session_list::shown(lines, ui.filter, &ui.find_text, ui.sort);
+        self.sessions_ui.shown = shown.iter().map(|line| line.row.id.clone()).collect();
+        // Prune against the shown rows, not every listed one: a row the filter or find hides drops out of the pick,
+        // so the bar's count and its Stop and Archive cover only rows the person sees.
+        let ui = &mut self.sessions_ui;
+        let visible: Vec<&str> = ui.shown.iter().map(String::as_str).collect();
+        ui.selection.keep_only(&visible);
         let cores = figures.cores.max(1);
         v_flex()
             .child(render_figures(figures, palette))
@@ -291,6 +293,7 @@ impl ResourcesPage {
             .text_size(px(12.))
             .border_b_1()
             .border_color(palette.border)
+            .child(self.render_header_box(shown, palette, cx))
             .child(head("Session", Some(Sort::Name), None))
             .child(
                 div()
@@ -352,6 +355,8 @@ impl ResourcesPage {
                 .text_color(if zero { palette.faint } else { palette.foreground })
                 .child(text)
         };
+        let picked = self.sessions_ui.selection.has(&id);
+        let picking = !self.sessions_ui.selection.is_empty();
         let cpu = line.usage.cpu / cores as f32;
         let when = if line.state == State::Working {
             "now".to_string()
@@ -369,7 +374,26 @@ impl ResourcesPage {
             .px(px(12.))
             .gap(px(8.))
             .when(ix > 0, |row| row.border_t_1().border_color(palette.border))
+            .group(SharedString::from(format!("resources-row-{id}")))
+            .when(picked, |row| row.bg(palette.hover))
             .hover(|style| style.bg(palette.hover))
+            .when(self.sheet.as_ref().is_some_and(|sheet| sheet.id == id), |row| {
+                row.bg(palette.selected)
+            })
+            // With rows picked, a click on a row picks it too, as the sidebar's select mode. Otherwise it opens the
+            // session's sheet.
+            .cursor_pointer()
+            .on_click({
+                let id = id.clone();
+                cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
+                    if picking {
+                        this.pick(&id, event.modifiers().shift, cx);
+                    } else {
+                        this.open_sheet(&id, cx);
+                    }
+                })
+            })
+            .child(self.render_row_box(&id, picked, palette, cx))
             .child(
                 v_flex()
                     .flex_1()
@@ -425,14 +449,33 @@ impl ResourcesPage {
                 acts.child(
                     pill(SharedString::from(format!("resources-stop-{id}")), "Stop", palette).on_click(cx.listener(
                         move |this, _, _, cx| {
+                            cx.stop_propagation();
                             this.host.stop(&id, cx);
                         },
                     )),
                 )
             })
+            // A stopped row whose worktree can go offers "Free disk" (S1). It asks first.
+            .when(!line.state.live(), |acts| {
+                let free = self.free_plan_for(&[id.as_str()], &[], cx);
+                if free.is_empty() {
+                    return acts;
+                }
+                acts.child(
+                    pill(SharedString::from(format!("resources-free-{id}")), "Free disk", palette).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.ask_to_free(free.clone(), cx);
+                        }),
+                    ),
+                )
+            })
             .child(
                 div()
+                    .id(SharedString::from(format!("resources-more-anchor-{id}")))
                     .relative()
+                    // The ⋯ and its menu act on their own: a click there does not open the sheet.
+                    .on_click(|_, _, cx| cx.stop_propagation())
                     .child(
                         div()
                             .id(SharedString::from(format!("resources-more-{id}")))
@@ -507,6 +550,8 @@ impl ResourcesPage {
         };
         let close = |this: &mut Self| this.sessions_ui.menu = None;
         let subsessions = crate::session_rules::below(&id, &self.sessions).len();
+        let stop: Vec<String> = line.state.live().then(|| id.clone()).into_iter().collect();
+        let free = self.free_plan_for(&[id.as_str()], &stop, cx);
         menu_box("resources-row-menu", 300., palette)
             .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
                 close(this);
@@ -543,6 +588,23 @@ impl ResourcesPage {
                             cx.notify();
                         },
                     )))
+            })
+            // "Stop and free disk…" (S2), or "Free disk…" once it stopped: the same confirmation as the Disk tab's.
+            .when(!free.is_empty(), |menu| {
+                let live = line.state.live();
+                let label = if live { "Stop and free disk…" } else { "Free disk…" };
+                let sub = format!(
+                    "Also removes the {} worktree. The branch stays.",
+                    disk_size(free.bytes())
+                );
+                menu.child(
+                    item("free", Lucide::BrushCleaning, label, Some(sub)).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            close(this);
+                            this.ask_to_free(free.clone(), cx);
+                        },
+                    )),
+                )
             })
             .when(!line.row.archived, |menu| {
                 let id = id.clone();
@@ -647,12 +709,6 @@ fn render_figures(figures: Figures, palette: Palette) -> impl IntoElement {
 
 /// The State column: the live mark and the words.
 fn state_cell(state: State, palette: Palette) -> impl IntoElement {
-    let dot = div().size(px(7.)).flex_none().rounded(px(4.));
-    let dot = match state {
-        State::Working => dot.bg(palette.strong),
-        State::Loaded(_) => dot.border_1().border_color(palette.icon),
-        State::Stopped | State::Archived => dot.border_1().border_color(palette.border),
-    };
     h_flex()
         .w(px(STATE_W))
         .flex_none()
@@ -664,8 +720,18 @@ fn state_cell(state: State, palette: Palette) -> impl IntoElement {
         } else {
             palette.muted
         })
-        .child(dot)
+        .child(state_dot(state, palette))
         .child(div().truncate().child(state.label()))
+}
+
+/// The live mark: filled while working, a ring while loaded, a faint ring after.
+pub(crate) fn state_dot(state: State, palette: Palette) -> gpui_kit::Div {
+    let dot = div().size(px(7.)).flex_none().rounded(px(4.));
+    match state {
+        State::Working => dot.bg(palette.strong),
+        State::Loaded(_) => dot.border_1().border_color(palette.icon),
+        State::Stopped | State::Archived => dot.border_1().border_color(palette.border),
+    }
 }
 
 /// A small pill button (`.pill.sm`).
