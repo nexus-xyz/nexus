@@ -182,6 +182,7 @@ mod tool_images;
 pub mod tool_rows;
 pub mod turn_files;
 pub mod update_restart;
+pub mod usage;
 mod voice_call;
 pub mod wake;
 pub mod work_folds;
@@ -212,8 +213,8 @@ pub use crate::linked::handoff::HandOff;
 pub use crate::linked::messages::{MessageStatus, SentMessage};
 pub use crate::linked::outbox::{MessageEdit, MessageProgress};
 pub use crate::linked::results::{
-    BlockReason, Blocked, ChildInfo, Children, LimitsLeft, ResultStatus, Running, SessionResult, Wait, WaitAnswer,
-    WaitMode,
+    BlockReason, Blocked, ChildInfo, Children, LimitsLeft, ResultStatus, Running, SessionResult, SessionResultPage,
+    Wait, WaitAnswer, WaitMode,
 };
 pub use crate::linked::{Halt, Limits, Link, OrchCode, OrchError, StartChild, SubsessionAgents, Subsessions};
 use crate::plans::PlanUsage;

@@ -20,7 +20,9 @@ use nexus_desktop_composer::{row_ids, transcript_lines};
 use nexus_desktop_core::chat_width::GUTTERS;
 use nexus_desktop_models::bots::WriteState;
 use nexus_desktop_models::bots::runs::{RunLog, can_stop, run_session};
+use nexus_desktop_models::bots_run_state::said;
 use nexus_desktop_models::code_blocks::Block;
+use nexus_desktop_services::clock::now_ms;
 use nexus_desktop_sessions::now_line;
 use nexus_desktop_ui::buttons::ghost_button;
 use nexus_desktop_ui::facet::{Look, facet};
@@ -29,7 +31,7 @@ use nexus_workbench::event::SessionAgent;
 
 use super::closed_line::closed_line;
 use super::run_blocks::{ChatBlocks, chat_blocks, ms};
-use super::{BotPage, run_answer, run_facts};
+use super::{BotPage, run_facts};
 use crate::palette::Palette;
 use crate::ui;
 
@@ -224,12 +226,9 @@ impl BotPage {
     fn foot_at(&self, ix: usize, cx: &App) -> Option<Foot> {
         let run = &self.transcript.chat.foot(ix)?.run;
         let bots = self.bots.read(cx);
-        let card = bots
-            .chat(&self.id)
-            .ready()?
-            .cards
-            .iter()
-            .find(|card| card.run.id == *run)?;
+        let cards = &bots.chat(&self.id).ready()?.cards;
+        let card = cards.iter().find(|card| card.run.id == *run)?;
+        let said = said(bots.bot(&self.id)?, card, cards, now_ms());
         let log = bots.run_log(run);
         let stopping = bots.stopping(run);
         let read = matches!(log, RunLog::Read(read) if !read.events.is_empty());
@@ -252,9 +251,9 @@ impl BotPage {
             .map(|_| self.org_name.as_ref());
         Some(Foot {
             run: run.clone(),
-            facts: run_facts(card),
+            facts: run_facts(card, &said),
             read_only: card.run.read_only,
-            answer: if read { None } else { run_answer(card) },
+            answer: if read { None } else { said.line },
             live,
             stop: can_stop(card, log),
             stopping: *stopping == WriteState::Sending,
