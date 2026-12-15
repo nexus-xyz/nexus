@@ -344,17 +344,13 @@ pub fn probe_each(
     let reads = usage::prepare(
         nexus_desktop_agents::plan_agents(),
         find,
-        |agent| {
-            if let Some(root) = root.as_deref() {
-                adopt_profiles(root, agent);
-            }
-            plan_env(agent)
-        },
+        adopt_profiles,
+        plan_env,
         root.as_deref(),
         allow_live_probe,
     );
     let runtime = runtime()?;
-    let logins = reads.logins().to_vec();
+    let (logins, mut running) = reads.into_parts();
     let mut slots: Vec<Option<PlanUsage>> = vec![None; logins.len()];
     let send = |slots: &[Option<PlanUsage>]| {
         let mut read: Vec<PlanUsage> = slots.iter().flatten().cloned().collect();
@@ -370,7 +366,6 @@ pub fn probe_each(
         });
     };
     send(&slots);
-    let mut running = reads.into_stream();
     runtime.block_on(async {
         while let Some((index, plan)) = running.next().await {
             slots[index] = Some(plan);

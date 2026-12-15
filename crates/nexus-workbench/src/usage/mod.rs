@@ -13,33 +13,40 @@ use crate::plans::PlanUsage;
 #[cfg(test)]
 mod tests;
 
+/// An agent and its extra account ID, if it uses one.
+pub type PlanLogin = (SessionAgent, Option<String>);
+
 /// A batch of plan reads, with each agent's own login before its extra accounts.
 pub struct PlanReads {
-    logins: Vec<(SessionAgent, Option<String>)>,
+    logins: Vec<PlanLogin>,
     probes: Vec<PlanFuture>,
 }
 
 impl PlanReads {
     /// The logins that will be read, in display order. None names the agent's own login.
-    pub fn logins(&self) -> &[(SessionAgent, Option<String>)] {
+    pub fn logins(&self) -> &[PlanLogin] {
         &self.logins
     }
 
-    /// Run the probes concurrently. Each result carries its index in the login list.
-    pub fn into_stream(self) -> impl Stream<Item = (usize, PlanUsage)> {
-        self.probes
+    /// Take the login list and the stream that runs their probes concurrently.
+    /// Each result carries its index in the login list.
+    pub fn into_parts(self) -> (Vec<PlanLogin>, impl Stream<Item = (usize, PlanUsage)>) {
+        let results = self
+            .probes
             .into_iter()
             .enumerate()
             .map(|(index, probe)| async move { (index, probe.await) })
-            .collect::<FuturesUnordered<_>>()
+            .collect::<FuturesUnordered<_>>();
+        (self.logins, results)
     }
 }
 
-/// Prepare usage reads in agent order. Skip agents with no executable or no plan reader.
-/// Build the environment once per installed agent before listing its extra accounts.
+/// Prepare usage reads in agent order. Skip agents with no executable and logins with no plan reader.
+/// With an accounts root, call `before_list` for each installed agent before building its environment and listing accounts.
 pub fn prepare(
     agents: impl IntoIterator<Item = SessionAgent>,
     find_program: impl FnMut(SessionAgent) -> Option<PathBuf>,
+    before_list: impl FnMut(&Path, SessionAgent),
     build_env: impl FnMut(SessionAgent) -> HashMap<String, String>,
     root: Option<&Path>,
     allow_live_probe: bool,
@@ -47,6 +54,7 @@ pub fn prepare(
     prepare_with(
         agents,
         find_program,
+        before_list,
         build_env,
         root,
         allow_live_probe,
@@ -57,6 +65,7 @@ pub fn prepare(
 fn prepare_with(
     agents: impl IntoIterator<Item = SessionAgent>,
     mut find_program: impl FnMut(SessionAgent) -> Option<PathBuf>,
+    mut before_list: impl FnMut(&Path, SessionAgent),
     mut build_env: impl FnMut(SessionAgent) -> HashMap<String, String>,
     root: Option<&Path>,
     allow_live_probe: bool,
@@ -66,6 +75,9 @@ fn prepare_with(
     let mut probes = vec![];
     for agent in agents {
         let Some(program) = find_program(agent) else { continue };
+        if let Some(root) = root {
+            before_list(root, agent);
+        }
         let env = build_env(agent);
         let depth = if harness(agent).reads_plan_on_demand() && !allow_live_probe {
             PlanDepth::CachedOnly
