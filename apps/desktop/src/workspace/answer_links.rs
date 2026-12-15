@@ -256,12 +256,12 @@ impl Workspace {
         }
     }
 
-    /// Whether the open Code session's media can open here: its folder's, or a server's or cloud machine's whose host
+    /// Whether the open Code session's media can open here: one on this computer, or a server's or cloud machine's whose host
     /// reads media (`media_source`), copied here as it opens.
     pub(super) fn code_media_openable(&self) -> bool {
         let View::Code(view) = &self.view else {
             return false;
         };
-        self.media_source(&view.id).is_some()
+        crate::machines::get().machine_of(&view.id).is_none() || self.media_source(&view.id).is_some()
     }
 }
