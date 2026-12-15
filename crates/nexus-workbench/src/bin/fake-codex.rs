@@ -275,7 +275,7 @@ fn main() {
                 }
             }
             "account/rateLimits/read" => out(json!({"id":id,"result":{"rateLimits":{
-                "primary":{"usedPercent":9,"windowDurationMins":300}
+                "primary":{"usedPercent":9,"windowDurationMins":300},"planType":"free"
             }}})),
             "mcpServerStatus/list" => {
                 mcp_reads += 1;

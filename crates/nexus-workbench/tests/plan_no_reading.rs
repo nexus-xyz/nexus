@@ -72,6 +72,7 @@ async fn codex_failed_account_reads_keep_the_last_tier() {
     assert!(initial.signed_in && !initial.limits.is_empty());
     assert_eq!(plan_tier::known(SessionAgent::Codex, Some(dir.path())), Some("pro"));
 
+    // The limits reply reports Free even when the account read fails.
     for (reply, reason, tier) in [
         (
             r#"{"error":{"code":-32000,"message":"account unavailable"}}"#,
@@ -97,6 +98,18 @@ async fn codex_failed_account_reads_keep_the_last_tier() {
         );
         assert_eq!(plan_tier::known(SessionAgent::Codex, Some(dir.path())), tier, "{reply}");
     }
+
+    let signed_in = read(HashMap::new()).await;
+    assert!(signed_in.signed_in);
+    assert_eq!(plan_tier::known(SessionAgent::Codex, Some(dir.path())), Some("pro"));
+    let signed_out = read(HashMap::from([(
+        "FAKE_CODEX_ACCOUNT_REPLY".into(),
+        r#"{"result":{"account":null,"requiresOpenaiAuth":true}}"#.into(),
+    )]))
+    .await;
+    assert_eq!(signed_out.no_reading, Some(NoReading::SignedOut));
+    assert!(!signed_out.signed_in && signed_out.limits.is_empty());
+    assert_eq!(plan_tier::known(SessionAgent::Codex, Some(dir.path())), None);
 }
 
 #[cfg(feature = "grok")]
