@@ -19,6 +19,7 @@ use nexus_desktop_ui::glass::jump_circle;
 use super::{palette, ui};
 use crate::palette::Palette;
 
+mod closed_line;
 mod composer;
 #[cfg(test)]
 mod fixture;
