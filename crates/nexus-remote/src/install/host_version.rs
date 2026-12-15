@@ -34,7 +34,7 @@ impl Source {
 
 /// `<path> version`: the local host's own version.
 async fn local_version(path: &Path) -> Option<String> {
-    let mut command = tokio::process::Command::new(path);
+    let mut command = nexus_workbench::process::async_command(path);
     command.arg("version").kill_on_drop(true);
     let output = tokio::time::timeout(ASK_LIMIT, command.output()).await.ok()?.ok()?;
     if !output.status.success() {
