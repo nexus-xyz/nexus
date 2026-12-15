@@ -315,6 +315,46 @@ fn a_new_cloud_session_has_its_row_before_gateway_made_its_machine(cx: &mut Test
     assert_eq!(the_row(cx).origin, made.origin);
 }
 
+fn moon_slot(cx: &mut VisualTestContext) -> Bounds<Pixels> {
+    drawn(cx, "session-mark-slot-cs_1").expect("the asleep row's slot")
+}
+
+#[gpui_kit::test]
+fn every_row_ends_its_mark_in_the_same_slot(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    // At rest, the local row ends in its agent's logo: on the moon's centre in the asleep row.
+    let logo = drawn(cx, "session-agent-here").expect("the local row's logo");
+    let moon = drawn(cx, "cloud-asleep-cm_1").expect("the moon");
+    assert_eq!(
+        logo.center().x,
+        moon.center().x,
+        "the logo and the moon end in one column"
+    );
+    assert_eq!(logo.size, moon_slot(cx).size, "the logo has the slot's box");
+    // The session on this computer works.
+    workspace.update(cx, |workspace, cx| {
+        let mut project = here();
+        project.sessions[0].activity.status = nexus_workbench::event::ThreadStatus::Running;
+        workspace.projects = vec![project];
+        cx.notify();
+    });
+    let local = drawn(cx, "session-mark-slot-here").expect("the local row's slot");
+    // The cloud session sleeps: its moon takes the slot, centred in it.
+    let asleep = drawn(cx, "session-mark-slot-cs_1").expect("the asleep row's slot");
+    let moon = drawn(cx, "cloud-asleep-cm_1").expect("the moon");
+    assert_eq!(asleep.origin.x, local.origin.x, "same column");
+    assert_eq!(asleep.size, local.size, "same size");
+    assert_eq!(
+        moon.center(),
+        asleep.center(),
+        "the moon sits in the middle of the slot"
+    );
+    // A message goes to it: the working mark takes the same slot.
+    send(&workspace, cx);
+    let working = drawn(cx, "session-mark-slot-cs_1").expect("the working row's slot");
+    assert_eq!(working, asleep);
+}
+
 #[gpui_kit::test]
 fn the_hover_card_says_the_machine_s_part_in_words(cx: &mut TestAppContext) {
     let (_, cx) = fixture(cx);

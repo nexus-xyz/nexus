@@ -348,7 +348,7 @@ impl Workspace {
         // A session on a cloud machine shows a cloud for its idle mark, and its machine's state before it. The row
         // carries no age and no state word: the hover card says both.
         let cloud = self.cloud_row_state(session, mark);
-        let machine_state = cloud
+        let mut machine_state = cloud
             .as_ref()
             .and_then(|row| row.machine)
             .zip(session.machine.as_deref())
@@ -361,23 +361,20 @@ impl Workspace {
         // In select mode the row's round check says whether it is picked (`sidebar_select.rs`); its state mark stays.
         let selecting = kind == RowKind::Listed && self.selecting(sb);
         let picked = selecting && sb.filter.picked.has(&session.id);
-        let state_mark = {
-            // A cloud child in its local parent's tree shows no cloud either: it is one of the tree's sessions.
-            let in_local_tree = self.cloud_child_in_local_tree(session);
-            match cloud {
-                Some(_)
-                    if shown_mark == crate::code::Status::Idle
-                        && !in_local_tree
-                        && !self.in_gateway_group(session, cx) =>
-                {
-                    Some(super::sidebar_machines::cloud_glyph(palette))
-                }
-                _ => super::sidebar::row_mark(shown_mark)
-                    .map(|mark| super::sidebar::status_mark(&session.id, mark, palette)),
-            }
-        };
+        // The row ends in one mark, in the state slot: its own, else its machine's (a moon or a dot, which only a cloud
+        // machine has), else a cloud at rest. A moon beside the slot, with the empty slot folded, sat at the row's very
+        // end, right of every working mark. With a mark of its own the row keeps the machine's mark beside the slot.
+        let state_mark = super::sidebar::row_mark(shown_mark)
+            .map(|mark| super::sidebar::status_mark(&session.id, mark, palette))
+            .or_else(|| machine_state.take())
+            .or_else(|| {
+                // A cloud child in its local parent's tree shows no cloud either: it is one of the tree's sessions.
+                (cloud.is_some() && !self.cloud_child_in_local_tree(session) && !self.in_gateway_group(session, cx))
+                    .then(|| super::sidebar_machines::cloud_glyph(palette))
+            });
         let marked = state_mark.is_some();
-        let mark_slot = super::sidebar::state_slot(state_mark);
+        let slot_id = format!("session-mark-slot-{}", session.id);
+        let mark_slot = super::sidebar::state_slot(state_mark).debug_selector(move || slot_id);
         let state = if actions_open {
             actions.into_any_element()
         } else {
@@ -441,10 +438,13 @@ impl Workspace {
             // The harness's mark, as the hover card and the new-session form draw it; its name is the tooltip.
             .when(agent_name, |meta| {
                 let name = crate::agents::ui(session.agent).short_name();
+                let selector = format!("session-agent-{}", session.id);
+                // In the state slot's box: on a row with no mark the slot folds and the logo ends the row, on the
+                // same centre as a moon or a working mark in the next row.
                 meta.child(
-                    div()
-                        .id(SharedString::from(format!("session-agent-{}", session.id)))
-                        .flex_none()
+                    super::sidebar::state_slot(None)
+                        .id(SharedString::from(selector.clone()))
+                        .debug_selector(move || selector)
                         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name).build(window, cx))
                         .child(super::model_menu::maker_mark(
                             super::new_code::agent_maker(session.agent),
