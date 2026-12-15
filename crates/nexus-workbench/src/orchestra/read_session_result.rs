@@ -11,6 +11,7 @@ use super::tools::{NOT_THE_PERSON, bad, result, text_result};
 
 pub const NAME: &str = "read_session_result";
 
+/// Antigravity's app tools and their pre-approved grants stay on the existing crew catalog.
 pub(super) fn supported(agent: SessionAgent) -> bool {
     agent != SessionAgent::Antigravity
 }

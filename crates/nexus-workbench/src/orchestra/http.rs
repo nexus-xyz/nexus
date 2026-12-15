@@ -342,14 +342,14 @@ fn admit(grant: &Grant, message: &Map<String, Value>) -> Result<Option<Flight>, 
     Ok(Some(flight))
 }
 
-/// Whether the run that authenticated this request is still the session's, with its grant: a stop or the agent's
-/// exit since then clears the grant, and a restart replaces it.
 fn result_pages_supported(workbench: &Workbench, caller: &str) -> bool {
     workbench
         .live(caller)
         .is_some_and(|live| super::read_session_result::supported(live.agent))
 }
 
+/// Whether the run that authenticated this request is still the session's, with its grant: a stop or the agent's
+/// exit since then clears the grant, and a restart replaces it.
 fn still_granted(workbench: &Workbench, caller: &str, grant: &Grant) -> bool {
     workbench.holds_grant(caller, &grant.agent_id)
 }

@@ -10,7 +10,7 @@ use super::{
 use crate::TurnPhase;
 use crate::event::{StoredEvent, WbEvent};
 use crate::linked::Halt;
-use crate::orchestra::tools::READ_SESSION_RESULT;
+use crate::orchestra::{ResultPageAccess, tools::READ_SESSION_RESULT};
 use crate::store::ThreadRecord;
 
 /// Raw UTF-8 bytes per page. Even JSON control escapes fit under the tool output cap.
@@ -23,8 +23,13 @@ pub struct SessionResultPage {
     pub next_offset: Option<usize>,
 }
 
-fn retrieval_marker() -> String {
-    format!("\n[Cut here: use {READ_SESSION_RESULT} with this result's session as session_id and seq as turn_end_seq.]")
+fn retrieval_marker(access: ResultPageAccess) -> String {
+    let instruction = match access {
+        ResultPageAccess::Unavailable => return CUT_MARK.to_owned(),
+        ResultPageAccess::Granted => format!("use {READ_SESSION_RESULT}"),
+        ResultPageAccess::AwaitingLaunch => format!("If {READ_SESSION_RESULT} is available, use it"),
+    };
+    format!("\n[Cut here: {instruction} with this result's session as session_id and seq as turn_end_seq.]")
 }
 
 impl Workbench {
@@ -49,16 +54,18 @@ impl Workbench {
             || !self.in_scope(&parent.scope)
             || parent.summary.archived
             || Halt::of(&parent).is_some()
-            || !self.offers_result_pages(&parent.summary)
             || status != ResultStatus::of(end.status)
         {
             return Ok(generic);
         }
+        let access = self.result_page_access(&parent.summary);
         // A diagnostic or composed preview cannot identify a page of the original turn.
-        if self.readable_answer(child, parent_id, end)?.as_deref() != Some(text.as_str()) {
+        if matches!(access, ResultPageAccess::Unavailable)
+            || self.readable_answer(child, parent_id, end)?.as_deref() != Some(text.as_str())
+        {
             return Ok(generic);
         }
-        Ok(cut_preview(&text, &retrieval_marker()).unwrap_or(generic))
+        Ok(cut_preview(&text, &retrieval_marker(access)).unwrap_or(generic))
     }
 
     fn readable_answer(&self, child: &ThreadRecord, parent_id: &str, end: &End) -> crate::Result<Option<String>> {
@@ -120,8 +127,18 @@ impl Workbench {
             .filter(|end| end.seq == turn_end_seq)
             .ok_or_else(unavailable)?;
         let text = self.readable_answer(&child, parent_id, &end)?.ok_or_else(unavailable)?;
-        let generic = cut_preview(&text, CUT_MARK).ok_or_else(unavailable)?;
-        let actionable = cut_preview(&text, &retrieval_marker()).ok_or_else(unavailable)?;
+        if super::fits_result_message(&text) {
+            return Err(unavailable());
+        }
+        // Old previews and previews made before a grant are both valid delivery proofs.
+        let previews: Vec<_> = [
+            ResultPageAccess::Unavailable,
+            ResultPageAccess::Granted,
+            ResultPageAccess::AwaitingLaunch,
+        ]
+        .into_iter()
+        .filter_map(|access| cut_preview(&text, &retrieval_marker(access)))
+        .collect();
         let status = ResultStatus::of(end.status);
         let (answered_run, carrier) = {
             let links = self.links();
@@ -134,7 +151,7 @@ impl Workbench {
                             result.session_id == child_id
                                 && result.seq == end.seq
                                 && result.status == status
-                                && (result.last_message == actionable || result.last_message == generic)
+                                && previews.contains(&result.last_message)
                         })
                 })
                 .map(|slot| slot.run.clone());
@@ -165,7 +182,7 @@ impl Workbench {
             let spans = crate::reverted_spans(&events);
             let kept: Vec<_> = events.iter().filter(|row| !undone(row, &spans)).collect();
             let session = escape(child_id);
-            let previews = [escape(&actionable), escape(&generic)];
+            let previews: Vec<_> = previews.iter().map(|preview| escape(preview)).collect();
             if !read_in_with_active(&kept, active).into_iter().any(|(at, batch)| {
                 at >= child.summary.created_at && has_preview(batch, &session, end.seq, status, &previews)
             }) {

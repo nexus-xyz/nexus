@@ -1,3 +1,6 @@
+#[path = "read_session_result/access.rs"]
+mod access;
+
 use super::*;
 use nexus_workbench::SessionResultPage;
 use nexus_workbench::linked::results::{MAX_ANSWER, MAX_RESULT_PAGE_BYTES, framed};

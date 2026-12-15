@@ -147,6 +147,12 @@ impl AppToolAccess {
     }
 }
 
+pub(crate) enum ResultPageAccess {
+    Unavailable,
+    Granted,
+    AwaitingLaunch,
+}
+
 /// Whether a run gets the app actions: every agent Nexus hands its server to. Claude Code, Codex and the Nexus agent
 /// pre-allow both tools; of the ACP agents ([`AppTools::AcpHttp`]), OpenCode pre-allows them as its rules permit
 /// (`opencode_mcp::app_allows`), Antigravity grants `find_app_action` (`antigravity_grants`) and asks for
@@ -426,14 +432,22 @@ impl Workbench {
         summary.orchestration && summary.depth < self.config().orchestration.depth()
     }
 
-    /// For an active run, trust the grant. A stopped parent can next resume with crew tools.
-    pub(crate) fn offers_result_pages(&self, summary: &crate::event::ThreadSummary) -> bool {
-        read_session_result::supported(summary.agent)
-            && self.crew_enabled(summary)
-            && self.live(&summary.id).map_or_else(
-                || harness(summary.agent).app_tools().offered(),
-                |live| live.state().grant.as_ref().is_some_and(|grant| grant.toolsets.crew),
-            )
+    /// A preview may be written before the parent's next launch sets its grant.
+    pub(crate) fn result_page_access(&self, summary: &crate::event::ThreadSummary) -> ResultPageAccess {
+        if !read_session_result::supported(summary.agent) || !self.crew_enabled(summary) {
+            return ResultPageAccess::Unavailable;
+        }
+        if let Some(live) = self.live(&summary.id) {
+            return match live.state().grant.as_ref() {
+                Some(grant) if grant.toolsets.crew => ResultPageAccess::Granted,
+                _ => ResultPageAccess::Unavailable,
+            };
+        }
+        if harness(summary.agent).app_tools().offered() {
+            ResultPageAccess::AwaitingLaunch
+        } else {
+            ResultPageAccess::Unavailable
+        }
     }
 
     /// Gives the run its tools between launch and spawn. Children can report at any depth. The crew tools require
