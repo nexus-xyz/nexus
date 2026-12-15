@@ -42,6 +42,7 @@ mod cloud_default;
 mod cloud_default_view_tests;
 mod cloud_memory;
 mod cloud_questions;
+mod cloud_row_state;
 #[cfg(test)]
 #[path = "cloud_stale_tests.rs"]
 mod cloud_stale_tests;
@@ -358,6 +359,7 @@ mod side_chat_status;
 mod side_pane;
 mod sidebar;
 mod sidebar_awake;
+mod sidebar_bot_menu;
 mod sidebar_bots;
 mod sidebar_budget;
 mod sidebar_edge_cue;
@@ -978,6 +980,11 @@ impl Workspace {
         subscriptions.extend(Self::follow_projects(&projects_mode, cx));
         // The organization shown, and what leaves with it (`org_scope.rs`).
         subscriptions.extend(Self::follow_org(&org, cx));
+        // A bot deleted from its menu: its row and page go, with a notice (`sidebar_bot_menu.rs`).
+        subscriptions.extend(
+            bots.as_ref()
+                .map(|bots| sidebar_bot_menu::BotMenu::follow_bots(bots, window, cx)),
+        );
         // New session in a Gateway project follows its cloud default as statuses arrive (`cloud_default.rs`).
         subscriptions.push(cx.observe_in(&projects_mode, window, |this, _, window, cx| {
             this.follow_cloud_default(window, cx)
@@ -1653,6 +1660,8 @@ impl Workspace {
                     account.update_workspace_services(false);
                 }
                 self.open_code_store(&account.org.clone(), window, cx);
+                // A handle rename leaves the organization's sessions and sidebar under the old handle: move them.
+                self.follow_org_rename(&account, window, cx);
                 let before = self.org_scope.account(cx).map(|account| account.org.clone());
                 self.account_read(before.as_deref(), &account.org);
                 // Projects on or off for this organization: its saved mode now, the probe's answer later.
