@@ -21,6 +21,8 @@ use crate::event::SessionAgent;
 use crate::harness::{PlanDepth, PlanFuture, PlanProbe, harness};
 use crate::plans::PlanUsage;
 
+mod host_reader;
+pub use host_reader::{PlanReader, install_service_usage_reader, run_plan_reader};
 pub mod report;
 mod stops;
 mod workbench;

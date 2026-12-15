@@ -218,3 +218,56 @@ async fn check_usage_discards_a_report_after_grant_revocation() {
     assert_eq!(pending.await.expect("tool response").status, 401);
     done(lead).await;
 }
+
+#[tokio::test]
+async fn check_usage_refuses_a_call_from_another_org_before_reading() {
+    let lead = lead("usage-wrong-org").await;
+    lead.s.workbench.set_scope("gw|other-org");
+
+    let response = check(&lead.at, None).await;
+    assert_eq!(content(&response, true)["code"], "org_mismatch");
+    assert_eq!(lead.s.host.plan_reads.load(Ordering::SeqCst), 0);
+    done(lead).await;
+}
+
+#[tokio::test]
+async fn check_usage_discards_a_report_after_an_org_switch() {
+    let lead = lead("usage-org-switch").await;
+    let (gate, pending) = pending_usage(&lead).await;
+    let identity = lead.s.host.choice_identity.lock().expect("identity").clone();
+
+    lead.s.workbench.set_scope("gw|other-org");
+    assert_eq!(*lead.s.host.choice_identity.lock().expect("identity"), identity);
+    gate.add_permits(1);
+    let response = rpc(&pending.await.expect("tool response"));
+    assert_eq!(content(&response, true)["code"], "org_mismatch");
+    done(lead).await;
+}
+
+#[tokio::test]
+async fn check_usage_refuses_disabled_and_archived_sessions_before_reading() {
+    for (name, patch) in [
+        (
+            "usage-crew-off",
+            nexus_workbench::ThreadPatch {
+                orchestration: Some(false),
+                ..Default::default()
+            },
+        ),
+        (
+            "usage-archived",
+            nexus_workbench::ThreadPatch {
+                archived: Some(true),
+                ..Default::default()
+            },
+        ),
+    ] {
+        let lead = lead(name).await;
+        lead.s.workbench.update(&lead.id, patch).expect("update the caller");
+
+        let response = check(&lead.at, None).await;
+        assert_eq!(content(&response, true)["code"], "off");
+        assert_eq!(lead.s.host.plan_reads.load(Ordering::SeqCst), 0);
+        done(lead).await;
+    }
+}

@@ -551,9 +551,7 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
 
 async fn check_usage(workbench: &Workbench, caller: &str, arguments: Option<&Value>) -> Result<Value, OrchError> {
     let (agent, model) = usage_filters(arguments)?;
-    let failed = |_| OrchError::new(OrchCode::Failed, "Could not read plan usage.");
-    let via = workbench.record(caller).map_err(failed)?.summary.via;
-    let report = workbench.usage_report(agent, model, Some(via)).await.map_err(failed)?;
+    let report = workbench.usage_report_for_caller(caller, agent, model).await?;
     serde_json::to_value(report).map_err(|_| OrchError::new(OrchCode::Failed, "Could not encode plan usage."))
 }
 
