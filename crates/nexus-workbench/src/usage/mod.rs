@@ -23,6 +23,9 @@ use crate::harness::{PlanDepth, PlanFuture, PlanProbe, harness};
 use crate::plans::PlanUsage;
 
 mod cache;
+mod cached_limit;
+mod model_scope;
+mod profile_revision;
 pub mod report;
 mod standalone;
 pub use standalone::standalone_report;
@@ -84,20 +87,32 @@ pub fn prepare(
 }
 
 #[derive(Clone, Copy)]
-enum ReadMode<'a> {
+enum ReadMode {
     Host { allow_live_probe: bool },
-    Report { browser_cache: &'a Path },
+    Report,
 }
 
-impl<'a> ReadMode<'a> {
-    fn depth(self, agent: SessionAgent) -> PlanDepth<'a> {
+impl ReadMode {
+    fn depth(self, agent: SessionAgent) -> PlanDepth {
         match self {
             Self::Host {
                 allow_live_probe: false,
             } if harness(agent).reads_plan_on_demand() => PlanDepth::CachedOnly,
             Self::Host { .. } => PlanDepth::Limits,
-            Self::Report { browser_cache } => PlanDepth::Report { browser_cache },
+            Self::Report => PlanDepth::Report,
         }
+    }
+
+    fn profiles(self, root: Option<&Path>, agent: SessionAgent) -> Vec<(Option<String>, Option<PathBuf>)> {
+        let mut profiles = vec![(None, None)];
+        if let Some(root) = root.filter(|_| matches!(self, Self::Host { .. }) || harness(agent).accounts().is_some()) {
+            profiles.extend(accounts::list(root, agent).into_iter().filter_map(|id| {
+                let dir = accounts::dir(root, agent, &id).ok();
+                // An extra profile that disappears must never be probed as the agent's own login.
+                (dir.is_some() || matches!(self, Self::Host { .. })).then_some((Some(id), dir))
+            }));
+        }
+        profiles
     }
 }
 
@@ -107,8 +122,8 @@ fn prepare_with(
     mut before_list: impl FnMut(&Path, SessionAgent),
     mut build_env: impl FnMut(SessionAgent) -> HashMap<String, String>,
     root: Option<&Path>,
-    mode: ReadMode<'_>,
-    mut read_plan: impl FnMut(SessionAgent, PlanProbe, PlanDepth<'_>) -> Option<PlanFuture>,
+    mode: ReadMode,
+    mut read_plan: impl FnMut(SessionAgent, PlanProbe, PlanDepth) -> Option<PlanFuture>,
 ) -> PlanReads {
     let mut logins = vec![];
     let mut probes = vec![];
@@ -119,19 +134,7 @@ fn prepare_with(
         }
         let env = build_env(agent);
         let depth = mode.depth(agent);
-        let accounts_root =
-            root.filter(|_| matches!(mode, ReadMode::Host { .. }) || harness(agent).accounts().is_some());
-        let ids = accounts_root
-            .map(|root| accounts::list(root, agent))
-            .unwrap_or_default();
-        for account in std::iter::once(None).chain(ids.into_iter().map(Some)) {
-            let dir = accounts_root
-                .zip(account.as_deref())
-                .and_then(|(root, id)| accounts::dir(root, agent, id).ok());
-            // An extra profile that disappears must never be probed as the agent's own login.
-            if matches!(mode, ReadMode::Report { .. }) && account.is_some() && dir.is_none() {
-                continue;
-            }
+        for (account, dir) in mode.profiles(root, agent) {
             let probe = PlanProbe {
                 program: program.clone(),
                 env: env.clone(),

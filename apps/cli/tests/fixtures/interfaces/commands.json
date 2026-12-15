@@ -3813,7 +3813,7 @@
     {
       "name": "usage",
       "usage": "nexus usage [agent] [--model M] [--json]",
-      "description": "Show quota for local agent subscriptions. This command works without a Nexus sign-in.",
+      "description": "Show quota for local agent subscriptions without a Nexus sign-in. Antigravity needs a launcher that runs without PATH lookup.",
       "examples": [
         "nexus usage",
         "nexus usage agy --model 'Gemini 4 Neon' --json"

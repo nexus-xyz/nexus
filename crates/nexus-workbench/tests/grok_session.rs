@@ -519,7 +519,7 @@ async fn usage_report_preserves_the_remembered_grok_tier() {
                     dir: None,
                     cwd: probe.cwd.clone(),
                 },
-                PlanDepth::Report { browser_cache: &s.root },
+                PlanDepth::Report,
             )
             .expect("Grok report reader")
     };

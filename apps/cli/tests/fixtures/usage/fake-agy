@@ -7,6 +7,13 @@ fi
 [ "$*" = "-p /usage --output-format json" ] || exit 22
 [ -z "${DISPLAY-}${WAYLAND_DISPLAY-}" ] || exit 23
 [ -x "$BROWSER" ] || exit 24
+if [ -n "$USAGE_TEST_TRY_BROWSER" ]; then
+  [ "$DBUS_SESSION_BUS_ADDRESS" = "unix:path=/fake/keyring" ] || exit 25
+  [ "$PATH" = "/dev/null" ] || exit 26
+  ! command -v xdg-open >/dev/null || exit 27
+  ! command -v open >/dev/null || exit 28
+  ! "$BROWSER" "https://browser.example.invalid/" || exit 29
+fi
 printf 'agy\n' >> "$USAGE_TEST_CALLS"
 if [ -n "$USAGE_TEST_AGY_ANSWER" ]; then
   while IFS= read -r line || [ -n "$line" ]; do

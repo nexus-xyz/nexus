@@ -29,3 +29,27 @@ async fn waits_only_until_the_deadline_for_another_round() {
     drop(held);
     lock(dir.path(), deadline).await.expect("lock released");
 }
+
+#[cfg(unix)]
+#[test]
+fn cache_read_refuses_symlinks_and_fifos() {
+    let root = tempfile::tempdir().expect("cache folder");
+    let path = root.path().join(CACHE_FILE);
+    let other = root.path().join("other.json");
+    fs::write(
+        &other,
+        serde_json::to_vec(&Round::reserved()).expect("serialized cache"),
+    )
+    .expect("regular file");
+    std::os::unix::fs::symlink(&other, &path).expect("cache symlink");
+    assert!(read(root.path()).is_none());
+    fs::remove_file(&path).expect("remove the fixture symlink");
+    nix::unistd::mkfifo(&path, nix::sys::stat::Mode::S_IRUSR).expect("cache FIFO");
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || send.send(read(root.path()).is_none()).expect("cache result"));
+    assert!(
+        receive
+            .recv_timeout(Duration::from_secs(1))
+            .expect("FIFO read must not block")
+    );
+}

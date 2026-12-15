@@ -503,38 +503,38 @@ pub fn quota_group_of<'a>(groups: &'a [QuotaGroup], model: &str) -> Option<&'a Q
 /// (`gemini-3.8-flash`, `claude-opus-4-6-thinking`): the id starts with a name once both are reduced to letters and
 /// digits.
 pub fn names_model(names: &[String], model: &str) -> bool {
-    let reduce = |text: &str| -> String {
-        text.chars()
-            .filter(char::is_ascii_alphanumeric)
-            .map(|c| c.to_ascii_lowercase())
-            .collect()
-    };
-    let model = reduce(model);
+    let model = model_match_name(model);
     !model.is_empty()
         && names.iter().any(|name| {
-            let name = reduce(name);
+            let name = model_match_name(name);
             !name.is_empty() && model.starts_with(&name)
         })
+}
+
+/// Normalize a model name for quota-group prefix matching.
+pub fn model_match_name(text: &str) -> String {
+    text.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
 }
 
 /// The sign-in check's own browser launchers: no-op `xdg-open` and `open`, first on its `PATH`. Signed out, `agy`'s
 /// check starts a sign-in and runs `xdg-open` (found on `PATH`) with Google's sign-in page, display or not; a check that
 /// runs whenever a page opens must never do that. In the person's cache folder, not the temporary folder, which a
 /// sandboxed agent may not see. `None` where they can't be put in place: on Windows, or with no home folder.
-fn no_browser_dir(env: &dyn Fn(&str) -> Option<String>, cache: Option<&Path>) -> Option<PathBuf> {
+fn no_browser_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     if cfg!(windows) {
         return None;
     }
-    let cache = cache.map(Path::to_path_buf).or_else(|| {
-        env("XDG_CACHE_HOME")
-            .filter(|dir| !dir.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                env("HOME")
-                    .filter(|home| !home.is_empty())
-                    .map(|home| Path::new(&home).join(".cache"))
-            })
-    })?;
+    let cache = env("XDG_CACHE_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            env("HOME")
+                .filter(|home| !home.is_empty())
+                .map(|home| Path::new(&home).join(".cache"))
+        })?;
     let dir = cache.join("nexus").join("no-browser");
     std::fs::create_dir_all(&dir).ok()?;
     const SCRIPT: &str =
@@ -589,13 +589,43 @@ enum StatusSkip {
     BrowserSetup,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BrowserPolicy {
+    CachedLaunchers,
+    NoLookup,
+}
+
+/// Standalone agy runs with browser lookup disabled, including during version discovery.
+fn block_browser_lookup(bin: &Path, env: &mut HashMap<String, String>) -> Result<(), StatusSkip> {
+    if !cfg!(unix) || !bin.is_absolute() {
+        return Err(StatusSkip::BrowserSetup);
+    }
+    let no_op = ["/usr/bin/false", "/bin/false"]
+        .into_iter()
+        .find(|path| is_executable(Path::new(path)))
+        .ok_or(StatusSkip::BrowserSetup)?;
+    env.insert("PATH".into(), "/dev/null".into());
+    env.insert("BROWSER".into(), no_op.into());
+    for name in [
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XDG_CURRENT_DESKTOP",
+        "DESKTOP_SESSION",
+        "BASH_ENV",
+        "ENV",
+    ] {
+        env.remove(name);
+    }
+    Ok(())
+}
+
 /// Build the sign-in check with its version and browser requirements.
 fn status_command(
     entry: &AgentEntry,
     version: Option<&str>,
     path: &str,
     env: &dyn Fn(&str) -> Option<String>,
-    browser_cache: Option<&Path>,
+    browser: BrowserPolicy,
     build: impl FnOnce(&[&str]) -> Command,
 ) -> Result<Command, StatusSkip> {
     let args = entry.sign_in.status_args.ok_or(StatusSkip::NoCheck)?;
@@ -608,8 +638,8 @@ fn status_command(
         }
     }
     let mut command = build(args);
-    if entry.sign_in.status_sign_in_prompt.is_some() {
-        without_browser_in(&mut command, path, env, browser_cache).ok_or(StatusSkip::BrowserSetup)?;
+    if entry.sign_in.status_sign_in_prompt.is_some() && browser == BrowserPolicy::CachedLaunchers {
+        without_browser(&mut command, path, env).ok_or(StatusSkip::BrowserSetup)?;
     }
     Ok(command)
 }
@@ -619,16 +649,7 @@ fn status_command(
 /// D-Bus session stays: agy reads its sign-in from the system keyring over it. `None` where the launchers can't be
 /// put in place.
 fn without_browser(command: &mut Command, path: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<()> {
-    without_browser_in(command, path, env, None)
-}
-
-fn without_browser_in(
-    command: &mut Command,
-    path: &str,
-    env: &dyn Fn(&str) -> Option<String>,
-    browser_cache: Option<&Path>,
-) -> Option<()> {
-    let dir = no_browser_dir(env, browser_cache)?;
+    let dir = no_browser_dir(env)?;
     let folders = std::env::split_paths(path).filter(|folder| !folder.as_os_str().is_empty());
     let joined = std::env::join_paths(std::iter::once(dir.clone()).chain(folders))
         .map(|joined| joined.to_string_lossy().into_owned())
@@ -691,9 +712,14 @@ fn detect_in_mode(agent: Agent, dirs: &[PathBuf], env: &dyn Fn(&str) -> Option<S
     let home = env("HOME").or_else(|| env("USERPROFILE"));
     let (login, plan) = match settled_login_in(agent, home.as_deref(), env) {
         Some(login) => (Some(login), None),
-        None => match status_command(entry, version.as_deref(), &path, env, None, |args| {
-            agent_command(&bin, args, &path, env, agent)
-        }) {
+        None => match status_command(
+            entry,
+            version.as_deref(),
+            &path,
+            env,
+            BrowserPolicy::CachedLaunchers,
+            |args| agent_command(&bin, args, &path, env, agent),
+        ) {
             Err(_) => (None, None),
             Ok(command) => {
                 let output = run_status(agent, command);
@@ -755,7 +781,7 @@ fn checked_login(agent: Agent, output: Option<&StatusOutput>) -> (Login, Option<
 type StatusOutput = (Option<i32>, String, String);
 
 fn status_output(agent: Agent, bin: &Path, env: &HashMap<String, String>, cwd: &Path) -> Option<Option<StatusOutput>> {
-    status_output_with_skip(agent, bin, env, cwd, None).ok()
+    status_output_with_skip(agent, bin, env, cwd, BrowserPolicy::CachedLaunchers).ok()
 }
 
 /// What `entry`'s sign-in check at `bin` printed, run without what would bill elsewhere; the inner `None` when it did
@@ -765,13 +791,16 @@ fn status_output_with_skip(
     bin: &Path,
     env: &HashMap<String, String>,
     cwd: &Path,
-    browser_cache: Option<&Path>,
+    browser: BrowserPolicy,
 ) -> Result<Option<StatusOutput>, StatusSkip> {
     let entry = agent.entry();
     entry.sign_in.status_args.ok_or(StatusSkip::NoCheck)?;
     let mut clean = env.clone();
     for name in entry.billing.plan_overrides {
         clean.remove(*name);
+    }
+    if browser == BrowserPolicy::NoLookup {
+        block_browser_lookup(bin, &mut clean)?;
     }
     // Asked only when the check needs a version.
     let version = entry
@@ -786,7 +815,7 @@ fn status_output_with_skip(
         .cloned()
         .unwrap_or_default();
     let lookup = |name: &str| clean.get(name).cloned();
-    let command = status_command(entry, version.as_deref(), &path, &lookup, browser_cache, |args| {
+    let command = status_command(entry, version.as_deref(), &path, &lookup, browser, |args| {
         command_with(bin, args, &clean, cwd)
     })?;
     Ok(run_status(agent, command))
@@ -811,25 +840,32 @@ pub fn antigravity_usage_with_skip(
     env: &HashMap<String, String>,
     cwd: &Path,
 ) -> Result<(Login, Vec<QuotaGroup>), AntigravityUsageSkip> {
-    antigravity_usage_with_browser_cache(bin, env, cwd, None)
+    antigravity_usage_with_policy(bin, env, cwd, BrowserPolicy::CachedLaunchers)
 }
 
-/// Read agy quota with browser-blocking launchers under the given cache folder.
-pub fn antigravity_usage_with_browser_cache(
+/// Read quota with browser lookup disabled and no launcher files. Wrappers that require PATH can fail.
+pub fn antigravity_usage_without_lookup(
     bin: &Path,
     env: &HashMap<String, String>,
     cwd: &Path,
-    browser_cache: Option<&Path>,
+) -> Result<(Login, Vec<QuotaGroup>), AntigravityUsageSkip> {
+    antigravity_usage_with_policy(bin, env, cwd, BrowserPolicy::NoLookup)
+}
+
+fn antigravity_usage_with_policy(
+    bin: &Path,
+    env: &HashMap<String, String>,
+    cwd: &Path,
+    browser: BrowserPolicy,
 ) -> Result<(Login, Vec<QuotaGroup>), AntigravityUsageSkip> {
     let home = env.get("HOME").or_else(|| env.get("USERPROFILE"));
     if let Some(login) = settled_login(Agent::Antigravity, home.map(String::as_str)) {
         return Ok((login, Vec::new()));
     }
-    let output =
-        status_output_with_skip(Agent::Antigravity, bin, env, cwd, browser_cache).map_err(|skip| match skip {
-            StatusSkip::OlderBuild => AntigravityUsageSkip::OlderBuild,
-            StatusSkip::NoCheck | StatusSkip::UnknownVersion | StatusSkip::BrowserSetup => AntigravityUsageSkip::Failed,
-        })?;
+    let output = status_output_with_skip(Agent::Antigravity, bin, env, cwd, browser).map_err(|skip| match skip {
+        StatusSkip::OlderBuild => AntigravityUsageSkip::OlderBuild,
+        StatusSkip::NoCheck | StatusSkip::UnknownVersion | StatusSkip::BrowserSetup => AntigravityUsageSkip::Failed,
+    })?;
     let (login, _) = read_check(Agent::Antigravity, output.as_ref());
     let groups = output
         .as_ref()

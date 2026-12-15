@@ -25,5 +25,9 @@ else
   case "${CLAUDE_CONFIG_DIR-}" in
     */a_123|*/linked-profile) used=90 ;;
   esac
-  printf '{"type":"control_response","response":{"request_id":"usage","response":{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":%s,"resets_at":"2099-01-02T03:04:05Z"}}}}}\n' "$used"
+  scopes=
+  if [ -n "$USAGE_TEST_CLAUDE_SCOPES" ]; then
+    scopes=',"limits":[{"kind":"weekly_scoped","percent":95,"scope":{"model":{"display_name":"Fable"}}},{"kind":"weekly_scoped","percent":99,"scope":{"model":{"display_name":"project-test-placeholder"}}}]'
+  fi
+  printf '{"type":"control_response","response":{"request_id":"usage","response":{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":%s,"resets_at":"2099-01-02T03:04:05Z"}%s}}}}\n' "$used" "$scopes"
 fi

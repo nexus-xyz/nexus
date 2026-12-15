@@ -293,7 +293,7 @@ impl Harness for Claude {
         true
     }
 
-    fn read_plan(&self, probe: PlanProbe, depth: PlanDepth<'_>) -> Option<PlanFuture> {
+    fn read_plan(&self, probe: PlanProbe, depth: PlanDepth) -> Option<PlanFuture> {
         match depth {
             PlanDepth::Limits | PlanDepth::CachedOnly => Some(Box::pin(plans::claude(
                 probe.program,
@@ -301,7 +301,7 @@ impl Harness for Claude {
                 probe.account,
                 probe.dir,
             ))),
-            PlanDepth::Report { .. } => Some(Box::pin(plans::claude_with_tier(
+            PlanDepth::Report => Some(Box::pin(plans::claude_with_tier(
                 probe.program,
                 probe.env,
                 probe.account,

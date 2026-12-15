@@ -511,13 +511,13 @@ impl Harness for Antigravity {
         false
     }
 
-    fn read_plan(&self, probe: PlanProbe, depth: PlanDepth<'_>) -> Option<PlanFuture> {
+    fn read_plan(&self, probe: PlanProbe, depth: PlanDepth) -> Option<PlanFuture> {
         match depth {
             PlanDepth::Limits | PlanDepth::CachedOnly => Some(Box::pin(plans::antigravity(probe.program, probe.env))),
-            PlanDepth::Report { browser_cache } => Some(Box::pin(plans::antigravity_with_browser_cache(
+            PlanDepth::Report => Some(Box::pin(plans::antigravity_with_tier(
                 probe.program,
                 probe.env,
-                Some(browser_cache.to_path_buf()),
+                plans::TierUpdate::Skip,
             ))),
             PlanDepth::TierOnly => None,
         }

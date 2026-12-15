@@ -310,14 +310,14 @@ impl Harness for Grok {
         true
     }
 
-    fn read_plan(&self, probe: PlanProbe, depth: PlanDepth<'_>) -> Option<PlanFuture> {
+    fn read_plan(&self, probe: PlanProbe, depth: PlanDepth) -> Option<PlanFuture> {
         #[cfg(feature = "grok")]
         match depth {
             PlanDepth::Limits => Some(Box::pin(crate::plans::grok::read_live(
                 probe,
                 crate::plans::TierUpdate::Remember,
             ))),
-            PlanDepth::Report { .. } => Some(Box::pin(crate::plans::grok::read_live(
+            PlanDepth::Report => Some(Box::pin(crate::plans::grok::read_live(
                 probe,
                 crate::plans::TierUpdate::Skip,
             ))),

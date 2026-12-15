@@ -1096,6 +1096,7 @@ pub fn help_groups() -> Vec<HelpGroup> {
                 "agents setup <agent>",
                 "How to run an agent through Gateway, from its recipe: the limits first, then each step",
             ),
+            ("usage [agent] [--model M]", "Show quota for local agent subscriptions"),
             ("memory <command>", "Manage local shared memory for coding agents"),
             (
                 "recordings [list|show|path|frames]",
@@ -3138,7 +3139,7 @@ pub fn command_catalog(version: &str) -> Value {
     commands.push(command(lit(
         crate::usage::COMMAND,
         crate::usage::SYNOPSIS,
-        "Show quota for local agent subscriptions. This command works without a Nexus sign-in.",
+        "Show quota for local agent subscriptions without a Nexus sign-in. Antigravity needs a launcher that runs without PATH lookup.",
         &["nexus usage", "nexus usage agy --model 'Gemini 4 Neon' --json"],
     )));
     commands.push(command(Literal {

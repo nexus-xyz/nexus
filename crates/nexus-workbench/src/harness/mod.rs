@@ -84,13 +84,13 @@ pub struct PlanProbe {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum PlanDepth<'a> {
+pub enum PlanDepth {
     /// The login and its usage limits, as Settings displays them.
     Limits,
     /// Use the agent's cached reading if it normally starts an on-demand check.
     CachedOnly,
     /// Read limits for a standalone report, with no tier update.
-    Report { browser_cache: &'a std::path::Path },
+    Report,
     /// The plan tier, as the CLI sends it on a session open.
     TierOnly,
 }
@@ -346,7 +346,7 @@ pub trait Harness: Sync {
     /// Whether a local session can select this agent's subscription directly.
     fn offers_local_plan(&self) -> bool;
     /// A plan probe, if the agent supports this depth. The probe starts when polled on a Tokio runtime.
-    fn read_plan(&self, probe: PlanProbe, depth: PlanDepth<'_>) -> Option<PlanFuture>;
+    fn read_plan(&self, probe: PlanProbe, depth: PlanDepth) -> Option<PlanFuture>;
     /// The contract tier for a normalized plan name, if the agent reports tiers.
     fn plan_tier(&self, name: &str) -> Option<&'static str>;
     /// What the running agent's account or plan observation says about its last known tier.

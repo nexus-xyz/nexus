@@ -216,9 +216,9 @@ impl Harness for Codex {
         true
     }
 
-    fn read_plan(&self, probe: PlanProbe, depth: PlanDepth<'_>) -> Option<PlanFuture> {
+    fn read_plan(&self, probe: PlanProbe, depth: PlanDepth) -> Option<PlanFuture> {
         let tier = match depth {
-            PlanDepth::Report { .. } => plans::TierUpdate::Skip,
+            PlanDepth::Report => plans::TierUpdate::Skip,
             _ => plans::TierUpdate::Remember,
         };
         Some(Box::pin(plans::codex_with_tier(

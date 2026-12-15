@@ -33,9 +33,9 @@ pub(crate) fn command(words: &[String], args: &Args, json: bool, ctx: &Context) 
         })
         .transpose()?;
 
-    let path = |name: &str| ctx.var(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    let path = |name: &str| ctx.var(name).map(PathBuf::from).filter(|path| path.is_absolute());
     let home = path("HOME").or_else(|| path("USERPROFILE"));
-    let data = accounts::desktop_data_dir(home.as_deref(), &path).filter(|dir| dir.is_absolute());
+    let data = accounts::desktop_data_dir(home.as_deref(), &path);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -64,7 +64,6 @@ fn print(report: &UsageReport, ctx: &Context) {
         "Checked {} UTC",
         report.checked_at.format("%Y-%m-%d %H:%M:%S")
     ));
-    let mut notes = Vec::new();
     for row in &report.agents {
         let plan = row.plan.map(|plan| format!(" · {plan}")).unwrap_or_default();
         let left = row
@@ -93,13 +92,11 @@ fn print(report: &UsageReport, ctx: &Context) {
         if let Some(resets) = row.resets_available {
             ctx.io.out(&format!("  Banked resets available · {resets}"));
         }
-        if let Some(note) = &row.note
-            && !notes.contains(&note)
-        {
-            notes.push(note);
+        if let Some(note) = report.login_note(row) {
+            ctx.io.out(&format!("  {note}"));
         }
     }
-    for note in notes {
+    for note in report.shared_notes() {
         ctx.io.out(note);
     }
 }

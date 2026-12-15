@@ -7,10 +7,13 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
-use super::report::{public_label, public_tier};
+use super::cached_limit::CachedLimit;
+use super::model_scope::Scope;
+use super::report::public_tier;
 use super::{PlanLogin, REPORT_COOLDOWN};
 use crate::event::SessionAgent;
-use crate::plans::{Limit, NoReading, PlanSource, PlanUsage, Resets};
+use crate::plans::{NoReading, PlanSource, PlanUsage, Resets};
+use nexus_client::local_agents::model_match_name;
 
 const MAX_BYTES: u64 = 256 * 1024;
 const CACHE_FILE: &str = "round-v1.json";
@@ -45,7 +48,7 @@ impl Round {
     }
 
     pub fn checked_at(&self) -> Option<DateTime<Utc>> {
-        self.checked_at.unwrap_or(self.started_at).time()
+        self.checked_at.and_then(Stamp::time)
     }
 
     fn fresh(&self, now: DateTime<Utc>) -> bool {
@@ -74,7 +77,7 @@ impl Stamp {
 pub(super) fn read(dir: &Path) -> Option<Round> {
     let path = dir.join(CACHE_FILE);
     let mut bytes = Vec::new();
-    File::open(path)
+    open_regular(&path, OpenOptions::new().read(true))
         .ok()?
         .take(MAX_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -121,7 +124,7 @@ pub(super) async fn lock(dir: &Path, deadline: Instant) -> io::Result<File> {
     }
 }
 
-fn open_regular(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
+pub(super) fn open_regular(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
     match fs::symlink_metadata(path) {
         Ok(meta) if !meta.is_file() => return Err(io::ErrorKind::InvalidData.into()),
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
@@ -133,9 +136,24 @@ fn open_regular(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
         use std::os::unix::fs::OpenOptionsExt as _;
         options.custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK).bits());
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
     let file = options.open(path)?;
-    if !file.metadata()?.is_file() {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
         return Err(io::ErrorKind::InvalidData.into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
     }
     Ok(file)
 }
@@ -149,7 +167,7 @@ pub(super) struct Reading {
     profile_key: [u8; 32],
     plan: Option<String>,
     signed_in: bool,
-    limits: Vec<Limit>,
+    limits: Vec<CachedLimit>,
     resets: Option<Resets>,
     no_reading: Option<NoReading>,
     google_cloud: bool,
@@ -161,13 +179,25 @@ pub(super) struct Reading {
 impl Reading {
     pub fn new(plan: PlanUsage, login: &PlanLogin, profile_key: [u8; 32]) -> Self {
         let public_plan = public_tier(&plan).map(str::to_owned);
+        let mut names: Vec<_> = plan
+            .limits
+            .iter()
+            .flat_map(|limit| &limit.models)
+            .map(|name| model_match_name(name))
+            .collect();
+        names.sort_unstable();
+        names.dedup();
         Self {
             agent: login.0,
             account: login.1.clone(),
             profile_key,
             plan: public_plan,
             signed_in: plan.signed_in,
-            limits: plan.limits.into_iter().filter_map(public_limit).collect(),
+            limits: plan
+                .limits
+                .into_iter()
+                .filter_map(|limit| CachedLimit::capture(login.0, limit, &names))
+                .collect(),
             resets: plan.resets,
             no_reading: plan
                 .no_reading
@@ -183,17 +213,27 @@ impl Reading {
         (self.agent, self.account.clone())
     }
 
-    pub fn for_profile(self, profile_key: &[u8; 32]) -> Option<PlanUsage> {
-        (profile_key == &self.profile_key).then(|| self.into_plan())
+    pub fn for_profile(self, profile_key: Option<&[u8; 32]>) -> (PlanUsage, Vec<Scope>) {
+        if profile_key == Some(&self.profile_key) {
+            self.into_plan()
+        } else {
+            (PlanUsage::signed_out(self.agent, self.account), vec![])
+        }
     }
 
-    fn into_plan(self) -> PlanUsage {
-        PlanUsage {
+    fn into_plan(self) -> (PlanUsage, Vec<Scope>) {
+        let (limits, scopes) = self
+            .limits
+            .into_iter()
+            .enumerate()
+            .map(|(index, limit)| limit.into_limit(index))
+            .unzip();
+        let plan = PlanUsage {
             agent: self.agent,
             account: self.account,
             plan: self.plan,
             signed_in: self.signed_in,
-            limits: self.limits,
+            limits,
             resets: self.resets,
             no_reading: self.no_reading,
             google_cloud: self.google_cloud,
@@ -201,25 +241,9 @@ impl Reading {
             source: self.source,
             fetched_at: self.fetched_at,
             ..PlanUsage::signed_out(self.agent, None)
-        }
+        };
+        (plan, scopes)
     }
-}
-
-fn public_limit(mut limit: Limit) -> Option<Limit> {
-    // Do not turn a private model name into a quota that applies to the whole plan.
-    let scoped = !limit.models.is_empty();
-    limit.models.retain(|model| public_label(model).is_some());
-    if scoped && limit.models.is_empty() {
-        return None;
-    }
-    if public_label(&limit.label).is_none() {
-        // An unrecognized model-specific Claude window must stay scoped.
-        if !scoped && limit.label.starts_with("Weekly · ") {
-            return None;
-        }
-        limit.label = "Limit".into();
-    }
-    limit.used_percent.is_finite().then_some(limit)
 }
 
 #[cfg(test)]

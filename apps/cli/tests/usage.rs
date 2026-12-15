@@ -383,3 +383,6 @@ fn dangling_lock_link_cannot_create_a_file_outside_the_cache() {
     assert!(!target.exists());
     assert_private(&report.to_string(), &f.root);
 }
+
+#[path = "usage/review.rs"]
+mod review;
