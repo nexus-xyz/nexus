@@ -300,10 +300,10 @@ def unmount_portal(profile):
     if not tool:
         return
     for name in FUSE_FOLDERS:
-        folder = profile.path("run", name)
-        if os.path.lexists(folder):
-            subprocess.run([tool, "-u", "-z", folder], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           check=False)
+        # No exists check: a dead FUSE mount fails `lstat` (ENOTCONN), so it looks absent. fusermount refuses quietly
+        # where nothing is mounted.
+        subprocess.run([tool, "-u", "-z", profile.path("run", name)], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, check=False)
 
 
 def existing(name):

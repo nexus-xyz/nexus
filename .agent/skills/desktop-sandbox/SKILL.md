@@ -103,7 +103,9 @@ A Nexus cloud machine has no desktop and no Nexus sign-in for the app. This is h
 2. Build a debug app: `cargo build --locked -p nexus-desktop-gpui`. Only debug builds have the driver.
 3. Start it signed out, with the local workspace offered:
    `nexus-sandbox up ui --screen xvfb --no-sign-in --app target/debug/nexus-desktop-gpui --env NEXUS_BYO_PROVIDERS=1`.
-4. Find "Continue without an account" in `nexus-sandbox tree ui`, then `click` its bounds' center.
+   Signed out, `up` returns at the app's first frame.
+4. Take a `shot`, then `click` "Continue without an account". `tree` names the buttons but gives no bounds, so take
+   the point from the shot. Subtract the window's top-left corner: the window does not fill the screen.
 5. Go to the view with `action`, `keys` and `click`, then `nexus-sandbox shot ui .nexus/artifacts/view.png`.
    Open the PNG and look at it before you claim a result.
 6. `nexus-sandbox down ui --purge`.
