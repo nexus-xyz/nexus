@@ -843,7 +843,7 @@ impl CodeRunner {
             })
         };
         if loops.secret_files == crate::secret_request::local_files() {
-            nexus_desktop_services::agent_sandbox::remove_old_secret_files();
+            nexus_desktop_services::agent_sandbox::remove_old_secret_files(&data);
         }
         let secrets = GpuiSecrets::new(
             workbench.clone(),

@@ -52,7 +52,8 @@ pub fn secrets_dir() -> PathBuf {
 static SERVICE_DATA: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn service_secrets(data: &Path) -> PathBuf {
-    SERVICE_DATA.get_or_init(|| data.to_owned());
+    let data = SERVICE_DATA.get_or_init(|| data.to_owned());
+    remove_old_secret_files(data);
     owned_secrets_dir()
 }
 
@@ -69,7 +70,11 @@ pub fn owned_secrets_dir() -> PathBuf {
 }
 
 /// Deletes the requested secrets that earlier builds kept in the app's cache folder.
-pub fn remove_old_secret_files() {
+pub fn remove_old_secret_files(data: &Path) {
+    // Only the default store owns the unscoped cache from earlier builds.
+    if crate::paths::data_dir().as_deref() != Some(data) {
+        return;
+    }
     let app_cache = crate::paths::cache_dir();
     let old = app_cache.join(FOLDER);
     if old == secrets_dir() {

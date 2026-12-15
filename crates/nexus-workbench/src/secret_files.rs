@@ -231,6 +231,13 @@ mod tests {
         clear_files(&b);
         assert!(next.is_file());
         assert!(!second.exists());
+        // A legacy window connects to the local service on Unix and sweeps the unscoped root.
+        #[cfg(unix)]
+        {
+            clear_files(&root);
+            assert!(!legacy.exists());
+            assert!(next.is_file());
+        }
     }
 
     #[cfg(unix)]

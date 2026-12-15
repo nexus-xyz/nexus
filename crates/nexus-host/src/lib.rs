@@ -190,22 +190,33 @@ async fn beat_once(host: &HeadlessHost, server: &Server, sources: &cloud::Source
     cloud::beat(server, sources).await;
 }
 
-fn configure_secret_files(
+// Select the locked store before workbench recovery can launch an agent, even without an app socket.
+fn secret_file_location(
     mode: &Mode,
     data: &std::path::Path,
+    desktop: impl FnOnce(&std::path::Path) -> Option<std::path::PathBuf>,
+) -> app_relay::FileLocation {
+    match mode {
+        Mode::Local(_) => {
+            let folder = desktop(data);
+            let sandboxed = folder.is_some() && nexus_desktop_core::agent_sandbox::enabled();
+            let base = folder.unwrap_or_else(|| data.join("service-secret-files"));
+            nexus_workbench::secret_files::clear_files(&base);
+            app_relay::FileLocation::Desktop { base, sandboxed }
+        }
+        Mode::Server => app_relay::FileLocation::Server(data.join("secret-files")),
+    }
+}
+
+fn configure_secret_files(
+    location: app_relay::FileLocation,
     relay: Option<&app_relay::AppRelay>,
     features: &mut Vec<String>,
 ) {
     let Some(relay) = relay else { return };
-    // Older windows clear their cache at startup. Service files belong to the locked store.
-    let location = match mode {
-        Mode::Local(_) => {
-            features.push(nexus_workbench::secret_files::SERVICE_FEATURE.into());
-            let base = local::desktop_secrets(data).unwrap_or_else(|| data.join("service-secret-files"));
-            app_relay::FileLocation::Desktop(base)
-        }
-        Mode::Server => app_relay::FileLocation::Server(data.join("secret-files")),
-    };
+    if matches!(location, app_relay::FileLocation::Desktop { .. }) {
+        features.push(nexus_workbench::secret_files::SERVICE_FEATURE.into());
+    }
     relay.write_secrets_in(location);
 }
 
@@ -224,6 +235,7 @@ pub async fn serve_as(
     paths.create()?;
     let _lock = Lock::take(&paths.lock())?;
     let _ownership = nexus_workbench::owner::StoreOwner::take(&paths.dir)?;
+    let secret_location = secret_file_location(&mode, &paths.dir, local::desktop_secrets);
     // End what the agent runs of a host that crashed, or was killed, left running. Runs of a host that still runs stay.
     nexus_workbench::run_mark::end_orphaned_runs_in_background();
     let token = files::token(&paths.token())?;
@@ -435,7 +447,7 @@ pub async fn serve_as(
         }
         None => None,
     };
-    configure_secret_files(&mode, &paths.dir, relay.as_deref(), &mut features);
+    configure_secret_files(secret_location, relay.as_deref(), &mut features);
     let server = Arc::new(Server {
         api,
         hub: hub.clone(),

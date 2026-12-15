@@ -61,6 +61,52 @@ fn nexus_s_own_agent_and_a_switch_left_off_start_as_before() {
 
 #[cfg(unix)]
 #[test]
+fn desktop_service_secrets_follow_the_locked_store_and_only_migrate_the_default_cache() {
+    use nexus_workbench::secret_files;
+
+    // Each service process selects its store once. Give each case its own home and launch hook.
+    const STORE: &str = "NEXUS_TEST_SECRET_STORE";
+    const NAME: &str =
+        "agent_sandbox::tests::desktop_service_secrets_follow_the_locked_store_and_only_migrate_the_default_cache";
+    let Ok(case) = std::env::var(STORE) else {
+        for case in ["default", "custom"] {
+            let temp = tempfile::tempdir().expect("isolated home");
+            let done = nexus_workbench::process::command(std::env::current_exe().expect("test binary"))
+                .args(["--exact", NAME])
+                .env(STORE, case)
+                .env("HOME", temp.path())
+                .status()
+                .expect("run service fixture");
+            assert!(done.success(), "{case} store");
+            assert!(temp.path().join("checked").exists(), "service fixture ran");
+        }
+        return;
+    };
+    let home = home().expect("fixture home");
+    assert!(home.starts_with(std::env::temp_dir()));
+    let default = crate::paths::data_dir().expect("default store");
+    let data = if case == "default" {
+        default.clone()
+    } else {
+        home.join("custom")
+    };
+    let old = secret_files::write(&crate::paths::cache_dir().join(FOLDER), "session", "legacy").expect("old cache");
+    let root = policy::secrets_base(&home);
+    let expected = secret_files::store_base(&root, &data);
+    let selected = service_secrets(&data);
+    assert_eq!(selected, expected);
+    assert_eq!(store_secrets(&root), selected);
+    assert_eq!(old.is_file(), data != default);
+    let file = secret_files::write(&selected, "session", "fixture").expect("service file");
+    assert_eq!(
+        file.parent(),
+        Some(secret_files::session_dir(&expected, "session").as_path())
+    );
+    std::fs::write(home.join("checked"), []).expect("fixture completed");
+}
+
+#[cfg(unix)]
+#[test]
 fn the_old_secrets_folder_goes_only_when_no_folder_on_its_way_is_a_link() {
     use std::os::unix::fs::symlink;
 

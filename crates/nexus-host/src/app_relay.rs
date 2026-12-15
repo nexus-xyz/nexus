@@ -93,7 +93,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 pub(crate) enum FileLocation {
-    Desktop(PathBuf),
+    Desktop { base: PathBuf, sandboxed: bool },
     Server(PathBuf),
 }
 
@@ -193,11 +193,8 @@ impl AppRelay {
     /// Initialize once after acquiring the session store.
     pub(crate) fn write_secrets_in(&self, base: FileLocation) {
         self.secret_files.get_or_init(|| {
-            match &base {
-                FileLocation::Desktop(path) => secret_files::clear_files(path),
-                FileLocation::Server(path) => {
-                    let _ = std::fs::remove_dir_all(path);
-                }
+            if let FileLocation::Server(path) = &base {
+                let _ = std::fs::remove_dir_all(path);
             }
             (base, tokio::runtime::Handle::current())
         });
@@ -324,6 +321,7 @@ impl AppRelay {
                 }
                 self.deliver(&thread, &run, reply)
             }
+            Ok(reply) if input["tools"] == SECRET_TOOLS => self.legacy_secret_reply(message, reply),
             Ok(reply) => reply,
             Err(_) => relayed(message, Err("it took too long".into())),
         }
@@ -332,6 +330,22 @@ impl AppRelay {
     /// Whether an app is connected now to take a window command.
     pub fn app_connected(&self) -> bool {
         self.hub.clients() > 0
+    }
+
+    // Older windows write their own file outside the service's store-specific sandbox mount.
+    fn legacy_secret_reply(&self, message: &Value, reply: Value) -> Value {
+        if reply["result"]["isError"] == false
+            && matches!(
+                self.secret_files.get(),
+                Some((FileLocation::Desktop { sandboxed: true, .. }, _))
+            )
+        {
+            return secret_error(
+                message,
+                "This Desktop version uses a file outside the service sandbox. Update Desktop to match the running service, then request the secret again.",
+            );
+        }
+        reply
     }
 
     /// Passes an agent's window command to the app ([`WINDOW_EVENT`]) and waits for the window's answer. The service's
@@ -368,7 +382,7 @@ impl AppRelay {
             return secret_error(&reply, "This Nexus host keeps no secret files.");
         };
         let result = match base {
-            FileLocation::Desktop(path) => self.written.provide(path, thread, run, &value),
+            FileLocation::Desktop { base, .. } => self.written.provide(base, thread, run, &value),
             FileLocation::Server(path) => self.written.provide_on_server(path, thread, run, &value),
         };
         let path = match result {
@@ -666,10 +680,18 @@ mod tests {
             app_program: Some("desktop".into()),
         });
         let mut features = vec![];
-        crate::configure_secret_files(&mode, data, None, &mut features);
+        let custom = data.join("custom-store");
+        let stale = secret_files::write(&custom, "session", "old").expect("stale file");
+        let location = crate::secret_file_location(&mode, data, |selected| {
+            assert_eq!(selected, data);
+            Some(custom.clone())
+        });
+        crate::configure_secret_files(location, None, &mut features);
+        assert!(!stale.exists());
         assert!(features.is_empty());
         let relay = AppRelay::bind(Hub::new(), signed_in("gw|acme", "me")).expect("bind relay");
-        crate::configure_secret_files(&mode, data, Some(&relay), &mut features);
+        let location = crate::secret_file_location(&mode, data, crate::local::desktop_secrets);
+        crate::configure_secret_files(location, Some(&relay), &mut features);
         assert_eq!(features, [secret_files::SERVICE_FEATURE]);
         let reply = json!({"id":1,secret_files::VALUE_FIELD:{"name":"test","value":"fixture"}});
         let result = relay.deliver("session", "run", reply);
@@ -686,6 +708,30 @@ mod tests {
         tokio::time::advance(Duration::from_secs(1)).await;
         tokio::task::yield_now().await;
         assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn legacy_secret_paths_stay_out_of_the_service_sandbox() {
+        let tmp = tempfile::tempdir().expect("test store");
+        let message = json!({"id": 4});
+        let success = json!({"id":4,"result":{"isError":false,"content":[{"type":"text","text":"legacy path"}]}});
+        let declined = json!({"id":4,"result":{"isError":true,"content":[{"type":"text","text":"declined"}]}});
+        for sandboxed in [false, true] {
+            let relay = AppRelay::bind(Hub::new(), signed_in("gw|acme", "me")).expect("bind relay");
+            relay.write_secrets_in(FileLocation::Desktop {
+                base: tmp.path().to_owned(),
+                sandboxed,
+            });
+            assert_eq!(relay.legacy_secret_reply(&message, declined.clone()), declined);
+            let result = relay.legacy_secret_reply(&message, success.clone());
+            if sandboxed {
+                assert_eq!(result["result"]["isError"], true);
+                assert!(result.to_string().contains("Update Desktop"));
+                assert!(!result.to_string().contains("legacy path"));
+            } else {
+                assert_eq!(result, success);
+            }
+        }
     }
 
     #[test]
