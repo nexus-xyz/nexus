@@ -134,7 +134,7 @@ impl Workspace {
     }
 
     /// The machine of session `id`, when it is a cloud session.
-    pub(super) fn cloud_machine_of(&self, id: &str) -> Option<String> {
+    pub(super) fn cloud_machine_id(&self, id: &str) -> Option<String> {
         let machine = self.session_by_id(id)?.machine.clone()?;
         self.machine_source.is_cloud(&machine).then_some(machine)
     }
@@ -142,7 +142,7 @@ impl Workspace {
     /// Reads the saved accounts again for session `id`'s menu, when it runs on a cloud machine. The answer comes as
     /// Settings › Cloud's does.
     pub(super) fn read_cloud_accounts(&self, id: &str, cx: &mut Context<Self>) {
-        let Some(cloud) = self.cloud_machine_of(id).and_then(|_| crate::cloud::get()) else {
+        let Some(cloud) = self.cloud_machine_id(id).and_then(|_| crate::cloud::get()) else {
             return;
         };
         let read = crate::code_run::runtime().spawn(async move { cloud.account().await });
@@ -161,7 +161,7 @@ impl Workspace {
         subscription: Option<&nexus_workbench::ForkSubscription>,
     ) -> Option<futures::future::BoxFuture<'static, Result<(), String>>> {
         let account = subscription?.account.clone()?;
-        Some(super::cloud_accounts::send(self.cloud_machine_of(id)?, account))
+        Some(super::cloud_accounts::send(self.cloud_machine_id(id)?, account))
     }
 
     /// Whether session `id` is being forked: its Fork waits, so a second click makes no second fork.

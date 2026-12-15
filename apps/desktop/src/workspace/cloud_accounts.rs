@@ -10,6 +10,7 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::overlay::OverlaySlot as _;
 use super::session_accounts::{Chip, chip_for, side_chip};
 use super::{SettingsSection, Workspace};
 use crate::cloud::CloudAccount;
@@ -111,7 +112,7 @@ pub(super) fn render_fork(
     palette: Palette,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
-    workspace.cloud_machine_of(id)?;
+    workspace.cloud_machine_id(id)?;
     let line = |text: &str| {
         h_flex()
             .flex_wrap()

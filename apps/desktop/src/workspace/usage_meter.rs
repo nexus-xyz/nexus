@@ -160,7 +160,7 @@ impl Workspace {
         let Some(id) = self.code_session().map(|session| session.id.clone()) else {
             return;
         };
-        let Some(machine) = self.cloud_machine_of(&id) else {
+        let Some(machine) = self.cloud_machine_id(&id) else {
             return;
         };
         let sent = cloud_accounts::send(machine, account.clone());
