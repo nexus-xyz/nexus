@@ -1136,16 +1136,14 @@ mod tests {
     /// reads Settings itself.
     #[tokio::test]
     async fn a_server_takes_the_apps_subsession_settings() {
-        let handed = |server: &Server| {
-            server.answer(
-                Request {
-                    id: 1,
-                    call: nexus_workbench::orchestra::handed_subsessions::SUBSESSIONS_CALL.into(),
-                    args: json!({"on": true, "watchNoticeLimit": 27, "limits": {"maxStarts": 2, "maxDepth": 3}}),
-                },
-                Peer::Relayed,
-            )
-        };
+        async fn handed(server: &Server) -> Reply {
+            let call = Request {
+                id: 1,
+                call: nexus_workbench::orchestra::handed_subsessions::SUBSESSIONS_CALL.into(),
+                args: json!({"on": true, "watchNoticeLimit": 27, "limits": {"maxStarts": 2, "maxDepth": 3}}),
+            };
+            server.answer(call, Peer::Relayed).await
+        }
         let mut server = local_service(false);
         assert!(
             matches!(handed(&server).await.answer, Answer::Error(_)),
