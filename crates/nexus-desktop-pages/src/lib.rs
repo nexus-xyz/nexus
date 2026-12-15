@@ -73,6 +73,9 @@ pub use agents::{CLAUDE_ROUTING, CODEX_ROUTING};
 mod api_explorer;
 mod audit;
 mod billing;
+/// Settings › Browse: the public catalog.
+mod catalog_browse;
+mod catalog_browse_view;
 mod cloud;
 mod co_author;
 mod connectors;
@@ -111,6 +114,8 @@ mod schedules;
 mod servers;
 mod shared_memory;
 pub mod skills;
+#[cfg(test)]
+mod skills_test_backend;
 pub mod subscriptions;
 mod subsessions;
 mod teams;
@@ -324,6 +329,7 @@ impl PageExt for PageId {
             PageId::Connectors | PageId::ConnectorRules => connectors::NATIVE,
             PageId::Mcp => mcp::NATIVE,
             PageId::Skills => skills::NATIVE,
+            PageId::Browse => catalog_browse::NATIVE,
             PageId::Instructions => instructions::NATIVE,
             PageId::ImportSetup => import_setup::NATIVE,
             PageId::Gateways => gateways::NATIVE,
@@ -415,6 +421,7 @@ impl PageExt for PageId {
                 |_, ctx, window, cx| skills::build(ctx, window, cx),
                 |_, _, cx| Some(skills::build_locked(cx)),
             ),
+            Self::Browse => Mixed(|_, device, account, window, cx| catalog_browse::build(device, account, window, cx)),
             Self::Instructions => Builder::account_with_locked(
                 |_, ctx, window, cx| instructions::build(ctx, window, cx),
                 |_, _, cx| Some(instructions::build_locked(cx)),
