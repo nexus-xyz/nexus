@@ -457,21 +457,30 @@ fn a_new_result_updates_an_open_launch_card(cx: &mut TestAppContext) {
         assert_eq!(TextSelection::selected_text(window, cx).trim(), "End of report.");
     });
 
-    // Scroll by the painted distance so the click lands inside the transcript, clear of its top edge.
+    // Scroll in the transcript gutter, away from the selection controls and the minimap.
     let heading = "subsession-card-head-t_tax";
     let viewport = list.viewport_bounds();
+    let gutter = point(viewport.left() + px(12.), viewport.center().y);
+    cx.simulate_mouse_move(gutter, None, Modifiers::none());
+    paint(cx);
     let before = cx
         .debug_bounds(heading)
         .expect("the header of the tall row was laid out");
     assert!(before.bottom() < viewport.top());
+    let scroll_before = list.logical_scroll_top();
     cx.simulate_event(ScrollEvent {
-        position: end,
+        position: gutter,
         delta: ScrollDelta::Pixels(point(px(0.), viewport.top() + px(120.) - before.top())),
         modifiers: Modifiers::none(),
         touch_phase: TouchPhase::Moved,
         source: ScrollSource::Pointer,
     });
     paint(cx);
+    assert_ne!(
+        list.logical_scroll_top(),
+        scroll_before,
+        "the transcript accepted the scroll"
+    );
     let header = cx.debug_bounds(heading).expect("the header returned after scrolling");
     assert!(
         header.top() >= viewport.top() + px(40.) && header.bottom() <= viewport.bottom(),
