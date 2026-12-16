@@ -115,7 +115,6 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
     use gpui_kit::http_client::{FakeHttpClient, Response};
-    use gpui_kit::prelude::*;
     use gpui_kit::{InteractiveElement, Modifiers, ParentElement, Render, Styled, TestAppContext, div, point, px};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
