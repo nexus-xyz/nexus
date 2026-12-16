@@ -3431,7 +3431,7 @@ async fn a_halted_session_refuses_a_nexus_notice_and_an_idle_one_takes_it() {
 /// the Claude Code extension in VS Code does.
 #[tokio::test]
 async fn a_message_queued_before_stop_runs_as_the_next_turn() {
-    let s = setup("stop-keeps-queued");
+    let s = setup_with_interrupt_grace("stop-keeps-queued", QUEUE_INTERRUPT_GRACE);
     let (id, seqs) = busy_with_queue(&s, &["go on then"]).await;
     s.workbench.interrupt(&id).expect("interrupt");
     let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 2).await;
@@ -3454,7 +3454,7 @@ async fn a_message_queued_before_stop_runs_as_the_next_turn() {
 /// interrupted, and the agent keeps the conversation.
 #[tokio::test]
 async fn stop_pressed_twice_stops_the_queued_turn_too() {
-    let s = setup("stop-twice");
+    let s = setup_with_interrupt_grace("stop-twice", QUEUE_INTERRUPT_GRACE);
     let (id, seqs) = busy_with_queue(&s, &["slow second"]).await;
     s.workbench.interrupt(&id).expect("first interrupt");
     // The agent has read the queued message: its turn is under way.
@@ -3748,10 +3748,6 @@ async fn a_paused_queue_sends_a_message_sent_now_and_holds_again_after_it() {
 async fn interrupt_escalation_leaves_queued_messages_unread() {
     let s = setup_with_interrupt_grace("queue-escalation", Duration::ZERO);
     let (id, seqs) = start_with_queue(&s, "slow deaf", &["first recall", "second recall"]).await;
-    s.workbench
-        .queue_hold(&id, seqs[0], true)
-        .expect("hold the first message");
-
     // The stand-in ignores Interrupt and returns a result when escalation closes stdin.
     s.workbench.interrupt(&id).expect("interrupt the running turn");
     until_stopped(&s.workbench, &id).await;
@@ -3777,6 +3773,8 @@ async fn interrupt_escalation_leaves_queued_messages_unread() {
         notices(&events),
         ["The agent stopped before it read your last 2 messages. Send them again to continue."]
     );
+    assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Interrupted);
+    assert!(s.workbench.halt(&id).expect("halt").is_some());
     assert_turns_nest(&events);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
@@ -3798,6 +3796,38 @@ async fn quitting_with_a_paused_queue_leaves_its_message_unread() {
     assert!(!s.workbench.is_live(&id));
     let events = s.workbench.events(&id, 0).expect("events");
     assert_eq!(turn_ends(&events), [TurnStatus::Completed]);
+    assert!(!events.iter().any(|e| e.event == WbEvent::Read { seq: seqs[0] }));
+    assert_eq!(
+        notices(&events),
+        ["The agent stopped before it read your last message. Send it again to continue."]
+    );
+    assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Idle);
+    assert_turns_nest(&events);
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn quitting_before_a_checkpoint_releases_its_message_counts_it_unread() {
+    let s = setup("queue-checkpoint-quit");
+    let (hold, holding) = hold_checkpoints(&s);
+    let (id, seqs) = start_with_queue(&s, "relay", &["first recall"]).await;
+    std::fs::write(&hold, "").expect("hold the checkpoint");
+    finish_relay_turn(&s);
+    wait_for(&s.workbench, &id, |events| {
+        holding.exists()
+            && events
+                .iter()
+                .filter(|e| matches!(e.event, WbEvent::TurnStart { .. }))
+                .count()
+                == 2
+    })
+    .await;
+
+    s.workbench.shutdown().await;
+    std::fs::remove_file(&hold).expect("release the checkpoint");
+    assert!(!s.workbench.is_live(&id));
+    let events = s.workbench.events(&id, 0).expect("events");
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed, TurnStatus::Interrupted]);
     assert!(!events.iter().any(|e| e.event == WbEvent::Read { seq: seqs[0] }));
     assert_eq!(
         notices(&events),
@@ -4040,7 +4070,7 @@ fn hold_interrupted_turn(host: &TestHost) -> (HeldEmit, tokio::sync::oneshot::Re
 /// one now. It must still reach the agent after the first, which left the queue before it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn send_now_as_a_turn_ends_does_not_overtake_the_message_already_on_its_way() {
-    let s = setup("queue-steer-turn-end");
+    let s = setup_with_interrupt_grace("queue-steer-turn-end", QUEUE_INTERRUPT_GRACE);
     let (id, seqs) = busy_with_queue(&s, &["first recall", "second recall"]).await;
     let (held, arrived) = hold_interrupted_turn(&s.host);
     s.workbench.interrupt(&id).unwrap_or_else(|e| panic!("{e}"));
@@ -5979,6 +6009,7 @@ fn assert_turns_nest(events: &[StoredEvent]) {
             _ => {}
         }
     }
+    assert_eq!(open, None, "the final turn did not end: {events:#?}");
 }
 
 fn is_user(e: &StoredEvent, text: &str) -> bool {

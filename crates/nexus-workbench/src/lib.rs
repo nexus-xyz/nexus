@@ -910,6 +910,14 @@ struct Turn {
 }
 
 impl LiveState {
+    fn has_open_turn(&self) -> bool {
+        !self.paused && self.turns.front().is_some_and(|turn| turn.held.is_none())
+    }
+
+    fn can_send_input(&self) -> bool {
+        !self.reaped && !self.done && self.stop.is_none()
+    }
+
     fn has_active_work(&self) -> bool {
         !self.initialized
             || !self.turns.is_empty()
@@ -958,7 +966,7 @@ fn live_status(state: &LiveState) -> Option<ThreadStatus> {
         Some(ThreadStatus::Starting)
     } else if !state.pending.is_empty() {
         Some(ThreadStatus::Approval)
-    } else if !state.turns.is_empty() && !state.paused {
+    } else if state.has_open_turn() {
         Some(ThreadStatus::Running)
     } else {
         Some(ThreadStatus::Idle)
@@ -5160,7 +5168,7 @@ impl Workbench {
             if let Some(seq) = linked_seq {
                 return state.linked_steer_current(seq) && self.message_refusal(thread_id).is_none();
             }
-            if state.done || state.stop.is_some() {
+            if !state.can_send_input() {
                 return false;
             }
             let armed = state.interrupt_after_release.is_some();
@@ -5498,14 +5506,14 @@ impl Workbench {
     /// Sends the messages lined up for the agent (`LiveState::unsent`), in order. Each waits for the last turn's
     /// checkpoint, so a turn's first edits stay out of the turn before's diff: while one is being written, a task
     /// waits for it and sends the rest. A run that ended or began stopping meanwhile gets nothing more: what is still
-    /// in line stays there, and `finish` names it as never read (a held turn's message is the turn under way for
-    /// `finish`, which ends it as interrupted). An interrupt that came while a message waited goes out right after it.
+    /// in line stays there for `finish` to report as unread. An interrupt that came while a message waited goes out
+    /// right after it.
     fn send_lined_up(&self, thread_id: &str, live: &Live) -> Result<()> {
         let mut result = Ok(());
         loop {
             let (seq, say) = {
                 let mut state = live.state();
-                if state.done || state.stop.is_some() {
+                if !state.can_send_input() {
                     state.releasing = false;
                     state.release_queued = false;
                     state.interrupt_after_release = None;
@@ -5698,7 +5706,7 @@ impl Workbench {
         // Out of the queue and in line in one hold of the lock: a turn end can't slip the next message in between.
         let first = {
             let mut state = live.state();
-            if state.stop.is_some() {
+            if !state.can_send_input() {
                 return Err("The agent is stopping, so that message can't go now.".into());
             }
             let at = Self::waiting(&mut state, seq)?;
@@ -7201,7 +7209,7 @@ impl Workbench {
                     let cursor = state.cursor.take();
                     // The person is rewriting a queued message: the queue waits for it (`queue_hold.rs`).
                     let parks = queue_hold::parks(&state);
-                    let can_send = state.stop.is_none() && !state.done;
+                    let can_send = state.can_send_input();
                     let parked = if parks && state.steered_notices.holds() {
                         queue_hold::mark_notice_hold(&mut state)
                     } else {
@@ -7663,7 +7671,7 @@ impl Workbench {
                     .filter_map(|(seq, _)| seq),
             );
             let lined = unread.len();
-            let had_turn = !state.paused && state.turns.front().is_some_and(|turn| turn.held.is_none());
+            let had_turn = state.has_open_turn();
             (
                 state.turns.drain(..).collect::<Vec<_>>(),
                 had_turn,
@@ -7701,15 +7709,16 @@ impl Workbench {
             .idle_result_seq
             .filter(|seq| crashed && spawned && turns.iter().any(|turn| turn.seq == Some(*seq)));
         let mut reseeded = None;
-        // An agent stopped before it was spawned read nothing: no turn was under way, every message is unanswered.
-        let mid_turn = spawned && (had_turn || cut_short);
+        // A turn can be in the log while its input waits for a checkpoint. End it below and count its unread input.
+        let sent_turn = spawned && had_turn && turns.first().is_some_and(|turn| turn.phase != TurnPhase::Waiting);
+        let mid_turn = sent_turn || (spawned && cut_short);
         // The person's messages sent behind the turn under way: they show in the session but the agent never answered
         // them. Only the person's wait there: another session's wait in the inbox, which keeps them for the next run.
         // A run that never spawned may hold another session's turn first: that message is not the person's to resend.
         let unanswered = lined
             + turns
                 .iter()
-                .skip(usize::from(spawned && had_turn))
+                .skip(usize::from(sent_turn))
                 // A refused steer's reserved turn has no sequence; `steering` already counts its message.
                 .filter(|turn| turn.person && turn.seq.is_some())
                 .count();
@@ -8461,10 +8470,12 @@ impl Workbench {
             }
             // No call from this run is taken from here on, even if shutdown is already under way.
             state.grant = None;
+            let busy = state.has_open_turn();
             if state.spawned
                 && !state.reaped
                 && !state.done
                 && matches!(reason, StopReason::Stop | StopReason::Restart | StopReason::Quit)
+                && busy
                 && let Some(turn) = state.turns.front_mut()
             {
                 turn.stopping = true;
@@ -8481,7 +8492,7 @@ impl Workbench {
                 } else {
                     reason
                 });
-                Some((state.spawned, !state.turns.is_empty(), state.local_run.take()))
+                Some((state.spawned, busy, state.local_run.take()))
             }
         };
         self.stop_replies(live);

@@ -57,7 +57,7 @@ impl Workbench {
     pub(crate) fn resume_queue(&self, thread_id: &str, live: &Live, force: bool) -> Result<()> {
         let (turn_id, first, cleared_halt, released) = {
             let mut state = live.state();
-            if !state.paused || state.done || state.stop.is_some() || state.steered_notices.holds() {
+            if !state.paused || !state.can_send_input() || state.steered_notices.holds() {
                 return Ok(());
             }
             if !force && state.turns.iter().any(|turn| turn.editing) {
@@ -101,3 +101,6 @@ impl Workbench {
         sent
     }
 }
+
+#[cfg(test)]
+mod tests;
