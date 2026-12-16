@@ -84,9 +84,7 @@ async fn shutdown_waits_for_an_inbox_carrier_without_a_registered_run() {
     assert_eq!(row.delivered_seq, None);
 }
 
-#[tokio::test]
-async fn a_retry_that_cannot_launch_restores_the_inbox_carrier() {
-    let (workbench, live, _hold, id, seq) = checkpoint_held_inbox().await;
+fn fail_resumed_inbox_before_init(workbench: &Workbench, live: &Live, seq: i64) {
     let say = user_input("linked message");
     {
         let mut state = live.state();
@@ -97,12 +95,18 @@ async fn a_retry_that_cannot_launch_restores_the_inbox_carrier() {
             true,
             Some(say),
             seq,
-            StartTurn::Linked,
+            StartTurn::Inbox,
         );
     }
-    workbench.send_lined_up("t", &live).expect("send opening prompt");
+    workbench.send_lined_up("t", live).expect("send opening prompt");
     assert!(live.state().unsent.is_empty());
     live.mark_reaped();
+}
+
+#[tokio::test]
+async fn a_retry_that_cannot_launch_restores_the_inbox_carrier() {
+    let (workbench, live, _hold, id, seq) = checkpoint_held_inbox().await;
+    fail_resumed_inbox_before_init(&workbench, &live, seq);
 
     workbench.finish("t", &live, (1, None), Instant::now()).await;
 
@@ -292,5 +296,197 @@ async fn cancelling_an_update_cannot_reopen_admission_after_quit() {
             )
             .await
             .is_err()
+    );
+}
+
+fn hold_call(slot: &Mutex<Option<CallGate>>) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+    let (entered, waiting) = tokio::sync::oneshot::channel();
+    let (release, blocked) = tokio::sync::oneshot::channel();
+    *slot.lock().expect("call gate") = Some(CallGate {
+        entered,
+        release: blocked,
+    });
+    (waiting, release)
+}
+
+async fn quit_at_deadline(workbench: &Workbench, id: i64) {
+    use std::time::Duration;
+
+    let started = tokio::time::Instant::now();
+    let deadline = crate::process::GRACE + crate::process::TERM_GRACE + Duration::from_secs(1);
+    tokio::time::timeout(deadline + Duration::from_secs(1), workbench.shutdown())
+        .await
+        .expect("quit finished despite the blocked host");
+    assert!(
+        started.elapsed() >= deadline,
+        "quit must give the carrier a chance to finish"
+    );
+    let row = workbench.store().inbox_row(id).expect("read inbox").expect("message");
+    assert_eq!(row.state, crate::event::InboxStatus::Pending);
+    assert_eq!(row.delivered_seq, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn quit_restores_an_inbox_carrier_when_the_host_launch_stalls() {
+    let host = Arc::new(Quiet::default());
+    let (workbench, live) = fixture_with(Store::in_memory().expect("store"), host.clone());
+    workbench.finish("t", &live, (0, None), Instant::now()).await;
+    let id = queue_inbox_message(&workbench);
+    let (entered, release) = hold_call(&host.launch_gate);
+    let sending = workbench.clone();
+    let launch = tokio::spawn(async move { sending.pump_inbox("t").await });
+    entered.await.expect("entered the host launch");
+
+    quit_at_deadline(&workbench, id).await;
+
+    release.send(()).expect("finish the stalled launch");
+    assert!(launch.await.expect("launch task").expect("pump stopped").is_empty());
+    assert_eq!(
+        workbench
+            .store()
+            .inbox_row(id)
+            .expect("read inbox")
+            .expect("message")
+            .state,
+        crate::event::InboxStatus::Pending
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn quit_restores_the_inbox_carrier_while_recovery_waits_for_host_cleanup() {
+    let host = Arc::new(Quiet::default());
+    let (workbench, live) = fixture_with(Store::in_memory().expect("store"), host.clone());
+    let (_hold, id, seq) = hold_inbox_at_checkpoint(&workbench, &live).await;
+    fail_resumed_inbox_before_init(&workbench, &live, seq);
+    live.state().nexus_session = Some("old-nexus-session".into());
+    let (entered, release) = hold_call(&host.ended_gate);
+    let recovering = workbench.clone();
+    let cleanup = tokio::spawn(async move { recovering.finish("t", &live, (1, None), Instant::now()).await });
+    entered.await.expect("entered host cleanup");
+    assert!(workbench.live("t").is_none());
+
+    quit_at_deadline(&workbench, id).await;
+
+    release.send(()).expect("finish host cleanup");
+    cleanup.await.expect("run ended");
+    assert_eq!(
+        workbench
+            .events("t", 0)
+            .expect("events")
+            .iter()
+            .filter(|stored| stored.event == WbEvent::QueueCancel { seq })
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn quit_during_result_launch_keeps_result_resume_armed() {
+    let host = Arc::new(Quiet::default());
+    let (workbench, live) = fixture_with(Store::in_memory().expect("store"), host.clone());
+    workbench.finish("t", &live, (0, None), Instant::now()).await;
+    let parent = workbench.record("t").expect("parent");
+    let mut child = parent.clone();
+    child.summary.id = "child".into();
+    child.summary.parent_thread_id = Some("t".into());
+    child.native_id = "native-child".into();
+    workbench.store().insert_thread(&child).expect("child");
+    assert!(workbench.store().arm_result_resume("t").expect("arm result resume"));
+    let inner = Arc::downgrade(&workbench.inner);
+    *host.during_starting.lock().expect("starting hook") = Some(Box::new(move || {
+        use std::sync::atomic::Ordering::SeqCst;
+        let inner = inner.upgrade().expect("workbench");
+        let _lives = inner.live.lock().expect("registry");
+        // Shutdown has closed registration and is about to stop the registered runs.
+        inner.shutdown.store(crate::Shutdown::Quit as u8, SeqCst);
+    }));
+
+    assert!(
+        !workbench
+            .start(parent, user_input("child result"), 1, StartTurn::IdleResult, 0, None)
+            .await
+            .expect("cancel result launch")
+    );
+    assert!(workbench.reader().result_resume_armed("t").expect("result resume"));
+    assert_eq!(
+        workbench.record("t").expect("parent").summary.status,
+        ThreadStatus::Idle
+    );
+    assert!(
+        !workbench
+            .events("t", 0)
+            .expect("events")
+            .iter()
+            .any(|row| matches!(row.event, WbEvent::Error { .. }))
+    );
+}
+
+#[test]
+fn a_settings_write_waits_for_cleanup_after_its_sequence_check() {
+    use crate::{Change, ThreadPatch};
+    use std::time::Duration;
+
+    let (workbench, live) = fixture();
+    live.mark_reaped();
+    std::thread::scope(|threads| {
+        let cleanup = live.status_lock();
+        let old = Change::Model(Some("old".into()));
+        assert!(live.state().newer(1, &old));
+        live.state().said = 1;
+        let setting = threads.spawn(|| {
+            workbench
+                .update(
+                    "t",
+                    ThreadPatch {
+                        model: Some(Some("new".into())),
+                        ..Default::default()
+                    },
+                )
+                .expect("save newer setting")
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while live.state().said == 1 {
+            assert!(Instant::now() < deadline, "settings update did not reach admission");
+            std::thread::yield_now();
+        }
+        workbench
+            .change("t", |record| old.apply(record))
+            .expect("finish cleanup write");
+        drop(cleanup);
+        assert_eq!(setting.join().expect("settings update").model.as_deref(), Some("new"));
+    });
+    assert_eq!(
+        workbench.record("t").expect("session").summary.model.as_deref(),
+        Some("new")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_update_cannot_launch_an_expired_inbox_carrier() {
+    use crate::linked::inbox::InboxAdmission;
+
+    let (workbench, live) = fixture();
+    workbench.finish("t", &live, (0, None), Instant::now()).await;
+    let id = queue_inbox_message(&workbench);
+    let mut admission = InboxAdmission::begin(&workbench, "t").expect("admit inbox delivery");
+    let seq = admission.log(inbox_carrier(id)).expect("log carrier").seq;
+    workbench.reserve_update_restart().expect("reserve update");
+    workbench.shutdown_for_update().await;
+    workbench.cancel_update_restart();
+
+    assert!(!workbench.shutting_down());
+    assert_eq!(
+        workbench
+            .start(
+                workbench.record("t").expect("session"),
+                user_input("expired carrier"),
+                seq,
+                StartTurn::Inbox,
+                0,
+                None,
+            )
+            .await
+            .expect_err("refuse expired carrier"),
+        crate::linked::inbox::QUIT,
     );
 }

@@ -11,10 +11,26 @@ use crate::test_live::test_live;
 use crate::{Config, Emit, Host, Launch, LaunchRequest, ProcessEnd, StartTurn, StopReason};
 
 type BeforeFailedLaunch = Box<dyn FnOnce(&LaunchRequest) + Send>;
+type DuringStarting = Box<dyn FnOnce() + Send>;
+
+struct CallGate {
+    entered: tokio::sync::oneshot::Sender<()>,
+    release: tokio::sync::oneshot::Receiver<()>,
+}
+
+impl CallGate {
+    async fn wait(self) {
+        self.entered.send(()).expect("test still waiting");
+        let _ = self.release.await;
+    }
+}
 
 #[derive(Default)]
 struct Quiet {
     before_failed_launch: Mutex<Option<BeforeFailedLaunch>>,
+    during_starting: Mutex<Option<DuringStarting>>,
+    launch_gate: Mutex<Option<CallGate>>,
+    ended_gate: Mutex<Option<CallGate>>,
 }
 
 impl Host for Quiet {
@@ -22,18 +38,36 @@ impl Host for Quiet {
         if let Some(before_failure) = self.before_failed_launch.lock().expect("launch hook").take() {
             before_failure(&request);
         }
-        Box::pin(async { Err("test host refused a fresh launch".into()) })
+        let gate = self.launch_gate.lock().expect("launch gate").take();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.wait().await;
+            }
+            Err("test host refused a fresh launch".into())
+        })
     }
 
     fn ended(&self, _: String, _: ProcessEnd) -> BoxFuture<'static, bool> {
-        Box::pin(async { true })
+        let gate = self.ended_gate.lock().expect("ended gate").take();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.wait().await;
+            }
+            true
+        })
     }
 
     fn price(&self, _: &str, _: &Usage) -> Option<f64> {
         None
     }
 
-    fn emit(&self, _: Emit) {}
+    fn emit(&self, event: Emit) {
+        if matches!(event, Emit::Thread(summary) if summary.status == ThreadStatus::Starting)
+            && let Some(during_starting) = self.during_starting.lock().expect("starting hook").take()
+        {
+            during_starting();
+        }
+    }
 }
 
 impl Protocol for Quiet {
@@ -293,6 +327,11 @@ fn queue_inbox_message(workbench: &Workbench) -> i64 {
 
 async fn checkpoint_held_inbox() -> (Workbench, Arc<Live>, tokio::sync::watch::Sender<bool>, i64, i64) {
     let (workbench, live) = fixture();
+    let (hold, id, seq) = hold_inbox_at_checkpoint(&workbench, &live).await;
+    (workbench, live, hold, id, seq)
+}
+
+async fn hold_inbox_at_checkpoint(workbench: &Workbench, live: &Live) -> (tokio::sync::watch::Sender<bool>, i64, i64) {
     let (hold, checkpoint) = tokio::sync::watch::channel(false);
     {
         let mut state = live.state();
@@ -300,7 +339,7 @@ async fn checkpoint_held_inbox() -> (Workbench, Arc<Live>, tokio::sync::watch::S
         state.spawned = true;
         state.checkpoint = Some(checkpoint);
     }
-    let id = queue_inbox_message(&workbench);
+    let id = queue_inbox_message(workbench);
     assert_eq!(workbench.pump_inbox("t").await.expect("pump inbox"), [id]);
     let carrier = workbench.store().inbox_row(id).expect("read inbox").expect("message");
     assert_eq!(carrier.state, crate::event::InboxStatus::Delivered);
@@ -310,7 +349,7 @@ async fn checkpoint_held_inbox() -> (Workbench, Arc<Live>, tokio::sync::watch::S
             .front()
             .is_some_and(|turn| turn.phase == crate::TurnPhase::Waiting)
     );
-    (workbench, live, hold, id, carrier.delivered_seq.expect("carrier seq"))
+    (hold, id, carrier.delivered_seq.expect("carrier seq"))
 }
 
 #[tokio::test]

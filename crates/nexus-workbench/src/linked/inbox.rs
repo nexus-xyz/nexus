@@ -50,14 +50,7 @@ pub(crate) struct InboxAdmission<'a> {
 
 impl<'a> InboxAdmission<'a> {
     pub(crate) fn begin(workbench: &'a Workbench, thread_id: &'a str) -> crate::Result<Self> {
-        let admitted = workbench.inner.inbox_admissions.send_if_modified(|count| {
-            if workbench.shutting_down() {
-                return false;
-            }
-            *count += 1;
-            true
-        });
-        if !admitted {
+        if workbench.shutting_down() {
             return Err(QUIT.into());
         }
         Ok(Self {
@@ -68,13 +61,39 @@ impl<'a> InboxAdmission<'a> {
     }
 
     pub(crate) fn log(&mut self, user: WbEvent) -> crate::Result<StoredEvent> {
-        let row = self.workbench.log_inbox_delivery(self.thread_id, user)?;
-        self.seq = Some(row.seq);
-        Ok(row)
+        self.workbench
+            .log_inbox_delivery(self.thread_id, user, |seq| self.track(seq))
+    }
+
+    pub(crate) fn track(&mut self, seq: i64) -> crate::Result<()> {
+        let admitted = self.workbench.inner.inbox_admissions.send_if_modified(|carriers| {
+            if self.workbench.shutting_down() {
+                return false;
+            }
+            *carriers.entry((self.thread_id.to_string(), seq)).or_default() += 1;
+            true
+        });
+        if !admitted {
+            return Err(QUIT.into());
+        }
+        self.seq = Some(seq);
+        Ok(())
     }
 
     pub(crate) fn keep(&mut self) {
-        self.seq = None;
+        if let Some(seq) = self.seq.take() {
+            self.workbench.inner.inbox_admissions.send_if_modified(|carriers| {
+                let key = (self.thread_id.to_string(), seq);
+                let Some(count) = carriers.get_mut(&key) else {
+                    return false;
+                };
+                *count -= 1;
+                if *count == 0 {
+                    carriers.remove(&key);
+                }
+                true
+            });
+        }
     }
 }
 
@@ -85,7 +104,7 @@ impl Drop for InboxAdmission<'_> {
         {
             eprintln!("nexus-workbench: {}: {error}", self.thread_id);
         }
-        self.workbench.inner.inbox_admissions.send_modify(|count| *count -= 1);
+        self.keep();
     }
 }
 
@@ -436,7 +455,12 @@ impl Workbench {
 
     /// `send_logged`'s write of a `User` row that carries inbox messages: the row, each message's change to
     /// `delivered` and its `InboxState`, in one transaction. Refused, writing nothing, when one no longer waits.
-    pub(crate) fn log_inbox_delivery(&self, thread_id: &str, user: WbEvent) -> crate::Result<StoredEvent> {
+    fn log_inbox_delivery(
+        &self,
+        thread_id: &str,
+        user: WbEvent,
+        track: impl FnOnce(i64) -> crate::Result<()>,
+    ) -> crate::Result<StoredEvent> {
         let ids = match &user {
             WbEvent::User { inbox_ids, .. } => inbox_ids.clone(),
             _ => Vec::new(),
@@ -460,6 +484,8 @@ impl Workbench {
                     },
                 )?);
             }
+            // The registry lock in append_atomic orders this registration with shutdown.
+            track(row.seq)?;
             Ok((row, events))
         })
     }

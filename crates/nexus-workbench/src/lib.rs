@@ -810,10 +810,15 @@ enum StopReason {
 enum StartTurn {
     Person,
     Linked,
+    Inbox,
     IdleResult,
 }
 
 impl StartTurn {
+    fn linked(self) -> bool {
+        matches!(self, Self::Linked | Self::Inbox)
+    }
+
     fn message(person: bool) -> Self {
         if person { Self::Person } else { Self::Linked }
     }
@@ -1375,7 +1380,7 @@ struct Inner {
     custom_recovery: Option<Mutex<local_acp::Recovery>>,
     live: Mutex<HashMap<String, Arc<Live>>>,
     shutdown: std::sync::atomic::AtomicU8,
-    inbox_admissions: watch::Sender<usize>,
+    inbox_admissions: watch::Sender<HashMap<(String, i64), usize>>,
     /// Set under `live` before an update installs; agent launch checks it under the same lock.
     update_restart: std::sync::atomic::AtomicBool,
     /// "Show replies" ([`reply_stream::ReplyStreaming`], as its `to_u8`): read for each piece of streamed text.
@@ -2232,7 +2237,7 @@ impl Workbench {
                 custom_recovery: owner.then(Mutex::default),
                 live: Mutex::new(HashMap::new()),
                 shutdown: std::sync::atomic::AtomicU8::new(Shutdown::None as u8),
-                inbox_admissions: watch::channel(0).0,
+                inbox_admissions: watch::channel(HashMap::new()).0,
                 update_restart: std::sync::atomic::AtomicBool::new(false),
                 reply_streaming: std::sync::atomic::AtomicU8::new(0),
                 update_activities: std::sync::atomic::AtomicUsize::new(0),
@@ -5129,8 +5134,12 @@ impl Workbench {
         }
         start_timing::mark("checkpoint");
         // Boxed: `start` is a large future, and every caller up to a phone's request would carry it inline.
-        let started =
-            Box::pin(self.start(record, say, user.seq, StartTurn::message(person), 0, admitted_execution)).await?;
+        let turn = if inbox_delivery.is_some() {
+            StartTurn::Inbox
+        } else {
+            StartTurn::message(person)
+        };
+        let started = Box::pin(self.start(record, say, user.seq, turn, 0, admitted_execution)).await?;
         if let Some(admission) = &mut inbox_delivery {
             if !started {
                 return Err(linked::inbox::BUSY.into());
@@ -5270,7 +5279,7 @@ impl Workbench {
 
     /// [`Workbench::begin_turn`] for a message that never waits behind another (a linked session's results): false,
     /// recording nothing, unless the run is idle (`LiveState::idle`), checked in the same hold that records the turn.
-    fn begin_idle_turn(&self, thread_id: &str, live: &Live, say: Say, seq: i64) -> Result<bool> {
+    fn begin_idle_turn(&self, thread_id: &str, live: &Live, say: Say, seq: i64, turn: StartTurn) -> Result<bool> {
         self.begin_turn_if(
             thread_id,
             live,
@@ -5278,7 +5287,7 @@ impl Workbench {
             Some(say),
             Some(seq),
             false,
-            LiveState::idle,
+            |state| state.idle() && self.inbox_turn_admitted(thread_id, seq, turn),
             steered_notices::TurnCause::Ordinary,
         )
     }
@@ -5816,6 +5825,15 @@ impl Workbench {
         Ok(())
     }
 
+    fn inbox_turn_admitted(&self, thread_id: &str, seq: i64, turn: StartTurn) -> bool {
+        turn != StartTurn::Inbox
+            || self
+                .inner
+                .inbox_admissions
+                .borrow()
+                .contains_key(&(thread_id.to_string(), seq))
+    }
+
     /// Starts the session's agent with `first`, the message numbered `seq`, or gives it
     /// to the agent already running. An idle result starts only a reaped run. False if no agent took the launch.
     async fn start(
@@ -5831,7 +5849,7 @@ impl Workbench {
         let idle_result = turn == StartTurn::IdleResult;
         self.check_saved_provider_record(&record)?;
         let thread_id = record.summary.id.clone();
-        if self.shutting_down() {
+        if self.shutting_down() || !self.inbox_turn_admitted(&thread_id, seq, turn) {
             return Err(linked::inbox::QUIT.into());
         }
         // A running agent takes the message as it is, even when its project was removed meanwhile (that stops no agent).
@@ -5842,9 +5860,9 @@ impl Workbench {
             }
             // Another session's message never waits in the person's queue: it starts a turn only on an idle run, and
             // otherwise stays in the inbox (`linked::inbox`).
-            let linked = turn == StartTurn::Linked;
+            let linked = turn.linked();
             let begun = if linked {
-                self.begin_idle_turn(&thread_id, &existing, first.clone(), seq)
+                self.begin_idle_turn(&thread_id, &existing, first.clone(), seq, turn)
             } else {
                 self.begin_turn(&thread_id, &existing, true, Some((first.clone(), seq)), person)
             };
@@ -6131,7 +6149,7 @@ impl Workbench {
                 if self.inner.update_restart.load(std::sync::atomic::Ordering::SeqCst) {
                     return Err("Nexus is restarting for an update. Send your message after it opens.".into());
                 }
-                if self.shutting_down() {
+                if self.shutting_down() || !self.inbox_turn_admitted(&thread_id, seq, turn) {
                     return Err(linked::inbox::QUIT.into());
                 }
                 let existing = lives.get(&thread_id).cloned();
@@ -6156,15 +6174,15 @@ impl Workbench {
             if idle_result {
                 return Ok(false);
             }
-            let begun = if turn == StartTurn::Linked {
-                self.begin_idle_turn(&thread_id, &existing, first.clone(), seq)
+            let begun = if turn.linked() {
+                self.begin_idle_turn(&thread_id, &existing, first.clone(), seq, turn)
             } else {
                 self.begin_turn(&thread_id, &existing, true, Some((first.clone(), seq)), person)
             };
             if begun.map_err(|error| self.not_taken(&thread_id, seq, error))? {
                 return Ok(true);
             }
-            if turn == StartTurn::Linked && existing.state().can_send_input() {
+            if turn.linked() && existing.state().can_send_input() {
                 return Err(linked::inbox::BUSY.into());
             }
             self.settle(&thread_id).await?;
@@ -6277,7 +6295,7 @@ impl Workbench {
         match opened {
             Ok(true) => {}
             Ok(false) => return self.cancel_launch(&thread_id, &live, None, &exited_tx).await,
-            Err(error) if idle_result && linked::is_halt_refusal(&error) => {
+            Err(error) if error == linked::inbox::QUIT || (idle_result && linked::is_halt_refusal(&error)) => {
                 return self.cancel_launch(&thread_id, &live, None, &exited_tx).await;
             }
             Err(error) => return fail(self, UNSAVED.into(), Some(error)),
@@ -7918,6 +7936,28 @@ impl Workbench {
             .filter(|_| reseeded)
             .filter(|resend| resend.is_idle_result())
             .map(|resend| resend.seq());
+        let mut inbox_retry = None;
+        let resend = resend.filter(|resend| {
+            if !reseeded {
+                return false;
+            }
+            if resend.is_inbox() {
+                let seq = resend.seq();
+                match linked::inbox::InboxAdmission::begin(self, thread_id).and_then(|mut admission| {
+                    admission.track(seq)?;
+                    Ok(admission)
+                }) {
+                    Ok(admission) => inbox_retry = Some(admission),
+                    Err(_) => {
+                        if let Err(error) = self.restore_inbox_prompt(thread_id, seq) {
+                            eprintln!("nexus-workbench: {thread_id}: {error}");
+                        }
+                        return false;
+                    }
+                }
+            }
+            true
+        });
         // Read agy's last rows before the next run can resume this conversation.
         if let Some(run) = subscription_usage {
             {
@@ -7957,8 +7997,11 @@ impl Workbench {
                 .await;
         }
         // Only once the conversation started again: a write that failed leaves the session as it was.
-        if let Some(resend) = resend.filter(|_| reseeded) {
-            self.resend_unresumed(thread_id.to_string(), resend, retry_unread).await;
+        if let Some(resend) = resend
+            && self.resend_unresumed(thread_id.to_string(), resend, retry_unread).await
+            && let Some(admission) = &mut inbox_retry
+        {
+            admission.keep();
         }
     }
 
@@ -8732,9 +8775,10 @@ impl Workbench {
         }
         // A running agent gets the change first; the session saves it once the agent accepts it (see `Out::Ack`), or
         // when the agent ends without answering (`finish`). An agent on its way out gets nothing: saved now.
-        if let Some(live) = self.live(thread_id) {
+        let live = self.live(thread_id);
+        if let Some(live) = &live {
             if let Some(mode) = patch.permission_mode
-                && self.tell_change(thread_id, &live, Change::Mode(mode), |request| Say::Mode {
+                && self.tell_change(thread_id, live, Change::Mode(mode), |request| Say::Mode {
                     request,
                     mode,
                 })?
@@ -8752,12 +8796,12 @@ impl Workbench {
                     request,
                     model: model.as_deref().map(|m| live.agent.native_model(m)),
                 };
-                if self.tell_change(thread_id, &live, Change::Model(model.clone()), say)? {
+                if self.tell_change(thread_id, live, Change::Model(model.clone()), say)? {
                     patch.model = None;
                 }
             }
             if let Some(effort) = patch.effort
-                && self.tell_change(thread_id, &live, Change::Effort(effort), |request| Say::Effort {
+                && self.tell_change(thread_id, live, Change::Effort(effort), |request| Say::Effort {
                     request,
                     effort,
                 })?
@@ -8765,7 +8809,7 @@ impl Workbench {
                 patch.effort = None;
             }
             if let Some(on) = patch.fast
-                && self.tell_change(thread_id, &live, Change::Fast(on), |request| Say::Fast { request, on })?
+                && self.tell_change(thread_id, live, Change::Fast(on), |request| Say::Fast { request, on })?
             {
                 patch.fast = None;
             }
@@ -8775,6 +8819,9 @@ impl Workbench {
         let snoozing =
             matches!(patch.snoozed_until, Some(Some(until)) if until > now_ms()) && !snooze::snoozed(&before, now_ms());
         let settling = patch.settled == Some(true) && before.aside.settled_at.is_none();
+        // tell_change can handle a synchronous Ack. Take the status lock after those calls so the
+        // store write stays ordered with cleanup without re-entering accepted's lock.
+        let status = live.as_ref().map(|live| live.status_lock());
         let mut mode_was = None;
         let summary = self.change_at(thread_id, !only_marks, |record| {
             mode_was = Some(record.summary.permission_mode);
@@ -8836,6 +8883,7 @@ impl Workbench {
                 record.summary.account = account;
             }
         })?;
+        drop(status);
         // A running agent's mode is marked when it accepts it (`accepted`); this one was saved at once.
         self.mark_mode(thread_id, mode_was, &summary)?;
         if archiving {
@@ -9071,20 +9119,26 @@ impl Workbench {
         for live in &lives {
             self.stop_live(live, StopReason::Quit, None);
         }
-        let deadline = process::GRACE + process::TERM_GRACE + Duration::from_secs(1);
+        let deadline = tokio::time::Instant::now() + process::GRACE + process::TERM_GRACE + Duration::from_secs(1);
         let waits = lives.into_iter().map(|live| {
             let mut exited = live.exited.clone();
             async move {
-                let _ = tokio::time::timeout(deadline, exited.wait_for(|done| *done)).await;
+                let _ = exited.wait_for(|done| *done).await;
             }
         });
-        futures::future::join_all(waits).await;
-        let _ = self
-            .inner
-            .inbox_admissions
-            .subscribe()
-            .wait_for(|count| *count == 0)
-            .await;
+        let mut admissions = self.inner.inbox_admissions.subscribe();
+        let drained = async {
+            futures::future::join_all(waits).await;
+            let _ = admissions.wait_for(HashMap::is_empty).await;
+        };
+        if tokio::time::timeout_at(deadline, drained).await.is_err() {
+            let outstanding = self.inner.inbox_admissions.send_replace(HashMap::new());
+            for ((thread_id, seq), _) in outstanding {
+                if let Err(error) = self.restore_inbox_prompt(&thread_id, seq) {
+                    eprintln!("nexus-workbench: {thread_id}: {error}");
+                }
+            }
+        }
     }
 }
 
