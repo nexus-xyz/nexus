@@ -396,6 +396,10 @@ impl CodeView {
         {
             self.user_images.keep(seq, pending.images);
         }
+        // It is on an older page: the session is well past its start.
+        if more {
+            self.pending = None;
+        }
         self.agents = agents_at(&blocks);
         self.subsessions.index_blocks(&blocks);
         self.blocks = blocks;

@@ -378,6 +378,9 @@ impl Workspace {
                 }
                 view.commands = commands;
                 view.set(read, cx);
+                if view.pending.is_none() {
+                    self.cloud_ui.starts.recorded(&view.id);
+                }
                 // A spoken turn hears its answer so far (`session_voice.rs`).
                 let streaming = crate::stream::text(&view.id);
                 self.code_state
