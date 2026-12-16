@@ -43,7 +43,7 @@ pub struct WhereLook {
 }
 
 /// A chip and, while `menu` is open or leaving, its menu beside it.
-fn chip_with_menu<H: NewSessionHost>(
+pub fn chip_with_menu<H: NewSessionHost>(
     host: &H,
     chip: Stateful<Div>,
     menu: LaunchMenu,

@@ -5,6 +5,7 @@
 //! and its model menu) and [`code_view`] (a Code session). This file holds the state they share and what changes it.
 
 mod account_chip;
+mod account_names;
 mod account_states;
 mod agent_settings;
 mod agent_setup;
@@ -36,6 +37,7 @@ mod cite_selection;
 mod claude_trust;
 mod clone_form;
 mod clones;
+mod cloud_account_chip;
 mod cloud_accounts;
 mod cloud_default;
 #[cfg(test)]
