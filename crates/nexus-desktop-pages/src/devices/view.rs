@@ -289,7 +289,7 @@ impl DevicesPage {
         let p = palette(cx);
         let now = now_ms();
         let Some(me) = self.me() else {
-            let first = !devices.iter().any(|device| device.state != "pending");
+            let first = super::sign_in::first_device(devices);
             let label = if first {
                 "Trust this computer"
             } else {
