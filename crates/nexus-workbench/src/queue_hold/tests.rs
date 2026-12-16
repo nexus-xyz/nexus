@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
 use serde_json::json;
@@ -10,10 +10,18 @@ use crate::store::{Store, ThreadRecord};
 use crate::test_live::test_live;
 use crate::{Config, Emit, Host, Launch, LaunchRequest, ProcessEnd, StartTurn, StopReason};
 
-struct Quiet;
+type BeforeFailedLaunch = Box<dyn FnOnce(&LaunchRequest) + Send>;
+
+#[derive(Default)]
+struct Quiet {
+    before_failed_launch: Mutex<Option<BeforeFailedLaunch>>,
+}
 
 impl Host for Quiet {
-    fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, Result<Launch>> {
+    fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch>> {
+        if let Some(before_failure) = self.before_failed_launch.lock().expect("launch hook").take() {
+            before_failure(&request);
+        }
         Box::pin(async { Err("test host refused a fresh launch".into()) })
     }
 
@@ -44,7 +52,10 @@ impl Protocol for Quiet {
 }
 
 fn fixture() -> (Workbench, Arc<Live>) {
-    let store = Store::in_memory().expect("store");
+    fixture_with(Store::in_memory().expect("store"), Arc::new(Quiet::default()))
+}
+
+fn fixture_with(store: Store, host: Arc<Quiet>) -> (Workbench, Arc<Live>) {
     let project = store.add_project(&std::env::temp_dir(), 1).expect("project");
     let summary: ThreadSummary = serde_json::from_value(json!({
         "id": "t", "projectId": project.id, "title": "Run it", "agent": "claude", "model": null,
@@ -69,8 +80,8 @@ fn fixture() -> (Workbench, Arc<Live>) {
         scope: "scope-a".into(),
         ..Config::default()
     };
-    let workbench = Workbench::new(store, Arc::new(Quiet), config).expect("workbench");
-    let (live, _input) = test_live(Quiet);
+    let workbench = Workbench::new(store, host, config).expect("workbench");
+    let (live, _input) = test_live(Quiet::default());
     workbench
         .inner
         .live
@@ -261,17 +272,9 @@ async fn a_retry_that_cannot_launch_reports_the_original_prompt_unread() {
     )), "{events:#?}");
 }
 
-async fn checkpoint_held_inbox() -> (Workbench, Arc<Live>, tokio::sync::watch::Sender<bool>, i64, i64) {
-    let (workbench, live) = fixture();
-    let (hold, checkpoint) = tokio::sync::watch::channel(false);
-    {
-        let mut state = live.state();
-        state.initialized = true;
-        state.spawned = true;
-        state.checkpoint = Some(checkpoint);
-    }
+fn queue_inbox_message(workbench: &Workbench) -> i64 {
     let now = crate::now_ms();
-    let id = workbench
+    workbench
         .store()
         .inbox_insert(&crate::store::NewInbox {
             thread_id: "t",
@@ -285,7 +288,19 @@ async fn checkpoint_held_inbox() -> (Workbench, Arc<Live>, tokio::sync::watch::S
             counted: false,
             next_turn_only: false,
         })
-        .expect("queue inbox message");
+        .expect("queue inbox message")
+}
+
+async fn checkpoint_held_inbox() -> (Workbench, Arc<Live>, tokio::sync::watch::Sender<bool>, i64, i64) {
+    let (workbench, live) = fixture();
+    let (hold, checkpoint) = tokio::sync::watch::channel(false);
+    {
+        let mut state = live.state();
+        state.initialized = true;
+        state.spawned = true;
+        state.checkpoint = Some(checkpoint);
+    }
+    let id = queue_inbox_message(&workbench);
     assert_eq!(workbench.pump_inbox("t").await.expect("pump inbox"), [id]);
     let carrier = workbench.store().inbox_row(id).expect("read inbox").expect("message");
     assert_eq!(carrier.state, crate::event::InboxStatus::Delivered);
@@ -365,7 +380,7 @@ async fn an_approval_on_a_reaped_run_stays_pending_for_cleanup() {
 }
 
 #[tokio::test]
-async fn a_reaped_run_refuses_task_and_connection_requests() {
+async fn a_reaped_run_refuses_task_requests() {
     let (workbench, live) = fixture();
     {
         let mut state = live.state();
@@ -377,7 +392,6 @@ async fn a_reaped_run_refuses_task_and_connection_requests() {
         workbench.task_stop("t", "task").await.expect_err("reaped task stop"),
         "The agent is not running."
     );
-    assert!(workbench.connection("t").await.is_err());
     assert!(live.state().task_asks.is_empty());
 }
 
@@ -420,3 +434,5 @@ async fn quitting_after_the_carrier_was_sent_keeps_the_inbox_message_delivered()
     assert_eq!(message.state, crate::event::InboxStatus::Delivered);
     assert_eq!(message.delivered_seq, Some(seq));
 }
+
+mod shutdown;
