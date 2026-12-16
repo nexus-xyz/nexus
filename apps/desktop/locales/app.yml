@@ -990,3 +990,6 @@ _version: 2
 "The machine is starting. The message goes to the session once it is up.":
   es: "La máquina se está iniciando. El mensaje llega a la sesión cuando esté lista."
   pt-BR: "A máquina está iniciando. A mensagem vai para a sessão quando ela estiver pronta."
+"“{title}” didn't start. {error}":
+  es: "“{title}” no se inició. {error}"
+  pt-BR: "“{title}” não iniciou. {error}"
