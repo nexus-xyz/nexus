@@ -1006,7 +1006,7 @@ mod terminal_routing_tests {
                 .args
                 .iter()
                 .find_map(|arg| arg.strip_prefix("--allowedTools="))
-                .unwrap();
+                .expect("terminal tool allow-list");
             let terminal_grants: Vec<_> = allowed
                 .split(',')
                 .filter(|name| name.starts_with("mcp__nexus_app__terminal_"))
@@ -1030,7 +1030,7 @@ mod terminal_routing_tests {
                 .args
                 .iter()
                 .find_map(|arg| arg.strip_prefix("--allowedTools="))
-                .unwrap();
+                .expect("terminal tool allow-list");
             for name in crate::terminal::NAMES {
                 assert_eq!(
                     nexus_allowed
