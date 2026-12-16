@@ -285,9 +285,8 @@ impl Plans {
             Event::Approved(token) => {
                 approving.handle = None;
                 approving.step = Step::Saving;
-                let account = approving.account.clone();
-                let label = approving.email.clone().unwrap_or_default();
-                let saving = (self.backend.cloud.save)(account.clone(), label, token);
+                let (account, email) = (approving.account.clone(), approving.email.clone());
+                let saving = (self.backend.cloud.save)(account, email.unwrap_or_default(), token);
                 cx.spawn(async move |this, cx| {
                     let saved = saving.await;
                     this.update(cx, |page, cx| page.on_saved(run, saved, cx)).ok();
