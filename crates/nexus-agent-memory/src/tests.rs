@@ -701,3 +701,112 @@ fn forget_all_serializes_with_stage_creation_and_unlinks_an_open_stage() {
     assert!(!scoped.entry_dir(&Scope::Shared).exists());
     assert!(store.entries(None).expect("read cleared notes").is_empty());
 }
+
+#[test]
+fn bounded_calls_require_an_enable_generation() {
+    let dir = tempfile::tempdir().expect("memory fixture");
+    let store = Store::new(dir.path().join("memory"));
+    store.set_enabled(true).expect("enable memory");
+    let session = tools::Session {
+        store: store.clone(),
+        repository: None,
+        source: Source::Person,
+        sharing: Sharing::Shared,
+        copy: false,
+    };
+    for (name, args) in [
+        ("recall", serde_json::json!({})),
+        (
+            "remember",
+            serde_json::json!({"scope": "shared", "text": "must not be stored"}),
+        ),
+    ] {
+        let error = session
+            .call_bounded(name, &args, std::time::Duration::from_secs(1), || Ok(()))
+            .expect_err("refuse bounded calls without a pinned generation");
+        assert_eq!(error, "Bounded memory calls require a pinned enable generation.");
+    }
+    assert!(store.entries(None).expect("read fixture memory").is_empty());
+    session
+        .call("recall", &serde_json::json!({}))
+        .expect("ordinary calls use the unscoped store");
+}
+
+#[test]
+fn scoped_handles_cannot_change_enablement() {
+    let dir = tempfile::tempdir().expect("memory fixture");
+    let store = Store::new(dir.path().join("memory"));
+    store.set_enabled(true).expect("enable memory");
+    let generation = store.enable_generation().expect("read marker").expect("enabled");
+    let scoped = store.clone().for_enable_generation(generation);
+
+    for stale in [false, true] {
+        if stale {
+            store.set_enabled(false).expect("disable old interval");
+            store.set_enabled(true).expect("start a new interval");
+        }
+        let expected = store.enable_generation().expect("read current marker");
+        assert!(!store.root().join("prompts").exists());
+        for enabled in [true, false] {
+            let error = scoped
+                .set_enabled(enabled)
+                .expect_err("scoped handles cannot set policy");
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        }
+        let error = scoped
+            .disable_if_empty()
+            .expect_err("scoped handles cannot disable memory");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(store.enable_generation().expect("read unchanged marker"), expected);
+        assert!(!store.off_by_choice().expect("read unchanged preference"));
+    }
+
+    store.set_enabled(false).expect("turn memory off");
+    assert_eq!(
+        scoped
+            .set_enabled(false)
+            .expect_err("refuse before the no-op fast path")
+            .kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        scoped
+            .disable_if_empty()
+            .expect_err("refuse before the already off fast path")
+            .kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert!(
+        store
+            .off_by_choice()
+            .expect("ordinary disable still records preference")
+    );
+}
+
+#[test]
+fn legacy_enable_marker_survives_until_off_then_on() {
+    let dir = tempfile::tempdir().expect("memory fixture");
+    let store = Store::new(dir.path().join("memory"));
+    store.set_enabled(true).expect("enable memory");
+    let marker = store.root().join("enabled");
+    fs::write(&marker, "").expect("seed legacy marker");
+    assert_eq!(
+        store.enable_generation().expect("read legacy marker"),
+        Some(Uuid::nil())
+    );
+    store.set_enabled(true).expect("repeat enabling");
+    assert_eq!(
+        store.enable_generation().expect("read unchanged marker"),
+        Some(Uuid::nil())
+    );
+    fs::write(&marker, format!("{}\n", Uuid::new_v4())).expect("install malformed marker");
+    assert_eq!(
+        store.enable_generation().expect_err("reject malformed marker").kind(),
+        io::ErrorKind::InvalidData
+    );
+    store.set_enabled(false).expect("turn memory off");
+    assert_eq!(store.enable_generation().expect("read disabled marker"), None);
+    store.set_enabled(true).expect("turn memory back on");
+    let fresh = store.enable_generation().expect("read fresh marker").expect("enabled");
+    assert!(!fresh.is_nil());
+}

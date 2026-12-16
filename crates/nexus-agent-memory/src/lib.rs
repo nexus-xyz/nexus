@@ -182,7 +182,7 @@ impl Store {
         }
     }
 
-    /// The current enable interval. Older stores have an empty marker until the next enable.
+    /// The current enable interval. A legacy empty marker remains until memory is turned off and on again.
     pub fn enable_generation(&self) -> io::Result<Option<Uuid>> {
         self.read_generation("enabled")
     }
@@ -206,7 +206,18 @@ impl Store {
         })
     }
 
+    fn require_unscoped_configuration(&self) -> io::Result<()> {
+        if self.generation.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "A scoped memory store cannot change enablement.",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn set_enabled(&self, enabled: bool) -> io::Result<()> {
+        self.require_unscoped_configuration()?;
         if !enabled && !self.enabled()? && !self.root.join("prompts").exists() {
             return Ok(());
         }
@@ -224,6 +235,7 @@ impl Store {
     /// Turn off shared memory if no personal or repository notes are stored.
     /// Returns whether memory is off. The check and switch change share the store lock.
     pub fn disable_if_empty(&self) -> io::Result<bool> {
+        self.require_unscoped_configuration()?;
         if !self.enabled()? {
             return Ok(true);
         }

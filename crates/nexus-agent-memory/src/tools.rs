@@ -212,7 +212,7 @@ pub struct Session {
 }
 
 impl Session {
-    /// Set a deadline for a scoped call. An already running filesystem operation can finish.
+    /// Set a deadline for a call on a store pinned to an enable generation. An in-progress filesystem operation can finish.
     pub fn call_bounded(
         &self,
         name: &str,
@@ -220,6 +220,9 @@ impl Session {
         budget: std::time::Duration,
         admit_write: impl Fn() -> std::io::Result<()> + Send + Sync + 'static,
     ) -> Result<Value, String> {
+        if self.store.generation.is_none() {
+            return Err("Bounded memory calls require a pinned enable generation.".into());
+        }
         let mut scoped = self.clone();
         scoped.store.deadline = Some(
             std::time::Instant::now()
