@@ -17,6 +17,7 @@ pub mod waiting;
 pub mod words;
 
 mod start_signal;
+mod start_steps;
 
 pub use start_signal::StartClock;
 

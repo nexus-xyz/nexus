@@ -2336,7 +2336,7 @@ impl Workspace {
                             .text_size(px(12.))
                             .text_color(palette.faint)
                             .debug_selector(|| "pending-sends-when-ready".into())
-                            .child(crate::cloud::words::SENDS_WHEN_READY),
+                            .child(super::cloud_view::sends_when_ready(pending.cloud.as_ref())),
                     )
                 });
             tail.push(if self.launch_owns_arrival(cx) {
