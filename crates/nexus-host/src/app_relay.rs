@@ -12,7 +12,8 @@
 //! Gateway's relay. On a cloud machine, several of the person's apps may be connected: the first answer wins.
 //!
 //! A cloud session's `remember`, `edit` and `forget` go the same way (`MEMORY_TOOLS`): the app writes the person's
-//! notes and sends a fresh copy first. With no app connected, the agent hears at once that the note was not saved.
+//! notes and sends a fresh copy first. With no app connected, a cloud machine keeps the change for the next connect
+//! ([`crate::memory_queue`]).
 //!
 //! The agents also get the MCP servers from the app's Settings, with their keychain values, which the app hands the
 //! service in its sign-in and again when Settings saves the list ([`AppTools::set_servers`]).
@@ -107,6 +108,8 @@ pub struct AppRelay {
     written: Mutex<Vec<(String, PathBuf)>>,
     /// On a cloud machine: the machine's own browser, which answers the browser's calls here ([`AppRelay::browse_here`]).
     browser: std::sync::OnceLock<Arc<crate::cloud_browser::Browsers>>,
+    /// On a cloud machine: the note changes made while no app is connected ([`AppRelay::keep_memory`]).
+    memory: std::sync::OnceLock<Arc<crate::memory_queue::MemoryQueue>>,
 }
 
 impl AppRelay {
@@ -126,6 +129,7 @@ impl AppRelay {
             secret_files: std::sync::OnceLock::new(),
             written: Mutex::default(),
             browser: std::sync::OnceLock::new(),
+            memory: std::sync::OnceLock::new(),
         });
         let weak: Weak<AppRelay> = Arc::downgrade(&relay);
         std::thread::Builder::new()
@@ -195,6 +199,21 @@ impl AppRelay {
         self.browser.get()
     }
 
+    /// On a cloud machine: the note changes made while no app is connected wait in `queue`.
+    pub fn keep_memory(&self, queue: Arc<crate::memory_queue::MemoryQueue>) {
+        let _ = self.memory.set(queue);
+    }
+
+    /// The organization the host is signed in to now (`<gateway>|<org>`).
+    pub(crate) fn scope(&self) -> String {
+        (self.current)().0
+    }
+
+    /// The note changes that wait for the app, on a cloud machine ([`AppRelay::keep_memory`]).
+    pub fn memory_queue(&self) -> Option<Arc<crate::memory_queue::MemoryQueue>> {
+        self.memory.get().cloned()
+    }
+
     /// The run `run` ended: its credentials go, and the app hears it.
     pub fn end_run(&self, run: &str) {
         lock(&self.written).retain(|(of, path)| {
@@ -248,6 +267,12 @@ impl AppRelay {
     fn ask(&self, grant: Grant, input: &Value) -> Value {
         let message = &input["message"];
         let memory = input["tools"] == MEMORY_TOOLS;
+        if memory
+            && let Some(queue) = self.memory.get()
+            && let Some(kept) = queue.answer(&grant.thread, message, self.hub.clients() > 0)
+        {
+            return kept;
+        }
         if self.hub.clients() == 0 {
             if memory {
                 return nexus_workbench::memory::no_app(message);
@@ -348,6 +373,8 @@ pub struct AppTools {
     pub program: PathBuf,
     pub relay: Option<Arc<AppRelay>>,
     servers: Mutex<Handed>,
+    /// A server's or a cloud machine's saved copy of `servers` (`mcp-servers.json`); None on the app's service.
+    saved_servers: Option<PathBuf>,
 }
 
 /// What a run starts with: arguments to put before the agent's own, variables for its environment, and the enabled
@@ -374,6 +401,7 @@ impl AppTools {
             program,
             relay,
             servers: Mutex::default(),
+            saved_servers: None,
         }
     }
 
@@ -393,9 +421,24 @@ impl AppTools {
         self
     }
 
+    /// On a server or a cloud machine: Settings' servers are saved at `path` on each hand-over, and the ones saved
+    /// there before are used until the app hands them again ([`crate::saved_mcp`]).
+    pub(crate) fn with_saved_servers(mut self, path: Option<PathBuf>) -> Self {
+        if let Some(saved) = path.as_deref().and_then(crate::saved_mcp::load) {
+            *lock(&self.servers) = saved;
+        }
+        self.saved_servers = path;
+        self
+    }
+
     /// Settings' servers and their values, as the app hands them in its sign-in and when Settings saves the list. Runs
     /// started from now on get them; a running agent keeps its own until it starts again, as in the app.
     pub fn set_servers(&self, servers: Handed) {
+        if let Some(path) = &self.saved_servers
+            && let Err(error) = crate::saved_mcp::save(path, &servers)
+        {
+            eprintln!("nexus-host: {error}");
+        }
         *lock(&self.servers) = servers;
     }
 
