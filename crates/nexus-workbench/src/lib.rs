@@ -1374,7 +1374,7 @@ struct Inner {
     config: Mutex<Config>,
     custom_recovery: Option<Mutex<local_acp::Recovery>>,
     live: Mutex<HashMap<String, Arc<Live>>>,
-    shutting_down: std::sync::atomic::AtomicBool,
+    shutdown: std::sync::atomic::AtomicU8,
     inbox_admissions: watch::Sender<usize>,
     /// Set under `live` before an update installs; agent launch checks it under the same lock.
     update_restart: std::sync::atomic::AtomicBool,
@@ -2231,7 +2231,7 @@ impl Workbench {
                 config: Mutex::new(config),
                 custom_recovery: owner.then(Mutex::default),
                 live: Mutex::new(HashMap::new()),
-                shutting_down: std::sync::atomic::AtomicBool::new(false),
+                shutdown: std::sync::atomic::AtomicU8::new(Shutdown::None as u8),
                 inbox_admissions: watch::channel(0).0,
                 update_restart: std::sync::atomic::AtomicBool::new(false),
                 reply_streaming: std::sync::atomic::AtomicU8::new(0),
@@ -9037,18 +9037,33 @@ impl Workbench {
     }
 
     pub fn cancel_update_restart(&self) {
-        self.inner
-            .update_restart
-            .store(false, std::sync::atomic::Ordering::SeqCst);
+        use std::sync::atomic::Ordering::SeqCst;
+
+        let _lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
+        self.inner.update_restart.store(false, SeqCst);
+        if self.inner.shutdown.load(SeqCst) == Shutdown::Update as u8 {
+            self.inner.shutdown.store(Shutdown::None as u8, SeqCst);
+        }
     }
 
     /// The app is quitting: every agent is asked to stop, and this waits until they have (or were killed).
     pub async fn shutdown(&self) {
+        self.shutdown_with(Shutdown::Quit).await;
+    }
+
+    /// Stops agents for a reserved update. Cancelling the update can reopen admission.
+    pub async fn shutdown_for_update(&self) {
+        self.shutdown_with(Shutdown::Update).await;
+    }
+
+    async fn shutdown_with(&self, reason: Shutdown) {
+        use std::sync::atomic::Ordering::SeqCst;
+
         let lives: Vec<_> = {
             let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
-            self.inner
-                .shutting_down
-                .store(true, std::sync::atomic::Ordering::SeqCst);
+            if self.inner.shutdown.load(SeqCst) != Shutdown::Quit as u8 {
+                self.inner.shutdown.store(reason as u8, SeqCst);
+            }
             lives.values().cloned().collect()
         };
         self.inner.terminals.clear();
@@ -9071,6 +9086,13 @@ impl Workbench {
             .wait_for(|count| *count == 0)
             .await;
     }
+}
+
+#[repr(u8)]
+enum Shutdown {
+    None,
+    Update,
+    Quit,
 }
 
 /// Whether a stream's latest text should reach the screen at `now`: at most once every 50 ms per stream (`parent`: the

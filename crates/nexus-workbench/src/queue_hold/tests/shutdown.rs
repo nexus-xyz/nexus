@@ -266,3 +266,31 @@ fn a_reaped_run_does_not_publish_late_connection_observations() {
 
     assert!(workbench.events("t", 0).expect("events").is_empty());
 }
+
+#[tokio::test]
+async fn cancelling_an_update_cannot_reopen_admission_after_quit() {
+    use crate::linked::inbox::InboxAdmission;
+
+    let (workbench, live) = fixture();
+    workbench.finish("t", &live, (0, None), Instant::now()).await;
+    workbench.reserve_update_restart().expect("reserve update");
+
+    workbench.shutdown().await;
+    workbench.shutdown_for_update().await;
+    workbench.cancel_update_restart();
+
+    assert!(InboxAdmission::begin(&workbench, "t").is_err());
+    assert!(
+        workbench
+            .start(
+                workbench.record("t").expect("session"),
+                user_input("late linked message"),
+                1,
+                StartTurn::Linked,
+                0,
+                None,
+            )
+            .await
+            .is_err()
+    );
+}
