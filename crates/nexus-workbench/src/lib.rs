@@ -946,6 +946,15 @@ enum Change {
 }
 
 impl Change {
+    fn index(&self) -> usize {
+        match self {
+            Self::Mode(_) => 0,
+            Self::Model(_) => 1,
+            Self::Effort(_) => 2,
+            Self::Fast(_) => 3,
+        }
+    }
+
     fn apply(self, record: &mut ThreadRecord) {
         match self {
             Change::Mode(mode) => record.summary.permission_mode = mode,
@@ -1048,7 +1057,7 @@ struct LiveState {
     said: u64,
     /// The number of the line whose mode the session saved last: a mode from an older line is not saved over it
     /// (a private formal model
-    mode_said: u64,
+    setting_lines: [u64; 4],
     /// The process runs and reads its input: set with `pid`, unless a stop came first (then it is killed unread).
     /// Until then a stop has no process to signal, and cancels the launch instead.
     spawned: bool,
@@ -1176,18 +1185,14 @@ impl LiveState {
             .filter(|written| !*written.borrow() && written.has_changed().is_ok())
     }
 
-    /// Whether `change`, from the line numbered `n`, may be saved now: a mode only over the mode of an older line,
-    /// since the agent runs in the mode of the last line it read. A mode that may is noted as saved. Called under
-    /// the run's status lock, with the save in the same hold, so the saves land in the order of their lines.
+    /// Records the latest saved line for this setting. Call under the status lock when saving an answer.
     fn newer(&mut self, n: u64, change: &Change) -> bool {
-        match change {
-            Change::Mode(_) if n <= self.mode_said => false,
-            Change::Mode(_) => {
-                self.mode_said = n;
-                true
-            }
-            Change::Model(_) | Change::Effort(_) | Change::Fast(_) => true,
+        let saved = &mut self.setting_lines[change.index()];
+        if n <= *saved {
+            return false;
         }
+        *saved = n;
+        true
     }
 
     /// Of the unanswered `changes`, those [`LiveState::newer`] lets through, in order.
@@ -1199,16 +1204,17 @@ impl LiveState {
             .collect()
     }
 
-    /// What the session shows as pending: of the unanswered `changes`, the last of each kind. Not a mode older than
-    /// the saved one (`mode_said`), which will never be saved over it.
+    /// The newest unanswered line for each setting, if it came after the saved setting.
     fn pending(&self) -> Option<Pending> {
         let mut changes: Vec<&(u64, Change)> = self.changes.values().collect();
         changes.sort_by_key(|(n, _)| *n);
         let mut pending = Pending::default();
         for (n, change) in changes {
+            if *n <= self.setting_lines[change.index()] {
+                continue;
+            }
             match change {
-                Change::Mode(mode) if *n > self.mode_said => pending.permission_mode = Some(*mode),
-                Change::Mode(_) => {}
+                Change::Mode(mode) => pending.permission_mode = Some(*mode),
                 Change::Model(model) => pending.model = Some(model.clone()),
                 Change::Effort(effort) => pending.effort = Some(*effort),
                 Change::Fast(on) => pending.fast = Some(*on),
@@ -1369,6 +1375,7 @@ struct Inner {
     custom_recovery: Option<Mutex<local_acp::Recovery>>,
     live: Mutex<HashMap<String, Arc<Live>>>,
     shutting_down: std::sync::atomic::AtomicBool,
+    inbox_admissions: watch::Sender<usize>,
     /// Set under `live` before an update installs; agent launch checks it under the same lock.
     update_restart: std::sync::atomic::AtomicBool,
     /// "Show replies" ([`reply_stream::ReplyStreaming`], as its `to_u8`): read for each piece of streamed text.
@@ -2225,6 +2232,7 @@ impl Workbench {
                 custom_recovery: owner.then(Mutex::default),
                 live: Mutex::new(HashMap::new()),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
+                inbox_admissions: watch::channel(0).0,
                 update_restart: std::sync::atomic::AtomicBool::new(false),
                 reply_streaming: std::sync::atomic::AtomicU8::new(0),
                 update_activities: std::sync::atomic::AtomicUsize::new(0),
@@ -5064,9 +5072,11 @@ impl Workbench {
             inbox_ids,
         };
         // Inbox messages become delivered with the row that carries them, or stay pending (`linked::inbox`).
-        let inbox_delivery = matches!(&user, WbEvent::User { inbox_ids, .. } if !inbox_ids.is_empty());
-        let user = if inbox_delivery {
-            self.log_inbox_delivery(thread_id, user)?
+        let mut inbox_delivery = matches!(&user, WbEvent::User { inbox_ids, .. } if !inbox_ids.is_empty())
+            .then(|| linked::inbox::InboxAdmission::begin(self, thread_id))
+            .transpose()?;
+        let user = if let Some(admission) = &mut inbox_delivery {
+            admission.log(user)?
         } else {
             self.append(thread_id, user)?
         };
@@ -5121,9 +5131,11 @@ impl Workbench {
         // Boxed: `start` is a large future, and every caller up to a phone's request would carry it inline.
         let started =
             Box::pin(self.start(record, say, user.seq, StartTurn::message(person), 0, admitted_execution)).await?;
-        if inbox_delivery && !started {
-            // The inbox pump puts the carrier back if no run took its turn.
-            return Err(linked::inbox::BUSY.into());
+        if let Some(admission) = &mut inbox_delivery {
+            if !started {
+                return Err(linked::inbox::BUSY.into());
+            }
+            admission.keep();
         }
         if let Some(batch) = batch {
             batch.keep();
@@ -5317,6 +5329,9 @@ impl Workbench {
             if self.inner.update_restart.load(std::sync::atomic::Ordering::SeqCst) {
                 return Ok(false);
             }
+            if self.shutting_down() && user {
+                return Err(linked::inbox::QUIT.into());
+            }
             // The first turn of a launch still needs a log row if Stop wins before the process starts.
             if state.done || (user && !state.can_send_input()) || (state.reaped && say.is_some()) || !admit(&state) {
                 return Ok(false);
@@ -5484,8 +5499,15 @@ impl Workbench {
             } else {
                 Ok(())
             };
-            started?;
-            sent?;
+            let outcome = started.and(sent);
+            if !person && seq.is_some() {
+                // The run owns the carrier now. A recording error must not send the same input again.
+                if let Err(error) = outcome {
+                    eprintln!("nexus-workbench: {thread_id}: {error}");
+                }
+            } else {
+                outcome?;
+            }
         } else {
             log_notice();
             if first_in_line {
@@ -5809,6 +5831,9 @@ impl Workbench {
         let idle_result = turn == StartTurn::IdleResult;
         self.check_saved_provider_record(&record)?;
         let thread_id = record.summary.id.clone();
+        if self.shutting_down() {
+            return Err(linked::inbox::QUIT.into());
+        }
         // A running agent takes the message as it is, even when its project was removed meanwhile (that stops no agent).
         // A linked session's message or a result to a halted one is refused there, and its row taken back.
         if let Some(existing) = self.live(&thread_id) {
@@ -6056,7 +6081,7 @@ impl Workbench {
                 reaped: false,
                 changes: HashMap::new(),
                 said: 0,
-                mode_said: 0,
+                setting_lines: [0; 4],
                 spawned: false,
                 // The last run's last checkpoint, if still being written: this run's first turn waits for it too (R5).
                 checkpoint: self.pending_checkpoint(&thread_id),
@@ -6105,6 +6130,9 @@ impl Workbench {
                 let mut lives = self.inner.live.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 if self.inner.update_restart.load(std::sync::atomic::Ordering::SeqCst) {
                     return Err("Nexus is restarting for an update. Send your message after it opens.".into());
+                }
+                if self.shutting_down() {
+                    return Err(linked::inbox::QUIT.into());
                 }
                 let existing = lives.get(&thread_id).cloned();
                 if existing.is_none() {
@@ -6173,7 +6201,11 @@ impl Workbench {
                 (
                     turns,
                     unanswered_changes(&mut state.changes),
-                    state.steering.len(),
+                    state
+                        .steering
+                        .values()
+                        .filter(|source| **source == SteerSource::Person)
+                        .count(),
                     state.stop.is_some(),
                 )
             };
@@ -7869,8 +7901,15 @@ impl Workbench {
         })();
         if let Err(error) = result {
             eprintln!("nexus-workbench: {thread_id}: {error}");
-            if !reseeded && let Err(error) = self.unread(thread_id, retry_unread, "The agent stopped before it read") {
-                eprintln!("nexus-workbench: {thread_id}: {error}");
+            if !reseeded {
+                if let Err(error) = self.unread(thread_id, retry_unread, "The agent stopped before it read") {
+                    eprintln!("nexus-workbench: {thread_id}: {error}");
+                }
+                if let Some(seq) = resent_seq
+                    && let Err(error) = self.restore_inbox_prompt(thread_id, seq)
+                {
+                    eprintln!("nexus-workbench: {thread_id}: {error}");
+                }
             }
         }
         self.keep_transcript(thread_id, live);
@@ -8920,11 +8959,10 @@ impl Workbench {
             let ready = state.can_send_input();
             if ready {
                 state.changes.insert(request, (n, change));
-            } else if matches!(change, Change::Mode(_)) {
-                // The caller saves this mode at once, so it takes a number: an older, unanswered mode (a pick sent
-                // before the stop began) is then not saved over it when the agent exits.
+            } else {
+                // The caller saves this setting for the next run. Cleanup cannot save an older request over it.
                 state.said = n;
-                state.mode_said = n;
+                state.newer(n, &change);
             }
             ready
         });
@@ -9006,23 +9044,32 @@ impl Workbench {
 
     /// The app is quitting: every agent is asked to stop, and this waits until they have (or were killed).
     pub async fn shutdown(&self) {
-        self.inner
-            .shutting_down
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let lives: Vec<_> = {
+            let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
+            self.inner
+                .shutting_down
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            lives.values().cloned().collect()
+        };
         self.inner.terminals.clear();
         self.inner.session_sync_stop.send_replace(true);
-        let lives = self.all_live();
-        for (_, live) in &lives {
+        for live in &lives {
             self.stop_live(live, StopReason::Quit, None);
         }
         let deadline = process::GRACE + process::TERM_GRACE + Duration::from_secs(1);
-        let waits = lives.into_iter().map(|(_, live)| {
+        let waits = lives.into_iter().map(|live| {
             let mut exited = live.exited.clone();
             async move {
                 let _ = tokio::time::timeout(deadline, exited.wait_for(|done| *done)).await;
             }
         });
         futures::future::join_all(waits).await;
+        let _ = self
+            .inner
+            .inbox_admissions
+            .subscribe()
+            .wait_for(|count| *count == 0)
+            .await;
     }
 }
 

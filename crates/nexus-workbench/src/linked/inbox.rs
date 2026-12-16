@@ -24,7 +24,7 @@ use serde::Serialize;
 
 use super::{Halt, OrchCode, OrchError, refuse};
 use crate::event::{InboxRelation, InboxStatus, Sender, SessionAgent, StoredEvent, ThreadStatus, WbEvent};
-use crate::store::{InboxNote, InboxRow, NewInbox, Store, ThreadRecord};
+use crate::store::{InboxNote, InboxRow, NewInbox, ThreadRecord};
 use crate::{SendContext, Workbench, now_ms};
 
 /// How long a message waits before it expires: 24 hours.
@@ -38,8 +38,57 @@ pub const BATCH: usize = 10;
 
 /// `start`'s answer when the run is at work: the message stays in the inbox.
 pub(crate) const BUSY: &str = "That session is at work: the message waits in its inbox.";
+pub(crate) const QUIT: &str = "Nexus is shutting down.";
 /// `begin_turn`'s refusal of another session's message that would wait in the person's queue.
 pub(crate) const NOT_QUEUED: &str = "Another session's message waits in its inbox, not in the person's queue.";
+/// Rolls back the exact carrier unless a run takes responsibility for it.
+pub(crate) struct InboxAdmission<'a> {
+    workbench: &'a Workbench,
+    thread_id: &'a str,
+    seq: Option<i64>,
+}
+
+impl<'a> InboxAdmission<'a> {
+    pub(crate) fn begin(workbench: &'a Workbench, thread_id: &'a str) -> crate::Result<Self> {
+        let admitted = workbench.inner.inbox_admissions.send_if_modified(|count| {
+            if workbench.shutting_down() {
+                return false;
+            }
+            *count += 1;
+            true
+        });
+        if !admitted {
+            return Err(QUIT.into());
+        }
+        Ok(Self {
+            workbench,
+            thread_id,
+            seq: None,
+        })
+    }
+
+    pub(crate) fn log(&mut self, user: WbEvent) -> crate::Result<StoredEvent> {
+        let row = self.workbench.log_inbox_delivery(self.thread_id, user)?;
+        self.seq = Some(row.seq);
+        Ok(row)
+    }
+
+    pub(crate) fn keep(&mut self) {
+        self.seq = None;
+    }
+}
+
+impl Drop for InboxAdmission<'_> {
+    fn drop(&mut self) {
+        if let Some(seq) = self.seq
+            && let Err(error) = self.workbench.restore_inbox_prompt(self.thread_id, seq)
+        {
+            eprintln!("nexus-workbench: {}: {error}", self.thread_id);
+        }
+        self.workbench.inner.inbox_admissions.send_modify(|count| *count -= 1);
+    }
+}
+
 /// The refusal of a side chat as a message's target. A side chat (`side_chat.rs`) is a fork with its own log, and the
 /// inbox addresses sessions.
 pub(crate) const SIDE_CHAT_TARGET: &str =
@@ -331,8 +380,7 @@ impl Workbench {
                 }
                 Err(error) if error == STALE => continue,
                 Err(error) => {
-                    self.undeliver(thread_id, &ids)?;
-                    if error == BUSY || super::halts::is_refusal(&error) {
+                    if matches!(error.as_str(), BUSY | QUIT) || super::halts::is_refusal(&error) {
                         return Ok(Vec::new());
                     }
                     return Err(error);
@@ -416,28 +464,12 @@ impl Workbench {
         })
     }
 
-    /// A delivery no turn took: its messages wait again, and the row that carried them reads as not sent.
-    fn undeliver(&self, thread_id: &str, ids: &[i64]) -> crate::Result<()> {
-        self.restore_deliveries(thread_id, |store| {
-            ids.iter().filter_map(|&id| store.inbox_row(id).transpose()).collect()
-        })
-    }
-
     /// Restores an inbox batch whose turn ended before it could send its opening prompt.
     pub(crate) fn restore_inbox_prompt(&self, thread_id: &str, seq: i64) -> crate::Result<()> {
-        self.restore_deliveries(thread_id, |store| store.inbox_delivered_by(thread_id, seq))
-    }
-
-    fn restore_deliveries(
-        &self,
-        thread_id: &str,
-        rows: impl FnOnce(&Store) -> crate::Result<Vec<InboxRow>>,
-    ) -> crate::Result<()> {
         self.append_atomic(|store| {
             let at = now_ms();
             let mut events = Vec::new();
-            let mut carried = None;
-            for row in rows(store)? {
+            for row in store.inbox_delivered_by(thread_id, seq)? {
                 let id = row.id;
                 if row.thread_id != thread_id
                     || row.state != InboxStatus::Delivered
@@ -445,7 +477,6 @@ impl Workbench {
                 {
                     continue;
                 }
-                carried = carried.or(row.delivered_seq);
                 events.push(store.append(
                     thread_id,
                     at,
@@ -457,7 +488,7 @@ impl Workbench {
                     },
                 )?);
             }
-            if let Some(seq) = carried {
+            if !events.is_empty() {
                 events.push(store.append(thread_id, at, &WbEvent::QueueCancel { seq })?);
             }
             Ok(((), events))

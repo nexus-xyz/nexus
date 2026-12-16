@@ -153,7 +153,7 @@ impl Workbench {
         }
         let connection = {
             let mut state = live.state();
-            if state.done || state.stop.is_some() {
+            if !state.can_send_input() {
                 return Ok(());
             }
             let mut next = state.connection.clone();
@@ -226,6 +226,9 @@ impl Workbench {
             .ok_or("The agent is not running. Last reported details remain available.")?;
         let (account_revision, mcp_revision, skills_revision) = {
             let mut state = live.state();
+            if !state.can_send_input() {
+                return Err("The agent is not running. Last reported details remain available.".into());
+            }
             state.account_revision += 1;
             state.mcp_revision += 1;
             state.skills_revision += 1;
@@ -288,6 +291,9 @@ impl Workbench {
         let (mcp, account, skills) = tokio::join!(tokio::time::timeout(Duration::from_secs(5), mcp), account, skills);
         let observation = {
             let mut state = live.state();
+            if !state.can_send_input() {
+                return Err("The agent process changed. Refresh its connection details.".into());
+            }
             if state.mcp_revision == mcp_revision {
                 match mcp {
                     Ok(Ok(servers)) => apply(&mut state.connection, live.agent, &serde_json::json!({"mcp":servers})),

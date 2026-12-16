@@ -93,6 +93,11 @@ impl Workbench {
             if turn == StartTurn::IdleResult && !matches!(started, Ok(true)) {
                 this.cancel_result_resume(&thread_id, seq);
             }
+            if !matches!(started, Ok(true))
+                && let Err(error) = this.restore_inbox_prompt(&thread_id, seq)
+            {
+                eprintln!("nexus-workbench: {thread_id}: {error}");
+            }
             if let Err(text) = started {
                 eprintln!("nexus-workbench: {thread_id}: {text}");
                 if let Err(error) = this.unread(&thread_id, retry_unread, "The agent stopped before it read") {
