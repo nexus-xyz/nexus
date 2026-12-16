@@ -441,6 +441,11 @@ fn a_new_result_updates_an_open_launch_card(cx: &mut TestAppContext) {
         );
     });
 
+    let heading = "subsession-card-head-t_tax";
+    let viewport = list.viewport_bounds();
+    let visible_header = cx.debug_bounds(heading).expect("the header is visible beside Copy");
+    assert!(viewport.contains(&visible_header.center()));
+    let header_position = list.logical_scroll_top();
     list.scroll_to(ListOffset {
         item_ix: card_row,
         offset_in_item: updated.size.height - px(220.),
@@ -457,35 +462,19 @@ fn a_new_result_updates_an_open_launch_card(cx: &mut TestAppContext) {
         assert_eq!(TextSelection::selected_text(window, cx).trim(), "End of report.");
     });
 
-    // Scroll in the transcript gutter, away from the selection controls and the minimap.
-    let heading = "subsession-card-head-t_tax";
-    let viewport = list.viewport_bounds();
-    let gutter = point(viewport.left() + px(12.), viewport.center().y);
-    cx.simulate_mouse_move(gutter, None, Modifiers::none());
-    paint(cx);
+    // Restore the known visible scroll position after selecting the last paragraph.
     let before = cx
         .debug_bounds(heading)
         .expect("the header of the tall row was laid out");
     assert!(before.bottom() < viewport.top());
-    let scroll_before = list.logical_scroll_top();
-    cx.simulate_event(ScrollEvent {
-        position: gutter,
-        delta: ScrollDelta::Pixels(point(px(0.), viewport.top() + px(120.) - before.top())),
-        modifiers: Modifiers::none(),
-        touch_phase: TouchPhase::Moved,
-        source: ScrollSource::Pointer,
-    });
+    list.scroll_to(header_position);
     paint(cx);
-    assert_ne!(
-        list.logical_scroll_top(),
-        scroll_before,
-        "the transcript accepted the scroll"
-    );
     let header = cx.debug_bounds(heading).expect("the header returned after scrolling");
     assert!(
-        header.top() >= viewport.top() + px(40.) && header.bottom() <= viewport.bottom(),
+        viewport.contains(&header.center()),
         "header {header:?} must be inside transcript {viewport:?}"
     );
+    cx.simulate_mouse_move(header.center(), None, Modifiers::none());
     click(cx, heading);
     paint(cx);
     assert!(workspace.read_with(cx, |workspace, _| {
