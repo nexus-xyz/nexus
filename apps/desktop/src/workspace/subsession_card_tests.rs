@@ -4,8 +4,9 @@
 use core::prelude::v1::test;
 use std::sync::Arc;
 
+use gpui_kit::base::{TextSelection, TextSelectionLayer};
 use gpui_kit::*;
-use nexus_workbench::event::{Sender, WbEvent};
+use nexus_workbench::event::{Sender, TurnStatus, WbEvent};
 use nexus_workbench::linked::results::{ResultStatus, escape};
 use serde_json::json;
 
@@ -181,32 +182,43 @@ fn a_childs_request_keeps_the_rule_allow_for_this_session_sends() {
 
 const PARENT: &str = "parent";
 
+struct TranscriptProbe(Entity<Workspace>);
+
+impl Render for TranscriptProbe {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(TextSelectionLayer).child(self.0.clone())
+    }
+}
+
 /// A parent session open on `events`, with its finished child `t_tax`.
 fn open(cx: &mut TestAppContext, events: Vec<WbEvent>) -> (Entity<Workspace>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
     let (gateway, _) = crate::gateway::Gateway::start();
     let (_, updates) = futures::channel::mpsc::unbounded();
     let (_, arrivals) = futures::channel::mpsc::unbounded();
-    let (workspace, cx) = cx.add_window_view(|window, cx| {
-        let mut workspace = Workspace::with_machine_source(
-            Arc::new(gateway),
-            updates,
-            arrivals,
-            false,
-            MachineSource::isolated(),
-            window,
-            cx,
-        );
-        workspace.auth = crate::workspace::Auth::SignedIn;
-        workspace._code_poll = Task::ready(());
-        workspace.runner = None;
-        workspace.code = None;
-        let mut view = crate::workspace::code_view::new_code_view(PARENT.into(), window, cx);
-        view.loaded = true;
-        workspace.view = View::Code(view);
-        workspace.side.fixture_session(PARENT);
-        workspace
+    let (probe, cx) = cx.add_window_view(|window, cx| {
+        TranscriptProbe(cx.new(|cx| {
+            let mut workspace = Workspace::with_machine_source(
+                Arc::new(gateway),
+                updates,
+                arrivals,
+                false,
+                MachineSource::isolated(),
+                window,
+                cx,
+            );
+            workspace.auth = crate::workspace::Auth::SignedIn;
+            workspace._code_poll = Task::ready(());
+            workspace.runner = None;
+            workspace.code = None;
+            let mut view = crate::workspace::code_view::new_code_view(PARENT.into(), window, cx);
+            view.loaded = true;
+            workspace.view = View::Code(view);
+            workspace.side.fixture_session(PARENT);
+            workspace
+        }))
     });
+    let workspace = probe.read_with(cx, |probe, _| probe.0.clone());
     workspace.update_in(cx, |_, window, _| window.activate_window());
     cx.run_until_parked();
     workspace.update(cx, |workspace, _| {
@@ -239,6 +251,10 @@ fn show(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, events: Vec<W
         .enumerate()
         .map(|(at, event)| (at as i64 + 1, at as i64 + 1, event))
         .collect();
+    show_events(workspace, cx, events);
+}
+
+fn show_events(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, events: Vec<(i64, i64, WbEvent)>) {
     workspace.update(cx, |workspace, cx| {
         let View::Code(view) = &mut workspace.view else {
             panic!("expected Code view")
@@ -248,6 +264,28 @@ fn show(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, events: Vec<W
     });
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+#[gpui_kit::test]
+fn a_result_stays_open_when_an_earlier_frame_moves_to_a_launch_card(cx: &mut TestAppContext) {
+    let raw = "**Second report.**\n\nCopy this body.\n";
+    let batch = results(&[
+        frame("t_tax", "completed", "First report."),
+        frame("t_second", "completed", raw),
+        frame("t_third", "completed", "Third report."),
+    ]);
+    let (workspace, cx) = open(cx, vec![]);
+    show_events(&workspace, cx, vec![(3, 3, batch.clone())]);
+    click(cx, "session-result-3-1");
+
+    let [tool, output] = start("call-1", "t_tax");
+    show_events(&workspace, cx, vec![(1, 1, tool), (2, 2, output), (3, 3, batch)]);
+    assert!(cx.debug_bounds("subsession-card-t_tax").is_some());
+    assert!(cx.debug_bounds("session-result-3-0").is_none());
+    assert!(cx.debug_bounds("session-result-3-2").is_some());
+    assert!(cx.debug_bounds("session-result-3-2-body-copy").is_none());
+    click(cx, "session-result-3-1-body-copy");
+    assert_clipboard(cx, raw);
 }
 
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
@@ -303,30 +341,125 @@ fn a_result_from_a_child_with_no_card_keeps_its_fold(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_new_result_updates_an_open_launch_card(cx: &mut TestAppContext) {
-    let mut events: Vec<WbEvent> = start("call-1", "t_tax").into();
+    let mut events = Vec::new();
+    for turn in 0..6 {
+        let turn_id = format!("turn-{turn}");
+        events.extend([
+            WbEvent::User {
+                text: format!("Synthetic prompt {turn}"),
+                images: Vec::new(),
+                from: None,
+                inbox_ids: vec![],
+            },
+            WbEvent::TurnStart {
+                turn_id: turn_id.clone(),
+            },
+            WbEvent::Text {
+                id: format!("answer-{turn}"),
+                text: "A line of the earlier answer. ".repeat(60),
+                parent: None,
+            },
+            WbEvent::TurnEnd {
+                turn_id,
+                status: TurnStatus::Completed,
+                cost_usd: None,
+                duration_ms: 1000,
+                error: None,
+                cursor: None,
+            },
+        ]);
+    }
+    events.extend(start("call-1", "t_tax"));
     events.push(results(&[frame("t_tax", "completed", "First report.")]));
     let (workspace, cx) = open(cx, events.clone());
     cx.simulate_resize(size(px(640.), px(900.)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
+    let (list, card_row) = workspace.read_with(cx, |workspace, _| {
+        let View::Code(view) = &workspace.view else {
+            panic!("expected Code view")
+        };
+        (view.list.clone(), view.subsessions.starts["t_tax"])
+    });
+    let scroll_to = |cx: &mut VisualTestContext, item_ix| {
+        list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: px(0.),
+        });
+        workspace.update(cx, |_, cx| cx.notify());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    scroll_to(cx, card_row);
     let copy = "subsession-result-t_tax-copy";
     let text = "subsession-result-t_tax-text";
     assert!(cx.debug_bounds(copy).is_none());
+    assert!(
+        cx.debug_bounds("subsession-card-head-t_tax").is_some(),
+        "the card is visible before the update"
+    );
     click(cx, "subsession-card-head-t_tax");
     let original = cx.debug_bounds(text).unwrap();
-    click(cx, copy);
-    assert_clipboard(cx, "First report.");
 
     let raw = format!(
-        "**Updated report**\n\n{}\n\nTests: six passed.  \n\nEnd of report.\n",
-        "Added a test for the tax rule. ".repeat(10)
+        "**Updated report**\n\n{}\n\nTests: six passed.  \n\n**End of report.**\n",
+        "Added a test for the tax rule. ".repeat(150)
     );
+    assert!(raw.len() > 4096);
     events.push(results(&[frame("t_tax", "completed", &raw)]));
     show(&workspace, cx, events);
-    let updated = cx.debug_bounds(text).unwrap();
+
+    scroll_to(cx, 0);
+    assert!(
+        cx.debug_bounds(copy).is_none(),
+        "the launch card at {card_row} left the viewport at {:?}",
+        list.logical_scroll_top()
+    );
+    scroll_to(cx, card_row);
+    let updated = cx.debug_bounds(text).expect("the expanded result returns");
     assert!(updated.size.height > original.size.height + px(66.));
     assert_eq!(updated.size.width, original.size.width);
     click(cx, copy);
     assert_clipboard(cx, &raw);
+
+    list.scroll_to_end();
+    workspace.update(cx, |_, cx| cx.notify());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let text = cx.debug_bounds(text).expect("the last paragraph is in view");
+    let start = point(text.left() + px(1.), text.bottom() - px(11.));
+    let end = point(text.right() - px(1.), start.y);
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert_eq!(TextSelection::selected_text(window, cx).trim(), "End of report.");
+    });
+    scroll_to(cx, card_row);
+    assert!(
+        cx.debug_bounds("subsession-card-head-t_tax").is_some(),
+        "the card head returns after scrolling to the end"
+    );
     click(cx, "subsession-card-head-t_tax");
     assert!(cx.debug_bounds(copy).is_none());
+}
+
+#[gpui_kit::test]
+fn a_launch_card_shows_test_metadata_when_the_body_lacks_it(cx: &mut TestAppContext) {
+    let reported = |body| {
+        frame("t_tax", "completed", body).replacen(" removed=\"4\">", " removed=\"4\" tests=\"Tests: six passed.\">", 1)
+    };
+    let mut events: Vec<_> = start("call-1", "t_tax").into();
+    events.push(results(&[reported("Preview of the report.")]));
+    let (workspace, cx) = open(cx, events.clone());
+    click(cx, "subsession-card-head-t_tax");
+    assert!(cx.debug_bounds("subsession-tests").is_some());
+    let raw = "Complete report.\n\n- Tests: six passed.\n";
+    events.push(results(&[reported(raw)]));
+    show(&workspace, cx, events);
+    assert!(cx.debug_bounds("subsession-tests").is_none());
+    click(cx, "subsession-result-t_tax-copy");
+    assert_clipboard(cx, raw);
 }

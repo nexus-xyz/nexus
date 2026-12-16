@@ -113,6 +113,62 @@ pub type LinkHandler = std::sync::Arc<dyn Fn(&SharedString, &ClickEvent, &mut Wi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::prelude::v1::test;
+    use gpui_kit::http_client::{FakeHttpClient, Response};
+    use gpui_kit::prelude::*;
+    use gpui_kit::{InteractiveElement, Modifiers, ParentElement, Render, Styled, TestAppContext, div, point, px};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct MessageProbe;
+
+    impl Render for MessageProbe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+            div()
+                .size_full()
+                .child(
+                    div().id("blocked-link").debug_selector(|| "blocked-link".into()).child(message_markdown(
+                        "file",
+                        "[Open document](file:///fixture/private.txt)".into(),
+                    )),
+                )
+                .child(
+                    div().id("allowed-link").debug_selector(|| "allowed-link".into()).child(message_markdown(
+                        "web",
+                        "[Open reference](https://example.invalid/reference)".into(),
+                    )),
+                )
+                .child(message_markdown(
+                    "images",
+                    "![External image](https://example.invalid/fixture.png)\n\n<img src=\"https://example.invalid/inline.png\" alt=\"Inline image\">".into(),
+                ))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn message_markdown_blocks_image_requests_and_file_links(cx: &mut TestAppContext) {
+        let requests = Arc::new(AtomicUsize::new(0));
+        let sent = requests.clone();
+        let http = FakeHttpClient::create(move |_| {
+            sent.fetch_add(1, Ordering::Relaxed);
+            async { Ok(Response::builder().status(404).body(Default::default()).unwrap()) }
+        });
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_http_client(http);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| MessageProbe);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let blocked = cx.debug_bounds("blocked-link").unwrap();
+        let allowed = cx.debug_bounds("allowed-link").unwrap();
+        let label = point(px(5.), px(6.));
+        cx.simulate_click(blocked.origin + label, Modifiers::none());
+        assert_eq!(cx.opened_url(), None);
+        cx.simulate_click(allowed.origin + label, Modifiers::none());
+        assert_eq!(cx.opened_url().as_deref(), Some("https://example.invalid/reference"));
+        assert_eq!(requests.load(Ordering::Relaxed), 0);
+    }
 
     #[test]
     fn web_and_mail_links_open() {

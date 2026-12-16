@@ -75,7 +75,7 @@ impl Workspace {
         let results = super::subsession_card::own_results(self, thread_id, text).map(|results| {
             results
                 .into_iter()
-                .filter(|result| !view.subsessions.has_card(&result.session_id))
+                .filter(|(_, result)| !view.subsessions.has_card(&result.session_id))
                 .collect::<Vec<_>>()
         });
         if results.as_ref().is_some_and(Vec::is_empty) {
@@ -89,8 +89,7 @@ impl Workspace {
                 let open = !view.messages_turned.contains(&(seq, None));
                 let children: Vec<AnyElement> = results
                     .iter()
-                    .enumerate()
-                    .map(|(child, result)| {
+                    .map(|&(child, ref result)| {
                         let open = view.messages_turned.contains(&(seq, Some(child)));
                         self.result_row(ix, seq, child, result, open, palette, cx)
                     })
@@ -190,7 +189,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let group = format!("session-result-{seq}-{child}");
-        let key = (seq as u64) << 8 | child as u64;
+        let id = |part| SharedString::from(format!("{group}-{part}"));
         let shown = matches!(&self.view, View::Code(view) if view.hovered_result == Some((seq, child)));
         // Open fades in and out on the same motion as a single message's actions.
         let head = fold_head(group.clone(), Some(open), palette)
@@ -202,9 +201,9 @@ impl Workspace {
                 h_flex()
                     .flex_none()
                     .gap(px(2.))
-                    .child(self.beside_button(("session-result-beside", key), &result.session_id, palette, cx))
-                    .child(self.open_button(("session-result-open", key), &result.session_id, palette, cx)),
-                ("session-result-actions", key),
+                    .child(self.beside_button(id("beside"), &result.session_id, palette, cx))
+                    .child(self.open_button(id("open"), &result.session_id, palette, cx)),
+                id("actions"),
                 if shown { 1. } else { 0. },
             ))
             .child(facts(tr(result.status_label()).to_string(), palette))
@@ -232,18 +231,14 @@ impl Workspace {
         let full = open.then(|| {
             rail(palette)
                 .pt(px(4.))
-                .child(session_message_body::render(
-                    format!("{group}-body"),
-                    &result.text,
-                    palette,
-                ))
+                .child(session_message_body::render(id("body"), &result.text, palette))
                 .into_any_element()
         });
         v_flex()
             .w_full()
             .child(head)
-            .child(motion::reveal(("session-result-preview", key), !open, preview))
-            .child(motion::reveal(("session-result-body", key), open, full))
+            .child(motion::reveal(id("preview-reveal"), !open, preview))
+            .child(motion::reveal(id("body-reveal"), open, full))
             .into_any_element()
     }
 

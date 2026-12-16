@@ -138,11 +138,11 @@ pub(super) fn results_on_cards(ws: &Workspace, from: &str, text: &str) -> bool {
     };
     results
         .iter()
-        .all(|result| view.subsessions.has_card(&result.session_id))
+        .all(|(_, result)| view.subsessions.has_card(&result.session_id))
 }
 
 /// The results a message from session `from` brings into the open session (`session_results::own_results`).
-pub(super) fn own_results(ws: &Workspace, from: &str, text: &str) -> Option<Vec<ReadResult>> {
+pub(super) fn own_results(ws: &Workspace, from: &str, text: &str) -> Option<Vec<(usize, ReadResult)>> {
     let View::Code(view) = &ws.view else {
         return None;
     };

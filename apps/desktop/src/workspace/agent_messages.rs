@@ -231,7 +231,9 @@ impl Workspace {
             .flex_none()
             .gap(px(2.))
             .child(self.open_button(("inbox-open", id as u64), thread_id, palette, cx))
-            .child(self.copy_button(hover, &message.text, view.copied == Some(hover), palette, cx));
+            .when(!open, |actions| {
+                actions.child(self.copy_button(hover, &message.text, view.copied == Some(hover), palette, cx))
+            });
         let first = inbox_rows::first_line(&message.text).to_string();
         let head = fold_head(group.clone(), Some(open), palette)
             .role(Role::Button)

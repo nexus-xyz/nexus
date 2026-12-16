@@ -284,7 +284,9 @@ fn finished(
             text.into_any_element()
         });
     }
-    if card.branch.is_some() || card.changes.is_some() || card.tests.is_some() {
+    let body_tests = result.and_then(nexus_workbench::branch_changes::tests_line);
+    let tests = card.tests.as_ref().filter(|tests| Some(*tests) != body_tests.as_ref());
+    if card.branch.is_some() || card.changes.is_some() || tests.is_some() {
         parts.push(
             h_flex()
                 .w_full()
@@ -292,8 +294,9 @@ fn finished(
                 .gap(px(8.))
                 .children(card.branch.clone().map(|branch| branch_line(branch, palette)))
                 .children(card.changes.map(|changes| faint(changes.files_label(), palette)))
-                .children(card.tests.clone().map(|tests| {
+                .children(tests.map(|tests| {
                     div()
+                        .debug_selector(|| "subsession-tests".into())
                         .min_w(px(0.))
                         .truncate()
                         .text_size(px(12.))
