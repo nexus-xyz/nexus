@@ -207,7 +207,7 @@ pub fn provided_text(name: &str, issued: &Issued) -> String {
         "The person provided {name}. It is in the file {path}, readable only by this user. It is deleted when this \
          agent run ends, or {} minutes from now. Read it only inside a shell command, for example \
          `VALUE=\"$(cat '{path}')\" the-command`, or pass the path to a --from-file option. Never print it, echo it, \
-         or copy it into files in the repository. Grant ID: {}. Call release_secret with this grant_id as soon as you finish using it.",
+         or copy it into files in the repository. Grant ID: {}.",
         SECRET_TTL.as_secs() / 60,
         issued.id.as_str()
     )

@@ -231,6 +231,20 @@ fn release_secret_on_the_in_process_socket_requires_the_same_session() {
         .expect("entry")
         .path();
     let call = tool_call(4, "release_secret", json!({"grant_id":id}));
+    let grant = nexus_workbench::app_socket::Grant {
+        thread: SESSION.into(),
+        scope: scope.clone(),
+        run: RUN.into(),
+        sign_in: PERSON.into(),
+    };
+    let forwarded = crate::app_socket::call(
+        &grant,
+        &json!({"tools":nexus_workbench::secret_files::OWNER_TOOLS,"message":call}),
+        &runner.runtime,
+        &runner.secrets,
+    );
+    assert_eq!(forwarded["error"]["code"], -32601);
+    assert!(path.exists());
     for session in ["other", SESSION, SESSION] {
         let (address, token) = socket.grant(session, &scope, RUN, PERSON).expect("credential");
         let released = relay_to_app(&address, &token, &call);

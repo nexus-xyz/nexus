@@ -33,7 +33,8 @@ fn release(files: &Grants, caller: &Grant, args: &Value, changed: impl FnOnce())
         let raw = args
             .get("grant_id")
             .and_then(Value::as_str)
-            .filter(|id| !id.trim().is_empty())
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
             .ok_or(INVALID)?;
         Some(GrantId(raw.into()))
     };
@@ -87,17 +88,34 @@ mod tests {
             assert_eq!(call(args)["result"]["isError"], true);
             assert!(first.path.exists() && second.path.exists());
         }
+        let previous = issue(&Grant {
+            run: "previous".into(),
+            ..caller.clone()
+        });
+        let failed = issue(&caller);
+        std::fs::remove_file(&failed.path).expect("remove fixture");
+        std::fs::create_dir(&failed.path).expect("block removal");
+        assert_eq!(call(json!({"grant_id":failed.id}))["result"]["isError"], true);
+        std::fs::remove_dir(&failed.path).expect("unblock");
+        std::fs::write(&failed.path, "fixture").expect("restore");
+        assert_eq!(call(json!({"grant_id":failed.id}))["result"]["isError"], false);
+        assert!(!failed.path.exists());
         for _ in 0..2 {
-            assert_eq!(call(json!({"grant_id":first.id}))["result"]["isError"], false);
+            assert_eq!(
+                call(json!({"grant_id":format!(" {} ",first.id.0)}))["result"]["isError"],
+                false
+            );
             assert!(!first.path.exists());
             assert!(second.path.exists());
         }
         assert_eq!(call(json!({"grant_id":foreign.id}))["result"]["isError"], false);
         assert!(foreign.path.exists());
+        assert!(previous.path.exists());
         for _ in 0..2 {
             assert_eq!(call(json!({"all":true}))["result"]["isError"], false);
             assert!(!second.path.exists());
             assert!(foreign.path.exists());
+            assert!(previous.path.exists());
         }
     }
 }
