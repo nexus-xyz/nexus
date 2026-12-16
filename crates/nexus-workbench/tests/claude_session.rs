@@ -2942,9 +2942,13 @@ fn user_seq(events: &[StoredEvent], text: &str) -> i64 {
 
 /// A session working on a `slow` turn, with `queued` sent behind it; and each queued message's number.
 async fn busy_with_queue(s: &Setup, queued: &[&str]) -> (String, Vec<i64>) {
+    start_with_queue(s, "slow", queued).await
+}
+
+async fn start_with_queue(s: &Setup, prompt: &str, queued: &[&str]) -> (String, Vec<i64>) {
     let id = s
         .workbench
-        .create_thread(new_thread(&s.project, "slow"))
+        .create_thread(new_thread(&s.project, prompt))
         .await
         .map(|t| t.id)
         .unwrap_or_else(|e| panic!("{e}"));
@@ -3487,6 +3491,12 @@ fn hold_checkpoints(s: &Setup) -> (PathBuf, PathBuf) {
     (hold, holding)
 }
 
+fn finish_relay_turn(s: &Setup) {
+    let staged = s.host.memory.join("relay.tmp");
+    std::fs::write(&staged, "END").expect("write relay command");
+    std::fs::rename(&staged, s.host.memory.join("relay")).expect("publish relay command");
+}
+
 /// A turn ends while the person's queued message waits for that turn's checkpoint, and the person presses Stop then:
 /// the Stop goes to the turn before, which has ended, and the queued message runs. Its turn is not interrupted the
 /// moment the agent reads it, and is not stopped at the escalation either.
@@ -3513,9 +3523,7 @@ async fn a_message_held_for_the_checkpoint_runs_when_stop_arrives() {
     .await;
     s.workbench.queue(&id, "slow second").await.expect("queue");
     std::fs::write(&hold, "").unwrap_or_else(|e| panic!("{e}"));
-    let staged = s.host.memory.join("relay.tmp");
-    std::fs::write(&staged, "END").unwrap_or_else(|e| panic!("{e}"));
-    std::fs::rename(&staged, s.host.memory.join("relay")).unwrap_or_else(|e| panic!("{e}"));
+    finish_relay_turn(&s);
     for _ in 0..400 {
         if holding.exists() {
             break;
@@ -3676,38 +3684,46 @@ async fn a_queue_held_for_a_rewrite_waits_and_goes_on_once_it_is_saved() {
 #[tokio::test]
 async fn a_paused_queue_sends_a_message_sent_now_and_holds_again_after_it() {
     let s = setup("queue-hold-steer");
-    let (id, seqs) = busy_with_queue(&s, &["first recall", "second recall"]).await;
+    let (id, seqs) = start_with_queue(&s, "relay", &["first recall", "second recall"]).await;
     s.workbench
         .queue_hold(&id, seqs[0], true)
-        .unwrap_or_else(|e| panic!("{e}"));
-    s.workbench.interrupt(&id).unwrap_or_else(|e| panic!("{e}"));
-    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+        .expect("hold the first message");
+
+    // End the first turn only after the rewrite holds the queue.
+    finish_relay_turn(&s);
+    until_idle(&s.workbench, &id).await;
+    let events = s.workbench.events(&id, 0).expect("events");
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed]);
+
     // Send now on the second: it starts although the first is still being rewritten.
-    s.workbench.queue_steer(&id, seqs[1]).unwrap_or_else(|e| panic!("{e}"));
-    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 2).await;
+    s.workbench
+        .queue_steer(&id, seqs[1])
+        .expect("send the second message now");
+    until_idle(&s.workbench, &id).await;
+    let events = s.workbench.events(&id, 0).expect("events");
+    assert_eq!(
+        turn_ends(&events),
+        [TurnStatus::Completed, TurnStatus::Completed],
+        "the first still waits for its rewrite"
+    );
     assert!(
         texts(&events)
             .last()
             .is_some_and(|t| t.ends_with("Heard: second recall"))
     );
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(
-        turn_ends(&s.workbench.events(&id, 0).unwrap_or_default()).len(),
-        2,
-        "the first still waits for its rewrite"
-    );
+
     // Cancel the rewrite: the first goes as it was.
-    s.workbench
-        .queue_hold(&id, seqs[0], false)
-        .unwrap_or_else(|e| panic!("{e}"));
-    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 3).await;
+    s.workbench.queue_hold(&id, seqs[0], false).expect("cancel the rewrite");
+    until_idle(&s.workbench, &id).await;
+    let events = s.workbench.events(&id, 0).expect("events");
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed; 3]);
     assert!(
         texts(&events)
             .last()
             .is_some_and(|t| t.ends_with("Heard: first recall"))
     );
     assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Idle);
+    assert_turns_nest(&events);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
