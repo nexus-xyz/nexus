@@ -3,21 +3,34 @@
 //! It reads the window's [`Bots`] model and asks nothing of Gateway beyond what the model reads.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::bot_sessions::{CardRole, RunCard};
-use nexus_client::bots::{Bot, BotOwnerKind, BotRunStatus};
-use nexus_desktop_models::bots::chat::live;
+use nexus_client::bots::{Bot, BotOwnerKind};
+use nexus_desktop_core::chat_width::GUTTERS;
 use nexus_desktop_models::bots::{Bots, BotsEvent, Load, WriteState};
 use nexus_desktop_models::bots_rows::Status;
-use nexus_desktop_models::bots_run_state::{Said, said};
-use nexus_desktop_services::clock::now_ms;
+use nexus_desktop_models::bots_run_state::Said;
 use nexus_desktop_ui::facet::{Look, facet};
+use nexus_desktop_ui::floating_dock::{DockHeight, floating_dock};
+use nexus_desktop_ui::frost::top_fade;
+use nexus_desktop_ui::glass::jump_circle;
+
+#[path = "bots_overview.rs"]
+mod overview;
 
 use super::{palette, ui};
 use crate::palette::Palette;
+
+mod closed_line;
+mod composer;
+#[cfg(test)]
+mod fixture;
+mod run_blocks;
+mod transcript;
+use composer::BotComposer;
+use transcript::BotChat;
 
 /// The title row's height, as the other pages' heads.
 const HEAD: f32 = 44.;
@@ -37,24 +50,25 @@ pub struct BotPage {
     /// The organization's name, for a company bot's tag ("Acme bot").
     org_name: SharedString,
     tab: Tab,
-    /// The message box, made on the first draw (an input needs the window).
-    composer: Option<Entity<InputState>>,
-    /// A message is on its way: the box empties once it lands.
-    sent: bool,
-    /// It landed: the next draw empties the box.
-    clear: bool,
+    /// The message box, made on the first draw.
+    composer: Option<BotComposer>,
+    /// The box's height at the last frame: the chat leaves that much room under its end.
+    dock_height: DockHeight,
+    /// The chat's runs, drawn with the session's transcript.
+    transcript: BotChat,
+    /// Overview's When it runs, made on its first draw (`bots_overview.rs`).
+    schedules: Option<Entity<overview::BotSchedules>>,
     _watch: Subscription,
-    _composer: Option<Subscription>,
 }
 
 impl BotPage {
     pub fn new(bots: Entity<Bots>, id: String, org_name: SharedString, cx: &mut Context<Self>) -> Self {
-        let watch = cx.subscribe(&bots, |this: &mut Self, bots, event: &BotsEvent, cx| match event {
+        let watch = cx.subscribe(&bots, |this: &mut Self, _, event: &BotsEvent, cx| match event {
             BotsEvent::Chat(id) if *id == this.id => {
-                if this.sent && *bots.read(cx).sending(id) != WriteState::Sending {
-                    this.sent = false;
-                    this.landed(cx);
-                }
+                this.follow_send(cx);
+                // What each run did: the newest runs and the live ones, read while the page shows.
+                let id = id.clone();
+                this.bots.update(cx, |bots, cx| bots.follow_runs(&id, cx));
                 cx.notify();
             }
             BotsEvent::Runs(id) | BotsEvent::Updated(id) if *id == this.id => cx.notify(),
@@ -71,56 +85,11 @@ impl BotPage {
             org_name,
             tab: Tab::default(),
             composer: None,
-            sent: false,
-            clear: false,
+            dock_height: DockHeight::default(),
+            transcript: BotChat::default(),
+            schedules: None,
             _watch: watch,
-            _composer: None,
         }
-    }
-
-    /// The message box's text.
-    pub fn draft(&self, cx: &App) -> String {
-        self.composer
-            .as_ref()
-            .map(|input| input.read(cx).value().to_string())
-            .unwrap_or_default()
-    }
-
-    /// Send what the box holds. A message that does not check out shows its line under the box.
-    pub fn send(&mut self, cx: &mut Context<Self>) {
-        let text = self.draft(cx);
-        let id = self.id.clone();
-        let sent = self.bots.update(cx, |bots, cx| bots.send(&id, &text, cx));
-        self.sent = sent.is_ok() && *self.bots.read(cx).sending(&id) == WriteState::Sending;
-        cx.notify();
-    }
-
-    /// The message landed or failed: a landed one leaves the box empty. Emptying needs the window, so it waits for
-    /// the next draw.
-    fn landed(&mut self, cx: &mut Context<Self>) {
-        if *self.bots.read(cx).sending(&self.id) == WriteState::Idle {
-            self.clear = true;
-        }
-        cx.notify();
-    }
-
-    fn composer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
-        if let Some(input) = &self.composer {
-            return input.clone();
-        }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Message the bot"));
-        let events = cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| match event {
-            InputEvent::PressEnter { shift: false, .. } => this.send(cx),
-            InputEvent::Change => {
-                // A failed line goes once the person edits the message.
-                let id = this.id.clone();
-                this.bots.update(cx, |bots, cx| bots.clear_sending(&id, cx));
-            }
-            _ => {}
-        });
-        self.composer = Some(input.clone());
-        self._composer = Some(events);
-        input
     }
 
     /// The bot shown.
@@ -223,13 +192,17 @@ impl BotPage {
 
     fn render_chat(&mut self, bot: &Bot, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let palette = palette(cx);
-        let bots = self.bots.read(cx);
-        let chat = bots.chat(&self.id).clone();
-        let sending = bots.sending(&self.id).clone();
-        let input = self.composer(window, cx);
-        if std::mem::take(&mut self.clear) {
-            input.update(cx, |state, cx| state.set_value("", window, cx));
-        }
+        self.sync_composer(bot, window, cx);
+        // The session page's column and composer widths (Settings › Appearance).
+        let widths = crate::chat_width::of(window.window_handle().window_id());
+        let column = |width: f32| {
+            v_flex()
+                .w_full()
+                .max_w(px(width + GUTTERS))
+                .mx_auto()
+                .px(px(GUTTERS / 2.))
+        };
+        let chat = self.bots.read(cx).chat(&self.id).clone();
         let body = match &chat {
             Load::Idle | Load::Loading => ui::empty("Chat", "Opening the chat…", palette).into_any_element(),
             Load::Failed(line) => v_flex()
@@ -250,55 +223,54 @@ impl BotPage {
                     palette,
                 )
                 .into_any_element(),
-            Load::Ready(chat) => v_flex()
-                .id("bot-chat-cards")
-                .size_full()
-                .overflow_y_scroll()
-                .px(px(24.))
-                .py(px(16.))
-                .gap(px(18.))
-                // Oldest at the top, as a conversation reads.
-                .children(chat.cards.iter().rev().map(|card| {
-                    let said = said(bot, card, &chat.cards, now_ms());
-                    render_card(bot, card, said, palette)
-                }))
-                .into_any_element(),
+            // The session's transcript: oldest run at the top, as a conversation reads.
+            Load::Ready(_) => {
+                self.sync_transcript(palette, cx);
+                let jump = h_flex()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(self.dock_height.room() + px(12.))
+                    .justify_center()
+                    .child(
+                        jump_circle("bot-jump-latest", palette).on_click(cx.listener(|this, _, _, cx| {
+                            this.transcript.list().to_end();
+                            cx.notify();
+                        })),
+                    );
+                div()
+                    .id("bot-chat-log")
+                    .relative()
+                    .size_full()
+                    .child(
+                        list(
+                            self.transcript.list().list.clone(),
+                            cx.processor(|this: &mut Self, ix: usize, window, cx| this.transcript_row(ix, window, cx)),
+                        )
+                        .size_full(),
+                    )
+                    .child(top_fade(palette))
+                    .when(!self.transcript.list().at_end(), |log| log.child(jump))
+                    .into_any_element()
+            }
         };
-        let ready = chat.ready().is_some();
-        let busy = sending == WriteState::Sending;
-        let send = if ready && !busy {
-            ui::button("bot-chat-send", "Send", palette).on_click(cx.listener(|this, _, _, cx| this.send(cx)))
-        } else {
-            ui::disabled_button("bot-chat-send", "Send", palette)
-        };
+        let dock = column(widths.composer)
+            .debug_selector(|| "bot-chat-dock".into())
+            .pt(px(8.))
+            .pb(px(28.))
+            .child(self.render_composer(palette, window, cx));
+        let dock = floating_dock(dock, self.dock_height.clone(), palette, cx, |_, cx| cx.notify());
         v_flex()
+            .relative()
             .flex_1()
             .min_h(px(0.))
             .child(div().flex_1().min_h(px(0.)).child(body))
-            .child(
-                v_flex()
-                    .flex_none()
-                    .px(px(24.))
-                    .pb(px(16.))
-                    .pt(px(8.))
-                    .gap(px(6.))
-                    .children(match &sending {
-                        WriteState::Failed(line) => Some(ui::error_line(line.clone(), palette)),
-                        _ => None,
-                    })
-                    .child(
-                        h_flex()
-                            .debug_selector(|| "bot-chat-box".into())
-                            .gap(px(8.))
-                            .child(ui::input_box(&input, palette))
-                            .child(send),
-                    ),
-            )
+            .child(dock)
     }
 }
 
-/// One run: the message that woke it, then the bot's answer line.
-fn render_card(bot: &Bot, card: &RunCard, said: Said, palette: Palette) -> Div {
+/// What a run's foot says of it: its state, its attempt, its workers, and a trigger that started it.
+fn run_facts(card: &RunCard, said: &Said) -> String {
     let run = &card.run;
     let workers = card
         .sessions
@@ -317,62 +289,7 @@ fn render_card(bot: &Bot, card: &RunCard, said: Said, palette: Palette) -> Div {
     if run.trigger_id.is_some() && card.message.is_none() {
         facts.push("from a trigger".into());
     }
-    v_flex()
-        .gap(px(10.))
-        .children(card.message.clone().map(|text| {
-            h_flex().justify_end().child(
-                div()
-                    .max_w(relative(0.75))
-                    .px(px(12.))
-                    .py(px(8.))
-                    .rounded(px(12.))
-                    .bg(palette.hover)
-                    .text_size(px(13.5))
-                    .text_color(palette.strong)
-                    .child(text),
-            )
-        }))
-        .child(
-            h_flex()
-                .items_start()
-                .gap(px(10.))
-                .child(div().pt(px(2.)).child(facet(
-                    SharedString::from(format!("bot-card-mark-{}", run.id)),
-                    Look::of(bot.avatar.as_deref(), &bot.id),
-                    16.,
-                    palette.foreground,
-                    run.status == BotRunStatus::Running,
-                )))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .gap(px(4.))
-                        .child(
-                            h_flex()
-                                .gap(px(8.))
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(palette.faint)
-                                        .child(facts.join(" · ")),
-                                )
-                                .when(run.read_only, |row| {
-                                    row.child(ui::scope_tag(Lucide::Lock, "Read-only", palette))
-                                }),
-                        )
-                        .children(said.line.map(|line| {
-                            div()
-                                .text_size(px(13.5))
-                                .text_color(if live(run.status) {
-                                    palette.muted
-                                } else {
-                                    palette.foreground
-                                })
-                                .child(line)
-                        })),
-                ),
-        )
+    facts.join(" · ")
 }
 
 impl Render for BotPage {
@@ -400,9 +317,7 @@ impl Render for BotPage {
         let problems: Vec<_> = problems.collect();
         let body = match self.tab {
             Tab::Chat => self.render_chat(&bot, window, cx).into_any_element(),
-            Tab::Overview => self
-                .render_intro(&bot, Some("Its runs, triggers and limits come here next."), palette)
-                .into_any_element(),
+            Tab::Overview => self.render_overview(&bot, window, cx),
         };
         v_flex()
             .id("bot-page")

@@ -36,6 +36,7 @@ mod cite_selection;
 mod claude_trust;
 mod clone_form;
 mod clones;
+mod cloud_accounts;
 mod cloud_default;
 #[cfg(test)]
 #[path = "cloud_default_view_tests.rs"]
@@ -88,6 +89,8 @@ mod new_project_people_view;
 #[cfg(test)]
 mod new_project_tests;
 mod new_project_view;
+#[cfg(test)]
+mod passing_note_tests;
 mod permission_queue;
 mod plan_host;
 mod plan_probe;
@@ -122,6 +125,7 @@ pub(crate) use show_replies::start as start_show_replies;
 mod auto_preview;
 mod auto_route_preview;
 pub(crate) mod browser_detach;
+mod cloud_outgoing;
 mod code_session;
 #[cfg(test)]
 mod code_start_tests;
@@ -279,8 +283,10 @@ mod project_menu;
 mod project_menu_github;
 mod project_settings_here;
 mod project_trust_menu;
+mod project_trust_row;
 mod prompt_history;
 mod pull_card;
+mod pull_hover;
 mod pull_stack;
 mod pull_view;
 mod read_only;
@@ -359,6 +365,7 @@ mod side_chat_status;
 mod side_pane;
 mod sidebar;
 mod sidebar_awake;
+mod sidebar_bot_menu;
 mod sidebar_bots;
 mod sidebar_budget;
 mod sidebar_edge_cue;
@@ -473,8 +480,8 @@ const CODE_SETTLE: Duration = Duration::from_millis(150);
 /// How often the unread count is read again, and the Inbox's list while it is open.
 const INBOX_COUNT_POLL: Duration = Duration::from_secs(60);
 const INBOX_LIST_POLL: Duration = Duration::from_secs(8);
-/// The interface font, bundled with the app (main.rs).
-const FONT: &str = "DM Sans";
+/// The interface font (`tokens::UI_FONT`).
+const FONT: &str = crate::tokens::UI_FONT;
 use nexus_desktop_composer::PLACEHOLDER;
 const FIND_HINT: &str = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" };
 const BACK_HINT: &str = if cfg!(target_os = "macos") { "⌘[" } else { "Alt ←" };
@@ -979,6 +986,11 @@ impl Workspace {
         subscriptions.extend(Self::follow_projects(&projects_mode, cx));
         // The organization shown, and what leaves with it (`org_scope.rs`).
         subscriptions.extend(Self::follow_org(&org, cx));
+        // A bot deleted from its menu: its row and page go, with a notice (`sidebar_bot_menu.rs`).
+        subscriptions.extend(
+            bots.as_ref()
+                .map(|bots| sidebar_bot_menu::BotMenu::follow_bots(bots, window, cx)),
+        );
         // New session in a Gateway project follows its cloud default as statuses arrive (`cloud_default.rs`).
         subscriptions.push(cx.observe_in(&projects_mode, window, |this, _, window, cx| {
             this.follow_cloud_default(window, cx)
@@ -1654,6 +1666,8 @@ impl Workspace {
                     account.update_workspace_services(false);
                 }
                 self.open_code_store(&account.org.clone(), window, cx);
+                // A handle rename leaves the organization's sessions and sidebar under the old handle: move them.
+                self.follow_org_rename(&account, window, cx);
                 let before = self.org_scope.account(cx).map(|account| account.org.clone());
                 self.account_read(before.as_deref(), &account.org);
                 // Projects on or off for this organization: its saved mode now, the probe's answer later.
@@ -2061,7 +2075,7 @@ impl Workspace {
                         self.library.note = Some(note);
                     }
                 } else {
-                    self.composer.edit(cx, |composer, _| composer.note = Some(note));
+                    self.composer.pass_note(note, cx);
                 }
             }
             Event::Library(lists) => {
@@ -2644,7 +2658,7 @@ impl Workspace {
                 self.detach_browser(window, cx)
             };
             if let Err(error) = moved {
-                self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+                self.composer.pass_note(error, cx);
             }
             cx.stop_propagation();
             cx.notify();

@@ -1154,8 +1154,8 @@ impl Workspace {
             Ok(place) => place.agent_drives(),
             Err(_) => false,
         };
-        // A cloud machine's addresses are the machine's own: its browser opens only what Preview forwards.
-        let url = url.filter(|_| place.as_ref().is_ok_and(Place::checks_servers));
+        // A cloud machine's or a server's addresses open through a forward to it (`server_preview.rs`).
+        let url = url.filter(|_| place.is_ok());
         let managed = agent || matches!(&self.view, View::Code(view) if view.id == key);
         let browser = cx.new(|cx| {
             let mut browser = Browser::new(key.clone(), place.ok(), profile, url, window, cx);
@@ -1857,7 +1857,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Entity<SharedTerminals>> {
         let machines = crate::machines::get();
-        if !machines.has_feature(&machine, nexus_workbench::terminal::FEATURE) {
+        if !machines.offers(&machine, nexus_workbench::terminal::FEATURE) {
             return None;
         }
         let runner = self.runner.clone()?;
@@ -2848,17 +2848,19 @@ impl Workspace {
                 Tool::Artifacts => in_side_chat || self.page.is_none(),
                 _ => true,
             };
-        // Following the agent: a small button among the pane's (`navigation.rs`), not a row over it.
+        // Paused, not following the agent: a small "Resume following" pill among the pane's buttons (`navigation.rs`).
         let follow = if in_side_chat {
             None
         } else {
             self.render_navigation(palette, cx)
         };
-        let buttons = usize::from(maximize)
-            + usize::from(close)
-            + usize::from(plus)
-            + usize::from(move_window.is_some())
-            + usize::from(follow.is_some());
+        let follow_width = if follow.is_some() {
+            self.navigation_width() + 6.
+        } else {
+            0.
+        };
+        let buttons =
+            usize::from(maximize) + usize::from(close) + usize::from(plus) + usize::from(move_window.is_some());
         let named: f32 = tabs
             .iter()
             .map(|tool| {
@@ -2873,6 +2875,7 @@ impl Workspace {
                 0.
             }
             + buttons as f32 * 32.
+            + follow_width
             + window_controls
             + 10.
             + 16.

@@ -249,7 +249,7 @@ impl Workspace {
                             // The context row still reads No project.
                             this.code_form.project = None;
                         }
-                        Err(error) => this.composer.set_note(Some(error.into()), cx),
+                        Err(error) => this.composer.pass_note(error, cx),
                     }
                     cx.notify();
                 })
@@ -393,6 +393,10 @@ impl Workspace {
                     // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
                     let prompt = draft.take_artifacts(&prompt, self.gateway.url());
                     self.begin_upload(&mut draft, &prompt, window, cx);
+                    // On a server or cloud machine, the message shows in the queue until the machine takes it.
+                    if matches!(runs, super::runs::Runs::There(_)) {
+                        self.cloud_ui.outgoing.sent(&id, prompt.clone());
+                    }
                     runs.send(id.clone(), prompt, draft, queued);
                     self.code_state.diff_comments.remove(&id);
                     self.save_diff_comments(cx);
@@ -1487,7 +1491,7 @@ impl Workspace {
     fn run_command(&self, id: &str, cx: &Context<Self>) -> Option<transcript::RunCommand> {
         let machines = crate::machines::get();
         let offered = run_offered(machines.machine_of(id).as_deref(), |machine| {
-            machines.has_feature(machine, nexus_workbench::terminal::FEATURE)
+            machines.offers(machine, nexus_workbench::terminal::FEATURE)
         });
         if !offered {
             return None;
@@ -2131,7 +2135,13 @@ impl Workspace {
         };
         let name = model.as_deref().map(code::model_label);
         let about = [
-            Some(super::answer_footer::words(name.as_deref(), cost_usd, None)).filter(|words| !words.is_empty()),
+            // On the person's plan the turn's dollar figure is only an API-price estimate: left out.
+            Some(super::answer_footer::words(
+                name.as_deref(),
+                cost_usd.filter(|_| !self.code_session().is_some_and(|session| session.plan_billed())),
+                None,
+            ))
+            .filter(|words| !words.is_empty()),
             (duration_ms > 0).then(|| format!("Worked for {}", format::duration_precise(duration_ms))),
             (tokens > 0).then(|| format!("{} tokens", format::compact(tokens))),
         ]

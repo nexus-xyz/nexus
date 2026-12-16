@@ -836,7 +836,7 @@ impl Workspace {
             .map(|source| (source.id.clone(), source.title.clone()));
 
         let supported = match &session.machine {
-            Some(machine) => crate::machines::get().has_feature(machine, nexus_workbench::moving::FEATURE),
+            Some(machine) => crate::machines::get().offers(machine, nexus_workbench::moving::FEATURE),
             None => self.runner.is_some(),
         };
         let repository = self
@@ -1369,9 +1369,17 @@ impl Workspace {
                 // The probes describe this computer, never a remote server's accounts. A note that has a way on shows
                 // it (`place_links.rs`).
                 let mut way_on = None;
-                let message = if !forkable {
+                let refused = self
+                    .code_form
+                    .access
+                    .as_ref()
+                    .is_some_and(|access| !access.subscriptions);
+                let cloud = (forkable && !refused)
+                    .then(|| super::cloud_accounts::render_fork(self, &id, palette, cx))
+                    .flatten();
+                let message = if !forkable || cloud.is_some() {
                     None
-                } else if session.machine.is_some() {
+                } else if session.machine.is_some() && !refused {
                     Some("Other subscriptions are available for local sessions.")
                 } else if self.code_form.access.is_none() {
                     Some("Checking subscriptions…")
@@ -1432,7 +1440,7 @@ impl Workspace {
                 if let Some(message) = message {
                     body = body.child(div().px(px(8.)).py(px(6.)).text_color(palette.muted).child(message));
                 }
-                body = body.children(way_on);
+                body = body.children(way_on).children(cloud);
             }
             MenuPage::Snooze => {
                 body = body
@@ -2002,6 +2010,7 @@ impl Workspace {
                             self.rename_chat(id, title, cx);
                             return;
                         }
+                        RenameTarget::BotRow(id) => super::sidebar_bot_menu::BotMenu::rename_bot(self, &id, &title, cx),
                         RenameTarget::Session { id, .. } => self.change_session(
                             UpdateArgs {
                                 thread_id: id,
@@ -2096,7 +2105,7 @@ pub(crate) fn pull_mark(
 }
 
 /// A menu's groups in order, with one `sep` between two groups that have rows. A group with no rows leaves no line.
-fn with_separators<T>(groups: impl IntoIterator<Item = Vec<T>>, mut sep: impl FnMut() -> T) -> Vec<T> {
+pub(super) fn with_separators<T>(groups: impl IntoIterator<Item = Vec<T>>, mut sep: impl FnMut() -> T) -> Vec<T> {
     let mut rows = Vec::new();
     for group in groups.into_iter().filter(|group| !group.is_empty()) {
         if !rows.is_empty() {

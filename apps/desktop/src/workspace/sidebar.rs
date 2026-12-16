@@ -354,11 +354,7 @@ impl Workspace {
                             chat_selected,
                             palette,
                         )
-                        // Online teammates take the hint's place, as the web's home row puts them in its `meta`.
-                        .map(|row| match self.render_online_stack(palette, cx) {
-                            Some(stack) => row.child(stack),
-                            None => row.child(shortcut_hint(NEW_HINT, palette)),
-                        })
+                        .child(shortcut_hint(NEW_HINT, palette))
                         .on_click(sb.ask(SidebarEvent::NewSession)),
                     )
                     // Search, third among the places; the same palette the head's icon opens.
@@ -434,7 +430,15 @@ impl Workspace {
                                 View::Bot(page) => Some(page.read(cx).id().to_string()),
                                 _ => None,
                             };
-                            groups.extend(super::sidebar_bots::group(bots, open.as_deref(), sb, palette, cx));
+                            groups.extend(super::sidebar_bots::group(
+                                self,
+                                bots,
+                                open.as_deref(),
+                                sb,
+                                palette,
+                                window,
+                                cx,
+                            ));
                         }
                         // The sidebar's order: the sections, then one group per project. The chats in no project
                         // and the sessions in the empty workspace are in the default section (`session_sections.rs`).
@@ -1186,7 +1190,7 @@ impl Workspace {
                 })
                 .when(menu_open, |head| {
                     if gateway {
-                        head.child(self.render_gateway_menu(project, palette, cx))
+                        head.child(self.render_gateway_menu(project, &ids, palette, window, cx))
                     } else {
                         head.child(self.render_project_actions(
                             project,
