@@ -55,7 +55,7 @@ pub fn find_actions(args: &Map<String, Value>) -> Result<Value, String> {
         Some(Value::String(query)) => Some(query.as_str()),
         Some(_) => return Err("query must be a string.".into()),
     };
-    let actions: Vec<Value> = nexus_workbench::app_actions::find(query)
+    let actions: Vec<Value> = nexus_workbench::app_actions::find_outside(query)
         .iter()
         .map(|action| action.describe())
         .collect();
@@ -191,6 +191,17 @@ pub fn as_session(args: &Map<String, Value>) -> Result<Option<(String, String)>,
             .ok_or_else(|| format!("as_session needs {name}."))
     };
     Ok(Some((field("session_id")?, field("token")?)))
+}
+
+/// Whether a call of `name` with `args` acts as the person: a start, a stop, or a message without `as_session`. A
+/// process that one of the app's sessions started may not make one ([`super::caller`]). A malformed `as_session` is
+/// the tool's own error.
+pub fn person_acts(name: &str, args: &Map<String, Value>) -> bool {
+    match name {
+        START | STOP => true,
+        SEND => matches!(as_session(args), Ok(None)),
+        _ => false,
+    }
 }
 
 /// Whether `name` changes something, and so needs a grant that may act.
@@ -604,7 +615,15 @@ mod tests {
         let all = find_actions(&Map::new()).expect("all");
         assert_eq!(
             all["actions"].as_array().map(Vec::len),
-            Some(nexus_workbench::app_actions::find(None).len())
+            Some(nexus_workbench::app_actions::find_outside(None).len())
+        );
+        let mcp = find_actions(&args(json!({"query": "mcp.add"}))).expect("outside discovery");
+        assert!(
+            mcp["actions"]
+                .as_array()
+                .expect("action list")
+                .iter()
+                .all(|action| { !matches!(action["id"].as_str(), Some("mcp.add" | "mcp.status")) })
         );
     }
 
