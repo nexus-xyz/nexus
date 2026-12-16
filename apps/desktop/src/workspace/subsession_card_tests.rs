@@ -441,17 +441,6 @@ fn a_new_result_updates_an_open_launch_card(cx: &mut TestAppContext) {
         );
     });
 
-    // Collapse while the header and Copy are both on screen. Reopen before scrolling to the last paragraph.
-    let heading = "subsession-card-head-t_tax";
-    click(cx, heading);
-    paint(cx);
-    assert!(workspace.read_with(cx, |workspace, _| {
-        matches!(&workspace.view, View::Code(view) if !view.subsessions.is_open("t_tax"))
-    }));
-    assert!(cx.debug_bounds(copy).is_none());
-    click(cx, heading);
-    paint(cx);
-
     list.scroll_to(ListOffset {
         item_ix: card_row,
         offset_in_item: updated.size.height - px(220.),
@@ -467,6 +456,33 @@ fn a_new_result_updates_an_open_launch_card(cx: &mut TestAppContext) {
         window.draw(cx).clear(cx);
         assert_eq!(TextSelection::selected_text(window, cx).trim(), "End of report.");
     });
+
+    // Scroll by the painted distance so the click lands inside the transcript, clear of its top edge.
+    let heading = "subsession-card-head-t_tax";
+    let viewport = list.viewport_bounds();
+    let before = cx
+        .debug_bounds(heading)
+        .expect("the header of the tall row was laid out");
+    assert!(before.bottom() < viewport.top());
+    cx.simulate_event(ScrollEvent {
+        position: end,
+        delta: ScrollDelta::Pixels(point(px(0.), viewport.top() + px(120.) - before.top())),
+        modifiers: Modifiers::none(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    });
+    paint(cx);
+    let header = cx.debug_bounds(heading).expect("the header returned after scrolling");
+    assert!(
+        header.top() >= viewport.top() + px(40.) && header.bottom() <= viewport.bottom(),
+        "header {header:?} must be inside transcript {viewport:?}"
+    );
+    click(cx, heading);
+    paint(cx);
+    assert!(workspace.read_with(cx, |workspace, _| {
+        matches!(&workspace.view, View::Code(view) if !view.subsessions.is_open("t_tax"))
+    }));
+    assert!(cx.debug_bounds(copy).is_none());
 }
 
 #[gpui_kit::test]
