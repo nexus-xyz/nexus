@@ -1195,18 +1195,27 @@ impl Workspace {
                 call_id,
                 name,
                 summary,
+                call,
                 error: Some(error),
                 ..
-            }) => column.pt(top).child(self.render_failed_tool(
-                ix,
-                call_id,
-                name,
-                summary,
-                error,
-                view.open_errors.contains(call_id),
-                palette,
-                cx,
-            )),
+            }) => {
+                // A refused cloud start reads "Couldn't start", and opens to Gateway's reason, not its JSON.
+                let refused = match crate::code::cloud_start(name, call) {
+                    Some(crate::code::CloudStart::Refused(reason)) => Some(reason),
+                    _ => None,
+                };
+                column.pt(top).child(self.render_failed_tool(
+                    ix,
+                    call_id,
+                    name,
+                    summary,
+                    refused.as_deref().unwrap_or(error),
+                    refused.is_some(),
+                    view.open_errors.contains(call_id),
+                    palette,
+                    cx,
+                ))
+            }
             Some(Block::Page { page_id, title, .. }) => {
                 column.child(self.render_code_page(ix, page_id, title.as_deref(), palette, cx))
             }
@@ -2054,6 +2063,7 @@ impl Workspace {
         name: &str,
         summary: &str,
         error: &str,
+        couldnt_start: bool,
         open: bool,
         palette: Palette,
         cx: &mut Context<Self>,
@@ -2073,6 +2083,7 @@ impl Workspace {
                 error,
                 open,
                 marks,
+                couldnt_start,
             },
             palette,
             cx.listener(move |this, _, _, cx| {
@@ -2346,6 +2357,7 @@ impl Workspace {
         // A cloud session's first message waits for its machine, and says so.
         if let Some(pending) = view.pending.as_ref() {
             let waits = pending.failed.is_none() && pending.cloud.as_ref().is_some_and(|start| start.waiting.is_open());
+            let sends_when = super::cloud_codex::sends_when(view);
             let message = v_flex()
                 .w_full()
                 .gap(px(4.))
@@ -2372,7 +2384,7 @@ impl Workspace {
                             .text_size(px(12.))
                             .text_color(palette.faint)
                             .debug_selector(|| "pending-sends-when-ready".into())
-                            .child(crate::cloud::words::SENDS_WHEN_READY),
+                            .child(sends_when),
                     )
                 });
             tail.push(if self.launch_owns_arrival(cx) {
@@ -2525,7 +2537,9 @@ impl Workspace {
     /// Under the session: its cloud machine's line while it comes up, then the dock.
     fn render_code_dock(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let notices: Vec<_> = [
-            self.render_start_line(view, palette, cx),
+            // While Codex's code waits, its card stands in for the start line (`cloud_codex.rs`).
+            super::cloud_codex::render(view, self.plan_probe.local_reading(), palette, cx)
+                .or_else(|| self.render_start_line(view, palette, cx)),
             self.render_background_workbench(palette, cx),
             self.render_browser_permission(&view.id, palette, cx),
         ]

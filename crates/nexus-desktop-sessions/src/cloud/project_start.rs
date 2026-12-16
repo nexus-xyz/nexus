@@ -115,6 +115,13 @@ impl ProjectRun {
         self.with(|state| state.session.clone())
     }
 
+    /// This run once Gateway answered it with session `session`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn answered(self, session: &str) -> ProjectRun {
+        self.with(|state| state.session = Some(session.into()));
+        self
+    }
+
     /// Its machine, once known.
     pub fn machine(&self) -> Option<String> {
         self.with(|state| state.machine.clone())
@@ -247,6 +254,13 @@ pub async fn start(
     clock.step("running", running(machines, &machine, failed, &start.waiting).await)?;
     // Gateway may have started the agent already: its `recall` reads the copy once it lands.
     send_memory(cloud, &machine, start).await;
+    // Codex on the ChatGPT plan signs in on its new machine first, with the code the start card shows: the first
+    // message waits for it (`codex_sign_in`). A machine that keeps its sign-in answers at once.
+    if nexus_workbench::cloud_agent::signs_in_on_machine(start.new.agent, start.new.via) {
+        let waiting = start.waiting.clone();
+        let ended = move || waiting.ended();
+        clock.step("codex", cloud.codex_sign_in(&machine, &ended).await)?;
+    }
     // Gateway waits for the app's first message, with its attachments: the app starts the thread itself.
     let prompt = first_prompt(&start.new.text, &start.new.attachments);
     let creation = started.session.app_creation_id.as_deref();

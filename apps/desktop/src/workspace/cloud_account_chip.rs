@@ -8,7 +8,7 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_new_session::chips::context_chip;
-use nexus_desktop_new_session::where_line::chip_with_menu;
+use nexus_desktop_new_session::where_line::menu_chip;
 use nexus_workbench::allowance::Login;
 use nexus_workbench::event::{SessionAgent, Via};
 use nexus_workbench::plans::PlanUsage;
@@ -134,7 +134,7 @@ pub(super) fn render(
         palette,
     );
     Some(
-        chip_with_menu(
+        menu_chip(
             workspace,
             chip,
             LaunchMenu::Account,

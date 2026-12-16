@@ -22,6 +22,7 @@ mod assistant_title;
 mod backdrop;
 mod backdrop_live;
 mod blocked_models;
+mod bot_pay;
 mod bulk_delete;
 mod chat_attachments;
 mod chat_choices;
@@ -39,6 +40,7 @@ mod clone_form;
 mod clones;
 mod cloud_account_chip;
 mod cloud_accounts;
+mod cloud_codex;
 mod cloud_default;
 #[cfg(test)]
 #[path = "cloud_default_view_tests.rs"]
@@ -1694,6 +1696,10 @@ impl Workspace {
                     self.enter_org_accounts(&account.org, cx);
                 }
                 self.org_scope.entity.update(cx, |scope, cx| scope.enter(account, cx));
+                if let (Some(runner), Some(scope)) = (&self.runner, &self.code_scope) {
+                    self.set_mcp_setup_target(runner, scope, cx);
+                }
+
                 // Who may fix what, for the setup lines (`setup_fix.rs`).
                 self.read_setup_access(cx);
                 self.open_onboarding_plan(window, cx);
@@ -2320,6 +2326,7 @@ impl Workspace {
         // A machine on its way out was read: its row may go by another id now (`cloud_ending.rs`).
         cloud_ending::Ending::follow(self, cx);
         self.cloud_panel_follow(cx);
+        self.cloud_ui.codex_pages.open_once(&self.view, cx);
         self.refresh_code(cx);
         cx.notify();
     }
