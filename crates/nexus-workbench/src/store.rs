@@ -746,6 +746,18 @@ pub struct Store {
 }
 
 impl Store {
+    /// Continue ACP's usage indices from the previously recorded turns on this thread.
+    pub(crate) fn subscription_usage_turns(&self, thread: &str) -> Result<u64> {
+        self.db
+            .query_row(
+                "select count(*) from events where thread_id = ?1 and body like '{\"kind\":\"usage\"%'",
+                [thread],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|count| count as u64)
+            .map_err(sql)
+    }
+
     pub fn open(path: &Path) -> Result<Store> {
         // Only the person may read it: it holds whole conversations, project paths and webhook tokens.
         if let Some(dir) = path.parent() {
@@ -2284,6 +2296,9 @@ fn open_approvals(db: &Connection, thread_id: &str) -> Result<Vec<String>> {
 }
 
 #[cfg(test)]
+pub(crate) use tests::record as test_record;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::event::Worktree;
@@ -2444,7 +2459,7 @@ mod tests {
         assert_eq!(store.linked_threads().unwrap_or_else(|e| panic!("{e}")).len(), 1);
     }
 
-    pub(super) fn record(id: &str, scope: &str) -> ThreadRecord {
+    pub(crate) fn record(id: &str, scope: &str) -> ThreadRecord {
         ThreadRecord {
             summary: ThreadSummary {
                 name: None,

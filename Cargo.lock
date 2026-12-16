@@ -5728,6 +5728,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "tokio",
+ "tokio-tungstenite 0.30.0",
  "uuid",
 ]
 
@@ -5991,6 +5992,7 @@ dependencies = [
  "gpui-kit",
  "gpui-pre",
  "nexus-client",
+ "nexus-cloud",
  "nexus-desktop-core",
  "nexus-desktop-services",
  "nexus-desktop-ui",
@@ -6037,6 +6039,7 @@ dependencies = [
  "nexus-cloud",
  "nexus-credentials",
  "nexus-desktop-agents",
+ "nexus-desktop-composer",
  "nexus-desktop-core",
  "nexus-desktop-gateway",
  "nexus-desktop-keep-awake",
@@ -6590,6 +6593,7 @@ dependencies = [
  "nexus-resources",
  "nix 0.31.3",
  "portable-pty",
+ "regex",
  "reqwest",
  "rusqlite",
  "serde",

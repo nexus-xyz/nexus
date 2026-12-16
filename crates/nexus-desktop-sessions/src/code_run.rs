@@ -126,6 +126,8 @@ impl Loops {
 pub enum CodeEvent {
     /// A session, its events or the projects changed: read the store again.
     Changed,
+    /// Session `0`, on another machine, took the message sent to it.
+    Sent(String),
     /// The session that draft view `draft` (`draft-N`) asked for was made: that view, if open, takes `id`.
     Created { draft: String, id: String },
     /// A project was added (its id); the new-session form selects it.
@@ -1241,6 +1243,8 @@ impl CodeRunner {
         {
             reload_linked_limits(&self.runtime, remote);
         }
+        // Servers and cloud machines get them too, now and each time one connects (`machines/subsession_settings.rs`).
+        machines.hand_subsessions(settings.subsessions());
         apply_accounts(workbench, settings);
         nexus_workbench::attribution::set_agent_footer(settings.pr_footer_for(None));
         workbench.set_reply_streaming(settings.reply_streaming());
@@ -1776,7 +1780,7 @@ impl CodeRunner {
         let authority = self.source_guard();
         self.run(move |api| async move {
             let result = api
-                .project_add_guarded(path.to_string_lossy().into_owned(), Some(&*authority))
+                .project_add_guarded(path.to_string_lossy().into_owned(), true, Some(&*authority))
                 .await;
             let event = match result {
                 Ok(project) => CodeEvent::ProjectAdded {
@@ -1804,7 +1808,7 @@ impl CodeRunner {
     pub fn add_project_at(&self, path: String) -> futures::channel::oneshot::Receiver<Result<String, String>> {
         let authority = self.source_guard();
         self.ask(move |api| async move {
-            api.project_add_guarded(path, Some(&*authority))
+            api.project_add_guarded(path, true, Some(&*authority))
                 .await
                 .map(|project| project.id)
         })
@@ -3466,11 +3470,13 @@ pub fn test_runner(data: PathBuf, scope: &str) -> (CodeRunner, UnboundedReceiver
 /// and this build only reads them. Discovery asks each agent for its catalog and sends no prompt.
 pub fn read_agents() -> futures::channel::oneshot::Receiver<Vec<AgentInfo>> {
     let (answer, receiver) = futures::channel::oneshot::channel();
+    // A view test never reads this computer's agents: the answer would wake the test from the runtime's thread, which
+    // GPUI's test scheduler refuses. With no fixture the sender drops here, and the callers keep what they have.
     #[cfg(any(test, feature = "test-support"))]
     if let Some(agents) = TEST_AGENT_CATALOG.with(|catalog| catalog.borrow().clone()) {
         let _ = answer.send(agents);
-        return receiver;
     }
+    #[cfg(not(any(test, feature = "test-support")))]
     runtime().spawn(async move {
         let mut agents = match tokio::task::spawn_blocking(|| SessionAgent::ALL.map(agent_info)).await {
             Ok(agents) => agents,

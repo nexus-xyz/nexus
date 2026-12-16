@@ -544,6 +544,20 @@ pub fn save_side_pane_width(width: f32) {
     });
 }
 
+/// The Resources page's session sheet's width, as the person last dragged it (`resourcesSheetWidth`). A file read: call
+/// it off the UI thread.
+pub fn resources_sheet_width() -> Option<f32> {
+    stored_setting("resourcesSheetWidth")
+        .and_then(|width| width.as_f64())
+        .map(|width| width as f32)
+}
+
+pub fn save_resources_sheet_width(width: f32) {
+    update_app_settings(|stored| {
+        stored.insert("resourcesSheetWidth".into(), Value::from(width.round() as i64));
+    });
+}
+
 /// Whether crash reports go without asking (`errorReports`, Settings, Appearance): Nexus UI's "Send crash and error
 /// reports", kept per computer as the Nexus app keeps it. Off by default: a desktop crash report carries the person's
 /// name, email and organization, and the open build is opt-in (PRIVACY.md, "Crash reports"). Nexus UI on
@@ -937,6 +951,38 @@ pub fn save_diff_comment_drafts(
                 scopes.remove(scope);
             } else if let Ok(value) = serde_json::to_value(drafts) {
                 scopes.insert(scope.to_string(), value);
+            }
+        }
+    });
+}
+
+/// An organization renamed its handle: unsent review comments of Code scope `from` (`<gateway>|<old>`) move to `to`.
+/// Comments already kept under `to` stay. A key is `[scope, email]` as JSON (`diff_comments.rs`).
+pub fn rename_diff_comment_scope(from: &str, to: &str) {
+    if stored_setting("diffCommentDrafts").and_then(|scopes| {
+        scopes
+            .as_object()
+            .map(|scopes| scopes.keys().any(|key| key.contains(from)))
+    }) != Some(true)
+    {
+        return;
+    }
+    update_app_settings(|stored| {
+        let Some(scopes) = stored.get_mut("diffCommentDrafts").and_then(Value::as_object_mut) else {
+            return;
+        };
+        let moves: Vec<(String, String)> = scopes
+            .keys()
+            .filter_map(|key| {
+                let (scope, email) = serde_json::from_str::<(String, String)>(key).ok()?;
+                let new = serde_json::to_string(&(to, email)).ok()?;
+                (scope == from).then(|| (key.clone(), new))
+            })
+            .filter(|(_, new)| !scopes.contains_key(new))
+            .collect();
+        for (old, new) in moves {
+            if let Some(value) = scopes.remove(&old) {
+                scopes.insert(new, value);
             }
         }
     });

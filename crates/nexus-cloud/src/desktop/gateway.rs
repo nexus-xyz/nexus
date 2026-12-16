@@ -34,6 +34,9 @@ pub struct GatewayMachine {
     pub title: Option<String>,
     pub provider: String,
     pub size: String,
+    /// Its virtual CPUs and memory in GB (`vcpu`, `memoryGB`); None when Gateway does not say.
+    pub vcpu: Option<u32>,
+    pub memory_gb: Option<u32>,
     /// The screens' `CloudState` (`queued`, `creating`, `ready`, `sleeping`…).
     pub state: String,
     pub error: Option<String>,
@@ -96,6 +99,15 @@ fn time(value: Option<&Value>) -> Option<i64> {
     }
 }
 
+/// A positive whole number, such as a machine's `vcpu`; None when it is absent or not one.
+fn count(value: &Value, key: &str) -> Option<u32> {
+    value
+        .get(key)
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|n| *n > 0)
+}
+
 fn text(value: &Value, key: &str) -> Option<String> {
     value.get(key).and_then(Value::as_str).map(str::to_string)
 }
@@ -106,7 +118,12 @@ impl GatewayMachine {
         Some(GatewayMachine {
             name: text(value, "name").unwrap_or_else(|| "Cloud".into()),
             provider: text(value, "provider").unwrap_or_else(|| "boat".into()),
-            size: text(value, "size").unwrap_or_else(|| Size::default().as_str().into()),
+            // boat names the size `type`: a Gateway that passes boat's machine through says it there.
+            size: text(value, "size")
+                .or_else(|| text(value, "type"))
+                .unwrap_or_else(|| Size::default().as_str().into()),
+            vcpu: count(value, "vcpu"),
+            memory_gb: count(value, "memoryGB"),
             state: text(value, "state").unwrap_or_else(|| "starting".into()),
             error: text(value, "error"),
             session_id: text(value, "sessionId").filter(|s| !s.is_empty()),
@@ -231,15 +248,25 @@ pub struct OwnRepos {
     pub repos: Vec<CloudRepo>,
     /// The next page's cursor; None at the last page.
     pub next: Option<String>,
+    /// Invalid rows mean that absence from the list does not prove lack of access.
+    pub filtered: bool,
 }
 
 impl OwnRepos {
-    /// Show only rows whose name and URL identify the same GitHub repository.
-    fn from_json(answer: &GithubRepositories) -> OwnRepos {
-        OwnRepos {
-            repos: answer.repositories.iter().filter_map(own_repo).collect(),
-            next: answer.next_cursor.clone().filter(|cursor| !cursor.is_empty()),
+    fn from_json(answer: &Value) -> Result<OwnRepos> {
+        let Some(rows) = answer.get("repositories").and_then(Value::as_array) else {
+            return Err(Error::Other("Gateway did not return a repository list.".into()));
+        };
+        let page: GithubRepositories = connectors::read(answer);
+        if answer.get("nextCursor").is_some_and(|value| !value.is_null()) && page.next_cursor.is_none() {
+            return Err(Error::Other("Gateway returned an invalid repository cursor.".into()));
         }
+        let repos: Vec<_> = page.repositories.iter().filter_map(own_repo).collect();
+        Ok(OwnRepos {
+            filtered: repos.len() != rows.len(),
+            repos,
+            next: page.next_cursor.filter(|cursor| !cursor.is_empty()),
+        })
     }
 }
 
@@ -354,7 +381,7 @@ impl GatewayCloud {
             .get(&connectors::github_repositories(cursor))
             .await
             .map_err(start_error)?;
-        Ok(OwnRepos::from_json(&connectors::read(&answer)))
+        OwnRepos::from_json(&answer)
     }
 
     pub async fn machine(&self, id: &str) -> Result<GatewayMachine> {
@@ -540,6 +567,17 @@ impl Provider for GatewayCloud {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_malformed_page_is_not_an_empty_or_final_list() {
+        for answer in [
+            json!({}),
+            json!({"repositories": false}),
+            json!({"repositories": [], "nextCursor": 2}),
+        ] {
+            assert!(OwnRepos::from_json(&answer).is_err());
+        }
+    }
 
     #[test]
     fn cloud_starts_keep_codes_that_other_cloud_calls_use_for_control_flow() {

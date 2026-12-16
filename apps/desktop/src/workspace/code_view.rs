@@ -249,7 +249,7 @@ impl Workspace {
                             // The context row still reads No project.
                             this.code_form.project = None;
                         }
-                        Err(error) => this.composer.set_note(Some(error.into()), cx),
+                        Err(error) => this.composer.pass_note(error, cx),
                     }
                     cx.notify();
                 })
@@ -393,6 +393,10 @@ impl Workspace {
                     // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
                     let prompt = draft.take_artifacts(&prompt, self.gateway.url());
                     self.begin_upload(&mut draft, &prompt, window, cx);
+                    // On a server or cloud machine, the message shows in the queue until the machine takes it.
+                    if matches!(runs, super::runs::Runs::There(_)) {
+                        self.cloud_ui.outgoing.sent(&id, prompt.clone());
+                    }
                     runs.send(id.clone(), prompt, draft, queued);
                     self.code_state.diff_comments.remove(&id);
                     self.save_diff_comments(cx);
@@ -490,7 +494,7 @@ impl Workspace {
     pub(super) fn retry_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A cloud session starts again with the same request id: the same machine, from the step that failed. Its
         // line can show a failed step before its start has stopped: then the start goes on as it is.
-        if self.code_form.starting.is_some() && self.starting_cloud().is_some() {
+        if self.starting_cloud().is_some() && (self.code_form.starting.is_some() || crate::cloud::get().is_none()) {
             return;
         }
         let cloud = match &mut self.view {
@@ -557,6 +561,14 @@ impl Workspace {
                 pending.new.attachments.files.extend(message.attachments.files);
             }
             start.waiting.end();
+            // Keep any draft the person typed in New session while this start was pending.
+            let typed = self.composer.text.read(cx).value().to_string();
+            pending.new.text = restored_draft(&typed, &pending.new.text);
+            let mut attachments = std::mem::take(&mut self.draft);
+            attachments.images.extend(pending.new.attachments.images);
+            attachments.files.extend(pending.new.attachments.files);
+            attachments.upload = None;
+            pending.new.attachments = attachments;
             // Back on Cloud, with the same repository, or none.
             self.cloud_ui.on = true;
             self.code_form.plain = start.repo_url().is_none();
@@ -1479,7 +1491,7 @@ impl Workspace {
     fn run_command(&self, id: &str, cx: &Context<Self>) -> Option<transcript::RunCommand> {
         let machines = crate::machines::get();
         let offered = run_offered(machines.machine_of(id).as_deref(), |machine| {
-            machines.has_feature(machine, nexus_workbench::terminal::FEATURE)
+            machines.offers(machine, nexus_workbench::terminal::FEATURE)
         });
         if !offered {
             return None;
@@ -2123,7 +2135,13 @@ impl Workspace {
         };
         let name = model.as_deref().map(code::model_label);
         let about = [
-            Some(super::answer_footer::words(name.as_deref(), cost_usd, None)).filter(|words| !words.is_empty()),
+            // On the person's plan the turn's dollar figure is only an API-price estimate: left out.
+            Some(super::answer_footer::words(
+                name.as_deref(),
+                cost_usd.filter(|_| !self.code_session().is_some_and(|session| session.plan_billed())),
+                None,
+            ))
+            .filter(|words| !words.is_empty()),
             (duration_ms > 0).then(|| format!("Worked for {}", format::duration_precise(duration_ms))),
             (tokens > 0).then(|| format!("{} tokens", format::compact(tokens))),
         ]
@@ -2285,7 +2303,7 @@ impl Workspace {
         // (`launch_motion.rs`); one started from another session arrives as a chat message does.
         // A cloud session's first message waits for its machine, and says so.
         if let Some(pending) = view.pending.as_ref() {
-            let waits = pending.cloud.as_ref().is_some_and(|start| start.waiting.is_open());
+            let waits = pending.failed.is_none() && pending.cloud.as_ref().is_some_and(|start| start.waiting.is_open());
             let message = v_flex()
                 .w_full()
                 .gap(px(4.))
@@ -2311,6 +2329,7 @@ impl Workspace {
                             .justify_end()
                             .text_size(px(12.))
                             .text_color(palette.faint)
+                            .debug_selector(|| "pending-sends-when-ready".into())
                             .child(crate::cloud::words::SENDS_WHEN_READY),
                     )
                 });

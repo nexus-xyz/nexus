@@ -310,7 +310,7 @@ impl Workspace {
             .and_then(|machine| self.servers.iter().find(|server| server.id == machine));
         // Where it runs shows only when it isn't here: a server's name or the cloud.
         let machine: Option<(Lucide, String)> = match server {
-            _ if cloud => Some((Lucide::Cloud, tr("Cloud").to_string())),
+            _ if cloud => Some((Lucide::Cloud, tr(crate::machines::CLOUD).to_string())),
             Some(server) => Some((Lucide::Server, server.name.clone())),
             None => None,
         };
@@ -470,7 +470,7 @@ impl Workspace {
             }))
             .into_any_element();
         let offered = match &session.machine {
-            Some(machine) => crate::machines::get().has_feature(machine, nexus_workbench::orchestra::FEATURE),
+            Some(machine) => crate::machines::get().offers(machine, nexus_workbench::orchestra::FEATURE),
             None => self.runner.is_some(),
         };
         let mut subsessions = None;
@@ -662,12 +662,8 @@ impl Workspace {
                         }
                     }
                     Err(error) => {
-                        this.composer.set_note(
-                            Some(
-                                tr("Couldn't turn subsessions on or off: {error}")
-                                    .replace("{error}", &error.to_string())
-                                    .into(),
-                            ),
+                        this.composer.pass_note(
+                            tr("Couldn't turn subsessions on or off: {error}").replace("{error}", &error.to_string()),
                             cx,
                         );
                     }

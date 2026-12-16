@@ -82,6 +82,7 @@ impl Host for TestHost {
                     cwd: request.cwd,
                 },
                 nexus_session: Some(format!("ns_{n}")),
+                subscription_usage: None,
                 local_run: None,
                 local_provider: None,
                 model,
@@ -5264,6 +5265,7 @@ async fn moves_a_session_on_the_plan_to_the_account_with_the_most_left() {
         }],
         resets: None,
         error: None,
+        no_reading: None,
         google_cloud: false,
         unavailable: false,
         source: nexus_workbench::plans::PlanSource::Live,
@@ -5435,6 +5437,7 @@ async fn a_pick_moves_a_running_session_at_its_next_turn() {
         }],
         resets: None,
         error: None,
+        no_reading: None,
         google_cloud: false,
         unavailable: false,
         source: nexus_workbench::plans::PlanSource::Live,
@@ -5720,6 +5723,7 @@ async fn another_claude_account_with_room_goes_before_the_continue_at_reset() {
         }],
         resets: None,
         error: None,
+        no_reading: None,
         google_cloud: false,
         unavailable: false,
         source: nexus_workbench::plans::PlanSource::Live,
@@ -5804,6 +5808,7 @@ async fn a_used_up_session_continues_on_the_account_the_person_chose() {
         }],
         resets: None,
         error: None,
+        no_reading: None,
         google_cloud: false,
         unavailable: false,
         source: nexus_workbench::plans::PlanSource::Live,
@@ -7043,6 +7048,93 @@ async fn forks_with_another_subscription_without_reusing_private_agent_state() {
             .await
             .is_err()
     );
+    workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A cloud machine's token account takes a fork and a pick like a local extra account, and a session on one whose
+/// sign-in is gone says so: it never starts on another plan.
+#[tokio::test]
+async fn a_token_account_takes_a_fork_and_a_pick_and_never_moves_by_itself() {
+    use nexus_workbench::{ForkSubscription, ThreadPatch};
+
+    let s = setup("fork-token-account");
+    let (workbench, project) = forking_bench(&s);
+    let source = workbench
+        .create_thread(new_thread(&project, "write it"))
+        .await
+        .expect("token account fixture");
+    wait_for(&workbench, &source.id, |e| turn_ends(e).len() == 1).await;
+    turns_recorded(&workbench, &source.id, 1).await;
+    let local = workbench
+        .add_account(SessionAgent::Claude, &s.root.join("home"))
+        .expect("token account fixture");
+    let root = workbench
+        .account_dir(SessionAgent::Claude, &local)
+        .expect("token account fixture");
+    workbench
+        .remove_account(SessionAgent::Claude, &local)
+        .expect("token account fixture");
+    let folder = root.with_file_name("c_7");
+    let on_token = || ForkSubscription {
+        agent: SessionAgent::Claude,
+        account: Some("c_7".into()),
+    };
+    assert!(
+        workbench
+            .fork_thread_with_subscription(&source.id, None, Some(on_token()))
+            .await
+            .is_err(),
+        "the machine has no such account yet"
+    );
+    std::fs::create_dir_all(&folder).expect("token account fixture");
+    std::fs::write(folder.join("agent.env"), "CLAUDE_CODE_OAUTH_TOKEN=fake\n").expect("token account fixture");
+    let last_dir = || {
+        let launches = s.host.launches.lock().expect("token account fixture");
+        launches.last().and_then(|launch| launch.account_dir.clone())
+    };
+
+    let fork = workbench
+        .fork_thread_with_subscription(&source.id, None, Some(on_token()))
+        .await
+        .expect("token account fixture");
+    workbench
+        .send(&fork.id, "continue")
+        .await
+        .expect("token account fixture");
+    wait_for(&workbench, &fork.id, |e| turn_ends(e).len() == 2).await;
+    assert_eq!(last_dir(), Some(folder.clone()));
+
+    let pick = |account: Option<&str>| ThreadPatch {
+        account: Some(account.map(String::from)),
+        ..Default::default()
+    };
+    for (account, dir, turns) in [(None, None, 3), (Some("c_7"), Some(folder.clone()), 4)] {
+        workbench.update(&fork.id, pick(account)).expect("the pick");
+        workbench.send(&fork.id, "again").await.expect("token account fixture");
+        wait_for(&workbench, &fork.id, |e| turn_ends(e).len() == turns).await;
+        assert_eq!(last_dir(), dir, "after {turns} turns");
+    }
+    assert_eq!(
+        workbench.active_account(),
+        None,
+        "new sessions keep the machine's own sign-in"
+    );
+
+    // The account is removed from the machine: the fork's next start is refused, not moved to another plan.
+    workbench.stop(&fork.id).expect("token account fixture");
+    until_stopped(&workbench, &fork.id).await;
+    std::fs::remove_dir_all(&folder).expect("token account fixture");
+    let launches = || s.host.launches.lock().expect("token account fixture").len();
+    let before = launches();
+    let _ = workbench.send(&fork.id, "more").await;
+    wait_for(&workbench, &fork.id, |events| {
+        events.iter().any(|stored| {
+            serde_json::to_string(&stored.event).is_ok_and(|text| text.contains("not on this cloud machine"))
+        })
+    })
+    .await;
+    assert_eq!(launches(), before);
     workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

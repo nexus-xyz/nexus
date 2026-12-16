@@ -24,6 +24,7 @@ pub mod app_relay;
 mod child_gateway;
 pub mod client;
 pub mod cloud;
+pub mod cloud_browser;
 pub mod cloud_history;
 pub mod cloud_tools;
 pub mod files;
@@ -32,16 +33,22 @@ pub mod git_push;
 pub mod local;
 pub mod local_sync;
 pub mod mcp;
+pub mod memory_queue;
 pub mod outputs;
+mod owner_key;
+pub mod personal_files;
+mod plan_accounts;
 pub mod project_secrets;
 pub mod provision;
 pub mod relay;
+mod saved_mcp;
 mod secrets;
 pub mod server;
 pub mod service;
 pub mod session_runner;
 pub mod session_sync;
 pub mod setup_check;
+mod subsession_settings;
 #[cfg(test)]
 mod test_http;
 
@@ -116,7 +123,8 @@ pub async fn serve(
 }
 
 /// The limits on a standalone host's subsessions. It reads no Settings and often runs unattended, so it keeps a
-/// ceiling of its own: the limits hosts had before limits became optional in the app, its $20 spend cap included.
+/// ceiling of its own: the limits hosts had before limits became optional in the app, its $20 spend cap included. The
+/// app's Settings can tighten them when it connects, never loosen them (`subsession_settings.rs`).
 pub const SERVER_LIMITS: nexus_workbench::Limits = nexus_workbench::Limits {
     max_depth: Some(1),
     max_live_children: Some(4),
@@ -272,6 +280,9 @@ pub async fn serve_as(
             .as_ref()
             .map(|_| nexus_workbench::session_sync::control_records::cli_records(&|name| std::env::var(name).ok()))
             .unwrap_or_default(),
+        // A standalone host (a cloud machine) resumes a turn its restart cut, once. The app's service leaves it to the
+        // person's Continue.
+        resume_cut_turns: local.is_none(),
         ..subsession_config(&mode, subsessions)
     };
     if let Some(cloud) = cloud_file {
@@ -284,6 +295,8 @@ pub async fn serve_as(
     let log = store.reader();
     // And for the native sessions' crew members: each runs in its lead's session ([`session_runner`]).
     let lineage = store.reader();
+    // And for a cloud machine's kept note changes: which agent made each one, and where ([`memory_queue`]).
+    let sessions = store.reading()?;
     let machine = Arc::new(HeadlessMachine {
         home: home.clone(),
         host: host.clone(),
@@ -310,6 +323,14 @@ pub async fn serve_as(
     }
     if shells.is_some() {
         features.push(nexus_workbench::shell_pty::FEATURE.into());
+    }
+    // A cloud machine's agents drive a browser of its own, whose tabs the app shows (`cloud_browser`).
+    if local.is_none() && cloud::CloudFile::load(&paths.cloud()).is_some() {
+        features.push(nexus_workbench::browser_routing::machine::FEATURE.into());
+    }
+    // A server or a cloud machine takes the app's subsession settings under its own ceiling.
+    if local.is_none() {
+        features.push(nexus_workbench::orchestra::handed_subsessions::SUBSESSIONS_FEATURE.into());
     }
     // A server runs native sessions (`/v1/sessions`) when Gateway starts them on it: it holds each one's runner lease,
     // as this machine. The app's own service runs none.
@@ -399,11 +420,21 @@ pub async fn serve_as(
             {
                 relay.write_secrets_in(paths.dir.join("secret-files"));
             }
+            // A cloud machine's agents drive a browser on the machine; a server's drive the app's.
+            if on_cloud && let Some(relay) = &relay {
+                relay.browse_here(cloud_browser::Browsers::new(hub.clone(), paths.dir.join("browser")));
+            }
+            // A cloud machine keeps its agents' note changes while no app is connected.
+            if let Some(relay) = relay.as_ref().filter(|_| on_cloud) {
+                relay.keep_memory(Arc::new(memory_queue::MemoryQueue::of_machine(&paths, sessions)));
+            }
             if !on_cloud || relay.is_some() {
                 host.set_app_tools(
                     app_relay::AppTools::with_relay(program, relay.clone())
                         .with_local_memory(local.is_some())
-                        .with_memory_copy(on_cloud.then(|| paths.memory_copy())),
+                        .with_memory_copy(on_cloud.then(|| paths.memory_copy()))
+                        // A server or a cloud machine keeps Settings' MCP servers across a restart or a wake.
+                        .with_saved_servers(local.is_none().then(|| paths.mcp_servers())),
                 );
             }
             relay

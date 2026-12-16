@@ -31,9 +31,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::accounts;
 use nexus_workbench::event::SessionAgent;
-use nexus_workbench::harness::{PlanDepth, PlanProbe, harness};
 use nexus_workbench::plans::{self, Limit, PlanUsage};
 use nexus_workbench::process::{self, Spawn};
+use nexus_workbench::usage;
 
 use super::{DeviceCtx, Load};
 
@@ -341,43 +341,17 @@ pub fn probe_each(
 ) -> Result<(), String> {
     use futures::StreamExt;
     let root = accounts_root();
-    let mut logins = vec![];
-    let mut probes = vec![];
-    for agent in nexus_desktop_agents::plan_agents() {
-        let Some(program) = find(agent) else { continue };
-        if let Some(root) = root.as_deref() {
-            adopt_profiles(root, agent);
-        }
-        let env = plan_env(agent);
-        let ids = root
-            .as_deref()
-            .map(|root| accounts::list(root, agent))
-            .unwrap_or_default();
-        for account in std::iter::once(None).chain(ids.into_iter().map(Some)) {
-            let dir = match (&account, &root) {
-                (Some(id), Some(root)) => accounts::dir(root, agent, id).ok(),
-                _ => None,
-            };
-            let probe = PlanProbe {
-                program: program.clone(),
-                env: env.clone(),
-                account: account.clone(),
-                dir,
-                cwd: None,
-            };
-            let depth = if harness(agent).reads_plan_on_demand() && !allow_live_probe {
-                PlanDepth::CachedOnly
-            } else {
-                PlanDepth::Limits
-            };
-            if let Some(read) = harness(agent).read_plan(probe, depth) {
-                logins.push((agent, account));
-                probes.push(read);
-            }
-        }
-    }
+    let reads = usage::prepare(
+        nexus_desktop_agents::plan_agents(),
+        find,
+        adopt_profiles,
+        plan_env,
+        root.as_deref(),
+        allow_live_probe,
+    );
     let runtime = runtime()?;
-    let mut slots: Vec<Option<PlanUsage>> = vec![None; probes.len()];
+    let (logins, mut running) = reads.into_parts();
+    let mut slots: Vec<Option<PlanUsage>> = vec![None; logins.len()];
     let send = |slots: &[Option<PlanUsage>]| {
         let mut read: Vec<PlanUsage> = slots.iter().flatten().cloned().collect();
         // Read each time: Make active during the check changes the active account, and the page has marked the
@@ -392,11 +366,6 @@ pub fn probe_each(
         });
     };
     send(&slots);
-    let mut running: futures::stream::FuturesUnordered<_> = probes
-        .into_iter()
-        .enumerate()
-        .map(|(index, probe)| async move { (index, probe.await) })
-        .collect();
     runtime.block_on(async {
         while let Some((index, plan)) = running.next().await {
             slots[index] = Some(plan);
@@ -746,6 +715,7 @@ type Remove =
     Rc<dyn Fn(SessionAgent, Option<String>, Option<String>) -> LocalBoxFuture<'static, Result<Removed, String>>>;
 /// Tells the app the settings changed (`DeviceCtx::settings_saved`).
 type SettingsSaved = Rc<dyn Fn(&nexus_desktop_core::settings::Settings, &mut App)>;
+type ReadCodeAccess = Rc<dyn Fn(&App) -> super::CodeAccess>;
 
 /// The work `Plans` hands off the UI thread. Tests give it their own, so no agent runs and no file changes.
 #[derive(Clone)]
@@ -824,6 +794,7 @@ fn signed_out(plan: &PlanUsage) -> PlanUsage {
 /// The plan accounts on this computer and what is being done to them. It draws nothing: the Agents and plans page
 /// reads it and calls its actions.
 pub struct Plans {
+    code: Option<ReadCodeAccess>,
     settings_saved: SettingsSaved,
     backend: Backend,
     pub plans: Load<Vec<PlanUsage>>,
@@ -877,6 +848,7 @@ impl Plans {
                 .map(|fixture| fixture.0.clone())
                 .unwrap_or(backend);
             let mut plans = Plans::with(ctx.settings_saved.clone(), backend);
+            plans.code = Some(ctx.code.clone());
             plans.check(cx);
             plans.refresh_loop(cx);
             plans
@@ -886,6 +858,7 @@ impl Plans {
     /// Nothing read yet, and nothing running.
     fn with(settings_saved: SettingsSaved, backend: Backend) -> Plans {
         Plans {
+            code: None,
             settings_saved,
             backend,
             plans: Load::Loading,
@@ -924,6 +897,7 @@ impl Plans {
         cx.spawn(async move |this, cx| {
             use futures::StreamExt;
             let (send, mut progress) = futures::channel::mpsc::unbounded();
+            let started = std::time::Instant::now();
             let done = probe(send);
             while let Some(read) = progress.next().await {
                 let open = this.update(cx, |page, cx| {
@@ -941,8 +915,7 @@ impl Plans {
                     }
                     page.waiting = read.waiting();
                     // An older or limitless reading does not replace newer limits (`plan_book.rs`).
-                    crate::plan_book::learn(read.fresh());
-                    page.plans = Load::Ready(crate::plan_book::shown(&plans));
+                    page.plans = Load::Ready(crate::plan_book::checked(read.fresh(), plans, started));
                     cx.notify();
                 });
                 if open.is_err() {
@@ -1238,6 +1211,12 @@ impl Plans {
         self.busy = true;
         self.problem = None;
         let login = (plan.agent, plan.account.clone());
+        let projects = self.code.as_ref().and_then(|code| code(cx).projects);
+        let boundary = projects
+            .as_ref()
+            .and_then(|projects| projects.begin_plan_usage_reset(login.0, &login.1))
+            .unwrap_or_else(nexus_workbench::plan_book::ResetBoundary::capture);
+        crate::plan_book::begin_reset(login.0, &login.1, boundary);
         cx.spawn(async move |this, cx| {
             let used = off_thread(move || {
                 let program = find(SessionAgent::Codex).ok_or("Codex is not on this computer.")?;
@@ -1249,13 +1228,22 @@ impl Plans {
                 ))
             })
             .await;
+            if used.is_ok() {
+                crate::plan_book::forget_before(login.0, &login.1, boundary);
+                if let Some(projects) = projects {
+                    projects.forget_plan_usage(login.0, login.1, boundary);
+                }
+            } else {
+                crate::plan_book::cancel_reset(login.0, &login.1, boundary);
+                if let Some(projects) = projects {
+                    projects.cancel_plan_usage_reset(login.0, &login.1, boundary);
+                }
+            }
             this.update(cx, |page, cx| {
                 page.busy = false;
                 match used {
                     Ok(note) => {
                         page.reset_attempts.remove(&key);
-                        // The reset cleared the login's limits in their window: what was known no longer holds.
-                        crate::plan_book::forget(login.0, login.1);
                         page.reset_note = Some((key, note.into()));
                     }
                     // The attempt stays, so pressing again retries it.

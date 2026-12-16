@@ -407,6 +407,42 @@ fn a_refused_start_comes_back_here_with_the_message(cx: &mut TestAppContext) {
             "a refusal is not the person's pick"
         );
     });
+    // The complete reason wraps above the setup link, even with the sidebar open.
+    workspace.update(cx, |_, cx| cx.set_reduce_motion(true));
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(560.), gpui_kit::px(760.)));
+    for _ in 0..2 {
+        draw(cx);
+        cx.run_until_parked();
+    }
+    let link = cx
+        .debug_bounds("composer-connect-github")
+        .expect("the Connect GitHub link");
+    let note = cx.debug_bounds("composer-note-line").unwrap();
+    assert!(
+        link.top() - note.top() > gpui_kit::px(55.),
+        "the reason needs multiple lines at this width: {note:?} {link:?}"
+    );
+    cx.simulate_click(link.center(), gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, _| {
+        assert!(
+            matches!(
+                workspace.view,
+                View::Settings(super::SettingsSection::Page(crate::pages::PageId::Cloud))
+            ),
+            "Connect GitHub opens Settings › Cloud"
+        );
+    });
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_new_code(window, cx));
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| workspace.sync_draft(window, cx));
+    workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(
+            workspace.composer.text.read(cx).value().to_string(),
+            "Fix the login",
+            "the restored draft survives the setup link"
+        );
+    });
 }
 
 /// The where line's project chip, as New session draws it.
@@ -476,6 +512,52 @@ fn the_plus_with_no_copy_here_names_the_project(cx: &mut TestAppContext) {
     });
     assert_eq!(project_start(&workspace, cx).as_deref(), Some("web"));
     assert_eq!(project_chip(&workspace, cx), "Web App");
+}
+
+/// The project's "+" after a New session with No project on Cloud, on another repository: the chip names the project,
+/// as the where line draws it, and the session opens on the project's repository.
+#[gpui_kit::test]
+fn the_plus_after_no_project_names_the_project(cx: &mut TestAppContext) {
+    // A fixed agent catalog: New session reads none from the code thread.
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = window(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    answer(&backend, &setup("web"), Ok(status("ok")), cx);
+    answer(&backend, &setup("pay"), Ok(status("ok")), cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_new_code(window, cx);
+        workspace.code_form.plain = true;
+        workspace.cloud_ui.on = true;
+        workspace.cloud_ui.repo = Some(CloudRepo {
+            name: "acme/notes".into(),
+            url: "https://github.com/acme/notes".into(),
+            private: false,
+            pushed_at: None,
+        });
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        let lead = workspace
+            .gateway_view(cx)
+            .expect("Gateway mode")
+            .leads()
+            .into_iter()
+            .find(|lead| lead.name == "Web App")
+            .expect("Web App's group");
+        workspace.open_new_in_gateway(&lead, None, window, cx);
+    });
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(!workspace.code_form.plain, "the project's session has a project");
+        let label = workspace.where_project_label(workspace.code_form.plain, cx);
+        assert_eq!(label.to_string(), "Web App", "not No project");
+        let repo = workspace.cloud_ui.repo.as_ref().map(|repo| repo.name.clone());
+        assert_eq!(
+            repo.as_deref(),
+            Some("acme/web"),
+            "the project's repository, not the last one"
+        );
+    });
+    assert_eq!(project_start(&workspace, cx).as_deref(), Some("web"));
 }
 
 #[gpui_kit::test]
