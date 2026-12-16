@@ -214,6 +214,57 @@ async fn an_approval_carries_at_most_its_limit_and_leaves_the_rest_to_the_backfi
     );
 }
 
+/// A key the laptop cannot open fails the seal. The approval still goes, with no keys, and once it stands the next
+/// directory read counts as gained, so the backfill gives the phone the key.
+#[tokio::test]
+async fn an_approval_whose_keys_cannot_be_sealed_goes_without_them_and_the_backfill_runs() {
+    let (laptop, phone) = (DeviceKey::generate(), DeviceKey::generate());
+    let f = Fixture::new(
+        &laptop,
+        vec![
+            row("dev_laptop", &laptop, "trusted"),
+            row("dev_phone", &phone, "pending"),
+        ],
+    )
+    .await;
+    let thread = uuid::Uuid::now_v7().to_string();
+    let garbled = StoredKey {
+        epoch: 0,
+        holder: "dev_laptop".into(),
+        locked: vec![0; 72],
+        holders: BTreeSet::new(),
+    };
+    f.backend.keys.insert(&thread, &garbled).expect("a key");
+    let trusted = f.backend.directory().await.expect("directory");
+    let recipient = Holder {
+        id: "dev_phone".into(),
+        keys: Keys {
+            encryption: phone.encryption_key(),
+            signing: Some(phone.signing_key()),
+        },
+    };
+    let order = [thread.clone()];
+    assert!(f.backend.seal_approval(&recipient, &trusted, &order).await.is_err());
+
+    let (body, sent) = f
+        .backend
+        .pairing_approval(&recipient, &trusted, &order)
+        .await
+        .expect("the approval still goes");
+    assert_eq!(body["keys"], json!([]));
+    assert!(sent.is_empty());
+
+    let gained = f.backend.holders_gained();
+    f.backend.approval_stood("dev_phone", &sent);
+    f.backend.directory().await.expect("directory");
+    assert!(f.backend.holders_gained() > gained);
+    assert!(
+        !f.backend.keys.all(&thread).expect("keys")[0]
+            .holders
+            .contains("dev_phone")
+    );
+}
+
 /// A phone the laptop once saw revoked gets no keys, even when Gateway lists it as trusted again.
 #[tokio::test]
 async fn a_device_remembered_as_revoked_gets_nothing() {

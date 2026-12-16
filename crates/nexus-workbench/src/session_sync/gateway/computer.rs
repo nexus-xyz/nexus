@@ -199,7 +199,7 @@ impl GatewayBackend {
 
     /// The approval of `recipient`, with the keys of `order`'s threads ([`GatewayBackend::seal_approval`]), and the
     /// versions of this device's own threads among them.
-    async fn pairing_approval(
+    pub(super) async fn pairing_approval(
         &self,
         recipient: &Holder,
         trusted: &Trusted,
@@ -212,9 +212,17 @@ impl GatewayBackend {
         if revoked.contains(&recipient.id) {
             return Err(INVALID.into());
         }
-        // Keys that cannot be sealed now go through the backfill once the phone is trusted.
-        // nosemgrep: rust-permissive-default -- an empty approval sends no keys, so it grants nothing
-        let sealed = self.seal_approval(recipient, trusted, order).await.unwrap_or_default();
+        // Keys that cannot be sealed now go through the backfill once the approval stands (`approval_stood`).
+        let sealed = match self.seal_approval(recipient, trusted, order).await {
+            Ok(sealed) => sealed,
+            Err(error) => {
+                eprintln!(
+                    "nexus-workbench: the approval of {} goes without keys, they could not be sealed ({error}); the backfill sends them",
+                    recipient.id
+                );
+                crate::session_sync::SealedApproval::default()
+            }
+        };
         let mut body = json!({"approverDeviceId":trusted.me.id,"signature":e2e::b64u(&self.device.sign(&message)),"keys":sealed.keys});
         // A handover that exceeds the size limit just leaves the recipient with its approver and descendants.
         if let Ok(handover) = self.device.seal_handover(
