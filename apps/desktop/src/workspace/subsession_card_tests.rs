@@ -460,7 +460,9 @@ fn a_new_result_updates_an_open_launch_card(cx: &mut TestAppContext) {
     show_card_head(cx);
     // Finish reflow and selection cleanup before using the header's new position.
     show_card_head(cx);
-    let heading = cx.debug_bounds("subsession-card-head-t_tax").expect("the card head returns");
+    let heading = cx
+        .debug_bounds("subsession-card-head-t_tax")
+        .expect("the card head returns");
     assert!(heading.top() >= px(0.));
     cx.simulate_mouse_move(heading.center(), None, Modifiers::none());
     click(cx, "subsession-card-head-t_tax");
