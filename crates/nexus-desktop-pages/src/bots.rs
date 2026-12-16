@@ -17,6 +17,9 @@ use nexus_desktop_ui::floating_dock::{DockHeight, floating_dock};
 use nexus_desktop_ui::frost::top_fade;
 use nexus_desktop_ui::glass::jump_circle;
 
+#[path = "bots_overview.rs"]
+mod overview;
+
 use super::{palette, ui};
 use crate::palette::Palette;
 
@@ -52,6 +55,8 @@ pub struct BotPage {
     dock_height: DockHeight,
     /// The chat's runs, drawn with the session's transcript.
     transcript: BotChat,
+    /// Overview's When it runs, made on its first draw (`bots_overview.rs`).
+    schedules: Option<Entity<overview::BotSchedules>>,
     _watch: Subscription,
 }
 
@@ -81,6 +86,7 @@ impl BotPage {
             composer: None,
             dock_height: DockHeight::default(),
             transcript: BotChat::default(),
+            schedules: None,
             _watch: watch,
         }
     }
@@ -310,9 +316,7 @@ impl Render for BotPage {
         let problems: Vec<_> = problems.collect();
         let body = match self.tab {
             Tab::Chat => self.render_chat(&bot, window, cx).into_any_element(),
-            Tab::Overview => self
-                .render_intro(&bot, Some("Its runs, triggers and limits come here next."), palette)
-                .into_any_element(),
+            Tab::Overview => self.render_overview(&bot, window, cx),
         };
         v_flex()
             .id("bot-page")
