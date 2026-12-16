@@ -3,8 +3,8 @@
 //! work from the moment it is taken, whatever the machine's saved state still says. The marks are the ones every
 //! session row uses (`sidebar::status_mark`).
 
-use crate::cloud::words::{self, StartLine};
 use crate::cloud::CloudState;
+use crate::cloud::words::{self, StartLine};
 use crate::code::{CodeSession, Status};
 use crate::machine_view::Tone;
 use crate::machines::CloudView;

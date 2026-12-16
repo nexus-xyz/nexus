@@ -1,6 +1,6 @@
 use core::prelude::v1::test;
 
-use super::{is_machines_own, place_unread, row_state, waiting, Delivery, MachineMark, Spot};
+use super::{Delivery, MachineMark, Spot, is_machines_own, place_unread, row_state, waiting};
 use crate::cloud::{CloudProgress, CloudState, CloudStep};
 use crate::code::cloud_children::tests;
 use crate::code::{CodeSession, Status};
