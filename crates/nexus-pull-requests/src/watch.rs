@@ -14,6 +14,7 @@
 //! A watch's first read is its baseline: what had already failed then is shown, not notified.
 //! Shared-folder sessions need an explicit pull request link: one the agent named, or one its `gh pr create` printed
 //! (nexus-workbench's `created_pulls`). Their repository branch may belong to another session.
+//! Any session also links the pull requests opened from the branches its agent pushed ([`pushed`]).
 //!
 //! A GitLab repository's merge request is watched the same way through `glab` (`pull_request::gitlab`):
 //! its pipeline is the check, an unresolved discussion asks for changes, and every message names it by GitLab's words.
@@ -49,6 +50,7 @@ use tokio::sync::Notify;
 
 use crate::pull_request::{self, Check, PullRequestStatus, Review};
 
+mod pushed;
 mod session_tools;
 mod settling;
 
@@ -76,6 +78,10 @@ pub use nexus_desktop_core::settings::AutoWake;
 
 /// A change a [`Shell`] makes to a session, when it is done.
 pub type Changed = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'static>>;
+
+/// The branches a session's agent pushed, with when each was first pushed, when a [`Shell`] has read them.
+pub type Branches =
+    Pin<Box<dyn Future<Output = Vec<(nexus_workbench::pushed_branches::PushedBranch, i64)>> + Send + 'static>>;
 
 const NOT_OPEN: &str = "The workbench is not open.";
 
@@ -205,6 +211,16 @@ pub trait Shell: Notifier + Clone + Send + Sync + 'static {
     /// The session's agent detached pull requests (`detach_pull_requests`): the session drops them where it runs.
     fn detach_pull_requests(&self, thread_id: &str, urls: &[String]) -> Changed {
         on_workbench::detach_pull_requests(self.workbench(), thread_id, urls)
+    }
+    /// The branches the session's agent pushed, with when each was first pushed ([`Workbench::pushed_branches`]):
+    /// the watch looks up their pull requests ([`pushed`]). Empty where the app cannot read them. A session on another
+    /// machine reads them there.
+    fn pushed_branches(&self, thread_id: &str) -> Branches {
+        let read = self
+            .workbench()
+            .and_then(|workbench| workbench.pushed_branches(thread_id).ok())
+            .unwrap_or_default();
+        Box::pin(async move { read })
     }
     /// The `PATH` the agents start with, which finds `gh` and `glab`.
     fn agent_path(&self) -> String;
@@ -498,7 +514,7 @@ fn upsert(pulls: &mut Vec<PullRequestStatus>, status: &PullRequestStatus) {
 }
 
 /// Something on an open pull request for the person to fix: a failed check, a review asking for changes, a conflict.
-fn fixable(status: &PullRequestStatus) -> bool {
+pub(crate) fn fixable(status: &PullRequestStatus) -> bool {
     status.state == "OPEN"
         && (failing(status).next().is_some()
             || changes_requested(status).next().is_some()
@@ -714,6 +730,10 @@ struct Registry {
     /// Sessions whose turn ended inside [`PROBE_EVERY`] of the last look: a look is set for when it ends.
     deferred: HashSet<String>,
     missing_until: Option<Instant>,
+    /// Pushed branches whose pull request was found, as `session\nhost/repo\nbranch` ([`pushed`]).
+    swept: HashSet<String>,
+    /// Sessions whose pushed branches are being looked up now.
+    sweeping: HashSet<String>,
     /// Sessions whose agent the watch told of a merge: they settle once its next turn ends.
     acks: settling::Acks,
 }
@@ -904,6 +924,7 @@ fn release(shell: &impl Shell, thread_id: &str) {
 /// One read of a watched session, and what follows from it; None: stop watching.
 async fn tick(shell: &impl Shell, thread_id: &str, watch: &mut Watch) -> Option<Duration> {
     let session = thread(shell, thread_id).filter(watchable)?;
+    pushed::sweep(shell, &session).await;
     let detached = auto_wake(shell, thread_id).detached;
     let read = without_detached(read(shell, thread_id).await, &detached);
     let closed = matches!(&read, Ok(status) if status.state != "OPEN");
@@ -1174,13 +1195,21 @@ fn ensure(shell: &impl Shell, thread_id: &str) {
     }
 }
 
-/// A turn of a session on this computer ended: the agent may have pushed, or opened a pull request.
+/// A turn of a session on this computer ended: the agent may have pushed, or opened a pull request. The branches it
+/// pushed are looked up now ([`pushed`]), whatever the watch does.
 pub fn turn_ended(shell: &impl Shell, thread_id: &str) {
     // The agent told of a merge had its turn to react: the session may settle now, from the last reads.
-    if registry(shell).is_some_and(|mut registry| registry.acks.turn_ended(thread_id)) {
-        let (later, id) = (shell.clone(), thread_id.to_string());
-        shell.spawn(Box::pin(async move { settle(&later, &id).await }));
-    }
+    let acked = registry(shell).is_some_and(|mut registry| registry.acks.turn_ended(thread_id));
+    let (later, id) = (shell.clone(), thread_id.to_string());
+    shell.spawn(Box::pin(async move {
+        if let Some(session) = thread(&later, &id).filter(watchable) {
+            pushed::sweep(&later, &session).await;
+        }
+        // After the sweep: a pull request it just linked is not read yet, so it keeps the session in the list.
+        if acked {
+            settle(&later, &id).await;
+        }
+    }));
     {
         let Some(mut registry) = registry(shell) else {
             return;
@@ -1433,9 +1462,8 @@ fn refusal(host: Host, read: Result<PullRequestStatus, String>) -> Result<PullRe
 }
 
 /// Said when the calling session is not one of this computer's.
-const NOT_LOCAL: &str = "This session is not one of this computer's sessions or its servers' sessions. A cloud \
-                         session's pull request is not watched: it runs on its machine, where Nexus for desktop runs \
-                         no gh or glab.";
+const NOT_LOCAL: &str = "This session is not one of this computer's sessions, or a session on its servers or cloud \
+                         machines that Nexus for desktop has read.";
 
 /// `watch_pull_request`: reads the pull request now, and arms the session's watch for its agent.
 async fn arm(shell: &impl Shell, thread_id: &str, target: Option<String>) -> Result<String, String> {
@@ -2038,7 +2066,7 @@ mod tests {
                 .number,
             42
         );
-        assert!(NOT_LOCAL.contains("A cloud session's pull request is not watched"));
+        assert!(NOT_LOCAL.contains("servers or cloud machines"));
     }
 
     #[test]

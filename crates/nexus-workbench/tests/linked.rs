@@ -2,7 +2,7 @@
 //! `codex`: what `start_child` inherits and refuses, the keyed retry, `from` on the rows it writes, the start counter,
 //! and the mode clamp at every launch. Each test replays one scenario.
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -791,6 +791,7 @@ async fn e6_mode_clamp_on_resume() {
             SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
             #[cfg(feature = "grok")]
             SessionAgent::Grok => {}
+            SessionAgent::Acp => unreachable!("custom sessions cannot be linked"),
             SessionAgent::Nexus | SessionAgent::Antigravity => {}
         }
         s.workbench.shutdown().await;

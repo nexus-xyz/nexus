@@ -534,6 +534,16 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
                 "nexus sessions start \"<prompt>\" [--project P] [--agent A] [--model M] [--mode M] [--name N]";
             let prompt = text_of(ctx, rest.get(1), "first message", USAGE)?;
             person_only(ctx, "start")?;
+            // The cloud start's flags: without --cloud they would be dropped, and the start would not wait or would
+            // start in the wrong place.
+            for flag in ["wait", "timeout", "repo", "idempotency-key", "title"] {
+                if args.flags.contains_key(flag) || args.has(flag) {
+                    return usage(
+                        format!("--{flag} is for a cloud session; add --cloud, or leave it out."),
+                        Some(USAGE),
+                    );
+                }
+            }
             if args.has("worktree") && args.has("folder") {
                 return usage("Pick --worktree or --folder, not both.", Some(USAGE));
             }
@@ -677,7 +687,10 @@ pub fn start_cloud(
             );
         }
     }
-    let timeout = Duration::from_secs(number(args, "timeout")?.unwrap_or(CLOUD_TIMEOUT));
+    let timeout = match number(args, "timeout")? {
+        Some(0) => return usage("Give --timeout a positive whole number of seconds.", Some(usage_line)),
+        seconds => Duration::from_secs(seconds.unwrap_or(CLOUD_TIMEOUT)),
+    };
     let Some(api_key) = config.api_key.as_deref() else {
         return Err(CliError::hint(
             "You are not logged in.",

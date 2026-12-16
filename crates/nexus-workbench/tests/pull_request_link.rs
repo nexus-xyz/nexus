@@ -3,9 +3,7 @@
 //! than one branch: each is saved once, the latest last. The watch's guess from the branch saves none for a session in
 //! its project's folder; the one its agent's `gh pr create` printed is saved there too.
 
-#![cfg(unix)]
-
-mod support;
+use crate::support;
 
 use nexus_workbench::NewWorktree;
 use support::*;
@@ -299,6 +297,43 @@ async fn a_merge_does_not_settle_a_session_whose_subsession_works() {
 
     s.workbench.stop(&builder.id).unwrap_or_else(|e| panic!("{e}"));
     until_stopped(&s.workbench, &builder.id).await;
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// The agent's plan still has a step to do: a merge does not settle the session (snooze.rs `plan_open`). Once the
+/// agent marks every step done, the same merge settles it.
+#[tokio::test]
+async fn a_merge_does_not_settle_a_session_whose_plan_has_a_step_left() {
+    let s = setup("pull-request-open-plan", bounded());
+    let lead = root(&s, new_root(&s.project, "Ship the series")).await;
+    // A second connection to the same store, as another process writes the log.
+    let store =
+        nexus_workbench::store::Store::open(&s.root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+    let write = |second: &str| {
+        let todos = serde_json::json!({"todos": [
+            {"content": "Open the first pull request", "status": "completed", "activeForm": "Opening it"},
+            {"content": "Open the second pull request", "status": second, "activeForm": "Opening it"},
+        ]});
+        let event = nexus_workbench::event::WbEvent::Tool {
+            id: format!("todo-{second}"),
+            name: "TodoWrite".into(),
+            input: todos,
+            parent: None,
+        };
+        store
+            .append(&lead.id, nexus_workbench::now_ms(), &event)
+            .unwrap_or_else(|e| panic!("{e}"));
+    };
+    let settle = || s.workbench.settle_merged(&lead.id, 7).unwrap_or_else(|e| panic!("{e}"));
+
+    write("pending");
+    assert!(settle().is_none(), "a step is left to do");
+    assert_eq!(thread(&s.workbench, &lead.id).aside.settled_at, None);
+
+    write("completed");
+    assert!(settle().is_some(), "every step is done");
+
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

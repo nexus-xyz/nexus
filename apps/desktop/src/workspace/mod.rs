@@ -36,12 +36,15 @@ mod cite_selection;
 mod claude_trust;
 mod clone_form;
 mod clones;
+mod cloud_accounts;
 mod cloud_default;
 #[cfg(test)]
 #[path = "cloud_default_view_tests.rs"]
 mod cloud_default_view_tests;
+mod cloud_ending;
 mod cloud_memory;
 mod cloud_questions;
+mod cloud_row_state;
 #[cfg(test)]
 #[path = "cloud_stale_tests.rs"]
 mod cloud_stale_tests;
@@ -71,6 +74,7 @@ mod ide;
 mod kept_chats;
 pub(crate) mod key_bindings;
 mod launch_motion;
+mod leftover_row;
 mod live_chat;
 #[cfg(test)]
 mod local_mode_tests;
@@ -87,7 +91,10 @@ mod new_project_people_view;
 #[cfg(test)]
 mod new_project_tests;
 mod new_project_view;
+#[cfg(test)]
+mod passing_note_tests;
 mod permission_queue;
+mod plan_host;
 mod plan_probe;
 #[cfg(test)]
 mod plan_probe_tests;
@@ -110,8 +117,6 @@ mod returns;
 mod setup_fix;
 mod share_ui;
 mod warm_chat;
-/// The permission modes with their names, for Settings › Projects' defaults.
-pub(crate) use crate::agents::modes::MODES as PERMISSION_MODES;
 /// Build the new session's background before the first window (`backdrop.rs`).
 pub(crate) use backdrop::prewarm as prewarm_backdrop;
 pub(crate) use code_dock::MenuTrigger;
@@ -120,6 +125,7 @@ pub(crate) use show_replies::start as start_show_replies;
 mod auto_preview;
 mod auto_route_preview;
 pub(crate) mod browser_detach;
+mod cloud_outgoing;
 mod code_session;
 #[cfg(test)]
 mod code_start_tests;
@@ -129,7 +135,6 @@ mod code_view;
 pub(crate) mod commands_detach;
 mod compare_card;
 mod composer;
-pub(crate) use nexus_desktop_composer::cache as composer_cache;
 mod composer_indent;
 pub(crate) use crate::ui::composer_marks;
 pub(crate) use nexus_desktop_composer::strip as composer_strip;
@@ -154,7 +159,6 @@ mod send_now;
 pub(crate) use drafts::flush as flush_composer_drafts;
 mod agent_switch;
 mod base_pick;
-pub(crate) use crate::agents::modes::takes_auto;
 use crate::models::attached_files;
 pub(crate) use crate::models::code_picker;
 mod docs_view;
@@ -163,7 +167,6 @@ mod feedback_dialog;
 mod file_card_tests;
 use crate::side::file_chips;
 mod file_open;
-use crate::side::file_peek;
 mod file_picker;
 pub(crate) mod find_bar;
 pub(crate) mod find_query;
@@ -188,6 +191,7 @@ mod last_place;
 mod library_view;
 mod limit_line;
 mod link_menu;
+mod machine_detach;
 use crate::ui::logo;
 mod machine_retry;
 use nexus_desktop_sessions::machine_source;
@@ -213,10 +217,9 @@ mod no_key;
 #[cfg(test)]
 mod notify_allow_tests;
 use nexus_desktop_composer::sent_files;
-mod session_picker;
-pub(crate) use crate::agents::modes::{local_plan_agent, mode_for_agent};
 #[cfg(test)]
 mod agent_window_tests;
+mod session_picker;
 use nexus_desktop_composer::artifact_chip_menu;
 mod artifact_list;
 mod artifact_media;
@@ -277,14 +280,23 @@ mod project_menu;
 mod project_menu_github;
 mod project_settings_here;
 mod project_trust_menu;
+mod project_trust_row;
 mod prompt_history;
 mod pull_card;
+mod pull_hover;
 mod pull_stack;
 mod pull_view;
 mod read_only;
+mod resources_host;
+mod trust_notice_row;
 use nexus_desktop_sessions::repo_groups;
 mod review_pick;
 use crate::ui::row_exit;
+#[cfg(test)]
+mod browser_origin_tests;
+mod first_connection;
+mod handoff_card;
+mod pull_rollup;
 mod runs;
 mod search;
 mod secret_card;
@@ -294,12 +306,8 @@ mod server_folder;
 mod session_export;
 pub(crate) mod session_keys;
 mod session_menu;
-pub(crate) use session_menu::pull_color;
-#[cfg(test)]
-mod browser_origin_tests;
-mod first_connection;
-mod handoff_card;
-#[cfg(test)]
+mod session_menu_offer;
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) use first_connection::tests as first_connection_tests;
 #[cfg(test)]
 mod live_fields_tests;
@@ -308,11 +316,10 @@ mod offline_strip;
 mod onboarding;
 mod queue_drag;
 use nexus_desktop_sessions::queue_hold;
-mod queued_edit;
-const REQUIRES_SIGN_IN: &str = "Requires sign-in";
 mod action_card;
 mod card_input;
 mod chat_voice;
+mod queued_edit;
 mod restart_prompt;
 mod revoked_notice;
 use nexus_desktop_sidebar::section_pick;
@@ -354,6 +361,7 @@ mod side_chat_status;
 mod side_pane;
 mod sidebar;
 mod sidebar_awake;
+mod sidebar_bot_menu;
 mod sidebar_bots;
 mod sidebar_budget;
 mod sidebar_edge_cue;
@@ -364,6 +372,7 @@ mod sidebar_history;
 mod sidebar_hold;
 mod sidebar_host;
 mod sidebar_machines;
+mod sidebar_plans;
 // The sidebar's session marks (`crates/nexus-desktop-composer/src/status_marks.rs`), at their old path.
 use nexus_desktop_composer::status_marks as sidebar_marks;
 mod sidebar_resize;
@@ -420,10 +429,6 @@ use gpui_kit::component::{Theme, ThemeMode, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-/// The permission modes with their names, for the schedules form in Settings.
-pub(crate) use crate::agents::modes::MODES;
-/// A mode's name as the composer's picker says it, for the transcript's mode marker (`code::mode_marker`).
-pub(crate) use crate::agents::modes::mode_words;
 use crate::backend::Backend;
 use crate::code::{CodeProject, CodeStore};
 use crate::code_run::{CodeEvent, CodeRunner};
@@ -431,13 +436,10 @@ use crate::gateway::Event;
 use crate::model::{ModelChoice, SessionSummary};
 use crate::owner::Owner;
 use crate::palette::{Palette, ThemeChoice};
-pub(crate) use code_dock::{menu_box, menu_label, menu_row};
 use code_view::CodeView;
 use mic::MicState;
 use settings_view::SettingsSection;
 use transcript::Entry;
-/// The chat's Markdown style, for the Assistant's answers (`pages/agent.rs`).
-pub(crate) use transcript::prose;
 
 actions!(workspace, [NewChat, ToggleSidebar, FindChat, FindInChat]);
 // The next and the previous match, find reopened with its last query when closed (F3, Shift+F3, Mod+G, Mod+Shift+G).
@@ -450,10 +452,9 @@ actions!(workspace, [OpenSettings]);
 actions!(workspace, [OpenAssistant, AskAboutNexus]);
 // A new conversation with Nexus from anywhere in the window (Cmd+Shift+J, or Ctrl+Shift+J).
 actions!(workspace, [NewConversation]);
-/// ⌃⌘O: the account switcher.
+// ⌃⌘O: the account switcher.
 actions!(workspace, [SwitchAccount]);
 pub use page_panel::TogglePageCommentMode;
-pub(crate) use side_pane::ide_selection::AddSelectionToChat;
 pub use side_pane::{
     MaximizeTerminal, NewTerminal, ResetLayout, SideTool1, SideTool2, SideTool3, SideTool4, SideTool5, SideTool6,
     SideTool7, ToggleChatBrowser, ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal,
@@ -468,8 +469,8 @@ const CODE_SETTLE: Duration = Duration::from_millis(150);
 /// How often the unread count is read again, and the Inbox's list while it is open.
 const INBOX_COUNT_POLL: Duration = Duration::from_secs(60);
 const INBOX_LIST_POLL: Duration = Duration::from_secs(8);
-/// The interface font, bundled with the app (main.rs).
-const FONT: &str = "DM Sans";
+/// The interface font (`tokens::UI_FONT`).
+const FONT: &str = crate::tokens::UI_FONT;
 use nexus_desktop_composer::PLACEHOLDER;
 const FIND_HINT: &str = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" };
 const BACK_HINT: &str = if cfg!(target_os = "macos") { "⌘[" } else { "Alt ←" };
@@ -499,6 +500,8 @@ enum Place {
     Page(crate::pages::PageId),
     /// A Code session's pull request page, by the session's id.
     Pull(String),
+    /// What sessions hold on this computer (More › Resources).
+    Resources,
 }
 
 /// Resources retained from the primary window; no Workspace or window-bound entities.
@@ -573,6 +576,8 @@ enum View {
     Page(crate::pages::PageId),
     /// A Code session's pull request page (`pull_view.rs`).
     Pull(Entity<crate::pages::pull_request::PullRequestPage>),
+    /// What sessions hold on this computer (`nexus-desktop-resources`). It owns its sampler: leaving it stops sampling.
+    Resources(Entity<nexus_desktop_resources::page::ResourcesPage>),
     /// A bot's page, from its sidebar row (`NEXUS_UI_BOTS`).
     Bot(Entity<crate::pages::bots::BotPage>),
 }
@@ -970,6 +975,11 @@ impl Workspace {
         subscriptions.extend(Self::follow_projects(&projects_mode, cx));
         // The organization shown, and what leaves with it (`org_scope.rs`).
         subscriptions.extend(Self::follow_org(&org, cx));
+        // A bot deleted from its menu: its row and page go, with a notice (`sidebar_bot_menu.rs`).
+        subscriptions.extend(
+            bots.as_ref()
+                .map(|bots| sidebar_bot_menu::BotMenu::follow_bots(bots, window, cx)),
+        );
         // New session in a Gateway project follows its cloud default as statuses arrive (`cloud_default.rs`).
         subscriptions.push(cx.observe_in(&projects_mode, window, |this, _, window, cx| {
             this.follow_cloud_default(window, cx)
@@ -1645,6 +1655,8 @@ impl Workspace {
                     account.update_workspace_services(false);
                 }
                 self.open_code_store(&account.org.clone(), window, cx);
+                // A handle rename leaves the organization's sessions and sidebar under the old handle: move them.
+                self.follow_org_rename(&account, window, cx);
                 let before = self.org_scope.account(cx).map(|account| account.org.clone());
                 self.account_read(before.as_deref(), &account.org);
                 // Projects on or off for this organization: its saved mode now, the probe's answer later.
@@ -2052,7 +2064,7 @@ impl Workspace {
                         self.library.note = Some(note);
                     }
                 } else {
-                    self.composer.edit(cx, |composer, _| composer.note = Some(note));
+                    self.composer.pass_note(note, cx);
                 }
             }
             Event::Library(lists) => {
@@ -2297,6 +2309,8 @@ impl Workspace {
         self.sidebar.edit(cx, |_, cx| cx.notify());
         self.cloud_machines = machines.cloud();
         self.settle_wakes();
+        // A machine on its way out was read: its row may go by another id now (`cloud_ending.rs`).
+        cloud_ending::Ending::follow(self, cx);
         self.cloud_panel_follow(cx);
         self.refresh_code(cx);
         cx.notify();
@@ -2358,7 +2372,7 @@ impl Workspace {
             .map(Into::into)
             .unwrap_or_else(|| "Code session".into());
         self.open_chat.edit_head(cx, |head| head.set_title(title));
-        let view = View::Code(CodeView::new(id.to_string(), window, cx));
+        let view = View::Code(crate::workspace::code_view::new_code_view(id.to_string(), window, cx));
         self.set_view(view, cx);
         self.load_diff_comments(cx);
         self.sync_draft(window, cx);
@@ -2515,6 +2529,9 @@ impl Workspace {
         if self.project_dialog_key(keystroke, window, cx) {
             return;
         }
+        if self.new_bot_key(keystroke, cx) {
+            return;
+        }
         if self.new_project_key(keystroke, window, cx) || self.import_sheet_key(keystroke, window, cx) {
             return;
         }
@@ -2632,7 +2649,7 @@ impl Workspace {
                 self.detach_browser(window, cx)
             };
             if let Err(error) = moved {
-                self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+                self.composer.pass_note(error, cx);
             }
             cx.stop_propagation();
             cx.notify();
@@ -3421,6 +3438,7 @@ impl Render for Workspace {
             .child(self.prompts.usage_prompt.clone())
             .children(self.render_link_menu())
             .children(self.render_feedback())
+            .children(self.render_new_bot())
             .children(self.render_project_dialog())
             .children(self.groups.new_project.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.groups.import_sheet.as_ref().map(|(sheet, _)| sheet.clone()))
@@ -3501,6 +3519,7 @@ impl Workspace {
             }
             View::Models => self.render_models(palette, cx).into_any_element(),
             View::Pull(page) => div().size_full().child(page.clone()).into_any_element(),
+            View::Resources(page) => div().size_full().child(page.clone()).into_any_element(),
             View::Bot(page) => div().size_full().child(page.clone()).into_any_element(),
             View::Page(_) => match &self.native_page {
                 // The Assistant's views, under the strip that moves between them; the thread without it (`assistant.rs`).

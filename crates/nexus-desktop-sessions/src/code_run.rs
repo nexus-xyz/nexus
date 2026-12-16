@@ -111,7 +111,7 @@ impl Loops {
             sweep_first: cleanup::FIRST_SWEEP_AFTER,
             sweep_every: cleanup::SWEEP_EVERY,
             settings: Arc::new(crate::desktop_settings::load),
-            secret_files: crate::paths::cache_dir().join(nexus_desktop_mcp::secret_request::FOLDER),
+            secret_files: crate::secret_request::local_files(),
             outside_socket: crate::paths::data_dir().and_then(|data| crate::outside::socket_path(&data)),
             keep_running: Arc::new(crate::service::wanted_now),
             local_cache: crate::managed::local_cache(crate::managed::policy()),
@@ -126,6 +126,8 @@ impl Loops {
 pub enum CodeEvent {
     /// A session, its events or the projects changed: read the store again.
     Changed,
+    /// Session `0`, on another machine, took the message sent to it.
+    Sent(String),
     /// The session that draft view `draft` (`draft-N`) asked for was made: that view, if open, takes `id`.
     Created { draft: String, id: String },
     /// A project was added (its id); the new-session form selects it.
@@ -270,6 +272,9 @@ impl AgentAccess {
     /// What pays on `via`, in the payer chip's words (`payerOf` in `harness-menu.tsx`): the plan ("Claude plan"),
     /// the organization's key, Nexus credits, or none yet.
     pub fn payer(&self, agent: SessionAgent, via: Via, org: &str) -> (Payer, String) {
+        if agent == SessionAgent::Acp {
+            return (Payer::None, "Unavailable".into());
+        }
         if self.answer.is_none() {
             return (Payer::Checking, "Checking…".into());
         }
@@ -390,6 +395,7 @@ where
     answered
 }
 
+mod active_secrets;
 pub mod app_hooks;
 mod projects;
 pub mod secret_request;
@@ -837,6 +843,9 @@ impl CodeRunner {
                 }
             })
         };
+        if loops.secret_files == crate::secret_request::local_files() {
+            nexus_desktop_services::agent_sandbox::remove_old_secret_files(&data);
+        }
         let secrets = GpuiSecrets::new(
             workbench.clone(),
             runtime.clone(),
@@ -956,7 +965,14 @@ impl CodeRunner {
             app: OnceLock::new(),
             sync: Arc::default(),
         });
-        let local = local(&host)?;
+        let mut local = local(&host)?;
+        // Only this service sink can answer a secret request without creating a window-owned file.
+        let sign_in = local.sign_in;
+        local.sign_in = Arc::new(move || {
+            let mut hello = sign_in()?;
+            hello["clientFeatures"] = serde_json::json!([nexus_workbench::secret_files::SERVICE_FEATURE]);
+            Some(hello)
+        });
         if crate::service::held_in_process(&local) {
             return Ok(None);
         }
@@ -1001,7 +1017,12 @@ impl CodeRunner {
         let secrets = GpuiSecrets::reading(
             workbench,
             runtime.clone(),
-            loops.secret_files.clone(),
+            // Only legacy services ask the window to write files. Their sandbox mounts the unscoped session folder.
+            if loops.secret_files == crate::secret_request::local_files() {
+                nexus_desktop_services::agent_sandbox::secrets_dir()
+            } else {
+                loops.secret_files.clone()
+            },
             changed.clone(),
             Some(sessions),
         );
@@ -1236,6 +1257,8 @@ impl CodeRunner {
         {
             reload_linked_limits(&self.runtime, remote);
         }
+        // Servers and cloud machines get them too, now and each time one connects (`machines/subsession_settings.rs`).
+        machines.hand_subsessions(settings.subsessions());
         apply_accounts(workbench, settings);
         nexus_workbench::attribution::set_agent_footer(settings.pr_footer_for(None));
         workbench.set_reply_streaming(settings.reply_streaming());
@@ -1245,7 +1268,7 @@ impl CodeRunner {
         // The service on this computer gets the approved plugins too; a server over SSH has none of their folders.
         let allow_reads = settings.opencode_allows_mcp_reads();
         let _ = self.hand_mcp_servers(crate::mcp::session_servers(settings), allow_reads);
-        self.hand_server_mcp_servers(machines, settings.mcp_servers.clone(), allow_reads);
+        self.hand_server_mcp_servers(machines, crate::mcp::settings_servers(settings), allow_reads);
         self.hand_accounts(settings);
     }
 
@@ -1491,7 +1514,7 @@ impl CodeRunner {
     }
 
     /// The built-in server's socket, while it listens.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn app_socket(&self) -> Option<&AppSocket> {
         self.app_socket.as_deref()
     }
@@ -1771,7 +1794,7 @@ impl CodeRunner {
         let authority = self.source_guard();
         self.run(move |api| async move {
             let result = api
-                .project_add_guarded(path.to_string_lossy().into_owned(), Some(&*authority))
+                .project_add_guarded(path.to_string_lossy().into_owned(), true, Some(&*authority))
                 .await;
             let event = match result {
                 Ok(project) => CodeEvent::ProjectAdded {
@@ -1799,7 +1822,7 @@ impl CodeRunner {
     pub fn add_project_at(&self, path: String) -> futures::channel::oneshot::Receiver<Result<String, String>> {
         let authority = self.source_guard();
         self.ask(move |api| async move {
-            api.project_add_guarded(path, Some(&*authority))
+            api.project_add_guarded(path, true, Some(&*authority))
                 .await
                 .map(|project| project.id)
         })
@@ -2127,6 +2150,11 @@ fn apply_accounts(workbench: &Workbench, settings: &nexus_desktop_core::settings
     workbench.apply_account_choices(&account_choices(settings));
 }
 
+/// The worktrees and reviews folders that `settings` choose, as the sessions use them.
+pub fn worktree_roots_of(settings: &nexus_desktop_core::settings::Settings) -> (PathBuf, PathBuf) {
+    worktree_roots(&home(), settings)
+}
+
 fn worktree_roots(home: &Path, settings: &nexus_desktop_core::settings::Settings) -> (PathBuf, PathBuf) {
     let chosen = |dir: &Option<String>, default: &str| {
         dir.as_deref()
@@ -2349,8 +2377,10 @@ async fn launch_local(
             .await
         }
         LocalLaunch::Subscription(admission) => {
-            if let Some(dir) = &request.account_dir {
-                accounts::share(dir, agent, &agent_home(agent, &env));
+            if let Some(dir) = &request.account_dir
+                && let Some(home) = agent_home(agent, &env)
+            {
+                accounts::share(dir, agent, &home);
             }
             nexus_workbench::agent_launch::local_subscription(admission, &request, program, env, |launch| {
                 let servers = crate::mcp::session_servers(&crate::desktop_settings::load());
@@ -2525,13 +2555,11 @@ impl Host for GpuiHost {
     /// Every account's limits, for the workbench's `rotate`. Without them it knows only the session's own account, so
     /// auto-rotation has nowhere to move.
     fn plans(&self) -> BoxFuture<'static, Vec<nexus_workbench::plans::PlanUsage>> {
-        Box::pin(async {
-            tokio::task::spawn_blocking(app_hooks::read_plans)
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or_default()
-        })
+        nexus_workbench::usage::run_plan_reader(app_hooks::read_plans)
+    }
+
+    fn plans_for_usage_report(&self) -> BoxFuture<'static, Vec<nexus_workbench::plans::PlanUsage>> {
+        nexus_workbench::usage::run_plan_reader(app_hooks::read_usage_report_plans)
     }
 
     fn ensure_prices(&self) -> BoxFuture<'static, ()> {
@@ -2548,6 +2576,9 @@ impl Host for GpuiHost {
     }
 
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
+        if let Err(reason) = nexus_workbench::local_acp::require_builtin(request.agent) {
+            return Box::pin(async move { Err(reason) });
+        }
         let (client, signed_out) = self.launch_client();
         let scope = self.session_scope();
         let data = self.data.clone();
@@ -2602,7 +2633,7 @@ impl Host for GpuiHost {
                 ));
             }
             // Nexus's own agent is no coding agent: it runs the nexus CLI.
-            if request.agent.coding().is_none() {
+            if request.agent == SessionAgent::Nexus {
                 // Checked at every start, never from a cache: a `nexus` installed or replaced since counts now.
                 let mut env = commit_environment(agent_env()).await;
                 if request.memory_sharing == nexus_agent_memory::Sharing::Off
@@ -2703,7 +2734,7 @@ impl Host for GpuiHost {
                 usage_data: nexus_desktop_core::usage::allowed(),
                 configure: move |session_id: String, mut args: Vec<String>| async move {
                     let mut env = agent_env();
-                    // A memory server the person configured themselves (one named nexus) inherits the session's mode too.
+                    // A custom Nexus memory command inherits the session's sharing mode.
                     env.insert(
                         nexus_agent_memory::tools::SHARING_ENV.into(),
                         request.memory_sharing.as_str().into(),
@@ -2716,7 +2747,7 @@ impl Host for GpuiHost {
                     };
                     let mut values = crate::mcp::values(&servers);
                     let mut app_servers = nexus_workbench::mcp_servers::AppServers::default();
-                    // Nexus's own tools, unless Settings has a server named nexus: on the agent's tools key while this app's
+                    // Nexus tools run on the agent's tools key while this app's
                     // socket serves the run, under this app's sign-in otherwise. The tools key makes its own connector link.
                     let sign_in = nexus_workbench::session_choice::sign_in_identity(token);
                     let app_grant = app
@@ -2829,7 +2860,9 @@ impl Host for GpuiHost {
                         },
                     };
                     if let Some(dir) = &request.account_dir {
-                        accounts::share(dir, request.agent, &agent_home(request.agent, &env));
+                        if let Some(home) = agent_home(request.agent, &env) {
+                            accounts::share(dir, request.agent, &home);
+                        }
                         if let Some(variable) = accounts::account_variable(request.agent) {
                             env.insert(variable.into(), dir.to_string_lossy().into_owned());
                         }
@@ -2963,12 +2996,20 @@ impl Host for GpuiHost {
 /// live fields take to the windows' reads.
 #[cfg(any(test, feature = "test-support"))]
 pub fn push_thread_for_test(thread: nexus_workbench::event::ThreadSummary) {
+    let host = fixture_host(Arc::new(|| None));
+    let payload = serde_json::to_value(&thread).expect("a summary serializes");
+    let pushed = serde_json::from_value(payload).expect("the push reads back");
+    host.emit(Emit::Thread(Box::new(pushed)));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn fixture_host(client: crate::backend::SessionClient) -> GpuiHost {
     let (events, _) = unbounded();
-    let host = GpuiHost {
+    GpuiHost {
         local_providers_opt_in: LocalProvidersOptIn::Disabled,
         sign_in: Arc::new(RwLock::new(SignIn {
             gateway: String::new(),
-            client: Arc::new(|| None),
+            client,
         })),
         scope: Arc::default(),
         source_generation: std::sync::atomic::AtomicU64::new(0),
@@ -2980,10 +3021,7 @@ pub fn push_thread_for_test(thread: nexus_workbench::event::ThreadSummary) {
         agents: Default::default(),
         app: OnceLock::new(),
         sync: Arc::default(),
-    };
-    let payload = serde_json::to_value(&thread).expect("a summary serializes");
-    let pushed = serde_json::from_value(payload).expect("the push reads back");
-    host.emit(Emit::Thread(Box::new(pushed)));
+    }
 }
 
 /// The background service's sessions with their live fields (`wb_threads`). Not `wb_overview`: that one also checks
@@ -3062,6 +3100,7 @@ fn serve_server_tools(
 
 /// Whether a browser call the background service passed on still holds, as a credential on this build's socket does:
 /// this build is signed in to the run's organization (`scope`) as the run's person (`sign_in`), and the run goes on.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn relayed_call_holds(
     grant: &nexus_desktop_mcp::app_socket::Grant,
     scope: &str,
@@ -3071,6 +3110,7 @@ fn relayed_call_holds(
     grant.scope == scope && sign_in == Some(grant.sign_in.as_str()) && !ended.contains(&grant.run)
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 impl ServiceSink {
     /// A call of the built-in server's or the browser's tools that the service passes on
     /// (`nexus_desktop_mcp::service_relay`): answered on a thread of its own, as on this build's socket
@@ -3085,8 +3125,19 @@ impl ServiceSink {
                 };
                 let (secrets, runtime) = (self.secrets.clone(), self.runtime.clone());
                 let (browser, ended) = (self.browser.clone(), self.ended.clone());
+                // A disconnect after dispatch must not change who owns this delivery.
+                let service_writes = call.input["tools"] == nexus_desktop_mcp::secret_request::TOOLS
+                    && crate::secret_request::service_writes(&remote.status());
                 std::thread::spawn(move || {
                     let args = reply(&call, &host.scope(), |grant, input| {
+                        if service_writes {
+                            return runtime.block_on(nexus_desktop_mcp::secret_request::answer_remote(
+                                &secrets,
+                                &grant.thread,
+                                &grant.run,
+                                &input["message"],
+                            ));
+                        }
                         if !input["tools"].is_null() {
                             return crate::app_socket::call(grant, input, &runtime, &secrets);
                         }
@@ -3143,6 +3194,7 @@ impl ServiceSink {
     }
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 impl ServiceSink {
     fn notify_changed(&self) {
         if let Err(error) = self.host.events().unbounded_send(CodeEvent::Changed) {
@@ -3152,6 +3204,7 @@ impl ServiceSink {
 }
 
 /// Keep the visible refusal while the service silently retries. A retry countdown is not shown in the app.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn update_presented_service_status(
     shown: &mut nexus_remote::machine::Status,
     incoming: &nexus_remote::machine::Status,
@@ -3269,10 +3322,10 @@ async fn subscription_check(client: Option<Client>) -> Result<bool, String> {
 /// An agent on this computer: where it is and its version, its models not read yet.
 fn agent_info(agent: SessionAgent) -> AgentInfo {
     // Nexus's own agent is no coding agent: it is the nexus CLI.
-    if agent.coding().is_none() {
+    if agent == SessionAgent::Nexus {
         return nexus_runtime::info(&nexus_runtime::select(&agent_env()));
     }
-    let path = find(agent);
+    let path = agent.coding().and_then(|_| find(agent));
     let version = path.as_deref().and_then(version);
     AgentInfo {
         agent,
@@ -3365,55 +3418,28 @@ pub fn install_nexus(gateway: String) -> futures::channel::oneshot::Receiver<Res
     receiver
 }
 
-/// Update an installed agent with its vendor's own command (`Install.update`), in the agents' environment. The caller
-/// starts this only after the person presses Update, and reads the version again after it ends.
+/// Run the update selected for the agent on this computer.
 pub fn update_agent(
-    agent: nexus_client::agent_entries::Agent,
+    command: nexus_client::local_agents::update::UpdateCommand,
 ) -> futures::channel::oneshot::Receiver<Result<(), String>> {
     let (sender, receiver) = futures::channel::oneshot::channel();
-    let command = agent.entry().install.update;
-    let env = agent_env();
     runtime().spawn(async move {
-        let _ = sender.send(run_update(command, &env).await);
+        let prepared = tokio::task::spawn_blocking(|| agent_env().remove("PATH")).await;
+        let result = match prepared {
+            Ok(path) => {
+                let dirs = path
+                    .as_deref()
+                    .map(std::env::split_paths)
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                command.execute(dirs).await
+            }
+            Err(_) => Err("The update could not read PATH.".into()),
+        };
+        let _ = sender.send(result);
     });
     receiver
-}
-
-/// Run `command` with `sh -c` and only `env`. Stops it after ten minutes, as the Nexus installer does.
-async fn run_update(command: &str, env: &HashMap<String, String>) -> Result<(), String> {
-    // Moved as is from the app, which does not read crates/clippy.toml.
-    #[allow(clippy::disallowed_methods)]
-    let output = tokio::process::Command::new("sh")
-        .arg("-c")
-        .arg(command)
-        .env_clear()
-        .envs(env)
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    let output = match tokio::time::timeout(Duration::from_secs(10 * 60), output).await {
-        Err(_) => return Err(format!("`{command}` did not finish in ten minutes.")),
-        Ok(Err(error)) => return Err(format!("`{command}` could not start: {error}")),
-        Ok(Ok(output)) => output,
-    };
-    if output.status.success() {
-        return Ok(());
-    }
-    // The last line the command printed usually says why: npm and the installers end with their error.
-    let said = [&output.stderr, &output.stdout]
-        .into_iter()
-        .filter_map(|bytes| {
-            String::from_utf8_lossy(bytes)
-                .lines()
-                .rev()
-                .find(|line| !line.trim().is_empty())
-                .map(str::to_owned)
-        })
-        .next();
-    Err(match said {
-        Some(line) => format!("`{command}` failed: {}", line.trim()),
-        None => format!("`{command}` failed ({}).", output.status),
-    })
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -3471,11 +3497,13 @@ pub fn test_runner(data: PathBuf, scope: &str) -> (CodeRunner, UnboundedReceiver
 /// and this build only reads them. Discovery asks each agent for its catalog and sends no prompt.
 pub fn read_agents() -> futures::channel::oneshot::Receiver<Vec<AgentInfo>> {
     let (answer, receiver) = futures::channel::oneshot::channel();
+    // A view test never reads this computer's agents: the answer would wake the test from the runtime's thread, which
+    // GPUI's test scheduler refuses. With no fixture the sender drops here, and the callers keep what they have.
     #[cfg(any(test, feature = "test-support"))]
     if let Some(agents) = TEST_AGENT_CATALOG.with(|catalog| catalog.borrow().clone()) {
         let _ = answer.send(agents);
-        return receiver;
     }
+    #[cfg(not(any(test, feature = "test-support")))]
     runtime().spawn(async move {
         let mut agents = match tokio::task::spawn_blocking(|| SessionAgent::ALL.map(agent_info)).await {
             Ok(agents) => agents,
@@ -3542,7 +3570,7 @@ pub fn shell() -> Shell {
 }
 
 /// The agent's profile, whose settings extra accounts share, resolved with the launch environment.
-fn agent_home(agent: SessionAgent, env: &HashMap<String, String>) -> PathBuf {
+fn agent_home(agent: SessionAgent, env: &HashMap<String, String>) -> Option<PathBuf> {
     accounts::profile_dir(agent, &home(), &|name| env.get(name).cloned())
 }
 
@@ -3603,6 +3631,35 @@ pub mod tests {
     use nexus_client::agent_entries::Agent as ClientAgent;
 
     mod sign_in;
+
+    #[tokio::test]
+    async fn custom_acp_refuses_desktop_launch_before_reading_credentials() {
+        let host = fixture_host(Arc::new(|| panic!("custom ACP cannot read Desktop credentials")));
+        for via in [Via::Nexus, Via::Subscription] {
+            let request = LaunchRequest {
+                thread_id: "fixture".into(),
+                agent: SessionAgent::Acp,
+                cwd: PathBuf::new(),
+                model: None,
+                via,
+                required_payer: None,
+                provider: None,
+                account_dir: None,
+                args: Vec::new(),
+                scope: "|".into(),
+                prompt_counts: None,
+                memory_sharing: Default::default(),
+            };
+            assert_eq!(
+                host.launch(request).await.unwrap_err(),
+                nexus_workbench::local_acp::LOCAL_ONLY
+            );
+            assert_eq!(
+                AgentAccess::default().payer(SessionAgent::Acp, via, "Org").0,
+                Payer::None
+            );
+        }
+    }
 
     #[tokio::test]
     async fn a_failed_subscription_check_is_an_error_and_not_plans_turned_off() {
@@ -4656,39 +4713,6 @@ pub mod tests {
         };
         assert_eq!(list_price(1.0, 5.0, &usage), 6.0);
         assert_eq!(model_key("anthropic/claude-haiku-4.5"), "claude-haiku-4-5");
-    }
-
-    /// Update runs the catalog's own command against the agent on `PATH`, and a failure says the line that explains it.
-    /// A fake `claude` stands in for the real one: no network.
-    #[cfg(unix)]
-    #[test]
-    fn update_runs_the_vendors_command_and_says_why_it_failed() {
-        use std::os::unix::fs::PermissionsExt;
-        let bin = tempfile::tempdir().expect("a fake bin folder");
-        let ran = bin.path().join("ran");
-        let fake = bin.path().join("claude");
-        let write_fake = |script: &str| {
-            std::fs::write(&fake, script).expect("the fake agent");
-            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("it runs");
-        };
-        let env = HashMap::from([("PATH".to_string(), format!("{}:/usr/bin:/bin", bin.path().display()))]);
-        let command = nexus_client::agent_entries::Agent::Claude.entry().install.update;
-
-        write_fake(&format!("#!/bin/sh\necho \"$@\" > '{}'\n", ran.display()));
-        runtime()
-            .block_on(run_update(command, &env))
-            .expect("the update succeeds");
-        assert_eq!(std::fs::read_to_string(&ran).expect("the fake ran").trim(), "update");
-
-        write_fake("#!/bin/sh\necho 'Checking for updates'\necho 'npm ERR! code EACCES' >&2\nexit 1\n");
-        assert_eq!(
-            runtime().block_on(run_update(command, &env)),
-            Err("`claude update` failed: npm ERR! code EACCES".into())
-        );
-
-        write_fake("#!/bin/sh\nexit 3\n");
-        let silent = runtime().block_on(run_update(command, &env)).unwrap_err();
-        assert!(silent.starts_with("`claude update` failed (exit status: 3"), "{silent}");
     }
 }
 

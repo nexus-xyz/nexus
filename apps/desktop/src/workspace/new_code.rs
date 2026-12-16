@@ -19,29 +19,35 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::driver::label;
-use nexus_workbench::event::{Effort, PermissionMode, SessionAgent, Via};
+#[cfg(test)]
+use nexus_workbench::event::Via;
+use nexus_workbench::event::{Effort, PermissionMode, SessionAgent};
+#[cfg(test)]
 use nexus_workbench::project_defaults::{ProjectDefaults, Workspace as WorksIn};
+#[cfg(test)]
 use serde_json::{Value, json};
 
 use super::code_dock::{effort, menu_box};
-use super::menu_side::Side;
 use super::model_menu::{harness_mark, maker_mark, provider_model_maker};
 use super::place_links::{LinkNote, MissingRepo};
+#[cfg(test)]
 pub(super) use super::project_menu::ProjectPick;
 use super::project_menu::{Badge, pick_row};
 use super::usage_meter::{PlanRead, composer_plan_source, unreported_plan_note};
 use super::{Auth, Place, View, Workspace};
 pub(super) use crate::agents::agent_maker;
-use crate::code_run::{AgentAccess, NewSession, Payer};
-use crate::i18n::tr;
+#[cfg(test)]
+use crate::code_run::AgentAccess;
+use crate::code_run::{NewSession, Payer};
 use crate::motion::{self, TweenExt as _};
 use crate::palette::Palette;
 pub(super) use nexus_desktop_new_session::chips::{cloud_closed, toolbar_chip, usage_donut};
 use nexus_desktop_new_session::chips::{effort_name, home_note};
-use nexus_desktop_new_session::effort_menu::render_effort_menu;
+#[cfg(test)]
+pub(super) use nexus_desktop_new_session::form::RowPay;
 pub(super) use nexus_desktop_new_session::form::{
-    CodeForm, LaunchList, LaunchRow, LocalProviderChoice, PanelPick, PickerGroup, RowNames, RowPay, SessionPick,
-    SessionUpdate, default_name, listed_pick_in, plan_only, project_pick, source_at,
+    CodeForm, LaunchList, LaunchRow, LocalProviderChoice, PanelPick, PickerGroup, RowNames, SessionPick, SessionUpdate,
+    default_name, listed_pick_in, plan_only, project_pick, source_at,
 };
 use nexus_desktop_new_session::host::NewSessionHost;
 use nexus_desktop_new_session::machine_menu::{MachineMenu, MachinePick, ServerRow, render_machine_menu};
@@ -214,7 +220,10 @@ impl Workspace {
         }
         self.code_form.project = project_pick(self.code_form.project.as_deref(), &self.projects);
         self.code_form.use_project();
-        self.code_form.starting = None;
+        // A Cloud start still owns the reply and its queued messages after the person leaves its view.
+        if self.cloud_ui.starting.is_none() {
+            self.code_form.starting = None;
+        }
         self.code_form.api_once = false;
         self.probe_plans(cx);
         self.probe_readiness(cx);
@@ -375,7 +384,7 @@ impl Workspace {
         }
     }
 
-    /// Reads the selected execution host's plans at most once a minute (the Nexus app's 60s refetch).
+    /// Reads plans on this computer for local and cloud sessions, or on the selected SSH server.
     pub(super) fn probe_plans(&mut self, cx: &mut Context<Self>) {
         if self.connection_open() {
             return;
@@ -394,6 +403,8 @@ impl Workspace {
                     None
                 }
             });
+        let cloud = host.as_deref().is_some_and(|id| self.machine_source.is_cloud(id));
+        let host = super::plan_host::remote(host, |id| self.machine_source.is_cloud(id));
         self.plan_probe.follow(&host);
         self.plan_probe
             .see_book(crate::plan_book::changes(), crate::plan_book::shown);
@@ -412,6 +423,9 @@ impl Workspace {
             });
         if !self.plan_probe.due(idle_antigravity, allow_live_probe) {
             return;
+        }
+        if cloud {
+            self.read_cloud_claude(cx);
         }
         let reading = cx.spawn(async move |this, cx| {
             let plans = match host {
@@ -462,6 +476,23 @@ impl Workspace {
         self.plan_probe.run(reading);
     }
 
+    /// Reads whether this computer saved the Claude sign-in it puts on cloud machines (`plan_host.rs`).
+    fn read_cloud_claude(&mut self, cx: &mut Context<Self>) {
+        let Some(cloud) = crate::cloud::get() else {
+            self.plan_probe.set_cloud_claude(false);
+            return;
+        };
+        let account = crate::code_run::runtime().spawn(async move { cloud.account().await });
+        cx.spawn(async move |this, cx| {
+            let saved = account.await.is_ok_and(|account| account.claude.connected);
+            let _ = this.update(cx, |this, cx| {
+                this.plan_probe.set_cloud_claude(saved);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// The selected session or draft's payer, its plan as read, and whether a usage limit already stopped it.
     pub(super) fn composer_plan(&self) -> Option<(nexus_workbench::allowance::Source, PlanRead<'_>, bool)> {
         use nexus_workbench::allowance::{self, Login, Source};
@@ -507,6 +538,18 @@ impl Workspace {
                 match allowance::plan_for(plans, agent, login, email) {
                     // Its agent has not answered yet; the other agents' plans are already read.
                     None if self.plan_probe.waiting().contains(&agent) => PlanRead::Checking,
+                    plan if session
+                        .and_then(|session| session.machine.as_deref())
+                        .is_some_and(|id| self.machine_source.is_cloud(id))
+                        && !super::plan_host::cloud_reading_is_ours(
+                            agent,
+                            email,
+                            plan.and_then(|p| p.email.as_deref()),
+                            self.plan_probe.cloud_claude(),
+                        ) =>
+                    {
+                        PlanRead::NotReported(agent)
+                    }
                     plan => PlanRead::Read(plan),
                 }
             }
@@ -771,6 +814,10 @@ impl Workspace {
         if let Some(project) = in_project {
             self.open_new_code(window, cx);
             self.code_form.project = None;
+            // The session is the project's: not the last New session's No project, nor the repository it had on Cloud.
+            // The project's own default applies afresh, as "Cloud by default for this project" does.
+            self.leave_plain();
+            self.leave_cloud(cx);
             let (id, name) = (project.id.clone(), project.name.clone());
             self.enter_project(Some(project), window, cx);
             if !self.cloud_ui.on {
@@ -792,6 +839,8 @@ impl Workspace {
             return;
         };
         self.open_new_code(window, cx);
+        // A session on the project's repository has a project, whatever the last New session had.
+        self.leave_plain();
         self.cloud_ui.on = true;
         self.cloud_ui.repo = Some(crate::cloud::CloudRepo {
             name: repo.path.clone(),
@@ -1065,6 +1114,40 @@ impl Workspace {
         })
     }
 
+    /// The where line's project chip. A chat started in a plain project names it. A session Gateway starts from a
+    /// project (`CloudUi::project_start`) names that project, not the repository it opens on. Another cloud session
+    /// names its repository (`RepoChip`), as does a repository with no copy here; else the folder picked.
+    pub(super) fn where_project_label(&self, plain: bool, cx: &App) -> SharedString {
+        if plain {
+            let named = match &self.groups.pending {
+                Some(crate::project_groups::Home::Plain(id)) => {
+                    self.groups.groups.projects.iter().find(|project| &project.id == id)
+                }
+                _ => None,
+            };
+            return named.map_or_else(|| "No project".into(), |project| project.name.clone().into());
+        }
+        if let Some(project) = self.project_start(cx) {
+            return project.name.into();
+        }
+        let repo = if self.cloud_ui.on {
+            self.cloud_ui.repo.as_ref()
+        } else {
+            self.cloud_ui.missing_repo(cx)
+        };
+        if let Some(repo) = repo {
+            return repo.name.clone().into();
+        }
+        if self.cloud_ui.on {
+            return "Pick a repository".into();
+        }
+        self.code_form
+            .project
+            .as_ref()
+            .and_then(|id| self.projects.iter().find(|project| &project.id == id))
+            .map_or_else(|| "Pick a project".into(), |project| project.name.clone().into())
+    }
+
     /// The where line under the composer: the project, where it runs and the workspace. Who pays is in the model
     /// panel. Each chip opens its menu 8px under it. `plain`: no project, so the row reads "No project", "No branch" and
     /// the machine. `in_strip`: the line shares the strip with the launch chips, so a crowded strip drops the machine's
@@ -1085,15 +1168,6 @@ impl Workspace {
             })
             .flatten();
         let frosted = self.frosted(cx);
-        // A chat started in a plain project names it; a cloud session names its repository (`RepoChip`).
-        let plain_project = plain
-            .then(|| match &self.groups.pending {
-                Some(crate::project_groups::Home::Plain(id)) => {
-                    self.groups.groups.projects.iter().find(|project| &project.id == id)
-                }
-                _ => None,
-            })
-            .flatten();
         let cloud_repo = (!plain && self.cloud_ui.on)
             .then(|| self.cloud_ui.repo.as_ref())
             .flatten();
@@ -1104,14 +1178,7 @@ impl Workspace {
             .is_some()
             .then(|| self.cloud_ui.missing_on(cx).map(String::from))
             .flatten();
-        let project_label: SharedString = match (project, plain_project, cloud_repo.or(missing.as_ref())) {
-            (_, Some(named), _) => named.name.clone().into(),
-            (_, _, Some(repo)) => repo.name.clone().into(),
-            _ if !plain && self.cloud_ui.on => "Pick a repository".into(),
-            (Some(project), _, _) => project.name.clone().into(),
-            (None, _, _) if plain => "No project".into(),
-            (None, _, _) => "Pick a project".into(),
-        };
+        let project_label = self.where_project_label(plain, cx);
         // A session with a repository picks its section; one with none goes where it always went (`section_pick.rs`).
         let has_repository = if self.cloud_ui.on {
             cloud_repo.is_some()
@@ -1163,7 +1230,7 @@ impl Workspace {
         let (machine_icon, machine): (Lucide, SharedString) = match server {
             // The project's cloud default, as its own (`cloud_default.rs`).
             _ if default_chip.is_some() => (Lucide::Cloud, default_chip.unwrap_or_default()),
-            _ if cloud => (Lucide::Cloud, "Cloud".into()),
+            _ if cloud => (Lucide::Cloud, crate::machines::CLOUD.into()),
             Some(server) => (Lucide::Server, server.name.clone().into()),
             None => (Lucide::Laptop, crate::code::THIS_COMPUTER.into()),
         };
@@ -1474,11 +1541,15 @@ impl Workspace {
     /// An agent that can't run here is a row under the models, in the panel's "not set up" fold.
     pub(super) fn render_launch_right(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let form = &self.code_form;
+        if form.agent == SessionAgent::Acp {
+            return div().into_any_element();
+        }
         let tier = self.composer.state(cx).layout.strip;
         let model: SharedString = self.launch_chip_model().into();
-        // The effort has its own chip after the model, hidden for a model without effort and in a narrow box, where the
-        // model panel holds it; the mode its shield after it.
+        // The effort follows the model in the chip, quieter: not for a model without effort, nor in a narrow box, where
+        // the model's name keeps the room. A mode other than the agent's default adds its shield.
         let efforts = if tier.effort { self.form_efforts() } else { Vec::new() };
+        let mode_note = super::code_dock::mode_note(form.agent, mode_for_agent(form.agent, Some(form.mode)));
         let effort: SharedString = form.effort.map_or("Default", effort_name).into();
         let org = self
             .org_scope
@@ -1548,14 +1619,26 @@ impl Workspace {
                 if pinned { ", picked by you" } else { "" }
             ),
         };
-        let tip = SharedString::from(format!("{} · {model}. {pay_tip}", label(form.agent)));
+        let effort_tip = if efforts.is_empty() {
+            String::new()
+        } else {
+            format!(" · Effort {effort}")
+        };
+        let mode_tip = mode_note
+            .as_ref()
+            .map(|note| format!(" · {}", note.name))
+            .unwrap_or_default();
+        let tip = SharedString::from(format!(
+            "{} · {model}{effort_tip}{mode_tip}. {pay_tip}",
+            label(form.agent)
+        ));
         // One chip, "[mark] Opus 5.5 High": the mark says who pays, and the chip opens the model panel, which also
         // holds who pays, the reasoning and the permissions.
         let model_open = open == Some(LaunchMenu::Model);
         // The model keeps its name at every width (`composer_strip::StripTier`); a long one truncates.
         let model_chip = toolbar_chip("launch-model", model_open, false, palette)
             .min_w_0()
-            .max_w(px(200.))
+            .max_w(px(260.))
             .flex_shrink(1.)
             .aria_label(tip.clone())
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -1567,6 +1650,23 @@ impl Workspace {
             )
             .child(mark)
             .child(div().min_w_0().truncate().child(model))
+            .when(!efforts.is_empty(), |chip| {
+                chip.child(
+                    div()
+                        .flex_none()
+                        .debug_selector(|| "launch-model-effort".into())
+                        .text_color(palette.muted)
+                        .child(effort.clone()),
+                )
+            })
+            .when_some(mode_note, |chip, note| {
+                chip.child(
+                    Icon::new(note.icon)
+                        .size(px(13.))
+                        .flex_none()
+                        .text_color(if note.risky { palette.destructive } else { palette.muted }),
+                )
+            })
             .child(
                 Icon::new(Lucide::ChevronDown)
                     .size(px(14.))
@@ -1590,81 +1690,6 @@ impl Workspace {
                     frame.child(menu_under_box(phase.menu("launch-model-menu", DROP, menu), true))
                 },
             ))
-            .when(!efforts.is_empty(), |chips| {
-                let effort_open = open == Some(LaunchMenu::Effort);
-                let effort_tip = SharedString::from(format!("Effort · {effort}"));
-                chips.child(
-                    div()
-                        .relative()
-                        .child(
-                            super::code_dock::effort_chip(
-                                "launch-effort-chip",
-                                effort.clone(),
-                                effort_open,
-                                false,
-                                Lucide::Brain,
-                                palette,
-                            )
-                            .tooltip(move |window, cx| Tooltip::new(effort_tip.clone()).build(window, cx))
-                            .menu_trigger(
-                                effort_open,
-                                cx,
-                                |this| this.overlay.launch_menu() == Some(LaunchMenu::Effort),
-                                |this, window, cx| this.toggle_launch_menu(LaunchMenu::Effort, window, cx),
-                            ),
-                        )
-                        .when_some(
-                            motion::presence("launch-effort-menu", effort_open, cx),
-                            |frame, phase| {
-                                let menu = render_effort_menu(self, &efforts, palette, cx);
-                                frame.child(menu_under_box(phase.menu("launch-effort-menu", DROP, menu), true))
-                            },
-                        ),
-                )
-            })
-            .child({
-                let mode_open = open == Some(LaunchMenu::Mode);
-                let agent = form.agent;
-                let mode = mode_for_agent(agent, Some(form.mode));
-                div()
-                    .relative()
-                    .child(
-                        super::code_dock::mode_chip(
-                            "launch-mode-chip",
-                            agent,
-                            mode,
-                            mode_open,
-                            // A mode other than the default names itself while the box has room.
-                            tier.where_icons,
-                            false,
-                            palette,
-                        )
-                        .menu_trigger(
-                            mode_open,
-                            cx,
-                            |this| this.overlay.launch_menu() == Some(LaunchMenu::Mode),
-                            |this, window, cx| this.toggle_launch_menu(LaunchMenu::Mode, window, cx),
-                        ),
-                    )
-                    .when_some(motion::presence("launch-mode-menu", mode_open, cx), |frame, phase| {
-                        let menu = super::code_dock::mode_menu(
-                            self.launch_box("launch-mode-menu", 320., palette, cx),
-                            "launch-mode",
-                            agent,
-                            mode,
-                            None,
-                            palette,
-                            |row, mode| {
-                                row.on_click(cx.listener(move |this, _, _, cx| {
-                                    this.code_form.mode = mode;
-                                    this.code_form.remember_mode();
-                                    this.close_launch_menu(cx);
-                                }))
-                            },
-                        );
-                        frame.child(menu_under_box(phase.menu("launch-mode-menu", DROP, menu), true))
-                    })
-            })
             .into_any_element()
     }
 
@@ -1687,7 +1712,7 @@ impl Workspace {
     /// under its source.
     fn agent_groups(&self, agent: SessionAgent) -> Vec<PickerGroup> {
         use super::code_picker::Source;
-        if self.chat_picker() && agent == SessionAgent::Nexus {
+        if agent == SessionAgent::Nexus && self.nexus_session_agent().is_some() {
             let models = self.gateway_models();
             return vec![PickerGroup {
                 default: default_name(&models),
@@ -1867,7 +1892,7 @@ impl Workspace {
     fn nexus_session_agent(&self) -> Option<SessionAgent> {
         self.session_pick()
             .map(|(agent, _)| agent)
-            .filter(|agent| agent.coding().is_none())
+            .filter(|agent| *agent == SessionAgent::Nexus)
     }
 
     /// The model panel's list, with the same readiness and catalog guards as selection, and how many of its rows are
@@ -3358,6 +3383,7 @@ mod tests {
             ],
             resets: None,
             error: None,
+            no_reading: None,
             google_cloud: false,
             unavailable: false,
             source: nexus_workbench::plans::PlanSource::Live,

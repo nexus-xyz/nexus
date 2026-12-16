@@ -30,6 +30,7 @@ fn bot_reads(backend: &BackendProbe) -> Vec<String> {
 
 #[gpui_kit::test]
 fn with_the_flag_off_there_is_no_bots_model_and_no_bot_call(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
     // The test process has no `NEXUS_UI_BOTS`: the switch is off by default.
     assert!(!crate::services::config::bots_enabled());
     let backend = BackendProbe::new();
@@ -49,6 +50,7 @@ fn with_the_flag_off_there_is_no_bots_model_and_no_bot_call(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 fn with_the_flag_on_bots_follow_what_gateway_serves_the_sign_in(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
     let backend = BackendProbe::new();
     let (workspace, cx) = fixture(cx, &backend);
     // The flag on: the window holds the model, as `Workspace::new` makes it with `NEXUS_UI_BOTS=1`.
@@ -95,6 +97,7 @@ fn bot_json(id: &str, name: &str, owner: &str) -> Value {
 
 #[gpui_kit::test]
 fn a_bot_row_opens_its_page_and_rows_read_their_state(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
     let backend = BackendProbe::new();
     backend.answers.lock().expect("fixture answers").push((
         crate::gateway::Verb::Get,
@@ -142,4 +145,192 @@ fn a_bot_row_opens_its_page_and_rows_read_their_state(cx: &mut TestAppContext) {
         workspace.on_sidebar_event(&SidebarEvent::OpenBot("bot_c".into()), window, cx);
         assert!(!matches!(&workspace.view, View::Bot(_)));
     });
+}
+
+/// Lets a fold end and draws what it left. The fold reads the real clock (`folder_motion.rs`), and a test window runs no
+/// animation frames, so the sidebar is told to draw again.
+fn settle_fold(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    std::thread::sleep(crate::motion::UI_LONG * 2);
+    workspace.update(cx, |workspace, cx| {
+        workspace.sidebar.edit(cx, |_, cx| cx.notify());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let at = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is drawn"))
+        .center();
+    cx.simulate_click(at, gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_click_on_the_bots_head_folds_the_group_and_another_opens_it(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    use crate::workspace::overlay::OverlaySlot;
+    use crate::workspace::sidebar_bots::FOLD;
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    let backend = BackendProbe::new();
+    backend.answers.lock().expect("fixture answers").push((
+        crate::gateway::Verb::Get,
+        nexus_client::bots::BOTS.into(),
+        json!({"bots": [bot_json("bot_p", "CI Doctor", "person")]}),
+    ));
+    let (workspace, cx) = fixture(cx, &backend);
+    workspace.update(cx, |workspace, cx| {
+        workspace.org_scope.bots = Some(cx.new(|_| Bots::default()));
+        workspace.org_scope.put_account(Some(account_with_bots(true)), cx);
+    });
+    cx.run_until_parked();
+    settle_fold(&workspace, cx);
+    let folded = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.sidebar.state(cx).folded_sections.contains(FOLD)
+        })
+    };
+    let open_height = cx.debug_bounds("sidebar-bots").expect("the group").size.height;
+    assert!(cx.debug_bounds("sidebar-bot-bot_p").is_some());
+
+    click(cx, "sidebar-bots-head");
+    assert!(folded(cx), "the click folds it");
+    workspace.read_with(cx, |workspace, cx| {
+        let fold = workspace.sidebar.state(cx).section_fold_motion[FOLD];
+        assert!(fold.moving(), "its rows fold over time, as a section's do");
+    });
+    settle_fold(&workspace, cx);
+    assert!(cx.debug_bounds("sidebar-bot-bot_p").is_none(), "its rows fold away");
+    assert!(cx.debug_bounds("sidebar-bots").expect("the head stays").size.height < open_height);
+    assert!(
+        nexus_desktop_sidebar::folds::Folds::load().sections.contains(FOLD),
+        "the next start finds it folded"
+    );
+
+    click(cx, "sidebar-bots-head");
+    assert!(!folded(cx), "another click opens it");
+    settle_fold(&workspace, cx);
+    assert!(cx.debug_bounds("sidebar-bot-bot_p").is_some(), "its rows are back");
+    assert_eq!(
+        cx.debug_bounds("sidebar-bots").expect("the group").size.height,
+        open_height
+    );
+
+    click(cx, "sidebar-new-bot");
+    assert!(!folded(cx), "+ does not fold the group");
+    workspace.read_with(cx, |workspace, _| {
+        assert!(workspace.overlay.new_bot().is_some(), "+ opens New bot");
+    });
+}
+
+#[gpui_kit::test]
+fn new_bot_checks_the_form_makes_the_bot_and_opens_it(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    use crate::workspace::overlay::OverlaySlot;
+    let backend = BackendProbe::new();
+    {
+        let mut answers = backend.answers.lock().expect("fixture answers");
+        answers.push((
+            crate::gateway::Verb::Get,
+            nexus_client::bots::BOTS.into(),
+            json!({"bots": []}),
+        ));
+        answers.push((
+            crate::gateway::Verb::Post,
+            nexus_client::bots::BOTS.into(),
+            bot_json("bot_n", "Triage", "person"),
+        ));
+    }
+    let (workspace, cx) = fixture(cx, &backend);
+    workspace.update(cx, |workspace, cx| {
+        workspace.org_scope.bots = Some(cx.new(|_| Bots::default()));
+        workspace.org_scope.put_account(Some(account_with_bots(true)), cx);
+    });
+    cx.run_until_parked();
+
+    let form = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.on_sidebar_event(&SidebarEvent::NewBot, window, cx);
+        workspace.overlay.new_bot().expect("the dialog opened").entity.clone()
+    });
+    // A member: the company is not offered as the owner. An empty form names the field to fix and sends nothing.
+    form.update(cx, |form, cx| {
+        assert!(!form.company_allowed());
+        form.submit(cx);
+        assert_eq!(form.error(), Some(crate::models::bots_rows::NewBotError::NoName.line()));
+    });
+    let posts = |backend: &BackendProbe| {
+        let sent = backend.sent.lock().expect("fixture sent");
+        sent.iter()
+            .filter(|(verb, path, _)| *verb == crate::gateway::Verb::Post && path.starts_with(nexus_client::bots::BOTS))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert!(posts(&backend).is_empty());
+
+    form.update_in(cx, |form, window, cx| {
+        form.prefill("Triage", "Sort new issues", window, cx);
+        form.submit(cx);
+    });
+    cx.run_until_parked();
+    let all = posts(&backend);
+    let sent: Vec<_> = all
+        .iter()
+        .filter(|(_, path, _)| path == nexus_client::bots::BOTS)
+        .collect();
+    assert_eq!(sent.len(), 1);
+    // The bot's page opens on its chat, which asks for the bot's one session.
+    assert!(
+        all.iter()
+            .any(|(_, path, _)| *path == nexus_client::bot_sessions::sessions("bot_n")),
+        "the chat opened"
+    );
+    let body = sent[0].2.clone().expect("a body");
+    assert_eq!(
+        (body["name"].as_str(), body["agent"].as_str()),
+        (Some("Triage"), Some("claude"))
+    );
+    assert!(body["avatar"].is_string(), "the look is saved");
+    workspace.update(cx, |workspace, cx| {
+        assert!(workspace.overlay.new_bot().is_none(), "the dialog closed");
+        assert!(matches!(&workspace.view, View::Bot(page) if page.read(cx).id() == "bot_n"));
+    });
+}
+
+#[gpui_kit::test]
+fn the_nexus_row_hides_while_bots_show(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let (workspace, cx) = fixture(cx, &backend);
+    let serve = |served: bool, cx: &mut VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.org_scope.put_account(Some(account_with_bots(served)), cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    workspace.update(cx, |workspace, cx| {
+        workspace.agent = true;
+        workspace.org_scope.bots = Some(cx.new(|_| Bots::default()));
+    });
+
+    // The flag on, and bots not served to the sign-in: the window shows no bots, so Nexus keeps its row.
+    serve(false, cx);
+    assert!(cx.debug_bounds("sidebar-bots").is_none());
+    assert!(cx.debug_bounds("your-agent").is_some());
+
+    serve(true, cx);
+    assert!(cx.debug_bounds("sidebar-bots").is_some());
+    assert!(cx.debug_bounds("your-agent").is_none(), "Nexus has no row");
+    workspace.read_with(cx, |workspace, _| {
+        assert!(
+            workspace.assistant_available(),
+            "its shortcut and the palette still open it"
+        );
+    });
+
+    serve(false, cx);
+    assert!(cx.debug_bounds("your-agent").is_some(), "its row is back with bots off");
 }

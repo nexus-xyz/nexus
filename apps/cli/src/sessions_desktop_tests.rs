@@ -99,3 +99,17 @@ fn a_session_asks_as_a_client_of_its_own() {
     }
     std::fs::remove_dir_all(ctx.cwd).expect("clean up");
 }
+
+#[test]
+fn session_cli_refuses_person_actions_before_contacting_desktop() {
+    for marker in ["NEXUS_SESSION_ID", "NEXUS_SESSION_SEND_TOKEN"] {
+        let mut ctx = context();
+        ctx.env.insert(marker.into(), "fixture".into());
+        let desktop = Desktop::new(&ctx, CLIENT).expect("desktop");
+        for name in ["start_session", "stop_session", "send_message", "do_app_action"] {
+            let error = desktop.call(name, json!({})).expect_err("action refused");
+            assert_eq!(message_of(&error), "This action needs a person outside the session.");
+        }
+        std::fs::remove_dir_all(ctx.cwd).expect("clean up");
+    }
+}

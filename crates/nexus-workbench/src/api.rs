@@ -49,6 +49,10 @@ pub trait Machine: Send + Sync + 'static {
         let allowed = self.subscriptions_allowed();
         Box::pin(async move { Ok(allowed.await) })
     }
+    /// Why this machine refuses the destination before the old agent stops. The default adds no restrictions.
+    fn switch_refusal(&self, _target: &crate::agent_switch::AgentSwitch) -> Option<String> {
+        None
+    }
     /// The installed agent's own models ([`crate::agent_models::discover`]); None when discovery fails.
     fn discover_models(
         &self,
@@ -133,6 +137,22 @@ pub struct CreateArgs {
     /// The session's unique name (session_name.rs); absent: none. Refused when invalid or taken.
     #[serde(default)]
     pub name: Option<String>,
+}
+
+/// Refuse custom starts before a host reserves resources for a legacy request.
+pub fn check_legacy_create(name: &str, args: &Value) -> Result<()> {
+    if matches!(
+        name,
+        "wb_thread_create" | "wb_thread_create_files" | "wb_thread_create_bound" | "wb_thread_create_once"
+    ) {
+        if args.get("profileId").is_some() {
+            return Err(crate::local_acp::LOCAL_ONLY.into());
+        }
+        if let Some(agent) = args.get("agent").and_then(Value::as_str) {
+            crate::local_acp::require_builtin_wire(agent)?;
+        }
+    }
+    Ok(())
 }
 
 /// Authority captured when the desktop composer submits a new thread.
@@ -243,6 +263,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_file_read",
     "wb_file_preview",
     "wb_file_media",
+    "wb_file_write",
     "wb_file_search",
     "wb_mention_prs",
     "wb_pull_request",
@@ -264,6 +285,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_worktree_remove",
     "wb_worktrees",
     "wb_worktree_remove_orphan",
+    "wb_worktree_clear_output",
     "wb_worktree_cleanup",
     "wb_move_to_worktree",
     "wb_subsession_merge",
@@ -292,6 +314,8 @@ pub const COMMANDS: &[&str] = &[
     "wb_task_stop",
     "wb_task_background",
     "wb_task_output",
+    "wb_process_stop",
+    "wb_idle_holds",
     "wb_stop",
     "wb_compact",
     "wb_connection",
@@ -302,6 +326,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_link_pull_request",
     "wb_attach_pull_requests",
     "wb_detach_pull_requests",
+    "wb_pushed_branches",
     "wb_voice_call",
     "wb_receipt",
 ];
@@ -409,6 +434,16 @@ fn json<T: Serialize>(answer: Result<T>) -> Result<Value> {
 #[serde(rename_all = "camelCase")]
 struct PathArg {
     path: String,
+}
+
+/// `wb_project_add`'s arguments. `own` is set by the app's Add a project only, never by an agent's tool: the person
+/// picked the folder, so it starts trusted ([`Workbench::trust_own_project`]). An older host ignores it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddArgs {
+    path: String,
+    #[serde(default)]
+    own: bool,
 }
 
 /// `wb_project_clone`'s arguments.
@@ -541,6 +576,14 @@ struct TaskArgs {
     task_id: String,
 }
 
+/// `wb_process_stop`'s arguments.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProcessArgs {
+    thread_id: String,
+    pid: u32,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CallArgs {
@@ -578,6 +621,19 @@ struct FilePreviewArgs {
     /// Set: an image or PDF comes in pieces from here ([`crate::output_files::read_piece`]).
     #[serde(default)]
     offset: Option<u64>,
+    /// The app copies the file to open it in its own computer's app ([`crate::output_files::read_copy`]).
+    #[serde(default)]
+    copy: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileWriteArgs {
+    thread_id: String,
+    path: String,
+    /// The text the editor read: a file changed since then is not overwritten.
+    expected: String,
+    text: String,
 }
 
 #[derive(Deserialize)]
@@ -807,6 +863,7 @@ impl Api {
     /// [`Workbench`] holds. Call [`Workbench::set_scope`] before each command (the app does it in `bench()`), or a
     /// host would see no sessions or another organization's.
     pub async fn call(&self, name: &str, args: Value) -> Result<Value> {
+        check_legacy_create(name, &args)?;
         match name {
             "wb_computer_list" => json(self.computer_list().await),
             "wb_computer_remove_from_list" => {
@@ -967,8 +1024,8 @@ impl Api {
                 .await,
             ),
             "wb_project_add" => {
-                let a: PathArg = args_of(name, args)?;
-                json(self.project_add(a.path).await)
+                let a: AddArgs = args_of(name, args)?;
+                json(self.project_add(a.path, a.own).await)
             }
             "wb_project_clone" => {
                 let a: CloneArgs = args_of(name, args)?;
@@ -1105,11 +1162,15 @@ impl Api {
             }
             "wb_file_preview" => {
                 let a: FilePreviewArgs = args_of(name, args)?;
-                json(self.file_preview(&a.thread_id, a.path, a.offset).await)
+                json(self.file_preview(&a.thread_id, a.path, a.offset, a.copy).await)
             }
             "wb_file_media" => {
                 let a: FileMediaArgs = args_of(name, args)?;
                 json(self.file_media(&a.thread_id, a.path, a.offset).await)
+            }
+            "wb_file_write" => {
+                let a: FileWriteArgs = args_of(name, args)?;
+                json(self.file_write(&a.thread_id, a.path, a.expected, a.text).await)
             }
             "wb_file_read" => {
                 let a: FileReadArgs = args_of(name, args)?;
@@ -1198,6 +1259,10 @@ impl Api {
             "wb_worktree_remove_orphan" => {
                 let a: PathArg = args_of(name, args)?;
                 json(self.worktree_remove_orphan(&a.path).await)
+            }
+            "wb_worktree_clear_output" => {
+                let a: PathArg = args_of(name, args)?;
+                json(self.worktree_clear_output(&a.path).await)
             }
             "wb_move_to_worktree" => {
                 let a: ThreadArg = args_of(name, args)?;
@@ -1431,6 +1496,11 @@ impl Api {
                 let a: TaskArgs = args_of(name, args)?;
                 json(self.task_stop(&a.thread_id, &a.task_id).await)
             }
+            "wb_process_stop" => {
+                let a: ProcessArgs = args_of(name, args)?;
+                json(self.process_stop(&a.thread_id, a.pid).await)
+            }
+            "wb_idle_holds" => json(self.idle_holds().await),
             "wb_task_background" => {
                 let a: CallArgs = args_of(name, args)?;
                 json(
@@ -1481,7 +1551,13 @@ impl Api {
                 if args.target.via == Via::Subscription && !self.machine.subscriptions_check().await? {
                     return Err("Your organization has subscription plans turned off.".into());
                 }
-                json(self.wb.switch_agent(&args.thread_id, args.target).await)
+                json(
+                    self.wb
+                        .switch_agent_checked(&args.thread_id, args.target, |target| {
+                            self.machine.switch_refusal(target)
+                        })
+                        .await,
+                )
             }
             "wb_thread_update" => json(self.thread_update(args_of(name, args)?).await),
             "wb_settle_merged" => {
@@ -1539,6 +1615,17 @@ impl Api {
                 } else {
                     json(self.wb.detach_pull_requests(&a.thread_id, &a.urls))
                 }
+            }
+            // The branches the session's agent pushed: the pull request watch on another computer looks up their pull
+            // requests (`pushed_branches.rs`).
+            "wb_pushed_branches" => {
+                let a: ThreadArg = args_of(name, args)?;
+                let pushed = self.wb.pushed_branches(&a.thread_id).map(|list| {
+                    list.into_iter()
+                        .map(|(branch, at)| crate::pushed_branches::Pushed { branch, at })
+                        .collect::<Vec<_>>()
+                });
+                json(pushed)
             }
             // A voice call in the session ended: its card goes in the session's log (`voice_call.rs`).
             "wb_voice_call" => {
@@ -1623,7 +1710,9 @@ impl Api {
         })
     }
 
-    pub async fn project_add(&self, path: String) -> Result<Project> {
+    /// Adds the folder at `path` as a project; `own` when the person picked it in the app, which trusts it if it was
+    /// never answered ([`Workbench::trust_own_project`]).
+    pub async fn project_add(&self, path: String, own: bool) -> Result<Project> {
         let wb = self.wb.clone();
         let tool_path = self.machine.tool_path();
         // `~/code` is the machine's home folder, as Add a project's field says.
@@ -1636,6 +1725,9 @@ impl Api {
         };
         blocking(move || {
             let project = wb.add_project(Path::new(&path))?;
+            if own {
+                wb.trust_own_project(&project.id)?;
+            }
             // A cloud project whose history never finished arriving (the host closed first) resumes now.
             clone::resume_deepen_if_blobless(PathBuf::from(&path), tool_path);
             Ok(project)
@@ -1938,7 +2030,10 @@ impl Api {
         let wb = self.wb.clone();
         blocking(move || {
             std::fs::create_dir_all(&path).map_err(|e| format!("Could not create {}: {e}", path.display()))?;
-            wb.add_project(&path)
+            let project = wb.add_project(&path)?;
+            // The person's own empty folder: nothing in it came from someone else.
+            wb.trust_own_project(&project.id)?;
+            Ok(project)
         })
         .await
     }
@@ -2274,13 +2369,22 @@ impl Api {
         thread_id: &str,
         path: String,
         offset: Option<u64>,
+        copy: bool,
     ) -> Result<crate::output_files::Preview> {
         let dir = self.wb.folder(thread_id)?;
         blocking(move || match offset {
+            _ if copy => crate::output_files::read_copy(&dir, &path, offset),
             Some(offset) => crate::output_files::read_piece(&dir, &path, offset),
             None => crate::output_files::read(&dir, &path),
         })
         .await
+    }
+
+    /// Save a file the Files tool edited, inside this session's folder on its machine, only while it still holds
+    /// `expected` ([`crate::output_files::write_capped`]).
+    pub async fn file_write(&self, thread_id: &str, path: String, expected: String, text: String) -> Result<()> {
+        let dir = self.wb.folder(thread_id)?;
+        blocking(move || crate::output_files::write_capped(&dir, &path, &expected, &text)).await
     }
 
     /// A piece of an image or video that a reply names, inside this session's folder on its machine
@@ -2458,6 +2562,23 @@ impl Api {
     /// Removes a worktree no session names, unless that would lose work.
     pub async fn worktree_remove_orphan(&self, path: &str) -> Result<()> {
         self.wb.remove_orphan_worktree(path).await
+    }
+
+    /// Removes a worktree's build output, unless its agent runs. The bytes freed.
+    pub async fn worktree_clear_output(&self, path: &str) -> Result<u64> {
+        self.wb.clear_build_output(path).await
+    }
+
+    /// Stops one command of a session and what it started, never the session's agent.
+    pub async fn process_stop(&self, thread_id: &str, pid: u32) -> Result<()> {
+        let (wb, thread_id) = (self.wb.clone(), thread_id.to_string());
+        blocking(move || wb.stop_process(&thread_id, pid)).await
+    }
+
+    /// Why each live session stays loaded, and when the idle stop ends it ([`crate::idle_hold`]).
+    pub async fn idle_holds(&self) -> Result<std::collections::HashMap<String, crate::idle_hold::Hold>> {
+        let wb = self.wb.clone();
+        blocking(move || Ok(wb.idle_holds())).await
     }
 
     pub async fn rewind_message(&self, thread_id: &str, seq: i64) -> Result<()> {
