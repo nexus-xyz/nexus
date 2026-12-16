@@ -19,6 +19,7 @@ use gpui_kit::*;
 use super::cloud_default::InProject;
 use super::cloud_ending::{self, Ending};
 use super::cloud_questions::{Question, Questions};
+use super::cloud_start_account::{self, StartOn};
 use super::cloud_starts::{CloudStarts, Starting};
 use super::code_dock::text_button;
 use super::code_view::{ASLEEP_UNREAD, CodeView};
@@ -81,6 +82,8 @@ pub(super) struct CloudUi {
     pub github_all: bool,
     /// The person's cloud setup on this computer (`cloud_account`).
     pub account: Option<Result<CloudAccount, SharedString>>,
+    /// The cloud approval a held start waits for (`cloud_start_account.rs`).
+    pub approval: Option<cloud_start_account::Held>,
     /// The questions before machines go with commits that are on no remote, one per machine (`cloud_questions.rs`).
     pub questions: Questions,
     /// The machines on their way out, whose rows have left (`cloud_ending.rs`).
@@ -178,6 +181,7 @@ impl CloudUi {
         self.repos = None;
         self.refusal_note = None;
         self.kept = None;
+        self.approval = None;
         self.starts.clear();
     }
 
@@ -208,6 +212,7 @@ impl CloudUi {
             scope: Default::default(),
             github_all: false,
             account: None,
+            approval: None,
             questions: Questions::default(),
             ending: Ending::default(),
             starts: CloudStarts::default(),
@@ -302,6 +307,7 @@ impl Workspace {
     /// "Run on this computer", or another machine picked: the session runs there.
     pub(super) fn leave_cloud(&mut self, cx: &mut Context<Self>) {
         self.cloud_ui.on = false;
+        self.cloud_ui.approval = None;
         if !self.offers_agent(self.code_form.agent) {
             self.code_form.take_agent(super::new_code::CodeForm::default().agent);
         }
@@ -404,12 +410,12 @@ impl Workspace {
                     via: self.code_form.effective_via(),
                     repository: !self.code_form.plain,
                 };
-                words::missing(
-                    self.code_form.agent,
-                    start,
-                    account.claude.connected,
-                    account.github.connected,
-                )
+                // An account with no approval yet gets it at Send: only no account at all is a step here.
+                let claude = match cloud_start_account::of(self, account) {
+                    Some(on) => on != StartOn::Missing,
+                    None => account.claude.connected,
+                };
+                words::missing(self.code_form.agent, start, claude, account.github.connected)
             }
             _ => Vec::new(),
         }
@@ -432,6 +438,9 @@ impl Workspace {
             Some(Ok(_)) if !self.cloud_missing().is_empty() => Some("Finish setting up Cloud first.".into()),
             // No project starts on an empty workspace: only a session in a project needs its repository.
             Some(Ok(_)) if self.cloud_ui.repo.is_none() && !self.code_form.plain => Some(PICK_FIRST.into()),
+            Some(Ok(account)) if cloud_start_account::of(self, account) == Some(StartOn::Reading) => {
+                Some(cloud_start_account::READING.into())
+            }
             Some(Ok(_)) => None,
         }
     }
@@ -463,7 +472,7 @@ impl Workspace {
         if !missing.is_empty() {
             return Some(self.render_setup_card(&missing, palette, cx).into_any_element());
         }
-        None
+        cloud_start_account::render(self, palette, cx)
     }
 
     /// Cloud machines can't run for the person: the setup line with its fix (sign in, ask, try again), and "Run on this
@@ -497,6 +506,11 @@ impl Workspace {
     /// `CloudSetupCard`: what is missing, and the way there.
     fn render_setup_card(&self, missing: &[Check], palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let names: Vec<&str> = missing.iter().map(|check| check.name()).collect();
+        // A Claude account signs in under Agents and plans; GitHub connects under Cloud.
+        let (open, page) = match missing {
+            [Check::Claude] => ("Add a Claude account", PageId::Agents),
+            _ => ("Open Cloud settings", PageId::Cloud),
+        };
         card(palette)
             .child(
                 h_flex()
@@ -526,11 +540,9 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, _, cx| this.leave_cloud(cx))),
                     )
                     .child(
-                        ui::primary_button("cloud-open-settings", "Open Cloud settings", palette).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.open_settings(SettingsSection::Page(PageId::Cloud), window, cx)
-                            }),
-                        ),
+                        ui::primary_button("cloud-open-settings", open, palette).on_click(cx.listener(
+                            move |this, _, window, cx| this.open_settings(SettingsSection::Page(page), window, cx),
+                        )),
                     ),
             )
     }
@@ -637,6 +649,19 @@ impl Workspace {
             Some(repo) => repo.url,
             None => return false,
         };
+        let on = match &self.cloud_ui.account {
+            Some(Ok(account)) => cloud_start_account::of(self, account),
+            _ => None,
+        };
+        let account = match on {
+            Some(StartOn::Ready(account)) => account,
+            // Held: the composer keeps the text, and it goes once the person approves.
+            Some(StartOn::Ask { account, email }) => {
+                cloud_start_account::hold(self, account, email, window, cx);
+                return false;
+            }
+            Some(StartOn::Reading | StartOn::Missing) | None => None,
+        };
         // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
         let mut attachments = std::mem::take(&mut self.draft);
         let prompt = attachments.take_artifacts(&prompt, self.gateway.url());
@@ -670,6 +695,7 @@ impl Workspace {
             waiting: Waiting::default(),
             run,
             memory: None,
+            account,
         };
         self.begin_launch_motion(cx);
         let launch_motion = self.launch_motion.clone();
@@ -1518,7 +1544,7 @@ impl Workspace {
 }
 
 /// A card in the composer's place.
-fn card(palette: Palette) -> Div {
+pub(super) fn card(palette: Palette) -> Div {
     v_flex()
         .w_full()
         .gap(px(10.))
@@ -1529,7 +1555,7 @@ fn card(palette: Palette) -> Div {
         .border_color(palette.border)
 }
 
-fn title_line(text: impl Into<SharedString>, palette: Palette) -> Div {
+pub(super) fn title_line(text: impl Into<SharedString>, palette: Palette) -> Div {
     div()
         .text_size(px(14.))
         .font_weight(FontWeight::MEDIUM)
@@ -1537,7 +1563,7 @@ fn title_line(text: impl Into<SharedString>, palette: Palette) -> Div {
         .child(text.into())
 }
 
-fn note_line(text: impl Into<SharedString>, palette: Palette) -> Div {
+pub(super) fn note_line(text: impl Into<SharedString>, palette: Palette) -> Div {
     div().text_size(px(13.)).text_color(palette.muted).child(text.into())
 }
 
@@ -1619,6 +1645,7 @@ mod tests {
             waiting: Waiting::default(),
             run: crate::cloud::project_start::ProjectRun::repo("acme/app"),
             memory: None,
+            account: None,
         };
         start.new.attachments.upload = Some(std::sync::Arc::default());
         for text in ["second", "third"] {
