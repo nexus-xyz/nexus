@@ -84,6 +84,7 @@ fn the_detail_names_project_branch_and_what_runs_below() {
     assert_eq!(detail(&rows[0], &rows), "Nexus · nexus/a · 1 subsession");
     assert_eq!(detail(&background, &rows), "Nexus · nexus/b · 1 background command");
     assert_eq!(detail(&archived, &rows), "Nexus · nexus/c · archived");
+    assert_eq!(detail_with(&rows[0], 1), detail(&rows[0], &rows));
 }
 
 #[test]
@@ -249,4 +250,21 @@ fn the_figures_count_agents_and_memory() {
     assert_eq!(figures.memory_mb, 2400);
     assert_eq!(percent(figures.memory_share()), "8%");
     assert_eq!(percent(-1.), "0%");
+}
+
+#[test]
+fn the_cpu_figure_is_the_sum_of_the_rows() {
+    let (rows, mut used, worktrees) = sample();
+    used.insert("big".into(), usage(2000, 320.));
+    used.insert("small".into(), usage(400, 80.));
+    let all = all_lines(&rows, &used, &worktrees, Measuring::Live);
+    // 400% of one core is 25% of 16.
+    let shown = figures(&rows, &all, 32_000, Some(50.), 16);
+    assert_eq!(shown.cpu, Some(25.));
+    assert_eq!(shown.cpu_caption(), "of 16 cores · computer 50%");
+    assert_eq!(shown.cpu_meter(), [0.25, 0.25]);
+    // The two are read a moment apart: the rest never goes below zero.
+    assert_eq!(figures(&rows, &all, 32_000, Some(24.), 16).cpu_meter(), [0.25, 0.]);
+    let before = figures(&rows, &all, 0, None, 0);
+    assert_eq!((before.cpu, before.cpu_caption()), (None, String::new()));
 }

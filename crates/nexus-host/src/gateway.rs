@@ -633,16 +633,19 @@ impl HeadlessHost {
 }
 
 impl Host for HeadlessHost {
-    /// The app's service hands it to the connected app's windows ([`crate::app_relay::AppRelay::window`]). A server
-    /// reaches no window: its app is a client of another computer.
+    /// Hands it to the connected app's windows ([`crate::app_relay::AppRelay::window`]). On a server or a cloud
+    /// machine, the app runs it for the sessions and projects it knows there (`machines/window_ids.rs` in the
+    /// desktop), and refuses any other. A server with no app connected says so.
     fn window(
         &self,
         call: nexus_workbench::app_actions::WindowCall,
     ) -> Result<Value, nexus_workbench::linked::OrchError> {
+        use nexus_workbench::app_actions::window;
         let relay = self.app_tools().and_then(|tools| tools.relay.clone());
         match relay {
-            Some(relay) if !self.on_server => relay.window(call, &self.scope()),
-            _ => Err(nexus_workbench::app_actions::window::unavailable()),
+            Some(relay) if !self.on_server || relay.app_connected() => relay.window(call, &self.scope()),
+            _ if self.on_server => Err(window::app_away()),
+            _ => Err(window::unavailable()),
         }
     }
 
@@ -951,6 +954,16 @@ impl Host for HeadlessHost {
                     tokio::time::sleep(PLAN_SIGN_IN_POLL).await;
                 }
             }
+            // A token account's sign-in is on the machine already (the app sends it with the pick), or the launch is
+            // refused: never on another account, never signed out.
+            let account_token = match request.account_dir.as_deref().filter(|dir| accounts::is_token_dir(dir)) {
+                Some(dir) => Some(
+                    files
+                        .plan_account_token(request.agent, dir)
+                        .ok_or_else(|| AgentFiles::no_plan_sign_in(request.agent))?,
+                ),
+                None => None,
+            };
             // Inside a native session, the agent starts only while this machine holds the session, with its fence in the
             // environment for the Nexus MCP server's connector changes.
             let fence = match &runners {
@@ -1127,7 +1140,7 @@ impl Host for HeadlessHost {
                     nexus_agent_memory::tools::SHARING_ENV.into(),
                     request.memory_sharing.as_str().into(),
                 );
-                if let Some(dir) = &request.account_dir
+                if let Some(dir) = accounts::config_dir(request.account_dir.as_deref())
                     && let Some(variable) = accounts::account_variable(request.agent)
                 {
                     env.insert(variable.into(), dir.to_string_lossy().into_owned());
@@ -1138,6 +1151,7 @@ impl Host for HeadlessHost {
                 }
                 // The person's tokens and tools for this machine, read now: a token replaced since the last session applies.
                 // An extra Claude account signs in with its own folder, so it gets no token ([`AgentFiles::apply`]).
+                // A token account gets its own.
                 files.apply(
                     request.agent,
                     request.via,
@@ -1145,6 +1159,9 @@ impl Host for HeadlessHost {
                     &mut args,
                     &mut env,
                 );
+                if let Some((variable, token)) = account_token {
+                    env.insert(variable.into(), token);
+                }
                 // On a cloud machine, the project's secrets for the run, after the person's own files: theirs win.
                 project_secrets_into(data, agent, &mut env).await?;
                 files.nexus_cli(gateway, tools_token, &mut env);
