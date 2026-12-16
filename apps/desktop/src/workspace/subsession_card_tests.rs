@@ -455,13 +455,19 @@ fn a_new_result_updates_an_open_launch_card(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         window.draw(cx).clear(cx);
         assert_eq!(TextSelection::selected_text(window, cx).trim(), "End of report.");
+        TextSelection::clear(window, cx);
     });
     show_card_head(cx);
-    assert!(
-        cx.debug_bounds("subsession-card-head-t_tax").is_some(),
-        "the card head returns after scrolling to the end"
-    );
+    // Finish reflow and selection cleanup before using the header's new position.
+    show_card_head(cx);
+    let heading = cx.debug_bounds("subsession-card-head-t_tax").expect("the card head returns");
+    assert!(heading.top() >= px(0.));
+    cx.simulate_mouse_move(heading.center(), None, Modifiers::none());
     click(cx, "subsession-card-head-t_tax");
+    paint(cx);
+    assert!(workspace.read_with(cx, |workspace, _| {
+        matches!(&workspace.view, View::Code(view) if !view.subsessions.is_open("t_tax"))
+    }));
     assert!(cx.debug_bounds(copy).is_none());
 }
 
