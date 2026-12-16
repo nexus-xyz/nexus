@@ -10,6 +10,7 @@ use super::{Workspace, glyph};
 use crate::pages::PageId;
 use crate::palette::Palette;
 use crate::setup::{Fix, SetupLine, Tone};
+use crate::workspace::overlay::OverlaySlot;
 
 /// What the GitHub section shows in place of its repositories.
 #[derive(Debug, Clone, PartialEq)]
