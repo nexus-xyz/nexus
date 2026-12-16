@@ -24,6 +24,8 @@ use crate::palette::Palette;
 /// The message box's state, made on the page's first draw (an input needs the window).
 pub(super) struct BotComposer {
     pub(super) input: Entity<TextareaState>,
+    /// The one-line box has stacked (`composer_parts::ComposerBody`).
+    stacked: std::rc::Rc<std::cell::Cell<bool>>,
     /// Where Up and Down are in the sent messages.
     walk: Option<Walk>,
     /// The text on its way: the box empties once it lands, unless the person wrote something else meanwhile.
@@ -55,6 +57,7 @@ impl BotComposer {
         });
         Self {
             input,
+            stacked: Default::default(),
             walk: None,
             sent: None,
             landed: false,
@@ -170,6 +173,8 @@ impl BotPage {
         };
         let body = ComposerBody {
             textarea: Textarea::new(&input).appearance(false).bordered(false),
+            empty: !has_text,
+            stacked: composer.stacked.clone(),
             attach: None,
             chips: None,
             tools: vec![
