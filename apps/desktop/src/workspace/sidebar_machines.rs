@@ -298,6 +298,29 @@ impl Workspace {
         rows
     }
 
+    /// Every id a row of `machine` can have now: the sessions read from it, and its own session before that.
+    pub(super) fn machine_rows(&self, machine: &str) -> Vec<String> {
+        let mut rows: Vec<String> = self
+            .projects
+            .iter()
+            .flat_map(|project| &project.sessions)
+            .filter(|session| session.machine.as_deref() == Some(machine))
+            .map(|session| session.id.clone())
+            .collect();
+        if let Some(view) = self.cloud_machines.iter().find(|view| view.id == machine) {
+            let own = [
+                Some(view.id.as_str()),
+                view.info.session_id.as_deref(),
+                self.machine_thread(view),
+                self.cloud_start()
+                    .filter(|(_, start, _)| self.start_machine(start).is_some_and(|made| made.id == machine))
+                    .map(|(draft, ..)| draft),
+            ];
+            rows.extend(own.into_iter().flatten().map(str::to_string));
+        }
+        rows
+    }
+
     /// `order`, a project's saved order, with each cloud session under the id its row has now.
     pub(super) fn order_by_row(&self, order: &[String], sessions: &[&CodeSession]) -> Vec<String> {
         let cloud: Vec<(&str, Vec<String>)> = sessions
