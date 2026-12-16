@@ -634,6 +634,33 @@ impl Workspace {
         true
     }
 
+    /// The open cloud session was opened by Gateway's id (`cs_…`), and its own (`t_…`) is known now: the view goes on
+    /// under that one, with its draft, and reads its history. A message on its way goes by the first id, so it lands
+    /// first.
+    pub(super) fn settle_open_id(&mut self, cx: &mut Context<Self>) {
+        let View::Code(view) = &self.view else {
+            return;
+        };
+        let (from, to) = (view.id.clone(), self.change_target(&view.id));
+        if from == to || self.cloud_delivering(&from) {
+            return;
+        }
+        if let View::Code(view) = &mut self.view {
+            view.id = to.clone();
+            view.reading = None;
+        }
+        self.code_state.voice.renamed(&from, &to);
+        self.rename_draft(&from, &to, cx);
+        let place = Place::Code(to);
+        for kept in &mut self.journal.places {
+            if *kept == Place::Code(from.clone()) {
+                *kept = place.clone();
+            }
+        }
+        self.remember_place(&place, cx);
+        self.read_code_transcript(cx);
+    }
+
     /// The session could not be made: the draft view says why, if it is open.
     pub(super) fn pending_failed(&mut self, draft: &str, error: &str) -> bool {
         let View::Code(view) = &mut self.view else {
@@ -1526,7 +1553,7 @@ impl Workspace {
 
     /// Copy a message's text, and show a check on its Copy for a moment.
     pub(super) fn copy_message(&mut self, seq: i64, text: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        crate::ui::clipboard::write(text, cx);
         let View::Code(view) = &mut self.view else {
             return;
         };
@@ -2290,14 +2317,17 @@ impl Workspace {
             };
             tail.push(self.render_asleep_note(note, palette, cx));
         }
-        if !pending && view.loaded && view.blocks.is_empty() {
-            tail.push(
+        // One whose agent works, or with a message on its way, is not empty: its transcript is still to come.
+        if !pending && view.loaded && view.blocks.is_empty() && !self.code_running() {
+            tail.push(if self.cloud_delivering(&view.id) {
+                self.render_asleep_note(super::cloud_view::AsleepNote::Opening, palette, cx)
+            } else {
                 div()
                     .text_sm()
                     .text_color(palette.faint)
                     .child("Nothing in this session yet")
-                    .into_any_element(),
-            );
+                    .into_any_element()
+            });
         }
         // The answer the agent is still writing, until its text event lands.
         if let Some((_, text)) = &view.streamed {
