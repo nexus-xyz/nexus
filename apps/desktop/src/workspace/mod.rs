@@ -21,6 +21,7 @@ mod assistant_title;
 mod backdrop;
 mod backdrop_live;
 mod blocked_models;
+mod bot_pay;
 mod bulk_delete;
 mod chat_attachments;
 mod chat_choices;
@@ -37,6 +38,7 @@ mod claude_trust;
 mod clone_form;
 mod clones;
 mod cloud_accounts;
+mod cloud_codex;
 mod cloud_default;
 #[cfg(test)]
 #[path = "cloud_default_view_tests.rs"]
@@ -1692,6 +1694,10 @@ impl Workspace {
                     self.enter_org_accounts(&account.org, cx);
                 }
                 self.org_scope.entity.update(cx, |scope, cx| scope.enter(account, cx));
+                if let (Some(runner), Some(scope)) = (&self.runner, &self.code_scope) {
+                    self.set_mcp_setup_target(runner, scope, cx);
+                }
+
                 // Who may fix what, for the setup lines (`setup_fix.rs`).
                 self.read_setup_access(cx);
                 self.open_onboarding_plan(window, cx);
@@ -2321,6 +2327,7 @@ impl Workspace {
         self.cloud_panel_follow(cx);
         cloud_saved::SavedStarts::go_on(self);
         cloud_saved::SavedStarts::sync(self);
+        self.cloud_ui.codex_pages.open_once(&self.view, cx);
         self.refresh_code(cx);
         cx.notify();
     }
@@ -3710,6 +3717,12 @@ fn apply_kit_theme(dark: bool, window: &mut Window, cx: &mut App) {
             }
         });
     }
+    // The kit fills the clipped corners of scrolling Markdown tables with its Base background.
+    // Use the transcript's pane color so the fill follows the rounded border on the window's ground.
+    let pane = crate::frost::Look::now(&solid).veil.alpha(1.);
+    if cx.global::<gpui_kit::base::Theme>().tokens.colors.background != pane {
+        gpui_kit::base::Theme::global_mut(cx).tokens.colors.background = pane;
+    }
 }
 
 /// Whether the kit's theme already is the one `apply_kit_theme` would set: the mode, and the font it sets after.
@@ -3872,6 +3885,19 @@ mod tests {
                 let style = &Theme::global(cx).highlight_theme.style;
                 assert_eq!(style.editor_gutter_background, Some(gpui_kit::transparent_black()));
                 assert_eq!(style.editor_active_line, Some(palette.hover));
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn markdown_table_corner_fill_uses_the_pane_color(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.add_empty_window().update(|window, cx| {
+            for dark in [true, false, true] {
+                super::apply_kit_theme(dark, window, cx);
+                let palette = crate::palette::Palette::solid_for(dark);
+                let pane = crate::frost::Look::now(&palette).veil.alpha(1.);
+                assert_eq!(gpui_kit::base::Theme::global(cx).tokens.colors.background, pane);
             }
         });
     }
