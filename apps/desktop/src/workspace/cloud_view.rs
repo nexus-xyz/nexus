@@ -103,6 +103,8 @@ pub(super) struct CloudUi {
     sending: HashMap<String, Sent>,
     /// Messages on their way to a machine that has not taken them yet, shown in the queue (`cloud_outgoing.rs`).
     pub outgoing: super::cloud_outgoing::Outgoing,
+    /// The Codex codes whose page opened already (`cloud_codex.rs`).
+    pub codex_pages: super::cloud_codex::OpenedPages,
     _search: Subscription,
 }
 
@@ -220,6 +222,7 @@ impl CloudUi {
             woken: HashSet::new(),
             sending: HashMap::new(),
             outgoing: Default::default(),
+            codex_pages: Default::default(),
             _search: subscription,
         }
     }
@@ -710,7 +713,7 @@ impl Workspace {
             model,
             permission_mode: form.mode.as_str().to_string(),
             effort,
-            via: form.effective_via(),
+            via: self.cloud_via(),
             provider: None,
             worktree: false,
             review: None,
@@ -786,6 +789,7 @@ impl Workspace {
             draft: draft.clone(),
             start: start.clone(),
             home,
+            since: std::time::Instant::now(),
             failed: None,
         });
         // The notes the session gets, read-only: read again at each start, so Try again sends what is true now.
@@ -1601,7 +1605,7 @@ impl Workspace {
 }
 
 /// A card in the composer's place.
-fn card(palette: Palette) -> Div {
+pub(super) fn card(palette: Palette) -> Div {
     v_flex()
         .w_full()
         .gap(px(10.))
@@ -1612,7 +1616,7 @@ fn card(palette: Palette) -> Div {
         .border_color(palette.border)
 }
 
-fn title_line(text: impl Into<SharedString>, palette: Palette) -> Div {
+pub(super) fn title_line(text: impl Into<SharedString>, palette: Palette) -> Div {
     div()
         .text_size(px(14.))
         .font_weight(FontWeight::MEDIUM)
@@ -1620,7 +1624,7 @@ fn title_line(text: impl Into<SharedString>, palette: Palette) -> Div {
         .child(text.into())
 }
 
-fn note_line(text: impl Into<SharedString>, palette: Palette) -> Div {
+pub(super) fn note_line(text: impl Into<SharedString>, palette: Palette) -> Div {
     div().text_size(px(13.)).text_color(palette.muted).child(text.into())
 }
 
