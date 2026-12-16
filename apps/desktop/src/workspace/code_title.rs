@@ -370,17 +370,8 @@ impl Workspace {
             }))
             .into_any_element();
         let git_id = session.id.clone();
+        // No branch beside it: Copy branch name already says it, and a long branch would push the label out.
         let git = item("title-git", "Git…".into(), true)
-            .when_some(
-                session.branch.clone().or_else(|| {
-                    self.projects
-                        .iter()
-                        .find(|project| project.id == session.project_id)?
-                        .branch
-                        .clone()
-                }),
-                |row, branch| row.child(super::sidebar::hint(branch, palette)),
-            )
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.overlay.close_session_menu();
