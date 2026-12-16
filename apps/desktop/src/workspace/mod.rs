@@ -36,6 +36,7 @@ mod cite_selection;
 mod claude_trust;
 mod clone_form;
 mod clones;
+mod cloud_accounts;
 mod cloud_default;
 #[cfg(test)]
 #[path = "cloud_default_view_tests.rs"]
@@ -88,6 +89,8 @@ mod new_project_people_view;
 #[cfg(test)]
 mod new_project_tests;
 mod new_project_view;
+#[cfg(test)]
+mod passing_note_tests;
 mod permission_queue;
 mod plan_host;
 mod plan_probe;
@@ -474,8 +477,8 @@ const CODE_SETTLE: Duration = Duration::from_millis(150);
 /// How often the unread count is read again, and the Inbox's list while it is open.
 const INBOX_COUNT_POLL: Duration = Duration::from_secs(60);
 const INBOX_LIST_POLL: Duration = Duration::from_secs(8);
-/// The interface font, bundled with the app (main.rs).
-const FONT: &str = "DM Sans";
+/// The interface font (`tokens::UI_FONT`).
+const FONT: &str = crate::tokens::UI_FONT;
 use nexus_desktop_composer::PLACEHOLDER;
 const FIND_HINT: &str = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" };
 const BACK_HINT: &str = if cfg!(target_os = "macos") { "⌘[" } else { "Alt ←" };
@@ -2069,7 +2072,7 @@ impl Workspace {
                         self.library.note = Some(note);
                     }
                 } else {
-                    self.composer.edit(cx, |composer, _| composer.note = Some(note));
+                    self.composer.pass_note(note, cx);
                 }
             }
             Event::Library(lists) => {
@@ -2652,7 +2655,7 @@ impl Workspace {
                 self.detach_browser(window, cx)
             };
             if let Err(error) = moved {
-                self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+                self.composer.pass_note(error, cx);
             }
             cx.stop_propagation();
             cx.notify();
