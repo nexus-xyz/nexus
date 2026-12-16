@@ -396,6 +396,7 @@ mod team_following;
 mod team_presence;
 mod team_sessions;
 mod text_paste;
+mod theme_layout;
 mod title_bar;
 use crate::ui::title_fade;
 mod tool_body;
@@ -867,6 +868,12 @@ impl Workspace {
         let machines = source.machines;
         // The system's light or dark, kept for the next launch's first frame (`appearance.rs`).
         crate::appearance::seen(window.appearance());
+        // A theme's layout opens its tool once the window is up (`theme_layout.rs`). Not in the panel.
+        if !panel {
+            cx.defer_in(window, |this: &mut Self, window, cx| {
+                this.theme_layout_start(window, cx)
+            });
+        }
         // The saved choice, not the system's appearance, from the first frame: a text view lays out with the kit's colours.
         apply_kit_theme(
             Palette::is_dark(settings_view::saved_theme(), window.appearance()),
@@ -2101,7 +2108,10 @@ impl Workspace {
             Event::NotificationSettings(channels) => self.channels_loaded(channels, cx),
             Event::MonthReport(report) => self.settings.month_report.read(report),
             Event::MonthReportSaved(report) => self.month_report_saved(report, cx),
-            Event::ColourTheme(answer) => self.colour_theme_read(answer, cx),
+            Event::ColourTheme(answer) => {
+                self.theme_layout_read(&answer, window, cx);
+                self.colour_theme_read(answer, cx);
+            }
             Event::Tokens(tokens) => self.tokens_loaded(tokens),
             Event::TokenCreated(made) => self.token_created(made, window, cx),
             Event::Created { .. }

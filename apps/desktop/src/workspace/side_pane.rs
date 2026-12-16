@@ -122,6 +122,22 @@ impl Tool {
         Tool::Agents,
     ];
 
+    /// Its stable id, as a theme's layout names it (`theme_layout.rs`) and selectors do.
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            Tool::Changes => "changes",
+            Tool::Files => "files",
+            Tool::Terminal => "terminal",
+            Tool::Browser => "browser",
+            Tool::Artifacts => "artifacts",
+            Tool::Agents => "agents",
+        }
+    }
+
+    pub(super) fn from_id(id: &str) -> Option<Tool> {
+        Tool::ALL.into_iter().find(|tool| tool.id() == id)
+    }
+
     fn label(self) -> &'static str {
         match self {
             Tool::Changes => "Changes",
@@ -204,6 +220,8 @@ pub(super) enum Command {
     Maximize,
     /// View › Reset Layout, where there is no menu bar.
     ResetLayout,
+    /// The worn theme's web page, in the Browser: opening it allows its domain from then on (`theme_layout.rs`).
+    ThemePage,
 }
 
 /// Private terminal owners and their Workbench presentation, without any window-bound entities.
@@ -2424,6 +2442,7 @@ impl Workspace {
             Command::Files => self.pick_tool(Tool::Files, window, cx),
             Command::Maximize => self.toggle_maximize_side(window, cx),
             Command::ResetLayout => self.on_reset_layout(&ResetLayout, window, cx),
+            Command::ThemePage => self.open_theme_page(window, cx),
         }
     }
 
@@ -2676,6 +2695,13 @@ impl Workspace {
 
     pub(super) fn side_width(&self, window: &Window) -> f32 {
         nexus_desktop_core::pane_resize::clamp(self.side.width, self.side_maximum(window))
+    }
+
+    /// Give the Workbench `share` of the window's width for this launch, as a theme's focus asks; the person's saved
+    /// width stays for the next.
+    pub(super) fn share_side_width(&mut self, share: f32, window: &Window) {
+        let width = f32::from(window.viewport_size().width) * share;
+        self.side.width = nexus_desktop_core::pane_resize::clamp(width, self.side_maximum(window));
     }
 
     /// The room the Workbench takes beside the session: its width when docked, none when it is shut, maximized, or a
