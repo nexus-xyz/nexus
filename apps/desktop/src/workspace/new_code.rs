@@ -851,6 +851,8 @@ impl Workspace {
             self.enter_project(Some(project), window, cx);
             if !self.cloud_ui.on && repo.is_some() {
                 self.cloud_ui.repo = repo;
+                // The project's own default, read again later, does not move it back to a computer with no copy.
+                self.cloud_ui.run_picked = true;
                 self.pick_cloud(window, cx);
             } else if !self.cloud_ui.on {
                 let summary = self
