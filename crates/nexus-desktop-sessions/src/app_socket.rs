@@ -201,9 +201,7 @@ pub fn call(grant: &Grant, input: &Value, runtime: &tokio::runtime::Handle, secr
             &grant.thread,
             message,
         )),
-        Some(nexus_desktop_mcp::secret_request::TOOLS) => {
-            runtime.block_on(secrets.answer(&grant.thread, &grant.run, message))
-        }
+        Some(nexus_desktop_mcp::secret_request::TOOLS) => runtime.block_on(secrets.answer(grant, message)),
         // The browser's calls go to [`browser`]: on this socket by `answer_call`, from the service by `code_run.rs`.
         None => json!({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32000,
             "message": "The session browser is unavailable."}}),

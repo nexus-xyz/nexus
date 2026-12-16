@@ -278,6 +278,11 @@ impl Default for Backoff {
     }
 }
 
+use nexus_workbench::secret_files;
+mod active_secrets;
+pub(crate) use active_secrets::ActiveSecrets;
+use active_secrets::refresh_secrets;
+
 struct Inner {
     link: Arc<dyn Link>,
     sink: Arc<dyn Sink>,
@@ -770,10 +775,20 @@ async fn run(inner: Arc<Inner>) {
                     let connection = session.connection.clone();
                     tokio::spawn(async move { setup::update_after_setup(&connection).await });
                 }
+                let active = session.host.features.iter().any(|f| f == secret_files::ACTIVE_FEATURE);
+                if active {
+                    refresh_secrets(&inner, &session.connection);
+                }
                 inner.catch_up(&session.connection).await;
                 while let Some(push) = session.pushed.recv().await {
                     if !inner.current_connection(&session.connection) {
                         break;
+                    }
+                    if push.event == secret_files::CHANGED {
+                        if active {
+                            refresh_secrets(&inner, &session.connection);
+                        }
+                        continue;
                     }
                     inner.deliver(push);
                 }

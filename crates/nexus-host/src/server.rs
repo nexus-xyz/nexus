@@ -286,6 +286,8 @@ struct ClientHello {
 
 #[derive(Debug, Deserialize)]
 struct HelloBody {
+    #[serde(default, rename = "clientFeatures")]
+    features: Vec<String>,
     token: String,
     protocol: u32,
     #[serde(default, rename = "signIn")]
@@ -870,7 +872,9 @@ pub fn relayed_refusal(relayed: bool, on_cloud: bool, call: &str) -> Option<&'st
     }
     match call {
         nexus_workbench::mcp_servers::SERVICE_CALL => Some(RELAYED_MCP_SERVERS),
-        nexus_workbench::app_socket::REPLY_CALL => Some(RELAYED_APP_REPLY),
+        nexus_workbench::app_socket::REPLY_CALL
+        | nexus_workbench::secret_files::SNAPSHOT
+        | nexus_workbench::secret_files::REVOKE => Some(RELAYED_APP_REPLY),
         _ => None,
     }
 }
@@ -900,7 +904,7 @@ impl Peer {
 }
 
 /// Reads the client's hello; the error is what the client is told.
-async fn hello<S>(source: &mut S, server: &Server, peer: Peer) -> Result<broadcast::Receiver<Arc<str>>, String>
+async fn hello<S>(source: &mut S, server: &Server, peer: Peer) -> Result<(broadcast::Receiver<Arc<str>>, bool), String>
 where
     S: futures::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
 {
@@ -951,11 +955,19 @@ where
         }
         None => {}
     }
-    Ok(if accepts_secrets {
-        server.hub.desktop.subscribe()
-    } else {
-        server.hub.subscribe()
-    })
+    let active = hello
+        .hello
+        .features
+        .iter()
+        .any(|f| f == nexus_workbench::secret_files::ACTIVE_FEATURE);
+    Ok((
+        if accepts_secrets {
+            server.hub.desktop.subscribe()
+        } else {
+            server.hub.subscribe()
+        },
+        active,
+    ))
 }
 
 /// A stream whose writes fail once they have made no progress for `limit`, so a send to a client that stopped
@@ -1055,7 +1067,7 @@ pub async fn serve_socket<S>(
 {
     let (mut sink, mut source) = ws.split();
     // Subscribe before answering the hello so the client gets every update during catch-up.
-    let mut pushes = match hello(&mut source, &server, peer).await {
+    let (mut pushes, active) = match hello(&mut source, &server, peer).await {
         Ok(pushes) => pushes,
         Err(error) => {
             let mut refusal = json!({ "error": error });
@@ -1068,7 +1080,22 @@ pub async fn serve_socket<S>(
             return;
         }
     };
-    if sink.send(text(&json!({ "hello": server.info }))).await.is_err() {
+    let authority = server.tools_host.as_ref().map(|host| host.signed_in());
+    let controls = active
+        && authority.as_ref().is_some_and(|(_, id)| !id.is_empty())
+        && relayed_refusal(
+            peer == Peer::Relayed,
+            server.on_cloud(),
+            nexus_workbench::secret_files::SNAPSHOT,
+        )
+        .is_none();
+    let mut info = server.info.clone();
+    if !controls {
+        info.features
+            .retain(|f| f != nexus_workbench::secret_files::ACTIVE_FEATURE);
+    }
+    let changed = json!({"event":nexus_workbench::secret_files::CHANGED,"payload":Value::Null}).to_string();
+    if sink.send(text(&json!({ "hello": info }))).await.is_err() {
         return;
     }
     let (replies, mut answered) = mpsc::unbounded_channel::<Reply>();
@@ -1098,6 +1125,18 @@ pub async fn serve_socket<S>(
                 Some(Ok(Message::Text(body))) => match serde_json::from_str::<Request>(body.as_str()) {
                     // What only the person's own app may hand the host comes only from a client that passed the
                     // hello's token.
+                    Ok(request) if matches!(request.call.as_str(),
+                        nexus_workbench::secret_files::SNAPSHOT | nexus_workbench::secret_files::REVOKE) => {
+                        let relay=server.app_tools().and_then(|tools| tools.relay.clone());
+                        let answer=match (controls, relay, authority.as_ref()) {
+                            (true,Some(relay),Some(owner)) => match relay.active_secrets(owner,&request.call,request.args) {
+                                Ok(value)=>Answer::Ok(value),
+                                Err(error)=>Answer::Error(error),
+                            },
+                            _=>Answer::Error("Secret controls are unavailable.".into()),
+                        };
+                        let _=replies.send(Reply{id:request.id,answer});
+                    }
                     Ok(request) if relayed_refusal(relayed, on_cloud, &request.call).is_some() => {
                         let refusal = relayed_refusal(relayed, on_cloud, &request.call).unwrap_or_default();
                         let _ = replies.send(Reply {
@@ -1128,6 +1167,7 @@ pub async fn serve_socket<S>(
                 }
             }
             push = pushes.recv() => match push {
+                Ok(push) if !controls && *push==changed => continue,
                 Ok(push) => {
                     if sink.send(Message::text(push.to_string())).await.is_err() {
                         return;
@@ -1280,7 +1320,7 @@ mod tests {
             let server = &server;
             async move {
                 let mut input = futures::stream::iter([Ok(Message::text(packet.to_string()))]);
-                hello(&mut input, server, Peer::Local).await.expect("local hello")
+                hello(&mut input, server, Peer::Local).await.expect("local hello").0
             }
         };
         let ask = || {
@@ -1318,6 +1358,10 @@ mod tests {
             let reply = caller.await.expect("caller");
             assert_eq!(reply["result"]["isError"], false);
             assert!(!reply.to_string().contains("fixture"));
+            for queue in [&mut old, &mut current] {
+                let event: Value = serde_json::from_str(&queue.try_recv().expect("invalidation")).expect("event");
+                assert_eq!(event, json!({"event":secret_files::CHANGED,"payload":null}));
+            }
             server.hub.push(CALL_EVENT, &json!({"tools":"ordinary"}));
             assert_eq!(
                 old.try_recv().expect("legacy app call"),
