@@ -324,7 +324,12 @@ impl Workspace {
         for event in events {
             match event {
                 CodeEvent::Changed | CodeEvent::Streamed => {}
-                CodeEvent::Sent(id) => self.cloud_ui.sent(&id),
+                // The machine took a message: the session's own state follows, and its queue row goes
+                // (`cloud_outgoing.rs`).
+                CodeEvent::Sent(id) => {
+                    self.cloud_ui.sent(&id);
+                    self.cloud_ui.outgoing.answered(&id);
+                }
                 CodeEvent::TurnEnded(id) => self.update_followed_share(&id, cx),
                 CodeEvent::AppAction(notice) => self.show_app_action(notice, cx),
                 // The draft view takes the session's id in place; with it closed, the session only joins the list.
@@ -395,6 +400,7 @@ impl Workspace {
                     attachments,
                     error,
                 } => {
+                    self.cloud_ui.outgoing.answered(&thread_id);
                     self.code_state.voice.unsent(&thread_id, cx);
                     self.cloud_ui.unsent(&thread_id);
                     self.unsent(&thread_id, text, attachments, error, window, cx)
@@ -460,12 +466,13 @@ impl Workspace {
                     }
                 }
                 // Another command's failure (approve, stop, rename, the agents' list): a note. A start goes on.
+                // Its note passes: it answers one action, not what the person writes.
                 CodeEvent::Failed(error) => {
                     // A queued chip's Send now or take back that failed can be pressed again.
                     if let View::Code(view) = &mut self.view {
                         view.dock.acting.clear();
                     }
-                    self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+                    self.composer.pass_note(error, cx);
                 }
             }
         }
@@ -507,7 +514,7 @@ impl Workspace {
                 {
                     this.code_state.stops.failed(&answered);
                     if matches!(&this.view, View::Code(view) if view.id == answered) {
-                        this.composer.set_note(Some(error.into()), cx);
+                        this.composer.pass_note(error, cx);
                     }
                     cx.notify();
                 }

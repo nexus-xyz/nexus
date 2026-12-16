@@ -37,8 +37,10 @@ use crate::cloud::{Cloud, CloudInfo, CloudProgress};
 
 mod cloud_memory;
 mod hooks;
-pub use hooks::{MachineHooks, Told};
+mod machine_browser;
 mod server_tools;
+pub use hooks::{MachineHooks, Told};
+pub use machine_browser::machine_tabs;
 pub use server_tools::ServerTools;
 mod subsession_settings;
 
@@ -317,6 +319,9 @@ struct MachineSink {
 
 impl Sink for MachineSink {
     fn push(&self, push: &Pushed) {
+        if machine_browser::heard(&self.machine, push) {
+            return;
+        }
         if let Some(machines) = self.machines.upgrade()
             && !machines.app_tool(&self.machine, push)
         {
@@ -1345,22 +1350,18 @@ fn clone_stage(progress: &Value) -> Option<(String, Option<u8>)> {
 }
 
 /// A server session's notification: its title (the session's name, its project and the server's name) and its body
-/// (`message`, then its agent and model).
+/// (`message`, then its agent and model). A cloud machine is not named: it runs this one session, and its name is the
+/// session's first prompt, so the title would say the session twice.
 fn remote_notice(server: &Server, thread_id: &str, message: &str) -> (String, String) {
-    notice_on(
-        &server.threads,
-        &server.projects,
-        &server.setting.name,
-        thread_id,
-        message,
-    )
+    let name = (!matches!(server.reach, Reach::Cloud)).then_some(server.setting.name.as_str());
+    notice_on(&server.threads, &server.projects, name, thread_id, message)
 }
 
-/// [`remote_notice`] from what the server pushed: its sessions, its projects and its name.
+/// [`remote_notice`] from what the server pushed: its sessions, its projects and the name to show, if any.
 fn notice_on(
     threads: &HashMap<String, ThreadSummary>,
     projects: &[Project],
-    server: &str,
+    server: Option<&str>,
     thread_id: &str,
     message: &str,
 ) -> (String, String) {
@@ -1371,7 +1372,7 @@ fn notice_on(
             .find(|project| project.id == session.project_id)
             .map(|project| project.name.as_str())
     });
-    let title = crate::notify::title(session, "", project, Some(server));
+    let title = crate::notify::title(session, "", project, server);
     let context = session.map(crate::notify::context);
     (title, crate::notify::body(message, context.as_deref()))
 }

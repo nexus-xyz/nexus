@@ -93,6 +93,8 @@ pub(super) struct CloudUi {
     /// The cloud sessions a message went to, by the id it was sent with: each shows as working until its own state
     /// follows the message (`settle_sent`), or the message comes back or its machine fails (`settle_wakes`).
     sending: HashMap<String, Sent>,
+    /// Messages on their way to a machine that has not taken them yet, shown in the queue (`cloud_outgoing.rs`).
+    pub outgoing: super::cloud_outgoing::Outgoing,
     _search: Subscription,
 }
 
@@ -207,6 +209,7 @@ impl CloudUi {
             refusal_note: None,
             woken: HashSet::new(),
             sending: HashMap::new(),
+            outgoing: Default::default(),
             _search: subscription,
         }
     }
@@ -1070,7 +1073,7 @@ impl Workspace {
             && let Some(cloud) = crate::cloud::get()
             && let Err(error) = cloud.wake(&id)
         {
-            self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+            self.composer.pass_note(error, cx);
         }
     }
 
@@ -1338,7 +1341,7 @@ impl Workspace {
         if let Some(cloud) = crate::cloud::get()
             && let Err(error) = cloud.retry(machine)
         {
-            self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+            self.composer.pass_note(error, cx);
         }
         cx.notify();
     }
@@ -1384,9 +1387,7 @@ impl Workspace {
             move |this, ended, window, cx| match ended {
                 Ok(crate::cloud::Ended::Gone) => {
                     this.cloud_session_gone(&session, window, cx);
-                    this.composer.edit(cx, |composer, _| {
-                        composer.note = Some(words::ended_text(&title, end).into())
-                    });
+                    this.composer.pass_note(words::ended_text(&title, end), cx);
                     this.machines_changed(cx);
                 }
                 Ok(crate::cloud::Ended::Unpushed(unpushed)) => {
@@ -1401,9 +1402,7 @@ impl Workspace {
                         End::Archive => "archive",
                         End::Delete => "delete",
                     };
-                    this.composer.edit(cx, |composer, _| {
-                        composer.note = Some(format!("Couldn\u{2019}t {doing}: {error}").into())
-                    });
+                    this.composer.pass_note(format!("Couldn\u{2019}t {doing}: {error}"), cx);
                 }
             },
         );
