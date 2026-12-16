@@ -378,6 +378,23 @@ fn independent_store_connections_compete_for_one_resume_claim() -> Result<()> {
             .is_err()
     );
     store.bind_custom_native(&row.scope, &row.id, winner, "same")?;
+    #[cfg(target_os = "linux")]
+    {
+        let events = [text("late cleanup")];
+        assert!(
+            store
+                .finish_custom_with_events(&row.scope, &row.id, Uuid::nil(), RunEnd::ProcessExited, 2, &events,)
+                .is_err()
+        );
+        unchanged(&store, &row)?;
+        let invalid = [WbEvent::TurnStart { turn_id: "late".into() }];
+        assert!(
+            store
+                .finish_custom_with_events(&row.scope, &row.id, winner, RunEnd::ProcessExited, 2, &invalid,)
+                .is_err()
+        );
+        store.append_custom(&row.scope, &row.id, winner, 2, &text("winning run"), ThreadStatus::Idle)?;
+    }
     store.end_custom_run(&row.scope, &row.id, winner, RunEnd::ProcessExited)
 }
 
