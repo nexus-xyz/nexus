@@ -10,6 +10,11 @@ struct Snapshot {
     rows: Option<(Instant, Vec<secret_files::Active>)>,
 }
 impl ActiveSecrets {
+    pub(super) fn clear(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.requested += 1;
+        state.rows = None;
+    }
     fn begin(&self) -> u64 {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.requested += 1;
@@ -50,14 +55,19 @@ impl Remote {
 pub(super) fn refresh_secrets(inner: &Arc<Inner>, connection: &Arc<Connection>) {
     let seq = connection.active.begin();
     let inner = Arc::downgrade(inner);
-    let connection = connection.clone();
+    let weak = Arc::downgrade(connection);
     tokio::spawn(async move {
-        for delay in [0, 1, 3] {
-            if delay > 0 {
-                tokio::time::sleep(Duration::from_secs(delay)).await;
+        let mut delay = Duration::ZERO;
+        let mut backoff = Duration::from_secs(1);
+        loop {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
             }
-            let Some(inner) = inner.upgrade() else { return };
+            let (Some(inner), Some(connection)) = (inner.upgrade(), weak.upgrade()) else {
+                return;
+            };
             if !inner.current_connection(&connection)
+                || !connection.is_open()
                 || connection.active.state.lock().is_ok_and(|state| state.requested != seq)
             {
                 return;
@@ -68,17 +78,35 @@ pub(super) fn refresh_secrets(inner: &Arc<Inner>, connection: &Arc<Connection>) 
                 connection.call(secret_files::SNAPSHOT, Value::Null),
             )
             .await;
-            let Ok(Ok(value)) = result else { continue };
-            let Ok(rows) = serde_json::from_value(value) else {
-                return;
+            let rows: Option<Vec<secret_files::Active>> = result
+                .ok()
+                .and_then(Result::ok)
+                .and_then(|value| serde_json::from_value(value).ok());
+            let (rows, next) = match rows {
+                Some(rows) => {
+                    backoff = Duration::from_secs(1);
+                    let next = rows
+                        .iter()
+                        .filter(|row| !row.removal_failed)
+                        .map(|row| row.remaining)
+                        .min();
+                    (rows, next)
+                }
+                None => {
+                    let next = backoff;
+                    backoff = (backoff * 2).min(Duration::from_secs(30));
+                    (Vec::new(), Some(next))
+                }
             };
-            if connection.active.finish(seq, started, rows) && inner.current_connection(&connection) {
-                inner.sink.push(&Pushed {
-                    event: secret_files::CHANGED.into(),
-                    payload: Value::Null,
-                });
+            if !connection.active.finish(seq, started, rows) || !inner.current_connection(&connection) {
+                return;
             }
-            return;
+            inner.sink.push(&Pushed {
+                event: secret_files::CHANGED.into(),
+                payload: Value::Null,
+            });
+            let Some(next) = next else { return };
+            delay = next.max(Duration::from_secs(1));
         }
     });
 }

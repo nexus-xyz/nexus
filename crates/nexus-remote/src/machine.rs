@@ -457,6 +457,9 @@ impl Remote {
         if !current() {
             return Err("This command's original source authority expired.".into());
         }
+        if call == "host_sign_in" {
+            connection.active.clear();
+        }
         let answer = connection.call(call, args.clone()).await;
         if (call == "wb_thread_events" || call == "wb_thread_page")
             && let (Ok(answer), Some(thread)) = (&answer, args.get("threadId").and_then(Value::as_str))

@@ -87,7 +87,9 @@ enum Delivery {
     Server(oneshot::Sender<Outcome<ServerValue>>),
 }
 
+pub type Current = Box<dyn Fn() -> bool + Send + Sync>;
 struct Pending {
+    current: Current,
     request: SecretRequest,
     owner: nexus_workbench::app_socket::Grant,
     reply: Delivery,
@@ -121,6 +123,7 @@ impl Secrets {
             name,
             reason,
             delivery,
+            Box::new(|| true),
         )
     }
     pub fn grants(&self) -> &Grants {
@@ -132,9 +135,13 @@ impl Secrets {
         name: &str,
         reason: &str,
         delivery: fn(oneshot::Sender<Outcome<T>>) -> Delivery,
+        current: Current,
     ) -> Result<(SecretRequest, oneshot::Receiver<Outcome<T>>), String> {
         let thread = owner.thread.as_str();
         let mut pending = self.pending.lock().map_err(|_| UNAVAILABLE)?;
+        if !current() {
+            return Err("The secret request ended.".into());
+        }
         if pending.values().any(|open| open.request.thread_id == thread) {
             return Err("This session already waits for a secret. Ask for one at a time.".into());
         }
@@ -153,6 +160,7 @@ impl Secrets {
             request.id.clone(),
             Pending {
                 request: request.clone(),
+                current,
                 owner: owner.clone(),
                 reply: delivery(reply),
             },
@@ -182,6 +190,9 @@ impl Secrets {
         // Keep end_run from passing between card removal and file registration.
         let mut pending = self.pending.lock().map_err(|_| UNAVAILABLE)?;
         let open = pending.remove(id).ok_or("The agent no longer waits for this secret.")?;
+        if !(open.current)() {
+            return Err("The secret request ended.".into());
+        }
         let reply = match open.reply {
             Delivery::Local(reply) => reply,
             Delivery::Server(reply) => {
@@ -274,16 +285,22 @@ pub fn end_run(shell: &impl Shell, run: &str) {
 }
 
 /// Answers a relayed `request_secret` call of the session `thread`'s run `run`: waits for the card's answer.
-pub async fn answer(shell: &impl Shell, owner: &nexus_workbench::app_socket::Grant, message: &Value) -> Value {
-    let (name, path) = match ask(shell, owner, &message["params"]["arguments"], Delivery::Local).await {
+pub async fn answer(
+    shell: &impl Shell,
+    owner: &nexus_workbench::app_socket::Grant,
+    message: &Value,
+    current: Current,
+) -> Value {
+    let (name, path) = match ask(shell, owner, &message["params"]["arguments"], Delivery::Local, current).await {
         Ok(provided) => provided,
         Err(text) => return reply(message, Err(text)),
     };
     let later = shell.clone();
     shell.spawn(Box::pin(async move {
         tokio::time::sleep(TTL).await;
-        if let Some(secrets) = later.secrets() {
-            secrets.grants.expire(Instant::now());
+        if let Some(secrets) = later.secrets()
+            && secrets.grants.expire(Instant::now())
+        {
             emit(&later);
         }
     }));
@@ -298,7 +315,15 @@ pub async fn answer_remote(shell: &impl Shell, thread: &str, run: &str, message:
         scope: String::new(),
         sign_in: String::new(),
     };
-    let (name, ServerValue(value)) = match ask(shell, owner, &message["params"]["arguments"], Delivery::Server).await {
+    let (name, ServerValue(value)) = match ask(
+        shell,
+        owner,
+        &message["params"]["arguments"],
+        Delivery::Server,
+        Box::new(|| true),
+    )
+    .await
+    {
         Ok(provided) => provided,
         Err(text) => return reply(message, Err(text)),
     };
@@ -320,6 +345,7 @@ async fn ask<T>(
     owner: &nexus_workbench::app_socket::Grant,
     args: &Value,
     delivery: fn(oneshot::Sender<Outcome<T>>) -> Delivery,
+    current: Current,
 ) -> Result<(String, T), String> {
     let thread = owner.thread.as_str();
     let (name, reason) = arguments(args)?;
@@ -329,7 +355,7 @@ async fn ask<T>(
         .map(|t| t.title)
         .ok_or("This session is no longer available.")?;
     let secrets = shell.secrets().ok_or(UNAVAILABLE)?;
-    let (request, answer) = secrets.ask_for(owner, &name, &reason, delivery)?;
+    let (request, answer) = secrets.ask_for(owner, &name, &reason, delivery, current)?;
     emit(shell);
     shell.show(None, thread, &title, &format!("Asks for a secret: {name}"));
     let outcome = tokio::time::timeout(WAIT, answer).await;
@@ -453,6 +479,34 @@ mod tests {
         assert!(path.exists());
         secrets.grants.expire(Instant::now() + TTL);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn stale_local_secret_consent_cannot_register_a_file() {
+        let dir = base();
+        let secrets = Secrets::default();
+        let owner = nexus_workbench::app_socket::Grant {
+            thread: "thread".into(),
+            run: "run".into(),
+            sign_in: "me".into(),
+            scope: "org".into(),
+        };
+        let live = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let ask = || {
+            let live = live.clone();
+            secrets.ask_for(
+                &owner,
+                "token",
+                "why",
+                Delivery::Local,
+                Box::new(move || live.load(std::sync::atomic::Ordering::Acquire)),
+            )
+        };
+        let (request, _answer) = ask().expect("current");
+        live.store(false, std::sync::atomic::Ordering::Release);
+        assert!(secrets.settle(dir.path(), &request.id, Some(VALUE)).is_err());
+        assert!(ask().is_err());
+        assert!(!dir.path().join("thread").exists());
     }
 
     #[test]

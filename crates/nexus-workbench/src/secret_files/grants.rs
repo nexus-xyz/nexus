@@ -89,39 +89,40 @@ impl Grants {
                 && f.owner.thread == request.thread
                 && request.ids.contains(&f.active.id)
         })
+        .map(|_| ())
     }
 
     pub fn end_run(&self, run: &str) -> bool {
-        let mut changed = false;
-        let _ = self.revoke_where(|f| {
-            let found = f.owner.run == run;
-            changed |= found;
-            found
-        });
-        changed
+        self.revoke_where(|f| f.owner.run == run).unwrap_or(true)
     }
-    pub fn expire(&self, now: Instant) {
-        let _ = self.revoke_where(|f| now.saturating_duration_since(f.created) >= SECRET_TTL);
+    pub fn retire_previous(&self, scope: &str, identity: &str) {
+        let _ = self.revoke_where(|f| f.owner.scope != scope || f.owner.sign_in != identity);
+    }
+    pub fn expire(&self, now: Instant) -> bool {
+        self.revoke_where(|f| now.saturating_duration_since(f.created) >= SECRET_TTL)
+            .unwrap_or(true)
     }
     pub fn clear(&self) {
         let _ = self.revoke_where(|_| true);
     }
-    pub fn discard(&self, path: &Path) {
-        let _ = self.revoke_where(|f| f.path == path);
+    pub fn discard(&self, path: &Path) -> bool {
+        self.revoke_where(|f| f.path == path).unwrap_or(true)
     }
-
-    fn revoke_where(&self, mut matches: impl FnMut(&File) -> bool) -> Result<(), String> {
+    fn revoke_where(&self, matches: impl Fn(&File) -> bool) -> Result<bool, String> {
+        let mut changed = false;
         let mut files = self.files.lock().unwrap_or_else(|e| e.into_inner());
         let mut result = Ok(());
         files.retain_mut(|file| {
             if !matches(file) {
                 return true;
             }
+            changed = true;
             if let Err(error) = std::fs::remove_file(&file.path)
                 && error.kind() != std::io::ErrorKind::NotFound
             {
+                eprintln!("Could not remove a secret file: {}", error.kind());
                 file.active.removal_failed = true;
-                result = Err("Nexus could not remove a secret file. Try Revoke again.".into());
+                result = Err("Nexus could not remove a secret file. Try again.".into());
                 return true;
             }
             if file.server
@@ -131,7 +132,7 @@ impl Grants {
             }
             false
         });
-        result
+        result.map(|()| changed)
     }
 }
 impl Drop for Grants {

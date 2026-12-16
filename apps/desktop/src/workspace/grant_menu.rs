@@ -8,7 +8,7 @@ use std::time::Duration;
 
 #[derive(Default)]
 pub(in crate::workspace) struct Menu {
-    open: Option<(Option<String>, String)>,
+    pending: Vec<nexus_workbench::secret_files::GrantId>,
     error: Option<String>,
     ticking: std::cell::Cell<bool>,
 }
@@ -25,32 +25,58 @@ fn countdown(remaining: Duration) -> String {
 impl Menu {
     pub(super) fn render(
         &self,
-        runner: Option<&crate::workspace::CodeRunner>,
+        workspace: &Workspace,
         session: &CodeSession,
         p: Palette,
         cx: &mut Context<Workspace>,
     ) -> Option<AnyElement> {
-        let rows = runner?.active_secrets(session.machine.as_deref(), &session.id);
-        let next = rows.iter().map(|r| r.remaining).min()?;
-        if !self.ticking.replace(true) {
+        let rows = workspace
+            .runner
+            .as_ref()?
+            .active_secrets(session.machine.as_deref(), &session.id);
+        let target = (session.machine.clone(), session.id.clone());
+        let open = matches!(workspace.overlay.code_top(),Some(TopPanel::Grants(key)) if key==&target);
+        let Some(next) = rows.iter().map(|row| row.remaining).min() else {
+            if open {
+                let view = cx.weak_entity();
+                cx.defer(move |cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        if matches!(this.overlay.code_top(),Some(TopPanel::Grants(key)) if key==&target) {
+                            this.overlay.close_code_top();
+                            cx.notify();
+                        }
+                    });
+                });
+            }
+            return None;
+        };
+        let failed = rows.iter().any(|row| row.removal_failed);
+        if open && !self.ticking.replace(true) {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let _ = this.update(cx, |this, cx| {
                     this.code_state.grants.ticking.set(false);
-                    cx.notify();
+                    if matches!(this.overlay.code_top(), Some(TopPanel::Grants(_))) {
+                        cx.notify();
+                    }
                 });
             })
             .detach();
         }
-        let target = (session.machine.clone(), session.id.clone());
-        let open = self.open.as_ref() == Some(&target);
         let check = target.clone();
         let count = rows.len();
-        let tooltip = format!(
-            "{count} active secret{} · Next expiry: {}",
-            if count == 1 { "" } else { "s" },
-            countdown(next)
-        );
+        let rendered = std::time::Instant::now();
+        let tooltip = move || {
+            if failed {
+                format!("{count} active · Removal failed. Open to retry.")
+            } else {
+                format!(
+                    "{count} active secret{} · Next expiry: {}",
+                    if count == 1 { "" } else { "s" },
+                    countdown(next.saturating_sub(rendered.elapsed()))
+                )
+            }
+        };
         let key = h_flex()
             .id("active-secrets")
             .size(px(28.))
@@ -60,17 +86,18 @@ impl Menu {
             .hover(|s| s.bg(p.hover))
             .when(open, |s| s.bg(p.selected))
             .child(glyph(Lucide::KeyRound, if open { p.foreground } else { p.icon }))
-            .when(!open, |s| {
-                s.tooltip(move |w, cx| Tooltip::new(tooltip.clone()).build(w, cx))
-            })
+            .when(!open, |s| s.tooltip(move |w, cx| Tooltip::new(tooltip()).build(w, cx)))
             .menu_trigger(
                 open,
                 cx,
-                move |this| this.code_state.grants.open.as_ref() == Some(&check),
+                move |this| matches!(this.overlay.code_top(),Some(TopPanel::Grants(key)) if key==&check),
                 move |this, _, cx| {
-                    let menu = &mut this.code_state.grants;
-                    menu.open = (!open).then(|| target.clone());
-                    menu.error = None;
+                    if open {
+                        this.overlay.close_code_top();
+                    } else {
+                        this.open_overlay(Overlay::CodeTop(TopPanel::Grants(target.clone())));
+                    }
+                    this.code_state.grants.error = None;
                     cx.notify();
                 },
             );
@@ -82,7 +109,9 @@ impl Menu {
                 .text_size(px(13.))
                 .line_height(px(18.))
                 .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                    this.code_state.grants.open = None;
+                    if matches!(this.overlay.code_top(), Some(TopPanel::Grants(_))) {
+                        this.overlay.close_code_top();
+                    }
                     cx.notify();
                 }))
                 .child(
@@ -145,6 +174,12 @@ impl Menu {
             .child(if all { "Revoke all" } else { "Revoke" })
             .on_click(cx.listener(move |this, _, _, cx| {
                 let Some(runner) = &this.runner else { return };
+                let menu = &mut this.code_state.grants;
+                if ids.iter().any(|id| menu.pending.contains(id)) {
+                    return;
+                }
+                menu.pending.extend(ids.clone());
+                let submitted = ids.clone();
                 let target = target.clone();
                 let answer = runner.revoke_secrets(
                     target.0.as_deref(),
@@ -159,7 +194,8 @@ impl Menu {
                         .unwrap_or_else(|_| Err("Could not confirm removal.".into()));
                     let _ = this.update(cx, |this, cx| {
                         let menu = &mut this.code_state.grants;
-                        if menu.open.as_ref() == Some(&target) {
+                        menu.pending.retain(|id| !submitted.contains(id));
+                        if matches!(this.overlay.code_top(),Some(TopPanel::Grants(key)) if key==&target) {
                             menu.error = result.err();
                             cx.notify();
                         }

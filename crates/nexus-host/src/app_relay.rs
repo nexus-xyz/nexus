@@ -324,9 +324,9 @@ impl AppRelay {
         lock(&self.waiting).remove(&call.id);
         match reply {
             Ok(reply) if reply.get(secret_files::VALUE_FIELD).is_some() => {
-                let (scope, sign_in) = (self.current)();
                 // Serialize the final consent check and registration with run end.
                 let grants = lock(&self.grants);
+                let (scope, sign_in) = (self.current)();
                 let token = input["token"].as_str().unwrap_or_default();
                 if input["tools"] != SECRET_TOOLS
                     || grants.authorize(token, &scope, &sign_in).as_ref() != Some(&call.grant)
@@ -373,7 +373,7 @@ impl AppRelay {
     /// The app's answer as the agent gets it. A `request_secret` value the app handed back is written to a file here
     /// first, and the agent gets its path; it goes when the run ends or after `SECRET_TTL`. A host without a folder refuses delivery.
     #[cfg(test)]
-    fn deliver(&self, thread: &str, run: &str, reply: Value) -> Value {
+    pub(crate) fn deliver(&self, thread: &str, run: &str, reply: Value) -> Value {
         let (scope, sign_in) = (self.current)();
         self.deliver_for(
             &Grant {
@@ -384,6 +384,14 @@ impl AppRelay {
             },
             reply,
         )
+    }
+
+    /// On a machine wake, old tool credentials no longer identify a live owner.
+    pub(crate) fn credentials_changed(&self) {
+        let _credentials = lock(&self.grants);
+        let (scope, identity) = (self.current)();
+        self.written.retire_previous(&scope, &identity);
+        self.hub.push(secret_files::CHANGED, &Value::Null);
     }
 
     pub(crate) fn active_secrets(
@@ -431,8 +439,9 @@ impl AppRelay {
         let expired = path.clone();
         runtime.spawn(async move {
             tokio::time::sleep_until(expires).await;
-            if let Some(files) = files.upgrade() {
-                files.discard(&expired);
+            if let Some(files) = files.upgrade()
+                && files.discard(&expired)
+            {
                 hub.push(secret_files::CHANGED, &Value::Null);
             }
         });

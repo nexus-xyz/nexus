@@ -58,6 +58,7 @@ pub(super) struct TitleItems {
 // One per window, so the git panel's size is not worth a `Box`.
 #[allow(clippy::large_enum_variant)]
 pub(super) enum TopPanel {
+    Grants((Option<String>, String)),
     Meter(String),
     Commands(String),
     Git(git_panel::GitPanel),
@@ -411,11 +412,7 @@ impl Workspace {
                     .children(self.render_git_panel(session, palette, cx)),
             )
             .child(div().relative().children(pulls).children(pr_form))
-            .children(
-                self.code_state
-                    .grants
-                    .render(self.runner.as_deref(), session, palette, cx),
-            )
+            .children(self.code_state.grants.render(self, session, palette, cx))
             .children(self.render_cloud_button(&session.id, palette, cx))
             // Last, beside the Workbench's button, as the Nexus app's top bar has it.
             .children(self.render_commands_control(session, palette, cx))
