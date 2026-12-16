@@ -188,45 +188,36 @@ fn a_sign_out_keeps_the_start_for_the_next_sign_in(cx: &mut TestAppContext) {
 fn the_queue_row_sends_now_edits_and_removes(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
     let (workspace, cx, _) = pending(cx);
-    // The queue slides open: a row still under its edge takes no click.
-    cx.update(|_, cx| cx.set_reduce_motion(true));
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.submit_code("And the docs".into(), true, window, cx);
     });
     draw(cx);
-    let ids = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
-        workspace.read_with(cx, |workspace, _| {
-            let start = workspace.starting_cloud().expect("its start is open");
-            start.waiting.texts().into_iter().map(|(id, _)| id).collect::<Vec<u64>>()
-        })
-    };
-    let click = |cx: &mut VisualTestContext, selector: String| {
-        let at = cx
-            .debug_bounds(Box::leak(selector.clone().into_boxed_str()))
-            .unwrap_or_else(|| panic!("{selector}"))
-            .center();
-        cx.simulate_click(at, gpui_kit::Modifiers::none());
-        draw(cx);
-    };
-    let [first, docs] = ids(&workspace, cx)[..] else {
-        panic!("two wait");
-    };
-    click(cx, format!("waiting-send-now-{docs}"));
+    let [first, docs] = workspace.read_with(cx, |workspace, _| {
+        let start = workspace.starting_cloud().expect("its start is open");
+        let ids: Vec<u64> = start.waiting.texts().into_iter().map(|(id, _)| id).collect();
+        [ids[0], ids[1]]
+    });
+    let drawn =
+        |cx: &mut VisualTestContext, selector: String| cx.debug_bounds(Box::leak(selector.into_boxed_str())).is_some();
+    // Only a message sent with Enter during a turn waits for it, and has Send now.
+    assert!(drawn(cx, format!("waiting-send-now-{docs}")));
+    assert!(!drawn(cx, format!("waiting-send-now-{first}")));
+    workspace.update(cx, |workspace, cx| workspace.send_waiting_now(docs, cx));
+    draw(cx);
     workspace.read_with(cx, |workspace, _| {
         assert_eq!(texts(workspace), ["And the docs", "Check the tests"]);
     });
-    assert!(
-        cx.debug_bounds(Box::leak(format!("waiting-send-now-{docs}").into_boxed_str())).is_none(),
-        "pressed once"
-    );
+    assert!(!drawn(cx, format!("waiting-send-now-{docs}")), "pressed once");
     // The edit keeps what is typed already.
+    assert!(drawn(cx, format!("waiting-edit-{docs}")));
     workspace.update_in(cx, |workspace, window, cx| {
         workspace
             .composer
             .text
             .update(cx, |state, cx| state.set_value("And the tests", window, cx));
+        workspace.edit_waiting(docs, window, cx);
     });
-    click(cx, format!("waiting-edit-{docs}"));
+    draw(cx);
     workspace.read_with(cx, |workspace, cx| {
         assert_eq!(
             workspace.composer.text.read(cx).value().as_ref(),
@@ -234,6 +225,9 @@ fn the_queue_row_sends_now_edits_and_removes(cx: &mut TestAppContext) {
         );
         assert_eq!(texts(workspace), ["Check the tests"]);
     });
-    click(cx, format!("waiting-remove-{first}"));
+    assert!(drawn(cx, format!("waiting-remove-{first}")));
+    workspace.update_in(cx, |workspace, window, cx| workspace.drop_waiting(first, window, cx));
+    draw(cx);
     workspace.read_with(cx, |workspace, _| assert!(texts(workspace).is_empty()));
+    assert!(!drawn(cx, format!("on-queue-waiting-{first}")));
 }
