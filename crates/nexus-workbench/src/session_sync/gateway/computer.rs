@@ -213,6 +213,7 @@ impl GatewayBackend {
             return Err(INVALID.into());
         }
         // Keys that cannot be sealed now go through the backfill once the phone is trusted.
+        // nosemgrep: rust-permissive-default -- an empty approval sends no keys, so it grants nothing
         let sealed = self.seal_approval(recipient, trusted, order).await.unwrap_or_default();
         let mut body = json!({"approverDeviceId":trusted.me.id,"signature":e2e::b64u(&self.device.sign(&message)),"keys":sealed.keys});
         // A handover that exceeds the size limit just leaves the recipient with its approver and descendants.
