@@ -102,6 +102,8 @@ pub(super) struct CloudUi {
     sending: HashMap<String, Sent>,
     /// Messages on their way to a machine that has not taken them yet, shown in the queue (`cloud_outgoing.rs`).
     pub outgoing: super::cloud_outgoing::Outgoing,
+    /// The Codex codes whose page opened already (`cloud_codex.rs`).
+    pub codex_pages: super::cloud_codex::OpenedPages,
     _search: Subscription,
 }
 
@@ -221,6 +223,7 @@ impl CloudUi {
             woken: HashSet::new(),
             sending: HashMap::new(),
             outgoing: Default::default(),
+            codex_pages: Default::default(),
             _search: subscription,
         }
     }
@@ -674,7 +677,7 @@ impl Workspace {
             model,
             permission_mode: form.mode.as_str().to_string(),
             effort,
-            via: form.effective_via(),
+            via: self.cloud_via(),
             provider: None,
             worktree: false,
             review: None,
