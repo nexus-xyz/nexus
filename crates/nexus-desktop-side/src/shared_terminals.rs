@@ -18,6 +18,9 @@ mod retention;
 #[cfg(test)]
 mod retention_tests;
 mod rows;
+mod tabs;
+#[cfg(test)]
+mod tabs_tests;
 mod view;
 mod watch;
 pub(crate) use dispatch::Dispatch;
@@ -41,6 +44,7 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
+pub(crate) use tabs::Tab;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,6 +76,10 @@ struct Entry {
     input_count: u64,
     #[serde(default)]
     stop_requested: bool,
+    /// The agent waits on it while it runs; false for a command that only runs, such as a dev server. Older hosts
+    /// send none: true.
+    #[serde(default = "waits_by_default")]
+    waits: bool,
     #[serde(default)]
     bypass_code: Option<String>,
     #[serde(default)]
@@ -79,6 +87,10 @@ struct Entry {
 }
 /// How often a read that changed nothing still redraws the view, so a row's age ("now", "2m") moves on.
 const AGES_REFRESH: Duration = Duration::from_secs(10);
+
+fn waits_by_default() -> bool {
+    true
+}
 
 fn workbench_route() -> String {
     "workbench".into()
@@ -197,7 +209,7 @@ pub struct SharedTerminals {
     pane_list: pane::PaneList,
     inline_selected: Option<String>,
     inline_initialized: bool,
-    show_history: bool,
+    tab: Tab,
     history_allowed: bool,
     delete_confirmation: Option<Vec<String>>,
     editing: Option<(String, Entity<TextareaState>)>,
@@ -330,7 +342,7 @@ impl SharedTerminals {
             pane_list: pane::PaneList::new(),
             inline_selected: None,
             inline_initialized: false,
-            show_history: false,
+            tab: Tab::Active,
             history_allowed: false,
             delete_confirmation: None,
             editing: None,
@@ -390,15 +402,17 @@ impl SharedTerminals {
     pub fn show_pending(&mut self, cx: &mut Context<Self>) {
         // A finished card's click: its command, open, in the tab that holds it.
         if let Some(id) = self.reveal.take() {
-            self.show_history =
-                !(self.lingering(&id) || self.entries.iter().any(|entry| entry.id == id && entry.active()));
+            self.tab = self.tab_with(&id).unwrap_or(Tab::History);
             self.collapsed.remove(&id);
             self.selected = Some(id);
             cx.notify();
             return;
         }
-        self.show_history = false;
+        self.tab = Tab::Active;
         if let Some(id) = self.inline_selected.clone() {
+            if self.tab_with(&id) == Some(Tab::Background) {
+                self.tab = Tab::Background;
+            }
             self.collapsed.remove(&id);
             self.selected = Some(id);
         }
@@ -466,11 +480,11 @@ impl SharedTerminals {
     pub fn ready_execution(&self, id: &str) -> bool {
         ready_execution(&self.entries, id)
     }
-    /// Follow agent: the agent's command `id`, open in its list. A running one shows in Active, not History.
+    /// Follow agent: the agent's command `id`, open in its list. A running one shows in the tab that holds it.
     pub fn select_execution(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.ready_execution(id) {
             if self.entries.iter().any(|e| e.id == id && e.status == "running") {
-                self.show_history = false;
+                self.tab = self.tab_with(id).unwrap_or_default();
             }
             self.collapsed.remove(id);
             self.selected = Some(id.into());
@@ -731,7 +745,7 @@ impl SharedTerminals {
         }));
     }
     pub fn open_shell(&mut self, cx: &mut Context<Self>) {
-        self.show_history = false;
+        self.tab = Tab::Active;
         self.perform(
             "stage_shell",
             json!({"request_id":uuid::Uuid::new_v4().to_string()}),
@@ -739,7 +753,7 @@ impl SharedTerminals {
         );
     }
     pub fn run(&mut self, command: String, name: Option<String>, cx: &mut Context<Self>) {
-        self.show_history = false;
+        self.tab = Tab::Active;
         self.perform(
             "request_user",
             json!({"command":command,"name":name,"request_id":uuid::Uuid::new_v4().to_string()}),
