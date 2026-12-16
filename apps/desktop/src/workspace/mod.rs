@@ -1006,8 +1006,14 @@ impl Workspace {
         // person finished leaves the card without a restart (`pages/cloud.rs`).
         subscriptions.push(
             cx.observe_global_in::<crate::pages::CloudAccountSaved>(window, |this, window, cx| {
-                let account = cx.global::<crate::pages::CloudAccountSaved>().account.clone();
-                this.cloud_account_read(Ok(account), window, cx);
+                let saved = cx.global::<crate::pages::CloudAccountSaved>();
+                if saved.revision <= this.cloud_ui.account_revision
+                    || this.cloud_identity(cx).as_ref() != Some(&saved.owner)
+                {
+                    return;
+                }
+                this.cloud_ui.account_revision = saved.revision;
+                this.cloud_account_read(Ok(saved.account.clone()), window, cx);
                 cx.notify();
             }),
         );
@@ -1622,6 +1628,7 @@ impl Workspace {
                 let authority = self.pending_account_authority.take();
                 self.accept_navigation_identity(&account, cx);
                 self.gateway_account_authority = authority.filter(|authority| authority.current());
+                let new_owner = cloud_view::new_owner(self.org_scope.account(cx), &account);
                 // Another organization with no `SignedIn` before it: leave the old one here, and read the new one's.
                 if self
                     .org_scope
@@ -1634,12 +1641,11 @@ impl Workspace {
                         account.list_sessions();
                         account.load_inbox();
                     }
-                } else if self
-                    .org_scope
-                    .account(cx)
-                    .is_some_and(|before| before.user_id != account.user_id || before.person_id != account.person_id)
-                {
-                    self.onboarding.forget_plans();
+                } else if new_owner {
+                    if self.org_scope.account(cx).is_some() {
+                        self.onboarding.forget_plans();
+                    }
+                    self.forget_owner_cloud(cx);
                 }
                 // A view fixture still accepts the real read envelope and Account identity above.
                 // It does not start local Code resources or background account datasets.
@@ -1651,11 +1657,6 @@ impl Workspace {
                     });
                     return;
                 }
-                // Another organization, or the first account after a sign-out or a Gateway switch (`clear_session`).
-                let new_owner = cloud_view::new_owner(
-                    self.org_scope.account(cx).map(|before| before.org.as_str()),
-                    &account.org,
-                );
                 // An organization switch is another sign-in for the cloud machines.
                 if let Some(account) = self.account_gateway() {
                     account.update_workspace_services(false);
@@ -1707,7 +1708,7 @@ impl Workspace {
                 // After the account is the new organization's: the reload asks for its repositories and its answer is
                 // kept (`load_cloud_repos` guards on the account that is current when it answers).
                 if new_owner {
-                    self.reset_cloud_repos(window, cx);
+                    self.reload_owner_cloud(window, cx);
                 }
                 // Not at a window's first account: its view reads what it needs as it opens.
                 if self.org_scope.had_account(cx)
@@ -2166,9 +2167,6 @@ impl Workspace {
         self.code_state.diff_comments.clear();
         self.replies.clear();
         self.forget_assistant();
-        // The pick and the list belong to the account that is gone: a sign-in as someone else, or on another Gateway,
-        // starts from none.
-        self.cloud_ui.reset_repos();
         self.overlay.close_person_menu();
         self.code_list.cancel();
         self.code_scope = None;
