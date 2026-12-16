@@ -62,7 +62,7 @@ pub(crate) fn test_live(protocol: impl Protocol + 'static) -> (Arc<Live>, mpsc::
             reaped: false,
             changes: HashMap::new(),
             said: 0,
-            mode_said: 0,
+            setting_lines: [0; 4],
             spawned: false,
             // The last run's last checkpoint, if still being written: this run's first turn waits for it too (R5).
             checkpoint: None,
@@ -72,6 +72,7 @@ pub(crate) fn test_live(protocol: impl Protocol + 'static) -> (Arc<Live>, mpsc::
             settling_turn: false,
             spend_notice_pending: false,
             unsent: VecDeque::new(),
+            unreserved_steers: Default::default(),
             unread: VecDeque::new(),
             steering: HashMap::new(),
             linked_steers: HashMap::new(),
