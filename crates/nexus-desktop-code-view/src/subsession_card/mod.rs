@@ -154,7 +154,7 @@ pub struct Look {
     pub said: bool,
     pub tools: bool,
     pub plan: usize,
-    pub summary: bool,
+    pub tests: bool,
     pub branch: bool,
     pub actions: usize,
 }
@@ -164,9 +164,10 @@ pub const OPENED_WINDOW: Duration = Duration::from_millis(600);
 
 impl Cards {
     /// Read where each subsession's card is, and the results each one sent, from the blocks just read.
-    pub fn index_blocks(&mut self, blocks: &[Block]) {
+    /// Return the open rows whose results changed so the transcript can measure their new height.
+    pub fn index_blocks(&mut self, blocks: &[Block]) -> Vec<usize> {
         self.starts.clear();
-        self.results.clear();
+        let old_results = std::mem::take(&mut self.results);
         for (ix, block) in blocks.iter().enumerate() {
             match block.inner() {
                 Block::Tool { call, .. } => {
@@ -190,6 +191,11 @@ impl Cards {
             }
         }
         self.live.retain(|child, _| self.starts.contains_key(child));
+        self.starts
+            .iter()
+            .filter(|(child, _)| self.is_open(child) && self.results.get(*child) != old_results.get(*child))
+            .map(|(_, &row)| row)
+            .collect()
     }
 
     /// Whether subsession `child` has a card in this transcript.
@@ -253,7 +259,6 @@ pub struct Card {
     pub time: Option<String>,
     pub branch: Option<String>,
     pub changes: Option<Changes>,
-    pub summary: Option<String>,
     pub tests: Option<String>,
     pub actions: Vec<SubsessionCardAction>,
     /// Its approval is being answered.
@@ -262,7 +267,7 @@ pub struct Card {
     pub open: bool,
     /// The person opened it just now: its body fades in under this turn.
     pub opened_now: Option<u64>,
-    /// It finished just now: its summary fades in.
+    /// It finished just now: its result fades in.
     pub finished_now: bool,
     /// The task the parent started it with, and whether its card shows all of it.
     pub prompt: Option<String>,
@@ -273,5 +278,5 @@ pub struct Card {
     pub said: Option<String>,
 }
 
-/// How long after a child finished its summary may still fade in.
+/// How long after a child finished its result may still fade in.
 pub const FINISHED_WINDOW: i64 = 600;

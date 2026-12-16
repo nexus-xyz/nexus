@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use gpui_kit::*;
 use nexus_workbench::event::{Sender, WbEvent};
-use nexus_workbench::linked::results::ResultStatus;
+use nexus_workbench::linked::results::{ResultStatus, escape};
 use serde_json::json;
 
 use super::Cards;
@@ -35,6 +35,7 @@ fn start(id: &str, child: &str) -> [WbEvent; 2] {
 }
 
 fn frame(child: &str, status: &str, text: &str) -> String {
+    let text = escape(text);
     format!(
         "<nexus-session-result session=\"{child}\" title=\"Tax-rule tests\" agent=\"codex\" status=\"{status}\" \
          seq=\"7\" branch=\"nexus/tax-a1b2\" base=\"origin/main\" files=\"3\" added=\"212\" removed=\"4\">{text}\
@@ -181,7 +182,7 @@ fn a_childs_request_keeps_the_rule_allow_for_this_session_sends() {
 const PARENT: &str = "parent";
 
 /// A parent session open on `events`, with its finished child `t_tax`.
-fn open(cx: &mut TestAppContext, events: Vec<WbEvent>) -> &mut VisualTestContext {
+fn open(cx: &mut TestAppContext, events: Vec<WbEvent>) -> (Entity<Workspace>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
     let (gateway, _) = crate::gateway::Gateway::start();
     let (_, updates) = futures::channel::mpsc::unbounded();
@@ -208,13 +209,7 @@ fn open(cx: &mut TestAppContext, events: Vec<WbEvent>) -> &mut VisualTestContext
     });
     workspace.update_in(cx, |_, window, _| window.activate_window());
     cx.run_until_parked();
-    let events = events
-        .into_iter()
-        .enumerate()
-        .map(|(at, event)| (at as i64 + 1, at as i64 + 1, event))
-        .collect();
-    let transcript = Transcript::of(events);
-    workspace.update(cx, |workspace, cx| {
+    workspace.update(cx, |workspace, _| {
         let mut parent = crate::workspace::session_keys::tests::session(PARENT);
         parent.project_id = "proj".into();
         let mut child = crate::workspace::session_keys::tests::session("t_tax");
@@ -232,22 +227,51 @@ fn open(cx: &mut TestAppContext, events: Vec<WbEvent>) -> &mut VisualTestContext
             added_at: 0,
             empty_workspace: false,
         }];
-        if let View::Code(view) = &mut workspace.view {
-            view.set(transcript, cx);
-        }
-        cx.notify();
     });
     cx.update(|_, cx| cx.set_reduce_motion(true));
+    show(&workspace, cx, events);
+    (workspace, cx)
+}
+
+fn show(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, events: Vec<WbEvent>) {
+    let events = events
+        .into_iter()
+        .enumerate()
+        .map(|(at, event)| (at as i64 + 1, at as i64 + 1, event))
+        .collect();
+    workspace.update(cx, |workspace, cx| {
+        let View::Code(view) = &mut workspace.view else {
+            panic!("expected Code view")
+        };
+        view.set(Transcript::of(events), cx);
+        cx.notify();
+    });
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    cx
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("missing {selector}"));
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+fn assert_clipboard(cx: &mut VisualTestContext, raw: &str) {
+    cx.update(|_, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+            Some(raw)
+        )
+    });
 }
 
 #[gpui_kit::test]
 fn a_finished_childs_result_shows_on_its_card_not_in_a_fold(cx: &mut TestAppContext) {
     let mut events: Vec<WbEvent> = start("call-1", "t_tax").into();
     events.push(results(&[frame("t_tax", "completed", "Added 8 tests.")]));
-    let cx = open(cx, events);
+    let (_, cx) = open(cx, events);
     assert!(
         cx.debug_bounds("subsession-card-t_tax").is_some(),
         "the start's row is the child's card"
@@ -261,10 +285,48 @@ fn a_finished_childs_result_shows_on_its_card_not_in_a_fold(cx: &mut TestAppCont
 #[gpui_kit::test]
 fn a_result_from_a_child_with_no_card_keeps_its_fold(cx: &mut TestAppContext) {
     // `t_tax` is the parent's child, but no start in this transcript made it: nothing else shows its result.
-    let cx = open(cx, vec![results(&[frame("t_tax", "completed", "Added 8 tests.")])]);
+    let raw = "**Added tests**\n\n- Check `a < b`\n- Check `a & b`\n\nTests: all passed.\n";
+    let (_, cx) = open(cx, vec![results(&[frame("t_tax", "completed", raw)])]);
     assert!(cx.debug_bounds("subsession-card-t_tax").is_none());
     assert!(
         cx.debug_bounds("session-message-1").is_some(),
         "its result shows in the fold"
     );
+    let copy = "session-result-1-0-body-copy";
+    assert!(cx.debug_bounds(copy).is_none());
+    click(cx, "session-result-1-0");
+    click(cx, copy);
+    assert_clipboard(cx, raw);
+    click(cx, "session-result-1-0");
+    assert!(cx.debug_bounds(copy).is_none());
+}
+
+#[gpui_kit::test]
+fn a_new_result_updates_an_open_launch_card(cx: &mut TestAppContext) {
+    let mut events: Vec<WbEvent> = start("call-1", "t_tax").into();
+    events.push(results(&[frame("t_tax", "completed", "First report.")]));
+    let (workspace, cx) = open(cx, events.clone());
+    cx.simulate_resize(size(px(640.), px(900.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let copy = "subsession-result-t_tax-copy";
+    let text = "subsession-result-t_tax-text";
+    assert!(cx.debug_bounds(copy).is_none());
+    click(cx, "subsession-card-head-t_tax");
+    let original = cx.debug_bounds(text).unwrap();
+    click(cx, copy);
+    assert_clipboard(cx, "First report.");
+
+    let raw = format!(
+        "**Updated report**\n\n{}\n\nTests: six passed.  \n\nEnd of report.\n",
+        "Added a test for the tax rule. ".repeat(10)
+    );
+    events.push(results(&[frame("t_tax", "completed", &raw)]));
+    show(&workspace, cx, events);
+    let updated = cx.debug_bounds(text).unwrap();
+    assert!(updated.size.height > original.size.height + px(66.));
+    assert_eq!(updated.size.width, original.size.width);
+    click(cx, copy);
+    assert_clipboard(cx, &raw);
+    click(cx, "subsession-card-head-t_tax");
+    assert!(cx.debug_bounds(copy).is_none());
 }

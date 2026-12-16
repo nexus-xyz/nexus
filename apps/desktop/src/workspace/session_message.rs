@@ -20,7 +20,7 @@ use nexus_workbench::session_results::ReadResult;
 
 use super::subsession_card::rules::SubsessionCardAction;
 
-use super::{View, Workspace, disclosure, glyph};
+use super::{View, Workspace, disclosure, glyph, session_message_body};
 use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
@@ -193,7 +193,7 @@ impl Workspace {
         let key = (seq as u64) << 8 | child as u64;
         let shown = matches!(&self.view, View::Code(view) if view.hovered_result == Some((seq, child)));
         // Open fades in and out on the same motion as a single message's actions.
-        let head = fold_head(group, Some(open), palette)
+        let head = fold_head(group.clone(), Some(open), palette)
             .child(status_mark(result.status, palette))
             .child(session_title(&result.title, palette))
             .child(agent_tag(result.agent, palette))
@@ -232,7 +232,11 @@ impl Workspace {
         let full = open.then(|| {
             rail(palette)
                 .pt(px(4.))
-                .child(message_body(result.text.clone(), palette.foreground))
+                .child(session_message_body::render(
+                    format!("{group}-body"),
+                    &result.text,
+                    palette,
+                ))
                 .into_any_element()
         });
         v_flex()

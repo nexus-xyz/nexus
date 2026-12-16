@@ -15,8 +15,8 @@ use nexus_workbench::event::{InboxStatus, Sender, SessionAgent};
 use super::super::code_view::CodeView;
 use super::super::disc_stack::{STACK_DISC, disc_stack};
 use super::super::inbox_rows::{self, Group, Mark, RowParts, Wait};
-use super::super::{View, Workspace};
-use super::{arrived_now, facts, fold_head, label, message_body, rail, session_title, tag};
+use super::super::{View, Workspace, session_message_body};
+use super::{arrived_now, facts, fold_head, label, rail, session_title, tag};
 use crate::code::Block;
 use crate::models::inbox_message::InboxMessage;
 use crate::motion;
@@ -281,7 +281,11 @@ impl Workspace {
                     rail(palette)
                         .pt(px(4.))
                         .pb(px(4.))
-                        .child(message_body(message.text.clone(), palette.foreground))
+                        .child(session_message_body::render(
+                            format!("inbox-body-{id}"),
+                            &message.text,
+                            palette,
+                        ))
                         .into_any_element()
                 }),
             ));

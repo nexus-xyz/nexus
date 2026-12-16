@@ -4,7 +4,7 @@
 //! - Running: the task card (the prompt the parent wrote, the child's branch, Open), the tools it used, what it last
 //!   said, its plan, the step it runs now, then Message and Stop.
 //! - Needs you: what it asks, and the approval card's answers.
-//! - Finished: its summary, branch and Tests line, then Merge, Review diff and Open PR, with Open and Discard in ⋯.
+//! - Finished: its result, branch and Tests line, then Merge, Review diff and Open PR, with Open and Discard in ⋯.
 //!
 //! Nothing here is a box with a fill: the task card and the plan are hairline outlines, so the block reads the same on
 //! an opaque and a see-through window. The fold snaps the row's height, as the transcript's folds do
@@ -18,7 +18,7 @@ use gpui_kit::*;
 use super::super::MenuTrigger;
 use super::super::code_dock::{action_button, agent_name, answer_button, menu_box, menu_row, todo_row};
 use super::super::overlay::{Overlay, OverlaySlot};
-use super::super::{View, Workspace};
+use super::super::{View, Workspace, session_message_body};
 use super::block::{self, Placed};
 use super::rules::{CardState, SubsessionCardAction};
 use super::{Card, card};
@@ -54,7 +54,15 @@ pub(in crate::workspace) fn render(
             .children(match card.state {
                 CardState::Running => running(&card, ix, child, palette, cx),
                 CardState::Needs => needs(&card, ix, child, palette, cx),
-                _ => finished(&card, ix, child, menu_open, palette, cx),
+                _ => finished(
+                    &card,
+                    ix,
+                    child,
+                    cards.results.get(child).map(|result| result.text.as_str()),
+                    menu_open,
+                    palette,
+                    cx,
+                ),
             });
         match card.opened_now {
             Some(turn) => crate::motion::arrive(
@@ -83,8 +91,10 @@ pub(in crate::workspace) fn render(
 /// the chevron. A click folds the block or opens it.
 fn head(card: &Card, ix: usize, child: &str, palette: Palette, cx: &mut Context<Workspace>) -> impl IntoElement {
     let toggle = child.to_string();
+    let selector = format!("subsession-card-head-{child}");
     h_flex()
         .id(("subsession-card-head", ix))
+        .debug_selector(move || selector)
         .w_full()
         .min_w(px(0.))
         .h(px(tokens::ROW_HEIGHT))
@@ -255,25 +265,19 @@ fn needs(card: &Card, ix: usize, child: &str, palette: Palette, cx: &mut Context
     parts
 }
 
-/// A finished child: its summary (fading in if it just finished), its branch and Tests line, then its actions.
+/// A finished child: its result, branch and Tests line, then its actions.
 fn finished(
     card: &Card,
     ix: usize,
     child: &str,
+    result: Option<&str>,
     menu_open: bool,
     palette: Palette,
     cx: &mut Context<Workspace>,
 ) -> Vec<AnyElement> {
     let mut parts = Vec::new();
-    if let Some(summary) = &card.summary {
-        let text = div()
-            .w_full()
-            .text_size(px(14.))
-            .line_height(px(22.))
-            .text_color(palette.foreground)
-            .line_clamp(3)
-            .text_ellipsis()
-            .child(summary.clone());
+    if let Some(result) = result.filter(|result| !result.is_empty()) {
+        let text = session_message_body::render(format!("subsession-result-{child}"), result, palette);
         parts.push(if card.finished_now {
             crate::motion::arrive(text, ("subsession-finished", ix), 4.).into_any_element()
         } else {

@@ -110,9 +110,6 @@ fn card(ws: &Workspace, cards: &Cards, child: &str, now: i64) -> Card {
         time: rules::time_label(state, created, updated, now),
         branch: rules::branch_line(branch.as_deref(), base.as_deref(), finished),
         changes: shown,
-        summary: result
-            .filter(|_| finished)
-            .and_then(|result| rules::summary(&result.text, result.tests.as_deref())),
         tests: result.filter(|_| finished).and_then(|result| result.tests.clone()),
         actions: rules::actions(state, reach, shown.is_some()),
         answering: ask.is_some_and(|ask| cards.answering.contains(&ask.request_id)),
@@ -300,7 +297,7 @@ fn remeasure_changed(ws: &mut Workspace) {
                 said: card.said.is_some(),
                 tools: card.tools.is_some(),
                 plan: card.plan.len(),
-                summary: card.summary.is_some() || card.tests.is_some(),
+                tests: card.tests.is_some(),
                 branch: card.branch.is_some() || card.changes.is_some(),
                 actions: card.actions.len(),
             };

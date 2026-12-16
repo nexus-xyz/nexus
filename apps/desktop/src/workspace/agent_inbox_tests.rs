@@ -304,3 +304,32 @@ fn one_pending_block_turns_delivered_where_its_turn_starts(cx: &mut TestAppConte
     );
     assert!(cx.debug_bounds("inbox-row-1").is_some(), "the delivered row draws");
 }
+
+#[gpui_kit::test]
+fn an_expanded_inbox_row_copies_the_message_body(cx: &mut TestAppContext) {
+    let (workspace, cx) = drawn(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let raw = "**Please keep the anchors.**  \n\n- First heading\n- Last heading\n";
+    let mut events = delivered();
+    let WbEvent::InboxSent { text, .. } = &mut events[3].2 else {
+        panic!("expected the inbox message");
+    };
+    *text = raw.into();
+    show(&workspace, cx, events);
+    assert!(cx.debug_bounds("inbox-body-1-copy").is_none());
+    let row = cx.debug_bounds("inbox-row-1").unwrap();
+    let head = gpui_kit::point(row.center().x, row.origin.y + gpui_kit::px(14.));
+    cx.simulate_click(head, gpui_kit::Modifiers::none());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let copy = cx.debug_bounds("inbox-body-1-copy").unwrap();
+    cx.simulate_click(copy.center(), gpui_kit::Modifiers::none());
+    cx.update(|_, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+            Some(raw)
+        )
+    });
+    cx.simulate_click(head, gpui_kit::Modifiers::none());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("inbox-body-1-copy").is_none());
+}

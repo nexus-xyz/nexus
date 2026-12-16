@@ -10,7 +10,8 @@
 //! every `TextView::new` in this module.
 
 use gpui_kit::component::text::{TextView, TextViewState};
-use gpui_kit::{App, ClickEvent, Entity, MouseButton, SharedString, Window};
+use gpui_kit::{App, ClickEvent, ElementId, Entity, ImageSource, MouseButton, SharedString, Window};
+use std::sync::Arc;
 
 /// What a link may open: a web page or a new mail.
 pub const LINK: &[&str] = &["http", "https", "mailto"];
@@ -82,11 +83,20 @@ fn open_with(link: &str, schemes: &[&str], cx: &App) {
 /// A text view whose links open through [`open`]. It opens on the clicks gpui-base's own fallback opens on: a left
 /// or middle click, a key, or a tap that is not a long press.
 pub fn text_view(state: &Entity<TextViewState>) -> TextView {
-    TextView::new(state).on_link_click(|href, event, _, cx| {
-        if opens(event) {
-            open(href, cx);
-        }
-    })
+    TextView::new(state).on_link_click(open_clicked_link)
+}
+
+/// Selectable Markdown for messages from other sessions. Embedded images never load automatically.
+pub fn message_markdown(id: impl Into<ElementId>, source: SharedString) -> TextView {
+    TextView::markdown(id, source)
+        .on_link_click(open_clicked_link)
+        .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
+}
+
+fn open_clicked_link(href: &SharedString, event: &ClickEvent, _: &mut Window, cx: &mut App) {
+    if opens(event) {
+        open(href, cx);
+    }
 }
 
 fn opens(event: &ClickEvent) -> bool {
