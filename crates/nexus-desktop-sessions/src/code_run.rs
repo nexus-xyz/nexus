@@ -678,6 +678,10 @@ impl CodeRunner {
     pub fn source_guard(&self) -> crate::services::browser_calls::Guard {
         source_guard(&self.host)
     }
+
+    pub(crate) fn result_revision(&self, thread: &str, seq: i64) -> crate::services::browser_calls::Guard {
+        self.host.result_revisions.watch("", thread, seq)
+    }
     /// Stable locator for presentation; no runner address or credential.
     pub fn store_source(&self) -> (PathBuf, String) {
         (self.host.data.clone(), self.host.scope())
@@ -762,6 +766,7 @@ impl CodeRunner {
             })),
             scope: Arc::new(RwLock::new(SessionScope::from(scope))),
             source_generation: std::sync::atomic::AtomicU64::new(0),
+            result_revisions: Default::default(),
             data: data.clone(),
             prices: Arc::default(),
             agent_models: Arc::default(),
@@ -957,6 +962,7 @@ impl CodeRunner {
             })),
             scope: Arc::new(RwLock::new(SessionScope::from(scope))),
             source_generation: std::sync::atomic::AtomicU64::new(0),
+            result_revisions: Default::default(),
             data: data.clone(),
             prices: Arc::default(),
             agent_models: Arc::default(),
@@ -1178,6 +1184,26 @@ impl CodeRunner {
             // `renew`, not `retry_unavailable`: a ready backend holds the old key, and its device is revoked or expired.
             host.sync.renew();
             hand_sign_in(&api, &host, &runtime);
+        })
+    }
+
+    /// What Settings › Devices calls before it approves a device: this computer's session keys sealed for it
+    /// (`Workbench::approval_keys`), on the runner's runtime. The page sends them in the approval.
+    #[allow(clippy::type_complexity)]
+    pub fn approval_keys(
+        &self,
+    ) -> std::rc::Rc<
+        dyn Fn(
+            nexus_workbench::session_sync::ApprovalDevice,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Option<nexus_workbench::session_sync::ApprovalKeys>> + Send>,
+        >,
+    > {
+        let (api, runtime) = (self.api.clone(), self.runtime.clone());
+        std::rc::Rc::new(move |device| {
+            let workbench = api.workbench().clone();
+            let sealed = runtime.spawn(async move { workbench.approval_keys(device).await });
+            Box::pin(async move { sealed.await.ok().flatten() })
         })
     }
 
@@ -2198,6 +2224,7 @@ pub struct GpuiHost {
     scope: Arc<RwLock<SessionScope>>,
     /// Advances on every actual source change, so A → B → A cannot revive old local owners.
     source_generation: std::sync::atomic::AtomicU64,
+    result_revisions: crate::result_revisions::Revisions,
     /// Where Codex's catalog is written.
     data: PathBuf,
     prices: Arc<RwLock<Catalog>>,
@@ -2993,6 +3020,7 @@ impl Host for GpuiHost {
                 return;
             }
             Emit::Event(stored) => {
+                self.result_revisions.event("", stored);
                 crate::stream::event(&stored.thread_id, &stored.event);
             }
             // The store did not change; the open views show the plan book's news on their next tick.
@@ -3029,6 +3057,7 @@ fn fixture_host(client: crate::backend::SessionClient) -> GpuiHost {
         })),
         scope: Arc::default(),
         source_generation: std::sync::atomic::AtomicU64::new(0),
+        result_revisions: Default::default(),
         data: PathBuf::new(),
         prices: Arc::default(),
         agent_models: Arc::default(),
@@ -3260,6 +3289,9 @@ impl nexus_remote::machine::Sink for ServiceSink {
 
     fn status(&self, status: &nexus_remote::machine::Status) {
         use nexus_remote::machine::Status;
+        if !matches!(status, Status::Connected { .. }) {
+            self.host.result_revisions.disconnected("");
+        }
         let changed = {
             let mut shown = self.status.lock().unwrap_or_else(|error| error.into_inner());
             update_presented_service_status(&mut shown, status)
