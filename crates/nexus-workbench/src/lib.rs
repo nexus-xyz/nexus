@@ -7201,7 +7201,7 @@ impl Workbench {
                     let cursor = state.cursor.take();
                     // The person is rewriting a queued message: the queue waits for it (`queue_hold.rs`).
                     let parks = queue_hold::parks(&state);
-                    state.paused = parks;
+                    let can_send = state.stop.is_none() && !state.done;
                     let parked = if parks && state.steered_notices.holds() {
                         queue_hold::mark_notice_hold(&mut state)
                     } else {
@@ -7213,18 +7213,20 @@ impl Workbench {
                         state
                             .turns
                             .front_mut()
+                            // A stopping run cannot send a held input. Keep it for the unread notice in `finish`.
+                            .filter(|turn| can_send || turn.held.is_none())
                             .map(|t| (t.id.clone(), t.seq, t.held.take(), t.parked_for_notice))
                     };
+                    state.paused = state.turns.front().is_some_and(|turn| turn.held.is_some());
                     // The person's message queued behind it begins: an Interrupt since it was sent holds no longer. Not
                     // when the run is stopping: that message never runs, and a Stop's halt must hold.
-                    if !parks && state.stop.is_none() && !state.done && state.turns.front().is_some_and(|t| t.person) {
+                    if can_send && next.is_some() && state.turns.front().is_some_and(|t| t.person) {
                         cleared_halt = self.person_turn_begins(thread_id);
                     }
                     // A notice's reserved turn begins: no `User` event lifts a halt for it, and a halt or a trip
                     // since it was reserved stops it (`notice_turn_begun`).
-                    if !parks
-                        && state.stop.is_none()
-                        && !state.done
+                    if can_send
+                        && next.is_some()
                         && let Some(turn) = state.turns.front().filter(|t| t.notice)
                     {
                         let id = turn.id.clone();
@@ -7614,7 +7616,7 @@ impl Workbench {
         self.finish_replies(thread_id, live, |_| true);
         let (
             turns,
-            parked,
+            had_turn,
             lined,
             pending,
             stop,
@@ -7661,10 +7663,10 @@ impl Workbench {
                     .filter_map(|(seq, _)| seq),
             );
             let lined = unread.len();
-            let parked = state.paused && state.turns.front().is_some_and(|turn| turn.parked_for_notice);
+            let had_turn = !state.paused && state.turns.front().is_some_and(|turn| turn.held.is_none());
             (
                 state.turns.drain(..).collect::<Vec<_>>(),
-                parked,
+                had_turn,
                 lined,
                 state.pending.drain().map(|(id, _)| id).collect::<Vec<_>>(),
                 state.stop,
@@ -7688,7 +7690,6 @@ impl Workbench {
         };
         // Taken once the run is `done`: a wake-up check that comes now finds it ended, and leaves the notice to here.
         let wake = live.state().wake.take();
-        let had_turn = !parked && !turns.is_empty();
         let crashed = stop.is_none() && (had_turn || exit_code != 0);
         let explained = live.state().explained;
         // A resume the agent could not open: the conversation starts again from Nexus's log and the message goes to it
