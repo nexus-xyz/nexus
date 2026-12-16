@@ -22,15 +22,17 @@ fn countdown(remaining: Duration) -> String {
     }
 }
 
-impl Workspace {
-    pub(super) fn grant_menu(&self, session: &CodeSession, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let rows = self
-            .runner
-            .as_ref()?
-            .active_secrets(session.machine.as_deref(), &session.id);
+impl Menu {
+    pub(super) fn render(
+        &self,
+        runner: Option<&crate::workspace::CodeRunner>,
+        session: &CodeSession,
+        p: Palette,
+        cx: &mut Context<Workspace>,
+    ) -> Option<AnyElement> {
+        let rows = runner?.active_secrets(session.machine.as_deref(), &session.id);
         let next = rows.iter().map(|r| r.remaining).min()?;
-        let menu = &self.code_state.grants;
-        if !menu.ticking.replace(true) {
+        if !self.ticking.replace(true) {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let _ = this.update(cx, |this, cx| {
@@ -41,7 +43,7 @@ impl Workspace {
             .detach();
         }
         let target = (session.machine.clone(), session.id.clone());
-        let open = menu.open.as_ref() == Some(&target);
+        let open = self.open.as_ref() == Some(&target);
         let check = target.clone();
         let count = rows.len();
         let tooltip = format!(
@@ -91,7 +93,7 @@ impl Workspace {
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("Active secrets"))
                         .when(count > 1, |s| s.child(Self::revoke_button(session, &rows, p, cx))),
                 );
-            if let Some(error) = &menu.error {
+            if let Some(error) = &self.error {
                 body = body.child(div().px(px(8.)).child(error.clone()));
             }
             let mut list = div().id("grant-list").max_h(px(320.)).overflow_y_scroll();
@@ -120,7 +122,12 @@ impl Workspace {
         Some(root.into_any_element())
     }
 
-    fn revoke_button(session: &CodeSession, rows: &[Active], p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn revoke_button(
+        session: &CodeSession,
+        rows: &[Active],
+        p: Palette,
+        cx: &mut Context<Workspace>,
+    ) -> impl IntoElement {
         let all = rows.len() > 1;
         let id = if all { "revoke-all" } else { rows[0].id.as_str() };
         let target = (session.machine.clone(), session.id.clone());
