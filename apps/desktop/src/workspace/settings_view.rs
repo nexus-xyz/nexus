@@ -18,6 +18,8 @@ use crate::settings::{
     ApiToken, ChannelPreferences, ChannelSetting, GROUPS, MonthReport, MonthReportPreference, NewToken,
 };
 use nexus_desktop_core::org_locks::LockedSetting;
+use nexus_desktop_ui::colour_theme;
+use nexus_desktop_ui::colour_theme_account::{self, Account};
 
 // The theme cards live beside this file, so the Appearance section stays one call here.
 #[path = "theme_cards.rs"]
@@ -192,15 +194,64 @@ impl Workspace {
         }
     }
 
-    /// Wear the account's colour theme. A failed read keeps what the windows wear now; Nexus's look at first.
+    /// Wear the account's colour theme, and keep its record for the picker. A failed read keeps what the windows wear
+    /// now; Nexus's look at first. The account's copy wins over a choice made here, as web adopts it.
     pub(super) fn colour_theme_read(&mut self, answer: Result<serde_json::Value, String>, cx: &mut Context<Self>) {
         let Ok(answer) = answer else {
             return;
         };
-        let theme = nexus_desktop_ui::colour_theme::from_account(&answer);
-        if nexus_desktop_ui::colour_theme::enabled() && nexus_desktop_ui::colour_theme::set_active(theme) {
+        let account = Account::read(&answer);
+        let theme = account.as_ref().and_then(Account::worn);
+        colour_theme_account::remember(account);
+        if colour_theme::enabled() && colour_theme::set_active(theme) {
+            cx.refresh_windows();
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Wear the colour theme `id` at once, then keep it on the account (`PUT /v1/theme`). A save that fails leaves it
+    /// worn until Nexus quits, and the row says so.
+    pub(super) fn set_colour_theme(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(mut account) = colour_theme_account::known() else {
+            return;
+        };
+        let Some(theme) = account.theme_of(id) else {
+            return;
+        };
+        account.selected = id.to_string();
+        let choice = account.body();
+        colour_theme_account::remember(Some(account));
+        if colour_theme::set_active(theme) {
             cx.refresh_windows();
         }
+        let Some(account_gateway) = self.account_gateway() else {
+            let why = tr("Applied until Nexus quits, but not kept: sign in to keep it.");
+            self.set_row_status("colour-theme", RowStatus::Failed(why), cx);
+            return;
+        };
+        account_gateway.set_colour_theme(choice);
+        self.set_row_status("colour-theme", RowStatus::Saving, cx);
+    }
+
+    /// How the save went. A theme changed on another device since: the account's copy is being read, and wins.
+    pub(super) fn colour_theme_saved(&mut self, saved: nexus_desktop_gateway::ThemeSaved, cx: &mut Context<Self>) {
+        use nexus_desktop_gateway::ThemeSaved;
+        let status = match saved {
+            ThemeSaved::Saved(record) => {
+                if let Some(account) = Account::read(&record) {
+                    colour_theme_account::remember(Some(account));
+                }
+                RowStatus::Saved(std::time::Instant::now())
+            }
+            ThemeSaved::Stale => {
+                RowStatus::Failed(tr("Changed on another device. Nexus now shows the theme your account has."))
+            }
+            ThemeSaved::Failed(error) => {
+                RowStatus::Failed(format!("Applied until Nexus quits, but not kept. {error}").into())
+            }
+        };
+        self.set_row_status("colour-theme", status, cx);
     }
 
     /// Pick a Transparency preset (`transparency_tune::set_frost`).
@@ -314,6 +365,27 @@ impl Workspace {
         self.set_row_status("channels", RowStatus::Saving, cx);
     }
 
+    /// The account's colour themes, under System, Light and Dark: they follow the person to web and other devices.
+    fn render_colour_themes(&self, account: &Account, palette: Palette, cx: &mut Context<Self>) -> Div {
+        v_flex()
+            .mt(px(16.))
+            .child(note(
+                tr("Colour themes are kept on your account, so web and your other devices wear the same one."),
+                palette,
+            ))
+            .child(self.settings.shell.fields.field(
+                "colour-theme",
+                theme_cards::render_colour(account, palette, &self.settings.shell.fields, cx),
+                None,
+                cx,
+            ))
+            .children(self.row_status_tag("colour-theme", palette).map(|tag| tag.mt(px(8.))))
+            .children(
+                self.row_failure("colour-theme")
+                    .map(|why| error_line(why, palette).mt(px(8.))),
+            )
+    }
+
     pub(super) fn render_appearance(
         &self,
         account: Option<&crate::pages::Ctx>,
@@ -335,6 +407,12 @@ impl Workspace {
             ))
             .children(self.row_status_tag("theme", palette).map(|tag| tag.mt(px(8.))))
             .children(self.row_failure("theme").map(|why| error_line(why, palette).mt(px(8.))))
+            .children(
+                colour_theme::enabled()
+                    .then(colour_theme_account::known)
+                    .flatten()
+                    .map(|account| self.render_colour_themes(&account, palette, cx)),
+            )
             .child(
                 self.settings
                     .shell

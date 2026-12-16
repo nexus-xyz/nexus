@@ -12,6 +12,7 @@ pub mod card_edge;
 pub mod chat_width;
 pub mod code_block;
 pub mod colour_theme;
+pub mod colour_theme_account;
 mod colour_theme_builtin;
 pub mod composer_marks;
 pub mod composer_parts;
