@@ -13,11 +13,14 @@
 pub mod breakdown;
 mod classify;
 pub mod cli;
+pub mod disk;
+pub mod history;
 mod model;
 mod procfs;
 pub mod recorder;
 pub mod report;
 mod sampler;
+pub mod tree;
 
 pub use classify::{Facts, classify, find_app};
 pub use model::{Category, GroupUsage, ProcSample, ProcUsage, Role, SessionInfo, Snapshot, SystemUsage};

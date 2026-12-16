@@ -10,6 +10,7 @@
 //! The cloud machines run only while this build owns the store ([`start`]): they write
 //! settings.json. While the Nexus app runs, it runs them, and they are listed here as it saved them.
 
+mod first_message;
 pub mod project_start;
 pub mod setup_line;
 pub mod waiting;
@@ -32,8 +33,8 @@ use nexus_remote::machine::{Sink, Status};
 use serde_json::{Value, json};
 
 pub use nexus_cloud::desktop::{
-    Cloud, CloudAccount, CloudEnv, CloudInfo, CloudPort, CloudProgress, CloudRepo, CloudState, CloudStep,
-    GITHUB_NOT_CONNECTED, Options,
+    Cloud, CloudAccount, CloudClaudeAccount, CloudEnv, CloudInfo, CloudPort, CloudProgress, CloudRepo, CloudState,
+    CloudStep, GITHUB_NOT_CONNECTED, Options,
 };
 
 use crate::code_run::NewSession;
@@ -411,8 +412,19 @@ pub enum Ended {
 }
 
 /// Ends a cloud session (archive or delete) by deleting its machine: unless `force`,
-/// a machine holding commits that are on no remote stays. A deleted one leaves this computer's list at once.
-pub async fn end_session(machines: &Machines, cloud: &Cloud, machine: &str, force: bool) -> Result<Ended, String> {
+/// a machine holding commits that are on no remote stays. A deleted one leaves this computer's list at once. Its
+/// machine is gone before it could say that the session was archived, so an archive runs the person's hooks here.
+pub async fn end_session(
+    machines: &Machines,
+    cloud: &Cloud,
+    machine: &str,
+    end: words::End,
+    force: bool,
+) -> Result<Ended, String> {
+    let archived = match end {
+        words::End::Archive => machines.archive_told(machine),
+        words::End::Delete => None,
+    };
     // A session Gateway started from a project (`cs_…`) ends there too, so it is not left starting.
     let project_session = machines
         .cloud()
@@ -430,6 +442,7 @@ pub async fn end_session(machines: &Machines, cloud: &Cloud, machine: &str, forc
         eprintln!("nexus-desktop-gpui: cloud: stop {session}: {error}");
     }
     machines.forget(machine);
+    machines.run_hooks(archived);
     Ok(Ended::Gone)
 }
 

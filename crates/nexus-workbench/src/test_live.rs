@@ -26,6 +26,7 @@ pub(crate) fn test_live(protocol: impl Protocol + 'static) -> (Arc<Live>, mpsc::
         scope: "scope-a".into(),
         protocol: Mutex::new(Box::new(protocol)),
         status: Mutex::new(()),
+        turn_order: Mutex::new(()),
         tx,
         exited,
         state: Mutex::new(LiveState {
@@ -39,6 +40,7 @@ pub(crate) fn test_live(protocol: impl Protocol + 'static) -> (Arc<Live>, mpsc::
             confirmed: 0.0,
             estimate: 0.0,
             nexus_session: None,
+            subscription_usage: None,
             local_run: None,
             initialized: false,
             grok_memory_rules: None,

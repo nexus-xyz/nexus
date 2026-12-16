@@ -98,6 +98,7 @@ impl Host for TestHost {
                 cwd: request.cwd,
             },
             nexus_session: None,
+            subscription_usage: None,
             local_run: Some("keyed-run".into()),
             local_provider: Some(local_provider::Run {
                 id: request.provider.expect("provider"),
@@ -179,6 +180,7 @@ async fn assert_launches_refused(wb: &Workbench, api: &api::Api, id: &str, reaso
             },
             1,
             StartTurn::Person,
+            0,
             None,
         )
         .await,

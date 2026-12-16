@@ -195,7 +195,7 @@ fn device(dir: &Path, gateway: &FakeGateway, token: &str) -> (Arc<Machines>, Arc
     });
     env.sign_in(gateway, Some(token));
     let options = Options {
-        local_gh: PathBuf::from("gh"),
+        local_gh: dir.join("no-local-gh"),
         backoff: Backoff {
             first: Duration::from_millis(50),
             max: Duration::from_millis(200),
@@ -287,6 +287,14 @@ async fn a_cloud_session_starts_through_gateway_on_a_machine_of_its_own_and_runs
     assert!(session.starts_with("cs_"), "{session}");
     assert_eq!(machine.info.session_id.as_deref(), Some(session.as_str()));
     assert_eq!(machine.info.title.as_deref(), Some("Fix the login"));
+    // The machine is "Cloud", never its session's title (#1495), and it is saved that way too.
+    assert_eq!(machine.label(crate::machines::Room::Compact), "Cloud");
+    assert!(
+        env.settings()
+            .machines
+            .iter()
+            .all(|saved| saved.name != "Fix the login")
+    );
     assert!(matches!(machine.status, Status::Connected { .. }) && machine.read);
     assert_eq!(words::cloud_view(&machine.info, &machine.status, now()).label, "Ready");
     assert!(
@@ -573,6 +581,32 @@ async fn a_refused_repository_start_says_the_words_of_a_project_start() {
     }
 }
 
+/// An organization that may start no machine says so on the list, before anyone picks Cloud. Its machines stay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_list_that_says_cloud_is_off_closes_cloud_and_keeps_the_machines() {
+    let dir = Scratch::new("list-off");
+    let (_boat, gateway) = rig().await;
+    let (machines, env, cloud, _host) = device(dir.path(), &gateway, LAPTOP);
+    let settings = move || env.settings();
+    project_start::start(&machines, &cloud, &settings, &start(SESSION_6))
+        .await
+        .expect("started");
+    gateway.say_unavailable(Some("cloud_not_enabled"));
+    cloud.sync().await.expect("listed");
+    let availability = cloud.account().await.availability;
+    assert!(!availability.available);
+    assert_eq!(availability.reason.as_deref(), Some("not_enabled"));
+    assert_eq!(
+        machines.cloud().len(),
+        1,
+        "a session there can still be read and deleted"
+    );
+    // Turned on again: the next list opens Cloud.
+    gateway.say_unavailable(None);
+    cloud.sync().await.expect("listed");
+    assert!(cloud.account().await.availability.available);
+}
+
 /// The session's Cloud panel: its share link and its desktop come from Gateway, for this session's machine only. Its
 /// ports and Preview run over SSH, which this test does not cover.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -630,7 +664,7 @@ async fn the_list_follows_gateway_and_a_session_ends_with_its_machine() {
     assert_eq!(listed.info.session_id.as_deref(), Some(session.as_str()));
 
     // Archiving it there (forced: nothing to check on a machine in memory) deletes the machine everywhere.
-    let ended = end_session(&desktop, &desktop_cloud, &listed.id, true).await;
+    let ended = end_session(&desktop, &desktop_cloud, &listed.id, words::End::Archive, true).await;
     assert_eq!(ended, Ok(Ended::Gone));
     assert!(desktop.cloud().is_empty());
     laptop_cloud.sync().await.expect("listed");
@@ -663,7 +697,7 @@ async fn ending_a_queued_session_deletes_its_machine_without_waking_it() {
 
     let ended = tokio::time::timeout(
         Duration::from_secs(10),
-        end_session(&machines, &cloud, &made.machine.id, false),
+        end_session(&machines, &cloud, &made.machine.id, words::End::Delete, false),
     )
     .await
     .expect("End does not wait for the machine to wake");
@@ -965,6 +999,8 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
     let info = |state: CloudState| CloudInfo {
         provider: "boat".into(),
         size: "default".into(),
+        vcpu: None,
+        memory_gb: None,
         state,
         error: None,
         sleeping_since: None,
@@ -1007,7 +1043,6 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
     };
     let view = |info: CloudInfo, progress: Option<CloudProgress>| CloudView {
         id: "cm_1".into(),
-        name: "Cloud".into(),
         info,
         status: Status::Closed,
         progress,
@@ -1175,6 +1210,43 @@ fn the_setup_the_repositories_and_the_endings_read_as_in_the_nexus_app() {
         words::token_warning(Some(0), 340 * 86_400_000).as_deref(),
         Some("Expires in 25 days, make a new one.")
     );
+}
+
+/// The GitHub step is done once the person connected the `github` connector: no token is kept on this computer, and
+/// Settings › Cloud says where the sign-in lives.
+#[tokio::test]
+async fn a_person_who_connected_the_github_connector_has_the_github_step_done() {
+    let dir = Scratch::new("github-step");
+    let (_boat, gateway) = rig().await;
+    gateway.set_connections(vec![serde_json::json!({
+        "connector": "github", "scope": "user", "account": "a1", "name": "ada", "status": "active"
+    })]);
+    let (_machines, _env, cloud, _host) = device(dir.path(), &gateway, LAPTOP);
+    let account = cloud.account().await.github;
+    assert!(account.connected, "the connection alone connects it");
+    assert_eq!(
+        words::github_step_line(account.user.as_deref(), account.via.as_deref()),
+        "Connected through the GitHub connector as @ada"
+    );
+    let start = words::Start {
+        via: Via::Nexus,
+        repository: true,
+    };
+    assert_eq!(
+        words::missing(SessionAgent::Codex, start, false, account.connected),
+        vec![],
+        "a start with a repository needs no GitHub step"
+    );
+    // A sign-in this computer saved reads as it always did.
+    assert_eq!(
+        words::github_step_line(Some("octo"), Some("local")),
+        "Signed in as @octo"
+    );
+    assert_eq!(
+        words::github_step_line(None, Some("connector")),
+        "Connected through the GitHub connector"
+    );
+    assert_eq!(words::github_step_line(None, None), "Signed in");
 }
 
 /// The setup card asks only for the sign-ins this start needs: Claude when the person's own plan sends its token to the
@@ -1541,3 +1613,6 @@ async fn a_refused_notes_copy_does_not_stop_the_start() {
     let host = host.host.lock().expect("the host");
     assert!(host.memory.is_empty(), "the host took no copy");
 }
+
+mod github_repos;
+mod tool_calls;

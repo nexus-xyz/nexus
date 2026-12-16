@@ -149,10 +149,16 @@ impl Workbench {
                 // Marked when staged, so a command the person approves in Ask first mode keeps it. A shell the agent
                 // opens is one the person may type into, so it keeps the person's pager.
                 state.info.agent_written = !human && !state.info.interactive;
-                // A refused watch is never requested, so no reader expects a notice for it (`pending_watch`).
+                // A refused watch is never requested, so no reader expects a notice for it (`pending_watch_command`).
                 state.watch.requested = wants_watch && !watch_refused;
                 state.info.watched = state.watch.requested;
                 state.keep_running = keep_running && !human;
+                // Nobody but the person waits on a command they started; their shell waits on them.
+                state.info.waits = if human {
+                    state.info.interactive
+                } else {
+                    !state.keep_running
+                };
                 state.info.decision_source = Some(
                     if human {
                         "person"
@@ -256,6 +262,15 @@ impl Workbench {
             return Err(
                 "terminal_external_process: The provider owns this process. Use its original activity controls.".into(),
             );
+        }
+        if op == "move" {
+            if !human {
+                return Err("terminal_user_action_required".into());
+            }
+            let waits = args["waits"]
+                .as_bool()
+                .ok_or("terminal_invalid_arguments: waits must be true or false.")?;
+            return Ok(json!(entry.move_to(waits)?));
         }
         if op == "execute" {
             if !human {

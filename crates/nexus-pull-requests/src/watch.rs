@@ -79,6 +79,10 @@ pub use nexus_desktop_core::settings::AutoWake;
 /// A change a [`Shell`] makes to a session, when it is done.
 pub type Changed = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'static>>;
 
+/// The branches a session's agent pushed, with when each was first pushed, when a [`Shell`] has read them.
+pub type Branches =
+    Pin<Box<dyn Future<Output = Vec<(nexus_workbench::pushed_branches::PushedBranch, i64)>> + Send + 'static>>;
+
 const NOT_OPEN: &str = "The workbench is not open.";
 
 /// [`Shell`]'s changes on a workbench, the default; an app whose sessions run elsewhere uses them when they do not.
@@ -209,11 +213,14 @@ pub trait Shell: Notifier + Clone + Send + Sync + 'static {
         on_workbench::detach_pull_requests(self.workbench(), thread_id, urls)
     }
     /// The branches the session's agent pushed, with when each was first pushed ([`Workbench::pushed_branches`]):
-    /// the watch looks up their pull requests ([`pushed`]). Empty where the app cannot read them.
-    fn pushed_branches(&self, thread_id: &str) -> Vec<(nexus_workbench::pushed_branches::PushedBranch, i64)> {
-        self.workbench()
+    /// the watch looks up their pull requests ([`pushed`]). Empty where the app cannot read them. A session on another
+    /// machine reads them there.
+    fn pushed_branches(&self, thread_id: &str) -> Branches {
+        let read = self
+            .workbench()
             .and_then(|workbench| workbench.pushed_branches(thread_id).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        Box::pin(async move { read })
     }
     /// The `PATH` the agents start with, which finds `gh` and `glab`.
     fn agent_path(&self) -> String;
@@ -1455,9 +1462,8 @@ fn refusal(host: Host, read: Result<PullRequestStatus, String>) -> Result<PullRe
 }
 
 /// Said when the calling session is not one of this computer's.
-const NOT_LOCAL: &str = "This session is not one of this computer's sessions or its servers' sessions. A cloud \
-                         session's pull request is not watched: it runs on its machine, where Nexus for desktop runs \
-                         no gh or glab.";
+const NOT_LOCAL: &str = "This session is not one of this computer's sessions, or a session on its servers or cloud \
+                         machines that Nexus for desktop has read.";
 
 /// `watch_pull_request`: reads the pull request now, and arms the session's watch for its agent.
 async fn arm(shell: &impl Shell, thread_id: &str, target: Option<String>) -> Result<String, String> {
@@ -2060,7 +2066,7 @@ mod tests {
                 .number,
             42
         );
-        assert!(NOT_LOCAL.contains("A cloud session's pull request is not watched"));
+        assert!(NOT_LOCAL.contains("servers or cloud machines"));
     }
 
     #[test]

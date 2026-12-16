@@ -16,7 +16,7 @@ pub struct RetainedSharedTerminals {
     inline_limit: f32,
     inline_selected: Option<String>,
     inline_initialized: bool,
-    show_history: bool,
+    tab: Tab,
     history_allowed: bool,
     delete_confirmation: Option<Vec<String>>,
     focus_output: Option<String>,
@@ -30,6 +30,7 @@ pub struct RetainedSharedTerminals {
     expanded: bool,
     busy: bool,
     error: Option<String>,
+    list_error: Option<String>,
     monitor: bool,
     read_only: bool,
     registry_revision: u64,
@@ -133,7 +134,7 @@ impl SharedTerminals {
             inline_limit: std::mem::take(&mut self.inline_limit),
             inline_selected: std::mem::take(&mut self.inline_selected),
             inline_initialized: std::mem::take(&mut self.inline_initialized),
-            show_history: std::mem::take(&mut self.show_history),
+            tab: std::mem::take(&mut self.tab),
             history_allowed: std::mem::take(&mut self.history_allowed),
             delete_confirmation: std::mem::take(&mut self.delete_confirmation),
             focus_output: std::mem::take(&mut self.focus_output),
@@ -147,6 +148,7 @@ impl SharedTerminals {
             expanded: std::mem::take(&mut self.expanded),
             busy: std::mem::take(&mut self.busy),
             error: std::mem::take(&mut self.error),
+            list_error: std::mem::take(&mut self.list_error),
             monitor: std::mem::take(&mut self.monitor),
             read_only: std::mem::take(&mut self.read_only),
             registry_revision: std::mem::take(&mut self.registry_revision),
@@ -183,7 +185,7 @@ impl SharedTerminals {
         view.inline_limit = saved.inline_limit;
         view.inline_selected = saved.inline_selected;
         view.inline_initialized = saved.inline_initialized;
-        view.show_history = saved.show_history;
+        view.tab = saved.tab;
         view.history_allowed = saved.history_allowed;
         view.delete_confirmation = saved.delete_confirmation;
         view.focus_output = saved.focus_output;
@@ -197,6 +199,7 @@ impl SharedTerminals {
         view.expanded = saved.expanded;
         view.busy = saved.busy;
         view.error = saved.error;
+        view.list_error = saved.list_error;
         view.monitor = saved.monitor;
         view.read_only = saved.read_only;
         view.registry_revision = saved.registry_revision;
