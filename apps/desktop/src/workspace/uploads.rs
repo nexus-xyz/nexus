@@ -18,6 +18,9 @@ use crate::attachments::Draft;
 use crate::palette::Palette;
 pub(super) use crate::services::put_back::{ahead, kept, restored};
 
+/// Under a message whose files did not go, back in its session's draft.
+const FILES_FAILED: &str = "The files did not send. The message is back in this draft.";
+
 /// How often the chips read the upload's progress while it runs.
 const POLL: Duration = Duration::from_millis(100);
 
@@ -122,13 +125,15 @@ impl Workspace {
         }
         let open = matches!(&self.view, View::Code(view) if view.id == up.view);
         if !open {
-            // Another view is open: a session message's text goes to the clipboard, so it is never lost. A new
-            // session's start keeps its own text (its Try again and Edit).
-            if !up.view.starts_with("draft-") && !up.text.trim().is_empty() {
-                cx.write_to_clipboard(ClipboardItem::new_string(up.text));
-                self.composer.edit(cx, |composer, _| {
-                    composer.note = Some("The files did not send; the message's text is on the clipboard.".into())
-                });
+            // Another view is open: a session message goes back to that session's own draft, so it is never lost and
+            // never lands in the open composer. A new session's start keeps its own text (its Try again and Edit).
+            if !up.view.starts_with("draft-") {
+                let note = if matches!(outcome, Outcome::Cancelled(_)) {
+                    CANCELLED
+                } else {
+                    FILES_FAILED
+                };
+                self.put_back_elsewhere(&up.view, up.text, kept(up.draft), note, window, cx);
             }
             return;
         }
@@ -157,8 +162,8 @@ impl Workspace {
     }
 
     /// A message the core did not take (`CodeEvent::Unsent`): its text and files go back to the composer of its open
-    /// session, ahead of what was typed since, with the reason under it. With another session open, the text goes to
-    /// the clipboard instead, so it is never lost. Files that failed in pieces were put back already (`upload_ended`).
+    /// session, ahead of what was typed since, with the reason under it. With another session open, they go back to that
+    /// session's own draft (`put_back_elsewhere`). Files that failed in pieces were put back already (`upload_ended`).
     pub(super) fn unsent(
         &mut self,
         thread_id: &str,
@@ -169,24 +174,20 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let error = in_words(error);
+        let open = matches!(&self.view, View::Code(view) if view.id == thread_id && view.pending.is_none());
         let upload = attachments.upload.as_ref().and_then(|run| run.outcome());
         if let Some(outcome) = upload
             && outcome != Outcome::Uploaded
         {
-            if !matches!(outcome, Outcome::Cancelled(_)) {
+            // `upload_ended` put the message back already. Its reason shows only in its own session.
+            if open && !matches!(outcome, Outcome::Cancelled(_)) {
                 self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
             }
             return;
         }
-        let open = matches!(&self.view, View::Code(view) if view.id == thread_id && view.pending.is_none());
         if !open {
-            if !text.trim().is_empty() {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-            }
-            self.composer.set_note(
-                Some(format!("{error} The message was not sent; its text is on the clipboard.").into()),
-                cx,
-            );
+            let note = format!("{error} The message was not sent; it is back in this draft.");
+            self.put_back_elsewhere(thread_id, text, kept(attachments), &note, window, cx);
             return;
         }
         self.draft = ahead(kept(attachments), std::mem::take(&mut self.draft));
@@ -200,6 +201,35 @@ impl Workspace {
         self.composer.edit(cx, |composer, _| {
             composer.note = Some(format!("{error} The message was not sent; it is back in the composer.").into())
         });
+    }
+
+    /// A message session `thread_id` did not take, while another place is open: back in that session's own draft,
+    /// with `note` under it there. Only with no draft store at all (no account yet) does it go ahead of the open
+    /// composer's text, as the last place where it is not lost. The clipboard is never written: it holds what the person copied.
+    fn put_back_elsewhere(
+        &mut self,
+        thread_id: &str,
+        text: String,
+        attachments: Draft,
+        note: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if text.trim().is_empty() && attachments.is_empty() {
+            return;
+        }
+        if self.return_to_session_draft(thread_id, text.clone(), attachments.clone(), note, window, cx) {
+            return;
+        }
+        self.draft = ahead(attachments, std::mem::take(&mut self.draft));
+        let typed = self.composer.text.read(cx).value().to_string();
+        if let Some(value) = restored(&text, &typed) {
+            self.composer
+                .text
+                .update(cx, |state, cx| state.set_value(value, window, cx));
+            self.composer.edit(cx, |composer, _| composer.empty = false);
+        }
+        self.composer.set_note(Some(note.to_string().into()), cx);
     }
 
     /// The sent message's files, over the composer, while they go up.
@@ -231,6 +261,10 @@ impl Workspace {
         )
     }
 }
+
+#[cfg(test)]
+#[path = "unsent_tests.rs"]
+mod unsent_tests;
 
 #[cfg(test)]
 mod tests {
