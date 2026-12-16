@@ -841,6 +841,9 @@ impl Workspace {
         let away = view.loaded && !view.list.is_following_tail();
         let foot = super::foot_fade::foot(&crate::frost::Look::now(&palette), self.ide_active());
         let unseen = view.scrollback.unseen();
+        // The prompt the visible part answers, once it scrolled up out of view (`code_scrollback.rs`).
+        let pinned = super::code_scrollback::pinned_prompt(view);
+        let column = self.column_width();
         div()
             .relative()
             .flex_1()
@@ -860,6 +863,14 @@ impl Workspace {
             )
             .child(transcript::top_fade(palette))
             .child(layer(foot, Layer::Over))
+            .when_some(pinned, |area, (ix, line)| {
+                let pin = super::code_scrollback::render_pinned(line, palette)
+                    .on_click(cx.listener(move |this, _, _, cx| this.move_code(|view| view.go_prompt(ix), cx)));
+                area.child(super::code_scrollback::pinned_row(
+                    motion::fade_in(pin, "code-pinned-in"),
+                    column,
+                ))
+            })
             .when(view.nav.loading_top(), |area| {
                 area.child(super::code_nav::loading_earlier(palette))
             })
@@ -1198,6 +1209,17 @@ impl Workspace {
             Some(Block::Notice(text)) if let Some(watch) = nexus_workbench::terminal::watch_notice(text) => {
                 column.pt(top).child(self.render_watched(ix, &watch, palette, cx))
             }
+            // The commands the agent left running, and a watched one that went silent: steps too, with their state now
+            // (`leftover_row.rs`).
+            Some(Block::Notice(text)) if let Some(left) = nexus_workbench::terminal::leftover_notice(text) => {
+                let open = view.open_leftovers.contains(left.key());
+                column.pt(top).child(super::leftover_row::left_running(
+                    self, ix, &left, open, palette, window, cx,
+                ))
+            }
+            Some(Block::Notice(text)) if let Some(silent) = nexus_workbench::terminal::silent_notice(text) => column
+                .pt(top)
+                .child(super::leftover_row::silent(self, ix, &silent, palette, window, cx)),
             // A project nobody trusted yet: the notice with its answer, Trust project or Keep off (`trust_notice_row.rs`).
             Some(Block::Notice(text)) if let Some(notice) = nexus_workbench::claude_trust::trust_notice(text) => {
                 column.pt(top).child(self.render_trust_notice(ix, &notice, palette, cx))

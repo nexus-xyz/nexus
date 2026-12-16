@@ -74,6 +74,7 @@ mod ide;
 mod kept_chats;
 pub(crate) mod key_bindings;
 mod launch_motion;
+mod leftover_row;
 mod live_chat;
 #[cfg(test)]
 mod local_mode_tests;
@@ -371,6 +372,7 @@ mod sidebar_history;
 mod sidebar_hold;
 mod sidebar_host;
 mod sidebar_machines;
+mod sidebar_plans;
 // The sidebar's session marks (`crates/nexus-desktop-composer/src/status_marks.rs`), at their old path.
 use nexus_desktop_composer::status_marks as sidebar_marks;
 mod sidebar_resize;
