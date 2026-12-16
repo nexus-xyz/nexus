@@ -616,6 +616,11 @@ pub struct CloudSetting {
     /// The machine provider, as Gateway names it.
     pub provider: String,
     pub size: String,
+    /// Its virtual CPUs and memory, as Gateway lists them (`vcpu`, `memoryGB`). None when Gateway does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vcpu: Option<u32>,
+    #[serde(default, rename = "memoryGB", skip_serializing_if = "Option::is_none")]
+    pub memory_gb: Option<u32>,
     /// The app's SSH key for the machine (`<app data>/cloud/<machine id>/id_ed25519`).
     pub key: PathBuf,
     /// The app's known_hosts for it, rewritten on every connect.
@@ -651,6 +656,23 @@ pub struct CloudSetting {
     /// When it was created (unix ms).
     #[serde(default)]
     pub created_at: i64,
+    /// The extra Claude accounts (`CloudClaudeAccount::id`) this device put on it. One that is no longer saved here is
+    /// removed from the machine on its next connect.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub claude_accounts: Vec<String>,
+}
+
+/// One more Claude account for cloud sessions, beside the one every machine gets. No secret: its setup token is in the
+/// keychain.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudClaudeAccount {
+    /// `c_<digits>`: a token account's id (`nexus_workbench::accounts::token_id`).
+    pub id: String,
+    /// The person's name for it.
+    pub label: String,
+    pub hint: String,
+    pub saved_at: i64,
 }
 
 /// `settings.json`'s `cloud`: when the Claude token was saved, and its hint.
@@ -665,6 +687,9 @@ pub struct CloudAccountSetting {
     /// this, a device with no token leaves the one another device wrote.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub claude_cleared: bool,
+    /// The Claude accounts a cloud session can fork onto or switch to, beside the one above.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub claude_accounts: Vec<CloudClaudeAccount>,
     /// The GitHub login the saved token belongs to, and when it was saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github_user: Option<String>,

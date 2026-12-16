@@ -10,6 +10,7 @@
 //! The cloud machines run only while this build owns the store ([`start`]): they write
 //! settings.json. While the Nexus app runs, it runs them, and they are listed here as it saved them.
 
+mod first_message;
 pub mod project_start;
 pub mod setup_line;
 pub mod waiting;
@@ -32,8 +33,8 @@ use nexus_remote::machine::{Sink, Status};
 use serde_json::{Value, json};
 
 pub use nexus_cloud::desktop::{
-    Cloud, CloudAccount, CloudEnv, CloudInfo, CloudPort, CloudProgress, CloudRepo, CloudState, CloudStep,
-    GITHUB_NOT_CONNECTED, Options,
+    Cloud, CloudAccount, CloudClaudeAccount, CloudEnv, CloudInfo, CloudPort, CloudProgress, CloudRepo, CloudState,
+    CloudStep, GITHUB_NOT_CONNECTED, Options,
 };
 
 use crate::code_run::NewSession;
