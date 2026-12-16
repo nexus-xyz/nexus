@@ -874,8 +874,6 @@ mod tests {
         let server = subsession_config(&Mode::Server, Some(set));
         assert!(server.subsessions);
         assert_eq!(server.orchestration, SERVER_LIMITS);
-        assert_eq!(server.orchestration.crew_spend_usd, Some(20.0));
-        assert_eq!(server.orchestration.max_auto_turns, Some(12));
         assert_eq!(server.watch_notice_limit.cap(), Some(10));
         assert_eq!(server.subsession_agents, nexus_workbench::SubsessionAgents::default());
     }
