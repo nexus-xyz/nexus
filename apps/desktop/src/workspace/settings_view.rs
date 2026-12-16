@@ -183,6 +183,26 @@ impl Workspace {
         self.set_row_status("theme", status, cx);
     }
 
+    /// Read the colour theme on the person's account, when account themes are on (`colour_theme::enabled`).
+    pub(super) fn load_colour_theme(&self) {
+        if nexus_desktop_ui::colour_theme::enabled()
+            && let Some(account) = self.account_gateway()
+        {
+            account.load_colour_theme();
+        }
+    }
+
+    /// Wear the account's colour theme. A failed read keeps what the windows wear now; Nexus's look at first.
+    pub(super) fn colour_theme_read(&mut self, answer: Result<serde_json::Value, String>, cx: &mut Context<Self>) {
+        let Ok(answer) = answer else {
+            return;
+        };
+        let theme = nexus_desktop_ui::colour_theme::from_account(&answer);
+        if nexus_desktop_ui::colour_theme::enabled() && nexus_desktop_ui::colour_theme::set_active(theme) {
+            cx.refresh_windows();
+        }
+    }
+
     /// Pick a Transparency preset (`transparency_tune::set_frost`).
     pub(super) fn set_transparency(&mut self, level: crate::frost::Transparency, cx: &mut Context<Self>) {
         self.set_frost(level.frost(), cx);

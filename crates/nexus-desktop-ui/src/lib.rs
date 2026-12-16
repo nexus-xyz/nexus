@@ -11,6 +11,8 @@ pub mod card_buttons;
 pub mod card_edge;
 pub mod chat_width;
 pub mod code_block;
+pub mod colour_theme;
+mod colour_theme_builtin;
 pub mod composer_marks;
 pub mod composer_parts;
 pub mod crew_route;
