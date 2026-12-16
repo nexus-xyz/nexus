@@ -1492,7 +1492,9 @@ impl Workbench {
             {
                 *text = format!("{seed}{text}");
             }
-            batch.begun = self.start(parent, say, batch.row, StartTurn::IdleResult, None).await?;
+            batch.begun = self
+                .start(parent, say, batch.row, StartTurn::IdleResult, 0, None)
+                .await?;
         }
         Ok(())
     }

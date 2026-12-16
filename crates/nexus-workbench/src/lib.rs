@@ -5029,11 +5029,7 @@ impl Workbench {
         if let Some(batch) = &batch {
             lead = format!("{}\n\n{lead}", batch.text);
         }
-        // A fork from an earlier point: its agent starts a new conversation, told first what was said up to there.
-        let said = match &record.seed {
-            Some(seed) if !record.native_started && !self.is_live(thread_id) => format!("{seed}{lead}{text}{context}"),
-            _ => format!("{lead}{text}{context}"),
-        };
+        let said = format!("{lead}{text}{context}");
         let say = if person && !queued {
             Say::Steer {
                 text: said,
@@ -5121,7 +5117,8 @@ impl Workbench {
         }
         start_timing::mark("checkpoint");
         // Boxed: `start` is a large future, and every caller up to a phone's request would carry it inline.
-        let started = Box::pin(self.start(record, say, user.seq, StartTurn::message(person), admitted_execution)).await;
+        let started =
+            Box::pin(self.start(record, say, user.seq, StartTurn::message(person), 0, admitted_execution)).await;
         if started.is_ok()
             && let Some(batch) = batch
         {
@@ -5316,7 +5313,8 @@ impl Workbench {
             if self.inner.update_restart.load(std::sync::atomic::Ordering::SeqCst) {
                 return Ok(false);
             }
-            if state.done || ((user || say.is_some()) && !state.can_send_input()) || !admit(&state) {
+            // The first turn of a launch still needs a log row if Stop wins before the process starts.
+            if state.done || (user && !state.can_send_input()) || (state.reaped && say.is_some()) || !admit(&state) {
                 return Ok(false);
             }
             if !person && seq.is_some() && state.steered_notices.holds() {
@@ -5448,15 +5446,15 @@ impl Workbench {
                 }
             }
         };
+        if let Some(seq) = parked
+            && let Err(error) = self.append_from(thread_id, live, WbEvent::QueueNoticeHold { seq, held: true })
+        {
+            eprintln!("nexus-workbench: {thread_id}: {error}");
+        }
         let started = first.then(|| self.append_from(thread_id, live, WbEvent::TurnStart { turn_id }));
         drop(turn_order);
         if notice_text.is_some() {
             self.arm_notice_expiry(thread_id, live);
-        }
-        if let Some(seq) = parked
-            && let Err(error) = self.append(thread_id, WbEvent::QueueNoticeHold { seq, held: true })
-        {
-            eprintln!("nexus-workbench: {thread_id}: {error}");
         }
         if cleared_halt {
             self.arm_live_result_resume(thread_id, live);
@@ -5799,6 +5797,7 @@ impl Workbench {
         first: Say,
         seq: i64,
         turn: StartTurn,
+        retry_unread: usize,
         admitted_execution: Option<&AdmittedExecution>,
     ) -> Result<bool> {
         let person = turn == StartTurn::Person;
@@ -5822,7 +5821,7 @@ impl Workbench {
             if begun.map_err(|error| self.not_taken(&thread_id, seq, error))? {
                 return Ok(true);
             }
-            if linked {
+            if linked && existing.state().can_send_input() {
                 return Err(linked::inbox::BUSY.into());
             }
             self.settle(&thread_id).await?;
@@ -5871,13 +5870,14 @@ impl Workbench {
         let sent = (record.native_started || record.fork_from.is_some()).then(|| first.clone());
         let mut first = first;
         if rewind == Some(Rewind::Replay) {
-            let seed = self.restart_rewound_conversation(&mut record, &events, seq)?;
-            if let (Some(seed), Say::User { text, .. } | Say::Steer { text, .. }) = (seed, &mut first) {
-                *text = format!("{seed}{text}");
-            }
+            self.restart_rewound_conversation(&mut record, &events, seq)?;
             rewind = None;
         }
         let resumed = record.native_started;
+        // A fresh conversation may need the transcript from an earlier fork, rewind, or failed resume.
+        if !resumed && let (Some(seed), Say::User { text, .. } | Say::Steer { text, .. }) = (&record.seed, &mut first) {
+            *text = format!("{seed}{text}");
+        }
         // A fork's first start goes on from the source's conversation, as a new one.
         let fork = record.fork_from.as_deref().filter(|_| !resumed);
         if let (Some(Rewind::Tell), Say::User { text, .. } | Say::Steer { text, .. }) = (&rewind, &mut first) {
@@ -6131,7 +6131,7 @@ impl Workbench {
             if begun.map_err(|error| self.not_taken(&thread_id, seq, error))? {
                 return Ok(true);
             }
-            if turn == StartTurn::Linked {
+            if turn == StartTurn::Linked && existing.state().can_send_input() {
                 return Err(linked::inbox::BUSY.into());
             }
             self.settle(&thread_id).await?;
@@ -6171,8 +6171,8 @@ impl Workbench {
                     state.stop.is_some(),
                 )
             };
-            // The person's messages queued behind the first: the agent never got them.
-            let unread = steered + turns.iter().skip(1).filter(|(_, person)| *person).count();
+            // The agent never got the queued messages or an unread prompt carried over from a failed resume.
+            let unread = retry_unread + steered + turns.iter().skip(1).filter(|(_, person)| *person).count();
             let written = (|| {
                 if let Some((turn_id, _)) = turns.into_iter().next() {
                     this.append(
@@ -7178,25 +7178,31 @@ impl Workbench {
                 interrupted,
                 context_window,
             } => {
-                {
-                    let state = live.state();
+                // A result can complete an automatic turn whose stream never opened one.
+                self.open_automatic_turn(thread_id, live, steered_notices::TurnCause::Own)?;
+                let turn_order = live.turn_order();
+                let (held, automatic) = {
+                    let mut state = live.state();
+                    if state.done || !state.has_open_turn() {
+                        return Ok(());
+                    }
                     if let (Some(run), Some(id)) = (&state.subscription_usage, state.connection.native_id.as_deref()) {
                         run.turn_ended(id, state.connection.model.as_deref(), now_ms());
                     }
-                }
+                    // What the tasks did since their last row goes in the log before the turn ends.
+                    let automatic = state.turns.front().is_some_and(|turn| !turn.person);
+                    (state.book.due(None), automatic)
+                };
                 let error = self.signed_out_error(thread_id, error);
-                // What the tasks did since their last row is in the log before the turn ends (in `recorded`).
-                let held = live.state().book.due(None);
-                // A result can complete an automatic turn whose stream never opened one.
-                self.open_automatic_turn(thread_id, live, steered_notices::TurnCause::Own)?;
-                let automatic = live.state().turns.front().is_some_and(|turn| !turn.person);
                 // A late success cannot complete a turn forbidden by a halt or spend trip.
                 let interrupted = interrupted
                     || (automatic && (self.message_refusal(thread_id).is_some() || self.tripped(thread_id)));
                 let mut cleared_halt = false;
-                let turn_order = live.turn_order();
                 let (turn, interrupted, turn_cost, total, next, first, written, expired, cursor, unwritten, parked) = {
                     let mut state = live.state();
+                    let Some(turn) = state.turns.pop_front() else {
+                        return Ok(());
+                    };
                     let unwritten = state.unwritten.take();
                     let turn_cost = match total_cost_usd {
                         Some(process_total) => (process_total - state.confirmed).max(0.0),
@@ -7204,14 +7210,15 @@ impl Workbench {
                     };
                     state.confirmed += turn_cost;
                     state.estimate = 0.0;
-                    let turn = state.turns.pop_front();
-                    if let (Some(turn), Some(deferred)) = (&turn, &state.interrupt_after_release)
-                        && deferred.turn_id == turn.id
+                    if state
+                        .interrupt_after_release
+                        .as_ref()
+                        .is_some_and(|deferred| deferred.turn_id == turn.id)
                     {
                         state.interrupt_after_release = None;
                     }
                     state.settling_turn = true;
-                    let interrupted = interrupted || turn.as_ref().is_some_and(|turn| turn.stopping);
+                    let interrupted = interrupted || turn.stopping;
                     if interrupted && state.stop.is_some() {
                         state.cut_short = true;
                     }
@@ -7294,9 +7301,7 @@ impl Workbench {
                         parked,
                     )
                 };
-                if let Some(turn) = &turn {
-                    self.decline_unanswered_steers(thread_id, live, &turn.id);
-                }
+                self.decline_unanswered_steers(thread_id, live, &turn.id);
                 if cleared_halt {
                     self.arm_live_result_resume(thread_id, live);
                 }
@@ -7313,7 +7318,7 @@ impl Workbench {
                 // a refused call says so again in the next turn, so a later failure is not read as this limit.
                 let refused = live.state().refused.take();
                 // The message whose turn this was: a result message's turn that ended complete confirms it.
-                let row = turn.as_ref().and_then(|turn| turn.seq);
+                let row = turn.seq;
                 // Recorded apart from the send below: a failed log write must not leave the next message at the front
                 // of the line, unsent, holding every later one back.
                 let recorded = (|| -> Result<_> {
@@ -7340,19 +7345,16 @@ impl Workbench {
                     for seq in parked {
                         self.append_from(thread_id, live, WbEvent::QueueNoticeHold { seq, held: true })?;
                     }
-                    self.record_watch_turn(thread_id, live, turn.as_ref())?;
+                    self.record_watch_turn(thread_id, live, Some(&turn))?;
                     self.end_main_replies(live);
                     let ended = self.append_from(
                         thread_id,
                         live,
                         WbEvent::TurnEnd {
-                            turn_id: turn
-                                .as_ref()
-                                .map(|t| t.id.clone())
-                                .unwrap_or_else(|| format!("turn_{}", short_id())),
+                            turn_id: turn.id,
                             status,
                             cost_usd: Some(turn_cost),
-                            duration_ms: turn.map(|t| t.started.elapsed().as_millis() as u64).unwrap_or(0),
+                            duration_ms: turn.started.elapsed().as_millis() as u64,
                             error,
                             cursor,
                         },
@@ -7719,21 +7721,28 @@ impl Workbench {
         let failed_result = live
             .idle_result_seq
             .filter(|seq| crashed && spawned && turns.iter().any(|turn| turn.seq == Some(*seq)));
-        let mut reseeded = None;
+        let mut reseeded = false;
         // A turn can be in the log while its input waits for a checkpoint. End it below and count its unread input.
         let sent_turn = spawned && had_turn && turns.first().is_some_and(|turn| turn.phase != TurnPhase::Waiting);
         let mid_turn = sent_turn || (spawned && cut_short);
         // The person's messages sent behind the turn under way: they show in the session but the agent never answered
         // them. Only the person's wait there: another session's wait in the inbox, which keeps them for the next run.
         // A run that never spawned may hold another session's turn first: that message is not the person's to resend.
-        let resent_seq = resend.as_ref().map(resume_recovery::Resend::seq);
-        let unanswered = lined.into_iter().filter(|&seq| Some(seq) != resent_seq).count()
-            + turns
+        let unread = lined.into_iter().chain(
+            turns
                 .iter()
                 .skip(usize::from(sent_turn))
                 // A refused steer's reserved turn has no sequence; `steering` already counts its message.
-                .filter(|turn| turn.person && turn.seq.is_some_and(|seq| Some(seq) != resent_seq))
-                .count();
+                .filter_map(|turn| turn.seq.filter(|_| turn.person)),
+        );
+        let resent_seq = resend.as_ref().map(resume_recovery::Resend::seq);
+        let (retry_unread, unanswered) = unread.fold((0, 0), |(retry, unread), seq| {
+            if Some(seq) == resent_seq {
+                (retry + 1, unread)
+            } else {
+                (retry, unread + 1)
+            }
+        });
         let tail = (!stderr.is_empty()).then(|| {
             stderr
                 .lines()
@@ -7842,17 +7851,21 @@ impl Workbench {
             })?;
             self.mark_mode(thread_id, mode_was, &summary)?;
             if let Some(resend) = &resend {
-                reseeded = Some(self.restart_unresumed(thread_id, resend.seq())?);
+                self.restart_unresumed(thread_id, resend.seq())?;
+                reseeded = true;
             }
             Ok(())
         })();
         if let Err(error) = result {
             eprintln!("nexus-workbench: {thread_id}: {error}");
+            if !reseeded && let Err(error) = self.unread(thread_id, retry_unread, "The agent stopped before it read") {
+                eprintln!("nexus-workbench: {thread_id}: {error}");
+            }
         }
         self.keep_transcript(thread_id, live);
-        let retry_result = reseeded
+        let retry_result = resend
             .as_ref()
-            .and(resend.as_ref())
+            .filter(|_| reseeded)
             .filter(|resend| resend.is_idle_result())
             .map(|resend| resend.seq());
         // Read agy's last rows before the next run can resume this conversation.
@@ -7894,8 +7907,8 @@ impl Workbench {
                 .await;
         }
         // Only once the conversation started again: a write that failed leaves the session as it was.
-        if let (Some(resend), Some(seed)) = (resend, reseeded) {
-            self.resend_unresumed(thread_id.to_string(), resend, seed).await;
+        if let Some(resend) = resend.filter(|_| reseeded) {
+            self.resend_unresumed(thread_id.to_string(), resend, retry_unread).await;
         }
     }
 

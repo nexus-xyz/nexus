@@ -8,13 +8,13 @@ use crate::driver::{Out, Protocol, Say};
 use crate::event::{ThreadStatus, ThreadSummary, TurnStatus, Usage};
 use crate::store::{Store, ThreadRecord};
 use crate::test_live::test_live;
-use crate::{Config, Emit, Host, Launch, LaunchRequest, ProcessEnd};
+use crate::{Config, Emit, Host, Launch, LaunchRequest, ProcessEnd, StartTurn, StopReason};
 
 struct Quiet;
 
 impl Host for Quiet {
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, Result<Launch>> {
-        Box::pin(async { panic!("the test supplies its own run") })
+        Box::pin(async { Err("test host refused a fresh launch".into()) })
     }
 
     fn ended(&self, _: String, _: ProcessEnd) -> BoxFuture<'static, bool> {
@@ -42,8 +42,7 @@ impl Protocol for Quiet {
     }
 }
 
-#[tokio::test]
-async fn a_reaped_run_drains_its_result_without_opening_the_queued_turn() {
+fn fixture() -> (Workbench, Arc<Live>) {
     let store = Store::in_memory().expect("store");
     let project = store.add_project(&std::env::temp_dir(), 1).expect("project");
     let summary: ThreadSummary = serde_json::from_value(json!({
@@ -71,18 +70,41 @@ async fn a_reaped_run_drains_its_result_without_opening_the_queued_turn() {
     };
     let workbench = Workbench::new(store, Arc::new(Quiet), config).expect("workbench");
     let (live, _input) = test_live(Quiet);
-    {
-        let mut state = live.state();
-        state.initialized = true;
-        state.spawned = true;
-        assert!(!state.has_open_turn());
-    }
     workbench
         .inner
         .live
         .lock()
         .expect("live registry")
         .insert("t".into(), live.clone());
+    (workbench, live)
+}
+
+fn user_input(text: &str) -> Say {
+    Say::User {
+        text: text.into(),
+        images: vec![],
+    }
+}
+
+fn result() -> Out {
+    Out::Result {
+        total_cost_usd: Some(0.01),
+        duration_ms: 1,
+        error: None,
+        interrupted: false,
+        context_window: None,
+    }
+}
+
+#[tokio::test]
+async fn a_reaped_run_drains_its_result_without_opening_the_queued_turn() {
+    let (workbench, live) = fixture();
+    {
+        let mut state = live.state();
+        state.initialized = true;
+        state.spawned = true;
+        assert!(!state.has_open_turn());
+    }
     workbench.begin_turn("t", &live, false, None, true).expect("start turn");
     assert!(live.state().has_open_turn());
     workbench.queue("t", "queued message").await.expect("queue message");
@@ -97,35 +119,11 @@ async fn a_reaped_run_drains_its_result_without_opening_the_queued_turn() {
     live.mark_reaped();
     assert!(
         !workbench
-            .begin_turn(
-                "t",
-                &live,
-                true,
-                Some((
-                    Say::User {
-                        text: "late".into(),
-                        images: vec![]
-                    },
-                    seq
-                )),
-                true
-            )
+            .begin_turn("t", &live, true, Some((user_input("late"), seq)), true)
             .expect("check admission")
     );
     assert!(workbench.steer_notice("t", "late notice").is_err());
-    workbench
-        .handle(
-            "t",
-            &live,
-            Out::Result {
-                total_cost_usd: Some(0.01),
-                duration_ms: 1,
-                error: None,
-                interrupted: false,
-                context_window: None,
-            },
-        )
-        .expect("drain result");
+    workbench.handle("t", &live, result()).expect("drain result");
     {
         let mut state = live.state();
         assert_eq!(state.turns.len(), 1);
@@ -166,4 +164,80 @@ async fn a_reaped_run_drains_its_result_without_opening_the_queued_turn() {
         workbench.record("t").expect("session").summary.status,
         ThreadStatus::Idle
     );
+}
+
+#[tokio::test]
+async fn stopping_before_the_launch_opens_a_turn_keeps_the_prompt_unread() {
+    let (workbench, live) = fixture();
+    workbench.stop_live(&live, StopReason::Stop, None);
+    assert!(
+        workbench
+            .begin_turn("t", &live, false, Some((user_input("first"), 1)), true)
+            .expect("record the launch turn")
+    );
+    workbench.finish("t", &live, (0, None), Instant::now()).await;
+    let events = workbench.events("t", 0).expect("events");
+    assert!(
+        matches!(
+            &events[..],
+            [
+                crate::event::StoredEvent { event: WbEvent::TurnStart { turn_id: start }, .. },
+                crate::event::StoredEvent { event: WbEvent::TurnEnd { turn_id: end, status: TurnStatus::Interrupted, .. }, .. },
+                crate::event::StoredEvent { event: WbEvent::Notice { text }, .. }
+            ] if start == end && text == "The agent stopped before it read your last message. Send it again to continue."
+        ),
+        "{events:#?}"
+    );
+}
+
+#[tokio::test]
+async fn a_result_during_cleanup_does_not_close_a_turn_again() {
+    let (workbench, live) = fixture();
+    // Cleanup has taken the last turn and still owns the registered run while it writes the final events.
+    live.state().done = true;
+    workbench.handle("t", &live, result()).expect("late result");
+    assert!(workbench.events("t", 0).expect("events").is_empty());
+}
+
+#[tokio::test]
+async fn a_linked_message_waits_for_a_retiring_run_and_attempts_a_fresh_launch() {
+    let (workbench, live) = fixture();
+    live.mark_reaped();
+    let record = workbench.record("t").expect("session");
+    let retiring = workbench.clone();
+    let finished = tokio::spawn(async move { retiring.finish("t", &live, (0, None), Instant::now()).await });
+    let started = workbench
+        .start(record, user_input("linked message"), 1, StartTurn::Linked, 0, None)
+        .await
+        .expect("wait for the reaped run");
+    finished.await.expect("cleanup");
+    assert!(!started, "the test host refused the fresh launch");
+    let events = workbench.events("t", 0).expect("events");
+    assert!(
+        events.iter().any(|event| matches!(
+            &event.event,
+            WbEvent::Error { text, .. } if text == "test host refused a fresh launch"
+        )),
+        "{events:#?}"
+    );
+}
+
+#[tokio::test]
+async fn a_retry_that_cannot_launch_reports_the_original_prompt_unread() {
+    let (workbench, live) = fixture();
+    workbench.finish("t", &live, (0, None), Instant::now()).await;
+    let retry = crate::resume_recovery::Resend::keep(
+        crate::event::SessionAgent::Claude,
+        true,
+        Some(user_input("the unread prompt")),
+        1,
+        StartTurn::Person,
+    )
+    .expect("retry");
+    workbench.resend_unresumed("t".into(), retry, 1).await;
+    let events = workbench.events("t", 0).expect("events");
+    assert!(events.iter().any(|event| matches!(
+        &event.event,
+        WbEvent::Notice { text } if text == "The agent could not start, so it did not read your last message. Send it again to continue."
+    )), "{events:#?}");
 }
