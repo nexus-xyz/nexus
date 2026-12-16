@@ -1379,7 +1379,7 @@ impl Workspace {
             cx,
             async move {
                 let machines = crate::machines::get();
-                crate::cloud::end_session(&machines, &cloud, &id, force).await
+                crate::cloud::end_session(&machines, &cloud, &id, end, force).await
             },
             move |this, ended, window, cx| match ended {
                 Ok(crate::cloud::Ended::Gone) => {
