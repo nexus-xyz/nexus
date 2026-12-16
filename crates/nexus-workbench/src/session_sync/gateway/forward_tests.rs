@@ -24,6 +24,8 @@ struct Stand {
     calls: Mutex<Vec<String>>,
     /// Each `PUT /v1/threads/{id}/keys` fails while set.
     put_fails: AtomicBool,
+    /// Each `GET /v1/devices/{id}/keys` fails while set.
+    list_fails: AtomicBool,
 }
 
 fn query<'a>(request: &'a Request<Incoming>, name: &str) -> Option<&'a str> {
@@ -49,6 +51,9 @@ impl Stand {
             }
             ("GET", ["v1", "devices"]) => (200, self.devices.lock().expect("devices").clone()),
             ("GET", ["v1", "orgs", "settings"]) => (200, json!({ "sessionContent": "user" })),
+            ("GET", ["v1", "devices", _, "keys"]) if self.list_fails.load(Ordering::SeqCst) => {
+                (503, json!({ "code": "unavailable" }))
+            }
             ("GET", ["v1", "devices", id, "keys"]) => {
                 let mut keys: Vec<Value> = self
                     .copies
@@ -467,6 +472,17 @@ async fn an_approval_carries_the_laptops_own_keys_in_order_then_forwarded_ones()
                 .contains("dev_phone")
         );
     }
+
+    // Forwarding fails: the approval still carries its own keys.
+    f.stand.list_fails.store(true, Ordering::SeqCst);
+    let sealed = f.backend.approval_keys(&device, &order).await.expect("approval");
+    let threads: Vec<&str> = sealed
+        .keys
+        .iter()
+        .map(|copy| copy["threadId"].as_str().expect("id"))
+        .collect();
+    assert_eq!(threads, [own[1].as_str(), own[0].as_str()]);
+    f.stand.list_fails.store(false, Ordering::SeqCst);
 
     // Forwarding off: only its own keys.
     f.backend.set_forwarding(false);
