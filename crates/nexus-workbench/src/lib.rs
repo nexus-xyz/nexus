@@ -894,8 +894,9 @@ struct Turn {
     editing: bool,
     /// The person's message that asked for this turn: its `User` event's number. None for a turn the agent started.
     seq: Option<i64>,
-    /// Its message is the person's, not a linked session's (`WbEvent::User::from`): a notice that it went unread is
-    /// for them.
+    /// The original input belongs to the person. A later steer cannot change who owns it.
+    person_input: bool,
+    /// The turn serves the person, including after one of their steers joins it.
     person: bool,
     /// Reserved for Nexus's notice whose steer the agent refused (`Out::TurnQueued`): when it begins,
     /// a halt or a spend trip interrupts it at once (`Workbench::notice_turn_begun`).
@@ -5063,7 +5064,8 @@ impl Workbench {
             inbox_ids,
         };
         // Inbox messages become delivered with the row that carries them, or stay pending (`linked::inbox`).
-        let user = if matches!(&user, WbEvent::User { inbox_ids, .. } if !inbox_ids.is_empty()) {
+        let inbox_delivery = matches!(&user, WbEvent::User { inbox_ids, .. } if !inbox_ids.is_empty());
+        let user = if inbox_delivery {
             self.log_inbox_delivery(thread_id, user)?
         } else {
             self.append(thread_id, user)?
@@ -5118,13 +5120,15 @@ impl Workbench {
         start_timing::mark("checkpoint");
         // Boxed: `start` is a large future, and every caller up to a phone's request would carry it inline.
         let started =
-            Box::pin(self.start(record, say, user.seq, StartTurn::message(person), 0, admitted_execution)).await;
-        if started.is_ok()
-            && let Some(batch) = batch
-        {
+            Box::pin(self.start(record, say, user.seq, StartTurn::message(person), 0, admitted_execution)).await?;
+        if inbox_delivery && !started {
+            // The inbox pump puts the carrier back if no run took its turn.
+            return Err(linked::inbox::BUSY.into());
+        }
+        if let Some(batch) = batch {
             batch.keep();
         }
-        started.map(|_| Some(user.seq))
+        Ok(Some(user.seq))
     }
 
     /// Waits until the session's agent, if it is stopping or ending, has left: a message must reach a fresh agent,
@@ -5422,6 +5426,7 @@ impl Workbench {
                         held,
                         editing: false,
                         seq,
+                        person_input: person,
                         person,
                         notice,
                         watch_turn,
@@ -6163,7 +6168,8 @@ impl Workbench {
                 let _turn_order = live.turn_order();
                 let mut state = live.state();
                 state.done = true;
-                let turns: Vec<(String, bool)> = state.turns.drain(..).map(|turn| (turn.id, turn.person)).collect();
+                let turns: Vec<(String, bool)> =
+                    state.turns.drain(..).map(|turn| (turn.id, turn.person_input)).collect();
                 (
                     turns,
                     unanswered_changes(&mut state.changes),
@@ -7733,12 +7739,13 @@ impl Workbench {
                 .iter()
                 .skip(usize::from(sent_turn))
                 // A refused steer's reserved turn has no sequence; `steering` already counts its message.
-                .filter_map(|turn| turn.seq.filter(|_| turn.person)),
+                .filter_map(|turn| turn.seq.filter(|_| turn.person_input)),
         );
         let resent_seq = resend.as_ref().map(resume_recovery::Resend::seq);
         // A resume that exits before initialization can lose the prompt after it left the input queue.
-        let retry_unread =
-            usize::from(resent_seq.is_some_and(|seq| turns.iter().any(|turn| turn.person && turn.seq == Some(seq))));
+        let retry_unread = usize::from(
+            resent_seq.is_some_and(|seq| turns.iter().any(|turn| turn.person_input && turn.seq == Some(seq))),
+        );
         let unanswered = unread.filter(|&seq| Some(seq) != resent_seq).count();
         let tail = (!stderr.is_empty()).then(|| {
             stderr
@@ -7769,13 +7776,13 @@ impl Workbench {
                     },
                 )?;
             }
-            if let Some(turn) = turns.into_iter().next().filter(|_| had_turn) {
-                self.record_watch_turn(thread_id, live, Some(&turn))?;
+            if let Some(turn) = turns.first().filter(|_| had_turn) {
+                self.record_watch_turn(thread_id, live, Some(turn))?;
                 self.append_from(
                     thread_id,
                     live,
                     WbEvent::TurnEnd {
-                        turn_id: turn.id,
+                        turn_id: turn.id.clone(),
                         // A resume that goes on from Nexus's copy did not fail: its message is sent again below.
                         status: if crashed && resend.is_none() {
                             TurnStatus::Error
@@ -7788,6 +7795,13 @@ impl Workbench {
                         cursor,
                     },
                 )?;
+            }
+            for seq in turns
+                .iter()
+                .skip(usize::from(sent_turn))
+                .filter_map(|turn| turn.seq.filter(|seq| !turn.person_input && Some(*seq) != resent_seq))
+            {
+                self.restore_inbox_prompt(thread_id, seq)?;
             }
             self.unread(thread_id, unanswered, "The agent stopped before it read")?;
             // A resume that goes on from Nexus's copy says so instead (`restart_unresumed`).
@@ -8001,8 +8015,13 @@ impl Workbench {
         let live = self
             .live(thread_id)
             .ok_or("The agent is no longer running; send a message to resume it.")?;
-        let Some(Asked { input, .. }) = live.state().pending.remove(request_id) else {
-            return Err("That request was already answered, or the agent withdrew it.".into());
+        let no_request = "That request was already answered, or the agent withdrew it.";
+        let input = {
+            let state = live.state();
+            if !state.can_send_input() {
+                return Err("The agent is no longer running; send a message to resume it.".into());
+            }
+            state.pending.get(request_id).ok_or(no_request)?.input.clone()
         };
         if decision != Decision::AllowSession {
             remember = None;
@@ -8038,7 +8057,11 @@ impl Workbench {
                 remember: remember.clone(),
             },
         };
-        let (n, outs) = live.tell_if(say, |_, _| true).unwrap_or_default();
+        let (n, outs) = live
+            .tell_if(say, |state, _| {
+                state.can_send_input() && state.pending.remove(request_id).is_some()
+            })
+            .ok_or(no_request)?;
         self.outs(thread_id, &live, outs)?;
         // "Allow everything for this session" and its kind switch the mode: the session shows the one now in force,
         // unless a line sent after this answer switched it again (a private formal model M1).
@@ -8334,7 +8357,7 @@ impl Workbench {
         let (asked, answer) = oneshot::channel();
         let title = {
             let mut state = live.state();
-            if state.done || !state.spawned {
+            if state.reaped || state.done || !state.spawned {
                 return Err(not_running());
             }
             // Its input is closing: a line said now would never reach it.
@@ -8396,8 +8419,12 @@ impl Workbench {
                 task_id: task.into(),
             },
         };
+        let Some((_, outs)) = live.tell_if(say, |state, _| state.can_send_input()) else {
+            live.state().task_asks.remove(&request);
+            return Err(not_running());
+        };
         // A refusal the protocol makes itself (a Codex child between its turns) comes back at once.
-        for out in live.tell(say) {
+        for out in outs {
             if let Out::Answered {
                 request_id,
                 result: Err(error),
@@ -8890,7 +8917,7 @@ impl Workbench {
         let request = live.next_request();
         // Stored with its line's number before the line goes out: the agent's answer can come back at once.
         let told = live.tell_if(say(request.clone()), |state, n| {
-            let ready = !state.done && state.stop.is_none();
+            let ready = state.can_send_input();
             if ready {
                 state.changes.insert(request, (n, change));
             } else if matches!(change, Change::Mode(_)) {

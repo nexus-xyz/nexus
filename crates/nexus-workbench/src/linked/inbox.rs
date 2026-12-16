@@ -9,6 +9,7 @@
 //! One rule keeps it exactly once: a message becomes `delivered` in the same transaction that logs the `User` row
 //! carrying it (`WbEvent::User::inbox_ids`). Every change is logged in the recipient's log as it is made
 //! (`WbEvent::InboxSent`, `InboxEdited`, `InboxState`), so its transcript shows each message and how far it got.
+//! If the run stops before it sends the carrier to the agent, the messages return to `pending`.
 //!
 //! An item's ids ([`InboxId`]) are the table's own: no person queue control, which takes an event's seq, can reach it.
 
@@ -23,7 +24,7 @@ use serde::Serialize;
 
 use super::{Halt, OrchCode, OrchError, refuse};
 use crate::event::{InboxRelation, InboxStatus, Sender, SessionAgent, StoredEvent, ThreadStatus, WbEvent};
-use crate::store::{InboxNote, InboxRow, NewInbox, ThreadRecord};
+use crate::store::{InboxNote, InboxRow, NewInbox, Store, ThreadRecord};
 use crate::{SendContext, Workbench, now_ms};
 
 /// How long a message waits before it expires: 24 hours.
@@ -416,14 +417,30 @@ impl Workbench {
     }
 
     /// A delivery no turn took: its messages wait again, and the row that carried them reads as not sent.
-    pub(crate) fn undeliver(&self, thread_id: &str, ids: &[i64]) -> crate::Result<()> {
+    fn undeliver(&self, thread_id: &str, ids: &[i64]) -> crate::Result<()> {
+        self.restore_deliveries(thread_id, |store| {
+            ids.iter().filter_map(|&id| store.inbox_row(id).transpose()).collect()
+        })
+    }
+
+    /// Restores an inbox batch whose turn ended before it could send its opening prompt.
+    pub(crate) fn restore_inbox_prompt(&self, thread_id: &str, seq: i64) -> crate::Result<()> {
+        self.restore_deliveries(thread_id, |store| store.inbox_delivered_by(thread_id, seq))
+    }
+
+    fn restore_deliveries(
+        &self,
+        thread_id: &str,
+        rows: impl FnOnce(&Store) -> crate::Result<Vec<InboxRow>>,
+    ) -> crate::Result<()> {
         self.append_atomic(|store| {
             let at = now_ms();
             let mut events = Vec::new();
             let mut carried = None;
-            for &id in ids {
-                let Some(row) = store.inbox_row(id)? else { continue };
-                if row.state != InboxStatus::Delivered
+            for row in rows(store)? {
+                let id = row.id;
+                if row.thread_id != thread_id
+                    || row.state != InboxStatus::Delivered
                     || !store.inbox_set_state(id, InboxStatus::Delivered, InboxStatus::Pending, None, None)?
                 {
                     continue;

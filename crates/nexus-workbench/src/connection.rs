@@ -189,24 +189,27 @@ impl Workbench {
         let (tx, rx) = oneshot::channel();
         {
             let mut state = live.state();
-            if !state.initialized || state.done || state.stop.is_some() {
+            if !state.initialized || !state.can_send_input() {
                 return Err("The agent is not running.".into());
             }
             state.task_asks.insert(request.clone(), tx);
         }
+        let Some((_, outs)) = live.tell_if(
+            Say::Inspect {
+                request: request.clone(),
+                field,
+                cursor,
+            },
+            |state, _| state.can_send_input(),
+        ) else {
+            live.state().task_asks.remove(&request);
+            return Err("The agent is not running.".into());
+        };
         let _pending = PendingInspection {
             live,
             request: request.clone(),
         };
-        self.outs(
-            thread_id,
-            live,
-            live.tell(Say::Inspect {
-                request: request.clone(),
-                field,
-                cursor,
-            }),
-        )?;
+        self.outs(thread_id, live, outs)?;
         match tokio::time::timeout(INSPECT_WAIT, rx).await {
             Ok(Ok(answer)) => answer,
             _ => {
@@ -312,10 +315,7 @@ impl Workbench {
             }
             state.connection.clone()
         };
-        if !self.live(thread_id).is_some_and(|current| Arc::ptr_eq(&current, &live)) || {
-            let state = live.state();
-            state.stop.is_some() || state.done
-        } {
+        if !self.live(thread_id).is_some_and(|current| Arc::ptr_eq(&current, &live)) || !live.state().can_send_input() {
             return Err("The agent process changed. Refresh its connection details.".into());
         }
         self.publish_connection(thread_id, &live)?;
