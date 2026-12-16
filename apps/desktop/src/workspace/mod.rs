@@ -297,6 +297,7 @@ use crate::ui::row_exit;
 mod browser_origin_tests;
 mod first_connection;
 mod handoff_card;
+mod held_send;
 mod pull_rollup;
 mod runs;
 mod search;
@@ -2122,6 +2123,8 @@ impl Workspace {
             return;
         }
         self.update_code_blocker();
+        // Signed in: a send held for it goes (`held_send.rs`).
+        self.held_send_check(cx);
         self.sync_tray(cx);
         cx.notify();
     }
