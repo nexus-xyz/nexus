@@ -7736,13 +7736,10 @@ impl Workbench {
                 .filter_map(|turn| turn.seq.filter(|_| turn.person)),
         );
         let resent_seq = resend.as_ref().map(resume_recovery::Resend::seq);
-        let (retry_unread, unanswered) = unread.fold((0, 0), |(retry, unread), seq| {
-            if Some(seq) == resent_seq {
-                (retry + 1, unread)
-            } else {
-                (retry, unread + 1)
-            }
-        });
+        // A resume that exits before initialization can lose the prompt after it left the input queue.
+        let retry_unread =
+            usize::from(resent_seq.is_some_and(|seq| turns.iter().any(|turn| turn.person && turn.seq == Some(seq))));
+        let unanswered = unread.filter(|&seq| Some(seq) != resent_seq).count();
         let tail = (!stderr.is_empty()).then(|| {
             stderr
                 .lines()

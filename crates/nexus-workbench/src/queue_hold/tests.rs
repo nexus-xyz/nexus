@@ -33,8 +33,9 @@ impl Protocol for Quiet {
         vec![]
     }
 
-    fn say(&mut self, _: Say) -> Vec<Out> {
-        panic!("the test never sends input")
+    fn say(&mut self, say: Say) -> Vec<Out> {
+        assert!(matches!(say, Say::User { .. }));
+        vec![]
     }
 
     fn read(&mut self, _: &str) -> Vec<Out> {
@@ -225,16 +226,34 @@ async fn a_linked_message_waits_for_a_retiring_run_and_attempts_a_fresh_launch()
 #[tokio::test]
 async fn a_retry_that_cannot_launch_reports_the_original_prompt_unread() {
     let (workbench, live) = fixture();
-    workbench.finish("t", &live, (0, None), Instant::now()).await;
-    let retry = crate::resume_recovery::Resend::keep(
+    let say = user_input("the unread prompt");
+    live.state().resend = crate::resume_recovery::Resend::keep(
         crate::event::SessionAgent::Claude,
         true,
-        Some(user_input("the unread prompt")),
+        Some(say.clone()),
         1,
         StartTurn::Person,
-    )
-    .expect("retry");
-    workbench.resend_unresumed("t".into(), retry, 1).await;
+    );
+    assert!(
+        workbench
+            .begin_turn("t", &live, false, Some((say, 1)), true)
+            .expect("begin resume")
+    );
+    {
+        let mut state = live.state();
+        assert!(
+            state
+                .turns
+                .front()
+                .is_some_and(|turn| turn.phase == crate::TurnPhase::Active)
+        );
+        assert!(state.unsent.is_empty());
+        state.spawned = true;
+    }
+    live.mark_reaped();
+
+    // The failed resume consumed the line but exited before initialization.
+    workbench.finish("t", &live, (1, None), Instant::now()).await;
     let events = workbench.events("t", 0).expect("events");
     assert!(events.iter().any(|event| matches!(
         &event.event,
