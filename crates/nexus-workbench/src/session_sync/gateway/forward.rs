@@ -18,8 +18,8 @@ const MAX_KEY_PAGES: usize = 40;
 pub(super) struct Held {
     epoch: u64,
     locked: Vec<u8>,
-    /// When Gateway stored it.
-    at: String,
+    /// When Gateway stored it, if it said.
+    at: Option<String>,
     sender: String,
 }
 
@@ -50,9 +50,9 @@ fn vouched(trusted: &Trusted, revoked: &HashSet<String>, id: &str) -> bool {
     !revoked.contains(id) && trusted.holders.iter().any(|holder| holder.id == id)
 }
 
-/// The newest copy's time, for newest-first order.
-fn newest(copies: &[Held]) -> &str {
-    copies.iter().map(|copy| copy.at.as_str()).max().unwrap_or_default()
+/// The newest copy's time, for newest-first order. A thread with no stored time goes last.
+fn newest(copies: &[Held]) -> Option<&str> {
+    copies.iter().filter_map(|copy| copy.at.as_deref()).max()
 }
 
 impl GatewayBackend {
@@ -112,12 +112,16 @@ impl GatewayBackend {
             let Ok((epoch, locked, true)) = read_copy(&copy, thread, trusted) else {
                 continue;
             };
-            let text = |name: &str| copy.get(name).and_then(Value::as_str).unwrap_or_default().to_string();
+            // `read_copy` verified the signature of the device this names, so a copy without it never gets here.
+            let Some(sender) = copy.get("senderDeviceId").and_then(Value::as_str) else {
+                continue;
+            };
+            let at = copy.get("createdAt").and_then(Value::as_str).map(str::to_string);
             held.entry(thread.to_string()).or_default().push(Held {
                 epoch,
                 locked,
-                at: text("createdAt"),
-                sender: text("senderDeviceId"),
+                at,
+                sender: sender.to_string(),
             });
         }
         Ok(held)
@@ -151,7 +155,7 @@ impl GatewayBackend {
                 has.insert(id.to_string(), self.versions_of(id).await?);
             }
         }
-        let mut lacking: Vec<(&String, &str)> = held
+        let mut lacking: Vec<(&String, Option<&str>)> = held
             .iter()
             .filter(|(thread, copies)| {
                 copies
@@ -160,7 +164,7 @@ impl GatewayBackend {
             })
             .map(|(thread, copies)| (thread, newest(copies)))
             .collect();
-        lacking.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+        lacking.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
         let threads = lacking.into_iter().map(|(thread, _)| thread.clone()).collect();
         *self.forwarding.lock().unwrap_or_else(|p| p.into_inner()) = Some(Plan { held, has });
         Ok(threads)
@@ -260,9 +264,12 @@ impl GatewayBackend {
         sealed: &mut SealedApproval,
     ) -> std::result::Result<(), String> {
         let mut held: Vec<(String, Vec<Held>)> = self.forwarded_copies(trusted).await?.into_iter().collect();
-        held.sort_by(|a, b| newest(&b.1).cmp(newest(&a.1)).then_with(|| a.0.cmp(&b.0)));
+        held.sort_by(|a, b| newest(&b.1).cmp(&newest(&a.1)).then_with(|| a.0.cmp(&b.0)));
         // Read again: a revocation seen while the copies were listed counts.
         let revoked = self.keys.memory(&self.owner)?.revoked;
+        if revoked.contains(&recipient.id) {
+            return Ok(());
+        }
         for (thread, copies) in held {
             let copies: Vec<&Held> = copies
                 .iter()
@@ -274,12 +281,23 @@ impl GatewayBackend {
             if sealed.keys.len() + copies.len() > APPROVAL_KEYS {
                 break;
             }
-            for copy in copies {
-                let key = self
-                    .device
-                    .unlock_content_key(&thread, copy.epoch, &trusted.me.id, &copy.locked)
-                    .map_err(|_| CRYPTO)?;
-                sealed.keys.push(self.approval_copy(&thread, &key, recipient)?);
+            // A whole thread or none of it: a copy that does not open leaves the thread to forwarding later.
+            let thread_copies: std::result::Result<Vec<_>, String> = copies
+                .into_iter()
+                .map(|copy| {
+                    let key = self
+                        .device
+                        .unlock_content_key(&thread, copy.epoch, &trusted.me.id, &copy.locked)
+                        .map_err(|_| CRYPTO)?;
+                    Ok(self.approval_copy(&thread, &key, recipient)?)
+                })
+                .collect();
+            match thread_copies {
+                Ok(thread_copies) => sealed.keys.extend(thread_copies),
+                Err(error) => eprintln!(
+                    "nexus-workbench: the approval of {} goes without the forwarded keys of a thread, they could not be sealed ({error})",
+                    recipient.id
+                ),
             }
         }
         Ok(())

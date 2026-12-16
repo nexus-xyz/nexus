@@ -60,8 +60,15 @@ impl GatewayBackend {
             }
             sealed.keys.extend(copies);
         }
-        if self.forwards && sealed.keys.len() < APPROVAL_KEYS {
-            self.forwarded_approval(recipient, trusted, &mut sealed).await?;
+        // This device's own keys stay in the approval when forwarding fails: forwarding sends the rest later.
+        if self.forwards
+            && sealed.keys.len() < APPROVAL_KEYS
+            && let Err(error) = self.forwarded_approval(recipient, trusted, &mut sealed).await
+        {
+            eprintln!(
+                "nexus-workbench: the approval of {} goes without forwarded keys ({error}); forwarding sends them later",
+                recipient.id
+            );
         }
         Ok(sealed)
     }
