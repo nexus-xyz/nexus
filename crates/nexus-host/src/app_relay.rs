@@ -276,6 +276,12 @@ impl AppRelay {
     /// Passes a granted call to the app and waits for its answer, as long as the built-in server waits.
     fn ask(&self, grant: Grant, input: &Value) -> Value {
         let message = &input["message"];
+        if input["tools"] == secret_files::OWNER_TOOLS {
+            let files = self.secret_files.get().map(|_| self.written.as_ref());
+            return secret_files::owner_reply(files, &grant, message, || {
+                self.hub.push(secret_files::CHANGED, &Value::Null)
+            });
+        }
         let memory = input["tools"] == MEMORY_TOOLS;
         if memory
             && let Some(queue) = self.memory.get()
@@ -428,15 +434,15 @@ impl AppRelay {
             FileLocation::Desktop(base) => self.written.issue(base, owner, &name, &value, false),
             FileLocation::Server(path) => self.written.issue(path, owner, &name, &value, true),
         };
-        let path = match result {
-            Ok(path) => path,
+        let issued = match result {
+            Ok(issued) => issued,
             Err(error) => return secret_error(&reply, &error),
         };
         let hub = self.hub.clone();
         hub.push(secret_files::CHANGED, &Value::Null);
         let files = Arc::downgrade(&self.written);
         let expires = tokio::time::Instant::now() + SECRET_TTL;
-        let expired = path.clone();
+        let expired = issued.path.clone();
         runtime.spawn(async move {
             tokio::time::sleep_until(expires).await;
             if let Some(files) = files.upgrade()
@@ -445,7 +451,7 @@ impl AppRelay {
                 hub.push(secret_files::CHANGED, &Value::Null);
             }
         });
-        secret_files::provided(&reply, &name, &path)
+        secret_files::provided(&reply, &name, &issued)
     }
 }
 
