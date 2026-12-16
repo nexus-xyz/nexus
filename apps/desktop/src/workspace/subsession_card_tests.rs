@@ -105,7 +105,10 @@ fn every_block_begins_folded_until_the_person_opens_it() {
     assert!(!cards.is_open("t_promo"), "a running child begins folded");
     cards.toggle("t_promo");
     assert!(cards.is_open("t_promo"), "a click opens it");
-    assert!(cards.opened_now("t_promo").is_some(), "and its body fades in");
+    assert!(
+        cards.open_fold("t_promo").is_some_and(|fold| fold.opened_recently()),
+        "and its body fades in"
+    );
     assert!(!cards.is_open("t_tax"), "the other stays folded");
     cards.toggle("t_promo");
     assert!(!cards.is_open("t_promo"), "a second click folds it");
@@ -462,12 +465,17 @@ fn a_new_result_updates_an_open_launch_card(cx: &mut TestAppContext) {
         assert_eq!(TextSelection::selected_text(window, cx).trim(), "End of report.");
     });
 
-    // Navigate back with the transcript's own invalidation. Changing ListState alone can leave a cached frame.
+    // Expire the entrance animation between selection and navigation without waiting on the wall clock.
     let before = cx
         .debug_bounds(heading)
         .expect("the header of the tall row was laid out");
     assert!(before.bottom() < viewport.top());
     workspace.update(cx, |workspace, cx| {
+        let View::Code(view) = &mut workspace.view else {
+            panic!("expected Code view");
+        };
+        let fold = view.subsessions.folds.get_mut("t_tax").unwrap();
+        fold.at -= nexus_desktop_code_view::subsession_card::OPENED_WINDOW;
         workspace.move_code(
             |view| {
                 view.list.pause_following_tail();

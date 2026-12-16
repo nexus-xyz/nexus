@@ -42,7 +42,7 @@ pub(in crate::workspace) fn render(
     let cards = &view.subsessions;
     let card = card(ws, cards, child, crate::code::now_ms());
     let menu_open = ws.overlay.subsession_menu().is_some_and(|open| open == child);
-    let body = card.open.then(|| {
+    let body = card.open.map(|fold| {
         let body = v_flex()
             .w_full()
             .min_w(px(0.))
@@ -64,15 +64,11 @@ pub(in crate::workspace) fn render(
                     cx,
                 ),
             });
-        match card.opened_now {
-            Some(turn) => crate::motion::arrive(
-                body,
-                ElementId::NamedInteger(format!("subsession-open-{child}").into(), turn),
-                4.,
-            )
-            .into_any_element(),
-            None => body.into_any_element(),
-        }
+        arrive(
+            body,
+            ElementId::NamedInteger(format!("subsession-open-{child}").into(), fold.turn),
+            fold.opened_recently(),
+        )
     });
     v_flex()
         .id(("subsession-card", ix))
@@ -162,7 +158,7 @@ fn head(card: &Card, ix: usize, child: &str, palette: Palette, cx: &mut Context<
         .children(card.time.clone().map(|time| faint(time, palette)))
         .child(super::super::disclosure(
             ("subsession-card-chevron", ix),
-            card.open,
+            card.open.is_some(),
             palette.icon,
         ))
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -278,11 +274,7 @@ fn finished(
     let mut parts = Vec::new();
     if let Some(result) = result.filter(|result| !result.is_empty()) {
         let text = session_message_body::render(format!("subsession-result-{child}"), result, palette);
-        parts.push(if card.finished_now {
-            crate::motion::arrive(text, ("subsession-finished", ix), 4.).into_any_element()
-        } else {
-            text.into_any_element()
-        });
+        parts.push(arrive(text, ("subsession-finished", ix).into(), card.finished_now));
     }
     let body_tests = result.and_then(nexus_workbench::branch_changes::tests_line);
     let tests = card.tests.as_ref().filter(|tests| Some(*tests) != body_tests.as_ref());
@@ -316,6 +308,15 @@ fn finished(
         cx,
     ));
     parts
+}
+
+/// Keep the Markdown view's element namespace when the entrance animation ends.
+fn arrive(body: impl IntoElement + Styled + 'static, id: ElementId, animate: bool) -> AnyElement {
+    if animate {
+        crate::motion::arrive(body, id, 4.).into_any_element()
+    } else {
+        div().id(id).w_full().min_w_0().child(body).into_any_element()
+    }
 }
 
 /// The task card: the prompt the parent wrote (two lines, or all of it after "Show more"), and a foot with the

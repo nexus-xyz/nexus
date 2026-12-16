@@ -66,6 +66,13 @@ pub struct Fold {
     pub turn: u64,
 }
 
+impl Fold {
+    /// Whether the entrance animation may still start.
+    pub fn opened_recently(self) -> bool {
+        self.open && self.at.elapsed() < OPENED_WINDOW
+    }
+}
+
 /// A child's log as read so far: folded, the session rule each of its requests offers, its plan and its last words.
 pub struct ChildLog {
     pub folder: CrewFolder,
@@ -216,7 +223,7 @@ impl Cards {
 
     /// Whether `child`'s block is open. Every block begins folded to its head row; only the person opens it.
     pub fn is_open(&self, child: &str) -> bool {
-        self.folds.get(child).is_some_and(|fold| fold.open)
+        self.open_fold(child).is_some()
     }
 
     /// Open `child`'s block if it is folded, or fold it.
@@ -233,12 +240,9 @@ impl Cards {
         );
     }
 
-    /// The turn of `child`'s block if the person opened it just now: its body fades in under that id.
-    pub fn opened_now(&self, child: &str) -> Option<u64> {
-        self.folds
-            .get(child)
-            .filter(|fold| fold.open && fold.at.elapsed() < OPENED_WINDOW)
-            .map(|fold| fold.turn)
+    /// The current opening, so its body can keep its identity after the entrance animation ends.
+    pub fn open_fold(&self, child: &str) -> Option<Fold> {
+        self.folds.get(child).copied().filter(|fold| fold.open)
     }
 
     /// Show the whole prompt on `child`'s task card, or one line again.
@@ -263,10 +267,8 @@ pub struct Card {
     pub actions: Vec<SubsessionCardAction>,
     /// Its approval is being answered.
     pub answering: bool,
-    /// Its block is open: the person opened it (every block begins folded).
-    pub open: bool,
-    /// The person opened it just now: its body fades in under this turn.
-    pub opened_now: Option<u64>,
+    /// The person's current opening. Every block begins folded.
+    pub open: Option<Fold>,
     /// It finished just now: its result fades in.
     pub finished_now: bool,
     /// The task the parent started it with, and whether its card shows all of it.

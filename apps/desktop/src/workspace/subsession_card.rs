@@ -113,8 +113,7 @@ fn card(ws: &Workspace, cards: &Cards, child: &str, now: i64) -> Card {
         tests: result.filter(|_| finished).and_then(|result| result.tests.clone()),
         actions: rules::actions(state, reach, shown.is_some()),
         answering: ask.is_some_and(|ask| cards.answering.contains(&ask.request_id)),
-        open: cards.is_open(child),
-        opened_now: cards.opened_now(child),
+        open: cards.open_fold(child),
         finished_now: finished && updated > 0 && (0..FINISHED_WINDOW).contains(&(now - updated)),
         prompt: cards.prompts.get(child).cloned().filter(|_| running),
         prompt_open: cards.prompts_open.contains(child),
@@ -291,7 +290,7 @@ fn remeasure_changed(ws: &mut Workspace) {
             let card = card(ws, &view.subsessions, child, now);
             let look = Look {
                 state: card.state,
-                open: card.open,
+                open: card.open.is_some(),
                 prompt_open: card.prompt_open,
                 step: card.step.is_some(),
                 said: card.said.is_some(),
