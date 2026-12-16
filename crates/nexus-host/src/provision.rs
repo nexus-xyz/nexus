@@ -9,11 +9,14 @@
 //!   `~/.claude/CLAUDE.md`, Codex's `$CODEX_HOME/AGENTS.md` or `~/.codex`), between [`BLOCK_BEGIN`] and
 //!   [`BLOCK_END`]. The rest of the file is the person's and stays. A symlinked file is written through to its target,
 //!   which keeps its mode. Under a lock on `<folder>/.nexus-md.lock`.
+//! - The person's own instructions and skills, when the app sends them ([`crate::personal_files`]).
 //! - git's global name and email; `gh auth login --with-token` and `gh auth setup-git` when `gh` is there and its
 //!   token differs. The token goes on standard input, never the command line. With `gitCredential` on a machine that
 //!   has a push grant ([`crate::git_push`]), none of that: the token stays off the disk, a sign-in with the same token
 //!   is signed out, and git's helper for github.com is this host, which asks Gateway for a short-lived token per push.
 //!   Without a Desktop token, install the helper and keep the machine's own `gh` sign-in.
+//! - The extra plan accounts the person picked for a session here, each in its own private file
+//!   ([`crate::plan_accounts`]).
 //! - Each agent's first-run marks (nexus-workbench's `cloud_agent`: Claude Code's `hasCompletedOnboarding` and
 //!   `autoUpdates: false` in `~/.claude.json`), so the agent starts without its welcome.
 //!
@@ -76,7 +79,7 @@ impl Places {
 }
 
 /// Applies `provision` at `places`: `{ "agentEnv", "mcp", "claudeMd", "codexMd", "gitName", "gitEmail", "github",
-/// "claude" }`, each step's outcome as PREPARE reported it (`written`, `kept`, `none`, `removed`, `set`, `already`,
+/// "claude", "planAccounts" }`, each step's outcome as PREPARE reported it (`written`, `kept`, `none`, `removed`, `set`, `already`,
 /// `failed`…). Blocks on files and commands: run it off the async threads.
 pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String> {
     let mut report = Map::new();
@@ -110,6 +113,10 @@ pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String
     for (file, folder) in &places.instructions {
         said(file.report, agent_md_in(folder, file.name, block));
     }
+    let personal = provision
+        .personal
+        .as_ref()
+        .map(|personal| crate::personal_files::apply(&places.instructions, personal));
 
     let use_helper = provision.git_credential && has_push_grant(places);
     if !use_helper {
@@ -153,6 +160,15 @@ pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String
     }
     for first_run in first_run_files() {
         said(first_run.report, first_run_marks(&places.home, &first_run));
+    }
+    if let Some(personal) = personal {
+        report.insert("personal".into(), personal);
+    }
+    if !provision.plan_accounts.is_empty() {
+        report.insert(
+            nexus_workbench::provision::PLAN_ACCOUNTS_REPORT.into(),
+            crate::plan_accounts::apply(&places.root, &provision.plan_accounts),
+        );
     }
     Ok(Value::Object(report))
 }
@@ -227,22 +243,24 @@ fn agent_md_in(folder: &Path, name: &str, block: Option<&str>) -> &'static str {
 /// (`.nexus-md.lock`): the old one goes, then `block` goes last. None only removes. The rest of the file stays. Answers
 /// `written`, `removed`, `none` or `failed`.
 pub(crate) fn marked_block_in(folder: &Path, name: &str, block: Option<&str>, marks: (&str, &str)) -> &'static str {
-    if std::fs::create_dir_all(folder).is_err() {
+    let Some(_held) = folder_lock(folder) else {
         return "failed";
-    }
+    };
+    agent_md(&folder.join(name), block, marks)
+}
+
+/// The lock on an agent's folder (`<folder>/.nexus-md.lock`, the folder made first), held until it is dropped. None
+/// when it cannot be taken.
+pub(crate) fn folder_lock(folder: &Path) -> Option<nix::fcntl::Flock<File>> {
+    std::fs::create_dir_all(folder).ok()?;
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .mode(0o600)
-        .open(folder.join(".nexus-md.lock"));
-    let Ok(lock) = lock else {
-        return "failed";
-    };
-    let Ok(_held) = nix::fcntl::Flock::lock(lock, nix::fcntl::FlockArg::LockExclusive) else {
-        return "failed";
-    };
-    agent_md(&folder.join(name), block, marks)
+        .open(folder.join(".nexus-md.lock"))
+        .ok()?;
+    nix::fcntl::Flock::lock(lock, nix::fcntl::FlockArg::LockExclusive).ok()
 }
 
 /// The block between `marks` in the instructions file at `link`: the old one goes, then `block` goes last. None only
@@ -586,6 +604,8 @@ mod tests {
             mcp: Some("{\"mcpServers\":{}}".into()),
             instructions: Some("# Nexus\nUse the tools.\n".into()),
             git_credential: false,
+            personal: None,
+            plan_accounts: Vec::new(),
         };
         let first = apply(&places, &provision).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(first["agentEnv"], "written");
