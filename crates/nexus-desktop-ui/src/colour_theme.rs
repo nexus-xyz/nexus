@@ -211,26 +211,11 @@ pub fn parse(value: &Value) -> Option<ColourTheme> {
 /// The theme the account's answer (`{ selected, imported }`) puts on: a built-in or one of the imported, or `None` for
 /// Nexus's look, an unknown id, or a theme that does not check out.
 pub fn from_account(answer: &Value) -> Option<ColourTheme> {
-    let selected = answer.get("selected")?.as_str()?;
-    if selected == NEXUS {
-        return None;
-    }
-    if let Some(theme) = crate::colour_theme_builtin::find(selected) {
-        return Some(theme);
-    }
-    if !is_custom_id(selected) {
-        return None;
-    }
-    let entry = answer
-        .get("imported")?
-        .as_array()?
-        .iter()
-        .find(|entry| entry.get("id").and_then(Value::as_str) == Some(selected))?;
-    parse(entry.get("theme")?)
+    crate::colour_theme_account::Account::read(answer)?.worn()
 }
 
 /// Web's id for an imported theme: `custom-` and 1 to 48 of `a-z`, `0-9` and `-`.
-fn is_custom_id(id: &str) -> bool {
+pub(crate) fn is_custom_id(id: &str) -> bool {
     id.strip_prefix("custom-").is_some_and(|rest| {
         (1..=48).contains(&rest.len())
             && rest

@@ -2143,6 +2143,7 @@ impl Workspace {
             Event::MonthReport(report) => self.settings.month_report.read(report),
             Event::MonthReportSaved(report) => self.month_report_saved(report, cx),
             Event::ColourTheme(answer) => self.colour_theme_read(answer, cx),
+            Event::ColourThemeSaved(saved) => self.colour_theme_saved(saved, cx),
             Event::Tokens(tokens) => self.tokens_loaded(tokens),
             Event::TokenCreated(made) => self.token_created(made, window, cx),
             Event::Created { .. }
