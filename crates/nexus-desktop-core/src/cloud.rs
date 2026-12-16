@@ -123,6 +123,7 @@ pub fn approval_of(account: &CloudAccountSetting, local: Option<&str>, saved: bo
 /// Account `id` was removed here.
 pub fn claude_account_removed(account: &mut CloudAccountSetting, id: &str) {
     account.claude_accounts.retain(|extra| extra.id != id);
+    account.bot_accounts.retain(|_, picked| picked != id);
 }
 
 /// The GitHub token was saved at `at` (unix ms), for `user`.
