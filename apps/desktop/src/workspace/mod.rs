@@ -331,6 +331,7 @@ use nexus_desktop_sidebar::session_drop;
 mod session_drop_undo;
 mod session_message;
 mod session_message_body;
+mod session_result_body;
 // Other sessions' messages in the transcript: their rules (`inbox_rows.rs`) and the senders' logo stack.
 #[cfg(test)]
 mod agent_inbox_tests;
@@ -952,6 +953,7 @@ impl Workspace {
                     this.activated(cx);
                 }
                 if !window.is_window_active() {
+                    crate::ui::clipboard::cancel_window(window.window_handle().window_id(), cx);
                     this.code_state.card_input.blur();
                     this.dismiss_cite(cx);
                 }
@@ -2357,6 +2359,8 @@ impl Workspace {
         if cloud_starts::CloudStarts::reopen(self, id, window, cx) {
             return;
         }
+        // Gateway keeps a cloud session's history under its own id: by the other (`cs_…`) it opens with no messages.
+        let id: &str = &self.change_target(id);
         if !self.journal.restoring {
             self.returns.clear();
             self.reopen_commands(id, cx);
@@ -2379,8 +2383,10 @@ impl Workspace {
             .map(Into::into)
             .unwrap_or_else(|| "Code session".into());
         self.open_chat.edit_head(cx, |head| head.set_title(title));
-        let view = View::Code(crate::workspace::code_view::new_code_view(id.to_string(), window, cx));
-        self.set_view(view, cx);
+        // A cloud session made here shows its first message until its machine records it.
+        let view = cloud_starts::CloudStarts::made_view(self, id, window, cx)
+            .unwrap_or_else(|| crate::workspace::code_view::new_code_view(id.to_string(), window, cx));
+        self.set_view(View::Code(view), cx);
         self.load_diff_comments(cx);
         self.sync_draft(window, cx);
         // The session opens ready for typing, as a chat does.
@@ -3173,6 +3179,7 @@ impl Render for Workspace {
             return div()
                 .id("panel-text-menu")
                 .size_full()
+                .capture_action(|_: &gpui_kit::base::input::Copy, _, cx| crate::ui::clipboard::cancel(cx))
                 .child(usage::listener(self.panel, &self.view, window))
                 .child(crate::selection::release_ends_selection())
                 .child(self.render_panel(window, cx))
@@ -3315,6 +3322,7 @@ impl Render for Workspace {
             .key_context("Workspace")
             .relative()
             .track_focus(&self.focus)
+            .capture_action(|_: &gpui_kit::base::input::Copy, _, cx| crate::ui::clipboard::cancel(cx))
             .on_action(cx.listener(Self::on_new_chat))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_find_chat))
@@ -3698,6 +3706,12 @@ fn apply_kit_theme(dark: bool, window: &mut Window, cx: &mut App) {
             }
         });
     }
+    // The kit fills the clipped corners of scrolling Markdown tables with its Base background.
+    // Use the transcript's pane color so the fill follows the rounded border on the window's ground.
+    let pane = crate::frost::Look::now(&solid).veil.alpha(1.);
+    if cx.global::<gpui_kit::base::Theme>().tokens.colors.background != pane {
+        gpui_kit::base::Theme::global_mut(cx).tokens.colors.background = pane;
+    }
 }
 
 /// Whether the kit's theme already is the one `apply_kit_theme` would set: the mode, and the font it sets after.
@@ -3860,6 +3874,19 @@ mod tests {
                 let style = &Theme::global(cx).highlight_theme.style;
                 assert_eq!(style.editor_gutter_background, Some(gpui_kit::transparent_black()));
                 assert_eq!(style.editor_active_line, Some(palette.hover));
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn markdown_table_corner_fill_uses_the_pane_color(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.add_empty_window().update(|window, cx| {
+            for dark in [true, false, true] {
+                super::apply_kit_theme(dark, window, cx);
+                let palette = crate::palette::Palette::solid_for(dark);
+                let pane = crate::frost::Look::now(&palette).veil.alpha(1.);
+                assert_eq!(gpui_kit::base::Theme::global(cx).tokens.colors.background, pane);
             }
         });
     }

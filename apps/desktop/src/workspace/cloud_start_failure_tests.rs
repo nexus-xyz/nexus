@@ -55,6 +55,7 @@ pub(in crate::workspace) fn pending(cx: &mut TestAppContext) -> (Entity<Workspac
             draft: draft.clone(),
             start,
             home: None,
+            since: std::time::Instant::now(),
             failed: None,
         });
     });

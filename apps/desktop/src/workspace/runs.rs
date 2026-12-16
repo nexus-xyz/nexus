@@ -308,6 +308,7 @@ impl Workspace {
         self.update_code_blocker();
         self.refresh_code_overview(cx);
         self.read_code_transcript(cx);
+        super::session_result_body::discard_revoked(self, cx);
         if self.stream_changed(cx) {
             cx.notify();
         }
@@ -348,10 +349,11 @@ impl Workspace {
                     if let Some(started) = self.cloud_ui.starts.take(&draft) {
                         self.place_project_start(&started.start);
                         self.started_in_cloud(&id);
-                        if let Some(home) = started.home {
+                        if let Some(home) = started.home.clone() {
                             self.groups.groups.file(&id, Some(home));
                             self.save_groups();
                         }
+                        self.cloud_ui.starts.made(&id, started);
                     }
                     // Started from a section's "+": it goes in that section, even with New session opened again since.
                     self.file_section_start(&draft, &id);
