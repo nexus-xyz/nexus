@@ -107,11 +107,12 @@ impl Workspace {
         };
         if let [message] = messages.as_slice() {
             let element = self.agent_message_row(view, message, key, row, true, &shared, palette, cx);
-            return if arrived_now(message.at, shared.now) {
-                motion::pop(element, ("inbox-pop", message.inbox_id as u64)).into_any_element()
-            } else {
-                element.into_any_element()
-            };
+            return session_message_body::with_entrance(
+                element,
+                ("inbox-pop", message.inbox_id as u64),
+                arrived_now(message.at, shared.now),
+                motion::pop,
+            );
         }
         let open = inbox_rows::group_open(&view.messages_turned, key);
         let states: Vec<InboxStatus> = messages.iter().map(|message| message.state).collect();
@@ -169,11 +170,12 @@ impl Workspace {
             .map(|message| {
                 let element = self.agent_message_row(view, message, key, row, false, &shared, palette, cx);
                 // A new row in an open group pops in; one that loads with it sits still.
-                if open && arrived_now(message.at, shared.now) {
-                    motion::pop(element, ("inbox-pop", message.inbox_id as u64)).into_any_element()
-                } else {
-                    element.into_any_element()
-                }
+                session_message_body::with_entrance(
+                    element,
+                    ("inbox-pop", message.inbox_id as u64),
+                    open && arrived_now(message.at, shared.now),
+                    motion::pop,
+                )
             })
             .collect();
         v_flex()

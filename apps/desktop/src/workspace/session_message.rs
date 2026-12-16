@@ -168,11 +168,12 @@ impl Workspace {
         };
         let message = self.track_hover(body, seq, cx);
         // A message that lands while the session is on screen pops in; one that loads with it sits still.
-        if arrived_now(at, crate::code::now_ms()) {
-            motion::pop(message, ("session-message-pop", seq as u64)).into_any_element()
-        } else {
-            message.into_any_element()
-        }
+        session_message_body::with_entrance(
+            message,
+            ("session-message-pop", seq as u64),
+            arrived_now(at, crate::code::now_ms()),
+            motion::pop,
+        )
     }
 
     /// One child's report in a batch: how it ended, its title and agent, then one line of its report, or all of it

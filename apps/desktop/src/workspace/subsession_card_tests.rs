@@ -7,11 +7,12 @@ use std::sync::Arc;
 use gpui_kit::base::{TextSelection, TextSelectionLayer};
 use gpui_kit::*;
 use nexus_desktop_code_view::nav::Outcome;
+use nexus_desktop_code_view::subsession_card::OPENED_WINDOW;
 use nexus_workbench::event::{Sender, TurnStatus, WbEvent};
 use nexus_workbench::linked::results::{ResultStatus, escape};
 use serde_json::json;
 
-use super::Cards;
+use super::{Cards, FINISHED_WINDOW, card};
 use crate::code::{Block, Transcript};
 use crate::workspace::code_folds::in_run;
 use crate::workspace::machine_source::MachineSource;
@@ -344,7 +345,87 @@ fn a_result_from_a_child_with_no_card_keeps_its_fold(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_standalone_result_keeps_its_layout_when_the_pop_ends(cx: &mut TestAppContext) {
+    let raw = format!("**Report**\n\n{}\n\n**End.**", "[reference]: /synthetic\n".repeat(200));
+    assert!(raw.len() > 4096);
+    let event = results(&[frame("t_tax", "completed", &raw)]);
+    let (workspace, cx) = open(cx, vec![event]);
+    let paint_at = |cx: &mut VisualTestContext, at| {
+        workspace.update(cx, |workspace, cx| {
+            let View::Code(view) = &mut workspace.view else {
+                panic!("expected Code view");
+            };
+            let Some(Block::User { at: stamp, .. }) = view.blocks.first_mut() else {
+                panic!("expected the standalone result batch");
+            };
+            *stamp = at;
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    };
+    paint_at(cx, crate::code::now_ms());
+    click(cx, "session-result-1-0");
+    paint_at(cx, crate::code::now_ms());
+    cx.run_until_parked();
+    paint_at(cx, crate::code::now_ms());
+    let body = "session-result-1-0-body-text";
+    let before = cx.debug_bounds(body).expect("the parsed result body is visible");
+    assert!(before.size.height > px(22.));
+    paint_at(cx, 1);
+    assert_eq!(cx.debug_bounds(body), Some(before));
+}
+
+#[gpui_kit::test]
 fn a_new_result_updates_an_open_launch_card(cx: &mut TestAppContext) {
+    check_result_through_entrance(cx, Entrance::Opening);
+}
+
+#[gpui_kit::test]
+fn a_result_keeps_selection_when_its_arrival_ends(cx: &mut TestAppContext) {
+    check_result_through_entrance(cx, Entrance::Arrival);
+}
+
+#[derive(Clone, Copy)]
+enum Entrance {
+    Opening,
+    Arrival,
+}
+
+fn set_entrance(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, entrance: Entrance, active: bool) {
+    workspace.update(cx, |workspace, cx| {
+        let now = crate::code::now_ms();
+        let opening = active && matches!(entrance, Entrance::Opening);
+        let arrival = active && matches!(entrance, Entrance::Arrival);
+        let child = workspace.projects[0]
+            .sessions
+            .iter_mut()
+            .find(|session| session.id == "t_tax")
+            .unwrap();
+        child.updated_at = if arrival { now } else { now - FINISHED_WINDOW };
+        let View::Code(view) = &mut workspace.view else {
+            panic!("expected Code view");
+        };
+        let fold = view.subsessions.folds.get_mut("t_tax").unwrap();
+        fold.at = std::time::Instant::now();
+        if !opening {
+            fold.at -= OPENED_WINDOW;
+        }
+        assert_eq!(fold.opened_recently(), opening);
+        let View::Code(view) = &workspace.view else {
+            unreachable!();
+        };
+        assert_eq!(
+            card(workspace, &view.subsessions, "t_tax", crate::code::now_ms()).finished_now,
+            arrival
+        );
+        cx.notify();
+    });
+}
+
+fn check_result_through_entrance(cx: &mut TestAppContext, entrance: Entrance) {
     let mut events = Vec::new();
     for turn in 0..6 {
         let turn_id = format!("turn-{turn}");
@@ -449,33 +530,50 @@ fn a_new_result_updates_an_open_launch_card(cx: &mut TestAppContext) {
     let viewport = list.viewport_bounds();
     let visible_header = cx.debug_bounds(heading).expect("the header is visible beside Copy");
     assert!(viewport.contains(&visible_header.center()));
+
+    // Paint the animated body and let its Markdown finish parsing before selecting it.
+    let paint_active = |cx: &mut VisualTestContext| {
+        set_entrance(&workspace, cx, entrance, true);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        set_entrance(&workspace, cx, entrance, true);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    paint_active(cx);
     list.scroll_to(ListOffset {
         item_ix: card_row,
         offset_in_item: updated.size.height - px(220.),
     });
-    paint(cx);
-    let text = cx.debug_bounds(text).expect("the last paragraph is in view");
-    let start = point(text.left() + px(1.), text.bottom() - px(11.));
-    let end = point(text.right() - px(1.), start.y);
+    paint_active(cx);
+    let body = cx.debug_bounds(text).expect("the last paragraph is in view");
+    let start = point(body.left() + px(1.), body.bottom() - px(11.));
+    let end = point(body.right() - px(1.), start.y);
     cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
     cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    set_entrance(&workspace, cx, entrance, true);
     cx.update(|window, cx| {
         window.draw(cx).clear(cx);
         assert_eq!(TextSelection::selected_text(window, cx).trim(), "End of report.");
     });
 
-    // Expire the entrance animation between selection and navigation without waiting on the wall clock.
-    let before = cx
-        .debug_bounds(heading)
-        .expect("the header of the tall row was laid out");
+    // Check the first expired frame before the async parser can restore a freshly mounted body.
+    let selected_body = cx.debug_bounds(text).unwrap();
+    let before = cx.debug_bounds(heading).unwrap();
     assert!(before.bottom() < viewport.top());
+    set_entrance(&workspace, cx, entrance, false);
+    let selected = cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        TextSelection::selected_text(window, cx)
+    });
+    assert_eq!(
+        (selected.trim(), cx.debug_bounds(text)),
+        ("End of report.", Some(selected_body)),
+        "selection and body bounds must survive the first expired frame"
+    );
+
     workspace.update(cx, |workspace, cx| {
-        let View::Code(view) = &mut workspace.view else {
-            panic!("expected Code view");
-        };
-        let fold = view.subsessions.folds.get_mut("t_tax").unwrap();
-        fold.at -= nexus_desktop_code_view::subsession_card::OPENED_WINDOW;
         workspace.move_code(
             |view| {
                 view.list.pause_following_tail();

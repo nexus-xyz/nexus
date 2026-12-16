@@ -7,6 +7,21 @@ use gpui_kit::*;
 use crate::i18n::tr;
 use crate::palette::Palette;
 
+/// Keep descendant element IDs stable when the entrance animation ends.
+pub(super) fn with_entrance<E: IntoElement, A: IntoElement>(
+    body: E,
+    id: impl Into<ElementId>,
+    animate: bool,
+    animation: impl FnOnce(E, ElementId) -> A,
+) -> AnyElement {
+    let id = id.into();
+    if animate {
+        animation(body, id).into_any_element()
+    } else {
+        div().id(id).w_full().min_w_0().child(body).into_any_element()
+    }
+}
+
 pub(super) fn render(id: impl Into<SharedString>, raw: &str, palette: Palette) -> Stateful<Div> {
     let id = id.into();
     let raw = SharedString::from(raw.to_owned());

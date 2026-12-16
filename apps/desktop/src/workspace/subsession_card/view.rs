@@ -64,10 +64,11 @@ pub(in crate::workspace) fn render(
                     cx,
                 ),
             });
-        arrive(
+        session_message_body::with_entrance(
             body,
             ElementId::NamedInteger(format!("subsession-open-{child}").into(), fold.turn),
             fold.opened_recently(),
+            |body, id| crate::motion::arrive(body, id, 4.),
         )
     });
     v_flex()
@@ -274,7 +275,12 @@ fn finished(
     let mut parts = Vec::new();
     if let Some(result) = result.filter(|result| !result.is_empty()) {
         let text = session_message_body::render(format!("subsession-result-{child}"), result, palette);
-        parts.push(arrive(text, ("subsession-finished", ix).into(), card.finished_now));
+        parts.push(session_message_body::with_entrance(
+            text,
+            ("subsession-finished", ix),
+            card.finished_now,
+            |body, id| crate::motion::arrive(body, id, 4.),
+        ));
     }
     let body_tests = result.and_then(nexus_workbench::branch_changes::tests_line);
     let tests = card.tests.as_ref().filter(|tests| Some(*tests) != body_tests.as_ref());
@@ -308,15 +314,6 @@ fn finished(
         cx,
     ));
     parts
-}
-
-/// Keep the Markdown view's element namespace when the entrance animation ends.
-fn arrive(body: impl IntoElement + Styled + 'static, id: ElementId, animate: bool) -> AnyElement {
-    if animate {
-        crate::motion::arrive(body, id, 4.).into_any_element()
-    } else {
-        div().id(id).w_full().min_w_0().child(body).into_any_element()
-    }
 }
 
 /// The task card: the prompt the parent wrote (two lines, or all of it after "Show more"), and a foot with the
