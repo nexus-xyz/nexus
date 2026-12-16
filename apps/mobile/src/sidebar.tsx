@@ -17,6 +17,7 @@ import { ChatMenu } from "@/chat-menu";
 import { keepProjectStart } from "@/connection-intent";
 import { assistantPlace, drawerPlaces, mobilePlaceVisibility, opensInDrawer, type DrawerPlace } from "@/drawer-places";
 import { DrawerMenuRow } from "@/drawer-shell-menu";
+import { activeSession } from "@/drawer-groups";
 import { DrawerSessions } from "@/drawer-sessions";
 import { initials } from "@/greeting";
 import { haptic } from "@/haptics";
@@ -41,7 +42,7 @@ import { EdgeFade } from "@/top-bar";
 import { useHiddenMobilePlaces } from "@/use-hidden-mobile-places";
 import { useSwitchOrg } from "@/use-switch-org";
 
-/** The sessions the drawer loads, to group under Projects and Recent (`drawer-sessions.tsx`). */
+/** The sessions the drawer loads, to group under Projects and Recent (`drawer-sessions.tsx`), and every running one past them. */
 const DRAWER_SESSIONS = 30;
 const DRAWER_REFRESH_MS = 10_000;
 
@@ -100,7 +101,7 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
     );
     return () => { active = false; };
   }, [opened, artifacts, unreadCache]);
-  const history = useSessionHistory(core, DRAWER_SESSIONS);
+  const history = useSessionHistory(core, DRAWER_SESSIONS, false, activeSession);
   const cloud = useCloud(core, opened);
   const [menu, setMenu] = useState<{ chat: ChatSessionSummary; start: "rename" | "delete" } | null>(null);
   // The head and foot float over the list; it scrolls under them.

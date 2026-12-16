@@ -29,11 +29,14 @@ export function sessionDetail(session: UnifiedSession, titles: Record<string, Ti
   return [sessionPlace(session, titles), session.thread.status ? STATUS_WORDS[session.thread.status] : null].filter(Boolean).join(" · ");
 }
 
-/** Each consumer owns its pager. Decrypted native titles stay in this client’s memory only. */
-export function useSessionHistory(core: Core, limit = 50, includeTeam = false) {
+/**
+ * Each consumer owns its pager. Decrypted native titles stay in this client’s memory only. With `keep`, a refresh also
+ * reads ahead for the computer sessions it matches past the first `limit` (`ahead`), and adds them once read.
+ */
+export function useSessionHistory(core: Core, limit = 50, includeTeam = false, keep?: (session: UnifiedSession) => boolean) {
   const pager = useMemo(() => createUnifiedHistory(core, includeTeam), [core, includeTeam]);
-  const [state, setState] = useState<{ owner: typeof pager; sessions: UnifiedSession[]; more: boolean; error?: string }>({ owner: pager, sessions: [], more: true });
-  const active = state.owner === pager ? state : { owner: pager, sessions: [], more: true };
+  const [state, setState] = useState<{ owner: typeof pager; sessions: UnifiedSession[]; more: boolean; error?: string; loads: number }>({ owner: pager, sessions: [], more: true, loads: 0 });
+  const active = state.owner === pager ? state : { owner: pager, sessions: [], more: true, loads: 0 };
   const [loading, setLoading] = useState(false);
   const owner = useMemo(() => ({ pager, revision: 0, pending: false }), [pager]);
   const current = useRef(owner);
@@ -47,14 +50,27 @@ export function useSessionHistory(core: Core, limit = 50, includeTeam = false) {
     try {
       const page = await pager.next({ limit });
       if (current.current !== owner || generation !== owner.revision) return;
+      const listed = new Set(page.sessions.map(sessionKey));
+      // Sessions read ahead last time stay until this read ahead replaces them, so they do not blink out.
+      const aheadBefore = (session: UnifiedSession) => !!keep && keep(session) && !listed.has(sessionKey(session));
       setState((previous) => {
         const failed = new Set(page.errors.map(({ source }) => source));
-        const retained = previous.owner !== pager ? [] : reset ? previous.sessions.filter(({ source }) => !includeTeam && failed.has(source)) : previous.sessions;
+        const retained = previous.owner !== pager ? [] : reset ? previous.sessions.filter((session) => (!includeTeam && failed.has(session.source)) || aheadBefore(session)) : previous.sessions;
         const sessions = [...new Map([...retained, ...page.sessions].map((session) => [sessionKey(session), session])).values()].sort(compareSessions);
-        return { owner: pager, sessions, more: page.more, error: page.errors.map((error) => error.message).join("\n") || undefined };
+        return { owner: pager, sessions, more: page.more, error: page.errors.map((error) => error.message).join("\n") || undefined, loads: (previous.owner === pager ? previous.loads : 0) + 1 };
+      });
+      if (!reset || !keep || page.errors.length) return;
+      const found = await pager.ahead({ keep }).catch(() => undefined);
+      if (!found || current.current !== owner || generation !== owner.revision) return;
+      const ahead = new Set(found.map(sessionKey));
+      setState((previous) => {
+        if (previous.owner !== pager) return previous;
+        const kept = previous.sessions.filter((session) => !aheadBefore(session) || ahead.has(sessionKey(session)));
+        const sessions = [...new Map([...kept, ...found].map((session) => [sessionKey(session), session])).values()].sort(compareSessions);
+        return { ...previous, sessions };
       });
     } catch (e) {
-      if (current.current === owner && generation === owner.revision) setState((previous) => ({ ...(previous.owner === pager ? previous : { owner: pager, sessions: [], more: true }), error: e instanceof Error ? e.message : String(e) }));
+      if (current.current === owner && generation === owner.revision) setState((previous) => ({ ...(previous.owner === pager ? previous : { owner: pager, sessions: [], more: true, loads: 0 }), error: e instanceof Error ? e.message : String(e) }));
     } finally {
       if (current.current === owner && generation === owner.revision) { owner.pending = false; setLoading(false); }
     }
@@ -62,7 +78,7 @@ export function useSessionHistory(core: Core, limit = 50, includeTeam = false) {
   // A hidden person's sessions leave the list at once (`team-sessions.ts`).
   const { hidden } = useHiddenAuthors();
   const sessions = useMemo(() => visibleSessions(active.sessions, hidden), [active.sessions, hidden]);
-  const { titles, approver } = useHistoryReader(core, sessions);
+  const { titles, approver } = useHistoryReader(core, sessions, active.loads);
   const remove = (session: Pick<UnifiedSession, "source" | "id">) => setState((previous) => previous.owner === pager ? { ...previous, sessions: previous.sessions.filter((row) => sessionKey(row) !== sessionKey(session)) } : previous);
   // `approver`: only while a computer session is listed, since only those lock.
   const locked = sessions.some((session) => session.source === "synced") ? approver : undefined;
@@ -75,11 +91,11 @@ export function useHistoryTitles(core: Core, sessions: readonly UnifiedSession[]
 }
 
 /** The titles, and the unconfirmed approver that keeps every session locked (`useUnconfirmedApprover`). */
-function useHistoryReader(core: Core, sessions: readonly UnifiedSession[]) {
+function useHistoryReader(core: Core, sessions: readonly UnifiedSession[], loads = 0) {
   const reader = useReader(core);
   const ready = reader.state.kind === "ready" ? reader.state : undefined;
   const threads = useMemo(() => sessions.flatMap((s) => s.source === "synced" ? [s.thread] : []), [sessions]);
-  const held = useHeldThreads(core, ready?.reader, threads);
+  const held = useHeldThreads(core, ready?.reader, threads, loads);
   const approver = useUnconfirmedApprover(ready);
-  return { titles: useTitles(core, ready, threads, (thread) => accessOf(thread, held) === "sealed"), approver };
+  return { titles: useTitles(core, ready, threads, (thread) => accessOf(thread, held) === "sealed", held), approver };
 }

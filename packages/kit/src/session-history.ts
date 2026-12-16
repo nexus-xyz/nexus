@@ -111,7 +111,32 @@ export function createUnifiedHistory(core: Pick<CoreClient, "chatSessions" | "ac
     return { sessions, errors, more: errors.length > 0 || enabled.some((source) => current[source].rows.length > 0 || !current[source].done) };
   };
 
+  /**
+   * Computer sessions past what `next` returned that `keep` matches, read ahead without moving the pager: the rest of
+   * the last page read, then up to `pages` more, stopping at the first that holds none.
+   */
+  const ahead = async ({ keep, pages = 3, limit = 50, signal }: { keep: (session: UnifiedSession) => boolean; pages?: number; limit?: number; signal?: AbortSignal }): Promise<UnifiedSession[]> => {
+    const reading = generation;
+    const check = () => { if (signal?.aborted || reading !== generation) throw cancelled(); };
+    const found = new Map<string, UnifiedSession>();
+    for (const source of enabled.filter((each) => each !== "chat")) {
+      let rows = sources[source].rows;
+      let cursor = sources[source].done ? undefined : sources[source].cursor;
+      for (let read = 0; ; ) {
+        const matched = rows.filter((row) => keep(row) && !seen.has(sessionKey(row)));
+        for (const row of matched) found.set(sessionKey(row), row);
+        if ((rows.length && !matched.length) || !cursor || read++ >= pages) break;
+        const page = await core.activeSyncedThreads({ cursor, limit, ...(source === "team" ? { scope: "team" } : {}) }, signal);
+        check();
+        rows = page.threads.map((thread) => ({ source: "synced", id: thread.threadId, updatedAt: thread.updatedAt, thread, origin: { kind: "unknown" } }));
+        cursor = page.nextCursor && page.nextCursor !== cursor ? page.nextCursor : undefined;
+      }
+    }
+    return [...found.values()].sort(compareSessions);
+  };
+
   return {
+    ahead,
     next(options: { limit?: number; signal?: AbortSignal } = {}): Promise<UnifiedHistoryPage> {
       if (!pending) {
         const tracked = read(options).finally(() => { if (pending === tracked) pending = undefined; });
