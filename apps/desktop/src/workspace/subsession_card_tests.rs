@@ -380,17 +380,21 @@ fn a_new_result_updates_an_open_launch_card(cx: &mut TestAppContext) {
         };
         (view.list.clone(), view.subsessions.starts["t_tax"])
     });
-    let scroll_to = |cx: &mut VisualTestContext, item_ix| {
-        list.scroll_to(ListOffset {
-            item_ix,
-            offset_in_item: px(0.),
-        });
+    let paint = |cx: &mut VisualTestContext| {
         workspace.update(cx, |_, cx| cx.notify());
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
     };
-    scroll_to(cx, card_row);
+    let show_card_head = |cx: &mut VisualTestContext| {
+        list.scroll_to(ListOffset {
+            item_ix: card_row,
+            offset_in_item: px(0.),
+        });
+        list.scroll_by(px(-110.));
+        paint(cx);
+    };
+    show_card_head(cx);
     let copy = "subsession-result-t_tax-copy";
     let text = "subsession-result-t_tax-text";
     assert!(cx.debug_bounds(copy).is_none());
@@ -409,24 +413,39 @@ fn a_new_result_updates_an_open_launch_card(cx: &mut TestAppContext) {
     events.push(results(&[frame("t_tax", "completed", &raw)]));
     show(&workspace, cx, events);
 
-    scroll_to(cx, 0);
+    list.scroll_to(ListOffset {
+        item_ix: 0,
+        offset_in_item: px(0.),
+    });
+    paint(cx);
     assert!(
         cx.debug_bounds(copy).is_none(),
         "the launch card at {card_row} left the viewport at {:?}",
         list.logical_scroll_top()
     );
-    scroll_to(cx, card_row);
+    show_card_head(cx);
+    // The first paint can follow the tail while the returning document still has its pre-parse height.
+    show_card_head(cx);
     let updated = cx.debug_bounds(text).expect("the expanded result returns");
     assert!(updated.size.height > original.size.height + px(66.));
     assert_eq!(updated.size.width, original.size.width);
+    let button = cx.debug_bounds(copy).unwrap();
+    cx.simulate_mouse_move(button.center(), None, Modifiers::none());
     click(cx, copy);
-    assert_clipboard(cx, &raw);
+    cx.update(|_, cx| {
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert!(
+            copied.as_deref() == Some(raw.as_str()),
+            "Copy at {button:?} from text at {updated:?} wrote {:?} bytes",
+            copied.map(|text| text.len())
+        );
+    });
 
-    list.scroll_to_end();
-    workspace.update(cx, |_, cx| cx.notify());
-    cx.update(|window, cx| window.draw(cx).clear(cx));
-    cx.run_until_parked();
-    cx.update(|window, cx| window.draw(cx).clear(cx));
+    list.scroll_to(ListOffset {
+        item_ix: card_row,
+        offset_in_item: updated.size.height - px(220.),
+    });
+    paint(cx);
     let text = cx.debug_bounds(text).expect("the last paragraph is in view");
     let start = point(text.left() + px(1.), text.bottom() - px(11.));
     let end = point(text.right() - px(1.), start.y);
@@ -437,7 +456,7 @@ fn a_new_result_updates_an_open_launch_card(cx: &mut TestAppContext) {
         window.draw(cx).clear(cx);
         assert_eq!(TextSelection::selected_text(window, cx).trim(), "End of report.");
     });
-    scroll_to(cx, card_row);
+    show_card_head(cx);
     assert!(
         cx.debug_bounds("subsession-card-head-t_tax").is_some(),
         "the card head returns after scrolling to the end"
