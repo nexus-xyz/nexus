@@ -113,23 +113,24 @@ export function createUnifiedHistory(core: Pick<CoreClient, "chatSessions" | "ac
 
   /**
    * Computer sessions past what `next` returned that `keep` matches, read ahead without moving the pager: the rest of
-   * the last page read, then up to `pages` more, stopping at the first that holds none.
+   * the last page read, then up to `pages` more, whatever each holds, until the cursor ends or repeats.
    */
-  const ahead = async ({ keep, pages = 3, limit = 50, signal }: { keep: (session: UnifiedSession) => boolean; pages?: number; limit?: number; signal?: AbortSignal }): Promise<UnifiedSession[]> => {
+  const ahead = async ({ keep, pages = 5, limit = 50, signal }: { keep: (session: UnifiedSession) => boolean; pages?: number; limit?: number; signal?: AbortSignal }): Promise<UnifiedSession[]> => {
     const reading = generation;
     const check = () => { if (signal?.aborted || reading !== generation) throw cancelled(); };
     const found = new Map<string, UnifiedSession>();
     for (const source of enabled.filter((each) => each !== "chat")) {
       let rows = sources[source].rows;
       let cursor = sources[source].done ? undefined : sources[source].cursor;
-      for (let read = 0; ; ) {
-        const matched = rows.filter((row) => keep(row) && !seen.has(sessionKey(row)));
-        for (const row of matched) found.set(sessionKey(row), row);
-        if ((rows.length && !matched.length) || !cursor || read++ >= pages) break;
+      const cursors = new Set<string>();
+      for (let read = 0; ; read++) {
+        for (const row of rows) if (keep(row) && !seen.has(sessionKey(row))) found.set(sessionKey(row), row);
+        if (!cursor || cursors.has(cursor) || read >= pages) break;
+        cursors.add(cursor);
         const page = await core.activeSyncedThreads({ cursor, limit, ...(source === "team" ? { scope: "team" } : {}) }, signal);
         check();
         rows = page.threads.map((thread) => ({ source: "synced", id: thread.threadId, updatedAt: thread.updatedAt, thread, origin: { kind: "unknown" } }));
-        cursor = page.nextCursor && page.nextCursor !== cursor ? page.nextCursor : undefined;
+        cursor = page.nextCursor || undefined;
       }
     }
     return [...found.values()].sort(compareSessions);

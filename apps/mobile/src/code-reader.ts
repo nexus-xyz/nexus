@@ -207,11 +207,11 @@ function threadKeys(core: Core, ready: Ready, threadId: string): ThreadKeys {
  * The threads this phone holds a key copy for, every page of `GET /v1/devices/{id}/keys`. Read again when the list
  * shows a thread no read covered, so a session synced since does not read as locked. A computer gives this phone its
  * copies later (after approval, or as it syncs), so while a listed thread is still locked it reads again on focus, back
- * in the foreground, when `reloads` changes (the list was read again), and every {@link LOCKED_POLL_MS}, slowing to
- * {@link LOCKED_SLOW_POLL_MS} after {@link LOCKED_POLL_ROUNDS} reads found nothing new; one read at a time, and none
- * while every thread opens.
+ * in the foreground, and every {@link LOCKED_POLL_MS}, slowing to {@link LOCKED_SLOW_POLL_MS} after
+ * {@link LOCKED_POLL_ROUNDS} reads found nothing new; one read at a time, none in the background or off screen, and
+ * none while every thread opens.
  */
-export function useHeldThreads(core: Core, reader: SyncedReader | undefined, threads: readonly SyncedThread[], reloads = 0): Set<string> | undefined {
+export function useHeldThreads(core: Core, reader: SyncedReader | undefined, threads: readonly SyncedThread[]): Set<string> | undefined {
   const [state, setState] = useState<{ core: Core; deviceId: string; held: Set<string>; asked: Set<string> }>();
   const [round, setRound] = useState(0);
   const deviceId = reader?.deviceId;
@@ -239,10 +239,6 @@ export function useHeldThreads(core: Core, reader: SyncedReader | undefined, thr
     const listener = AppState.addEventListener("change", (next) => { if (next === "active") { idle.current = 0; ask(); } });
     return () => { clearInterval(timer); listener.remove(); };
   }, [ask]));
-  const firstReload = useRef(reloads);
-  useEffect(() => {
-    if (reloads !== firstReload.current) ask();
-  }, [reloads, ask]);
   useEffect(() => {
     if (!deviceId || (!pending && !round)) return;
     let live = true;

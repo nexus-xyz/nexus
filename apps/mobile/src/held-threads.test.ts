@@ -32,8 +32,8 @@ const thread = (threadId: string) => ({ threadId, keyVersion: 1, lastSeq: 3 }) a
 let host: HTMLDivElement;
 let root: Root;
 let held: Set<string> | undefined;
-function Probe({ core, threads, reloads = 0 }: { core: object; threads: SyncedThread[]; reloads?: number }) {
-  held = useHeldThreads(core as never, { deviceId: "dev_phone" } as never, threads, reloads);
+function Probe({ core, threads }: { core: object; threads: SyncedThread[] }) {
+  held = useHeldThreads(core as never, { deviceId: "dev_phone" } as never, threads);
   return null;
 }
 
@@ -100,18 +100,26 @@ it("keeps asking at a slow rate after the fast rounds while a thread stays locke
   expect(slowed).toBeGreaterThanOrEqual(40);
   await ticks((LOCKED_SLOW_POLL_MS / LOCKED_POLL_MS) * 3);
   expect(deviceThreadKeys).toHaveBeenCalledTimes(slowed + 3);
+
+  app.state = "background";
+  await ticks((LOCKED_SLOW_POLL_MS / LOCKED_POLL_MS) * 3);
+  expect(deviceThreadKeys).toHaveBeenCalledTimes(slowed + 3);
+  // Off screen (the focus effect's cleanup): no timer is left.
+  app.state = "active";
+  await act(async () => root.render(null));
+  await ticks((LOCKED_SLOW_POLL_MS / LOCKED_POLL_MS) * 3);
+  expect(deviceThreadKeys).toHaveBeenCalledTimes(slowed + 3);
 });
 
-it("asks again when the list is read again while a thread is locked", async () => {
+it("does not ask again when the list is read again", async () => {
   const deviceThreadKeys = vi.fn().mockResolvedValue({ keys: [], nextAfter: null });
   const core = { deviceThreadKeys };
-  const threads = [thread("t1")];
-  await act(async () => root.render(createElement(Probe, { core, threads })));
+  await act(async () => root.render(createElement(Probe, { core, threads: [thread("t1")] })));
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
   const before = deviceThreadKeys.mock.calls.length;
-  await act(async () => root.render(createElement(Probe, { core, threads, reloads: 1 })));
+  await act(async () => root.render(createElement(Probe, { core, threads: [thread("t1")] })));
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-  expect(deviceThreadKeys).toHaveBeenCalledTimes(before + 1);
+  expect(deviceThreadKeys).toHaveBeenCalledTimes(before);
 });
 
 const ready = {

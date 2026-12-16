@@ -113,10 +113,10 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
   const refreshCloud = cloud.refresh;
   useEffect(() => {
     if (!opened) return;
-    const tick = () => { if (AppState.currentState === "active") { refresh(); refreshCloud(); } };
-    tick();
-    const timer = setInterval(tick, DRAWER_REFRESH_MS);
-    const foreground = AppState.addEventListener("change", tick);
+    const tick = (readAhead = false) => { if (AppState.currentState === "active") { refresh(readAhead); refreshCloud(); } };
+    tick(true);
+    const timer = setInterval(() => tick(), DRAWER_REFRESH_MS);
+    const foreground = AppState.addEventListener("change", () => tick());
     return () => { clearInterval(timer); foreground.remove(); };
   }, [opened, refresh, refreshCloud]);
 

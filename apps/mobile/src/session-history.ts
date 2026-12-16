@@ -3,6 +3,7 @@ import { compareSessions, createUnifiedHistory, originLabel, sessionKey, type Un
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useHeldThreads, useReader, useTitles, useUnconfirmedApprover } from "./code-reader";
 import { accessOf, STATUS_WORDS, titleText, type TitleState } from "./code-sessions";
+import { aheadDue } from "./drawer-groups";
 import { visibleSessions } from "./team-sessions";
 import { useHiddenAuthors } from "./use-hidden-authors";
 
@@ -31,17 +32,19 @@ export function sessionDetail(session: UnifiedSession, titles: Record<string, Ti
 
 /**
  * Each consumer owns its pager. Decrypted native titles stay in this client’s memory only. With `keep`, a refresh also
- * reads ahead for the computer sessions it matches past the first `limit` (`ahead`), and adds them once read.
+ * reads ahead for the computer sessions it matches past the first `limit` (`ahead`) when `aheadDue`, or now with
+ * `refreshQuiet(true)`, and adds them once read; they stay until the next read ahead.
  */
 export function useSessionHistory(core: Core, limit = 50, includeTeam = false, keep?: (session: UnifiedSession) => boolean) {
   const pager = useMemo(() => createUnifiedHistory(core, includeTeam), [core, includeTeam]);
-  const [state, setState] = useState<{ owner: typeof pager; sessions: UnifiedSession[]; more: boolean; error?: string; loads: number }>({ owner: pager, sessions: [], more: true, loads: 0 });
-  const active = state.owner === pager ? state : { owner: pager, sessions: [], more: true, loads: 0 };
+  const [state, setState] = useState<{ owner: typeof pager; sessions: UnifiedSession[]; more: boolean; error?: string }>({ owner: pager, sessions: [], more: true });
+  const active = state.owner === pager ? state : { owner: pager, sessions: [], more: true };
   const [loading, setLoading] = useState(false);
-  const owner = useMemo(() => ({ pager, revision: 0, pending: false }), [pager]);
+  const owner = useMemo(() => ({ pager, revision: 0, pending: false, aheadAt: -Infinity }), [pager]);
   const current = useRef(owner);
   current.current = owner;
-  const load = useCallback(async (reset: boolean, quiet = false) => {
+  const load = useCallback(async (reset: boolean, quiet = false, readAhead = false) => {
+    if (readAhead) owner.aheadAt = -Infinity;
     if (current.current !== owner || (owner.pending && (!reset || quiet))) return;
     const generation = reset ? ++owner.revision : owner.revision;
     if (reset) pager.reset();
@@ -57,9 +60,10 @@ export function useSessionHistory(core: Core, limit = 50, includeTeam = false, k
         const failed = new Set(page.errors.map(({ source }) => source));
         const retained = previous.owner !== pager ? [] : reset ? previous.sessions.filter((session) => (!includeTeam && failed.has(session.source)) || aheadBefore(session)) : previous.sessions;
         const sessions = [...new Map([...retained, ...page.sessions].map((session) => [sessionKey(session), session])).values()].sort(compareSessions);
-        return { owner: pager, sessions, more: page.more, error: page.errors.map((error) => error.message).join("\n") || undefined, loads: (previous.owner === pager ? previous.loads : 0) + 1 };
+        return { owner: pager, sessions, more: page.more, error: page.errors.map((error) => error.message).join("\n") || undefined };
       });
-      if (!reset || !keep || page.errors.length) return;
+      if (!reset || !keep || page.errors.length || !aheadDue(owner.aheadAt, Date.now())) return;
+      owner.aheadAt = Date.now();
       const found = await pager.ahead({ keep }).catch(() => undefined);
       if (!found || current.current !== owner || generation !== owner.revision) return;
       const ahead = new Set(found.map(sessionKey));
@@ -70,7 +74,7 @@ export function useSessionHistory(core: Core, limit = 50, includeTeam = false, k
         return { ...previous, sessions };
       });
     } catch (e) {
-      if (current.current === owner && generation === owner.revision) setState((previous) => ({ ...(previous.owner === pager ? previous : { owner: pager, sessions: [], more: true, loads: 0 }), error: e instanceof Error ? e.message : String(e) }));
+      if (current.current === owner && generation === owner.revision) setState((previous) => ({ ...(previous.owner === pager ? previous : { owner: pager, sessions: [], more: true }), error: e instanceof Error ? e.message : String(e) }));
     } finally {
       if (current.current === owner && generation === owner.revision) { owner.pending = false; setLoading(false); }
     }
@@ -78,11 +82,11 @@ export function useSessionHistory(core: Core, limit = 50, includeTeam = false, k
   // A hidden person's sessions leave the list at once (`team-sessions.ts`).
   const { hidden } = useHiddenAuthors();
   const sessions = useMemo(() => visibleSessions(active.sessions, hidden), [active.sessions, hidden]);
-  const { titles, approver } = useHistoryReader(core, sessions, active.loads);
+  const { titles, approver } = useHistoryReader(core, sessions);
   const remove = (session: Pick<UnifiedSession, "source" | "id">) => setState((previous) => previous.owner === pager ? { ...previous, sessions: previous.sessions.filter((row) => sessionKey(row) !== sessionKey(session)) } : previous);
   // `approver`: only while a computer session is listed, since only those lock.
   const locked = sessions.some((session) => session.source === "synced") ? approver : undefined;
-  return { ...active, sessions, loading, titles, approver: locked, remove, refresh: useCallback(() => { void load(true); }, [load]), refreshQuiet: useCallback(() => { void load(true, true); }, [load]), loadMore: () => active.more && void load(false) };
+  return { ...active, sessions, loading, titles, approver: locked, remove, refresh: useCallback(() => { void load(true); }, [load]), refreshQuiet: useCallback((readAhead = false) => { void load(true, true, readAhead); }, [load]), loadMore: () => active.more && void load(false) };
 }
 
 /** Opens titles through the current account’s existing key cache. */
@@ -91,11 +95,11 @@ export function useHistoryTitles(core: Core, sessions: readonly UnifiedSession[]
 }
 
 /** The titles, and the unconfirmed approver that keeps every session locked (`useUnconfirmedApprover`). */
-function useHistoryReader(core: Core, sessions: readonly UnifiedSession[], loads = 0) {
+function useHistoryReader(core: Core, sessions: readonly UnifiedSession[]) {
   const reader = useReader(core);
   const ready = reader.state.kind === "ready" ? reader.state : undefined;
   const threads = useMemo(() => sessions.flatMap((s) => s.source === "synced" ? [s.thread] : []), [sessions]);
-  const held = useHeldThreads(core, ready?.reader, threads, loads);
+  const held = useHeldThreads(core, ready?.reader, threads);
   const approver = useUnconfirmedApprover(ready);
   return { titles: useTitles(core, ready, threads, (thread) => accessOf(thread, held) === "sealed", held), approver };
 }

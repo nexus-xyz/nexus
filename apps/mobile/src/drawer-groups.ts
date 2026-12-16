@@ -26,6 +26,9 @@ const active = (state: RowState) => state === "working" || state === "needsYou";
 
 /** A session that works or waits on you by its readable status alone: the drawer loads every one of them. */
 export const activeSession = (session: UnifiedSession): boolean => active(rowState(session, {}));
+/** How often the list reads ahead for them past its first page, besides when the drawer opens. */
+export const READ_AHEAD_MS = 60_000;
+export const aheadDue = (last: number, now: number): boolean => now - last >= READ_AHEAD_MS;
 
 /** The first `rows` sessions at rest or failed, and every one that works or needs you. */
 function capIdle<T>(items: readonly T[], state: (item: T) => RowState, rows: number): { kept: T[]; more: boolean } {

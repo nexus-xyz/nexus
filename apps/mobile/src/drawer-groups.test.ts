@@ -6,7 +6,7 @@ import { EMPTY_DRAWER_ORGANIZATION, moveDrawerSession, organizeDrawerSessions } 
 import { acceptPin, migrateLocalPins, queuePin, visiblePinKeys } from "./session-pin-state";
 import { sessionKey } from "@nexus/kit/session-history";
 import { waitsOnYou, type TitleState } from "./code-sessions";
-import { activeSession, drawerAgents, drawerEntries, drawerGroups, filterDrawerSessions, groupDrawerSessions, loudest, projectComputer, rowState, sessionSections, stateWord } from "./drawer-groups";
+import { activeSession, aheadDue, READ_AHEAD_MS, drawerAgents, drawerEntries, drawerGroups, filterDrawerSessions, groupDrawerSessions, loudest, projectComputer, rowState, sessionSections, stateWord } from "./drawer-groups";
 
 const at = (minutesAgo: number) => new Date(Date.UTC(2026, 10, 13, 12, 0) - minutesAgo * 60_000).toISOString();
 
@@ -130,6 +130,11 @@ describe("the drawer's groups: Projects, then Recent", () => {
   it("loads every session that works by its readable status alone", () => {
     expect(activeSession(code("a", "running"))).toBe(true);
     expect([activeSession(code("a", "error")), activeSession(code("a", "completed")), activeSession(chat("c"))]).toEqual([false, false, false]);
+  });
+
+  it("reads ahead for them at most once a minute", () => {
+    expect(aheadDue(-Infinity, 0)).toBe(true);
+    expect([aheadDue(0, 10_000), aheadDue(0, READ_AHEAD_MS - 1), aheadDue(0, READ_AHEAD_MS)]).toEqual([false, false, true]);
   });
 });
 
