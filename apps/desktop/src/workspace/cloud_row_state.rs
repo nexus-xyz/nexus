@@ -3,8 +3,8 @@
 //! work from the moment it is taken, whatever the machine's saved state still says. The marks are the ones every
 //! session row uses (`sidebar::status_mark`).
 
-use crate::cloud::CloudState;
 use crate::cloud::words::{self, StartLine};
+use crate::cloud::CloudState;
 use crate::code::{CodeSession, Status};
 use crate::machine_view::Tone;
 use crate::machines::CloudView;
@@ -96,6 +96,8 @@ pub(super) fn row_state(machine: Option<&CloudView>, delivery: &Delivery, own: S
     match (delivery, &line) {
         (Delivery::StartFailed(error), _) | (_, Some(StartLine::Failed(error))) => return failed(Some(error.clone())),
         _ if machine.info.state == CloudState::Failed => return failed(view.detail),
+        // A deleted machine never connects: what is on its way to it has failed. Quiet "Deleted" when nothing is.
+        _ if machine.info.state == CloudState::Gone && *delivery != Delivery::None => return failed(view.detail),
         _ => {}
     }
     let coming = match line {
