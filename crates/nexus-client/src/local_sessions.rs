@@ -6,10 +6,14 @@
 //!
 //! Read only, and only what a list needs: the title, the folder, the git branch, the model, when it started and last
 //! changed, and Claude Code's pull request link. Transcripts grow large (hundreds of MB in all), so only the newest
-//! files are opened, and only their first and last [`WINDOW`] bytes. Nothing here leaves the machine.
+//! files are opened, and only their first and last [`WINDOW`] bytes.
+//!
+//! Nothing here leaves the machine, with one exception. [`pull_request_urls`] reads the pull request links of one
+//! conversation, and `nexus claude` sends them to Gateway when that session ends, so admins can count pull requests per
+//! coding agent. It sends the links only: no title, branch or transcript text.
 
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -17,11 +21,18 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::agent_entries::Agent;
+use crate::local_agents::agents::claude_project_name;
 
 /// How much of a transcript's start and end is read.
 pub const WINDOW: u64 = 256 * 1024;
 /// The longest title shown.
 const TITLE_CHARS: usize = 100;
+/// The most pull requests [`pull_request_urls`] returns.
+pub const MAX_PULL_REQUESTS: usize = 20;
+/// The most bytes of one transcript [`pull_request_urls`] reads.
+const PULL_REQUEST_SCAN: u64 = 256 * 1024 * 1024;
+/// The longest line [`pull_request_urls`] keeps. A `pr-link` entry is a few hundred bytes.
+const PULL_REQUEST_LINE: u64 = 64 * 1024;
 
 /// One conversation on this machine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -387,6 +398,97 @@ pub fn find(env: &dyn Fn(&str) -> Option<String>, agent: Agent, id: &str) -> Opt
     }
 }
 
+/// A Claude Code transcript by conversation id: in the folder Claude Code names after `cwd`, else in any project folder
+/// (the lookup [`find`] makes).
+fn claude_transcript(env: &dyn Fn(&str) -> Option<String>, id: &str, cwd: &Path) -> Option<PathBuf> {
+    if !valid_id(id) {
+        return None;
+    }
+    let projects = claude_projects(env)?;
+    let file = format!("{id}.jsonl");
+    let named = projects.join(claude_project_name(cwd)).join(&file);
+    if named.is_file() {
+        return Some(named);
+    }
+    subdirs(&projects)
+        .into_iter()
+        .map(|project| project.join(&file))
+        .find(|path| path.is_file())
+}
+
+/// `https://github.com/<owner>/<name>/pull/<n>` and nothing more.
+fn github_pull_url(url: &str) -> bool {
+    let Some(path) = url.strip_prefix("https://github.com/") else {
+        return false;
+    };
+    let parts: Vec<&str> = path.split('/').collect();
+    let [owner, name, "pull", number] = parts.as_slice() else {
+        return false;
+    };
+    let word = |text: &str, extra: &[char]| {
+        (1..=100).contains(&text.len()) && text.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(&c))
+    };
+    word(owner, &['-'])
+        && word(name, &['-', '.', '_'])
+        && !matches!(*name, "." | "..")
+        && number.len() <= 9
+        && number.bytes().all(|byte| byte.is_ascii_digit())
+        && number.parse::<u64>().is_ok_and(|number| number > 0)
+}
+
+/// The GitHub pull requests that Claude Code opened in one conversation: the distinct `prUrl` of every `pr-link` entry
+/// of its transcript, in order, at most [`MAX_PULL_REQUESTS`]. Any other URL is left out. `nexus claude` posts them to
+/// Gateway when the session ends. Empty when the transcript is not found.
+///
+/// A `pr-link` entry is written when the pull request is opened, anywhere in the file, so the first and last
+/// [`WINDOW`] bytes that a list reads would miss it. This reads the whole transcript instead, as a stream of lines:
+/// the file is the session's own, and the read stops after `PULL_REQUEST_SCAN` (256 MiB) bytes. Memory stays bounded:
+/// a line over `PULL_REQUEST_LINE` (64 KiB) is skipped unread, and only a line that names `pr-link` is parsed.
+pub fn pull_request_urls(env: &dyn Fn(&str) -> Option<String>, id: &str, cwd: &Path) -> Vec<String> {
+    let Some(file) = claude_transcript(env, id, cwd).and_then(|path| File::open(path).ok()) else {
+        return vec![];
+    };
+    let mut reader = BufReader::new(file.take(PULL_REQUEST_SCAN));
+    let mut line = Vec::new();
+    let mut urls: Vec<String> = Vec::new();
+    while urls.len() < MAX_PULL_REQUESTS {
+        line.clear();
+        let Ok(read) = (&mut reader).take(PULL_REQUEST_LINE).read_until(b'\n', &mut line) else {
+            break;
+        };
+        if read == 0 {
+            break;
+        }
+        if line.last() != Some(&b'\n') && read as u64 == PULL_REQUEST_LINE {
+            // Too long to be a `pr-link` entry: drop the rest of the line without keeping it.
+            if reader.skip_until(b'\n').is_err() {
+                break;
+            }
+            continue;
+        }
+        let Ok(text) = std::str::from_utf8(&line) else {
+            continue;
+        };
+        if !text.contains("\"pr-link\"") {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<Value>(text) else {
+            continue;
+        };
+        let url = (entry.get("type").and_then(Value::as_str) == Some("pr-link"))
+            .then(|| entry.get("prUrl").and_then(Value::as_str))
+            .flatten()
+            .map(str::trim)
+            .filter(|url| github_pull_url(url));
+        if let Some(url) = url
+            && !urls.iter().any(|seen| seen.eq_ignore_ascii_case(url))
+        {
+            urls.push(url.to_string());
+        }
+    }
+    urls
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write as _;
@@ -498,6 +600,65 @@ mod tests {
         let session = find(&env, Agent::Claude, CLAUDE_ID).expect("session");
         assert_eq!(session.title.as_deref(), Some("Named at the end"));
         assert_eq!(session.cwd.as_deref(), Some("/big"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_conversations_pull_requests_are_its_distinct_github_pull_links_in_order() {
+        let home = home();
+        let cwd = Path::new("/Users/ada/web");
+        let path = home
+            .join(".claude/projects")
+            .join(claude_project_name(cwd))
+            .join(format!("{CLAUDE_ID}.jsonl"));
+        let link = |url: &str| serde_json::json!({ "type": "pr-link", "prNumber": 1, "prUrl": url });
+        write(
+            &path,
+            &[
+                serde_json::json!({ "type": "user", "cwd": "/Users/ada/web", "message": { "content": "open two pull requests" } }),
+                link("https://github.com/acme/web/pull/7"),
+                // A long line that is not an entry, and a tool result that quotes one: neither is read.
+                serde_json::json!({ "type": "attachment", "rendered": "x".repeat(2 * PULL_REQUEST_LINE as usize) }),
+                serde_json::json!({ "type": "user", "message": { "content": "{\"type\":\"pr-link\",\"prUrl\":\"https://github.com/acme/web/pull/99\"}" } }),
+                link("https://github.com/acme/api/pull/12"),
+                link("https://github.com/acme/web/pull/7"),
+                link("https://gitlab.com/acme/web/-/merge_requests/3"),
+                link("https://github.com/acme/web/issues/5"),
+                link("https://github.com/acme/web/pull/0"),
+                link("https://evil.example/https://github.com/acme/web/pull/8"),
+                serde_json::json!({ "type": "pr-link", "prNumber": 2 }),
+            ],
+        );
+        let dir = home.to_string_lossy().into_owned();
+        let env = |name: &str| (name == "HOME").then(|| dir.clone());
+        let urls = [
+            "https://github.com/acme/web/pull/7",
+            "https://github.com/acme/api/pull/12",
+        ];
+        assert_eq!(pull_request_urls(&env, CLAUDE_ID, cwd), urls);
+        // Another folder name does not hide it; an id that is not safe, or has no transcript, finds nothing.
+        assert_eq!(pull_request_urls(&env, CLAUDE_ID, Path::new("/elsewhere")), urls);
+        assert!(pull_request_urls(&env, "../../etc/passwd", cwd).is_empty());
+        assert!(pull_request_urls(&env, "ffffffff-4f50-6172-8394-a5b6c7d8e9f0", cwd).is_empty());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_conversations_pull_requests_stop_at_the_cap() {
+        let home = home();
+        let path = home.join(".claude/projects/-web").join(format!("{CLAUDE_ID}.jsonl"));
+        let lines: Vec<Value> = (1..=MAX_PULL_REQUESTS + 5)
+            .map(|n| serde_json::json!({ "type": "pr-link", "prUrl": format!("https://github.com/acme/web/pull/{n}") }))
+            .collect();
+        write(&path, &lines);
+        let dir = home.to_string_lossy().into_owned();
+        let env = |name: &str| (name == "HOME").then(|| dir.clone());
+        let urls = pull_request_urls(&env, CLAUDE_ID, Path::new("/web"));
+        assert_eq!(urls.len(), MAX_PULL_REQUESTS);
+        assert_eq!(
+            urls.last().map(String::as_str),
+            Some("https://github.com/acme/web/pull/20")
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 

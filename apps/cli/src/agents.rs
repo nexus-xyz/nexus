@@ -25,7 +25,7 @@ use crate::Context;
 use crate::agent_capabilities::{UsageSource, usage_reporting};
 use crate::antigravity_usage;
 use crate::cli::{cli_client, cli_client_with_timeout};
-use crate::client::enc;
+use crate::client::{Client, enc};
 use crate::config::{Config, create_private_dir, ui_url, write_private};
 use crate::error::{CliError, Error, Result, Transport};
 use crate::json::{js_string, n, obj, pretty, s, t};
@@ -1296,6 +1296,10 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         }
         _ => None,
     };
+    if let (Agent::Claude, None, Some(conversation)) = (agent, &launch_error, &conversation) {
+        let reporter = cli_client_with_timeout(&config.url, Some(api_key), PULL_REQUEST_TIMEOUT);
+        report_pull_requests(ctx, &reporter, &session_id, conversation, &cwd);
+    }
     let ended = match core.post(
         &format!("/v1/agents/sessions/{}/end", enc(&session_id)),
         obj(vec![
@@ -1634,6 +1638,35 @@ fn link_line(style: &Style, link: &nexus_workbench::device_link::LinkState) -> O
             style.arrow,
             style.dim(&format!("Remote control: {}", link.describe()))
         )),
+    }
+}
+
+/// How long one pull request report may take.
+const PULL_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long all of a session's pull request reports may take, so `/end` is never late by more.
+const PULL_REQUEST_DEADLINE: Duration = Duration::from_secs(10);
+
+/// Posts the pull requests that Claude Code opened in `conversation` (its `pr-link` entries) to Gateway, so admins can
+/// count pull requests per coding agent. Only each URL is sent. Each post has [`PULL_REQUEST_TIMEOUT`], and all of them
+/// [`PULL_REQUEST_DEADLINE`]: the session still ends on time. An error is shown only with `NEXUS_DEBUG=1`. A 404 or a
+/// 405 (an older Gateway without the route) stops the rest, which would fail the same way; any other error skips one.
+fn report_pull_requests(ctx: &Context, core: &Client, session_id: &str, conversation: &str, cwd: &Path) {
+    let path = format!("/v1/agents/sessions/{}/pull-requests", enc(session_id));
+    let started = Instant::now();
+    for url in nexus_client::local_sessions::pull_request_urls(&ctx.env_fn(), conversation, cwd) {
+        if started.elapsed() >= PULL_REQUEST_DEADLINE {
+            break;
+        }
+        let Err(error) = core.post(&path, json!({ "url": url })) else {
+            continue;
+        };
+        if ctx.var("NEXUS_DEBUG").as_deref() == Some("1") {
+            ctx.io
+                .err(&format!("Pull request {url} not reported: {}", describe(&error)));
+        }
+        if matches!(&error, Error::Core(error) if matches!(error.status, 404 | 405)) {
+            break;
+        }
     }
 }
 
