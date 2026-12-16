@@ -4,6 +4,11 @@
 //! next message.
 //!
 //! Before the project's answer is read, the card offers both choices. Once the person answers, it says what happens now.
+//!
+//! The card's state lives on the trust state (`Asks`); the session view calls it and saves the answer
+//! (`claude_trust.rs`).
+
+use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
@@ -11,7 +16,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::claude_trust::TrustNotice;
 
-use super::{Workspace, glyph};
+use super::claude_trust::Asks;
+use super::glyph;
 use crate::i18n::tr;
 use crate::palette::Palette;
 use nexus_desktop_ui::card_buttons::answer_button;
@@ -37,123 +43,97 @@ pub(super) fn answer(trusted: Option<bool>, saving: bool) -> Answer {
     }
 }
 
-impl Workspace {
-    /// The open session's project, which the notice is about.
-    fn trust_notice_project(&self) -> Option<String> {
-        self.code_session().map(|session| session.project_id.clone())
-    }
-
-    /// Reads the project's answer once per project, so a project trusted elsewhere shows as trusted here.
-    fn read_trust_notice_answer(&mut self, project: &str, cx: &mut Context<Self>) {
-        if self.claude_trust.read.contains_key(project) || !self.claude_trust.notice_reads.insert(project.to_string()) {
-            return;
-        }
-        self.read_project_trust(project.to_string(), cx);
-    }
-
-    /// Trust project or Keep off, from the notice.
-    fn answer_trust_notice(&mut self, trusted: bool, cx: &mut Context<Self>) {
-        let Some(project) = self.trust_notice_project() else {
-            return;
-        };
-        if self.claude_trust.saving.contains(&project) {
-            return;
-        }
-        let Some(runs) = self.runs(&project) else {
-            self.refuse_read_only(cx);
-            return;
-        };
-        self.save_project_trust(vec![(project, runs)], trusted, false, cx);
-    }
-
-    pub(super) fn render_trust_notice(
-        &self,
-        ix: usize,
-        notice: &TrustNotice,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let project = self.trust_notice_project();
-        if let Some(project) = project
-            .clone()
-            .filter(|id| !self.claude_trust.read.contains_key(id) && !self.claude_trust.notice_reads.contains(id))
-        {
-            let this = cx.weak_entity();
-            cx.defer(move |cx| {
-                let _ = this.update(cx, |this, cx| this.read_trust_notice_answer(&project, cx));
-            });
-        }
-        let state = answer(
+impl Asks {
+    /// The card's state for the notice about `project`.
+    pub(super) fn notice_answer(&self, project: Option<&str>) -> Answer {
+        answer(
             project
-                .as_deref()
-                .and_then(|id| self.claude_trust.read.get(id))
+                .and_then(|id| self.read.get(id))
                 .and_then(|answer| answer.trusted),
-            project
-                .as_deref()
-                .is_some_and(|id| self.claude_trust.saving.contains(id)),
-        );
-        let agent = notice.agent;
-        let (icon, title) = match state {
-            Answer::Trusted => (
-                Lucide::ShieldCheck,
-                tr("Trusted. {agent} loads this project's own settings from your next message.")
-                    .replace("{agent}", agent),
-            ),
-            Answer::KeptOff => (
-                Lucide::Shield,
-                tr("Kept off. You can change this from the project's menu in the sidebar.").to_string(),
-            ),
-            Answer::Open | Answer::Saving => (
-                Lucide::Shield,
-                tr("{agent} uses only your own settings here").replace("{agent}", agent),
-            ),
-        };
-        let head = h_flex()
-            .gap(px(8.))
-            .items_center()
-            .child(glyph(icon, palette.faint))
-            .child(div().text_size(px(13.)).text_color(palette.foreground).child(title));
-        let open = matches!(state, Answer::Open | Answer::Saving);
-        v_flex()
-            .id(("trust-notice", ix))
-            .debug_selector(move || format!("trust-notice-{ix}"))
-            .w_full()
-            .gap(px(8.))
-            .py(px(6.))
-            .child(head)
-            .when(open, |card| {
-                let enabled = state == Answer::Open && project.is_some();
-                card.child(
-                    div()
-                        .pl(px(22.))
-                        .text_size(px(12.))
-                        .text_color(palette.muted)
-                        .child(
-                            tr("This project has its own {found}. Trust it only if you trust what its repository contains.")
-                                .replace("{found}", &notice.found),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .pl(px(22.))
-                        .gap(px(8.))
-                        .child(
-                            answer_button(("trust-notice-trust", ix), tr("Trust project"), true, enabled, palette)
-                                .debug_selector(move || format!("trust-notice-trust-{ix}"))
-                                .when(enabled, |button| {
-                                    button.on_click(cx.listener(|this, _, _, cx| this.answer_trust_notice(true, cx)))
-                                }),
-                        )
-                        .child(
-                            answer_button(("trust-notice-off", ix), tr("Keep off"), false, enabled, palette)
-                                .when(enabled, |button| {
-                                    button.on_click(cx.listener(|this, _, _, cx| this.answer_trust_notice(false, cx)))
-                                }),
-                        ),
-                )
-            })
-            .into_any_element()
+            project.is_some_and(|id| self.saving.contains(id)),
+        )
     }
+
+    /// Whether the notice still has to ask for `project`'s answer: not read yet, and not asked before.
+    pub(super) fn notice_wants_read(&self, project: &str) -> bool {
+        !self.read.contains_key(project) && !self.notice_reads.contains(project)
+    }
+
+    /// Marks `project`'s answer as asked for by a notice. False when it was read or asked already: each project is
+    /// read once.
+    pub(super) fn take_notice_read(&mut self, project: &str) -> bool {
+        self.notice_wants_read(project) && self.notice_reads.insert(project.to_string())
+    }
+}
+
+/// The notice card `ix` for `notice` in state `state`. `on_answer` gets Trust project (true) or Keep off (false); the
+/// buttons work only while the card is `Answer::Open` and `answerable` (the session has a project).
+pub(super) fn render(
+    ix: usize,
+    notice: &TrustNotice,
+    state: Answer,
+    answerable: bool,
+    palette: Palette,
+    on_answer: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let agent = notice.agent;
+    let (icon, title) = match state {
+        Answer::Trusted => (
+            Lucide::ShieldCheck,
+            tr("Trusted. {agent} loads this project's own settings from your next message.").replace("{agent}", agent),
+        ),
+        Answer::KeptOff => (
+            Lucide::Shield,
+            tr("Kept off. You can change this from the project's menu in the sidebar.").to_string(),
+        ),
+        Answer::Open | Answer::Saving => (
+            Lucide::Shield,
+            tr("{agent} uses only your own settings here").replace("{agent}", agent),
+        ),
+    };
+    let head = h_flex()
+        .gap(px(8.))
+        .items_center()
+        .child(glyph(icon, palette.faint))
+        .child(div().text_size(px(13.)).text_color(palette.foreground).child(title));
+    let open = matches!(state, Answer::Open | Answer::Saving);
+    let on_answer = Rc::new(on_answer);
+    v_flex()
+        .id(("trust-notice", ix))
+        .debug_selector(move || format!("trust-notice-{ix}"))
+        .w_full()
+        .gap(px(8.))
+        .py(px(6.))
+        .child(head)
+        .when(open, |card| {
+            let enabled = state == Answer::Open && answerable;
+            let (trust, keep_off) = (on_answer.clone(), on_answer);
+            card.child(
+                div().pl(px(22.)).text_size(px(12.)).text_color(palette.muted).child(
+                    tr("This project has its own {found}. Trust it only if you trust what its repository contains.")
+                        .replace("{found}", &notice.found),
+                ),
+            )
+            .child(
+                h_flex()
+                    .pl(px(22.))
+                    .gap(px(8.))
+                    .child(
+                        answer_button(("trust-notice-trust", ix), tr("Trust project"), true, enabled, palette)
+                            .debug_selector(move || format!("trust-notice-trust-{ix}"))
+                            .when(enabled, |button| {
+                                button.on_click(move |_, window, cx| trust(true, window, cx))
+                            }),
+                    )
+                    .child(
+                        answer_button(("trust-notice-off", ix), tr("Keep off"), false, enabled, palette)
+                            .when(enabled, |button| {
+                                button.on_click(move |_, window, cx| keep_off(false, window, cx))
+                            }),
+                    ),
+            )
+        })
+        .into_any_element()
 }
 
 #[cfg(test)]

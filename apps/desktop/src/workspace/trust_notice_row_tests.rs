@@ -5,7 +5,7 @@ use super::*;
 use crate::code::{CodeProject, CodeSession, Transcript};
 use crate::workspace::machine_source::MachineSource;
 use crate::workspace::runs::{Runs, Source};
-use crate::workspace::{Auth, View};
+use crate::workspace::{Auth, View, Workspace};
 use core::prelude::v1::test;
 use futures::channel::oneshot;
 use nexus_workbench::claude_trust::ClaudeTrust;
