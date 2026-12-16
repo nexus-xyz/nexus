@@ -308,7 +308,8 @@ pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
 
 /// Write a file readable by its owner only, and replace it whole: the bytes go to a new 0600 file beside it, which then
 /// takes its name. A crash or a second writer leaves the old text or the new, never a cut-off file, and a file that
-/// others could read is closed because the new one never was. A symlink is followed, so the link stays.
+/// others could read is closed because the new one never was. A symlink is followed, so the link stays. A crash
+/// between the two writes leaves a 0600 temporary file (it holds the same text); nothing removes it.
 pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -336,6 +337,12 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .and_then(|()| std::fs::rename(&temp, &path));
     if written.is_err() {
         let _ = std::fs::remove_file(&temp);
+    }
+    // On Windows a rename over a file another process has open fails (a second CLI, the app, a virus scan), where
+    // the old in-place write worked: fall back to it.
+    #[cfg(windows)]
+    if written.is_err() {
+        return std::fs::write(&path, bytes);
     }
     written
 }
