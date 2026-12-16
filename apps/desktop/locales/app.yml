@@ -8,6 +8,9 @@ _version: 2
 "usually about {minutes} min":
   es: "normalmente unos {minutes} min"
   pt-BR: "geralmente cerca de {minutes} min"
+"Starting {agent}":
+  es: "Iniciando {agent}"
+  pt-BR: "Iniciando {agent}"
 "Theme":
   es: "Tema"
   pt-BR: "Tema"

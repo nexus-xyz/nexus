@@ -37,12 +37,17 @@ pub struct Steps {
     usual: Option<u64>,
 }
 
-/// The steps to show: what runs now, and what finished with how long it took.
+/// The steps to show: what runs now and for how long, what finished with how long it took, and the host's step after
+/// the last one it listed, which waits.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Shown {
-    pub running: Option<&'static str>,
+    pub running: Option<(&'static str, Duration)>,
     pub done: Vec<(&'static str, Duration)>,
+    pub next: Option<StepKind>,
 }
+
+/// The host's steps in the order it takes them.
+const ORDER: [StepKind; 3] = [StepKind::Code, StepKind::Setup, StepKind::Agent];
 
 impl Steps {
     /// The start begins (again, on Try again) at `now`. `times` are the person's last starts, in seconds.
@@ -85,10 +90,13 @@ impl Steps {
         })
     }
 
-    fn shown(&self) -> Shown {
-        let Some((host, _)) = &self.host else {
+    /// What to show at `now`. A running step's time is the host's (`now - startedAt` on its clock) plus the time since
+    /// its answer came, so this computer's clock never mixes with the machine's.
+    fn shown(&self, now: Instant) -> Shown {
+        let Some((host, answered)) = &self.host else {
             return Shown::default();
         };
+        let since = now.saturating_duration_since(*answered);
         let own = [
             self.ready.map(|(_, took)| ("Machine ready", took)),
             self.installed.map(|took| ("Nexus installed", took)),
@@ -99,10 +107,19 @@ impl Steps {
             .filter(|step| step.finished_at.is_some())
             .filter_map(|step| Some((done_words(step)?, took(step, host.now))));
         Shown {
-            running: host.running().and_then(running_words),
+            running: host
+                .running()
+                .and_then(|step| Some((running_words(step)?, took(step, host.now) + since))),
             done: own.into_iter().flatten().chain(finished).collect(),
+            next: host.steps.last().and_then(|step| next(&step.id)),
         }
     }
+}
+
+/// The step the host takes after step `id`; None after its last, or after a step this app does not know.
+fn next(id: &str) -> Option<StepKind> {
+    let at = ORDER.iter().position(|kind| kind.id() == id)?;
+    ORDER.get(at + 1).copied()
 }
 
 fn took(step: &StartStep, now: i64) -> Duration {
@@ -111,7 +128,16 @@ fn took(step: &StartStep, now: i64) -> Duration {
 
 /// A step this app does not know (a later host's) shows nothing.
 fn running_words(step: &StartStep) -> Option<&'static str> {
-    words(step, ["Getting the code", "Running the setup", "Starting the agent"])
+    words(step, RUNNING)
+}
+
+/// The words of a step that runs or waits. The agent's names no agent: the view puts the session's own in.
+const RUNNING: [&str; 3] = ["Getting the code", "Running the setup", "Starting the agent"];
+
+/// Step `kind`'s words while it runs or waits.
+pub fn waiting_words(kind: StepKind) -> &'static str {
+    let at = ORDER.iter().position(|one| *one == kind).unwrap_or_default();
+    RUNNING[at]
 }
 
 fn done_words(step: &StartStep) -> Option<&'static str> {
@@ -146,7 +172,7 @@ pub(super) fn with_time(mut times: Vec<u64>, took: Duration) -> Vec<u64> {
 impl ProjectRun {
     /// The steps for the start's row.
     pub fn steps(&self) -> Shown {
-        self.with_steps(|steps| steps.shown())
+        self.with_steps(|steps| steps.shown(Instant::now()))
     }
 
     /// The minutes the person's starts usually take, once they have made enough of them.

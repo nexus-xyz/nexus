@@ -22,27 +22,31 @@ fn the_row_names_the_running_step_and_folds_the_finished_ones_with_their_times()
     steps.nexus_ready(began + 59 * SECOND);
     // A host with no steps: the row keeps its one label.
     steps.read(&json!({ "state": "cloning" }), began);
-    assert_eq!(steps.shown(), Shown::default());
+    assert_eq!(steps.shown(began), Shown::default());
 
+    // The machine's clock is far from this computer's: only its own numbers and the time since its answer count.
     let clock = 1_000_000_000;
     let said = [("code", clock, Some(clock + 86_000)), ("setup", clock + 86_000, None)];
-    steps.read(&answer(clock + 90_000, &said), began);
+    let answered = began + 150 * SECOND;
+    steps.read(&answer(clock + 90_000, &said), answered);
     let shown = Shown {
-        running: Some("Running the setup"),
+        running: Some(("Running the setup", 6 * SECOND)),
         done: vec![
             ("Machine ready", 41 * SECOND),
             ("Nexus installed", 18 * SECOND),
             ("Got the code", 86 * SECOND),
         ],
+        next: Some(StepKind::Agent),
     };
-    assert_eq!(steps.shown(), shown);
+    assert_eq!(steps.shown(answered + 2 * SECOND), shown);
     // A call that failed keeps the last answer.
-    steps.read(&Value::Null, began);
-    assert_eq!(steps.shown(), shown);
+    steps.read(&Value::Null, answered);
+    assert_eq!(steps.shown(answered + 2 * SECOND), shown);
 
-    // A step of a later host is skipped.
-    steps.read(&answer(clock, &[("warm", clock, None)]), began);
-    assert_eq!(steps.shown().running, None);
+    // A step of a later host is skipped, and nothing is said to follow it.
+    steps.read(&answer(clock, &[("warm", clock, None)]), answered);
+    assert_eq!(steps.shown(answered).running, None);
+    assert_eq!(steps.shown(answered).next, None);
 }
 
 #[test]

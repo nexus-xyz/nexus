@@ -275,7 +275,12 @@ fn a_start_names_its_step_folds_the_finished_ones_and_keeps_to_the_column(cx: &m
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let step = cx.debug_bounds("cloud-start-step").unwrap();
         let done = cx.debug_bounds("cloud-start-done").unwrap();
+        let next = cx.debug_bounds("cloud-start-next").unwrap();
         assert!(done.top() >= step.bottom(), "under the running step");
+        assert!(
+            next.top() > done.top(),
+            "the waiting step comes after the finished ones"
+        );
         assert!(done.right() <= px(width) && step.right() <= done.right());
     }
 }

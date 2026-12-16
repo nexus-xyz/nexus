@@ -182,10 +182,11 @@ pub fn machine_line(machine: &CloudView, now: i64) -> Option<StartLine> {
     }))
 }
 
-/// `line` with the host's step `running` after it, once the machine runs and the session starts there.
+/// `line` once the host reports its step `running`: the session starts on the machine then, whatever the machine's own
+/// line still says, and the line names that step.
 pub fn with_step(line: StartLine, running: Option<&str>) -> StartLine {
     match (line, running) {
-        (StartLine::Busy(text), Some(step)) if text == STARTING_SESSION => StartLine::Busy(format!("{text} · {step}")),
+        (StartLine::Busy(_), Some(step)) => StartLine::Busy(format!("{STARTING_SESSION} · {step}")),
         (line, _) => line,
     }
 }
