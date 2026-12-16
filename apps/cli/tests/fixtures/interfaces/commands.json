@@ -4300,7 +4300,7 @@
         {
           "name": "devices pair",
           "usage": "nexus devices pair [--name N] [--new] [--no-wait] [--approver-code C] [--json]",
-          "description": "Make this computer a trusted device. `nexus auth login` already does this for your first device. When Gateway trusts every device you sign in on, it registers and finishes. Otherwise it shows a code and a QR code, and you approve it from a trusted device (Settings › Devices in Nexus UI or the desktop app). Then confirm the approver's code: sync starts only after that",
+          "description": "Make this computer a trusted device. When Gateway trusts every device you sign in on, it registers and finishes. Otherwise it shows a code and a QR code, and you approve it from a trusted device (Settings › Devices in Nexus UI or the desktop app). Then confirm the approver's code: sync starts only after that",
           "flags": [
             {
               "name": "--name",

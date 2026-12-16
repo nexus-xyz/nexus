@@ -1585,9 +1585,8 @@ impl Workspace {
                     account.load_account();
                     account.load_inbox();
                 }
-                // When Gateway vouches for the person's devices, or this is the person's first device, this computer
-                // registers itself now, with no visit to Settings › Devices. Tests' fake backends do not serve the
-                // device directory.
+                // When Gateway vouches for the person's devices, this computer registers itself now, with no visit to
+                // Settings › Devices. Tests' fake backends do not serve the device directory.
                 #[cfg(not(test))]
                 if !self.panel
                     && let Some(account) = self.account_gateway()

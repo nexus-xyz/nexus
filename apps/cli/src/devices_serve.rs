@@ -523,7 +523,7 @@ fn ready(cmd: &Cmd) -> Result<(String, DeviceKey)> {
 
 /// No key, under approvals, and the person has no trusted or revoked device: offer to make this computer their first
 /// device, as `nexus devices pair` would, instead of stopping. Only a person at the terminal is asked, and only a yes
-/// registers. None when it is not the first device, or the answer is no.
+/// registers: end of input or a read error is a no. None when it is not the first device, or the answer is no.
 fn offer_first_device(cmd: &Cmd) -> Result<Option<DeviceKey>> {
     let ctx = cmd.ctx;
     if !ctx.interactive || cmd.json {
@@ -537,8 +537,8 @@ fn offer_first_device(cmd: &Cmd) -> Result<Option<DeviceKey>> {
     if !ctx.io.write(question) {
         cmd.out(question);
     }
-    let answer = ctx.io.read_line().unwrap_or_default().trim().to_lowercase();
-    if !(answer.is_empty() || answer == "y" || answer == "yes") {
+    let answer = ctx.io.read_line().map(|line| line.trim().to_lowercase());
+    if !matches!(answer.as_deref(), Some("" | "y" | "yes")) {
         return Ok(None);
     }
     let gateway = &cmd.config.url;

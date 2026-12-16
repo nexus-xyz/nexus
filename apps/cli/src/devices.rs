@@ -2,7 +2,7 @@
 //! Devices pairs the desktop app and a browser (the key directory ADR's I2 to I4). When Gateway trusts every device the
 //! person signs in on (`trust: "gateway"`), signing in registers this computer (`this_computer.rs`), and `pair` only
 //! registers it and finishes. Every computer keeps asking for approvals until `trust gateway`, the person's opt-in.
-//! Under approvals, signing in registers the person's first device (Gateway trusts it at once), and `pair` registers this computer's key (`device_key.rs`) and shows its 16-character code and a QR
+//! Under approvals, `pair` registers this computer's key (`device_key.rs`) and shows its 16-character code and a QR
 //! code; the person approves it from a device that is already trusted, which compares the code itself. Gateway is not trusted for that check. Then the person compares the
 //! approver's code the other way (threat model S1): Gateway names the approver, so this computer locks no
 //! content key until the person confirms it. `list` and `revoke` work on the person's devices; a revocation is signed
@@ -31,7 +31,7 @@ pub const DEVICES_COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "pair [--name N] [--new] [--no-wait] [--approver-code C] [--json]",
-        "Make this computer a trusted device. `nexus auth login` already does this for your first device. When Gateway trusts every device you sign in on, it registers and finishes. Otherwise it shows a code and a QR code, and you approve it from a trusted device (Settings › Devices in Nexus UI or the desktop app). Then confirm the approver's code: sync starts only after that",
+        "Make this computer a trusted device. When Gateway trusts every device you sign in on, it registers and finishes. Otherwise it shows a code and a QR code, and you approve it from a trusted device (Settings › Devices in Nexus UI or the desktop app). Then confirm the approver's code: sync starts only after that",
     ),
     (
         "revoke <device-id> [--yes]",
@@ -85,7 +85,7 @@ pub fn devices_help(style: &Style) -> Vec<String> {
         crate::session_log::SWITCH
     )));
     lines.push(style.dim(
-        "`nexus auth login` makes this computer a trusted device when it is your first, or when Gateway trusts every device you sign in on.",
+        "When Gateway trusts every device you sign in on, `nexus auth login` makes this computer a trusted device.",
     ));
     lines.push(
         style.dim("Your phone starts sessions on a computer that runs the desktop app or `nexus devices serve`."),

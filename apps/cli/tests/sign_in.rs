@@ -359,10 +359,10 @@ fn under_approvals_signing_in_registers_nothing_when_another_device_is_trusted_o
     }
 }
 
-/// `nexus devices serve` at a terminal on a computer with no key, answering the offer with `answer`.
-fn serve_at_terminal(home: &Home, answer: &str) -> (i32, String, String) {
+/// `nexus devices serve` at a terminal on a computer with no key, with `stdin` to answer the offer.
+fn serve_at_terminal(home: &Home, stdin: &str) -> (i32, String, String) {
     let captured = Rc::new(Captured {
-        stdin: format!("{answer}\n"),
+        stdin: stdin.to_string(),
         ..Captured::default()
     });
     let mut ctx = home.context(&captured);
@@ -378,12 +378,15 @@ fn serve_without_a_key_offers_to_pair_the_first_device_and_registers_only_on_yes
     let fake = Fake::new("approvals");
     let url = serve(fake.clone());
     let home = Home::signed_in(&url);
-    let (code, out, err) = serve_at_terminal(&home, "n");
-    assert_eq!(code, 1, "{out} {err}");
-    assert!(out.contains("Make it your first trusted device now?"), "{out}");
-    assert!(err.contains("has no device key"), "{err}");
-    assert_eq!(fake.registrations(), 0);
-    assert!(!home.has_key());
+    // No, and end of input (a closed or piped stdin), both register nothing.
+    for stdin in ["n\n", ""] {
+        let (code, out, err) = serve_at_terminal(&home, stdin);
+        assert_eq!(code, 1, "{stdin:?}: {out} {err}");
+        assert!(out.contains("Make it your first trusted device now?"), "{out}");
+        assert!(err.contains("has no device key"), "{err}");
+        assert_eq!(fake.registrations(), 0, "{stdin:?}");
+        assert!(!home.has_key(), "{stdin:?}");
+    }
 
     // Yes pairs it as `nexus auth login` does: the same registration, which Gateway trusts as the first device.
     let client = nexus_cli::client::Client::new(nexus_cli::client::ClientOptions {
@@ -410,7 +413,7 @@ fn serve_without_a_key_does_not_offer_pairing_when_another_device_is_trusted() {
     another_device(&fake, "trusted");
     let url = serve(fake.clone());
     let home = Home::signed_in(&url);
-    let (code, out, err) = serve_at_terminal(&home, "y");
+    let (code, out, err) = serve_at_terminal(&home, "y\n");
     assert_eq!(code, 1, "{out} {err}");
     assert!(!out.contains("first trusted device"), "{out}");
     assert!(err.contains("has no device key"), "{err}");

@@ -19,8 +19,7 @@
 //!   (`Settings::controllers`), with whether each can now, and Revoke. A phone that says it is here while its app is
 //!   open (`GET /v1/devices/presence`) reads "Online", else when it was last seen.
 //! - When Gateway vouches for the person's devices (`trust: gateway`), a computer registers itself at sign-in
-//!   (`devices/sign_in.rs`), and the page shows no codes or approvals (`devices/gateway_trust.rs`). In approvals mode
-//!   the person's first device registers itself at sign-in too: Gateway trusts it at once.
+//!   (`devices/sign_in.rs`), and the page shows no codes or approvals (`devices/gateway_trust.rs`).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};

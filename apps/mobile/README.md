@@ -798,8 +798,8 @@ header and composer retain its origin. Search queries Chat messages through Gate
 already opened on this phone. It does not send decrypted computer titles to server search or the ordinary Chat cache.
 
 On the computer, open **Settings → Devices** and choose **Show connection code**.
-On the phone, sign in. With no computer connected, the phone opens **Connect a computer** right after sign-in.
-Later, it is under **Settings → Connections → Computers → Connect a computer**.
+On the phone, sign in and open **Settings → Connections → Computers → Connect a computer**, or **Run on** in the
+composer, which lists **Connect a computer** under your computers.
 If a system link opens the signed-out app, the sign-in screen keeps the invitation in memory until sign-in completes.
 Scan the QR code, then choose **Approve phone** on the computer. The preview shows **Approve device**.
 Once the phone verifies the computer is awake with remote control enabled, it opens the computer.

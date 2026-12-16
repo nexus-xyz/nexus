@@ -24,7 +24,6 @@ import { BUILD_HOSTS } from "./build-hosts";
 import { forgetImages } from "./chat-images";
 import { forgetDeviceKey } from "./device-key";
 import { DEVELOPMENT_GATEWAY, DEVELOPMENT_NAMESPACE } from "./development";
-import { noteSignIn } from "./first-run-connect";
 import { DEFAULT_GATEWAY, movedSignIn, uiOrigin, uiPage } from "./links";
 import { useManagedConfig } from "./managed";
 import { needsManagedSwitch } from "./managed-config";
@@ -271,7 +270,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!DEVELOPMENT_GATEWAY) throw new Error("A local development Gateway is not configured.");
     const granted = await connect(DEVELOPMENT_GATEWAY).pollDeviceLogin(deviceCode);
     const me = await connect(DEVELOPMENT_GATEWAY, granted.access_token).me();
-    noteSignIn();
     await keep({ gateway: DEVELOPMENT_GATEWAY, token: granted.access_token, ...personOf(me), expiresAt: granted.expires_at });
   }, [keep]);
 
@@ -308,8 +306,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         SIGN_IN_STEP_MS,
         NO_ANSWER,
       );
-      // Before the sign-in is kept: keeping it opens the app, whose first check reads this.
-      noteSignIn();
       await keepSignIn(
         {
           gateway,

@@ -55,12 +55,6 @@ pub fn register_this_computer(gateway: AccountGateway, key_changed: Option<Rc<dy
     .detach();
 }
 
-/// Whether a registration now is the person's first device under approvals: no device is trusted or revoked, which is
-/// when Settings › Devices offers "Trust this computer" rather than "Request approval".
-pub(super) fn first_device(devices: &[super::Device]) -> bool {
-    devices.iter().all(|device| device.state == "pending")
-}
-
 /// Read the directory, and register this computer when Gateway does not list its key: in gateway mode, or in approvals
 /// mode as the person's first device. `load_key` gives the stored key or makes one, and says whether it is new; it runs
 /// only when this computer may register.
@@ -76,7 +70,8 @@ pub(super) fn register(
         let directory = directory.await?;
         let devices = read_devices(&directory);
         let trust = read_device_trust(&directory);
-        if trust != DeviceTrust::Gateway && !first_device(&devices) {
+        // The first device: no device is trusted or revoked, as when Settings › Devices offers "Trust this computer".
+        if trust != DeviceTrust::Gateway && devices.iter().any(|device| device.state != "pending") {
             return Ok(Registration::Approvals);
         }
         if !local_cache {

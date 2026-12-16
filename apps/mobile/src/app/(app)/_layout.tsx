@@ -6,7 +6,6 @@ import { isSettingsSheet } from "@/settings-sheet";
 import { useTheme } from "@/theme";
 import { useGatewayDevice } from "@/code-reader";
 import { useComputerLinksOwner } from "@/use-computer-links";
-import { useFirstRunConnect } from "@/use-first-run-connect";
 import { useShareInboxPrompt } from "@/use-share-inbox";
 import { useSystemActions } from "@/use-system-actions";
 import { usePush } from "@/use-push";
@@ -20,8 +19,7 @@ export const unstable_settings = { anchor: "(drawer)" };
  * sheet, so it opens as one (`settings-sheet.ts`). What was shared to Nexus
  * from another app opens its review (`(main)/shared`) when the app comes to the front. Siri, Shortcuts and the iOS
  * controls open a new chat, or the camera in one, after sign-in (`use-system-actions.ts`). When Gateway vouches for the
- * person's devices, this phone registers its key here, right after sign-in. Otherwise a person with no computer
- * connected lands on Connect a computer right after sign-in (`first-run-connect.ts`). Push registers here too, and a tap on
+ * person's devices, this phone registers its key here, right after sign-in. Push registers here too, and a tap on
  * a push lands on its session (`use-push.ts`). The phone sends no presence heartbeat: a computer sees it online while
  * their device link is open (`computer-links.ts`); the links close on sign-out and on an organization switch.
  */
@@ -31,9 +29,7 @@ export default function AppLayout() {
   const reduceMotion = useReducedMotion();
   useShareInboxPrompt();
   useSystemActions();
-  const { core } = useAuth();
-  useGatewayDevice(core);
-  useFirstRunConnect(core);
+  useGatewayDevice(useAuth().core);
   useComputerLinksOwner();
   usePush();
   return (
