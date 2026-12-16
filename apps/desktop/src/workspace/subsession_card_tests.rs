@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use gpui_kit::base::{TextSelection, TextSelectionLayer};
 use gpui_kit::*;
+use nexus_desktop_code_view::nav::Outcome;
 use nexus_workbench::event::{Sender, TurnStatus, WbEvent};
 use nexus_workbench::linked::results::{ResultStatus, escape};
 use serde_json::json;
@@ -445,7 +446,6 @@ fn a_new_result_updates_an_open_launch_card(cx: &mut TestAppContext) {
     let viewport = list.viewport_bounds();
     let visible_header = cx.debug_bounds(heading).expect("the header is visible beside Copy");
     assert!(viewport.contains(&visible_header.center()));
-    let header_position = list.logical_scroll_top();
     list.scroll_to(ListOffset {
         item_ix: card_row,
         offset_in_item: updated.size.height - px(220.),
@@ -462,12 +462,25 @@ fn a_new_result_updates_an_open_launch_card(cx: &mut TestAppContext) {
         assert_eq!(TextSelection::selected_text(window, cx).trim(), "End of report.");
     });
 
-    // Restore the known visible scroll position after selecting the last paragraph.
+    // Navigate back with the transcript's own invalidation. Changing ListState alone can leave a cached frame.
     let before = cx
         .debug_bounds(heading)
         .expect("the header of the tall row was laid out");
     assert!(before.bottom() < viewport.top());
-    list.scroll_to(header_position);
+    workspace.update(cx, |workspace, cx| {
+        workspace.move_code(
+            |view| {
+                view.list.pause_following_tail();
+                view.list.scroll_to(ListOffset {
+                    item_ix: card_row - 1,
+                    offset_in_item: px(0.),
+                });
+                Outcome::Moved
+            },
+            cx,
+        );
+    });
+    cx.update(|window, _| window.refresh());
     paint(cx);
     let header = cx.debug_bounds(heading).expect("the header returned after scrolling");
     assert!(
