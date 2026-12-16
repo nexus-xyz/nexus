@@ -6,7 +6,7 @@
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_workbench::allowance::{Login, plan_for};
+use nexus_workbench::allowance::plan_for;
 use nexus_workbench::event::{SessionAgent, Via};
 
 use super::cloud_view::{card, note_line, title_line};
