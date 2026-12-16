@@ -1498,6 +1498,14 @@ export interface Commands {
   wb_attach_pull_requests: { args: { threadId: string; urls: string[] }; result: ThreadSummary };
   /** The session's agent detached pull requests (`detach_pull_requests`): each is taken off the session. */
   wb_detach_pull_requests: { args: { threadId: string; urls: string[] }; result: ThreadSummary };
+  /**
+   * The branches the session's agent pushed, oldest first, with when each was first pushed (ms since the epoch): the
+   * pull request watch on another computer looks up their pull requests. Never wakes a sleeping cloud machine.
+   */
+  wb_pushed_branches: {
+    args: { threadId: string };
+    result: { host: string; repository: string; branch: string; at: number }[];
+  };
   /** A voice call held in the session ended: its end-of-call card goes in the session's log as a `voiceCall` event. */
   wb_voice_call: { args: { threadId: string; call: VoiceCall }; result: null };
   /** An approved purchase in the session's browser reached its confirmation: its receipt goes in the log. */
@@ -1645,6 +1653,11 @@ export interface Commands {
    */
   wb_file_preview: { args: { threadId: string; path: string; offset?: number }; result: FilePreview };
   wb_file_media: { args: { threadId: string; path: string; offset: number }; result: MediaChunk };
+  /**
+   * Save a file the Files tool edited: inside the session folder only, at most 1 MB, and only while the file still
+   * holds `expected` (the text read). A host names `file-write` in its hello when it takes this.
+   */
+  wb_file_write: { args: { threadId: string; path: string; expected: string; text: string }; result: null };
   wb_file_read: { args: { threadId: string; path: string }; result: FileText };
   /**
    * The lines of the session's files (those `wb_files` lists) that hold `query`, in any case unless `caseSensitive`.

@@ -34,8 +34,10 @@ use serde_json::{Value, json};
 
 use crate::cloud::{Cloud, CloudInfo, CloudProgress};
 
+mod cloud_memory;
 mod server_tools;
 pub use server_tools::ServerTools;
+mod subsession_settings;
 
 #[cfg(test)]
 use crate::code::Block;
@@ -121,6 +123,10 @@ pub struct Machines {
     previews: Mutex<HashMap<String, Arc<nexus_remote::forward::Forwards>>>,
     /// What answers the servers' agents' calls of the app's tools (`server_tools.rs`).
     server_tools: server_tools::ServerToolsCell,
+    /// Settings' subsession settings as last handed to the machines (`machines/subsession_settings.rs`).
+    subsessions: Mutex<Option<Value>>,
+    /// The features each host named at its last connect, for a sleeping cloud machine's controls (`features.rs`).
+    known_features: features::KnownFeatures,
     me: Weak<Machines>,
 }
 
@@ -298,7 +304,8 @@ impl Sink for MachineSink {
     fn status(&self, status: &Status) {
         if let Some(machines) = self.machines.upgrade() {
             // No lock of the state here: the relay may hold its own while it says its status.
-            if matches!(status, Status::Connected { .. }) {
+            if let Status::Connected { host, .. } = status {
+                machines.known_features.keep(&self.machine, &host.features);
                 machines.connected(&self.machine);
             }
             if matches!(status, Status::Unreachable { .. } | Status::Closed) {
@@ -324,6 +331,8 @@ impl Machines {
             sign_in_asked: Mutex::new(None),
             previews: Mutex::new(HashMap::new()),
             server_tools: Mutex::default(),
+            subsessions: Mutex::new(None),
+            known_features: Default::default(),
             me: me.clone(),
         })
     }
@@ -472,6 +481,7 @@ impl Machines {
             }
             // Removed, or at another address: its forwards reach the old one.
             self.close_previews(Some(&server.setting.id));
+            self.known_features.forget(&server.setting.id);
             self.logins.cancel(&server.setting.id);
             self.changed(&server.setting.id);
         }
@@ -856,6 +866,7 @@ impl Machines {
         }
         self.with_server(machine, |server| server.since_read = Some(SinceRead::default()));
         self.hand_mcp_servers_to(machine);
+        self.hand_subsessions_to(machine);
         let machine = machine.to_string();
         self.runtime.spawn(async move {
             let Ok(overview) = remote.call("wb_overview", json!({})).await else {
@@ -866,6 +877,9 @@ impl Machines {
             let threads = serde_json::from_value::<Vec<ThreadSummary>>(overview["threads"].clone()).unwrap_or_default();
             machines.with_server(&machine, |server| server.read_overview(projects, threads));
             machines.changed(&machine);
+            if machines.is_cloud(&machine) {
+                machines.refresh_memory(&machine).await;
+            }
         });
     }
 
@@ -1355,6 +1369,9 @@ pub use history::{HistoryRead, OMITTED};
 #[path = "machines/previews.rs"]
 mod previews;
 
+#[path = "machines/features.rs"]
+mod features;
+
 #[cfg(any(test, feature = "test-support"))]
 // Test code. With `test-support` and no `test`, the app's tests use some helpers here and the crate's own tests the rest.
 #[cfg_attr(not(test), allow(dead_code, unused_imports, clippy::disallowed_methods))]
@@ -1367,6 +1384,9 @@ mod sshd;
 
 #[path = "machines/pull_sessions.rs"]
 mod pull_sessions;
+
+#[path = "machines/editor_target.rs"]
+mod editor_target;
 
 /// A page as [`remote_page`] reads it: its events, whether events exist before it, and the commands report carried
 /// past it.

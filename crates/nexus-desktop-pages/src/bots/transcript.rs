@@ -65,7 +65,7 @@ pub(super) struct BotChat {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Show {
     Hidden,
-    /// An older run not read yet.
+    /// An older run not read yet, or whose read failed.
     Ready,
     /// The person asked, and the app reads it: the button dims after `motion::HOLD_OFF`.
     Reading,
@@ -239,7 +239,7 @@ impl BotPage {
             .flatten()
             .is_some_and(|refused| refused.elapsed() < REFUSED_MOTION);
         let show = match log {
-            RunLog::Unread if run_session(card).is_some() && !live_status(card) => Show::Ready,
+            RunLog::Unread | RunLog::Failed if run_session(card).is_some() && !live_status(card) => Show::Ready,
             RunLog::Reading if asked.is_some() => Show::Reading,
             RunLog::Closed(_) if arriving => Show::Leaving,
             _ => Show::Hidden,

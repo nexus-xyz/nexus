@@ -181,6 +181,8 @@ pub struct Heartbeat {
     pub agent_idle_since: Option<i64>,
     /// Unix ms: the person's last call. None if there was none since the host started.
     pub interacted_at: Option<i64>,
+    /// Unix ms: when the machine's next scheduled run is due. None when no schedule is on and timed.
+    pub next_run_at: Option<i64>,
 }
 
 impl Default for Hub {
@@ -320,7 +322,7 @@ pub struct Server {
 
 impl Server {
     /// The app's tools of this host's agents, when they get them.
-    fn app_tools(&self) -> Option<Arc<crate::app_relay::AppTools>> {
+    pub(crate) fn app_tools(&self) -> Option<Arc<crate::app_relay::AppTools>> {
         self.tools_host.as_ref().and_then(|host| host.app_tools())
     }
 
@@ -416,6 +418,14 @@ impl Server {
                     None => Answer::Error("Only the local desktop service can reload linked-session limits.".into()),
                 },
             },
+            nexus_workbench::orchestra::handed_subsessions::SUBSESSIONS_CALL => Reply {
+                id: request.id,
+                answer: match crate::subsession_settings::take(self.api.workbench(), self.local.is_some(), request.args)
+                {
+                    Ok(()) => Answer::Ok(Value::Null),
+                    Err(error) => Answer::Error(error),
+                },
+            },
             nexus_workbench::WORKTREE_ROOTS_CALL => Reply {
                 id: request.id,
                 answer: match self.worktree_roots(request.args) {
@@ -478,6 +488,13 @@ impl Server {
                     Err(error) => Answer::Error(error),
                 },
             },
+            nexus_workbench::provision::MEMORY_CHANGES_CALL => Reply {
+                id: request.id,
+                answer: match self.memory_changes(request.args, peer).await {
+                    Ok(next) => Answer::Ok(next),
+                    Err(error) => Answer::Error(error),
+                },
+            },
             "host_folder" => Reply {
                 id: request.id,
                 answer: match self.folder(&request.args) {
@@ -531,6 +548,8 @@ impl Server {
         if let Some(secrets) = self.tools_host.as_ref().and_then(|host| host.history_secrets()) {
             let github = provision.github.as_ref().and_then(|github| github.token.as_deref());
             secrets.remember(github.map(str::trim));
+            let accounts = provision.plan_accounts.iter();
+            secrets.remember(accounts.filter_map(|account| account.token.as_deref()).map(str::trim));
         }
         let report = tokio::task::spawn_blocking(move || crate::provision::apply(&places, &provision))
             .await
@@ -553,10 +572,15 @@ impl Server {
             .map_err(|e| format!("Not a copy of shared notes: {e}."))?;
         let store = nexus_agent_memory::Store::new(places.root.join(crate::files::MEMORY_COPY));
         let report = json!({ "notes": copy.notes.len(), "leftOut": copy.left_out });
-        tokio::task::spawn_blocking(move || store.install_copy(&copy))
-            .await
-            .map_err(|e| format!("Keeping the notes stopped: {e}"))?
-            .map_err(|e| format!("Could not keep the notes: {e}"))?;
+        let queue = self.memory_queue();
+        tokio::task::spawn_blocking(move || match queue {
+            // With the changes the app has not taken yet, so the copy hides none of them.
+            Some(queue) => queue.install(copy),
+            None => store.install_copy(&copy),
+        })
+        .await
+        .map_err(|e| format!("Keeping the notes stopped: {e}"))?
+        .map_err(|e| format!("Could not keep the notes: {e}"))?;
         Ok(report)
     }
 
@@ -672,10 +696,11 @@ impl Server {
         Ok(status)
     }
 
-    /// What a cloud machine's heartbeat sends: whether an agent works now, since when none has, and the person's last
-    /// call.
+    /// What a cloud machine's heartbeat sends: whether an agent works now, since when none has, the person's last
+    /// call, and when the next scheduled run is due.
     pub fn heartbeat(&self) -> Result<Heartbeat, String> {
         let threads = self.api.workbench().threads()?;
+        let next_run_at = self.api.workbench().next_schedule_at();
         let working_now = threads.iter().filter(|t| working(t.status)).count();
         let mut activity = self
             .hub
@@ -686,6 +711,7 @@ impl Server {
             busy: working_now > 0,
             agent_idle_since: activity.agent_idle_since(working_now, now_ms()),
             interacted_at: activity.interacted,
+            next_run_at,
         })
     }
 }
@@ -1122,6 +1148,29 @@ mod tests {
             .await;
         assert_eq!(reply.answer, Answer::Ok(Value::Null));
         assert_eq!(workbench.watch_notice_limit().cap(), Some(27));
+    }
+
+    /// A server or a cloud machine takes the app's subsession settings; the app's own service refuses them, because it
+    /// reads Settings itself.
+    #[tokio::test]
+    async fn a_server_takes_the_apps_subsession_settings() {
+        async fn handed(server: &Server) -> Reply {
+            let call = Request {
+                id: 1,
+                call: nexus_workbench::orchestra::handed_subsessions::SUBSESSIONS_CALL.into(),
+                args: json!({"on": true, "watchNoticeLimit": 27, "limits": {"maxStarts": 2, "maxDepth": 3}}),
+            };
+            server.answer(call, Peer::Relayed).await
+        }
+        let mut server = local_service(false);
+        assert!(
+            matches!(handed(&server).await.answer, Answer::Error(_)),
+            "the app's service"
+        );
+        server.local = None;
+        assert_eq!(handed(&server).await.answer, Answer::Ok(Value::Null));
+        // The ceiling itself is `capped`'s, tested in nexus-workbench.
+        assert_eq!(server.api.workbench().watch_notice_limit().cap(), Some(27));
     }
 
     async fn local_hello(server: &Server, peer: Peer, pending: bool) -> Result<(), String> {

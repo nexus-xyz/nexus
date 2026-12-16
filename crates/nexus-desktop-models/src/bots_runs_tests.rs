@@ -229,3 +229,27 @@ fn a_run_with_no_session_is_left_unread(cx: &mut TestAppContext) {
     assert_eq!(log(&f, cx, "brun_1"), RunLog::Unread);
     assert!(!f.gateway.paths().contains(&RUN_SESSION.to_string()));
 }
+
+#[gpui_kit::test]
+fn a_failed_read_of_an_ended_run_waits_for_the_person(cx: &mut TestAppContext) {
+    let f = opened(cx, vec![card("brun_1", "done", true)]);
+    // The page follows the chat's runs each time the chat changes, a failed read included.
+    let _page = cx.update(|cx| {
+        cx.subscribe(&f.bots, |bots, event: &BotsEvent, cx| {
+            if let BotsEvent::Chat(id) = event {
+                let id = id.clone();
+                bots.update(cx, |bots, cx| bots.follow_runs(&id, cx));
+            }
+        })
+    });
+    let asked = |f: &Fixture| f.gateway.paths().iter().filter(|path| *path == RUN_SESSION).count();
+    follow(&f, cx);
+    f.gateway.answer(RUN_SESSION, offline());
+    cx.run_until_parked();
+    assert_eq!(log(&f, cx, "brun_1"), RunLog::Failed);
+    assert_eq!(asked(&f), 1, "the chat does not ask again by itself");
+    f.bots.update(cx, |bots, cx| bots.read_run("bot_a", "brun_1", cx));
+    assert_eq!(log(&f, cx, "brun_1"), RunLog::Reading);
+    cx.run_until_parked();
+    assert_eq!(asked(&f), 2, "the person asked again");
+}

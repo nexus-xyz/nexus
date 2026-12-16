@@ -461,3 +461,6 @@ mod edit;
 mod chat;
 #[path = "bots_runs_tests.rs"]
 mod runs;
+
+#[path = "bots_trigger_store_tests.rs"]
+mod trigger_store;
