@@ -95,6 +95,24 @@ async fn a_reaped_run_drains_its_result_without_opening_the_queued_turn() {
 
     // The reader has reaped the child, but the child's last result is still in stdout.
     live.mark_reaped();
+    assert!(
+        !workbench
+            .begin_turn(
+                "t",
+                &live,
+                true,
+                Some((
+                    Say::User {
+                        text: "late".into(),
+                        images: vec![]
+                    },
+                    seq
+                )),
+                true
+            )
+            .expect("check admission")
+    );
+    assert!(workbench.steer_notice("t", "late notice").is_err());
     workbench
         .handle(
             "t",

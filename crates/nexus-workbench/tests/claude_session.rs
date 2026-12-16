@@ -2323,6 +2323,67 @@ async fn a_resume_claude_code_cannot_open_continues_from_nexuss_copy() {
 }
 
 #[tokio::test]
+async fn a_failed_resume_resends_its_checkpoint_held_message_without_an_unread_notice() {
+    let s = setup("unresumed-checkpoint");
+    let (hold, holding) = hold_checkpoints(&s);
+    let id = s
+        .workbench
+        .create_thread(new_thread(&s.project, "relay"))
+        .await
+        .expect("create")
+        .id;
+    std::fs::write(&hold, "").expect("hold checkpoint");
+    finish_relay_turn(&s);
+    wait_for(&s.workbench, &id, |events| {
+        holding.exists() && turn_ends(events) == [TurnStatus::Completed]
+    })
+    .await;
+    s.workbench.restart(&id).expect("end the first process");
+    until_stopped(&s.workbench, &id).await;
+    let native = launch_arg(&s.host.launches.lock().expect("launches")[0], "--session-id").expect("native ID");
+    std::fs::remove_file(s.host.memory.join(native)).expect("lose the saved conversation");
+
+    s.workbench.send(&id, "go on").await.expect("resume");
+    let events = wait_for(&s.workbench, &id, |events| {
+        notices(events)
+            .iter()
+            .any(|text| text == nexus_workbench::resume_recovery::UNRESUMED)
+    })
+    .await;
+    std::fs::remove_file(hold).expect("release the checkpoint");
+    assert!(
+        notices(&events)
+            .iter()
+            .all(|text| !text.contains("stopped before it read"))
+    );
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed, TurnStatus::Interrupted]);
+
+    let events = wait_for(&s.workbench, &id, |events| {
+        events.iter().any(|e| matches!(e.event, WbEvent::Approval { .. }))
+    })
+    .await;
+    let request = events
+        .iter()
+        .find_map(|e| match &e.event {
+            WbEvent::Approval { request_id, .. } => Some(request_id),
+            _ => None,
+        })
+        .expect("approval request");
+    s.workbench
+        .approve(&id, request, Decision::Allow, None, None, None)
+        .expect("approve the fake command");
+    finish_relay_turn(&s);
+    let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 3).await;
+    assert_eq!(
+        turn_ends(&events),
+        [TurnStatus::Completed, TurnStatus::Interrupted, TurnStatus::Completed]
+    );
+    assert_turns_nest(&events);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
 async fn a_fresh_start_after_a_failed_resume_is_not_retried() {
     let s = setup("unresumed-twice");
     let id = session_claude_code_lost(&s).await;
@@ -4103,7 +4164,7 @@ async fn send_now_as_a_turn_ends_does_not_overtake_the_message_already_on_its_wa
 /// and the session says so for the one sent now rather than drop it without a word.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_names_a_send_now_message_the_agent_never_read() {
-    let s = setup("queue-steer-stop");
+    let s = setup_with_interrupt_grace("queue-steer-stop", QUEUE_INTERRUPT_GRACE);
     let (id, seqs) = busy_with_queue(&s, &["first recall", "second recall"]).await;
     let (held, arrived) = hold_interrupted_turn(&s.host);
     s.workbench.interrupt(&id).unwrap_or_else(|e| panic!("{e}"));
