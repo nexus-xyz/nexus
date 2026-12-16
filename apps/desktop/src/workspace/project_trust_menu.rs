@@ -94,11 +94,11 @@ impl Workspace {
             .iter()
             .filter_map(|id| self.claude_trust.read.get(id))
             .map(|answer| answer.trusted);
-        let row = trust_row(self.project_trust_saving(ids), answers)?;
-        let (icon, color) = match row {
+        let action = trust_row(self.project_trust_saving(ids), answers)?;
+        let (icon, color) = match action {
             TrustRow::Saving => {
                 return Some(
-                    trust_row_element(Lucide::Shield, tr(row.label()), palette.icon)
+                    trust_row_element(Lucide::Shield, tr(action.label()), palette.icon)
                         .debug_selector(|| "project-trust".into())
                         .cursor_default()
                         .opacity(0.6)
@@ -109,7 +109,7 @@ impl Workspace {
             TrustRow::Trust => (Lucide::ShieldAlert, palette.warning),
             TrustRow::Untrust => (Lucide::ShieldOff, palette.icon),
         };
-        let trusted = row.writes()?;
+        let trusted = action.writes()?;
         let ids = ids.to_vec();
 
         let state = window.use_keyed_state(
@@ -128,7 +128,7 @@ impl Workspace {
         let row = state.read(cx);
         let focused = row.handle.is_focused(window);
         Some(
-            trust_row_element(icon, tr(row.label()), color)
+            trust_row_element(icon, tr(action.label()), color)
                 .cursor_pointer()
                 .hover(|style| menu_item_hover(style, palette))
                 .debug_selector(move || {

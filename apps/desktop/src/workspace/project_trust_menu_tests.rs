@@ -4,6 +4,7 @@ use crate::code::CodeProject;
 use crate::workspace::machine_source::MachineSource;
 use crate::workspace::runs::{Runs, Source};
 use crate::workspace::{Auth, View};
+use core::prelude::v1::test;
 use futures::channel::oneshot;
 use nexus_workbench::claude_trust::{ClaudeTrust, Found};
 use serde_json::Value;

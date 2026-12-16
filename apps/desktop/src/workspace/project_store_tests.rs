@@ -795,6 +795,7 @@ fn the_notice_says_what_stayed() {
 #[gpui_kit::test]
 fn a_gateway_project_s_menu_offers_trust_for_a_never_answered_folder(cx: &mut TestAppContext) {
     use crate::workspace::runs::{Runs, Source};
+    use nexus_workbench::claude_trust::ClaudeTrust;
     use std::sync::Mutex;
 
     let (workspace, backend, cx) = fixture(cx);
@@ -812,10 +813,13 @@ fn a_gateway_project_s_menu_offers_trust_for_a_never_answered_folder(cx: &mut Te
             Arc::new(move |name, args| {
                 let (reply, receive) = futures::channel::oneshot::channel();
                 let answer = match name {
-                    "wb_project_claude_trust" => json!({ "trusted": null }),
+                    "wb_project_claude_trust" => json!(ClaudeTrust::default()),
                     "wb_project_claude_trust_set" => {
                         writes.lock().unwrap().push(args.clone());
-                        json!({ "trusted": args["trusted"] })
+                        json!(ClaudeTrust {
+                            trusted: args["trusted"].as_bool(),
+                            ..Default::default()
+                        })
                     }
                     _ => json!("shared"),
                 };
