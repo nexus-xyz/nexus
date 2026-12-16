@@ -17,9 +17,15 @@ use gpui_kit::*;
 use nexus_desktop_code_view::nav::NavView as _;
 use nexus_desktop_code_view::rows;
 pub(super) use nexus_desktop_composer::message_actions::{MessageAction, action_now, can_act_on};
-pub(super) use nexus_desktop_composer::tool_rows::{ask_line, ask_verb, fix_request, step_row, tool_mark, tool_row};
-pub(super) use nexus_desktop_composer::transcript_lines::{error_row, notice_row, with_copy, working_line};
-pub(super) use nexus_desktop_composer::user_message::{shown_text, user_bubble, user_prompt};
+#[cfg(test)]
+pub(super) use nexus_desktop_composer::tool_rows::ask_line;
+pub(super) use nexus_desktop_composer::tool_rows::{ask_verb, fix_request, step_row, tool_mark, tool_row};
+#[cfg(test)]
+pub(super) use nexus_desktop_composer::transcript_lines::notice_row;
+pub(super) use nexus_desktop_composer::transcript_lines::{error_row, with_copy, working_line};
+#[cfg(test)]
+pub(super) use nexus_desktop_composer::user_message::user_bubble;
+pub(super) use nexus_desktop_composer::user_message::{shown_text, user_prompt};
 pub(super) use nexus_desktop_sessions::now_line::{
     Now, now_doing, now_line, setup_running, start_words, thought_summary, turn_seed,
 };
@@ -1191,6 +1197,10 @@ impl Workspace {
             // A watched command's end reads as its step, not as the sentence the agent got (`watched_row.rs`).
             Some(Block::Notice(text)) if let Some(watch) = nexus_workbench::terminal::watch_notice(text) => {
                 column.pt(top).child(self.render_watched(ix, &watch, palette, cx))
+            }
+            // A project nobody trusted yet: the notice with its answer, Trust project or Keep off (`trust_notice_row.rs`).
+            Some(Block::Notice(text)) if let Some(notice) = nexus_workbench::claude_trust::trust_notice(text) => {
+                column.pt(top).child(self.render_trust_notice(ix, &notice, palette, cx))
             }
             // A voice call's end-of-call card, as the Assistant's thread draws it (`session_voice.rs`).
             Some(Block::Voice(summary)) => column
