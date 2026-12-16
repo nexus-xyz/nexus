@@ -123,6 +123,32 @@ fn setup(name: &str, extra: &[(&str, &str)]) -> Setup {
     }
 }
 
+/// What a host that resumes cut turns says on the session.
+const RESUMING: &str = "The machine restarted; resuming your turn.";
+
+/// [`create`] on a workbench taken out of its [`Setup`].
+async fn create_on(workbench: &Workbench, project: &str, text: &str) -> String {
+    workbench
+        .create_thread(NewThread {
+            name: None,
+            project_id: project.into(),
+            agent: SessionAgent::Codex,
+            model: None,
+            permission_mode: PermissionMode::Default,
+            effort: None,
+            via: Via::Nexus,
+            provider: None,
+            text: text.into(),
+            images: vec![],
+            worktree: None,
+            parent: None,
+            orchestration: false,
+        })
+        .await
+        .map(|t| t.id)
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
 async fn create(s: &Setup, text: &str, model: Option<&str>) -> String {
     s.workbench
         .create_thread(NewThread {
@@ -192,6 +218,64 @@ fn approvals(events: &[StoredEvent]) -> Vec<&WbEvent> {
         .map(|e| &e.event)
         .filter(|e| matches!(e, WbEvent::Approval { .. }))
         .collect()
+}
+
+#[tokio::test]
+async fn a_host_that_resumes_cut_turns_continues_one_its_stop_cut_once() {
+    let Setup {
+        host,
+        workbench,
+        project,
+        root,
+    } = setup("restart-resume", &[]);
+    let id = create_on(&workbench, &project, "slow").await;
+    wait_for(&workbench, &id, |events| {
+        events.iter().any(|event| matches!(event.event, WbEvent::Read { .. }))
+    })
+    .await;
+    // The machine stops cleanly mid-turn.
+    workbench.shutdown().await;
+    drop(workbench);
+    let reopen = |resume_cut_turns| {
+        let store = Store::open(&root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+        let config = Config {
+            scope: "gw|org".into(),
+            worktrees: Some(root.join("worktrees")),
+            shell: nexus_workbench::process::Shell::sh(),
+            resume_cut_turns,
+            ..Config::default()
+        };
+        Workbench::new(store, host.clone(), config).unwrap_or_else(|e| panic!("{e}"))
+    };
+    let resumed = |events: &[StoredEvent]| {
+        events
+            .iter()
+            .filter(|e| matches!(&e.event, WbEvent::Notice { text } if text == RESUMING))
+            .count()
+    };
+    // The app's own service leaves the turn to the person's Continue.
+    let off = reopen(false);
+    assert_eq!(resumed(&off.events(&id, 0).expect("events")), 0);
+    off.shutdown().await;
+    drop(off);
+    // A cloud machine's host resumes it once.
+    let on = reopen(true);
+    let events = wait_for(&on, &id, |events| turn_ends(events).len() == 2).await;
+    assert_eq!(resumed(&events), 1);
+    let continues = events
+        .iter()
+        .filter(|e| matches!(&e.event, WbEvent::User { text, .. } if text == nexus_workbench::CONTINUE))
+        .count();
+    assert_eq!(continues, 1);
+    assert_eq!(turn_ends(&events), [TurnStatus::Interrupted, TurnStatus::Completed]);
+    on.shutdown().await;
+    drop(on);
+    // The resumed turn finished: the next start has nothing to resume.
+    let again = reopen(true);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(resumed(&again.events(&id, 0).expect("events")), 1);
+    again.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[tokio::test]
@@ -1821,7 +1905,7 @@ async fn update_restart_protects_agents_across_scopes_and_blocks_new_turns() {
     wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 2).await;
     assert_eq!(s.host.launches.lock().expect("launches lock").len(), 1);
     s.workbench.reserve_update_restart().expect("reserve restart again");
-    s.workbench.shutdown().await;
+    s.workbench.shutdown_for_update().await;
     assert!(!s.workbench.is_live(&id), "idle process stops before installation");
     assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Idle);
     s.workbench.cancel_update_restart();
@@ -1912,7 +1996,7 @@ async fn update_recovery_continues_the_saved_conversation_once_and_checks_scope(
     .await;
     let saved = s.workbench.update_restart_sessions().expect("snapshot");
     s.workbench.reserve_confirmed_update_restart(&saved).expect("reserve");
-    s.workbench.shutdown().await;
+    s.workbench.shutdown_for_update().await;
     s.workbench.cancel_update_restart();
     *s.host.recovery_identity.lock().expect("recovery identity lock") = "another-person".into();
     assert!(
@@ -1959,7 +2043,7 @@ async fn update_recovery_retries_a_failed_launch_without_replaying_a_success() {
     .await;
     let saved = s.workbench.update_restart_sessions().expect("snapshot");
     s.workbench.reserve_confirmed_update_restart(&saved).expect("reserve");
-    s.workbench.shutdown().await;
+    s.workbench.shutdown_for_update().await;
     s.workbench.cancel_update_restart();
     s.host.fail_next_launch.store(true, std::sync::atomic::Ordering::SeqCst);
     assert!(s.workbench.resume_after_update(&saved[0]).await.is_err());

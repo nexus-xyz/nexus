@@ -481,6 +481,20 @@ async fn a_sessions_files_are_read_and_searched_inside_its_folder_only() {
             .is_err()
     );
 
+    std::fs::write(s.root.join("deck.pptx"), [0u8, 1, 2]).unwrap_or_else(|e| panic!("{e}"));
+    let deck = json!({ "threadId": id, "path": "../deck.pptx", "offset": 0 });
+    assert_eq!(
+        call(&s.api, "wb_file_preview", deck.clone()).await["status"],
+        "unsupported"
+    );
+    let mut copy = deck;
+    copy["copy"] = json!(true);
+    let copy = call(&s.api, "wb_file_preview", copy).await;
+    assert_eq!(
+        (&copy["status"], &copy["data"], &copy["offset"]),
+        (&json!("ready"), &json!("AAEC"), &json!(0))
+    );
+
     let found = call(&s.api, "wb_file_search", json!({ "threadId": id, "query": "hello" })).await;
     assert_eq!(
         found,
@@ -778,7 +792,7 @@ async fn overview_answers_as_the_code_page_reads_it() {
             "persistent": true,
             "agentSubscriptions": true,
             "executionIdentities": [],
-            "features": ["orchestration", "session-commands", "session-connection", "orchestration-controls", "session-start-choice", "project-clone", "project-dirs", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree"],
+            "features": ["orchestration", "session-commands", "session-connection", "orchestration-controls", "session-start-choice", "session-start-place", "project-clone", "project-dirs", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "file-write", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree"],
             // The fixture's Sandbox switch is off, and no agy has run.
             "runFacts": { "sandbox": false, "autoOffered": null },
         })
@@ -1265,6 +1279,11 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ("wb_session_start_preference", json!({ "projectId": p })),
         ("wb_session_start_overrides", json!({ "clear": false })),
         ("wb_project_orchestration_set", json!({ "projectId": p, "on": true })),
+        ("wb_session_start_place", json!({ "projectId": p })),
+        (
+            "wb_session_start_place_set",
+            json!({ "projectId": p, "place": "local" }),
+        ),
         (
             "wb_session_start_preference_set",
             json!({ "projectId": p, "preference": "ask" }),
@@ -1333,6 +1352,10 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         (
             "wb_file_media",
             json!({ "threadId": t, "path": "shot.png", "offset": 0 }),
+        ),
+        (
+            "wb_file_write",
+            json!({ "threadId": t, "path": "missing.rs", "expected": "", "text": "fn main() {}" }),
         ),
         ("wb_file_read", json!({ "threadId": t, "path": "src/main.rs" })),
         ("wb_file_search", json!({ "threadId": t, "query": "main" })),
@@ -1450,6 +1473,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             "wb_detach_pull_requests",
             json!({ "threadId": t, "urls": ["https://github.com/example/repo/pull/8"] }),
         ),
+        ("wb_pushed_branches", json!({ "threadId": t })),
         (
             "wb_voice_call",
             json!({ "threadId": t, "call": { "startedAt": 1, "length": "40 s", "line": "40 s · 1 question",
@@ -1835,6 +1859,40 @@ async fn a_project_is_renamed_over_the_wire() {
     assert_eq!(blank, "A project needs a name.");
     let overview = call(&s.api, "wb_overview", json!({})).await;
     assert_eq!(overview["projects"][0]["name"], json!("Web app"));
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A folder the person adds in the app (`own`) and the empty workspace start trusted for their own settings. A folder
+/// an agent's tool adds keeps the question, and adding a folder again never undoes Don't trust.
+#[tokio::test]
+async fn the_persons_own_projects_start_trusted() {
+    let s = setup("own-trust");
+    let trusted = |project: &Value| {
+        let id = project["id"].as_str().unwrap_or_default().to_string();
+        let api = &s.api;
+        async move { call(api, "wb_project_claude_trust", json!({ "projectId": id })).await["trusted"].clone() }
+    };
+    let by_tool = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    assert_eq!(trusted(&by_tool).await, Value::Null);
+
+    let mine = s.root.join("mine");
+    std::fs::create_dir_all(&mine).unwrap_or_else(|e| panic!("{e}"));
+    let own = call(&s.api, "wb_project_add", json!({ "path": mine, "own": true })).await;
+    assert_eq!(trusted(&own).await, json!(true));
+
+    let default = call(&s.api, "wb_project_default", json!({})).await;
+    assert_eq!(trusted(&default).await, json!(true));
+
+    let id = by_tool["id"].clone();
+    call(
+        &s.api,
+        "wb_project_claude_trust_set",
+        json!({ "projectId": id, "trusted": false }),
+    )
+    .await;
+    let again = call(&s.api, "wb_project_add", json!({ "path": s.repo, "own": true })).await;
+    assert_eq!(trusted(&again).await, json!(false));
     s.api.workbench().shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

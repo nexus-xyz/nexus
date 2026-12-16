@@ -143,7 +143,27 @@ pub struct Limits {
     pub crew_spend_usd: Option<f64>,
 }
 
+/// How many waits in a row may bring a parent no new result before its tree pauses ([`Limits::loop_guard`]). A wait
+/// that brings a result, or a message from the person, starts the count again.
+pub const LOOP_GUARD_IDLE_WAITS: u32 = 30;
+
 impl Limits {
+    /// The one limit Nexus applies to subsessions (#1516): a tree whose parent keeps waiting with no new result is in
+    /// a loop, and pauses until the person writes. Nothing else is capped: not spend, starts, turns, children or
+    /// worktrees. Depth keeps its structural bound, [`MAX_DEPTH`].
+    pub const fn loop_guard() -> Limits {
+        Limits {
+            max_depth: None,
+            max_live_children: None,
+            max_live_linked: None,
+            max_child_worktrees: None,
+            max_starts: None,
+            max_auto_turns: None,
+            max_idle_waits: Some(LOOP_GUARD_IDLE_WAITS),
+            crew_spend_usd: None,
+        }
+    }
+
     /// The same limits with a spend cap that is a number: one that is not is no cap, and one below zero is zero.
     pub fn sanitized(self) -> Limits {
         Limits {
@@ -172,6 +192,8 @@ pub struct Subsessions {
     /// session's own switch (`ThreadPatch::orchestration`) changes one session later.
     pub on: bool,
     pub first_start: crate::session_choice::Preference,
+    /// Where a subsession runs, for projects that saved no place of their own ("Where new sessions run").
+    pub runs_on: crate::session_choice::StartPlace,
     pub limits: Limits,
     /// The wake-up limit for watched commands in any session on this computer.
     pub watch_notice_limit: crate::WatchNoticeLimit,
@@ -191,7 +213,8 @@ impl Default for Subsessions {
         Subsessions {
             on: true,
             first_start: crate::session_choice::Preference::Ask,
-            limits: Limits::default(),
+            runs_on: crate::session_choice::StartPlace::Agent,
+            limits: Limits::loop_guard(),
             watch_notice_limit: crate::WatchNoticeLimit::default(),
             cross_agent_off: false,
             cross_project_on: true,
@@ -303,6 +326,9 @@ pub struct OrchError {
     pub gateway_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) candidates: Option<Vec<String>>,
+    /// Where a refused start was to run (`cloud`), so the parent's card names the place the person picked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
 }
 
 impl OrchError {
@@ -312,6 +338,7 @@ impl OrchError {
             message: message.into(),
             gateway_code: None,
             candidates: None,
+            location: None,
         }
     }
 }
@@ -500,6 +527,7 @@ impl Workbench {
             config.subsession_agents = subsessions.agents;
             config.subsessions = subsessions.on;
             config.subsessions_first_start = subsessions.first_start;
+            config.subsessions_runs_on = subsessions.runs_on;
             config.watch_notice_limit = subsessions.watch_notice_limit;
             changed
         };

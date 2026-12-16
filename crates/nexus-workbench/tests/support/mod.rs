@@ -9,7 +9,7 @@ pub mod watch;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -17,6 +17,7 @@ use futures::future::BoxFuture;
 use nexus_workbench::event::{
     Effort, PermissionMode, Sender, SessionAgent, StoredEvent, ThreadSummary, TurnStatus, Usage, Via, WbEvent,
 };
+use nexus_workbench::plans::PlanUsage;
 use nexus_workbench::process::{self, Spawn};
 use nexus_workbench::store::Store;
 use nexus_workbench::{
@@ -36,7 +37,12 @@ pub struct TestHost {
     pub sync: Mutex<Option<Arc<dyn nexus_workbench::session_sync::Backend>>>,
     /// Gateway's routes for local children, as a fake gives them (`tests/local_children.rs`).
     pub local_children: Mutex<Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>>>,
+    /// Gateway's session routes for cloud children, as a fake gives them (`tests/orchestra/session_place.rs`).
+    pub cloud: Mutex<Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>>>,
     pub launches: Mutex<Vec<LaunchRequest>>,
+    pub plan_reads: AtomicUsize,
+    pub plan_usage: Mutex<Vec<PlanUsage>>,
+    pub plan_read_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     pub refuse_next_launch: AtomicBool,
     pub launch_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     pub choice_identity: Mutex<Option<String>>,
@@ -93,6 +99,9 @@ impl Host for TestHost {
     }
     fn session_choice_identity(&self) -> Option<String> {
         self.choice_identity.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+    fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
+        self.cloud.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
     fn opencode_allow_mcp_reads(&self) -> bool {
         self.opencode_allow_mcp_reads.load(Ordering::SeqCst)
@@ -194,6 +203,18 @@ impl Host for TestHost {
                 local_provider: None,
                 model: None,
             })
+        })
+    }
+
+    fn plans(&self) -> BoxFuture<'static, Vec<PlanUsage>> {
+        self.plan_reads.fetch_add(1, Ordering::SeqCst);
+        let plans = self.plan_usage.lock().expect("fixture plan usage").clone();
+        let gate = self.plan_read_gate.lock().expect("fixture plan gate").clone();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.acquire().await.expect("plan read gate").forget();
+            }
+            plans
         })
     }
 

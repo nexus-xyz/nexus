@@ -57,7 +57,7 @@ const PLANS_CACHE_TTL: Duration = Duration::from_secs(120);
 
 type PlansCache = Option<(Instant, Vec<nexus_workbench::plans::PlanUsage>)>;
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
@@ -309,6 +309,8 @@ pub struct HeadlessHost {
     /// A cloud machine only: this binary, which serves its agents the built-in Nexus server, and the notes' read-only
     /// copy ([`crate::cloud_tools`]).
     cloud_tools: OnceLock<crate::cloud_tools::Source>,
+    /// A cloud machine only: the owner key its cloud subsessions use ([`crate::owner_key`]).
+    owner_keys: Arc<crate::owner_key::OwnerKeys>,
     /// The shell the agents' `PATH` is asked of: the login shell, or `/bin/sh` in tests ([`Shell`]).
     shell: Shell,
     /// A server only: the native sessions it runs, and its hold on each ([`crate::session_runner`]).
@@ -437,6 +439,7 @@ impl HeadlessHost {
             sync: Default::default(),
             app_tools: OnceLock::new(),
             cloud_tools: OnceLock::new(),
+            owner_keys: Arc::default(),
             shell,
             runners: OnceLock::new(),
             on_server,
@@ -628,21 +631,30 @@ impl HeadlessHost {
             return false;
         };
         *sign_in = next;
+        drop(sign_in);
+        if let Some(tools) = self.app_tools()
+            && let Some(relay) = &tools.relay
+        {
+            relay.credentials_changed();
+        }
         true
     }
 }
 
 impl Host for HeadlessHost {
-    /// The app's service hands it to the connected app's windows ([`crate::app_relay::AppRelay::window`]). A server
-    /// reaches no window: its app is a client of another computer.
+    /// Hands it to the connected app's windows ([`crate::app_relay::AppRelay::window`]). On a server or a cloud
+    /// machine, the app runs it for the sessions and projects it knows there (`machines/window_ids.rs` in the
+    /// desktop), and refuses any other. A server with no app connected says so.
     fn window(
         &self,
         call: nexus_workbench::app_actions::WindowCall,
     ) -> Result<Value, nexus_workbench::linked::OrchError> {
+        use nexus_workbench::app_actions::window;
         let relay = self.app_tools().and_then(|tools| tools.relay.clone());
         match relay {
-            Some(relay) if !self.on_server => relay.window(call, &self.scope()),
-            _ => Err(nexus_workbench::app_actions::window::unavailable()),
+            Some(relay) if !self.on_server || relay.app_connected() => relay.window(call, &self.scope()),
+            _ if self.on_server => Err(window::app_away()),
+            _ => Err(window::unavailable()),
         }
     }
 
@@ -761,12 +773,24 @@ impl Host for HeadlessHost {
     fn bots_gateway(&self) -> Option<nexus_client::Client> {
         self.client()
     }
-    /// Gateway's session routes with this host's sign-in, read at each call: none while signed out.
+    /// Gateway's session routes with this host's sign-in, read at each call: none while signed out. On a cloud
+    /// machine, the owner key of its session where Gateway grants one ([`crate::owner_key`]).
     fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
-        let sessions = nexus_workbench::linked::cloud::GatewaySessions::new(self.client()?);
+        use nexus_workbench::linked::cloud::{CloudSessions, GatewaySessions};
+        let machine = self.client()?;
+        let sessions: Arc<dyn CloudSessions> = match self.runners.get().filter(|runners| runners.is_cloud_machine()) {
+            Some(runners) => Arc::new(crate::owner_key::OwnerSessions {
+                keys: self.owner_keys.clone(),
+                machine,
+                gateway: self.current().gateway,
+                runners: runners.clone(),
+                secrets: self.history_secrets.clone(),
+            }),
+            None => Arc::new(GatewaySessions::new(machine)),
+        };
         Some(match self.upload_secrets() {
-            Some(secrets) => Arc::new(CloudChildren(Arc::new(sessions), secrets)),
-            None => Arc::new(sessions),
+            Some(secrets) => Arc::new(CloudChildren(sessions, secrets)),
+            None => sessions,
         })
     }
     /// Gateway's routes for the local children this computer runs, with the same sign-in: none while signed out.
@@ -951,6 +975,16 @@ impl Host for HeadlessHost {
                     tokio::time::sleep(PLAN_SIGN_IN_POLL).await;
                 }
             }
+            // A token account's sign-in is on the machine already (the app sends it with the pick), or the launch is
+            // refused: never on another account, never signed out.
+            let account_token = match request.account_dir.as_deref().filter(|dir| accounts::is_token_dir(dir)) {
+                Some(dir) => Some(
+                    files
+                        .plan_account_token(request.agent, dir)
+                        .ok_or_else(|| AgentFiles::no_plan_sign_in(request.agent))?,
+                ),
+                None => None,
+            };
             // Inside a native session, the agent starts only while this machine holds the session, with its fence in the
             // environment for the Nexus MCP server's connector changes.
             let fence = match &runners {
@@ -1127,7 +1161,7 @@ impl Host for HeadlessHost {
                     nexus_agent_memory::tools::SHARING_ENV.into(),
                     request.memory_sharing.as_str().into(),
                 );
-                if let Some(dir) = &request.account_dir
+                if let Some(dir) = accounts::config_dir(request.account_dir.as_deref())
                     && let Some(variable) = accounts::account_variable(request.agent)
                 {
                     env.insert(variable.into(), dir.to_string_lossy().into_owned());
@@ -1138,6 +1172,7 @@ impl Host for HeadlessHost {
                 }
                 // The person's tokens and tools for this machine, read now: a token replaced since the last session applies.
                 // An extra Claude account signs in with its own folder, so it gets no token ([`AgentFiles::apply`]).
+                // A token account gets its own.
                 files.apply(
                     request.agent,
                     request.via,
@@ -1145,6 +1180,9 @@ impl Host for HeadlessHost {
                     &mut args,
                     &mut env,
                 );
+                if let Some((variable, token)) = account_token {
+                    env.insert(variable.into(), token);
+                }
                 // On a cloud machine, the project's secrets for the run, after the person's own files: theirs win.
                 project_secrets_into(data, agent, &mut env).await?;
                 files.nexus_cli(gateway, tools_token, &mut env);
@@ -1869,6 +1907,7 @@ mod tests {
                 title: "Fix".into(),
                 idempotency_key: "k1".into(),
                 started_by: StartedBy::session("sess_1"),
+                permission_mode: nexus_workbench::event::PermissionMode::Default,
             })
             .await
             .expect("started");
@@ -2130,6 +2169,7 @@ mod tests {
             title: format!("Title with {OLD}"),
             idempotency_key: "k1".into(),
             started_by: StartedBy::session("sess_1"),
+            permission_mode: nexus_workbench::event::PermissionMode::Default,
         };
         sessions.start(start.clone()).await.expect("child started");
         assert_eq!(start.prompt, format!("Start with {OLD}"));

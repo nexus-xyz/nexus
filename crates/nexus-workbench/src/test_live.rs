@@ -26,6 +26,7 @@ pub(crate) fn test_live(protocol: impl Protocol + 'static) -> (Arc<Live>, mpsc::
         scope: "scope-a".into(),
         protocol: Mutex::new(Box::new(protocol)),
         status: Mutex::new(()),
+        turn_order: Mutex::new(()),
         tx,
         exited,
         state: Mutex::new(LiveState {
@@ -61,7 +62,7 @@ pub(crate) fn test_live(protocol: impl Protocol + 'static) -> (Arc<Live>, mpsc::
             reaped: false,
             changes: HashMap::new(),
             said: 0,
-            mode_said: 0,
+            setting_lines: [0; 4],
             spawned: false,
             // The last run's last checkpoint, if still being written: this run's first turn waits for it too (R5).
             checkpoint: None,

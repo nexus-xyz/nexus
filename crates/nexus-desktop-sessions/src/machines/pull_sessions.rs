@@ -8,8 +8,9 @@
 //! again ([`change_waits`]), and the watch makes them at a later read.
 
 use nexus_pull_requests::remote::Repository;
-use nexus_pull_requests::watch::Changed;
+use nexus_pull_requests::watch::{Branches, Changed};
 use nexus_workbench::event::{Project, ThreadSummary};
+use nexus_workbench::pushed_branches::Pushed;
 use serde_json::{Value, json};
 
 use super::Machines;
@@ -71,9 +72,8 @@ impl Machines {
     }
 
     /// The watch's change to session `thread` on machine `machine`: one of the calls the background service takes
-    /// too (`wb_settle_merged`, `wb_check_failed`, `wb_link_pull_request`, `wb_attach_pull_requests`,
-    /// `wb_detach_pull_requests`, `wb_thread_update`, `wb_send`). It waits on a sleeping cloud machine
-    /// ([`change_waits`]).
+    /// too (`wb_settle_merged`, `wb_link_pull_request`, `wb_attach_pull_requests`, `wb_detach_pull_requests`,
+    /// `wb_thread_update`, `wb_send`). It waits on a sleeping cloud machine ([`change_waits`]).
     pub fn pull_change(&self, machine: &str, call: &'static str, args: Value) -> Changed {
         if change_waits(self.is_cloud(machine), self.connected_as(machine).is_some(), call) {
             return Box::pin(async { Err(WAITS.to_string()) });
@@ -84,6 +84,24 @@ impl Machines {
                 .await
                 .map_err(|_| "The server's answer was lost.".to_string())?
                 .map(drop)
+        })
+    }
+
+    /// The branches the agent of session `thread` on machine `machine` pushed (`wb_pushed_branches`): the watch looks
+    /// up the pull requests opened from them. A sleeping cloud machine is not woken for it (`activity::NO_WAKE`): it
+    /// answers nothing, and the watch looks again at a later read. So does a host too old to answer.
+    pub fn pushed_branches(&self, machine: &str, thread: &str) -> Branches {
+        if self.is_cloud(machine) && self.connected_as(machine).is_none() {
+            return Box::pin(async { Vec::new() });
+        }
+        let answer = self.call(machine, "wb_pushed_branches", json!({ "threadId": thread }));
+        Box::pin(async move {
+            let Ok(Ok(value)) = answer.await else {
+                return Vec::new();
+            };
+            serde_json::from_value::<Vec<Pushed>>(value)
+                .map(Pushed::pairs)
+                .unwrap_or_default()
         })
     }
 
@@ -147,12 +165,7 @@ mod tests {
 
     #[test]
     fn a_sleeping_cloud_machine_wakes_only_to_tell_its_agent() {
-        for call in [
-            "wb_settle_merged",
-            "wb_check_failed",
-            "wb_link_pull_request",
-            "wb_thread_update",
-        ] {
+        for call in ["wb_settle_merged", "wb_link_pull_request", "wb_thread_update"] {
             assert!(change_waits(true, false, call), "{call}");
             assert!(!change_waits(true, true, call), "an awake cloud machine takes {call}");
             assert!(!change_waits(false, false, call), "a server takes {call}");

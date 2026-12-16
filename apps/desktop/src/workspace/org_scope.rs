@@ -43,6 +43,8 @@ impl NewBotOpen {
             admin: false,
             projects: Vec::new(),
             timezone: "UTC".into(),
+            models: Vec::new(),
+            first_name: None,
         };
         Self {
             entity: cx.new(|cx| NewBotForm::new(bots, setup, window, cx)),
@@ -333,6 +335,9 @@ impl Workspace {
             .map(|account| account.org_name.clone().into())
             .unwrap_or_default();
         let admin = account.is_some_and(|account| matches!(account.role.as_str(), "owner" | "admin"));
+        let first_name = account
+            .and_then(|account| account.name.split_whitespace().next())
+            .map(str::to_string);
         let projects = self
             .org_scope
             .projects_mode
@@ -354,6 +359,8 @@ impl Workspace {
             admin,
             projects,
             timezone: crate::pages::bot_new::local_timezone(),
+            models: self.models.clone(),
+            first_name,
         };
         let entity = cx.new(|cx| crate::pages::bot_new::NewBotForm::new(bots, setup, window, cx));
         let events = cx.subscribe_in(&entity, window, |this, _, event: &NewBotEvent, _, cx| {
@@ -682,12 +689,18 @@ impl Workspace {
         };
         let workspace = cx.entity().downgrade();
         let target = row.to_string();
+        let github = workspace.clone();
         Some(CloudLink {
             cloud,
             setup,
             row: row.to_string(),
             open: Rc::new(move |tab, window, cx| {
                 let _ = workspace.update(cx, |this, cx| this.open_project_page(&target, tab, window, cx));
+            }),
+            connect_github: Rc::new(move |window, cx| {
+                if let Err(error) = github.update(cx, |this, cx| this.open_github_connection(window, cx)) {
+                    eprintln!("nexus-desktop-gpui: open the GitHub connection: {error}");
+                }
             }),
         })
     }
@@ -725,6 +738,7 @@ impl Workspace {
         let page = cx.new(|cx| ProjectPage::new(row, target, tab, org, person, mode, under, host, window, cx));
         let subscription = cx.subscribe_in(&page, window, |this, _, event: &PageEvent, window, cx| match event {
             PageEvent::Closed => this.close_project_page(cx),
+            PageEvent::ConnectGithub => this.open_github_connection(window, cx),
             PageEvent::Session { row, prompt } => {
                 this.close_project_page(cx);
                 this.open_new_code_in(row.clone(), window, cx);

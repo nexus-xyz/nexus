@@ -792,6 +792,8 @@ export interface AppActionRequest {
   detail: string;
 }
 export type SessionStartPreference = "ask" | "new" | "here";
+/** Where a subsession runs: this computer, the cloud, or where the agent asks. */
+export type SessionStartPlace = "local" | "cloud" | "agent";
 export interface SessionStartChoice {
   id: string;
   title: string;
@@ -803,6 +805,10 @@ export interface SessionStartChoice {
   permissionMode: PermissionMode;
   workspace: string;
   canRemember: boolean;
+  /** Where it runs unless the person picks the other place. Absent: no Runs on choice (an older host, a review). */
+  location?: "local" | "cloud";
+  /** Whether this host can start it in the cloud. */
+  cloud?: boolean;
 }
 
 /** Who wrote a `user` row other than the person: a linked session (its parent starting or messaging it). */
@@ -1038,7 +1044,7 @@ export type WbEvent =
    * Another session's message entered this session's inbox. It is not a `user` row: the agent gets it later, inside
    * a framed `user` row whose `inboxIds` name it. Show it once, as this block, with its latest `inboxState`.
    */
-  | { kind: "inboxSent"; inboxId: number; from: Sender; relation: InboxRelation; text: string; at: number }
+  | { kind: "inboxSent"; inboxId: number; from: Sender; relation: InboxRelation; text: string; at: number; agent?: Agent }
   /** The sender rewrote a waiting inbox message: the agent gets `text`. */
   | { kind: "inboxEdited"; inboxId: number; text: string }
   /** An inbox message changed state. `reason`: why it was cancelled or expired. `deliveredSeq`: the `user` row that carried it. */
@@ -1372,7 +1378,11 @@ export interface Commands {
   wb_nexus_install: { args: Record<string, never>; result: Overview["agents"][number] };
   /** The OS folder picker. Null when cancelled. */
   wb_pick_folder: { args: Record<string, never>; result: string | null };
-  wb_project_add: { args: { path: string }; result: Project };
+  /**
+   * Adds the folder at `path` as a project. `own` is set by the app's Add a project only, never by an agent's tool: a
+   * project never answered then starts trusted for its own Claude and OpenCode settings.
+   */
+  wb_project_add: { args: { path: string; own?: boolean }; result: Project };
   /**
    * Clones `source` (a repository URL, or GitHub's `owner/repo`, found with the machine's `gh` sign-in) into
    * `<parent>/<its name>` (`~` is the machine's home), then opens it as a project. Over SSH first when that is the
@@ -1498,6 +1508,14 @@ export interface Commands {
   wb_attach_pull_requests: { args: { threadId: string; urls: string[] }; result: ThreadSummary };
   /** The session's agent detached pull requests (`detach_pull_requests`): each is taken off the session. */
   wb_detach_pull_requests: { args: { threadId: string; urls: string[] }; result: ThreadSummary };
+  /**
+   * The branches the session's agent pushed, oldest first, with when each was first pushed (ms since the epoch): the
+   * pull request watch on another computer looks up their pull requests. Never wakes a sleeping cloud machine.
+   */
+  wb_pushed_branches: {
+    args: { threadId: string };
+    result: { host: string; repository: string; branch: string; at: number }[];
+  };
   /** A voice call held in the session ended: its end-of-call card goes in the session's log as a `voiceCall` event. */
   wb_voice_call: { args: { threadId: string; call: VoiceCall }; result: null };
   /** An approved purchase in the session's browser reached its confirmation: its receipt goes in the log. */
@@ -1641,10 +1659,20 @@ export interface Commands {
    */
   /**
    * A selected output on the session's machine. With `offset` (hosts with `file-preview-pieces`), an image or PDF
-   * comes as the piece of at most 4 MiB from there, so a large file fits a remote connection's messages.
+   * comes as the piece of at most 4 MiB from there, so a large file fits a remote connection's messages. With `copy`,
+   * the app copies the file to open it in an app: an Office file then comes as its bytes too, and a format the app may
+   * not open is refused. An older host ignores `copy` and answers `unsupported` for an Office file.
    */
-  wb_file_preview: { args: { threadId: string; path: string; offset?: number }; result: FilePreview };
+  wb_file_preview: {
+    args: { threadId: string; path: string; offset?: number; copy?: boolean };
+    result: FilePreview;
+  };
   wb_file_media: { args: { threadId: string; path: string; offset: number }; result: MediaChunk };
+  /**
+   * Save a file the Files tool edited: inside the session folder only, at most 1 MB, and only while the file still
+   * holds `expected` (the text read). A host names `file-write` in its hello when it takes this.
+   */
+  wb_file_write: { args: { threadId: string; path: string; expected: string; text: string }; result: null };
   wb_file_read: { args: { threadId: string; path: string }; result: FileText };
   /**
    * The lines of the session's files (those `wb_files` lists) that hold `query`, in any case unless `caseSensitive`.
@@ -1694,7 +1722,24 @@ export interface Commands {
   wb_session_start_overrides: { args: { clear: boolean }; result: number };
   wb_session_start_preference: { args: { projectId: string }; result: SessionStartPreference };
   wb_session_start_preference_set: { args: { projectId: string; preference: SessionStartPreference }; result: SessionStartPreference };
-  wb_session_start_answer: { args: { threadId: string; requestId: string; choice: "new" | "here"; remember: boolean }; result: null };
+  /** Where a project's subsessions run: its own saved place, else Settings' choice. */
+  wb_session_start_place: { args: { projectId: string }; result: SessionStartPlace };
+  wb_session_start_place_set: { args: { projectId: string; place: SessionStartPlace }; result: SessionStartPlace };
+  /**
+   * The person's answer on a start card. `location` is the place picked there (left out: the card's own); `place` is
+   * saved for the project with `remember`. A card with no `location` takes neither.
+   */
+  wb_session_start_answer: {
+    args: {
+      threadId: string;
+      requestId: string;
+      choice: "new" | "here";
+      remember: boolean;
+      location?: "local" | "cloud";
+      place?: SessionStartPlace;
+    };
+    result: null;
+  };
   /**
    * The person's Undo on an agent's app action (`wb:app_action`): replays the change's undo steps once. Refused when
    * the undo is gone (used, expired after 30 minutes, or Nexus restarted).

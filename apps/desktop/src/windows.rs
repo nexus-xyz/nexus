@@ -72,6 +72,7 @@ pub fn reach(event: &CodeEvent) -> Reach {
     match event {
         // Every window: only the one that shared the session with Keep updated holds it.
         CodeEvent::Changed
+        | CodeEvent::Sent(_)
         | CodeEvent::Agents(_)
         | CodeEvent::Access { .. }
         | CodeEvent::Streamed
@@ -876,7 +877,7 @@ pub fn install_update(confirmed: &[nexus_workbench::update_restart::Session], cx
                 // The agents stop before the installer or the new copy starts: the Windows installer replaces this
                 // copy's files.
                 if let Some(runner) = &runner {
-                    runner.shutdown();
+                    runner.shutdown_for_update();
                 }
                 match relaunch.start() {
                     Ok(()) => cx.quit(),

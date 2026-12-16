@@ -14,12 +14,14 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::api::UpdateArgs;
 
+use super::cloud_ending::Ending;
 use super::code_dock::menu_box;
 use super::rename_form::{RenameEvent, RenameForm, RenameSlot, RenameTarget};
 use super::row_exit;
 use super::session_menu_offer::MenuPlace;
 use super::sidebar::Sidebar;
 use super::sidebar::{ROW, ROW_TEXT, hint, small_button, thread_row_marked};
+use super::sidebar_machines::RowKind;
 use super::{View, Workspace, glyph};
 use crate::cloud::words::End;
 use crate::code::{self, Aside, CodeSession};
@@ -60,6 +62,9 @@ pub(super) enum MenuPage {
     Delete,
     /// The session's own project ("No section"), then the sections, then New section (`section_pick.rs`).
     MoveToSection,
+    /// Where the session runs, checked, and "New session on …" each other machine (`move_menu.rs`). From the title's
+    /// Move to… and the Cloud panel's.
+    MoveMachine,
 }
 
 /// The delete confirmation's heading and its line under it (canon `session_menu` delete dialog).
@@ -149,10 +154,17 @@ impl Workspace {
             .map(|anchor| &anchor.handle)
     }
 
+    /// Move the focus to the remembered anchor, so the menu that opens from it returns the focus there.
+    pub(super) fn focus_session_anchor(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(anchor) = &self.session_anchor {
+            window.focus(&anchor.handle, cx);
+        }
+    }
+
     pub(super) fn restore_session_anchor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(anchor) = &self.session_anchor else { return };
         let same_place = anchor.place.as_ref() == self.journal.current();
-        // A cloud session not read yet has its stand-in row (`sidebar_machines::cloud_row`).
+        // A cloud session not read yet has its row too (`sidebar_machines.rs`).
         let listed = self.session_by_id(&anchor.id).is_some() || self.cloud_machine_of_session(&anchor.id).is_some();
         let connected = listed
             && if anchor.in_title {
@@ -249,7 +261,10 @@ impl Workspace {
         if let Some(row) = self.render_rename_row(&session.id, indent, palette, cx) {
             return row;
         }
-        let selected = matches!(&self.view, View::Code(open) if open.id == session.id);
+        let selected = self.session_open(session);
+        // A cloud session's row draws before its machine is read (`sidebar_machines.rs`).
+        let kind = self.row_kind(session);
+        let has_menu = matches!(kind, RowKind::Listed | RowKind::Unread);
         // Deleted: the row leaves, or comes back when the delete failed (`row_exit.rs`).
         let exit = sb
             .row_exits
@@ -281,6 +296,10 @@ impl Workspace {
                 },
                 move |this, window, cx| this.toggle_session_menu(&id, false, window, cx),
             )
+            .debug_selector({
+                let selector = format!("session-more-{}", session.id);
+                move || selector
+            })
         };
         // The return button is a tab stop: kept across frames, so its focus opens the actions too.
         let return_focus = aside.map(|_| {
@@ -300,7 +319,7 @@ impl Workspace {
             .any(|handle| handle.is_focused(window));
         // The actions take the state's place on hover, with the menu open, or with the keyboard on "…" (canon: "⋯ on
         // hover"). The hover card says the state meanwhile.
-        let actions_open = menu_open || focused || self.peek.hovers(&session.id);
+        let actions_open = has_menu && (menu_open || focused || self.peek.hovers(&session.id));
         let mark = self.session_mark(session, cx);
         // A subsession under it that waits on the person shows on its row too, folded or not: needing the person outranks
         // every other state (`sidebar::loudest`). The hover card still says the parent's own state.
@@ -339,29 +358,34 @@ impl Workspace {
             );
         // A session on a cloud machine shows a cloud for its idle mark, and its machine's state before it. The row
         // carries no age and no state word: the hover card says both.
-        let cloud = self.cloud_machine_running(&session.id);
-        let machine_state = cloud.and_then(|machine| super::sidebar_machines::machine_state_mark(machine, palette));
+        let cloud = self.cloud_row_state(session, mark);
+        let mut machine_state = cloud
+            .as_ref()
+            .and_then(|row| row.machine)
+            .zip(session.machine.as_deref())
+            .map(|(mark, machine)| super::sidebar_machines::machine_state_mark(machine, mark, palette));
         // In a Gateway project's group, cloud is the default: a cloud session shows no cloud, and a session on this
         // computer is tagged "local" (P-154).
         let gateway_here = self
             .gateway_view(cx)
             .and_then(|gateway| gateway.session_here(&session.id));
         // In select mode the row's round check says whether it is picked (`sidebar_select.rs`); its state mark stays.
-        let selecting = self.selecting(sb);
+        let selecting = kind == RowKind::Listed && self.selecting(sb);
         let picked = selecting && sb.filter.picked.has(&session.id);
-        let state_mark = {
-            // A cloud child in its local parent's tree shows no cloud either: it is one of the tree's sessions.
-            let in_local_tree = self.cloud_child_in_local_tree(session);
-            match cloud {
-                Some(_) if shown_mark == crate::code::Status::Idle && gateway_here.is_none() && !in_local_tree => {
-                    Some(super::sidebar_machines::cloud_glyph(palette))
-                }
-                _ => super::sidebar::row_mark(shown_mark)
-                    .map(|mark| super::sidebar::status_mark(&session.id, mark, palette)),
-            }
-        };
+        // The row ends in one mark, in the state slot: its own, else its machine's (a moon or a dot, which only a cloud
+        // machine has), else a cloud at rest. A moon beside the slot, with the empty slot folded, sat at the row's very
+        // end, right of every working mark. With a mark of its own the row keeps the machine's mark beside the slot.
+        let state_mark = super::sidebar::row_mark(shown_mark)
+            .map(|mark| super::sidebar::status_mark(&session.id, mark, palette))
+            .or_else(|| machine_state.take())
+            .or_else(|| {
+                // A cloud child in its local parent's tree shows no cloud either: it is one of the tree's sessions.
+                (cloud.is_some() && !self.cloud_child_in_local_tree(session) && !self.in_gateway_group(session, cx))
+                    .then(|| super::sidebar_machines::cloud_glyph(palette))
+            });
         let marked = state_mark.is_some();
-        let mark_slot = super::sidebar::state_slot(state_mark);
+        let slot_id = format!("session-mark-slot-{}", session.id);
+        let mark_slot = super::sidebar::state_slot(state_mark).debug_selector(move || slot_id);
         let state = if actions_open {
             actions.into_any_element()
         } else {
@@ -379,7 +403,7 @@ impl Workspace {
                 ))
                 .into_any_element()
         };
-        let agent_name = crate::paths::agent_logos();
+        let agent_name = crate::paths::agent_logos() && self.agent_known(session);
         let local = gateway_here == Some(true);
         // A parent counts its subsessions' pull requests with its own (`pull_rollup.rs`).
         let rollup = self.pull_card.rollups.get(&session.id);
@@ -425,10 +449,13 @@ impl Workspace {
             // The harness's mark, as the hover card and the new-session form draw it; its name is the tooltip.
             .when(agent_name, |meta| {
                 let name = crate::agents::ui(session.agent).short_name();
+                let selector = format!("session-agent-{}", session.id);
+                // In the state slot's box: on a row with no mark the slot folds and the logo ends the row, on the
+                // same centre as a moon or a working mark in the next row.
                 meta.child(
-                    div()
-                        .id(SharedString::from(format!("session-agent-{}", session.id)))
-                        .flex_none()
+                    super::sidebar::state_slot(None)
+                        .id(SharedString::from(selector.clone()))
+                        .debug_selector(move || selector)
                         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name).build(window, cx))
                         .child(super::model_menu::maker_mark(
                             super::new_code::agent_maker(session.agent),
@@ -513,7 +540,9 @@ impl Workspace {
             self.render_session_peek(session, mark, now, palette, window, cx)
         })
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-            if !this.pick_click(&clicked, event.modifiers(), cx) {
+            if kind != RowKind::Listed {
+                this.open_unread(&clicked, kind, window, cx);
+            } else if !this.pick_click(&clicked, event.modifiers(), cx) {
                 this.open_code(&clicked, window, cx);
             }
         }))
@@ -522,6 +551,9 @@ impl Workspace {
             cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
                 this.peek.dismiss();
+                if !has_menu {
+                    return;
+                }
                 this.remember_session_anchor(&id, false, cx);
                 this.open_overlay(Overlay::SessionMenu(SessionMenu {
                     id: id.clone(),
@@ -815,7 +847,7 @@ impl Workspace {
             .map(|source| (source.id.clone(), source.title.clone()));
 
         let supported = match &session.machine {
-            Some(machine) => crate::machines::get().has_feature(machine, nexus_workbench::moving::FEATURE),
+            Some(machine) => crate::machines::get().offers(machine, nexus_workbench::moving::FEATURE),
             None => self.runner.is_some(),
         };
         let repository = self
@@ -913,15 +945,18 @@ impl Workspace {
             MenuPage::Main => {
                 let snoozed = session.snoozed_until.is_some_and(|until| until > now);
                 let chevron = || glyph(Lucide::ChevronRight, palette.faint).size(px(14.));
-                let (title_terminal, title_subsessions, title_stop, title_remove_worktree) = match title {
-                    Some(title) => (
-                        Some(title.terminal),
-                        title.subsessions,
-                        Some(title.stop),
-                        title.remove_worktree,
-                    ),
-                    None => (None, None, None, None),
-                };
+                let (title_terminal, title_git, title_move, title_subsessions, title_stop, title_remove_worktree) =
+                    match title {
+                        Some(title) => (
+                            Some(title.terminal),
+                            Some(title.git),
+                            Some(title.move_to),
+                            title.subsessions,
+                            Some(title.stop),
+                            title.remove_worktree,
+                        ),
+                        None => (None, None, None, None, None, None),
+                    };
                 // As designed: no icons, groups cut by a line. The groups follow what a person came to do, most used
                 // first, and Delete last (`with_separators`).
                 //
@@ -993,6 +1028,7 @@ impl Workspace {
                     );
                 }
                 open.extend(title_terminal);
+                open.extend(title_git);
                 if let Some(branch) = session.branch.clone() {
                     open.push(
                         item("branch", None, "Copy branch name".into())
@@ -1128,6 +1164,7 @@ impl Workspace {
                 // Branch out: a copy of the session, or the session sent on. "…" marks a row that asks for more.
                 // Each needs the session's events or files, which only its machine has before it is read.
                 let mut branch_out = Vec::new();
+                branch_out.extend(title_move);
                 if offer.read {
                     branch_out.push(
                         item("fork", None, "Fork…".into())
@@ -1348,9 +1385,17 @@ impl Workspace {
                 // The probes describe this computer, never a remote server's accounts. A note that has a way on shows
                 // it (`place_links.rs`).
                 let mut way_on = None;
-                let message = if !forkable {
+                let refused = self
+                    .code_form
+                    .access
+                    .as_ref()
+                    .is_some_and(|access| !access.subscriptions);
+                let cloud = (forkable && !refused)
+                    .then(|| super::cloud_accounts::render_fork(self, &id, palette, cx))
+                    .flatten();
+                let message = if !forkable || cloud.is_some() {
                     None
-                } else if session.machine.is_some() {
+                } else if session.machine.is_some() && !refused {
                     Some("Other subscriptions are available for local sessions.")
                 } else if self.code_form.access.is_none() {
                     Some("Checking subscriptions…")
@@ -1411,7 +1456,7 @@ impl Workspace {
                 if let Some(message) = message {
                     body = body.child(div().px(px(8.)).py(px(6.)).text_color(palette.muted).child(message));
                 }
-                body = body.children(way_on);
+                body = body.children(way_on).children(cloud);
             }
             MenuPage::Snooze => {
                 body = body
@@ -1622,6 +1667,18 @@ impl Workspace {
                     ),
                 );
             }
+            MenuPage::MoveMachine => {
+                body = body
+                    .child(
+                        item("back", Some(Lucide::ChevronLeft), tr("Move to…")).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.set_menu_page(MenuPage::Main, cx);
+                            },
+                        )),
+                    )
+                    .children(self.render_move_page(session, palette, cx));
+            }
             MenuPage::KeepAwake => {
                 body = body.child(
                     item("back", Some(Lucide::ChevronLeft), "Keep awake".into()).on_click(cx.listener(
@@ -1828,10 +1885,14 @@ impl Workspace {
         let mut answers = Vec::new();
         let mut read_only = false;
         for id in ids {
-            let (cloud, answer) = if let Some(machine) = self.cloud_machine_for(&id) {
-                (true, bulk_delete::cloud_delete(machine))
+            let (machine, answer) = if let Some(machine) = self.cloud_machine_for(&id) {
+                if self.cloud_ui.ending.holds(&machine) {
+                    continue;
+                }
+                let answer = bulk_delete::cloud_delete(machine.clone(), Ending::wait(cx));
+                (Some(machine), answer)
             } else if let Some(runs) = self.runs(&id) {
-                (false, bulk_delete::runner_delete(&runs, &id))
+                (None, bulk_delete::runner_delete(&runs, &id))
             } else {
                 read_only = true;
                 continue;
@@ -1843,7 +1904,7 @@ impl Workspace {
             done.push(Deleted {
                 id,
                 title,
-                cloud,
+                machine,
                 answer: Ok(None),
             });
             answers.push(answer);
@@ -1851,8 +1912,15 @@ impl Workspace {
         if read_only {
             self.refuse_read_only(cx);
         }
-        // The local rows start to leave now, not when the calls answer (`row_exit.rs`).
-        let leaving: Vec<String> = done.iter().filter(|d| !d.cloud).map(|d| d.id.clone()).collect();
+        // The rows start to leave now, not when the calls answer (`row_exit.rs`).
+        for machine in done.iter().filter_map(|d| d.machine.as_deref()) {
+            Ending::start(self, machine, End::Delete, window, cx);
+        }
+        let leaving: Vec<String> = done
+            .iter()
+            .filter(|d| d.machine.is_none())
+            .map(|d| d.id.clone())
+            .collect();
         self.sidebar.edit(cx, |sidebar, cx| {
             let now = std::time::Instant::now();
             for id in &leaving {
@@ -1886,8 +1954,14 @@ impl Workspace {
             cx.notify();
         });
         let mut cloud_gone = false;
+        for deleted in done {
+            if let (Some(machine), Err(_)) = (&deleted.machine, &deleted.answer) {
+                Ending::stayed(self, machine, cx);
+            }
+        }
         for deleted in done.iter().filter(|deleted| deleted.answer.is_ok()) {
-            if deleted.cloud {
+            if let Some(machine) = &deleted.machine {
+                Ending::gone(self, machine);
                 self.cloud_session_gone(&deleted.id, window, cx);
                 cloud_gone = true;
             } else if matches!(&self.view, View::Code(open) if open.id == deleted.id) {
@@ -1981,6 +2055,7 @@ impl Workspace {
                             self.rename_chat(id, title, cx);
                             return;
                         }
+                        RenameTarget::BotRow(id) => super::sidebar_bot_menu::BotMenu::rename_bot(self, &id, &title, cx),
                         RenameTarget::Session { id, .. } => self.change_session(
                             UpdateArgs {
                                 thread_id: id,
@@ -2075,7 +2150,7 @@ pub(crate) fn pull_mark(
 }
 
 /// A menu's groups in order, with one `sep` between two groups that have rows. A group with no rows leaves no line.
-fn with_separators<T>(groups: impl IntoIterator<Item = Vec<T>>, mut sep: impl FnMut() -> T) -> Vec<T> {
+pub(super) fn with_separators<T>(groups: impl IntoIterator<Item = Vec<T>>, mut sep: impl FnMut() -> T) -> Vec<T> {
     let mut rows = Vec::new();
     for group in groups.into_iter().filter(|group| !group.is_empty()) {
         if !rows.is_empty() {

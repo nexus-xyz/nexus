@@ -44,6 +44,7 @@ pub(super) struct Here {
     /// Whether agents trust the folder; None until read.
     pub trusted: Option<bool>,
     pub trust_saving: bool,
+    pub trust_reading: bool,
     pub memory: Option<Sharing>,
     pub memory_saving: bool,
     pub pinned: bool,
@@ -54,9 +55,9 @@ pub(super) struct Here {
 /// The line under New sessions run when the cloud can't be picked: only while Nexus can't be reached. Setup never
 /// blocks the cloud.
 pub(super) fn cloud_blocked(offline: bool) -> Option<&'static str> {
-    match default_for(offline, false) {
+    match default_for(offline, false, false) {
         RunDefault::Here(Why::Offline) => Some("Nexus can't be reached, so new sessions run here."),
-        RunDefault::Cloud | RunDefault::Here(Why::Kept) => None,
+        RunDefault::Cloud | RunDefault::Here(Why::Kept | Why::CloudOff) => None,
     }
 }
 
@@ -122,6 +123,7 @@ impl Here {
             .map(|all| all.iter().all(|trusted| *trusted));
         let mut here = Here {
             trust_saving: locals.iter().any(|id| trust.saving.contains(id)),
+            trust_reading: locals.iter().any(|id| trust.menu_reading.contains_key(id)),
             memory: first.and_then(|id| trust.memory.read.get(id).copied()),
             memory_saving: locals.iter().any(|id| trust.memory.saving.contains(id)),
             trusted,

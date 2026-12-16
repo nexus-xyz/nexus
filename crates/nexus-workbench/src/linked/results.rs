@@ -638,14 +638,14 @@ pub(super) fn fits_result_message(text: &str) -> bool {
 
 /// `text`, cut with [`CUT_MARK`] so it takes at most [`MAX_MESSAGE`] escaped.
 pub fn cut_message(text: &str) -> String {
-    cut_preview(text).unwrap_or_else(|| text.to_owned())
+    cut_preview(text, CUT_MARK).unwrap_or_else(|| text.to_owned())
 }
 
-fn cut_preview(text: &str) -> Option<String> {
+fn cut_preview(text: &str, marker: &str) -> Option<String> {
     if fits_result_message(text) {
         return None;
     }
-    let room = MAX_MESSAGE - CUT_MARK.len();
+    let room = MAX_MESSAGE - marker.len();
     let mut used = 0;
     let mut end = 0;
     for (at, ch) in text.char_indices() {
@@ -655,7 +655,7 @@ fn cut_preview(text: &str) -> Option<String> {
         }
         end = at + ch.len_utf8();
     }
-    Some(format!("{}{CUT_MARK}", &text[..end]))
+    Some(format!("{}{marker}", &text[..end]))
 }
 
 /// The answers of the held turns, `earlier` newest first, then `last`, oldest first and one blank line apart. The
@@ -751,6 +751,11 @@ fn frame_attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 /// when the run before ended: the agent never got it. A batch whose turn the kept log does not show ending complete
 /// was not read.
 fn read_in<'a>(kept: &[&'a StoredEvent]) -> Vec<(i64, &'a str)> {
+    read_in_with_active(kept, None)
+}
+
+/// Retrieval can use the active carrier before its receipt. Cursor recovery uses only confirmed delivery.
+fn read_in_with_active<'a>(kept: &[&'a StoredEvent], active_message: Option<i64>) -> Vec<(i64, &'a str)> {
     let mut queue = prompt_queue::PromptQueue::new(kept);
     let mut tools: HashMap<&str, &str> = HashMap::new();
     let mut taking: Option<i64> = None;
@@ -804,6 +809,7 @@ fn read_in<'a>(kept: &[&'a StoredEvent]) -> Vec<(i64, &'a str)> {
             && !taken_back.contains(&stored.seq)
             && (seen.contains(&stored.seq)
                 || seen.contains(&message)
+                || active_message == Some(message)
                 || ended.get(&message) == Some(&TurnStatus::Completed));
         if confirmed {
             read.push((stored.at, text.as_str()));
@@ -1107,7 +1113,7 @@ impl Workbench {
             return Ok(Vec::new());
         }
         if let Some(end) = &view.reply_end {
-            let result = self.result_of(view, end)?;
+            let result = self.result_of(view, end, summary.parent_thread_id.as_deref())?;
             pending.push((result.seq, result));
         }
         if view.report_pending {
@@ -1171,12 +1177,12 @@ impl Workbench {
         view.end
             .as_ref()
             .filter(|_| view.finished)
-            .map(|end| self.result_of(&view, end))
+            .map(|end| self.result_of(&view, end, None))
             .transpose()
     }
 
     /// The result a finished child's last turn left.
-    fn result_of(&self, view: &View, end: &End) -> crate::Result<SessionResult> {
+    fn result_of(&self, view: &View, end: &End, parent_id: Option<&str>) -> crate::Result<SessionResult> {
         let summary = &view.record.summary;
         let status = ResultStatus::of(end.status);
         let text = turn_result_text(end.status, end.error.as_deref(), || {
@@ -1213,7 +1219,7 @@ impl Workbench {
             title: summary.title.clone(),
             agent: summary.agent,
             status,
-            last_message: cut_message(&text),
+            last_message: self.result_preview(&view.record, parent_id, end, status, text)?,
             cost_usd: summary.cost_usd,
             branch,
             base,
@@ -1443,7 +1449,7 @@ impl Workbench {
             }
             if let Some(mut batch) = self.reserve_result_turn(parent, results)? {
                 let say = batch.log()?;
-                batch.begun = match self.begin_idle_turn(id, &live, say, batch.row) {
+                batch.begun = match self.begin_idle_turn(id, &live, say, batch.row, crate::StartTurn::Linked) {
                     Err(error) if super::halts::is_refusal(&error) => false,
                     begun => begun?,
                 };
@@ -1480,13 +1486,10 @@ impl Workbench {
             ready.extend(self.pending_of(&view)?);
         }
         if let Some(mut batch) = self.reserve_result_turn(&parent, ready)? {
-            let mut say = batch.log()?;
-            if let (Some(seed), Say::User { text, .. }) = (&parent.seed, &mut say)
-                && !parent.native_started
-            {
-                *text = format!("{seed}{text}");
-            }
-            batch.begun = self.start(parent, say, batch.row, StartTurn::IdleResult, None).await?;
+            let say = batch.log()?;
+            batch.begun = self
+                .start(parent, say, batch.row, StartTurn::IdleResult, 0, None)
+                .await?;
         }
         Ok(())
     }
@@ -2657,8 +2660,30 @@ impl Workbench {
 
     /// The session `parent_id` when it is in this organization (else `org_mismatch`) with orchestration on (else
     /// `off`).
-    pub(super) fn orchestrating_parent(&self, parent_id: &str) -> Result<ThreadRecord, OrchError> {
-        let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
+    pub(crate) fn orchestrating_parent(&self, parent_id: &str) -> Result<ThreadRecord, OrchError> {
+        self.orchestrating_parent_matching(parent_id, |scope| self.in_scope(scope))
+    }
+
+    /// Authorize the caller against the same config snapshot a usage report uses.
+    pub(crate) fn orchestrating_parent_with_config(
+        &self,
+        parent_id: &str,
+    ) -> Result<(ThreadRecord, crate::Config), OrchError> {
+        let config = self.config();
+        let parent = self.orchestrating_parent_matching(parent_id, |scope| config.scope == scope)?;
+        Ok((parent, config))
+    }
+
+    fn orchestrating_parent_matching(
+        &self,
+        parent_id: &str,
+        in_scope: impl FnOnce(&str) -> bool,
+    ) -> Result<ThreadRecord, OrchError> {
+        let Some(parent) = self
+            .reader()
+            .thread(parent_id)?
+            .filter(|parent| in_scope(&parent.scope))
+        else {
             return refuse(
                 OrchCode::OrgMismatch,
                 "That session is not in the organization Nexus is signed in to.",

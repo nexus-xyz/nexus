@@ -54,7 +54,6 @@ use nexus_desktop_pages as pages;
 use nexus_desktop_services as services;
 #[allow(unused_imports)]
 use nexus_desktop_services::{attachments, model, paths, stream};
-use nexus_desktop_side as side;
 use nexus_desktop_ui as ui;
 
 pub enum SideEvent {
@@ -117,6 +116,8 @@ pub struct SideChat {
     files: Option<nexus_desktop_side::file_chips::FileChips>,
     streamed: Option<(String, Entity<TextViewState>)>,
     input: Entity<TextareaState>,
+    /// The one-line composer has stacked (`composer_parts::ComposerBody`).
+    stacked: std::rc::Rc<std::cell::Cell<bool>>,
     /// The composer's "/" and "@"/"#" menus (`menus.rs`).
     menus: nexus_desktop_composer::slash_menu::SlashState,
     /// The window that shows it (`host.rs`): its mic, the "@" menu's sessions and folder, mention pills, voice's
@@ -157,6 +158,8 @@ pub struct SideChat {
     note: Option<String>,
     brought_back: bool,
     scroll: history::HistoryList,
+    /// The row of the message being edited: the rows after it are what Send replaces, and dim (`edit.rs`).
+    edited_row: Option<usize>,
     poll: Option<Task<()>>,
     partial_poll: Option<Task<()>>,
     partial_epoch: u64,
@@ -244,6 +247,7 @@ impl SideChat {
             files: None,
             streamed: None,
             input,
+            stacked: Default::default(),
             menus: Default::default(),
             host: None,
             draft: Default::default(),
@@ -270,7 +274,8 @@ impl SideChat {
             problem: None,
             note: None,
             brought_back: false,
-            scroll: history::HistoryList::new(),
+            scroll: Default::default(),
+            edited_row: None,
             poll: None,
             partial_poll: None,
             partial_epoch: 0,

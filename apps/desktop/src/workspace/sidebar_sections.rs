@@ -292,7 +292,9 @@ impl Workspace {
                 .filter(|project| start.project.as_ref().is_none_or(|id| *id == project.id))
                 .flat_map(|project| &project.sessions)
                 .filter(|session| {
-                    session.linked.is_none()
+                    // A cloud start names no project: a session made here meanwhile is not the one it makes.
+                    (start.project.is_some() || session.machine.is_some())
+                        && session.linked.is_none()
                         && session.parent.is_none()
                         && session.created_at >= start.since - SKEW_MS
                         && !start.known.contains(&session.id)
@@ -993,7 +995,7 @@ impl Workspace {
             if *depth == 0 || keep.is_empty() {
                 keep.push(false);
             }
-            let open = matches!(&self.view, View::Code(view) if view.id == session.id);
+            let open = self.session_open(session);
             let loud = matches!(self.session_mark(session, cx), Status::NeedsYou | Status::Running);
             *keep.last_mut().expect("a top row") |= open || loud || session.pinned;
         }

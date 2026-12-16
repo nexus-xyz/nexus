@@ -3,6 +3,7 @@
 //! pushes the branch and opens its pull request into the worktree's base (or, once open, pushes to it), with the
 //! person's GitHub CLI sign-in. The base is the worktree's, as in the Nexus app; it has no draft switch, and neither does
 //! the core's call. "Write it" drafts the title and description from the branch (`write_it.rs`).
+//! "Git…" on its left opens the git panel, which the bar has no button for.
 //!
 //! A session on a server or a cloud machine sends the same call to its machine (`git_relay.rs`): the commit and push run
 //! in the machine's worktree, with the machine's git and GitHub sign-in.
@@ -21,7 +22,7 @@ use crate::github_cli::{self, Block};
 use crate::palette::Palette;
 use crate::setup;
 use crate::workspace::Workspace;
-use crate::workspace::code_dock::menu_box;
+use crate::workspace::code_dock::{menu_box, menu_item_hover};
 use crate::workspace::runs::Runs;
 use crate::workspace::write_it::write_button;
 
@@ -160,8 +161,9 @@ fn reaches(on_machine: bool, here: bool) -> bool {
 }
 
 impl Workspace {
-    /// Where the form's commands for session `id` go: this computer's runner, or the session's machine ([`reaches`]).
-    fn pr_runs(&self, id: &str) -> Option<Runs> {
+    /// Where the git panel's and the form's commands for session `id` go: this computer's runner, or the session's
+    /// machine ([`reaches`]).
+    pub(in crate::workspace) fn git_runs(&self, id: &str) -> Option<Runs> {
         let on_machine = self.session_by_id(id)?.machine.is_some();
         self.runs(id)
             .filter(|runs| reaches(on_machine, matches!(runs, Runs::Here(_))))
@@ -200,7 +202,7 @@ impl Workspace {
             _subscriptions: vec![submit],
         });
         // The base it goes into, from the worktree's state: here, or on the session's machine.
-        match self.pr_runs(id) {
+        match self.git_runs(id) {
             Some(runs) => {
                 let answer = GitCall::State.send_on(&runs, id.to_string(), None);
                 let id = id.to_string();
@@ -300,7 +302,7 @@ impl Workspace {
             return;
         }
         let id = form.id.clone();
-        let Some(runs) = self.pr_runs(&id) else {
+        let Some(runs) = self.git_runs(&id) else {
             return;
         };
         let here = matches!(runs, Runs::Here(_));
@@ -331,7 +333,7 @@ impl Workspace {
                                 form.problem = Some(problem);
                             }
                         }
-                        _ => this.composer.set_note(Some(error.into()), cx),
+                        _ => this.composer.pass_note(error, cx),
                     },
                 }
                 cx.notify();
@@ -433,7 +435,7 @@ impl Workspace {
         let busy = matches!(session.status, Status::Running | Status::NeedsYou);
         // While the GitHub CLI's fix is the way on, it is the form's one white button; the form submits after it.
         let setup = matches!(&form.problem, Some(Problem::Setup(block)) if block.runs_here());
-        let form_runs = self.pr_runs(&session.id);
+        let form_runs = self.git_runs(&session.id);
         let here = !matches!(form_runs, Some(Runs::There(_)));
         let runs = form_runs.is_some();
         let can = runs && !form.working && !busy && !setup && !form.title.read(cx).value().trim().is_empty();
@@ -491,6 +493,27 @@ impl Workspace {
                     .flex()
                     .justify_end()
                     .gap(px(4.))
+                    // The git panel, on the left: the bar has no branch button.
+                    .child({
+                        let id = session.id.clone();
+                        div()
+                            .id("pr-git")
+                            .mr_auto()
+                            .h(px(28.))
+                            .px(px(10.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(8.))
+                            .text_size(px(13.))
+                            .text_color(palette.muted)
+                            .cursor_pointer()
+                            .hover(|style| menu_item_hover(style, palette))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.pr_form = None;
+                                this.toggle_git_panel(&id, cx);
+                            }))
+                            .child("Git…")
+                    })
                     .child({
                         let reason = self.account_control_reason();
                         let write = reason.is_none() && runs && !form.drafting;

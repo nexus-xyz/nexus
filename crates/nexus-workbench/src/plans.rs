@@ -131,6 +131,13 @@ pub struct PlanUsage {
 }
 
 impl PlanUsage {
+    /// Clear the allowances and banked resets from a superseded probe.
+    pub fn clear_limit_reading(&mut self) {
+        self.limits.clear();
+        self.resets = None;
+        self.fetched_at = None;
+    }
+
     /// When this reading can supersede an earlier report.
     pub fn checked_at(&self) -> Option<i64> {
         match self.source {
@@ -170,13 +177,30 @@ impl PlanUsage {
     }
 }
 
+/// Whether a plan probe also updates the tier used on a subsequent session open.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TierUpdate {
+    Remember,
+    Skip,
+}
+
 /// Claude Code's limits for the login in `config_dir` (None: its own login). `env` must hold nothing that bills
 /// elsewhere (an API key, another base URL).
 pub async fn claude(
     program: PathBuf,
+    env: HashMap<String, String>,
+    account: Option<String>,
+    config_dir: Option<PathBuf>,
+) -> PlanUsage {
+    claude_with_tier(program, env, account, config_dir, TierUpdate::Remember).await
+}
+
+pub(crate) async fn claude_with_tier(
+    program: PathBuf,
     mut env: HashMap<String, String>,
     account: Option<String>,
     config_dir: Option<PathBuf>,
+    tier: TierUpdate,
 ) -> PlanUsage {
     if let Some(dir) = &config_dir {
         env.insert("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned());
@@ -206,12 +230,8 @@ pub async fn claude(
     {
         usage.fetched_at = claude_fetched_at(&state, &usage);
     }
-    // The next session on this login sends the plan's tier (`plan_tier`). A read that worked and found no plan forgets
-    // the old tier; a failed read keeps it.
-    if usage.plan.is_some() {
-        crate::plan_tier::remember(SessionAgent::Claude, config_dir.as_deref(), usage.plan.as_deref());
-    } else if usage.error.is_none() {
-        crate::plan_tier::forget(SessionAgent::Claude, config_dir.as_deref());
+    if tier == TierUpdate::Remember {
+        crate::plan_tier::after_read(config_dir.as_deref(), &usage);
     }
     usage
 }
@@ -307,6 +327,16 @@ pub async fn codex(
     account: Option<String>,
     home: Option<PathBuf>,
 ) -> PlanUsage {
+    codex_with_tier(program, env, account, home, TierUpdate::Remember).await
+}
+
+pub(crate) async fn codex_with_tier(
+    program: PathBuf,
+    env: HashMap<String, String>,
+    account: Option<String>,
+    home: Option<PathBuf>,
+    tier: TierUpdate,
+) -> PlanUsage {
     let (spawn, lines) = codex_server(
         program,
         env,
@@ -323,12 +353,8 @@ pub async fn codex(
         },
         Err(error) => PlanUsage::failed(SessionAgent::Codex, account, error),
     };
-    // Only a ChatGPT login has a plan. A read that worked and found none (an API key, signed out) forgets the old tier;
-    // a failed read keeps it.
-    if usage.signed_in {
-        crate::plan_tier::remember(SessionAgent::Codex, home.as_deref(), usage.plan.as_deref());
-    } else if usage.error.is_none() {
-        crate::plan_tier::forget(SessionAgent::Codex, home.as_deref());
+    if tier == TierUpdate::Remember {
+        crate::plan_tier::after_read(home.as_deref(), &usage);
     }
     usage
 }
@@ -380,17 +406,27 @@ pub const CLOUD_USAGE_NOTE: &str = "Antigravity doesn't report usage for a Googl
 /// browser opened. `env` must hold nothing that bills elsewhere; it runs in the home folder, which a sandboxed `agy`
 /// sees, unlike the temporary folder.
 pub async fn antigravity(program: PathBuf, env: HashMap<String, String>) -> PlanUsage {
+    antigravity_with_tier(program, env, TierUpdate::Remember).await
+}
+
+pub(crate) async fn antigravity_with_tier(
+    program: PathBuf,
+    env: HashMap<String, String>,
+    tier: TierUpdate,
+) -> PlanUsage {
     use nexus_client::local_agents::{
         AntigravityUsageSkip, Login, antigravity_cloud_project, antigravity_usage_with_skip,
+        antigravity_usage_without_lookup,
     };
     let folder = crate::plan_tier::agy_home(&env);
     let home = folder.as_deref().and_then(|path| path.to_str()).map(str::to_owned);
     let cwd = folder.clone().unwrap_or_else(std::env::temp_dir);
-    let read = tokio::task::spawn_blocking(move || {
-        (
+    let read = tokio::task::spawn_blocking(move || match tier {
+        TierUpdate::Remember => (
             antigravity_usage_with_skip(&program, &env, &cwd),
             antigravity_cloud_project(home.as_deref()),
-        )
+        ),
+        TierUpdate::Skip => (antigravity_usage_without_lookup(&program, &env, &cwd), None),
     })
     .await;
     let (read, cloud_project) = match read {
@@ -398,7 +434,6 @@ pub async fn antigravity(program: PathBuf, env: HashMap<String, String>) -> Plan
         Err(error) => (Err(error), None),
     };
     let mut usage = PlanUsage::signed_out(SessionAgent::Antigravity, None);
-    let no_plan = matches!(read, Ok(Ok((Login::SignedOut | Login::ApiKey, _))));
     match read {
         // A Google Cloud sign-in answers placeholders, which are no limits. agy's settings keep the last Google Cloud
         // project after a personal sign-in, so the project only names a sign-in the answer shows to be Google Cloud's.
@@ -428,6 +463,7 @@ pub async fn antigravity(program: PathBuf, env: HashMap<String, String>) -> Plan
         Ok(Ok((Login::Unknown, _))) => usage = usage.with_read_error("Antigravity did not report its quota.".into()),
         // Windows: the check never runs there (`local_agents::no_browser_dir`). The desktop says so; it is no failure.
         Ok(Err(_)) if cfg!(windows) => usage.no_reading = Some(NoReading::Unsupported),
+        Ok(Err(AntigravityUsageSkip::Failed)) if tier == TierUpdate::Skip => usage.unavailable = true,
         Ok(Err(skip)) => {
             usage = usage.with_read_error(
                 "Nexus could not run agy's quota check. It needs agy 1.1.11 or later, and a home folder it can \
@@ -441,11 +477,8 @@ pub async fn antigravity(program: PathBuf, env: HashMap<String, String>) -> Plan
         }
         Err(_) => usage = usage.with_read_error("The quota check stopped before it answered.".into()),
     }
-    // /usage confirms the sign-in and quota, but does not name the Google AI tier.
-    if usage.signed_in && !usage.google_cloud {
-        crate::plan_tier::remember(SessionAgent::Antigravity, folder.as_deref(), usage.plan.as_deref());
-    } else if usage.signed_in || no_plan {
-        crate::plan_tier::forget(SessionAgent::Antigravity, folder.as_deref());
+    if tier == TierUpdate::Remember {
+        crate::plan_tier::after_read(folder.as_deref(), &usage);
     }
     usage
 }
@@ -966,6 +999,7 @@ mod tests {
     #[tokio::test]
     async fn google_cloud_sign_in_shows_no_placeholder_limits() {
         let (home, agy, env) = agy_home(PROJECT, AGY_CLOUD_USAGE);
+        crate::plan_tier::remember(SessionAgent::Antigravity, Some(&home), Some("Google AI"));
         let plan = antigravity(agy, env).await;
         assert!(plan.signed_in && plan.google_cloud && plan.error.is_none(), "{plan:?}");
         assert_eq!(plan.plan.as_deref(), Some("Google Cloud · ai-tools-example"));

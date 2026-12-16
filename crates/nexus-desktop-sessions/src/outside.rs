@@ -64,6 +64,7 @@ pub struct View {
 /// The runner's outside access: the endpoint's state, and the socket while it listens.
 pub struct OutsideAccess {
     core: Arc<Outside>,
+    #[cfg_attr(not(unix), allow(dead_code))]
     host: Arc<dyn Host>,
     socket: Option<PathBuf>,
     /// The switch, as saved in the Nexus app's settings.
@@ -287,6 +288,14 @@ impl Host for GpuiOutside {
 
     fn changed(&self) {
         (self.changed)();
+    }
+
+    /// Whether `id` is one of the runner's sessions. When the list does not read, yes: the caller stays refused.
+    fn is_session(&self, id: &str) -> bool {
+        match self.runtime.block_on(self.api.sessions()) {
+            Ok((threads, _, _)) => threads.iter().any(|thread| thread.id == id),
+            Err(_) => true,
+        }
     }
 
     fn call(&self, name: &str, args: &Map<String, Value>) -> Result<Value, String> {

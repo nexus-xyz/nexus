@@ -236,6 +236,8 @@ pub const COMMANDS: &[&str] = &[
     "wb_session_start_overrides",
     "wb_project_orchestration_set",
     "wb_session_start_preference_set",
+    "wb_session_start_place",
+    "wb_session_start_place_set",
     "wb_session_start_answer",
     "wb_app_action_undo",
     "wb_app_action_answer",
@@ -263,6 +265,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_file_read",
     "wb_file_preview",
     "wb_file_media",
+    "wb_file_write",
     "wb_file_search",
     "wb_mention_prs",
     "wb_pull_request",
@@ -325,6 +328,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_link_pull_request",
     "wb_attach_pull_requests",
     "wb_detach_pull_requests",
+    "wb_pushed_branches",
     "wb_voice_call",
     "wb_receipt",
 ];
@@ -432,6 +436,16 @@ fn json<T: Serialize>(answer: Result<T>) -> Result<Value> {
 #[serde(rename_all = "camelCase")]
 struct PathArg {
     path: String,
+}
+
+/// `wb_project_add`'s arguments. `own` is set by the app's Add a project only, never by an agent's tool: the person
+/// picked the folder, so it starts trusted ([`Workbench::trust_own_project`]). An older host ignores it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddArgs {
+    path: String,
+    #[serde(default)]
+    own: bool,
 }
 
 /// `wb_project_clone`'s arguments.
@@ -609,6 +623,19 @@ struct FilePreviewArgs {
     /// Set: an image or PDF comes in pieces from here ([`crate::output_files::read_piece`]).
     #[serde(default)]
     offset: Option<u64>,
+    /// The app copies the file to open it in its own computer's app ([`crate::output_files::read_copy`]).
+    #[serde(default)]
+    copy: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileWriteArgs {
+    thread_id: String,
+    path: String,
+    /// The text the editor read: a file changed since then is not overwritten.
+    expected: String,
+    text: String,
 }
 
 #[derive(Deserialize)]
@@ -999,8 +1026,8 @@ impl Api {
                 .await,
             ),
             "wb_project_add" => {
-                let a: PathArg = args_of(name, args)?;
-                json(self.project_add(a.path).await)
+                let a: AddArgs = args_of(name, args)?;
+                json(self.project_add(a.path, a.own).await)
             }
             "wb_project_clone" => {
                 let a: CloneArgs = args_of(name, args)?;
@@ -1137,11 +1164,15 @@ impl Api {
             }
             "wb_file_preview" => {
                 let a: FilePreviewArgs = args_of(name, args)?;
-                json(self.file_preview(&a.thread_id, a.path, a.offset).await)
+                json(self.file_preview(&a.thread_id, a.path, a.offset, a.copy).await)
             }
             "wb_file_media" => {
                 let a: FileMediaArgs = args_of(name, args)?;
                 json(self.file_media(&a.thread_id, a.path, a.offset).await)
+            }
+            "wb_file_write" => {
+                let a: FileWriteArgs = args_of(name, args)?;
+                json(self.file_write(&a.thread_id, a.path, a.expected, a.text).await)
             }
             "wb_file_read" => {
                 let a: FileReadArgs = args_of(name, args)?;
@@ -1367,6 +1398,20 @@ impl Api {
                 let a: Args = args_of(name, args)?;
                 json(self.wb.set_session_start_preference(&a.project_id, a.preference))
             }
+            "wb_session_start_place" => {
+                let a: ProjectArg = args_of(name, args)?;
+                json(self.wb.session_start_place(&a.project_id))
+            }
+            "wb_session_start_place_set" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Args {
+                    project_id: String,
+                    place: crate::session_choice::StartPlace,
+                }
+                let a: Args = args_of(name, args)?;
+                json(self.wb.set_session_start_place(&a.project_id, a.place))
+            }
             "wb_session_start_answer" => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase")]
@@ -1376,12 +1421,22 @@ impl Api {
                     choice: crate::session_choice::Preference,
                     #[serde(default)]
                     remember: bool,
+                    /// The place picked on the card: `local` or `cloud`.
+                    #[serde(default)]
+                    location: Option<crate::linked::cloud::Location>,
+                    /// The place saved with `remember`.
+                    #[serde(default)]
+                    place: Option<crate::session_choice::StartPlace>,
                 }
                 let a: Args = args_of(name, args)?;
-                json(
-                    self.wb
-                        .answer_session_start(&a.thread_id, &a.request_id, a.choice, a.remember),
-                )
+                json(self.wb.answer_session_start_at(
+                    &a.thread_id,
+                    &a.request_id,
+                    a.choice,
+                    a.remember,
+                    a.location,
+                    a.place,
+                ))
             }
             "wb_app_action_undo" => {
                 #[derive(Deserialize)]
@@ -1587,6 +1642,17 @@ impl Api {
                     json(self.wb.detach_pull_requests(&a.thread_id, &a.urls))
                 }
             }
+            // The branches the session's agent pushed: the pull request watch on another computer looks up their pull
+            // requests (`pushed_branches.rs`).
+            "wb_pushed_branches" => {
+                let a: ThreadArg = args_of(name, args)?;
+                let pushed = self.wb.pushed_branches(&a.thread_id).map(|list| {
+                    list.into_iter()
+                        .map(|(branch, at)| crate::pushed_branches::Pushed { branch, at })
+                        .collect::<Vec<_>>()
+                });
+                json(pushed)
+            }
             // A voice call in the session ended: its card goes in the session's log (`voice_call.rs`).
             "wb_voice_call" => {
                 #[derive(Deserialize)]
@@ -1670,7 +1736,9 @@ impl Api {
         })
     }
 
-    pub async fn project_add(&self, path: String) -> Result<Project> {
+    /// Adds the folder at `path` as a project; `own` when the person picked it in the app, which trusts it if it was
+    /// never answered ([`Workbench::trust_own_project`]).
+    pub async fn project_add(&self, path: String, own: bool) -> Result<Project> {
         let wb = self.wb.clone();
         let tool_path = self.machine.tool_path();
         // `~/code` is the machine's home folder, as Add a project's field says.
@@ -1683,6 +1751,9 @@ impl Api {
         };
         blocking(move || {
             let project = wb.add_project(Path::new(&path))?;
+            if own {
+                wb.trust_own_project(&project.id)?;
+            }
             // A cloud project whose history never finished arriving (the host closed first) resumes now.
             clone::resume_deepen_if_blobless(PathBuf::from(&path), tool_path);
             Ok(project)
@@ -1985,7 +2056,10 @@ impl Api {
         let wb = self.wb.clone();
         blocking(move || {
             std::fs::create_dir_all(&path).map_err(|e| format!("Could not create {}: {e}", path.display()))?;
-            wb.add_project(&path)
+            let project = wb.add_project(&path)?;
+            // The person's own empty folder: nothing in it came from someone else.
+            wb.trust_own_project(&project.id)?;
+            Ok(project)
         })
         .await
     }
@@ -2321,13 +2395,22 @@ impl Api {
         thread_id: &str,
         path: String,
         offset: Option<u64>,
+        copy: bool,
     ) -> Result<crate::output_files::Preview> {
         let dir = self.wb.folder(thread_id)?;
         blocking(move || match offset {
+            _ if copy => crate::output_files::read_copy(&dir, &path, offset),
             Some(offset) => crate::output_files::read_piece(&dir, &path, offset),
             None => crate::output_files::read(&dir, &path),
         })
         .await
+    }
+
+    /// Save a file the Files tool edited, inside this session's folder on its machine, only while it still holds
+    /// `expected` ([`crate::output_files::write_capped`]).
+    pub async fn file_write(&self, thread_id: &str, path: String, expected: String, text: String) -> Result<()> {
+        let dir = self.wb.folder(thread_id)?;
+        blocking(move || crate::output_files::write_capped(&dir, &path, &expected, &text)).await
     }
 
     /// A piece of an image or video that a reply names, inside this session's folder on its machine

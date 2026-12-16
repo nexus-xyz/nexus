@@ -287,6 +287,14 @@ async fn a_cloud_session_starts_through_gateway_on_a_machine_of_its_own_and_runs
     assert!(session.starts_with("cs_"), "{session}");
     assert_eq!(machine.info.session_id.as_deref(), Some(session.as_str()));
     assert_eq!(machine.info.title.as_deref(), Some("Fix the login"));
+    // The machine is "Cloud", never its session's title (#1495), and it is saved that way too.
+    assert_eq!(machine.label(crate::machines::Room::Compact), "Cloud");
+    assert!(
+        env.settings()
+            .machines
+            .iter()
+            .all(|saved| saved.name != "Fix the login")
+    );
     assert!(matches!(machine.status, Status::Connected { .. }) && machine.read);
     assert_eq!(words::cloud_view(&machine.info, &machine.status, now()).label, "Ready");
     assert!(
@@ -573,6 +581,32 @@ async fn a_refused_repository_start_says_the_words_of_a_project_start() {
     }
 }
 
+/// An organization that may start no machine says so on the list, before anyone picks Cloud. Its machines stay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_list_that_says_cloud_is_off_closes_cloud_and_keeps_the_machines() {
+    let dir = Scratch::new("list-off");
+    let (_boat, gateway) = rig().await;
+    let (machines, env, cloud, _host) = device(dir.path(), &gateway, LAPTOP);
+    let settings = move || env.settings();
+    project_start::start(&machines, &cloud, &settings, &start(SESSION_6))
+        .await
+        .expect("started");
+    gateway.say_unavailable(Some("cloud_not_enabled"));
+    cloud.sync().await.expect("listed");
+    let availability = cloud.account().await.availability;
+    assert!(!availability.available);
+    assert_eq!(availability.reason.as_deref(), Some("not_enabled"));
+    assert_eq!(
+        machines.cloud().len(),
+        1,
+        "a session there can still be read and deleted"
+    );
+    // Turned on again: the next list opens Cloud.
+    gateway.say_unavailable(None);
+    cloud.sync().await.expect("listed");
+    assert!(cloud.account().await.availability.available);
+}
+
 /// The session's Cloud panel: its share link and its desktop come from Gateway, for this session's machine only. Its
 /// ports and Preview run over SSH, which this test does not cover.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -630,7 +664,7 @@ async fn the_list_follows_gateway_and_a_session_ends_with_its_machine() {
     assert_eq!(listed.info.session_id.as_deref(), Some(session.as_str()));
 
     // Archiving it there (forced: nothing to check on a machine in memory) deletes the machine everywhere.
-    let ended = end_session(&desktop, &desktop_cloud, &listed.id, true).await;
+    let ended = end_session(&desktop, &desktop_cloud, &listed.id, words::End::Archive, true).await;
     assert_eq!(ended, Ok(Ended::Gone));
     assert!(desktop.cloud().is_empty());
     laptop_cloud.sync().await.expect("listed");
@@ -663,7 +697,7 @@ async fn ending_a_queued_session_deletes_its_machine_without_waking_it() {
 
     let ended = tokio::time::timeout(
         Duration::from_secs(10),
-        end_session(&machines, &cloud, &made.machine.id, false),
+        end_session(&machines, &cloud, &made.machine.id, words::End::Delete, false),
     )
     .await
     .expect("End does not wait for the machine to wake");
@@ -965,6 +999,8 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
     let info = |state: CloudState| CloudInfo {
         provider: "boat".into(),
         size: "default".into(),
+        vcpu: None,
+        memory_gb: None,
         state,
         error: None,
         sleeping_since: None,
@@ -1007,7 +1043,6 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
     };
     let view = |info: CloudInfo, progress: Option<CloudProgress>| CloudView {
         id: "cm_1".into(),
-        name: "Cloud".into(),
         info,
         status: Status::Closed,
         progress,

@@ -17,9 +17,15 @@ use gpui_kit::*;
 use nexus_desktop_code_view::nav::NavView as _;
 use nexus_desktop_code_view::rows;
 pub(super) use nexus_desktop_composer::message_actions::{MessageAction, action_now, can_act_on};
-pub(super) use nexus_desktop_composer::tool_rows::{ask_line, ask_verb, fix_request, step_row, tool_mark, tool_row};
-pub(super) use nexus_desktop_composer::transcript_lines::{error_row, notice_row, with_copy, working_line};
-pub(super) use nexus_desktop_composer::user_message::{shown_text, user_bubble, user_prompt};
+#[cfg(test)]
+pub(super) use nexus_desktop_composer::tool_rows::ask_line;
+pub(super) use nexus_desktop_composer::tool_rows::{ask_verb, fix_request, step_row, tool_mark, tool_row};
+#[cfg(test)]
+pub(super) use nexus_desktop_composer::transcript_lines::notice_row;
+pub(super) use nexus_desktop_composer::transcript_lines::{error_row, with_copy, working_line};
+#[cfg(test)]
+pub(super) use nexus_desktop_composer::user_message::user_bubble;
+pub(super) use nexus_desktop_composer::user_message::{shown_text, user_prompt};
 pub(super) use nexus_desktop_sessions::now_line::{
     Now, now_doing, now_line, setup_running, start_words, thought_summary, turn_seed,
 };
@@ -249,7 +255,7 @@ impl Workspace {
                             // The context row still reads No project.
                             this.code_form.project = None;
                         }
-                        Err(error) => this.composer.set_note(Some(error.into()), cx),
+                        Err(error) => this.composer.pass_note(error, cx),
                     }
                     cx.notify();
                 })
@@ -275,8 +281,9 @@ impl Workspace {
             cx.notify();
             return;
         }
-        // One send of files in pieces at a time, as the Nexus app's composer (`uploads.rs`).
-        if self.uploading() {
+        // One send of files in pieces at a time in a session, as the Nexus app's composer (`uploads.rs`). A cloud session
+        // still starting queues the message behind its first.
+        if self.uploading() && self.starting_cloud().is_none() {
             self.composer.edit(cx, |composer, _| {
                 composer.note = Some("Files are still sending. Wait, or cancel them.".into())
             });
@@ -305,13 +312,6 @@ impl Workspace {
         self.note_setup_start();
         // A new cloud session starts on a machine of its own (`cloud_view.rs`).
         if matches!(self.view, View::NewCode) && self.cloud_ui.on {
-            if self.code_form.starting.is_some() {
-                self.composer.edit(cx, |composer, _| {
-                    composer.note = Some("The last session is still starting.".into())
-                });
-                cx.notify();
-                return;
-            }
             self.cancel_dictation();
             if self.start_cloud(prompt, window, cx) {
                 self.code_state
@@ -393,6 +393,10 @@ impl Workspace {
                     // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
                     let prompt = draft.take_artifacts(&prompt, self.gateway.url());
                     self.begin_upload(&mut draft, &prompt, window, cx);
+                    // On a server or cloud machine, the message shows in the queue until the machine takes it.
+                    if matches!(runs, super::runs::Runs::There(_)) {
+                        self.cloud_ui.outgoing.sent(&id, prompt.clone());
+                    }
                     runs.send(id.clone(), prompt, draft, queued);
                     self.code_state.diff_comments.remove(&id);
                     self.save_diff_comments(cx);
@@ -401,13 +405,6 @@ impl Workspace {
                 None
             }
             View::NewCode => {
-                if self.code_form.starting.is_some() {
-                    self.composer.edit(cx, |composer, _| {
-                        composer.note = Some("The last session is still starting.".into())
-                    });
-                    cx.notify();
-                    return;
-                }
                 let Some(project_id) = self.code_form.project.clone() else {
                     // The project menu opens as the way on, and the note links to it (`place_links.rs`).
                     self.open_project_menu(window, cx);
@@ -490,7 +487,8 @@ impl Workspace {
     pub(super) fn retry_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A cloud session starts again with the same request id: the same machine, from the step that failed. Its
         // line can show a failed step before its start has stopped: then the start goes on as it is.
-        if self.starting_cloud().is_some() && (self.code_form.starting.is_some() || crate::cloud::get().is_none()) {
+        let going = matches!(&self.view, View::Code(view) if self.cloud_ui.starts.going(&view.id));
+        if self.starting_cloud().is_some() && (going || crate::cloud::get().is_none()) {
             return;
         }
         let cloud = match &mut self.view {
@@ -544,6 +542,10 @@ impl Workspace {
         };
         let draft = view.id.clone();
         self.open_new_code_form(window, cx);
+        // A cloud start goes back to New session still meant for its plain project.
+        if let Some(started) = self.cloud_ui.starts.take(&draft) {
+            self.groups.pending = started.home;
+        }
         // A start from a section's "+" goes back to New session still meant for that section.
         self.groups.section_pending = self.groups.section_starts.remove(&draft).map(|start| start.section);
         if let Some(start) = &pending.cloud {
@@ -1199,6 +1201,21 @@ impl Workspace {
             Some(Block::Notice(text)) if let Some(watch) = nexus_workbench::terminal::watch_notice(text) => {
                 column.pt(top).child(self.render_watched(ix, &watch, palette, cx))
             }
+            // The commands the agent left running, and a watched one that went silent: steps too, with their state now
+            // (`leftover_row.rs`).
+            Some(Block::Notice(text)) if let Some(left) = nexus_workbench::terminal::leftover_notice(text) => {
+                let open = view.open_leftovers.contains(left.key());
+                column.pt(top).child(super::leftover_row::left_running(
+                    self, ix, &left, open, palette, window, cx,
+                ))
+            }
+            Some(Block::Notice(text)) if let Some(silent) = nexus_workbench::terminal::silent_notice(text) => column
+                .pt(top)
+                .child(super::leftover_row::silent(self, ix, &silent, palette, window, cx)),
+            // A project nobody trusted yet: the notice with its answer, Trust project or Keep off (`trust_notice_row.rs`).
+            Some(Block::Notice(text)) if let Some(notice) = nexus_workbench::claude_trust::trust_notice(text) => {
+                column.pt(top).child(self.render_trust_notice(ix, &notice, palette, cx))
+            }
             // A voice call's end-of-call card, as the Assistant's thread draws it (`session_voice.rs`).
             Some(Block::Voice(summary)) => column
                 .pt(top)
@@ -1487,7 +1504,7 @@ impl Workspace {
     fn run_command(&self, id: &str, cx: &Context<Self>) -> Option<transcript::RunCommand> {
         let machines = crate::machines::get();
         let offered = run_offered(machines.machine_of(id).as_deref(), |machine| {
-            machines.has_feature(machine, nexus_workbench::terminal::FEATURE)
+            machines.offers(machine, nexus_workbench::terminal::FEATURE)
         });
         if !offered {
             return None;
@@ -2131,7 +2148,13 @@ impl Workspace {
         };
         let name = model.as_deref().map(code::model_label);
         let about = [
-            Some(super::answer_footer::words(name.as_deref(), cost_usd, None)).filter(|words| !words.is_empty()),
+            // On the person's plan the turn's dollar figure is only an API-price estimate: left out.
+            Some(super::answer_footer::words(
+                name.as_deref(),
+                cost_usd.filter(|_| !self.code_session().is_some_and(|session| session.plan_billed())),
+                None,
+            ))
+            .filter(|words| !words.is_empty()),
             (duration_ms > 0).then(|| format!("Worked for {}", format::duration_precise(duration_ms))),
             (tokens > 0).then(|| format!("{} tokens", format::compact(tokens))),
         ]
@@ -2206,13 +2229,6 @@ impl Workspace {
     /// is made, this session is told to stop (`pending_created`), so a failure loses nothing.
     pub(super) fn implement_in_new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.runner.is_none() {
-            return;
-        }
-        if self.code_form.starting.is_some() {
-            self.composer.edit(cx, |composer, _| {
-                composer.note = Some("The last session is still starting.".into())
-            });
-            cx.notify();
             return;
         }
         let View::Code(view) = &self.view else {

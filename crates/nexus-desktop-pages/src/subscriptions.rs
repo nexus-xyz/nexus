@@ -339,9 +339,40 @@ pub fn probe_each(
     progress: futures::channel::mpsc::UnboundedSender<Progress>,
     allow_live_probe: bool,
 ) -> Result<(), String> {
+    probe_each_with(progress, allow_live_probe, Profiles::Discover)
+}
+
+#[derive(Clone, Copy)]
+enum Profiles {
+    Discover,
+    Existing,
+}
+
+impl Profiles {
+    fn prepare(
+        self,
+        agents: impl IntoIterator<Item = SessionAgent>,
+        find: impl FnMut(SessionAgent) -> Option<PathBuf>,
+        adopt: impl FnMut(&Path, SessionAgent),
+        env: impl FnMut(SessionAgent) -> HashMap<String, String>,
+        root: Option<&Path>,
+        allow_live_probe: bool,
+    ) -> usage::PlanReads {
+        match self {
+            Self::Discover => usage::prepare(agents, find, adopt, env, root, allow_live_probe),
+            Self::Existing => usage::prepare_desktop_report(agents, find, env, root),
+        }
+    }
+}
+
+fn probe_each_with(
+    progress: futures::channel::mpsc::UnboundedSender<Progress>,
+    allow_live_probe: bool,
+    profiles: Profiles,
+) -> Result<(), String> {
     use futures::StreamExt;
     let root = accounts_root();
-    let reads = usage::prepare(
+    let reads = profiles.prepare(
         nexus_desktop_agents::plan_agents(),
         find,
         adopt_profiles,
@@ -549,8 +580,17 @@ pub fn chosen_by_person(agent: SessionAgent) -> bool {
 /// Every login's reading once all have answered: [`probe_each`] without its progress. The workbench's `rotate` reads
 /// it (`code_run.rs`).
 pub fn probe_all() -> Result<Vec<PlanUsage>, String> {
+    probe_all_with(Profiles::Discover)
+}
+
+/// Plan readings for the agent report, using the logins Nexus already knows.
+pub fn probe_usage_report() -> Result<Vec<PlanUsage>, String> {
+    probe_all_with(Profiles::Existing)
+}
+
+fn probe_all_with(profiles: Profiles) -> Result<Vec<PlanUsage>, String> {
     let (send, progress) = futures::channel::mpsc::unbounded();
-    probe_each(send, false)?;
+    probe_each_with(send, false, profiles)?;
     // `probe_each` dropped its sender, so the stream ends after the last reading it sent.
     Ok(futures::executor::block_on_stream(progress)
         .last()
@@ -715,6 +755,7 @@ type Remove =
     Rc<dyn Fn(SessionAgent, Option<String>, Option<String>) -> LocalBoxFuture<'static, Result<Removed, String>>>;
 /// Tells the app the settings changed (`DeviceCtx::settings_saved`).
 type SettingsSaved = Rc<dyn Fn(&nexus_desktop_core::settings::Settings, &mut App)>;
+type ReadCodeAccess = Rc<dyn Fn(&App) -> super::CodeAccess>;
 
 /// The work `Plans` hands off the UI thread. Tests give it their own, so no agent runs and no file changes.
 #[derive(Clone)]
@@ -793,6 +834,7 @@ fn signed_out(plan: &PlanUsage) -> PlanUsage {
 /// The plan accounts on this computer and what is being done to them. It draws nothing: the Agents and plans page
 /// reads it and calls its actions.
 pub struct Plans {
+    code: Option<ReadCodeAccess>,
     settings_saved: SettingsSaved,
     backend: Backend,
     pub plans: Load<Vec<PlanUsage>>,
@@ -846,6 +888,7 @@ impl Plans {
                 .map(|fixture| fixture.0.clone())
                 .unwrap_or(backend);
             let mut plans = Plans::with(ctx.settings_saved.clone(), backend);
+            plans.code = Some(ctx.code.clone());
             plans.check(cx);
             plans.refresh_loop(cx);
             plans
@@ -855,6 +898,7 @@ impl Plans {
     /// Nothing read yet, and nothing running.
     fn with(settings_saved: SettingsSaved, backend: Backend) -> Plans {
         Plans {
+            code: None,
             settings_saved,
             backend,
             plans: Load::Loading,
@@ -893,6 +937,7 @@ impl Plans {
         cx.spawn(async move |this, cx| {
             use futures::StreamExt;
             let (send, mut progress) = futures::channel::mpsc::unbounded();
+            let started = std::time::Instant::now();
             let done = probe(send);
             while let Some(read) = progress.next().await {
                 let open = this.update(cx, |page, cx| {
@@ -910,8 +955,7 @@ impl Plans {
                     }
                     page.waiting = read.waiting();
                     // An older or limitless reading does not replace newer limits (`plan_book.rs`).
-                    crate::plan_book::learn(read.fresh());
-                    page.plans = Load::Ready(crate::plan_book::shown(&plans));
+                    page.plans = Load::Ready(crate::plan_book::checked(read.fresh(), plans, started));
                     cx.notify();
                 });
                 if open.is_err() {
@@ -1207,6 +1251,12 @@ impl Plans {
         self.busy = true;
         self.problem = None;
         let login = (plan.agent, plan.account.clone());
+        let projects = self.code.as_ref().and_then(|code| code(cx).projects);
+        let boundary = projects
+            .as_ref()
+            .and_then(|projects| projects.begin_plan_usage_reset(login.0, &login.1))
+            .unwrap_or_else(nexus_workbench::plan_book::ResetBoundary::capture);
+        crate::plan_book::begin_reset(login.0, &login.1, boundary);
         cx.spawn(async move |this, cx| {
             let used = off_thread(move || {
                 let program = find(SessionAgent::Codex).ok_or("Codex is not on this computer.")?;
@@ -1218,13 +1268,22 @@ impl Plans {
                 ))
             })
             .await;
+            if used.is_ok() {
+                crate::plan_book::forget_before(login.0, &login.1, boundary);
+                if let Some(projects) = projects {
+                    projects.forget_plan_usage(login.0, login.1, boundary);
+                }
+            } else {
+                crate::plan_book::cancel_reset(login.0, &login.1, boundary);
+                if let Some(projects) = projects {
+                    projects.cancel_plan_usage_reset(login.0, &login.1, boundary);
+                }
+            }
             this.update(cx, |page, cx| {
                 page.busy = false;
                 match used {
                     Ok(note) => {
                         page.reset_attempts.remove(&key);
-                        // The reset cleared the login's limits in their window: what was known no longer holds.
-                        crate::plan_book::forget(login.0, login.1);
                         page.reset_note = Some((key, note.into()));
                     }
                     // The attempt stays, so pressing again retries it.
@@ -1308,6 +1367,10 @@ pub fn starts_open(plan: &PlanUsage) -> bool {
 pub fn tightest(plan: &PlanUsage) -> Option<&Limit> {
     plan.limits.iter().max_by_key(|limit| used_pct(limit))
 }
+
+#[cfg(test)]
+#[path = "subscriptions/probe_tests.rs"]
+mod probe_tests;
 
 #[cfg(test)]
 mod tests {
