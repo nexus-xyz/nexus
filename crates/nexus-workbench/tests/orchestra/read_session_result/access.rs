@@ -73,7 +73,7 @@ async fn a_preview_logged_before_resume_only_offers_the_tool_conditionally() {
         let wb = &s.workbench;
         wb.restart(&lead.id).expect("stop the original run");
         until_stopped(wb, &lead.id).await;
-        let prompt = format!("recall {}", "&".repeat(6_000));
+        let prompt = format!("recall {}", "&".repeat(40_000));
         let child = start(s, &lead.id, SessionAgent::Claude, "Builder", &prompt).await;
         let child_events = wait_for(wb, &child.id, |events| turn_ends(events).len() == 1).await;
         until("the result is pending", || has_result(wb, &lead.id, &child.id)).await;
