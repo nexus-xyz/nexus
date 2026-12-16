@@ -17,11 +17,12 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::cloud_default::InProject;
+use super::cloud_ending::{self, Ending};
 use super::cloud_questions::{Question, Questions};
 use super::code_dock::text_button;
 use super::code_view::{ASLEEP_UNREAD, CodeView};
 use super::new_code::LaunchMenu;
-use super::{SettingsSection, View, Workspace, glyph};
+use super::{SettingsSection, View, Workspace, glyph, row_exit};
 use crate::cloud::setup_line::{self, Blocker};
 use crate::cloud::waiting::{Message, Push, Waiting};
 use crate::cloud::words::{self, Check, End, StartLine};
@@ -81,6 +82,8 @@ pub(super) struct CloudUi {
     pub account: Option<Result<CloudAccount, SharedString>>,
     /// The questions before machines go with commits that are on no remote, one per machine (`cloud_questions.rs`).
     pub questions: Questions,
+    /// The machines on their way out, whose rows have left (`cloud_ending.rs`).
+    pub ending: Ending,
     /// The new cloud session starting now, one at a time: ending it drops its waiting messages.
     pub starting: Option<CloudStart>,
     /// A start that failed while another view was open: its messages wait here for New session, so they are not lost.
@@ -93,6 +96,8 @@ pub(super) struct CloudUi {
     /// The cloud sessions a message went to, by the id it was sent with: each shows as working until its own state
     /// follows the message (`settle_sent`), or the message comes back or its machine fails (`settle_wakes`).
     sending: HashMap<String, Sent>,
+    /// Messages on their way to a machine that has not taken them yet, shown in the queue (`cloud_outgoing.rs`).
+    pub outgoing: super::cloud_outgoing::Outgoing,
     _search: Subscription,
 }
 
@@ -202,11 +207,13 @@ impl CloudUi {
             github_all: false,
             account: None,
             questions: Questions::default(),
+            ending: Ending::default(),
             starting: None,
             kept: None,
             refusal_note: None,
             woken: HashSet::new(),
             sending: HashMap::new(),
+            outgoing: Default::default(),
             _search: subscription,
         }
     }
@@ -349,6 +356,7 @@ impl Workspace {
             .is_some_and(|before| Blocker::of(before).is_some());
         let available = Blocker::of(&account).is_none();
         self.cloud_ui.account = Some(account);
+        self.follow_cloud_default(window, cx);
         if available && (was_blocked || crate::setup::state::waiting(&key, cx)) {
             // After this update: what resumes may update the workspace.
             window.defer(cx, move |window, cx| crate::setup::done(&key, window, cx));
@@ -791,6 +799,10 @@ impl Workspace {
     pub(super) fn enter_project(&mut self, project: Option<InProject>, window: &mut Window, cx: &mut Context<Self>) {
         self.cloud_ui.enter_project(project);
         self.follow_cloud_default(window, cx);
+        // Here because Cloud was off: ask again, so a project follows its default once Cloud is on.
+        if self.cloud_ui.project.is_some() && self.cloud_ui.cloud_off() {
+            self.load_cloud_account(window, cx);
+        }
     }
 
     /// The project's default, while New session is open in it and the person has not picked where it runs. Called
@@ -1070,7 +1082,7 @@ impl Workspace {
             && let Some(cloud) = crate::cloud::get()
             && let Err(error) = cloud.wake(&id)
         {
-            self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+            self.composer.pass_note(error, cx);
         }
     }
 
@@ -1338,7 +1350,7 @@ impl Workspace {
         if let Some(cloud) = crate::cloud::get()
             && let Err(error) = cloud.retry(machine)
         {
-            self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+            self.composer.pass_note(error, cx);
         }
         cx.notify();
     }
@@ -1360,6 +1372,9 @@ impl Workspace {
             cx.notify();
             return;
         };
+        if self.cloud_ui.ending.holds(machine) {
+            return;
+        }
         let title = self
             .session_by_id(session)
             .map(|session| session.title.clone())
@@ -1372,41 +1387,56 @@ impl Workspace {
             .unwrap_or_else(|| "Session".into());
         // Only this machine's question goes: another session of the same archive may still be asking.
         self.cloud_ui.questions.answered(machine);
+        // The rows leave now, not when the call answers: a sleeping machine wakes first, so its commits can be checked.
+        Ending::start(self, machine, end, Some(&title), cx);
+        let wait = Ending::wait(cx);
         let (machine, session) = (machine.to_string(), session.to_string());
         let id = machine.clone();
         on_runtime(
             window,
             cx,
             async move {
+                tokio::time::sleep(wait).await;
                 let machines = crate::machines::get();
-                crate::cloud::end_session(&machines, &cloud, &id, force).await
+                crate::cloud::end_session(&machines, &cloud, &id, end, force).await
             },
-            move |this, ended, window, cx| match ended {
-                Ok(crate::cloud::Ended::Gone) => {
-                    this.cloud_session_gone(&session, window, cx);
-                    this.composer.edit(cx, |composer, _| {
-                        composer.note = Some(words::ended_text(&title, end).into())
-                    });
-                    this.machines_changed(cx);
-                }
-                Ok(crate::cloud::Ended::Unpushed(unpushed)) => {
-                    this.cloud_ui.questions.ask(Question {
-                        text: words::unpushed_text(&title, &unpushed, end).into(),
-                        machine,
-                        end,
-                    });
-                }
-                Err(error) => {
-                    let doing = match end {
-                        End::Archive => "archive",
-                        End::Delete => "delete",
-                    };
-                    this.composer.edit(cx, |composer, _| {
-                        composer.note = Some(format!("Couldn\u{2019}t {doing}: {error}").into())
-                    });
-                }
-            },
+            move |this, ended, window, cx| this.cloud_ended(&session, machine, &title, end, ended, window, cx),
         );
+    }
+
+    /// The end of session `session` answered ([`Self::end_cloud`]): it went with its machine, or its row comes back.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn cloud_ended(
+        &mut self,
+        session: &str,
+        machine: String,
+        title: &str,
+        end: End,
+        ended: Result<crate::cloud::Ended, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ended {
+            Ok(crate::cloud::Ended::Gone) => {
+                Ending::gone(self, &machine);
+                self.cloud_session_gone(session, window, cx);
+                self.show_notice(words::ended_text(title, end), None, row_exit::DELETED_STAY, cx);
+                self.machines_changed(cx);
+            }
+            Ok(crate::cloud::Ended::Unpushed(unpushed)) => {
+                Ending::stayed(self, &machine, cx);
+                self.cloud_ui.questions.ask(Question {
+                    text: words::unpushed_text(title, &unpushed, end).into(),
+                    machine,
+                    end,
+                });
+            }
+            Err(error) => {
+                Ending::stayed(self, &machine, cx);
+                let text = cloud_ending::failed_text(title, end, &error);
+                self.show_notice(text, None, nexus_desktop_core::notice::NOTICE, cx);
+            }
+        }
     }
 
     /// Cloud session `session` and its machine are gone. Ended while it started: its waiting messages go, and so does
@@ -1772,10 +1802,11 @@ mod tests {
         use nexus_remote::machine::Status;
         let machine = |state, status, error: Option<&str>| CloudView {
             id: "m".into(),
-            name: "cloud".into(),
             info: CloudInfo {
                 provider: "fixture".into(),
                 size: "default".into(),
+                vcpu: None,
+                memory_gb: None,
                 state,
                 error: None,
                 sleeping_since: None,

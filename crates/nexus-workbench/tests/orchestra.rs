@@ -4,8 +4,13 @@
 //! The stand-ins record what they were started with (`FAKE_LAUNCH_RECORD`); the requests here are written by hand, so
 //! each check meets exactly the bytes it is about.
 
+#[cfg(unix)]
+#[path = "orchestra/check_usage.rs"]
+mod check_usage;
 #[path = "orchestra/model_alias.rs"]
 mod model_alias;
+#[path = "orchestra/read_session_result.rs"]
+mod read_session_result;
 #[path = "orchestra/session_choice.rs"]
 mod session_choice;
 mod support;
@@ -1107,6 +1112,7 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                 "mcp__nexus_app__start_session",
                 "mcp__nexus_app__message_session",
                 "mcp__nexus_app__wait_sessions",
+                "mcp__nexus_app__read_session_result",
                 "mcp__nexus_app__list_sessions",
                 "mcp__nexus_app__list_projects",
                 "mcp__nexus_app__stop_session",
@@ -1120,6 +1126,7 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                 "mcp__nexus_app__inbox_edit",
                 "mcp__nexus_app__inbox_read",
                 "mcp__nexus_app__list_schedules",
+                "mcp__nexus_app__check_usage",
             ]
         );
         assert_eq!(at.token.len(), 64);

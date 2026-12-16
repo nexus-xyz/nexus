@@ -14,6 +14,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::api::UpdateArgs;
 
+use super::cloud_ending::Ending;
 use super::code_dock::menu_box;
 use super::rename_form::{RenameEvent, RenameForm, RenameSlot, RenameTarget};
 use super::row_exit;
@@ -61,6 +62,9 @@ pub(super) enum MenuPage {
     Delete,
     /// The session's own project ("No section"), then the sections, then New section (`section_pick.rs`).
     MoveToSection,
+    /// Where the session runs, checked, and "New session on …" each other machine (`move_menu.rs`). From the title's
+    /// Move to… and the Cloud panel's.
+    MoveMachine,
 }
 
 /// The delete confirmation's heading and its line under it (canon `session_menu` delete dialog).
@@ -148,6 +152,13 @@ impl Workspace {
             .as_ref()
             .filter(|anchor| anchor.id == id && anchor.in_title == in_title)
             .map(|anchor| &anchor.handle)
+    }
+
+    /// Move the focus to the remembered anchor, so the menu that opens from it returns the focus there.
+    pub(super) fn focus_session_anchor(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(anchor) = &self.session_anchor {
+            window.focus(&anchor.handle, cx);
+        }
     }
 
     pub(super) fn restore_session_anchor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -836,7 +847,7 @@ impl Workspace {
             .map(|source| (source.id.clone(), source.title.clone()));
 
         let supported = match &session.machine {
-            Some(machine) => crate::machines::get().has_feature(machine, nexus_workbench::moving::FEATURE),
+            Some(machine) => crate::machines::get().offers(machine, nexus_workbench::moving::FEATURE),
             None => self.runner.is_some(),
         };
         let repository = self
@@ -934,15 +945,18 @@ impl Workspace {
             MenuPage::Main => {
                 let snoozed = session.snoozed_until.is_some_and(|until| until > now);
                 let chevron = || glyph(Lucide::ChevronRight, palette.faint).size(px(14.));
-                let (title_terminal, title_subsessions, title_stop, title_remove_worktree) = match title {
-                    Some(title) => (
-                        Some(title.terminal),
-                        title.subsessions,
-                        Some(title.stop),
-                        title.remove_worktree,
-                    ),
-                    None => (None, None, None, None),
-                };
+                let (title_terminal, title_git, title_move, title_subsessions, title_stop, title_remove_worktree) =
+                    match title {
+                        Some(title) => (
+                            Some(title.terminal),
+                            Some(title.git),
+                            Some(title.move_to),
+                            title.subsessions,
+                            Some(title.stop),
+                            title.remove_worktree,
+                        ),
+                        None => (None, None, None, None, None, None),
+                    };
                 // As designed: no icons, groups cut by a line. The groups follow what a person came to do, most used
                 // first, and Delete last (`with_separators`).
                 //
@@ -1014,6 +1028,7 @@ impl Workspace {
                     );
                 }
                 open.extend(title_terminal);
+                open.extend(title_git);
                 if let Some(branch) = session.branch.clone() {
                     open.push(
                         item("branch", None, "Copy branch name".into())
@@ -1149,6 +1164,7 @@ impl Workspace {
                 // Branch out: a copy of the session, or the session sent on. "…" marks a row that asks for more.
                 // Each needs the session's events or files, which only its machine has before it is read.
                 let mut branch_out = Vec::new();
+                branch_out.extend(title_move);
                 if offer.read {
                     branch_out.push(
                         item("fork", None, "Fork…".into())
@@ -1369,9 +1385,17 @@ impl Workspace {
                 // The probes describe this computer, never a remote server's accounts. A note that has a way on shows
                 // it (`place_links.rs`).
                 let mut way_on = None;
-                let message = if !forkable {
+                let refused = self
+                    .code_form
+                    .access
+                    .as_ref()
+                    .is_some_and(|access| !access.subscriptions);
+                let cloud = (forkable && !refused)
+                    .then(|| super::cloud_accounts::render_fork(self, &id, palette, cx))
+                    .flatten();
+                let message = if !forkable || cloud.is_some() {
                     None
-                } else if session.machine.is_some() {
+                } else if session.machine.is_some() && !refused {
                     Some("Other subscriptions are available for local sessions.")
                 } else if self.code_form.access.is_none() {
                     Some("Checking subscriptions…")
@@ -1432,7 +1456,7 @@ impl Workspace {
                 if let Some(message) = message {
                     body = body.child(div().px(px(8.)).py(px(6.)).text_color(palette.muted).child(message));
                 }
-                body = body.children(way_on);
+                body = body.children(way_on).children(cloud);
             }
             MenuPage::Snooze => {
                 body = body
@@ -1643,6 +1667,18 @@ impl Workspace {
                     ),
                 );
             }
+            MenuPage::MoveMachine => {
+                body = body
+                    .child(
+                        item("back", Some(Lucide::ChevronLeft), tr("Move to…")).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.set_menu_page(MenuPage::Main, cx);
+                            },
+                        )),
+                    )
+                    .children(self.render_move_page(session, palette, cx));
+            }
             MenuPage::KeepAwake => {
                 body = body.child(
                     item("back", Some(Lucide::ChevronLeft), "Keep awake".into()).on_click(cx.listener(
@@ -1849,10 +1885,14 @@ impl Workspace {
         let mut answers = Vec::new();
         let mut read_only = false;
         for id in ids {
-            let (cloud, answer) = if let Some(machine) = self.cloud_machine_for(&id) {
-                (true, bulk_delete::cloud_delete(machine))
+            let (machine, answer) = if let Some(machine) = self.cloud_machine_for(&id) {
+                if self.cloud_ui.ending.holds(&machine) {
+                    continue;
+                }
+                let answer = bulk_delete::cloud_delete(machine.clone(), Ending::wait(cx));
+                (Some(machine), answer)
             } else if let Some(runs) = self.runs(&id) {
-                (false, bulk_delete::runner_delete(&runs, &id))
+                (None, bulk_delete::runner_delete(&runs, &id))
             } else {
                 read_only = true;
                 continue;
@@ -1864,7 +1904,7 @@ impl Workspace {
             done.push(Deleted {
                 id,
                 title,
-                cloud,
+                machine,
                 answer: Ok(None),
             });
             answers.push(answer);
@@ -1872,8 +1912,15 @@ impl Workspace {
         if read_only {
             self.refuse_read_only(cx);
         }
-        // The local rows start to leave now, not when the calls answer (`row_exit.rs`).
-        let leaving: Vec<String> = done.iter().filter(|d| !d.cloud).map(|d| d.id.clone()).collect();
+        // The rows start to leave now, not when the calls answer (`row_exit.rs`).
+        for machine in done.iter().filter_map(|d| d.machine.as_deref()) {
+            Ending::start(self, machine, End::Delete, None, cx);
+        }
+        let leaving: Vec<String> = done
+            .iter()
+            .filter(|d| d.machine.is_none())
+            .map(|d| d.id.clone())
+            .collect();
         self.sidebar.edit(cx, |sidebar, cx| {
             let now = std::time::Instant::now();
             for id in &leaving {
@@ -1907,8 +1954,14 @@ impl Workspace {
             cx.notify();
         });
         let mut cloud_gone = false;
+        for deleted in done {
+            if let (Some(machine), Err(_)) = (&deleted.machine, &deleted.answer) {
+                Ending::stayed(self, machine, cx);
+            }
+        }
         for deleted in done.iter().filter(|deleted| deleted.answer.is_ok()) {
-            if deleted.cloud {
+            if let Some(machine) = &deleted.machine {
+                Ending::gone(self, machine);
                 self.cloud_session_gone(&deleted.id, window, cx);
                 cloud_gone = true;
             } else if matches!(&self.view, View::Code(open) if open.id == deleted.id) {
@@ -2002,6 +2055,7 @@ impl Workspace {
                             self.rename_chat(id, title, cx);
                             return;
                         }
+                        RenameTarget::BotRow(id) => super::sidebar_bot_menu::BotMenu::rename_bot(self, &id, &title, cx),
                         RenameTarget::Session { id, .. } => self.change_session(
                             UpdateArgs {
                                 thread_id: id,
@@ -2096,7 +2150,7 @@ pub(crate) fn pull_mark(
 }
 
 /// A menu's groups in order, with one `sep` between two groups that have rows. A group with no rows leaves no line.
-fn with_separators<T>(groups: impl IntoIterator<Item = Vec<T>>, mut sep: impl FnMut() -> T) -> Vec<T> {
+pub(super) fn with_separators<T>(groups: impl IntoIterator<Item = Vec<T>>, mut sep: impl FnMut() -> T) -> Vec<T> {
     let mut rows = Vec::new();
     for group in groups.into_iter().filter(|group| !group.is_empty()) {
         if !rows.is_empty() {

@@ -110,11 +110,13 @@ impl SidebarFrame {
 /// A session's state as a shape (`composer::status_marks`); the box it is drawn in.
 pub(super) use nexus_desktop_composer::status_marks::status_mark;
 pub(super) use nexus_desktop_sidebar::rows::{
-    CHILD_INDENT, HEAD_GAP, MENU_ROW_HEIGHT, ROW, ROW_NAME_SHARE, ROW_TEXT, SESSION_INDENT, TITLE_NAME_MAX, count,
-    group_head, group_head_frame, hint, icon_button, loudest, menu_row, menu_row_still, menu_row_with_icon_color, note,
-    place_row, place_row_with, render_skeleton, row_mark, row_tip, session_name_tag, session_state_word, shortcut_hint,
-    small_button, state_slot, state_text, state_word, thread_row, thread_row_marked,
+    CHILD_INDENT, HEAD_GAP, MENU_ROW_HEIGHT, ROW, ROW_TEXT, SESSION_INDENT, TITLE_NAME_MAX, count, group_head,
+    group_head_frame, hint, icon_button, loudest, menu_row, menu_row_still, menu_row_with_icon_color, note, place_row,
+    place_row_with, render_skeleton, row_mark, session_name_tag, session_state_word, shortcut_hint, small_button,
+    state_slot, state_word, thread_row, thread_row_marked,
 };
+#[cfg(test)]
+pub(super) use nexus_desktop_sidebar::rows::{ROW_NAME_SHARE, row_tip, state_text};
 pub(super) use nexus_desktop_sidebar::view::{Sidebar, SidebarEvent};
 
 /// The new-chat shortcut as this platform writes it.
@@ -354,11 +356,7 @@ impl Workspace {
                             chat_selected,
                             palette,
                         )
-                        // Online teammates take the hint's place, as the web's home row puts them in its `meta`.
-                        .map(|row| match self.render_online_stack(palette, cx) {
-                            Some(stack) => row.child(stack),
-                            None => row.child(shortcut_hint(NEW_HINT, palette)),
-                        })
+                        .child(shortcut_hint(NEW_HINT, palette))
                         .on_click(sb.ask(SidebarEvent::NewSession)),
                     )
                     // Search, third among the places; the same palette the head's icon opens.
@@ -434,7 +432,15 @@ impl Workspace {
                                 View::Bot(page) => Some(page.read(cx).id().to_string()),
                                 _ => None,
                             };
-                            groups.extend(super::sidebar_bots::group(bots, open.as_deref(), sb, palette, cx));
+                            groups.extend(super::sidebar_bots::group(
+                                self,
+                                bots,
+                                open.as_deref(),
+                                sb,
+                                palette,
+                                window,
+                                cx,
+                            ));
                         }
                         // The sidebar's order: the sections, then one group per project. The chats in no project
                         // and the sessions in the empty workspace are in the default section (`session_sections.rs`).
@@ -1186,7 +1192,7 @@ impl Workspace {
                 })
                 .when(menu_open, |head| {
                     if gateway {
-                        head.child(self.render_gateway_menu(project, palette, cx))
+                        head.child(self.render_gateway_menu(project, &ids, palette, window, cx))
                     } else {
                         head.child(self.render_project_actions(
                             project,
