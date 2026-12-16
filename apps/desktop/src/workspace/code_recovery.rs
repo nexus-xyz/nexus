@@ -212,6 +212,8 @@ impl Workspace {
                 // A project can be selected after this read started. Let the queued read validate that selection.
                 if !again {
                     this.repick_project_after_overview();
+                    // What the person sent a cloud session is in this list (`cloud_view.rs`).
+                    this.settle_sent();
                 }
                 if let Some(store) = reopened {
                     this.code = Some(store);
@@ -238,19 +240,38 @@ impl Workspace {
                     .chain(&this.code_list.archived)
                     .map(|session| (session.id.clone(), (session.archived, session.settled)))
                     .collect();
+                // A bot's row leaves the same way, and its delete's answer forgets it (`sidebar_bot_menu.rs`).
+                let bots: Vec<String> = this
+                    .org_scope
+                    .bots
+                    .as_ref()
+                    .and_then(|bots| {
+                        bots.read(cx)
+                            .list()
+                            .ready()
+                            .map(|list| list.iter().map(|bot| bot.id.clone()).collect())
+                    })
+                    .unwrap_or_default();
                 let reduced = cx.reduce_motion();
+                // A cloud session not read yet is in no list: its machine has its row (`sidebar_machines.rs`).
+                let cloud = this.cloud_machines.clone();
                 this.sidebar.edit(cx, |sidebar, cx| {
                     sidebar.row_exits.forget(
                         |id, leave| {
-                            listed
-                                .get(id)
-                                .is_some_and(|&(archived, settled)| leave.still_there(archived, settled))
+                            bots.iter().any(|bot| bot == id)
+                                || cloud
+                                    .iter()
+                                    .any(|machine| machine.id == id || machine.holds_session(id))
+                                || listed
+                                    .get(id)
+                                    .is_some_and(|&(archived, settled)| leave.still_there(archived, settled))
                         },
                         std::time::Instant::now(),
                         reduced,
                     );
                     cx.notify();
                 });
+                super::cloud_ending::Ending::follow(this, cx);
                 this.note_seen(cx);
                 // The open session's machine is known now (`seen.rs`).
                 this.viewing_changed(cx);
@@ -290,8 +311,10 @@ impl Workspace {
         let scope = self.code_scope.clone();
         let machines = self.machine_source.clone();
         let machine = machines.machine_of(&id);
-        // This computer's dev servers, or a server's through an SSH forward (`auto_preview.rs`); not a cloud machine's.
-        let local_preview = machine.as_deref().is_none_or(|machine| machines.is_server(machine));
+        // This computer's dev servers, or a server's or a cloud machine's through an SSH forward (`auto_preview.rs`).
+        let local_preview = machine
+            .as_deref()
+            .is_none_or(|machine| machines.forwards_previews(machine));
         let local = self.code.as_ref().map(CodeStore::reader);
         let last_seq = view.last_seq;
         let loaded = view.loaded;

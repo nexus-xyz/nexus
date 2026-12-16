@@ -29,7 +29,9 @@ use super::{View, Workspace, glyph};
 use crate::i18n::tr;
 use crate::palette::Palette;
 use crate::snooze;
-pub(super) use nexus_desktop_sidebar::picked::{BulkMenu, Check, Picked, check_of, hidden};
+#[cfg(test)]
+pub(super) use nexus_desktop_sidebar::picked::Picked;
+pub(super) use nexus_desktop_sidebar::picked::{BulkMenu, Check, check_of, hidden};
 
 /// The bar's height, and how far its buttons sit from its edge on every side (the 1px ring included).
 const BAR_HEIGHT: f32 = 40.;
@@ -336,7 +338,7 @@ impl Workspace {
                     .sessions
                     .iter()
                     .filter(|session| {
-                        let open = matches!(&self.view, View::Code(open) if open.id == session.id);
+                        let open = self.session_open(session);
                         session.shown_aside(now, open).is_none()
                     })
                     .collect();

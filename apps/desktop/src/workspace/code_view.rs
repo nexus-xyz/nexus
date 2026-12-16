@@ -17,9 +17,15 @@ use gpui_kit::*;
 use nexus_desktop_code_view::nav::NavView as _;
 use nexus_desktop_code_view::rows;
 pub(super) use nexus_desktop_composer::message_actions::{MessageAction, action_now, can_act_on};
-pub(super) use nexus_desktop_composer::tool_rows::{ask_line, ask_verb, fix_request, step_row, tool_mark, tool_row};
-pub(super) use nexus_desktop_composer::transcript_lines::{error_row, notice_row, with_copy, working_line};
-pub(super) use nexus_desktop_composer::user_message::{shown_text, user_bubble, user_prompt};
+#[cfg(test)]
+pub(super) use nexus_desktop_composer::tool_rows::ask_line;
+pub(super) use nexus_desktop_composer::tool_rows::{ask_verb, fix_request, step_row, tool_mark, tool_row};
+#[cfg(test)]
+pub(super) use nexus_desktop_composer::transcript_lines::notice_row;
+pub(super) use nexus_desktop_composer::transcript_lines::{error_row, with_copy, working_line};
+#[cfg(test)]
+pub(super) use nexus_desktop_composer::user_message::user_bubble;
+pub(super) use nexus_desktop_composer::user_message::{shown_text, user_prompt};
 pub(super) use nexus_desktop_sessions::now_line::{
     Now, now_doing, now_line, setup_running, start_words, thought_summary, turn_seed,
 };
@@ -249,7 +255,7 @@ impl Workspace {
                             // The context row still reads No project.
                             this.code_form.project = None;
                         }
-                        Err(error) => this.composer.set_note(Some(error.into()), cx),
+                        Err(error) => this.composer.pass_note(error, cx),
                     }
                     cx.notify();
                 })
@@ -393,6 +399,10 @@ impl Workspace {
                     // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
                     let prompt = draft.take_artifacts(&prompt, self.gateway.url());
                     self.begin_upload(&mut draft, &prompt, window, cx);
+                    // On a server or cloud machine, the message shows in the queue until the machine takes it.
+                    if matches!(runs, super::runs::Runs::There(_)) {
+                        self.cloud_ui.outgoing.sent(&id, prompt.clone());
+                    }
                     runs.send(id.clone(), prompt, draft, queued);
                     self.code_state.diff_comments.remove(&id);
                     self.save_diff_comments(cx);
@@ -831,9 +841,6 @@ impl Workspace {
         let away = view.loaded && !view.list.is_following_tail();
         let foot = super::foot_fade::foot(&crate::frost::Look::now(&palette), self.ide_active());
         let unseen = view.scrollback.unseen();
-        // The prompt the visible part answers, once it scrolled up out of view (`code_scrollback.rs`).
-        let pinned = super::code_scrollback::pinned_prompt(view);
-        let column = self.column_width();
         div()
             .relative()
             .flex_1()
@@ -853,14 +860,6 @@ impl Workspace {
             )
             .child(transcript::top_fade(palette))
             .child(layer(foot, Layer::Over))
-            .when_some(pinned, |area, (ix, line)| {
-                let pin = super::code_scrollback::render_pinned(line, palette)
-                    .on_click(cx.listener(move |this, _, _, cx| this.move_code(|view| view.go_prompt(ix), cx)));
-                area.child(super::code_scrollback::pinned_row(
-                    motion::fade_in(pin, "code-pinned-in"),
-                    column,
-                ))
-            })
             .when(view.nav.loading_top(), |area| {
                 area.child(super::code_nav::loading_earlier(palette))
             })
@@ -1199,6 +1198,10 @@ impl Workspace {
             Some(Block::Notice(text)) if let Some(watch) = nexus_workbench::terminal::watch_notice(text) => {
                 column.pt(top).child(self.render_watched(ix, &watch, palette, cx))
             }
+            // A project nobody trusted yet: the notice with its answer, Trust project or Keep off (`trust_notice_row.rs`).
+            Some(Block::Notice(text)) if let Some(notice) = nexus_workbench::claude_trust::trust_notice(text) => {
+                column.pt(top).child(self.render_trust_notice(ix, &notice, palette, cx))
+            }
             // A voice call's end-of-call card, as the Assistant's thread draws it (`session_voice.rs`).
             Some(Block::Voice(summary)) => column
                 .pt(top)
@@ -1487,7 +1490,7 @@ impl Workspace {
     fn run_command(&self, id: &str, cx: &Context<Self>) -> Option<transcript::RunCommand> {
         let machines = crate::machines::get();
         let offered = run_offered(machines.machine_of(id).as_deref(), |machine| {
-            machines.has_feature(machine, nexus_workbench::terminal::FEATURE)
+            machines.offers(machine, nexus_workbench::terminal::FEATURE)
         });
         if !offered {
             return None;
@@ -2131,7 +2134,13 @@ impl Workspace {
         };
         let name = model.as_deref().map(code::model_label);
         let about = [
-            Some(super::answer_footer::words(name.as_deref(), cost_usd, None)).filter(|words| !words.is_empty()),
+            // On the person's plan the turn's dollar figure is only an API-price estimate: left out.
+            Some(super::answer_footer::words(
+                name.as_deref(),
+                cost_usd.filter(|_| !self.code_session().is_some_and(|session| session.plan_billed())),
+                None,
+            ))
+            .filter(|words| !words.is_empty()),
             (duration_ms > 0).then(|| format!("Worked for {}", format::duration_precise(duration_ms))),
             (tokens > 0).then(|| format!("{} tokens", format::compact(tokens))),
         ]

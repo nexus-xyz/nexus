@@ -547,6 +547,12 @@ pub(crate) const BUILTIN: &str = "nexus";
 /// What the built-in server's relayed calls say in `tools`, so the socket hands them to the pull request watch.
 pub const PULL_REQUEST_TOOLS: &str = "pull_request";
 
+/// What a cloud session's relayed `remember`, `edit` and `forget` say in `tools`: the person's app writes their notes.
+pub const MEMORY_TOOLS: &str = "memory";
+
+/// How long a relayed memory write waits for the app: it writes, then sends the machine a fresh copy of the notes.
+pub const MEMORY_WAIT: Duration = Duration::from_secs(30);
+
 /// How long a relayed call waits for the app's reply, unless it says otherwise.
 pub const REPLY_WAIT: Duration = Duration::from_secs(15);
 
@@ -713,7 +719,8 @@ pub fn browser(servers: &[McpServer], program: &str, address: &str, token: &str)
 }
 
 /// Settings' servers as an app hands them to its background service (nexus-host's `local`): the enabled servers, and
-/// only the values their secrets name. The service keeps them in memory, never on disk.
+/// only the values their secrets name. The app's own service keeps them in memory, never on disk. A server or a cloud
+/// machine saves them in an owner-only file, so they outlive a restart (nexus-host's `saved_mcp`).
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(from = "identity::Incoming")]
 pub struct Handed {

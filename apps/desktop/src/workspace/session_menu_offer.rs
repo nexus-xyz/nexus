@@ -1,6 +1,6 @@
 //! Which items a session's menu offers, by where the session runs and whether the app has read it yet. The sidebar
-//! row, the stand-in row of a cloud session not read yet (`sidebar_machines::cloud_row`) and the top bar's title all
-//! draw one menu (`session_menu.rs`); this rule decides its rows.
+//! row, before and after a cloud session is read (`sidebar_machines.rs`), and the top bar's title all draw one menu
+//! (`session_menu.rs`); this rule decides its rows.
 //!
 //! A cloud session is read once its machine answers. Until then (asleep after a restart, connecting, or started on
 //! another device) the app knows only what Gateway keeps: its id, its title and its repository. Its menu offers what
@@ -30,7 +30,9 @@ pub(super) enum MenuPlace {
 pub(super) struct MenuOffer {
     /// "Open": the stand-in row of a cloud session not read yet. A read row opens on a click.
     pub open: bool,
-    /// "Open in editor": a folder on this computer.
+    /// "Open in editor": a folder on this computer, or a server's folder over SSH in an editor that opens one
+    /// (`editors::remote_args`). Never a cloud machine's: the app reaches it with its own key at an address that
+    /// changes on each wake, which no editor can take (`machines/editor_target.rs`).
     pub open_editor: bool,
     /// Rename and Pin.
     pub change: bool,
@@ -80,12 +82,17 @@ pub(super) fn offer(place: MenuPlace, in_title: bool) -> MenuOffer {
 /// A cloud session not read yet, as the menu draws it: the id it is known by (Gateway's `cs_…`), its title, and its
 /// machine. Every other field is a session at rest, which the menu's rule does not ask about (`offer`).
 pub(super) fn cloud_stand_in(id: &str, machine: &CloudView, title: &str) -> Option<CodeSession> {
+    let mut session = stand_in(id, title)?;
+    session.machine = Some(machine.id.clone());
+    Some(session)
+}
+
+/// A session known only by its id and its title, at rest: one being made has no machine yet.
+pub(super) fn stand_in(id: &str, title: &str) -> Option<CodeSession> {
     let mut summary = AT_REST.as_ref()?.clone();
     summary.id = id.to_string();
     summary.title = title.to_string();
-    let mut session = CodeSession::of(summary);
-    session.machine = Some(machine.id.clone());
-    Some(session)
+    Some(CodeSession::of(summary))
 }
 
 /// A session at rest with only what a summary requires: the rest takes its defaults. Read once, not on each draw.

@@ -482,6 +482,9 @@ _version: 2
 "Move to":
   es: "Mover a"
   pt-BR: "Mover para"
+"Move to…":
+  es: "Mover a…"
+  pt-BR: "Mover para…"
 "Cloud":
   es: "Nube"
   pt-BR: "Nuvem"
@@ -509,6 +512,9 @@ _version: 2
 "Asleep":
   es: "Dormida"
   pt-BR: "Dormindo"
+"Offline":
+  es: "Sin conexión"
+  pt-BR: "Sem conexão"
 "Retrying…":
   es: "Reintentando…"
   pt-BR: "Tentando de novo…"
@@ -981,3 +987,24 @@ _version: 2
 "One line to type in, with the project, model and usage under it. Off: the classic box with its toolbar.":
   es: "Una línea para escribir, con el proyecto, el modelo y el uso debajo. Desactivado: el cuadro clásico con su barra de herramientas."
   pt-BR: "Uma linha para digitar, com o projeto, o modelo e o uso abaixo. Desativado: a caixa clássica com sua barra de ferramentas."
+"Waiting for the machine":
+  es: "Esperando la máquina"
+  pt-BR: "Aguardando a máquina"
+"The machine is starting. The message goes to the session once it is up.":
+  es: "La máquina se está iniciando. El mensaje llega a la sesión cuando esté lista."
+  pt-BR: "A máquina está iniciando. A mensagem vai para a sessão quando ela estiver pronta."
+"Trusted. {agent} loads this project's own settings from your next message.":
+  es: "Confiable. {agent} carga la configuración propia de este proyecto desde tu próximo mensaje."
+  pt-BR: "Confiável. O {agent} carrega as configurações próprias deste projeto a partir da sua próxima mensagem."
+"Kept off. You can change this from the project's menu in the sidebar.":
+  es: "Se mantienen desactivadas. Puedes cambiarlo desde el menú del proyecto en la barra lateral."
+  pt-BR: "Mantidas desativadas. Você pode mudar isso no menu do projeto na barra lateral."
+"{agent} uses only your own settings here":
+  es: "{agent} usa solo tu propia configuración aquí"
+  pt-BR: "O {agent} usa apenas as suas próprias configurações aqui"
+"This project has its own {found}. Trust it only if you trust what its repository contains.":
+  es: "Este proyecto tiene sus propios {found}. Confía en él solo si confías en lo que contiene su repositorio."
+  pt-BR: "Este projeto tem seus próprios {found}. Confie nele só se você confia no conteúdo do repositório."
+"Keep off":
+  es: "Mantener desactivadas"
+  pt-BR: "Manter desativadas"

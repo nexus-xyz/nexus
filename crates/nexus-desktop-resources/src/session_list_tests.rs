@@ -84,6 +84,7 @@ fn the_detail_names_project_branch_and_what_runs_below() {
     assert_eq!(detail(&rows[0], &rows), "Nexus · nexus/a · 1 subsession");
     assert_eq!(detail(&background, &rows), "Nexus · nexus/b · 1 background command");
     assert_eq!(detail(&archived, &rows), "Nexus · nexus/c · archived");
+    assert_eq!(detail_with(&rows[0], 1), detail(&rows[0], &rows));
 }
 
 #[test]
@@ -99,7 +100,9 @@ fn stop_says_what_ends_and_what_it_frees() {
     );
 }
 
-fn sample() -> (Vec<SessionRow>, HashMap<String, Usage>, HashMap<String, u64>) {
+type Worktrees = HashMap<String, Option<u64>>;
+
+fn sample() -> (Vec<SessionRow>, HashMap<String, Usage>, Worktrees) {
     let mut stopped = row("stopped", false, false, false);
     stopped.updated_at = 30;
     let mut small = row("small", false, true, false);
@@ -113,7 +116,7 @@ fn sample() -> (Vec<SessionRow>, HashMap<String, Usage>, HashMap<String, u64>) {
         // A stopped row's old numbers do not count.
         ("stopped".to_string(), usage(900, 1.)),
     ]);
-    let worktrees = HashMap::from([("stopped".to_string(), 5_000), ("big".to_string(), 1_000)]);
+    let worktrees = HashMap::from([("stopped".to_string(), Some(5_000)), ("big".to_string(), Some(1_000))]);
     (vec![stopped, small, big], usage, worktrees)
 }
 
@@ -121,17 +124,27 @@ fn ids(lines: &[Line]) -> Vec<&str> {
     lines.iter().map(|line| line.row.id.as_str()).collect()
 }
 
+fn all_lines(
+    rows: &[SessionRow],
+    usage: &HashMap<String, Usage>,
+    worktrees: &Worktrees,
+    measuring: Measuring,
+) -> Vec<Line> {
+    lines(&Inputs {
+        rows,
+        holds: &HashMap::new(),
+        usage,
+        worktrees,
+        disk_listed: true,
+        measuring,
+    })
+}
+
 #[test]
 fn the_list_sorts_by_each_column() {
     let (rows, usage, worktrees) = sample();
-    let holds = HashMap::new();
-    let all = lines(&Inputs {
-        rows: &rows,
-        holds: &holds,
-        usage: &usage,
-        worktrees: &worktrees,
-    });
-    let sorted = |sort| shown(all.clone(), Filter::All, "", sort);
+    let all = all_lines(&rows, &usage, &worktrees, Measuring::Live);
+    let sorted = |sort| shown(all.clone(), Filter::All, "", Some(sort));
     assert_eq!(ids(&sorted(Sort::Memory)), vec!["big", "small", "stopped"]);
     assert_eq!(ids(&sorted(Sort::Cpu)), vec!["small", "big", "stopped"]);
     assert_eq!(ids(&sorted(Sort::Worktree)), vec!["stopped", "big", "small"]);
@@ -140,49 +153,118 @@ fn the_list_sorts_by_each_column() {
 }
 
 #[test]
+fn before_the_first_sample_the_list_goes_by_state_then_last_active() {
+    let (mut rows, usage, worktrees) = sample();
+    let mut archived = row("archived", false, false, true);
+    archived.updated_at = 99;
+    let mut idle = row("idle", false, true, false);
+    idle.updated_at = 5;
+    rows.extend([archived, idle]);
+    let all = all_lines(&rows, &usage, &worktrees, Measuring::Waiting);
+    let sort = sort_in_use(Sort::Memory, Measuring::Waiting);
+    assert_eq!(sort, None);
+    assert_eq!(
+        ids(&shown(all.clone(), Filter::All, "", sort)),
+        vec!["big", "small", "idle", "stopped", "archived"]
+    );
+    // Numbers exist: the picked sort takes over.
+    assert_eq!(sort_in_use(Sort::Memory, Measuring::Live), Some(Sort::Memory));
+    // This computer can't measure: Memory and CPU fall back to Worktree.
+    assert_eq!(sort_in_use(Sort::Memory, Measuring::Failed), Some(Sort::Worktree));
+    assert_eq!(sort_in_use(Sort::Cpu, Measuring::Failed), Some(Sort::Worktree));
+    assert_eq!(sort_in_use(Sort::Name, Measuring::Failed), Some(Sort::Name));
+}
+
+#[test]
+fn a_live_row_waits_for_its_numbers_and_a_stopped_row_keeps_its_zero() {
+    let (rows, usage, mut worktrees) = sample();
+    worktrees.insert("small".into(), None);
+    let reading = |measuring| {
+        let all = all_lines(&rows, &usage, &worktrees, measuring);
+        all.iter()
+            .map(|line| (line.row.id.clone(), line.reading))
+            .collect::<HashMap<_, _>>()
+    };
+    let waiting = reading(Measuring::Waiting);
+    assert_eq!(waiting["big"], Reading::Waiting);
+    assert_eq!(waiting["stopped"], Reading::Known);
+    assert_eq!(reading(Measuring::Live)["big"], Reading::Known);
+    let failed = reading(Measuring::Failed);
+    assert_eq!(failed["big"], Reading::Unknown);
+    assert_eq!(failed["stopped"], Reading::Known);
+    let all = all_lines(&rows, &usage, &worktrees, Measuring::Live);
+    let small = all.iter().find(|line| line.row.id == "small").expect("small");
+    assert!(small.worktree_waiting, "its worktree is listed, not yet measured");
+    let big = all.iter().find(|line| line.row.id == "big").expect("big");
+    assert_eq!((big.worktree, big.worktree_waiting), (Some(1_000), false));
+}
+
+#[test]
+fn a_worktree_waits_until_the_disk_list_says_otherwise() {
+    let rows = vec![row("w", false, true, false), {
+        let mut bare = row("bare", false, true, false);
+        bare.branch = None;
+        bare
+    }];
+    let line = |disk_listed: bool, id: &str| {
+        lines(&Inputs {
+            rows: &rows,
+            holds: &HashMap::new(),
+            usage: &HashMap::new(),
+            worktrees: &HashMap::new(),
+            disk_listed,
+            measuring: Measuring::Live,
+        })
+        .into_iter()
+        .find(|line| line.row.id == id)
+        .expect("listed")
+    };
+    assert!(line(false, "w").worktree_waiting);
+    assert!(!line(false, "bare").worktree_waiting, "no worktree reads –");
+    assert!(!line(true, "w").worktree_waiting, "listed without it: none");
+}
+
+#[test]
 fn filters_and_find_narrow_the_list() {
     let (rows, usage, worktrees) = sample();
-    let holds = HashMap::new();
-    let all = lines(&Inputs {
-        rows: &rows,
-        holds: &holds,
-        usage: &usage,
-        worktrees: &worktrees,
-    });
+    let all = all_lines(&rows, &usage, &worktrees, Measuring::Live);
+    let memory = Some(Sort::Memory);
     assert_eq!(counts(&all), [3, 1, 1, 1]);
-    assert_eq!(ids(&shown(all.clone(), Filter::Working, "", Sort::Memory)), vec!["big"]);
+    assert_eq!(ids(&shown(all.clone(), Filter::Working, "", memory)), vec!["big"]);
+    assert_eq!(ids(&shown(all.clone(), Filter::Loaded, "", memory)), vec!["small"]);
+    assert_eq!(ids(&shown(all.clone(), Filter::Stopped, "", memory)), vec!["stopped"]);
+    assert_eq!(ids(&shown(all.clone(), Filter::All, "overview", memory)), vec!["big"]);
     assert_eq!(
-        ids(&shown(all.clone(), Filter::Loaded, "", Sort::Memory)),
+        ids(&shown(all.clone(), Filter::All, "NEXUS/SMA", memory)),
         vec!["small"]
     );
-    assert_eq!(
-        ids(&shown(all.clone(), Filter::Stopped, "", Sort::Memory)),
-        vec!["stopped"]
-    );
-    assert_eq!(
-        ids(&shown(all.clone(), Filter::All, "overview", Sort::Memory)),
-        vec!["big"]
-    );
-    assert_eq!(
-        ids(&shown(all.clone(), Filter::All, "NEXUS/SMA", Sort::Memory)),
-        vec!["small"]
-    );
-    assert!(shown(all, Filter::Working, "small", Sort::Memory).is_empty());
+    assert!(shown(all, Filter::Working, "small", memory).is_empty());
 }
 
 #[test]
 fn the_figures_count_agents_and_memory() {
     let (rows, usage, worktrees) = sample();
-    let holds = HashMap::new();
-    let all = lines(&Inputs {
-        rows: &rows,
-        holds: &holds,
-        usage: &usage,
-        worktrees: &worktrees,
-    });
+    let all = all_lines(&rows, &usage, &worktrees, Measuring::Live);
     let figures = figures(&rows, &all, 32_000, Some(38.), 16);
     assert_eq!((figures.working, figures.loaded), (1, 2));
     assert_eq!(figures.memory_mb, 2400);
     assert_eq!(percent(figures.memory_share()), "8%");
     assert_eq!(percent(-1.), "0%");
+}
+
+#[test]
+fn the_cpu_figure_is_the_sum_of_the_rows() {
+    let (rows, mut used, worktrees) = sample();
+    used.insert("big".into(), usage(2000, 320.));
+    used.insert("small".into(), usage(400, 80.));
+    let all = all_lines(&rows, &used, &worktrees, Measuring::Live);
+    // 400% of one core is 25% of 16.
+    let shown = figures(&rows, &all, 32_000, Some(50.), 16);
+    assert_eq!(shown.cpu, Some(25.));
+    assert_eq!(shown.cpu_caption(), "of 16 cores · computer 50%");
+    assert_eq!(shown.cpu_meter(), [0.25, 0.25]);
+    // The two are read a moment apart: the rest never goes below zero.
+    assert_eq!(figures(&rows, &all, 32_000, Some(24.), 16).cpu_meter(), [0.25, 0.]);
+    let before = figures(&rows, &all, 0, None, 0);
+    assert_eq!((before.cpu, before.cpu_caption()), (None, String::new()));
 }

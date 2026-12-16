@@ -111,7 +111,7 @@ impl Loops {
             sweep_first: cleanup::FIRST_SWEEP_AFTER,
             sweep_every: cleanup::SWEEP_EVERY,
             settings: Arc::new(crate::desktop_settings::load),
-            secret_files: crate::paths::cache_dir().join(nexus_desktop_mcp::secret_request::FOLDER),
+            secret_files: crate::secret_request::local_files(),
             outside_socket: crate::paths::data_dir().and_then(|data| crate::outside::socket_path(&data)),
             keep_running: Arc::new(crate::service::wanted_now),
             local_cache: crate::managed::local_cache(crate::managed::policy()),
@@ -126,6 +126,8 @@ impl Loops {
 pub enum CodeEvent {
     /// A session, its events or the projects changed: read the store again.
     Changed,
+    /// Session `0`, on another machine, took the message sent to it.
+    Sent(String),
     /// The session that draft view `draft` (`draft-N`) asked for was made: that view, if open, takes `id`.
     Created { draft: String, id: String },
     /// A project was added (its id); the new-session form selects it.
@@ -840,6 +842,9 @@ impl CodeRunner {
                 }
             })
         };
+        if loops.secret_files == crate::secret_request::local_files() {
+            nexus_desktop_services::agent_sandbox::remove_old_secret_files(&data);
+        }
         let secrets = GpuiSecrets::new(
             workbench.clone(),
             runtime.clone(),
@@ -959,7 +964,14 @@ impl CodeRunner {
             app: OnceLock::new(),
             sync: Arc::default(),
         });
-        let local = local(&host)?;
+        let mut local = local(&host)?;
+        // Only this service sink can answer a secret request without creating a window-owned file.
+        let sign_in = local.sign_in;
+        local.sign_in = Arc::new(move || {
+            let mut hello = sign_in()?;
+            hello["clientFeatures"] = serde_json::json!([nexus_workbench::secret_files::SERVICE_FEATURE]);
+            Some(hello)
+        });
         if crate::service::held_in_process(&local) {
             return Ok(None);
         }
@@ -1004,7 +1016,12 @@ impl CodeRunner {
         let secrets = GpuiSecrets::reading(
             workbench,
             runtime.clone(),
-            loops.secret_files.clone(),
+            // Only legacy services ask the window to write files. Their sandbox mounts the unscoped session folder.
+            if loops.secret_files == crate::secret_request::local_files() {
+                nexus_desktop_services::agent_sandbox::secrets_dir()
+            } else {
+                loops.secret_files.clone()
+            },
             changed.clone(),
             Some(sessions),
         );
@@ -1239,6 +1256,8 @@ impl CodeRunner {
         {
             reload_linked_limits(&self.runtime, remote);
         }
+        // Servers and cloud machines get them too, now and each time one connects (`machines/subsession_settings.rs`).
+        machines.hand_subsessions(settings.subsessions());
         apply_accounts(workbench, settings);
         nexus_workbench::attribution::set_agent_footer(settings.pr_footer_for(None));
         workbench.set_reply_streaming(settings.reply_streaming());
@@ -1494,7 +1513,7 @@ impl CodeRunner {
     }
 
     /// The built-in server's socket, while it listens.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn app_socket(&self) -> Option<&AppSocket> {
         self.app_socket.as_deref()
     }
@@ -1774,7 +1793,7 @@ impl CodeRunner {
         let authority = self.source_guard();
         self.run(move |api| async move {
             let result = api
-                .project_add_guarded(path.to_string_lossy().into_owned(), Some(&*authority))
+                .project_add_guarded(path.to_string_lossy().into_owned(), true, Some(&*authority))
                 .await;
             let event = match result {
                 Ok(project) => CodeEvent::ProjectAdded {
@@ -1802,7 +1821,7 @@ impl CodeRunner {
     pub fn add_project_at(&self, path: String) -> futures::channel::oneshot::Receiver<Result<String, String>> {
         let authority = self.source_guard();
         self.ask(move |api| async move {
-            api.project_add_guarded(path, Some(&*authority))
+            api.project_add_guarded(path, true, Some(&*authority))
                 .await
                 .map(|project| project.id)
         })
@@ -2535,13 +2554,11 @@ impl Host for GpuiHost {
     /// Every account's limits, for the workbench's `rotate`. Without them it knows only the session's own account, so
     /// auto-rotation has nowhere to move.
     fn plans(&self) -> BoxFuture<'static, Vec<nexus_workbench::plans::PlanUsage>> {
-        Box::pin(async {
-            tokio::task::spawn_blocking(app_hooks::read_plans)
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or_default()
-        })
+        nexus_workbench::usage::run_plan_reader(app_hooks::read_plans)
+    }
+
+    fn plans_for_usage_report(&self) -> BoxFuture<'static, Vec<nexus_workbench::plans::PlanUsage>> {
+        nexus_workbench::usage::run_plan_reader(app_hooks::read_usage_report_plans)
     }
 
     fn ensure_prices(&self) -> BoxFuture<'static, ()> {
@@ -3082,6 +3099,7 @@ fn serve_server_tools(
 
 /// Whether a browser call the background service passed on still holds, as a credential on this build's socket does:
 /// this build is signed in to the run's organization (`scope`) as the run's person (`sign_in`), and the run goes on.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn relayed_call_holds(
     grant: &nexus_desktop_mcp::app_socket::Grant,
     scope: &str,
@@ -3091,6 +3109,7 @@ fn relayed_call_holds(
     grant.scope == scope && sign_in == Some(grant.sign_in.as_str()) && !ended.contains(&grant.run)
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 impl ServiceSink {
     /// A call of the built-in server's or the browser's tools that the service passes on
     /// (`nexus_desktop_mcp::service_relay`): answered on a thread of its own, as on this build's socket
@@ -3105,8 +3124,19 @@ impl ServiceSink {
                 };
                 let (secrets, runtime) = (self.secrets.clone(), self.runtime.clone());
                 let (browser, ended) = (self.browser.clone(), self.ended.clone());
+                // A disconnect after dispatch must not change who owns this delivery.
+                let service_writes = call.input["tools"] == nexus_desktop_mcp::secret_request::TOOLS
+                    && crate::secret_request::service_writes(&remote.status());
                 std::thread::spawn(move || {
                     let args = reply(&call, &host.scope(), |grant, input| {
+                        if service_writes {
+                            return runtime.block_on(nexus_desktop_mcp::secret_request::answer_remote(
+                                &secrets,
+                                &grant.thread,
+                                &grant.run,
+                                &input["message"],
+                            ));
+                        }
                         if !input["tools"].is_null() {
                             return crate::app_socket::call(grant, input, &runtime, &secrets);
                         }
@@ -3163,6 +3193,7 @@ impl ServiceSink {
     }
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 impl ServiceSink {
     fn notify_changed(&self) {
         if let Err(error) = self.host.events().unbounded_send(CodeEvent::Changed) {
@@ -3172,6 +3203,7 @@ impl ServiceSink {
 }
 
 /// Keep the visible refusal while the service silently retries. A retry countdown is not shown in the app.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn update_presented_service_status(
     shown: &mut nexus_remote::machine::Status,
     incoming: &nexus_remote::machine::Status,
@@ -3464,11 +3496,13 @@ pub fn test_runner(data: PathBuf, scope: &str) -> (CodeRunner, UnboundedReceiver
 /// and this build only reads them. Discovery asks each agent for its catalog and sends no prompt.
 pub fn read_agents() -> futures::channel::oneshot::Receiver<Vec<AgentInfo>> {
     let (answer, receiver) = futures::channel::oneshot::channel();
+    // A view test never reads this computer's agents: the answer would wake the test from the runtime's thread, which
+    // GPUI's test scheduler refuses. With no fixture the sender drops here, and the callers keep what they have.
     #[cfg(any(test, feature = "test-support"))]
     if let Some(agents) = TEST_AGENT_CATALOG.with(|catalog| catalog.borrow().clone()) {
         let _ = answer.send(agents);
-        return receiver;
     }
+    #[cfg(not(any(test, feature = "test-support")))]
     runtime().spawn(async move {
         let mut agents = match tokio::task::spawn_blocking(|| SessionAgent::ALL.map(agent_info)).await {
             Ok(agents) => agents,
