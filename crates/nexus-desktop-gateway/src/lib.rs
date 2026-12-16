@@ -85,6 +85,9 @@ pub struct ChatChoices {
     pub web_search: bool,
     /// The session's `webSearch` differs from [`ChatChoices::web_search`]: set it first (`PATCH`), as Nexus UI does.
     pub patch_web_search: bool,
+    /// The window shows bots for this sign-in (`bots_rows::shown`): an `@name` prompt goes to that bot
+    /// (`bot_mention`). Off, the prompt goes to the chat as written and no bot route is called.
+    pub bots: bool,
 }
 
 impl OpenedChat {
@@ -297,8 +300,11 @@ pub struct Account {
     pub org_name: String,
     /// The organization's logo (`tenant.imageUrl`), never a personal account's (`logoFor` in Nexus UI's `org-logo.tsx`).
     pub org_logo: Option<String>,
-    /// The organization's segment in Nexus UI's URLs and the Code sessions' scope: its slug, else its id.
+    /// The organization's segment in Nexus UI's URLs and the Code sessions' scope: its slug, else its id. A slug can
+    /// change (a handle rename); local data follows it there (`nexus_desktop_services::org_rename`).
     pub org: String,
+    /// The organization's id (`tenant.id`), which never changes. None when Gateway names none.
+    pub org_id: Option<String>,
     /// The person's own account (`kind: personal`), not a company.
     pub personal: bool,
     /// Presence waits until Gateway identifies the organization's kind.
@@ -311,6 +317,8 @@ pub struct Account {
     pub role: String,
     /// What the role allows (`members.manage`), which decides the Settings rows they see.
     pub permissions: Vec<String>,
+    /// Gateway serves bots to this sign-in (`features.bots`, [`nexus_client::bots::served`]).
+    pub bots_served: bool,
 }
 
 impl Account {
@@ -354,6 +362,8 @@ impl Account {
                 .and_then(Value::as_array)
                 .map(|list| list.iter().filter_map(Value::as_str).map(String::from).collect())
                 .unwrap_or_default(),
+            bots_served: nexus_client::bots::served(me),
+            org_id: field(Some(tenant), "id"),
             org,
         })
     }
@@ -439,6 +449,9 @@ struct Inner {
     cache_epoch: Arc<AtomicU64>,
     #[cfg(any(test, feature = "test-support"))]
     fixture_account: AtomicBool,
+    /// No request leaves this Gateway, and none is answered ([`Gateway::for_view_test`]).
+    #[cfg(any(test, feature = "test-support"))]
+    offline: AtomicBool,
     cache_revision: Arc<AtomicU64>,
     chat_read_sequence: AtomicU64,
     read_versions: Mutex<std::collections::HashMap<String, queries::ReadVersion>>,
@@ -581,10 +594,14 @@ impl Gateway {
         Gateway::at(runtime, &url)
     }
 
-    /// An isolated signed-out backend for view tests; no saved settings or keychain is read.
+    /// An isolated signed-out backend for view tests; no saved settings or keychain is read. Its requests stay
+    /// unanswered: a real one fails on a runtime thread, and the answer wakes the view from outside GPUI's test
+    /// scheduler, which panics ("Your test is not deterministic") on a machine slow enough to still run the test.
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_view_test(runtime: tokio::runtime::Handle) -> Gateway {
-        Self::for_view_test_at(runtime, "https://gateway.example.test")
+        let gateway = Self::for_view_test_at(runtime, "https://gateway.example.test");
+        gateway.inner.offline.store(true, Ordering::SeqCst);
+        gateway
     }
 
     /// A local fake Gateway for view tests; no saved settings or keychain is read.
@@ -663,6 +680,8 @@ impl Gateway {
             cache_epoch: Arc::new(AtomicU64::new(0)),
             #[cfg(any(test, feature = "test-support"))]
             fixture_account: AtomicBool::new(false),
+            #[cfg(any(test, feature = "test-support"))]
+            offline: AtomicBool::new(false),
             cache_revision: Arc::new(AtomicU64::new(0)),
             chat_read_sequence: AtomicU64::new(0),
             read_versions: Mutex::new(Default::default()),
@@ -2343,7 +2362,7 @@ impl Gateway {
             let answered = async {
                 chat_authority(&auth, expected)?;
                 // An @-mention of a bot goes to that bot's session, and its run card is the answer (`bot_mention`).
-                if crate::services::config::bots_enabled()
+                if choices.bots
                     && let Some((name, text)) = bot_mention::parse(&prompt)
                     && let Some(card) = bot_round_trip(&client, &gateway, &auth, expected, turn, name, text).await?
                 {
@@ -3508,6 +3527,8 @@ mod tests {
         let account = Account::from_json(&me).expect("an account");
         assert_eq!(account.name, "ana");
         assert_eq!(account.org, "nexus-xyz");
+        // The id outlives a handle rename: local data is matched to the organization by it.
+        assert_eq!(account.org_id.as_deref(), Some("t1"));
         assert_eq!(account.org_name, "Nexus");
         assert_eq!(account.user_id, None);
         assert_eq!(account.organization_kind, None);
@@ -3651,6 +3672,7 @@ mod tests {
             team: Some("growth".into()),
             web_search: true,
             patch_web_search: false,
+            bots: false,
         };
         gateway.ask(1, None, "What shipped?".into(), None, Default::default(), choices);
         let seen = drain(&mut events);
@@ -3700,6 +3722,7 @@ mod tests {
             team: None,
             web_search: false,
             patch_web_search: true,
+            bots: false,
         };
         gateway.ask(
             2,

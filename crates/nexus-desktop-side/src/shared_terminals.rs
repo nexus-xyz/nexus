@@ -4,10 +4,12 @@ mod approval;
 mod batch;
 #[cfg(test)]
 mod copy_tests;
+mod countdown_rim;
 mod dispatch;
 mod finished;
 mod inline;
 mod list;
+mod now;
 mod pane;
 #[cfg(test)]
 mod pane_tests;
@@ -17,6 +19,9 @@ mod retention;
 #[cfg(test)]
 mod retention_tests;
 mod rows;
+mod tabs;
+#[cfg(test)]
+mod tabs_tests;
 mod view;
 mod watch;
 pub(crate) use dispatch::Dispatch;
@@ -31,8 +36,10 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 pub use nexus_desktop_services::browser_calls::Guard;
+pub use now::{CommandNow, CommandState};
 pub(crate) use pane::{frame as pane_frame, item as pane_item};
-pub(crate) use rows::{ROW, ROW_RADIUS, folder_slot, row_button};
+pub use rows::row_button;
+pub(crate) use rows::{ROW, ROW_RADIUS, folder_slot};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -40,6 +47,7 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
+pub(crate) use tabs::Tab;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -71,6 +79,10 @@ struct Entry {
     input_count: u64,
     #[serde(default)]
     stop_requested: bool,
+    /// The agent waits on it while it runs; false for a command that only runs, such as a dev server. Older hosts
+    /// send none: true.
+    #[serde(default = "waits_by_default")]
+    waits: bool,
     #[serde(default)]
     bypass_code: Option<String>,
     #[serde(default)]
@@ -78,6 +90,13 @@ struct Entry {
 }
 /// How often a read that changed nothing still redraws the view, so a row's age ("now", "2m") moves on.
 const AGES_REFRESH: Duration = Duration::from_secs(10);
+/// How often a running command's age moves on where the pane is not what shows it: the transcript's "Left running" row
+/// draws with the window, so it follows once a minute.
+const WINDOW_AGES_REFRESH: Duration = Duration::from_secs(60);
+
+fn waits_by_default() -> bool {
+    true
+}
 
 fn workbench_route() -> String {
     "workbench".into()
@@ -161,7 +180,8 @@ fn valid_decision(entries: &[Entry], op: &str, args: &Value) -> bool {
 
 pub enum SharedTerminalsEvent {
     OpenCommands,
-    /// What the tray above the composer shows changed while it may not be drawn: a finished card came or went.
+    /// What the window shows of the commands outside this pane changed: a finished card came or went above the
+    /// composer, or the transcript's row of a running command has a new age or starts to shimmer.
     Activity,
     /// The commands' list changed (`registry_revision`): the Workbench's navigation reads it again.
     Registry,
@@ -196,7 +216,7 @@ pub struct SharedTerminals {
     pane_list: pane::PaneList,
     inline_selected: Option<String>,
     inline_initialized: bool,
-    show_history: bool,
+    tab: Tab,
     history_allowed: bool,
     delete_confirmation: Option<Vec<String>>,
     editing: Option<(String, Entity<TextareaState>)>,
@@ -216,10 +236,14 @@ pub struct SharedTerminals {
     expanded: bool,
     busy: bool,
     error: Option<String>,
+    /// The list's last failed read (a machine asleep or out of reach): the next good one clears it from `error`.
+    list_error: Option<String>,
     last_draw: Instant,
     /// When a read last redrew the view. A read that changed nothing redraws only after `AGES_REFRESH`, so the rows'
     /// ages stay current without a redraw every 50ms.
     last_poll_draw: Instant,
+    /// When the window last drew the running commands' ages (`WINDOW_AGES_REFRESH`).
+    last_window_ages: Instant,
     poll: Option<Task<()>>,
     polling: bool,
     monitor: bool,
@@ -327,7 +351,7 @@ impl SharedTerminals {
             pane_list: pane::PaneList::new(),
             inline_selected: None,
             inline_initialized: false,
-            show_history: false,
+            tab: Tab::Active,
             history_allowed: false,
             delete_confirmation: None,
             editing: None,
@@ -346,8 +370,10 @@ impl SharedTerminals {
             expanded: true,
             busy: false,
             error: None,
+            list_error: None,
             last_draw: Instant::now(),
             last_poll_draw: Instant::now(),
+            last_window_ages: Instant::now(),
             poll: None,
             polling: false,
             monitor: false,
@@ -386,15 +412,17 @@ impl SharedTerminals {
     pub fn show_pending(&mut self, cx: &mut Context<Self>) {
         // A finished card's click: its command, open, in the tab that holds it.
         if let Some(id) = self.reveal.take() {
-            self.show_history =
-                !(self.lingering(&id) || self.entries.iter().any(|entry| entry.id == id && entry.active()));
+            self.tab = self.tab_with(&id).unwrap_or(Tab::History);
             self.collapsed.remove(&id);
             self.selected = Some(id);
             cx.notify();
             return;
         }
-        self.show_history = false;
+        self.tab = Tab::Active;
         if let Some(id) = self.inline_selected.clone() {
+            if self.tab_with(&id) == Some(Tab::Background) {
+                self.tab = Tab::Background;
+            }
             self.collapsed.remove(&id);
             self.selected = Some(id);
         }
@@ -462,11 +490,11 @@ impl SharedTerminals {
     pub fn ready_execution(&self, id: &str) -> bool {
         ready_execution(&self.entries, id)
     }
-    /// Follow agent: the agent's command `id`, open in its list. A running one shows in Active, not History.
+    /// Follow agent: the agent's command `id`, open in its list. A running one shows in the tab that holds it.
     pub fn select_execution(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.ready_execution(id) {
             if self.entries.iter().any(|e| e.id == id && e.status == "running") {
-                self.show_history = false;
+                self.tab = self.tab_with(id).unwrap_or_default();
             }
             self.collapsed.remove(id);
             self.selected = Some(id.into());
@@ -526,6 +554,11 @@ impl SharedTerminals {
                                                 && e.status != "declined"))
                                 })
                                 .collect();
+                            let failed = this.list_error.take();
+                            if failed.is_some() && this.error == failed {
+                                this.error = None;
+                                cx.notify();
+                            }
                             let changed = this.entries != entries;
                             if changed {
                                 this.registry_revision += 1;
@@ -557,7 +590,11 @@ impl SharedTerminals {
                                 this.stop_wake = Some(cx.spawn(async move |this, cx| {
                                     cx.background_executor().timer(crate::motion::HOLD_OFF).await;
                                     // A pane closed meanwhile has nothing to redraw.
-                                    this.update(cx, |_, cx| cx.notify()).ok();
+                                    this.update(cx, |_, cx| {
+                                        cx.emit(SharedTerminalsEvent::Activity);
+                                        cx.notify();
+                                    })
+                                    .ok();
                                 }));
                             }
                             let finished = this.note_finished(&entries);
@@ -568,6 +605,12 @@ impl SharedTerminals {
                                 cx.emit(ended);
                             }
                             this.entries = entries;
+                            if this.last_window_ages.elapsed() >= WINDOW_AGES_REFRESH
+                                && this.entries.iter().any(|entry| entry.status == "running")
+                            {
+                                this.last_window_ages = Instant::now();
+                                cx.emit(SharedTerminalsEvent::Activity);
+                            }
                             if changed {
                                 let ids: HashMap<&str, bool> = this
                                     .entries
@@ -599,6 +642,7 @@ impl SharedTerminals {
                             }
                         }
                         Err(error) => {
+                            this.list_error = Some(error.clone());
                             this.error = Some(error);
                             cx.notify();
                         }
@@ -721,7 +765,7 @@ impl SharedTerminals {
         }));
     }
     pub fn open_shell(&mut self, cx: &mut Context<Self>) {
-        self.show_history = false;
+        self.tab = Tab::Active;
         self.perform(
             "stage_shell",
             json!({"request_id":uuid::Uuid::new_v4().to_string()}),
@@ -729,7 +773,7 @@ impl SharedTerminals {
         );
     }
     pub fn run(&mut self, command: String, name: Option<String>, cx: &mut Context<Self>) {
-        self.show_history = false;
+        self.tab = Tab::Active;
         self.perform(
             "request_user",
             json!({"command":command,"name":name,"request_id":uuid::Uuid::new_v4().to_string()}),

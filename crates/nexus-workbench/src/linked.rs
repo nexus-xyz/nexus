@@ -143,7 +143,27 @@ pub struct Limits {
     pub crew_spend_usd: Option<f64>,
 }
 
+/// How many waits in a row may bring a parent no new result before its tree pauses ([`Limits::loop_guard`]). A wait
+/// that brings a result, or a message from the person, starts the count again.
+pub const LOOP_GUARD_IDLE_WAITS: u32 = 30;
+
 impl Limits {
+    /// The one limit Nexus applies to subsessions (#1516): a tree whose parent keeps waiting with no new result is in
+    /// a loop, and pauses until the person writes. Nothing else is capped: not spend, starts, turns, children or
+    /// worktrees. Depth keeps its structural bound, [`MAX_DEPTH`].
+    pub const fn loop_guard() -> Limits {
+        Limits {
+            max_depth: None,
+            max_live_children: None,
+            max_live_linked: None,
+            max_child_worktrees: None,
+            max_starts: None,
+            max_auto_turns: None,
+            max_idle_waits: Some(LOOP_GUARD_IDLE_WAITS),
+            crew_spend_usd: None,
+        }
+    }
+
     /// The same limits with a spend cap that is a number: one that is not is no cap, and one below zero is zero.
     pub fn sanitized(self) -> Limits {
         Limits {
@@ -191,7 +211,7 @@ impl Default for Subsessions {
         Subsessions {
             on: true,
             first_start: crate::session_choice::Preference::Ask,
-            limits: Limits::default(),
+            limits: Limits::loop_guard(),
             watch_notice_limit: crate::WatchNoticeLimit::default(),
             cross_agent_off: false,
             cross_project_on: true,
@@ -417,12 +437,13 @@ fn refuse<T>(code: OrchCode, message: impl Into<String>) -> Result<T, OrchError>
     Err(OrchError::new(code, message))
 }
 
-/// The route a subsession of `agent` runs on: its parent's, except that an agent Gateway has no route for
-/// (`billing.gateway` is None, as for Antigravity) runs on the person's own sign-in to that agent.
+/// The built-in agent always uses Gateway. Coding agents inherit the parent's route, except those
+/// without a Gateway route, which use their own sign-in.
 pub(crate) fn child_via(agent: SessionAgent, parent: Via) -> Via {
     match agent.coding() {
+        None => Via::Nexus,
         Some(coding) if coding.entry().billing.gateway.is_none() => Via::Subscription,
-        _ => parent,
+        Some(_) => parent,
     }
 }
 
@@ -615,8 +636,8 @@ impl Workbench {
     /// higher than that project's default mode. It may start subsessions of its own, up to the depth limit, which
     /// counts from the tree's root across projects.
     ///
-    /// The child has the parent's organization and route (the person's own sign-in for an agent Gateway has no route
-    /// for, [`child_via`]), the parent's account when it runs the same agent (else that agent's account chosen in Settings), and the
+    /// The child keeps the parent's organization. Its route follows [`child_via`].
+    /// It keeps the parent's account for the same agent, else that agent's account chosen in Settings, and the
     /// asked mode and effort brought under its parent's and every ancestor's.
     /// With `key`, a retry returns the child the first call started.
     pub async fn start_child(&self, parent_id: &str, child: StartChild) -> Result<ThreadSummary, OrchError> {
@@ -702,6 +723,9 @@ impl Workbench {
         approved_project: Option<&str>,
         starter: Starter,
     ) -> Result<StartedChild, OrchError> {
+        if let Err(reason) = crate::local_acp::require_builtin(child.agent) {
+            return refuse(OrchCode::BadInput, reason);
+        }
         let limits = self.config().orchestration;
         let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
             return refuse(
@@ -1889,9 +1913,16 @@ mod tests {
         assert!(!plan_only_labels(defaults.with(SessionAgent::Antigravity, false)).contains(&"Antigravity"));
         for parent in [Via::Nexus, Via::Subscription] {
             assert_eq!(child_via(SessionAgent::Antigravity, parent), Via::Subscription);
-            for agent in [SessionAgent::Claude, SessionAgent::Codex, SessionAgent::Nexus] {
+            for agent in [SessionAgent::Claude, SessionAgent::Codex] {
                 assert_eq!(child_via(agent, parent), parent, "{agent:?}");
             }
+        }
+    }
+
+    #[test]
+    fn the_builtin_agent_uses_gateway_under_either_parent_route() {
+        for parent in [Via::Nexus, Via::Subscription] {
+            assert_eq!(child_via(SessionAgent::Nexus, parent), Via::Nexus);
         }
     }
 

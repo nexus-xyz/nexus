@@ -62,15 +62,23 @@ pub mod ui;
 pub mod agent;
 /// The Assistant's views beside its chat: Discover, What Nexus knows and Approvals.
 pub mod assistant_views;
+/// A bot's page (`NEXUS_UI_BOTS`).
+pub mod bot_new;
+pub mod bots;
 /// A Code session's pull request page: not a page of Nexus UI, so it has no [`PageId`].
 pub mod pull_request;
+pub mod schedule_editor;
 
 mod agents;
 pub use agents::{CLAUDE_ROUTING, CODEX_ROUTING};
 mod api_explorer;
 mod audit;
 mod billing;
+/// Settings › Browse: the public catalog.
+mod catalog_browse;
+mod catalog_browse_view;
 mod cloud;
+mod cloud_personal;
 mod co_author;
 mod connectors;
 mod design_systems;
@@ -82,6 +90,10 @@ pub mod download;
 mod gateways;
 mod general;
 mod hooks;
+mod import_setup;
+pub mod import_setup_install;
+mod import_setup_install_view;
+mod import_setup_view;
 pub(crate) mod instructions;
 mod keep_awake;
 pub mod local_providers;
@@ -104,6 +116,8 @@ mod schedules;
 mod servers;
 mod shared_memory;
 pub mod skills;
+#[cfg(test)]
+mod skills_test_backend;
 pub mod subscriptions;
 mod subsessions;
 mod teams;
@@ -317,7 +331,9 @@ impl PageExt for PageId {
             PageId::Connectors | PageId::ConnectorRules => connectors::NATIVE,
             PageId::Mcp => mcp::NATIVE,
             PageId::Skills => skills::NATIVE,
+            PageId::Browse => catalog_browse::NATIVE,
             PageId::Instructions => instructions::NATIVE,
+            PageId::ImportSetup => import_setup::NATIVE,
             PageId::Gateways => gateways::NATIVE,
             PageId::Worktrees => worktrees::NATIVE,
             PageId::Subsessions => true,
@@ -407,9 +423,14 @@ impl PageExt for PageId {
                 |_, ctx, window, cx| skills::build(ctx, window, cx),
                 |_, _, cx| Some(skills::build_locked(cx)),
             ),
+            Self::Browse => Mixed(|_, device, account, window, cx| catalog_browse::build(device, account, window, cx)),
             Self::Instructions => Builder::account_with_locked(
                 |_, ctx, window, cx| instructions::build(ctx, window, cx),
                 |_, _, cx| Some(instructions::build_locked(cx)),
+            ),
+            Self::ImportSetup => Builder::account_with_locked(
+                |_, ctx, window, cx| import_setup::build(ctx, window, cx),
+                |_, _, cx| Some(import_setup::build_locked(cx)),
             ),
             Self::Gateways => Device(|_, ctx, window, cx| gateways::build(ctx, window, cx)),
             Self::Worktrees => Mixed(|_, device, account, window, cx| worktrees::build(device, account, window, cx)),

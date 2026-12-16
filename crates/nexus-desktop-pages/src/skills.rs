@@ -1,9 +1,11 @@
 //! Native personal Skills, scoped Library and version-pinned promotion requests and reviews.
 //! Uses the same Gateway routes as SkillsPage; personal ownership is established by the scoped own-list.
 #[path = "skills_model.rs"]
-mod model;
+pub(crate) mod model;
 #[path = "skills_promotions.rs"]
 mod promotions;
+#[path = "skills_publish.rs"]
+mod publish;
 #[path = "skills_routes.rs"]
 mod routes;
 pub use routes::Target;
@@ -67,6 +69,7 @@ pub struct SkillsPage {
     epoch: u64,
     lists_epoch: u64,
     promotions: promotions::State,
+    publishing: publish::State,
 }
 
 impl SkillsPage {
@@ -87,6 +90,7 @@ impl SkillsPage {
             epoch: 0,
             lists_epoch: 0,
             promotions: promotions::State::default(),
+            publishing: publish::State::default(),
         };
         page.load(cx);
         page
@@ -149,6 +153,7 @@ impl SkillsPage {
                 },
             };
         });
+        self.read_published(cx);
         cx.notify();
     }
 

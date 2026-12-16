@@ -7,6 +7,7 @@
 //! and opens the Code store.
 
 use crate::workspace::gateway_access::AccountApp;
+use nexus_desktop_services::org_rename;
 use std::rc::Rc;
 
 use gpui_kit::{App, AppContext as _, Context, Window};
@@ -323,6 +324,12 @@ impl Workspace {
         for event in events {
             match event {
                 CodeEvent::Changed | CodeEvent::Streamed => {}
+                // The machine took a message: the session's own state follows, and its queue row goes
+                // (`cloud_outgoing.rs`).
+                CodeEvent::Sent(id) => {
+                    self.cloud_ui.sent(&id);
+                    self.cloud_ui.outgoing.answered(&id);
+                }
                 CodeEvent::TurnEnded(id) => self.update_followed_share(&id, cx),
                 CodeEvent::AppAction(notice) => self.show_app_action(notice, cx),
                 // The draft view takes the session's id in place; with it closed, the session only joins the list.
@@ -335,6 +342,7 @@ impl Workspace {
                         self.code_form.starting = None;
                         if let Some(start) = self.cloud_ui.starting.take() {
                             self.place_project_start(&start);
+                            self.started_in_cloud(&id);
                         }
                         self.clear_first_provider(cx);
                         // Started from a sidebar project with no repository: the session is filed there.
@@ -392,7 +400,9 @@ impl Workspace {
                     attachments,
                     error,
                 } => {
+                    self.cloud_ui.outgoing.answered(&thread_id);
                     self.code_state.voice.unsent(&thread_id, cx);
+                    self.cloud_ui.unsent(&thread_id);
                     self.unsent(&thread_id, text, attachments, error, window, cx)
                 }
                 CodeEvent::StartFailed { draft, error } => {
@@ -433,13 +443,19 @@ impl Workspace {
                         self.project_start_refused(&draft, start, line, window, cx);
                         continue;
                     }
+                    let error = match &start {
+                        Some(start) => crate::cloud::words::start_failure(start, &error),
+                        None => error,
+                    };
                     if self.pending_failed(&draft, &error) {
-                        self.start_waits_for_sign_in(&draft, &error, cx);
+                        if start.is_none() {
+                            self.start_waits_for_sign_in(&draft, &error, cx);
+                        }
                     } else {
                         // Its view is closed (another session is open): its messages are not lost with it.
                         match start {
                             Some(start) => {
-                                self.keep_failed_start(&start, window, cx);
+                                self.keep_failed_start(&start, None, window, cx);
                                 self.composer.set_note(
                                     Some(format!("{error} Your messages are kept in New session.").into()),
                                     cx,
@@ -450,12 +466,13 @@ impl Workspace {
                     }
                 }
                 // Another command's failure (approve, stop, rename, the agents' list): a note. A start goes on.
+                // Its note passes: it answers one action, not what the person writes.
                 CodeEvent::Failed(error) => {
                     // A queued chip's Send now or take back that failed can be pressed again.
                     if let View::Code(view) = &mut self.view {
                         view.dock.acting.clear();
                     }
-                    self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+                    self.composer.pass_note(error, cx);
                 }
             }
         }
@@ -465,4 +482,192 @@ impl Workspace {
         self.dock_request_changed(cx);
         cx.notify();
     }
+}
+
+/// Stop on a session that runs on a server or a cloud machine: "Stopping…" until its turn ends (`code_stop.rs`).
+impl Workspace {
+    /// Stop the open Code session's turn. On a server or a cloud machine, the composer says "Stopping…" until the
+    /// session's list says the turn ended, or until `STOP_CONFIRM` passes.
+    pub(super) fn stop_code_turn(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(runs) = self.runs(&id) else {
+            return;
+        };
+        // This computer's runner stops the turn at once.
+        if !matches!(runs, Runs::There(_)) {
+            runs.interrupt(id);
+            return;
+        }
+        let pressed = std::time::Instant::now();
+        // A stop of this session already on its way: nothing is sent twice.
+        if !self.code_state.stops.press(&id, pressed) {
+            return;
+        }
+        let Some(answer) = runs.interrupt_answered(id.clone()) else {
+            return;
+        };
+        let answered = id.clone();
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(error) = answer
+                    && this.code_state.stops.mark(&answered).is_some()
+                {
+                    this.code_state.stops.failed(&answered);
+                    if matches!(&this.view, View::Code(view) if view.id == answered) {
+                        this.composer.pass_note(error, cx);
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        let deadline = cx
+            .background_executor()
+            .timer(nexus_desktop_core::agent_children::STOP_CONFIRM);
+        cx.spawn(async move |this, cx| {
+            deadline.await;
+            let _ = this.update(cx, |this, cx| {
+                this.code_state.stops.expired(&id, pressed);
+                this.show_code_stop(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        self.show_code_stop(cx);
+        cx.notify();
+    }
+
+    /// The session list landed: a stopped session's mark goes, and the composer shows the open session's stop.
+    pub(super) fn settle_code_stops(&mut self, cx: &mut Context<Self>) {
+        let running: std::collections::HashSet<&str> = self
+            .projects
+            .iter()
+            .flat_map(|project| &project.sessions)
+            .filter(|session| session.status == crate::code::Status::Running)
+            .map(|session| session.id.as_str())
+            .collect();
+        self.code_state
+            .stops
+            .read_with(std::time::Instant::now(), |id| running.contains(id));
+        self.show_code_stop(cx);
+    }
+
+    /// The composer's note for the open session's stop (`code_stop::stop_note`).
+    fn show_code_stop(&mut self, cx: &mut Context<Self>) {
+        let mark = match &self.view {
+            View::Code(view) => self.code_state.stops.mark(&view.id),
+            _ => None,
+        };
+        let current = self.composer.state(cx).note.as_deref();
+        if let Some(note) = super::code_stop::stop_note(mark, current) {
+            self.composer.set_note(note, cx);
+        }
+    }
+}
+
+/// An organization renamed its handle: bring its local sessions and sidebar back under the new one. The rules and the
+/// moves live in `nexus_desktop_services::org_rename`; this runs them after an account read, off the UI thread.
+impl Workspace {
+    /// After an account read: find the organization's old handles, move their data to the current one, and record
+    /// its id with the handle. Gateway is asked about other handles only at the first sign-in with this build.
+    pub(super) fn follow_org_rename(
+        &mut self,
+        account: &crate::gateway::Account,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(org_id), Some(dirs)) = (account.org_id.clone(), org_rename::Dirs::app()) else {
+            return;
+        };
+        #[cfg(test)]
+        if self.account_view_fixture {
+            return;
+        }
+        let gateway = self.gateway.url().to_string();
+        let to = account.org.clone();
+        let person = account.person_id.clone();
+        let marker = self.gateway.marker();
+        let lookup = self.account_gateway();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let known = cx
+                .background_spawn({
+                    let (dirs, gateway, org_id, to) = (dirs.clone(), gateway.clone(), org_id.clone(), to.clone());
+                    async move { org_rename::previous(&dirs, &gateway, &org_id, &to) }
+                })
+                .await;
+            let mut from: Vec<String> = known.recorded.into_iter().collect();
+            // Every old handle got a definite answer. Only then is the new handle recorded: an unanswered lookup is
+            // asked again at the next sign-in.
+            let mut settled = true;
+            if known.first && !known.others.is_empty() {
+                match lookup {
+                    Some(lookup) => {
+                        for handle in known.others {
+                            let path = nexus_client::account::handle_redirect(&handle);
+                            match lookup.request_detailed(crate::gateway::Verb::Get, path, None).await {
+                                Ok(answer) => {
+                                    if answer.get("handle").and_then(|now| now.as_str()) == Some(to.as_str()) {
+                                        from.push(handle);
+                                    }
+                                }
+                                Err(error) if definite(&error) => {}
+                                Err(error) => {
+                                    log::warn!("org rename: Gateway did not say where {handle} went: {error}");
+                                    settled = false;
+                                }
+                            }
+                        }
+                    }
+                    None => settled = false,
+                }
+            }
+            let moved = cx
+                .background_spawn({
+                    let to = to.clone();
+                    async move {
+                        let mut moved = false;
+                        for from in from {
+                            let rename = org_rename::Rename {
+                                gateway: gateway.clone(),
+                                from,
+                                to: to.clone(),
+                                person: person.clone(),
+                                marker: marker.clone(),
+                            };
+                            let carried = org_rename::carry(&dirs, &rename);
+                            org_rename::carry_settings(&rename);
+                            moved |= carried.shown;
+                            settled &= carried.complete;
+                        }
+                        // A failed part keeps the old record (or none), so the next sign-in moves what is left.
+                        if settled && let Err(error) = org_rename::remember(&dirs, &gateway, &org_id, &to) {
+                            log::warn!("org rename: the handle was not recorded: {error}");
+                        }
+                        moved
+                    }
+                })
+                .await;
+            if moved {
+                this.update_in(cx, |this, window, cx| this.org_data_moved(&to, window, cx))
+                    .ok();
+            }
+        });
+        task.detach();
+    }
+
+    /// Data moved under `org`: read its sessions and its sidebar again, while the window still shows it.
+    fn org_data_moved(&mut self, org: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.org_scope.account(cx).is_none_or(|account| account.org != org) {
+            return;
+        }
+        self.reload_groups(org);
+        self.open_code_store(org, window, cx);
+        cx.notify();
+    }
+}
+
+/// Gateway answered the old-handle lookup with a refusal that will not change on a retry: 404 (no redirect, or the
+/// route is off) and other 4xx but 429. A transport failure, 429 or 5xx is asked again at the next sign-in.
+fn definite(error: &nexus_client::error::Error) -> bool {
+    matches!(error, nexus_client::error::Error::Core(core) if (400..500).contains(&core.status) && core.status != 429)
 }

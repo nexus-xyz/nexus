@@ -10,6 +10,7 @@
 //! The cloud machines run only while this build owns the store ([`start`]): they write
 //! settings.json. While the Nexus app runs, it runs them, and they are listed here as it saved them.
 
+mod first_message;
 pub mod project_start;
 pub mod setup_line;
 pub mod waiting;
@@ -24,6 +25,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use nexus_client::Client;
+use nexus_cloud::link::WAKE_DEADLINE;
 use nexus_desktop_core::secrets::Vault;
 use nexus_desktop_core::settings::Settings;
 use nexus_remote::install::{Fetch, Source};
@@ -31,8 +33,8 @@ use nexus_remote::machine::{Sink, Status};
 use serde_json::{Value, json};
 
 pub use nexus_cloud::desktop::{
-    Cloud, CloudAccount, CloudEnv, CloudInfo, CloudPort, CloudProgress, CloudRepo, CloudState, CloudStep,
-    GITHUB_NOT_CONNECTED, Options,
+    Cloud, CloudAccount, CloudClaudeAccount, CloudEnv, CloudInfo, CloudPort, CloudProgress, CloudRepo, CloudState,
+    CloudStep, GITHUB_NOT_CONNECTED, Options,
 };
 
 use crate::code_run::NewSession;
@@ -42,11 +44,34 @@ use waiting::{Message, Waiting};
 /// How often a session's start looks at its machine while it comes up.
 const LOOK: Duration = Duration::from_millis(200);
 
-/// How long a machine may take from leaving Gateway's queue to running Nexus. Past it, the start fails.
-const STUCK: Duration = Duration::from_secs(180);
+/// How long a start waits in each step after Gateway's queue: for its machine to boot, then for Nexus to connect to it.
+/// It is the machine's own wait ([`WAKE_DEADLINE`]), which the bring-up and the connect use, and a little more. So the
+/// machine gives up first and says why, and a start that failed here never comes up afterwards.
+const STUCK: Duration = Duration::from_secs(WAKE_DEADLINE.as_secs() + 30);
 
-/// Why a start that took longer than [`STUCK`] failed.
-pub const STUCK_ERROR: &str = "The machine did not start within 3 minutes.";
+/// The machine's own wait in whole minutes, as the start's failure names it.
+const STUCK_MINUTES: u64 = WAKE_DEADLINE.as_secs() / 60;
+
+/// Where a start is after Gateway made its machine: each step but the queue has [`STUCK`] to end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// Gateway has no room yet. The queue has no limit: the session shows the wait.
+    Queued,
+    /// The machine is being made or woken.
+    Booting,
+    /// The machine runs, and Nexus connects to it and reads its host.
+    Connecting,
+}
+
+/// Why a start failed after [`STUCK`] in `step`.
+fn stuck_error(step: Step) -> String {
+    match step {
+        Step::Connecting => {
+            format!("The machine started, but Nexus did not connect to it within {STUCK_MINUTES} minutes.")
+        }
+        Step::Queued | Step::Booting => format!("The machine did not start within {STUCK_MINUTES} minutes."),
+    }
+}
 
 /// Why a start stops after the person ended its session.
 const ENDED: &str = "The session was ended.";
@@ -295,25 +320,34 @@ async fn send_memory(cloud: &Cloud, machine: &str, start: &CloudStart) {
 }
 
 /// The clock of a start that may get stuck: it runs from when the machine left Gateway's queue (a queued machine
-/// waits as long as Nexus has no room), and starts over when it is queued again.
+/// waits as long as Nexus has no room), starts over at each new step, and starts over when it is queued again.
 #[derive(Debug, Default)]
 struct Deadline {
-    since: Option<Instant>,
+    /// The step the start is in, and since when.
+    since: Option<(Step, Instant)>,
 }
 
 impl Deadline {
-    /// Whether the start is past `limit`, with the machine `queued` or not at `now`.
-    fn passed(&mut self, queued: bool, now: Instant, limit: Duration) -> bool {
-        if queued {
+    /// Whether the start spent `limit` in `step` at `now`. The queue has no limit, and each other step starts its own
+    /// clock: a machine that took most of its time to boot still gets all of it to connect.
+    fn passed(&mut self, step: Step, now: Instant, limit: Duration) -> bool {
+        if step == Step::Queued {
             self.since = None;
             return false;
         }
-        now.duration_since(*self.since.get_or_insert(now)) >= limit
+        let since = match self.since {
+            Some((at, since)) if at == step => since,
+            _ => {
+                self.since = Some((step, now));
+                now
+            }
+        };
+        now.duration_since(since) >= limit
     }
 }
 
 /// Resolves once cloud machine `id` runs and its host was read; fails when it fails or goes (`machineRunning`), when
-/// it does not run [`STUCK`] after it left the queue, or when the session was ended. `retried` is the failed step a
+/// it does not boot or connect within [`STUCK`] of each step's start, or when the session was ended. `retried` is the failed step a
 /// retry started from: it stays the machine's last step until the next one.
 async fn running(
     machines: &Machines,
@@ -353,14 +387,16 @@ async fn running(
         if let Some(failure) = failure {
             return Err(failure);
         }
-        let queued = machine
-            .as_ref()
-            .is_some_and(|machine| machine.info.state == CloudState::Queued);
+        let step = match machine.as_ref().map(|machine| machine.info.state) {
+            Some(CloudState::Queued) => Step::Queued,
+            Some(CloudState::Ready) => Step::Connecting,
+            _ => Step::Booting,
+        };
         if machine.is_some_and(|machine| matches!(machine.status, Status::Connected { .. }) && machine.read) {
             return Ok(());
         }
-        if deadline.passed(queued, Instant::now(), STUCK) {
-            return Err(STUCK_ERROR.into());
+        if deadline.passed(step, Instant::now(), STUCK) {
+            return Err(stuck_error(step));
         }
         tokio::time::sleep(LOOK).await;
     }
@@ -376,8 +412,19 @@ pub enum Ended {
 }
 
 /// Ends a cloud session (archive or delete) by deleting its machine: unless `force`,
-/// a machine holding commits that are on no remote stays. A deleted one leaves this computer's list at once.
-pub async fn end_session(machines: &Machines, cloud: &Cloud, machine: &str, force: bool) -> Result<Ended, String> {
+/// a machine holding commits that are on no remote stays. A deleted one leaves this computer's list at once. Its
+/// machine is gone before it could say that the session was archived, so an archive runs the person's hooks here.
+pub async fn end_session(
+    machines: &Machines,
+    cloud: &Cloud,
+    machine: &str,
+    end: words::End,
+    force: bool,
+) -> Result<Ended, String> {
+    let archived = match end {
+        words::End::Archive => machines.archive_told(machine),
+        words::End::Delete => None,
+    };
     // A session Gateway started from a project (`cs_…`) ends there too, so it is not left starting.
     let project_session = machines
         .cloud()
@@ -395,6 +442,7 @@ pub async fn end_session(machines: &Machines, cloud: &Cloud, machine: &str, forc
         eprintln!("nexus-desktop-gpui: cloud: stop {session}: {error}");
     }
     machines.forget(machine);
+    machines.run_hooks(archived);
     Ok(Ended::Gone)
 }
 

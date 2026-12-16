@@ -79,10 +79,16 @@ pub fn cache_dir() -> PathBuf {
         } else if cfg!(windows) {
             env_dir("LOCALAPPDATA")
         } else {
-            env_dir("XDG_CACHE_HOME").or_else(|| home().map(|home| home.join(".cache")))
+            xdg_cache_dir(env_dir("XDG_CACHE_HOME"), home())
         }
     });
     base.unwrap_or_else(std::env::temp_dir).join("nexus-desktop-gpui")
+}
+
+fn xdg_cache_dir(cache_home: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+    cache_home
+        .filter(|path| path.is_absolute())
+        .or_else(|| home.map(|home| home.join(".cache")))
 }
 
 /// This build's own settings, apart from the Nexus app's `settings.json` (`services/desktop_settings.rs`).
@@ -399,6 +405,26 @@ pub fn save_sidebar_open(open: bool) {
     });
 }
 
+/// What the sidebar's usage card shows, as the person last picked it (`sidebarUsageCard`: `nexus` or `plans`); None
+/// when never picked. Kept as `sidebar_folds` is in a test.
+pub fn sidebar_usage_card() -> Option<String> {
+    #[cfg(any(test, feature = "test-support"))]
+    if !app_settings_isolated() {
+        return None;
+    }
+    stored_setting("sidebarUsageCard").and_then(|view| view.as_str().map(String::from))
+}
+
+pub fn save_sidebar_usage_card(view: &str) {
+    #[cfg(any(test, feature = "test-support"))]
+    if !app_settings_isolated() {
+        return;
+    }
+    update_app_settings(|stored| {
+        stored.insert("sidebarUsageCard".into(), Value::from(view));
+    });
+}
+
 #[cfg(any(test, feature = "test-support"))]
 fn app_settings_isolated() -> bool {
     TEST_APP_SETTINGS.with_borrow(Option::is_some)
@@ -535,6 +561,20 @@ pub fn side_pane_width() -> Option<f32> {
 pub fn save_side_pane_width(width: f32) {
     update_app_settings(|stored| {
         stored.insert("sidePaneWidth".into(), Value::from(width.round() as i64));
+    });
+}
+
+/// The Resources page's session sheet's width, as the person last dragged it (`resourcesSheetWidth`). A file read: call
+/// it off the UI thread.
+pub fn resources_sheet_width() -> Option<f32> {
+    stored_setting("resourcesSheetWidth")
+        .and_then(|width| width.as_f64())
+        .map(|width| width as f32)
+}
+
+pub fn save_resources_sheet_width(width: f32) {
+    update_app_settings(|stored| {
+        stored.insert("resourcesSheetWidth".into(), Value::from(width.round() as i64));
     });
 }
 
@@ -791,6 +831,54 @@ thread_local! {
 /// `minimal_composer`'s value in memory, in `AGENT_LOGOS`'s states.
 static MINIMAL_COMPOSER: AtomicU8 = AtomicU8::new(LOGOS_UNREAD);
 
+/// Settings › Appearance's "Pin the prompt while scrolling" (`pinPrompt`): scrolled up in a session, the prompt the
+/// visible part answers stays at the top of the transcript (`code_scrollback.rs`). Off by default; on keeps `true`.
+/// The transcript reads it while it draws, so the value is kept in memory, as `agent_logos`'s.
+pub fn pin_prompt() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(on) = PIN_PROMPT_HERE.with(std::cell::Cell::get) {
+        return on;
+    }
+    match PIN_PROMPT.load(Ordering::Relaxed) {
+        LOGOS_ON => true,
+        LOGOS_OFF => false,
+        _ => {
+            let on = stored_setting("pinPrompt")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            PIN_PROMPT.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+pub fn save_pin_prompt(on: bool) -> Result<(), String> {
+    try_update_app_settings(|stored| {
+        if on {
+            stored.insert("pinPrompt".into(), Value::Bool(true));
+        } else {
+            stored.remove("pinPrompt");
+        }
+    })?;
+    PIN_PROMPT.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Tests turn the pin on or off in memory only, for their own thread, as `set_minimal_composer_in_memory` does.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_pin_prompt_in_memory(on: bool) {
+    PIN_PROMPT_HERE.with(|here| here.set(Some(on)));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// The pin a test picked on this thread (`set_pin_prompt_in_memory`).
+    static PIN_PROMPT_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `pin_prompt`'s value in memory, in `AGENT_LOGOS`'s states.
+static PIN_PROMPT: AtomicU8 = AtomicU8::new(LOGOS_UNREAD);
+
 /// Where the clones of each machine go: `cloneParent.<machine>`, `""` for this computer. The Nexus app keeps the
 /// same map in its window's local storage (`clone.ts`, `nexus.wb.cloneParent`), which no other process reads.
 const CLONE_PARENT: &str = "cloneParent";
@@ -936,6 +1024,38 @@ pub fn save_diff_comment_drafts(
     });
 }
 
+/// An organization renamed its handle: unsent review comments of Code scope `from` (`<gateway>|<old>`) move to `to`.
+/// Comments already kept under `to` stay. A key is `[scope, email]` as JSON (`diff_comments.rs`).
+pub fn rename_diff_comment_scope(from: &str, to: &str) {
+    if stored_setting("diffCommentDrafts").and_then(|scopes| {
+        scopes
+            .as_object()
+            .map(|scopes| scopes.keys().any(|key| key.contains(from)))
+    }) != Some(true)
+    {
+        return;
+    }
+    update_app_settings(|stored| {
+        let Some(scopes) = stored.get_mut("diffCommentDrafts").and_then(Value::as_object_mut) else {
+            return;
+        };
+        let moves: Vec<(String, String)> = scopes
+            .keys()
+            .filter_map(|key| {
+                let (scope, email) = serde_json::from_str::<(String, String)>(key).ok()?;
+                let new = serde_json::to_string(&(to, email)).ok()?;
+                (scope == from).then(|| (key.clone(), new))
+            })
+            .filter(|(_, new)| !scopes.contains_key(new))
+            .collect();
+        for (old, new) in moves {
+            if let Some(value) = scopes.remove(&old) {
+                scopes.insert(new, value);
+            }
+        }
+    });
+}
+
 /// The side chats this computer keeps for page `page`'s comment threads, as `page_comments_nexus.rs` saved them.
 pub fn page_comment_sides(page: &str) -> Option<Value> {
     stored_setting("pageCommentSides").and_then(|pages| pages.get(page).cloned())
@@ -1001,6 +1121,17 @@ fn update_settings_at(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn relative_xdg_cache_home_uses_the_default() {
+        let home = std::env::temp_dir().join("home");
+        let cache = home.join("custom-cache");
+        assert_eq!(
+            super::xdg_cache_dir(Some("relative/cache".into()), Some(home.clone())),
+            Some(home.join(".cache"))
+        );
+        assert_eq!(super::xdg_cache_dir(Some(cache.clone()), Some(home)), Some(cache));
+    }
+
     /// A test's composer style stays on its thread: `cargo test` runs the others as threads of the same process.
     #[test]
     fn a_tests_composer_style_stays_on_its_thread() {

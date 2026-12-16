@@ -12,6 +12,7 @@ pub(crate) mod process;
 #[cfg(test)]
 mod tests;
 pub(crate) mod tools;
+mod waits;
 pub(crate) mod watch;
 mod watch_limit;
 
@@ -32,7 +33,9 @@ use serde_json::{Value, json};
 
 use crate::event::PermissionMode;
 
+pub use leftover::{LeftoverCommand, LeftoverNotice, leftover_notice};
 pub(crate) use tools::{NAMES, definitions};
+pub use watch::silence::{SilentNotice, silent_notice};
 pub use watch::{WatchEnd, WatchNotice, watch_notice};
 pub const FEATURE: &str = "shared-terminal";
 
@@ -94,6 +97,16 @@ pub struct Info {
     pub agent_written: bool,
     /// Hidden history row; its execution receipt remains valid.
     pub deleted: bool,
+    /// The agent's `terminal_run` asked for an exit notice, and the budget took it. Kept, so a restart can tell the
+    /// session that the command ended with Nexus ([`watch::restart`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub watched: bool,
+    /// Nexus closed while this watched command ran, so no notice came. The next start tells the session and clears it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nexus_closed: bool,
+    /// The agent waits on it, while it runs ([`waits`]). An older record has none: true.
+    #[serde(default = "crate::event::yes", skip_serializing_if = "Clone::clone")]
+    pub waits: bool,
 }
 
 fn workbench_route() -> String {
@@ -163,6 +176,8 @@ struct State {
     /// A turn-end reminder already named it, so no later one does: an agent that keeps it running on purpose is asked
     /// once.
     reminded: bool,
+    /// The person said whether the agent waits on it: no later rule changes that ([`waits`]). In memory only.
+    moved: bool,
 }
 
 impl State {
@@ -250,13 +265,17 @@ struct Registry {
     routing_failures: HashMap<(String, String), String>,
     pending_parents: VecDeque<attribution::PendingParent>,
     entries: Vec<Arc<Execution>>,
-    /// Evicting output never makes an old execution request runnable again.
-    seen: HashMap<(String, String), (uuid::Uuid, String)>,
     /// Each new execution gets it ([`Terminals::on_change`]).
     changed: Option<Changed>,
     /// Each new execution gets it ([`Terminals::on_exit`]).
     exited: Option<watch::Exited>,
     watch_budget: watch::Budget,
+    /// Watched commands Nexus closed on, found when it started again, until the workbench tells their sessions.
+    restarted: Vec<watch::restart::Restarted>,
+    /// Restart notices a session's agent gets with its next message, by session.
+    owed_notices: HashMap<String, Vec<String>>,
+    /// Why no exit notice reached a watched command's session, by command id, for its parent's stall report.
+    no_notice: HashMap<String, watch::NoNotice>,
 }
 
 #[derive(Default)]
@@ -270,11 +289,15 @@ impl Drop for Terminals {
 
 impl Terminals {
     pub(crate) fn with_store(store: Arc<Mutex<crate::store::Store>>) -> Result<Self, String> {
-        store
+        let restarted = store
             .lock()
             .map_err(|_| "terminal_history_unavailable")?
             .terminal_recover()?;
-        Ok(Self(Mutex::new(Registry::default()), Some(store)))
+        let registry = Registry {
+            restarted,
+            ..Registry::default()
+        };
+        Ok(Self(Mutex::new(registry), Some(store)))
     }
 
     fn history(&self, scope: &str, thread: &str) -> Result<Vec<Info>, String> {
@@ -342,6 +365,7 @@ impl Terminals {
                 .unwrap_or_default()
                 .to_string(),
                 started_at: info.started_at,
+                waits: info.waits,
             })
             .collect()
     }
@@ -406,16 +430,18 @@ impl Terminals {
                 watch: watch::Watch::default(),
                 keep_running: false,
                 reminded: false,
+                moved: false,
             }),
         })
     }
 
+    /// Nexus closes: every command stops. A watched one is marked, so the next start tells its session.
     pub(crate) fn clear(&self) {
         let mut entries = self.0.lock().unwrap_or_else(|p| p.into_inner());
         for entry in entries.entries.drain(..) {
+            entry.nexus_closing();
             entry.stop();
         }
-        entries.seen.clear();
         entries.routing_failures.clear();
         entries.pending_parents.clear();
         entries.watch_budget.clear();
@@ -429,7 +455,6 @@ impl Terminals {
         for entry in registry.entries.drain(..) {
             entry.stop();
         }
-        registry.seen.clear();
         registry.routing_failures.clear();
         registry.pending_parents.clear();
         registry.watch_budget.clear();
@@ -493,6 +518,10 @@ impl Terminals {
         if registry.scope != scope {
             return Err("terminal_not_found".into());
         }
+        let store = self
+            .1
+            .as_ref()
+            .ok_or("terminal_history_unavailable: Staging a terminal requires a command history store.")?;
         let interactive = args["interactive"].as_bool().unwrap_or(false);
         let digest = uuid::Uuid::new_v5(
             &uuid::Uuid::NAMESPACE_OID,
@@ -506,48 +535,30 @@ impl Terminals {
                 format!("{interactive}\0{}\0{}", args["require_user"], cwd.display()).as_bytes(),
             )
         );
-        if let Some(store) = &self.1 {
-            let receipt = store
-                .lock()
-                .map_err(|_| "terminal_history_unavailable")?
-                .terminal_receipt(scope, registry.identity.as_deref().unwrap_or(""), thread, &key)?;
-            if let Some((previous, info)) = receipt {
-                let expected = if previous.starts_with("private:") {
-                    private_digest.clone()
-                } else {
-                    digest.to_string()
-                };
-                if previous != expected {
-                    return Err("terminal_request_conflict: This request ID already names another command.".into());
-                }
-                if let Some(entry) = registry.entries.iter().find(|e| e.info().id == info.id) {
-                    return Ok(entry.clone());
-                }
-                return Ok(self.restore(
-                    scope,
-                    thread,
-                    key,
-                    info,
-                    registry.changed.clone(),
-                    registry.exited.clone(),
-                ));
-            }
-        }
-        if let Some((previous, id)) = registry.seen.get(&(thread.into(), key.clone())) {
-            if *previous != digest {
+        let receipt = store
+            .lock()
+            .map_err(|_| "terminal_history_unavailable")?
+            .terminal_receipt(scope, registry.identity.as_deref().unwrap_or(""), thread, &key)?;
+        if let Some((previous, info)) = receipt {
+            let expected = if previous.starts_with("private:") {
+                private_digest.clone()
+            } else {
+                digest.to_string()
+            };
+            if previous != expected {
                 return Err("terminal_request_conflict: This request ID already names another command.".into());
             }
-            return registry
-                .entries
-                .iter()
-                .find(|entry| entry.info().id == *id)
-                .cloned()
-                .ok_or_else(|| {
-                    "terminal_execution_expired: The execution ended and its buffer expired; it was not rerun.".into()
-                });
-        }
-        if registry.seen.len() >= 4096 {
-            return Err("terminal_limit: Restart Nexus to clear the execution receipt limit.".into());
+            if let Some(entry) = registry.entries.iter().find(|e| e.info().id == info.id) {
+                return Ok(entry.clone());
+            }
+            return Ok(self.restore(
+                scope,
+                thread,
+                key,
+                info,
+                registry.changed.clone(),
+                registry.exited.clone(),
+            ));
         }
         let entries = &mut registry.entries;
         // Keep active commands; discard the oldest ended records first.
@@ -580,7 +591,7 @@ impl Terminals {
             scope: scope.into(),
             thread: thread.into(),
             key,
-            journal: self.1.clone(),
+            journal: Some(store.clone()),
             changed: registry.changed.clone(),
             exited: registry.exited.clone(),
             state: Mutex::new(State {
@@ -624,6 +635,9 @@ impl Terminals {
                     stop_requested: false,
                     agent_written: false,
                     deleted: false,
+                    watched: false,
+                    nexus_closed: false,
+                    waits: true,
                 },
                 output: Output::default(),
                 reviewed: Output::default(),
@@ -633,32 +647,28 @@ impl Terminals {
                 watch: watch::Watch::default(),
                 keep_running: false,
                 reminded: false,
+                moved: false,
             }),
         });
-        if let Some(store) = &self.1 {
-            store
-                .lock()
-                .map_err(|_| "terminal_history_unavailable")?
-                .terminal_insert(
-                    scope,
-                    registry.identity.as_deref().unwrap_or(""),
-                    thread,
-                    &entry.key,
-                    &if entry.info().private {
-                        private_digest
-                    } else {
-                        digest.to_string()
-                    },
-                    &entry.info(),
-                )?;
-        }
+        store
+            .lock()
+            .map_err(|_| "terminal_history_unavailable")?
+            .terminal_insert(
+                scope,
+                registry.identity.as_deref().unwrap_or(""),
+                thread,
+                &entry.key,
+                &if entry.info().private {
+                    private_digest
+                } else {
+                    digest.to_string()
+                },
+                &entry.info(),
+            )?;
         if let Some(index) = pending_parent {
             registry.pending_parents.remove(index);
         }
         registry.entries.push(entry.clone());
-        registry
-            .seen
-            .insert((thread.into(), entry.key.clone()), (digest, entry.info().id));
         Ok(entry)
     }
 }

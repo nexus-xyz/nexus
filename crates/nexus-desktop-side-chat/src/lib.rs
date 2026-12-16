@@ -54,7 +54,6 @@ use nexus_desktop_pages as pages;
 use nexus_desktop_services as services;
 #[allow(unused_imports)]
 use nexus_desktop_services::{attachments, model, paths, stream};
-use nexus_desktop_side as side;
 use nexus_desktop_ui as ui;
 
 pub enum SideEvent {
@@ -106,6 +105,8 @@ pub struct SideChat {
     rewrite: Option<composer::Rewrite>,
     /// The queued message a rewrite just saved: its new words fade in (`motion::fade_in`).
     fresh: Option<i64>,
+    /// The queued message under the pointer: its chip opens to its whole text (`dock_pieces::queue_text`).
+    hovered_queued: Option<i64>,
     runs: Runs,
     events: Vec<StoredEvent>,
     blocks: Vec<Block>,
@@ -155,6 +156,8 @@ pub struct SideChat {
     note: Option<String>,
     brought_back: bool,
     scroll: history::HistoryList,
+    /// The row of the message being edited: the rows after it are what Send replaces, and dim (`edit.rs`).
+    edited_row: Option<usize>,
     poll: Option<Task<()>>,
     partial_poll: Option<Task<()>>,
     partial_epoch: u64,
@@ -228,6 +231,7 @@ impl SideChat {
             catalog_problem: None,
             rewrite: None,
             fresh: None,
+            hovered_queued: None,
             summary,
             parent_title,
             menu_open: false,
@@ -267,7 +271,8 @@ impl SideChat {
             problem: None,
             note: None,
             brought_back: false,
-            scroll: history::HistoryList::new(),
+            scroll: Default::default(),
+            edited_row: None,
             poll: None,
             partial_poll: None,
             partial_epoch: 0,
@@ -384,6 +389,9 @@ impl SideChat {
             self.summary = summary;
         }
         if !events.is_empty() {
+            if self.allow_partial_stream {
+                crate::stream::settle(&self.summary.id, events.iter().map(|stored| &stored.event));
+            }
             if !self.allow_partial_stream
                 && events.iter().any(|event| {
                     matches!(

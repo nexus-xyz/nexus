@@ -195,7 +195,7 @@ fn device(dir: &Path, gateway: &FakeGateway, token: &str) -> (Arc<Machines>, Arc
     });
     env.sign_in(gateway, Some(token));
     let options = Options {
-        local_gh: PathBuf::from("gh"),
+        local_gh: dir.join("no-local-gh"),
         backoff: Backoff {
             first: Duration::from_millis(50),
             max: Duration::from_millis(200),
@@ -287,6 +287,14 @@ async fn a_cloud_session_starts_through_gateway_on_a_machine_of_its_own_and_runs
     assert!(session.starts_with("cs_"), "{session}");
     assert_eq!(machine.info.session_id.as_deref(), Some(session.as_str()));
     assert_eq!(machine.info.title.as_deref(), Some("Fix the login"));
+    // The machine is "Cloud", never its session's title (#1495), and it is saved that way too.
+    assert_eq!(machine.label(crate::machines::Room::Compact), "Cloud");
+    assert!(
+        env.settings()
+            .machines
+            .iter()
+            .all(|saved| saved.name != "Fix the login")
+    );
     assert!(matches!(machine.status, Status::Connected { .. }) && machine.read);
     assert_eq!(words::cloud_view(&machine.info, &machine.status, now()).label, "Ready");
     assert!(
@@ -573,6 +581,32 @@ async fn a_refused_repository_start_says_the_words_of_a_project_start() {
     }
 }
 
+/// An organization that may start no machine says so on the list, before anyone picks Cloud. Its machines stay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_list_that_says_cloud_is_off_closes_cloud_and_keeps_the_machines() {
+    let dir = Scratch::new("list-off");
+    let (_boat, gateway) = rig().await;
+    let (machines, env, cloud, _host) = device(dir.path(), &gateway, LAPTOP);
+    let settings = move || env.settings();
+    project_start::start(&machines, &cloud, &settings, &start(SESSION_6))
+        .await
+        .expect("started");
+    gateway.say_unavailable(Some("cloud_not_enabled"));
+    cloud.sync().await.expect("listed");
+    let availability = cloud.account().await.availability;
+    assert!(!availability.available);
+    assert_eq!(availability.reason.as_deref(), Some("not_enabled"));
+    assert_eq!(
+        machines.cloud().len(),
+        1,
+        "a session there can still be read and deleted"
+    );
+    // Turned on again: the next list opens Cloud.
+    gateway.say_unavailable(None);
+    cloud.sync().await.expect("listed");
+    assert!(cloud.account().await.availability.available);
+}
+
 /// The session's Cloud panel: its share link and its desktop come from Gateway, for this session's machine only. Its
 /// ports and Preview run over SSH, which this test does not cover.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -630,7 +664,7 @@ async fn the_list_follows_gateway_and_a_session_ends_with_its_machine() {
     assert_eq!(listed.info.session_id.as_deref(), Some(session.as_str()));
 
     // Archiving it there (forced: nothing to check on a machine in memory) deletes the machine everywhere.
-    let ended = end_session(&desktop, &desktop_cloud, &listed.id, true).await;
+    let ended = end_session(&desktop, &desktop_cloud, &listed.id, words::End::Archive, true).await;
     assert_eq!(ended, Ok(Ended::Gone));
     assert!(desktop.cloud().is_empty());
     laptop_cloud.sync().await.expect("listed");
@@ -663,7 +697,7 @@ async fn ending_a_queued_session_deletes_its_machine_without_waking_it() {
 
     let ended = tokio::time::timeout(
         Duration::from_secs(10),
-        end_session(&machines, &cloud, &made.machine.id, false),
+        end_session(&machines, &cloud, &made.machine.id, words::End::Delete, false),
     )
     .await
     .expect("End does not wait for the machine to wake");
@@ -917,21 +951,47 @@ async fn an_ended_start_makes_no_session_and_sends_nothing() {
 }
 
 #[test]
-fn a_start_is_stuck_three_minutes_after_it_left_the_queue() {
+fn a_start_is_stuck_only_after_the_machines_own_wait_in_each_step() {
+    use super::Step::{Booting, Connecting, Queued};
     let limit = super::STUCK;
     let start = std::time::Instant::now();
     let mut deadline = super::Deadline::default();
     // Queued, it waits as long as it must.
-    assert!(!deadline.passed(true, start, limit));
-    assert!(!deadline.passed(true, start + limit * 2, limit));
+    assert!(!deadline.passed(Queued, start, limit));
+    assert!(!deadline.passed(Queued, start + limit * 2, limit));
     // Out of the queue, the clock runs from then.
     let left = start + limit * 2;
-    assert!(!deadline.passed(false, left, limit));
-    assert!(!deadline.passed(false, left + limit - Duration::from_secs(1), limit));
-    assert!(deadline.passed(false, left + limit, limit));
+    assert!(!deadline.passed(Booting, left, limit));
+    assert!(!deadline.passed(Booting, left + limit - Duration::from_secs(1), limit));
+    assert!(deadline.passed(Booting, left + limit, limit));
     // Queued again, it starts over.
-    assert!(!deadline.passed(true, left + limit, limit));
-    assert!(!deadline.passed(false, left + limit * 2, limit));
+    assert!(!deadline.passed(Queued, left + limit, limit));
+    assert!(!deadline.passed(Booting, left + limit * 2, limit));
+    // Once the machine runs, connecting gets the whole wait of its own.
+    let ran = left + limit * 2 + limit - Duration::from_secs(1);
+    assert!(!deadline.passed(Connecting, ran, limit));
+    assert!(!deadline.passed(Connecting, ran + limit - Duration::from_secs(1), limit));
+    assert!(deadline.passed(Connecting, ran + limit, limit));
+}
+
+#[test]
+fn a_machine_that_boots_in_four_minutes_starts_and_a_stuck_start_names_the_real_wait() {
+    use super::Step::{Booting, Connecting};
+    // The machine's own wait is the start's: the bring-up and the connect give up first, and say why.
+    assert!(super::STUCK >= nexus_cloud::link::WAKE_DEADLINE);
+    // A boot between the old limit (3 minutes) and the machine's own (5 minutes) is not a failure.
+    let left = std::time::Instant::now();
+    let mut deadline = super::Deadline::default();
+    assert!(!deadline.passed(Booting, left, super::STUCK));
+    assert!(!deadline.passed(Booting, left + Duration::from_secs(4 * 60), super::STUCK));
+    assert_eq!(
+        super::stuck_error(Booting),
+        "The machine did not start within 5 minutes."
+    );
+    assert_eq!(
+        super::stuck_error(Connecting),
+        "The machine started, but Nexus did not connect to it within 5 minutes."
+    );
 }
 
 #[test]
@@ -939,6 +999,8 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
     let info = |state: CloudState| CloudInfo {
         provider: "boat".into(),
         size: "default".into(),
+        vcpu: None,
+        memory_gb: None,
         state,
         error: None,
         sleeping_since: None,
@@ -981,7 +1043,6 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
     };
     let view = |info: CloudInfo, progress: Option<CloudProgress>| CloudView {
         id: "cm_1".into(),
-        name: "Cloud".into(),
         info,
         status: Status::Closed,
         progress,
@@ -1025,8 +1086,12 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
         StartLine::Failed("Could not install nexus-host: the download failed.".into())
     );
     assert_eq!(
-        words::start_line(Some(&running), Some(super::STUCK_ERROR), now()),
-        StartLine::Failed("The machine did not start within 3 minutes.".into())
+        words::start_line(
+            Some(&running),
+            Some(super::stuck_error(super::Step::Booting).as_str()),
+            now()
+        ),
+        StartLine::Failed("The machine did not start within 5 minutes.".into())
     );
     // Asleep with nothing waking it: no line at all, the session reads as it was.
     assert_eq!(
@@ -1145,6 +1210,43 @@ fn the_setup_the_repositories_and_the_endings_read_as_in_the_nexus_app() {
         words::token_warning(Some(0), 340 * 86_400_000).as_deref(),
         Some("Expires in 25 days, make a new one.")
     );
+}
+
+/// The GitHub step is done once the person connected the `github` connector: no token is kept on this computer, and
+/// Settings › Cloud says where the sign-in lives.
+#[tokio::test]
+async fn a_person_who_connected_the_github_connector_has_the_github_step_done() {
+    let dir = Scratch::new("github-step");
+    let (_boat, gateway) = rig().await;
+    gateway.set_connections(vec![serde_json::json!({
+        "connector": "github", "scope": "user", "account": "a1", "name": "ada", "status": "active"
+    })]);
+    let (_machines, _env, cloud, _host) = device(dir.path(), &gateway, LAPTOP);
+    let account = cloud.account().await.github;
+    assert!(account.connected, "the connection alone connects it");
+    assert_eq!(
+        words::github_step_line(account.user.as_deref(), account.via.as_deref()),
+        "Connected through the GitHub connector as @ada"
+    );
+    let start = words::Start {
+        via: Via::Nexus,
+        repository: true,
+    };
+    assert_eq!(
+        words::missing(SessionAgent::Codex, start, false, account.connected),
+        vec![],
+        "a start with a repository needs no GitHub step"
+    );
+    // A sign-in this computer saved reads as it always did.
+    assert_eq!(
+        words::github_step_line(Some("octo"), Some("local")),
+        "Signed in as @octo"
+    );
+    assert_eq!(
+        words::github_step_line(None, Some("connector")),
+        "Connected through the GitHub connector"
+    );
+    assert_eq!(words::github_step_line(None, None), "Signed in");
 }
 
 /// The setup card asks only for the sign-ins this start needs: Claude when the person's own plan sends its token to the
@@ -1511,3 +1613,6 @@ async fn a_refused_notes_copy_does_not_stop_the_start() {
     let host = host.host.lock().expect("the host");
     assert!(host.memory.is_empty(), "the host took no copy");
 }
+
+mod github_repos;
+mod tool_calls;

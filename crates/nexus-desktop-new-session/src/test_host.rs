@@ -5,11 +5,12 @@ use gpui_kit::*;
 use nexus_desktop_sidebar::project_groups::Section;
 use nexus_desktop_ui::palette::{Palette, ThemeChoice};
 
-use crate::form::CodeForm;
+use crate::form::{CodeForm, LaunchRow};
 use crate::host::NewSessionHost;
 use crate::machine_menu::MachinePick;
 use crate::menu_side::MenuSide;
 use crate::menus::LaunchMenu;
+use crate::model_detail::DetailPick;
 use crate::workspace_menu::WorkspacePick;
 
 /// What a test's window shows: one piece of New session, drawn through the host.
@@ -28,6 +29,12 @@ pub struct FakeHost {
     pub new_sections: usize,
     pub machine_picks: Vec<MachinePick>,
     pub workspace_picks: Vec<WorkspacePick>,
+    pub dismissed: usize,
+    pub cursor: usize,
+    pub any_agent: usize,
+    pub browsed: usize,
+    pub picked_models: Vec<LaunchRow>,
+    pub detail_picks: Vec<(LaunchRow, DetailPick)>,
 }
 
 impl Render for FakeHost {
@@ -110,5 +117,42 @@ impl NewSessionHost for FakeHost {
 
     fn pick_workspace(&mut self, pick: WorkspacePick, _: &mut Window, _: &mut Context<Self>) {
         self.workspace_picks.push(pick);
+    }
+
+    fn dismiss_model_panel(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.dismissed += 1;
+    }
+
+    fn picker_cursor(&self, _: &App) -> usize {
+        self.cursor
+    }
+
+    fn hover_panel_row(&mut self, ix: usize, _: &mut Context<Self>) {
+        self.cursor = ix;
+    }
+
+    fn pick_any_agent(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.any_agent += 1;
+    }
+
+    fn browse_all_models(&mut self, _: &mut Context<Self>) {
+        self.browsed += 1;
+    }
+
+    fn pick_panel_model(&mut self, row: LaunchRow, _: &mut Window, _: &mut Context<Self>) {
+        self.picked_models.push(row);
+    }
+
+    fn pick_detail(&mut self, row: LaunchRow, pick: DetailPick, _: &mut Context<Self>) {
+        self.detail_picks.push((row, pick));
+    }
+
+    fn launch_menu_body(&self, menu: LaunchMenu, _: bool, _: Palette, _: &mut Context<Self>) -> AnyElement {
+        let id = format!("body-{menu:?}");
+        div()
+            .id(SharedString::from(id.clone()))
+            .debug_selector(move || id.clone())
+            .size(px(40.))
+            .into_any_element()
     }
 }

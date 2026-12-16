@@ -3,7 +3,8 @@
 //! `thread/resume` with Codex's thread id) and one `turn/start` per message; `turn/interrupt` stops the turn under way.
 //! Codex reports its work as notifications (`turn/started`, `item/started`, `item/agentMessage/delta`,
 //! `item/completed`, `thread/tokenUsage/updated`, `turn/completed`) and asks for approvals with requests of its own
-//! (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`), answered with a decision. [`Driver`]
+//! (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, and MCP elicitations such as computer
+//! use's app access, [`crate::codex_computer_use`]), answered with a decision. [`Driver`]
 //! reads them as the same [`Out`]s as Claude Code's, its tools named as Claude Code names them (a command is `Bash`, a
 //! new file `Write`, a changed one `Edit`), so the screens need nothing of their own. Checked against `codex-cli`
 //! 0.163.0.
@@ -24,6 +25,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use nexus_local_agents::codex_models::FAST_TIER;
 use serde_json::{Value, json};
 
+use crate::codex_computer_use;
 use crate::driver::{Background, Out, Protocol, Say, Start, cap};
 use crate::event::{Effort, Image, PermissionMode, PermissionSuggestion, TaskDetail, TaskStatus, Usage, WbEvent};
 use crate::harness::Harness;
@@ -98,8 +100,14 @@ enum Asked {
 }
 
 enum Steer {
-    FollowUp { input: Value, person: bool },
-    Linked { input: Value, seq: i64 },
+    FollowUp {
+        input: Value,
+        retry: crate::driver::QueuedTurn,
+    },
+    Linked {
+        input: Value,
+        seq: i64,
+    },
 }
 
 impl Steer {
@@ -152,6 +160,8 @@ pub struct Driver {
     approvals: HashMap<String, Value>,
     /// Question requests use an answers payload instead of an approval decision.
     questions: HashSet<String>,
+    /// MCP elicitations (computer use's app access), by our request id: their request, which shapes the answer.
+    elicitations: HashMap<String, Value>,
     /// The open approvals a sub-agent asked for, by our request id: a decline of one says no reason to the session.
     asked_by_children: HashSet<String>,
     /// Streamed text so far, by item.
@@ -253,6 +263,7 @@ impl Driver {
             early_ends: Vec::new(),
             approvals: HashMap::new(),
             questions: HashSet::new(),
+            elicitations: HashMap::new(),
             asked_by_children: HashSet::new(),
             texts: HashMap::new(),
             tools: HashMap::new(),
@@ -613,7 +624,10 @@ impl Driver {
         let mut out = Vec::new();
         for steer in self.steers.drain(..) {
             match steer {
-                Steer::FollowUp { input, .. } => self.queue.push_back(input),
+                Steer::FollowUp { input, retry } => {
+                    self.queue.push_back(input);
+                    out.push(Out::TurnQueued(retry));
+                }
                 Steer::Linked { seq, .. } => out.push(Out::LinkedSteer { seq, taken: false }),
             }
         }
@@ -843,18 +857,9 @@ impl Driver {
                 None => vec![],
             },
             // The turn ended first, or can't be steered: the message is not lost, it runs next.
-            (Asked::Steer(Steer::FollowUp { input, person }), Some(_)) => {
-                let queued = crate::driver::QueuedTurn::steer(
-                    person,
-                    input
-                        .as_array()
-                        .and_then(|parts| parts.last())
-                        .and_then(|part| part.get("text"))
-                        .and_then(Value::as_str)
-                        .unwrap_or_default(),
-                );
+            (Asked::Steer(Steer::FollowUp { input, retry }), Some(_)) => {
                 self.queue.push_back(input);
-                let mut out = vec![Out::TurnQueued(queued)];
+                let mut out = vec![Out::TurnQueued(retry)];
                 out.extend(self.next_turn());
                 out
             }
@@ -1279,6 +1284,9 @@ impl Driver {
         if method == "item/tool/requestUserInput" {
             return self.ask_question(id, params);
         }
+        if method == "mcpServer/elicitation/request" {
+            return self.ask_elicitation(id, params);
+        }
         let command = match method {
             "item/commandExecution/requestApproval" => true,
             "item/fileChange/requestApproval" => false,
@@ -1343,6 +1351,37 @@ impl Driver {
             self.asked_by_children.insert(request_id.clone());
         }
         (request_id, parent)
+    }
+
+    /// An MCP server's request, such as computer use's "Allow ChatGPT to use Safari?", on the approval card. One the
+    /// card cannot answer (a URL to open, a field to fill) is cancelled at once, so nothing waits and nothing is saved.
+    fn ask_elicitation(&mut self, id: Value, params: &Value) -> Vec<Out> {
+        let Some(ask) = codex_computer_use::ask(params) else {
+            return vec![Out::Reply(
+                json!({"id": id, "result": codex_computer_use::refuse(true)}).to_string(),
+            )];
+        };
+        let (request_id, parent) = self.register_approval(id, params, "elicitation");
+        self.elicitations.insert(request_id.clone(), params.clone());
+        vec![Out::Event(WbEvent::Approval {
+            request_id,
+            tool_use_id: None,
+            tool: ask.tool,
+            input: json!({}),
+            description: Some(ask.message).filter(|message| !message.is_empty()),
+            suggestions: ask.suggestions,
+            parent,
+        })]
+    }
+
+    /// Answers an elicitation with the MCP result (`action`, `content`, `_meta`), not an approval decision.
+    fn answer_elicitation(&mut self, request_id: &str, result: Value) -> Vec<Out> {
+        self.elicitations.remove(request_id);
+        self.asked_by_children.remove(request_id);
+        match self.approvals.remove(request_id) {
+            Some(id) => vec![Out::Reply(json!({"id": id, "result": result}).to_string())],
+            None => vec![],
+        }
     }
 
     fn ask_question(&mut self, id: Value, params: &Value) -> Vec<Out> {
@@ -1501,15 +1540,21 @@ impl Protocol for Driver {
                     Turn::Idle => vec![Out::LinkedSteer { seq, taken: false }],
                 }
             }
-            Say::Steer { text, images, person } => {
+            Say::Steer {
+                text,
+                images,
+                person,
+                mcp_setup,
+            } => {
                 let steer = input(&text, &images);
+                let retry = crate::driver::QueuedTurn::steer(person, &text, mcp_setup);
                 match &self.turn {
                     Turn::Running { id } => {
                         let id = id.clone();
-                        vec![self.steer(&id, Steer::FollowUp { input: steer, person })]
+                        vec![self.steer(&id, Steer::FollowUp { input: steer, retry })]
                     }
                     Turn::Starting { .. } => {
-                        self.steers.push(Steer::FollowUp { input: steer, person });
+                        self.steers.push(Steer::FollowUp { input: steer, retry });
                         vec![]
                     }
                     // No turn: one waiting for the thread takes it in; otherwise it starts one.
@@ -1574,6 +1619,11 @@ impl Protocol for Driver {
             } => {
                 if self.questions.contains(&request_id) {
                     self.answer_question(&request_id, answers)
+                } else if let Some(params) = self.elicitations.get(&request_id) {
+                    let scope = codex_computer_use::Accept::from_raw(remember.as_ref());
+                    let result =
+                        codex_computer_use::accept(params, scope).unwrap_or_else(|| codex_computer_use::refuse(true));
+                    self.answer_elicitation(&request_id, result)
                 } else {
                     self.answer(&request_id, remember.unwrap_or_else(|| json!("accept")))
                 }
@@ -1581,6 +1631,9 @@ impl Protocol for Driver {
             Say::Deny { request_id, message } => {
                 if self.questions.contains(&request_id) {
                     return self.answer_question(&request_id, None);
+                }
+                if self.elicitations.contains_key(&request_id) {
+                    return self.answer_elicitation(&request_id, codex_computer_use::refuse(false));
                 }
                 // A sub-agent refuses messages of its own, and its reason is not for the session's agent: a child's
                 // decline goes without one (the log keeps it, in `approvalResolved`).
@@ -1652,7 +1705,8 @@ fn calls(item: &Value) -> Vec<(String, String, Value)> {
             .collect(),
         "mcpToolCall" => vec![(
             id,
-            format!("mcp__{}__{}", text(item.get("server")), text(item.get("tool"))),
+            codex_computer_use::tool_name(item)
+                .unwrap_or_else(|| format!("mcp__{}__{}", text(item.get("server")), text(item.get("tool")))),
             item.get("arguments").cloned().unwrap_or(Value::Null),
         )],
         "dynamicToolCall" => vec![(
@@ -1859,6 +1913,122 @@ mod tests {
                 WbEvent::ToolResult { id, output, images, is_error: false, truncated: false, .. }
                 if id == "shot" && output == "Captured" && images.len() == 1 && images[0].data == "aGk=")));
         }
+    }
+
+    /// Computer use's app access request, as T3 Code's `CodexMcpElicitation.test.ts` records it.
+    fn app_access(id: u64) -> Value {
+        json!({"method":"mcpServer/elicitation/request", "id": id, "params": {
+            "mode":"form", "message":"Allow ChatGPT to use Safari?", "serverName":"computer-use",
+            "threadId":"thr_old", "turnId":"turn_1", "_meta":{"app_name":"Safari", "persist":["session","always"]},
+            "requestedSchema":{"type":"object", "required":["approval"], "properties":{"approval":{"type":"string",
+                "oneOf":[{"const":"once","title":"Allow once"},{"const":"session","title":"Allow for this session"},
+                    {"const":"always","title":"Always allow Safari"}]}}}}})
+    }
+
+    #[test]
+    fn computer_use_app_access_goes_through_the_approval_card() {
+        let mut c = codex(false);
+        let out = lines(&mut c, &[app_access(3)]);
+        let [
+            Out::Event(WbEvent::Approval {
+                request_id,
+                tool,
+                description,
+                suggestions,
+                ..
+            }),
+        ] = out.as_slice()
+        else {
+            panic!("expected one approval, got {out:?}");
+        };
+        assert_eq!(tool, "mcp__computer-use__Safari");
+        assert_eq!(description.as_deref(), Some("Allow ChatGPT to use Safari?"));
+        let labels: Vec<&str> = suggestions.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels, ["Allow for this session", "Always allow Safari"]);
+        let request_id = request_id.clone();
+        let sent = written(&c.say(Say::Allow {
+            request_id,
+            input: json!({}),
+            answers: None,
+            remember: Some(json!("acceptAlways")),
+        }));
+        assert_eq!(
+            sent,
+            [
+                json!({"id":3, "result":{"action":"accept", "content":{"approval":"always"}, "_meta":{"persist":"always"}}})
+            ]
+        );
+
+        let out = lines(&mut c, &[app_access(4)]);
+        let [Out::Event(WbEvent::Approval { request_id, .. })] = out.as_slice() else {
+            panic!()
+        };
+        let request_id = request_id.clone();
+        let once = written(&c.say(Say::Allow {
+            request_id,
+            input: json!({}),
+            answers: None,
+            remember: None,
+        }));
+        assert_eq!(
+            once,
+            [json!({"id":4, "result":{"action":"accept", "content":{"approval":"once"}}})]
+        );
+
+        let out = lines(&mut c, &[app_access(5)]);
+        let [Out::Event(WbEvent::Approval { request_id, .. })] = out.as_slice() else {
+            panic!()
+        };
+        let request_id = request_id.clone();
+        let declined = written(&c.say(Say::Deny {
+            request_id,
+            message: Some("not Safari".into()),
+        }));
+        assert_eq!(declined, [json!({"id":5, "result":{"action":"decline"}})]);
+    }
+
+    #[test]
+    fn elicitations_the_card_cannot_answer_are_cancelled() {
+        let url = json!({"method":"mcpServer/elicitation/request", "id": 9, "params": {"mode":"url",
+            "message":"Finish signing in", "serverName":"computer-use", "threadId":"thr_old",
+            "elicitationId":"sign-in-1", "url":"https://example.com/authorize"}});
+        let mut email = app_access(10);
+        email["params"]["requestedSchema"] = json!({"type":"object", "required":["email"],
+            "properties":{"email":{"type":"string", "format":"email"}}});
+        let out = lines(&mut codex(false), &[url, email]);
+        assert_eq!(
+            written(&out),
+            [
+                json!({"id":9, "result":{"action":"cancel"}}),
+                json!({"id":10, "result":{"action":"cancel"}})
+            ]
+        );
+        assert!(events(&out).is_empty());
+    }
+
+    /// A step from openai/codex's `computer_use_preserves_only_native_app_identity_and_chrome_usage` fixture, with a
+    /// screenshot in its result.
+    #[test]
+    fn computer_use_steps_show_as_computer_use_with_their_screenshot() {
+        let started = json!({"id":"cu-1", "type":"mcpToolCall", "server":"cua_repl", "tool":"js",
+            "status":"inProgress", "arguments":{"title":"Open the Downloads folder", "code":"await sky.click(1)"}});
+        let mut done = started.clone();
+        done["status"] = json!("completed");
+        done["result"] = json!({"content":[{"type":"text","text":"Clicked"},
+            {"type":"image","mimeType":"image/png","data":"aGk="}],
+            "_meta":{"codex/toolSurface":{"kind":"computerUse","app":{"kind":"appId","appId":"com.apple.finder"}}}});
+        let out = lines(
+            &mut codex(false),
+            &[
+                json!({"method":"item/started", "params":{"threadId":"thr_old", "item":started}}),
+                json!({"method":"item/completed", "params":{"threadId":"thr_old", "item":done}}),
+            ],
+        );
+        let events = events(&out);
+        assert!(events.iter().any(|event| matches!(event,
+            WbEvent::Tool { id, name, .. } if id == "cu-1" && name == "mcp__computer_use__Open_the_Downloads_folder")));
+        assert!(events.iter().any(|event| matches!(event,
+            WbEvent::ToolResult { id, images, .. } if id == "cu-1" && images.len() == 1)));
     }
 
     fn codex(resume: bool) -> Driver {
@@ -2438,6 +2608,7 @@ mod tests {
             text: text.into(),
             images: vec![],
             person: true,
+            mcp_setup: None,
         }
     }
 
@@ -2452,6 +2623,7 @@ mod tests {
             text: text.into(),
             images: vec![],
             person: false,
+            mcp_setup: None,
         };
         assert!(c.say(notice("before the name")).is_empty());
         lines(&mut c, &[json!({"id":3,"result":{"turn":{"id":"turn_1"}}})]);
@@ -2472,12 +2644,48 @@ mod tests {
                 "before the name".into()
             ))]
         );
-        assert_eq!(refused(&mut c, 5), [Out::TurnQueued(crate::driver::QueuedTurn::Person)]);
+        assert_eq!(
+            refused(&mut c, 5),
+            [Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(None))]
+        );
         assert_eq!(
             refused(&mut c, 6),
             [Out::TurnQueued(crate::driver::QueuedTurn::Notice(
                 "after the name".into()
             ))]
+        );
+    }
+
+    #[test]
+    fn refused_steers_report_their_own_desktop_origin() {
+        let mut c = codex(false);
+        running(&mut c);
+        c.say(user("one"));
+        lines(&mut c, &[json!({"id":3,"result":{"turn":{"id":"turn_1"}}})]);
+        let mut verified = steer("local Desktop follow-up");
+        let Say::Steer { ref mut mcp_setup, .. } = verified else {
+            panic!("steer input")
+        };
+        *mcp_setup = Some("desktop-authority".into());
+        c.say(verified);
+        c.say(steer("wire follow-up"));
+        // Replies need not arrive in the order the inputs were sent.
+        let queued = lines(
+            &mut c,
+            &[
+                json!({"id":5,"error":{"code":-32600,"message":"no active turn to steer"}}),
+                json!({"id":4,"error":{"code":-32600,"message":"no active turn to steer"}}),
+            ],
+        )
+        .into_iter()
+        .filter(|out| matches!(out, Out::TurnQueued(_)))
+        .collect::<Vec<_>>();
+        assert_eq!(
+            queued,
+            [
+                Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(None)),
+                Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(Some("desktop-authority".into()))),
+            ]
         );
     }
 

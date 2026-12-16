@@ -149,6 +149,9 @@ _version: 2
 "New section":
   es: "Nueva sección"
   pt-BR: "Nova seção"
+"Resources":
+  es: "Recursos"
+  pt-BR: "Recursos"
 "Move to section":
   es: "Mover a sección"
   pt-BR: "Mover para seção"
@@ -350,9 +353,12 @@ _version: 2
 "Working":
   es: "Trabajando"
   pt-BR: "Trabalhando"
-"In background · {count}":
-  es: "En segundo plano · {count}"
-  pt-BR: "Em segundo plano · {count}"
+"Waiting on 1 task":
+  es: "Espera 1 tarea"
+  pt-BR: "Aguardando 1 tarefa"
+"Waiting on {count} tasks":
+  es: "Espera {count} tareas"
+  pt-BR: "Aguardando {count} tarefas"
 "In background":
   es: "En segundo plano"
   pt-BR: "Em segundo plano"
@@ -407,6 +413,21 @@ _version: 2
 "Clear the rows shown":
   es: "Quitar la selección de las filas visibles"
   pt-BR: "Desmarcar as linhas visíveis"
+"Clear {group}":
+  es: "Quitar la selección de {group}"
+  pt-BR: "Desmarcar {group}"
+"Select the session in {group}":
+  es: "Seleccionar la sesión de {group}"
+  pt-BR: "Selecionar a sessão de {group}"
+"Select all {count} in {group}":
+  es: "Seleccionar las {count} de {group}"
+  pt-BR: "Selecionar as {count} de {group}"
+"All in Archived":
+  es: "Todas las archivadas"
+  pt-BR: "Todas as arquivadas"
+"Restore from the archive":
+  es: "Restaurar del archivo"
+  pt-BR: "Restaurar do arquivo"
 "Delete 1 session?":
   es: "¿Eliminar 1 sesión?"
   pt-BR: "Excluir 1 sessão?"
@@ -464,6 +485,9 @@ _version: 2
 "Move to":
   es: "Mover a"
   pt-BR: "Mover para"
+"Move to…":
+  es: "Mover a…"
+  pt-BR: "Mover para…"
 "Cloud":
   es: "Nube"
   pt-BR: "Nuvem"
@@ -491,6 +515,9 @@ _version: 2
 "Asleep":
   es: "Dormida"
   pt-BR: "Dormindo"
+"Offline":
+  es: "Sin conexión"
+  pt-BR: "Sem conexão"
 "Retrying…":
   es: "Reintentando…"
   pt-BR: "Tentando de novo…"
@@ -572,9 +599,6 @@ _version: 2
 "Send now":
   es: "Enviar ahora"
   pt-BR: "Enviar agora"
-"Send now: the agent reads it at its next step ({keys})":
-  es: "Enviar ahora: el agente lo lee en su siguiente paso ({keys})"
-  pt-BR: "Enviar agora: o agente lê na próxima etapa ({keys})"
 "Reply to the agent":
   es: "Responde al agente"
   pt-BR: "Responda ao agente"
@@ -641,6 +665,9 @@ _version: 2
 "Copy path":
   es: "Copiar ruta"
   pt-BR: "Copiar caminho"
+"Copy session ID":
+  es: "Copiar ID de la sesión"
+  pt-BR: "Copiar ID da sessão"
 "Open in Workbench":
   es: "Abrir en Workbench"
   pt-BR: "Abrir no Workbench"
@@ -960,3 +987,30 @@ _version: 2
 "One line to type in, with the project, model and usage under it. Off: the classic box with its toolbar.":
   es: "Una línea para escribir, con el proyecto, el modelo y el uso debajo. Desactivado: el cuadro clásico con su barra de herramientas."
   pt-BR: "Uma linha para digitar, com o projeto, o modelo e o uso abaixo. Desativado: a caixa clássica com sua barra de ferramentas."
+"Pin the prompt while scrolling":
+  es: "Fijar el mensaje al desplazarse"
+  pt-BR: "Fixar a mensagem ao rolar"
+"Scrolled up in a session, the message being answered stays at the top. Click it to go back to it.":
+  es: "Al subir en una sesión, el mensaje que se está respondiendo queda arriba. Haz clic en él para volver a él."
+  pt-BR: "Ao rolar para cima em uma sessão, a mensagem que está sendo respondida fica no topo. Clique nela para voltar a ela."
+"Waiting for the machine":
+  es: "Esperando la máquina"
+  pt-BR: "Aguardando a máquina"
+"The machine is starting. The message goes to the session once it is up.":
+  es: "La máquina se está iniciando. El mensaje llega a la sesión cuando esté lista."
+  pt-BR: "A máquina está iniciando. A mensagem vai para a sessão quando ela estiver pronta."
+"Trusted. {agent} loads this project's own settings from your next message.":
+  es: "Confiable. {agent} carga la configuración propia de este proyecto desde tu próximo mensaje."
+  pt-BR: "Confiável. O {agent} carrega as configurações próprias deste projeto a partir da sua próxima mensagem."
+"Kept off. You can change this from the project's menu in the sidebar.":
+  es: "Se mantienen desactivadas. Puedes cambiarlo desde el menú del proyecto en la barra lateral."
+  pt-BR: "Mantidas desativadas. Você pode mudar isso no menu do projeto na barra lateral."
+"{agent} uses only your own settings here":
+  es: "{agent} usa solo tu propia configuración aquí"
+  pt-BR: "O {agent} usa apenas as suas próprias configurações aqui"
+"This project has its own {found}. Trust it only if you trust what its repository contains.":
+  es: "Este proyecto tiene sus propios {found}. Confía en él solo si confías en lo que contiene su repositorio."
+  pt-BR: "Este projeto tem seus próprios {found}. Confie nele só se você confia no conteúdo do repositório."
+"Keep off":
+  es: "Mantener desactivadas"
+  pt-BR: "Manter desativadas"

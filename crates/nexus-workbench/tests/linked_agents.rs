@@ -2,7 +2,7 @@
 //! runs on the person's own sign-in. The per-agent switch gates starts and handoffs. A signed-out agent's failure
 //! reaches the parent as its result. The cross-agent switch applies on both routes, and unsupported modes are refused.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 
@@ -82,6 +82,26 @@ async fn an_antigravity_subsession_of_a_gateway_lead_runs_on_the_persons_own_sig
         "{}",
         result.last_message
     );
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn a_nexus_subsession_of_a_subscription_lead_runs_through_gateway() {
+    let s = setup("agents-nexus-gateway", Limits::default());
+    let lead = root_at_work(
+        &s,
+        NewThread {
+            via: Via::Subscription,
+            ..new_root(&s.project, "relay Plan the release")
+        },
+    )
+    .await;
+    let done = finished_child(&s, &lead.id, child(SessionAgent::Nexus, "Review the changelog")).await;
+    assert_eq!((done.agent, done.via), (SessionAgent::Nexus, Via::Nexus));
+    let launch = launches_of(&s, &done.id).pop().unwrap_or_else(|| panic!("a launch"));
+    assert_eq!((launch.agent, launch.via), (SessionAgent::Nexus, Via::Nexus));
+    assert_eq!(result_of(&s, &lead.id, &done.id).await.status, ResultStatus::Completed);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

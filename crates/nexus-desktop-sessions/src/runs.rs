@@ -222,6 +222,21 @@ impl Runs {
 
     /// The same validated workbench command on a local, service, SSH or cloud session.
     pub fn call(&self, name: &'static str, args: Value) -> oneshot::Receiver<Result<Value, String>> {
+        self.call_within(name, args, Some(CALL_LIMIT))
+    }
+
+    /// [`Runs::call`] with no time limit: a git write such as a push and its pull request (`wb_pull_request`), which
+    /// may first wake a sleeping cloud machine.
+    pub fn call_unbounded(&self, name: &'static str, args: Value) -> oneshot::Receiver<Result<Value, String>> {
+        self.call_within(name, args, None)
+    }
+
+    fn call_within(
+        &self,
+        name: &'static str,
+        args: Value,
+        limit: Option<std::time::Duration>,
+    ) -> oneshot::Receiver<Result<Value, String>> {
         #[cfg(any(test, feature = "test-support"))]
         if let Runs::There(relay) = self
             && let Some(calls) = &relay.calls
@@ -232,7 +247,7 @@ impl Runs {
             Runs::Here(runner) => runner.git(move |api| async move { api.call(name, args).await }),
             Runs::There(relay) => relay.machines.call(&relay.machine, name, args),
         };
-        settle(read, Some(CALL_LIMIT), |answer| match answer {
+        settle(read, limit, |answer| match answer {
             Settled::Answered(result) => result,
             Settled::Lost => Err("The command's answer was lost. Read the current state before retrying.".into()),
             Settled::TimedOut => Err("The command timed out. Read the current state before retrying.".into()),
@@ -264,7 +279,7 @@ impl Runs {
                             .map_err(|_| "The server's answer was lost.".to_string())?
                     };
                     let event = match sent.await {
-                        Ok(_) => CodeEvent::Changed,
+                        Ok(_) => CodeEvent::Sent(thread_id),
                         Err(error) => CodeEvent::Unsent {
                             thread_id,
                             text,
@@ -332,6 +347,21 @@ impl Runs {
             Runs::Here(runner) => runner.interrupt(thread_id),
             Runs::There(relay) => relay.on_thread("wb_interrupt", thread_id),
         }
+    }
+
+    /// Stop the running turn of a session on a server or a cloud machine, and how the call ended: `None` on this
+    /// computer, where the runner stops it at once. A sleeping cloud machine wakes first, so the answer can take minutes.
+    /// An answer is not the turn's end: the session's list says when it stopped (`code_stop.rs`).
+    pub fn interrupt_answered(&self, thread_id: String) -> Option<BoxFuture<'static, Result<(), String>>> {
+        let Runs::There(relay) = self else {
+            return None;
+        };
+        let read = relay.request("wb_interrupt", json!({ "threadId": thread_id }));
+        Some(settle_here(read, |answer| match answer {
+            Settled::Answered(Ok(_)) => Ok(()),
+            Settled::Answered(Err(error)) => Err(crate::machine_view::plain_error(&error)),
+            Settled::Lost | Settled::TimedOut => Err("The server's answer was lost.".into()),
+        }))
     }
 
     /// Only a frozen local browser owner can use this retained Stop path.
