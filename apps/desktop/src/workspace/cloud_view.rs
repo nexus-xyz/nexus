@@ -8,7 +8,6 @@
 
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
 
 use futures::channel::oneshot;
 use gpui_kit::assets::IconName as Lucide;
@@ -251,7 +250,7 @@ fn done_steps(steps: &crate::cloud::StartShown, agent: Option<SessionAgent>, pal
         let words = tr(crate::cloud::waiting_words(kind)).to_string();
         let words = match (kind, agent) {
             (StepKind::Agent, Some(agent)) => {
-                tr("Starting {agent}").replace("{agent}", super::code_meter::agent_name(agent))
+                tr("Starting {agent}").replace("{agent}", nexus_workbench::driver::label(agent))
             }
             _ => words,
         };
