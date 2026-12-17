@@ -10,6 +10,21 @@ use crate::event::TurnStatus;
 
 /// describeProjects, then startSession, from the phone's new-session screen.
 pub(super) async fn new_session(w: &World) {
+    // The desktop's yes turns its presence on at its next beat. The screen reads the presence once, so it opens after that.
+    let on = within(30, || async {
+        let listed = w.direct.get("/v1/computers").await.ok()?;
+        let computers = listed["computers"].as_array()?.clone();
+        computers
+            .iter()
+            .any(|each| each["computerId"] == w.computer.as_str() && each["enabled"] == true)
+            .then_some(())
+    })
+    .await;
+    w.found.check(
+        on.is_some(),
+        "presence: the desktop's yes turns its presence on",
+        "Gateway still lists it off after 30 s",
+    );
     let described = w
         .phone
         .op("describe", json!({"computerId": w.computer, "timeoutMs": 15_000}))
@@ -17,21 +32,23 @@ pub(super) async fn new_session(w: &World) {
     let projects_ok = described["projects"]
         .as_array()
         .is_some_and(|projects| projects.iter().any(|row| row["id"] == w.project.as_str()));
-    let answer = if projects_ok {
-        Value::Null
+    let (answer, listed) = if projects_ok {
+        (Value::Null, String::new())
     } else {
-        // What the desktop answers the phone's own request, for the record.
-        w.phone
+        // What the desktop answers the phone's own request, and the presence Gateway lists, for the record.
+        let answer = w
+            .phone
             .op(
                 "request",
                 json!({"computerId": w.computer, "request": {"kind": "describeProjects"}, "timeoutMs": 15_000}),
             )
-            .await
+            .await;
+        (answer, format!("{:?}", w.direct.get("/v1/computers").await))
     };
     w.found.check(
         projects_ok,
         "C1: describeProjects from the phone",
-        format!("{described}; the desktop answered {answer}"),
+        format!("{described}; the desktop answered {answer}; Gateway lists {listed}"),
     );
 
     let started = w

@@ -74,6 +74,8 @@ async function driver() {
 
   const fetched: Fetched[] = [];
   let core: ReturnType<typeof createCoreClient> | undefined;
+  /** A client like `core`: `computerSession` keeps one screen per client and computer, so a second screen needs one. */
+  let another: (() => ReturnType<typeof createCoreClient>) | undefined;
   let gateway = "";
   let identity: Awaited<ReturnType<typeof phoneIdentity>> | undefined;
   const watched = new Map<string, Json[]>();
@@ -118,20 +120,22 @@ async function driver() {
       ...entry,
       reply: reply && typeof reply === "object" ? Object.fromEntries(Object.entries(reply).map(([key, value]) => [key, typeof value === "object" ? (Array.isArray(value) ? `[${value.length}]` : "{…}") : value])) : (reply ?? null),
     }));
-  const session = async (computerId: string) => {
-    let held = sessions.get(computerId);
+  /** The new-session screen for `computerId`; `screen` names another one, opened anew. */
+  const session = async (computerId: string, screen?: string) => {
+    const key = screen ? `${computerId}:${screen}` : computerId;
+    let held = sessions.get(key);
     if (!held) {
       const me = await need().me();
       const id = identity ?? (await phoneIdentity(need()));
       held = await computerSession({
-        core: need(),
+        core: screen && another ? another() : need(),
         scope: { gateway: gateway.replace(/\/+$/, ""), tenantId: me.tenant.id, personId: me.user!.id },
         computerId,
         sender: { deviceId: id.deviceId, holder: id.holder },
         journal: journal(),
         links: traced(links()),
       });
-      sessions.set(computerId, held);
+      sessions.set(key, held);
       held.setActive(true);
     }
     return held;
@@ -142,7 +146,15 @@ async function driver() {
     error: state.error ?? null,
     notice: state.notice ?? null,
     pending: state.pending?.kind ?? null,
+    loaded: state.loaded,
+    problem: state.problem ?? null,
+    computers: state.computers.map((each) => ({ id: each.computerId, enabled: each.enabled, expiresAt: each.expiresAt, capabilities: each.capabilities })),
   });
+  /** The link's view of a computer, which decides whether the screen describes it at all. */
+  const linkState = (computerId: string) => {
+    const link = links();
+    return { carried: link.carried?.(computerId) ?? null, live: link.live(computerId), online: link.online(computerId), status: link.status(computerId), listed: link.listed(computerId), now: Date.now() };
+  };
 
   const ops: Record<string, (input: Json) => Promise<unknown>> = {
     async init(input) {
@@ -154,7 +166,8 @@ async function driver() {
         fetched.push({ method, path: url.pathname, status: answer.status, at: Date.now() });
         return answer;
       };
-      core = createCoreClient({ baseUrl: gateway, apiKey: String(input.apiKey), fetch: recording, client: "nexus-mobile-e2e" });
+      another = () => createCoreClient({ baseUrl: gateway, apiKey: String(input.apiKey), fetch: recording, client: "nexus-mobile-e2e" });
+      core = another();
       // Sign-in names the account Remote control's consent is kept by, as `auth.tsx` does.
       const me = await core.me();
       remoteControlConsent.setAccount(consentAccount({ gateway, tenant: me.tenant.id, user: me.user?.id }));
@@ -210,11 +223,17 @@ async function driver() {
     async fetches() {
       return fetched;
     },
+    /** Waits until the session server carries `computerId` on a live link. */
+    async carried(input) {
+      const computerId = String(input.computerId);
+      const ok = await until(Number(input.timeoutMs ?? 10_000), () => linkState(computerId).carried && linkState(computerId).live);
+      return { ok: !!ok, link: linkState(computerId) };
+    },
     /** A new-session screen for `computerId`: it describes the computer's projects by itself once active. */
     async describe(input) {
-      const held = await session(String(input.computerId));
+      const held = await session(String(input.computerId), input.screen === undefined ? undefined : String(input.screen));
       await until(Number(input.timeoutMs ?? 15_000), () => held.snapshot().projects.length > 0 || !!held.snapshot().error);
-      return { ...view(held.snapshot()), requests: traces() };
+      return { ...view(held.snapshot()), requests: traces(), link: linkState(String(input.computerId)), presenceReads: fetched.filter((entry) => entry.path === "/v1/computers").map((entry) => entry.at) };
     },
     /** Starts a session from the new-session screen; waits until its history opens, or `timeoutMs`. */
     async start(input) {

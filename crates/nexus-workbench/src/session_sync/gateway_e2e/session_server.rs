@@ -38,8 +38,9 @@ async fn session_server_contract_holds_from_the_phone_to_the_desktop() {
         return;
     };
     let mut w = world::World::open(setup).await;
+    consent::phone_enables(&w).await;
     consent::desktop_serves(&w).await;
-    consent::phone_follows(&w).await;
+    consent::phone_lists(&w).await;
     requests::new_session(&w).await;
     requests::commands(&w).await;
     offline::computer_away(&w).await;
