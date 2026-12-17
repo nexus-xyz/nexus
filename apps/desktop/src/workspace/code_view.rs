@@ -153,6 +153,13 @@ impl Workspace {
     }
 
     /// The open session's clock starts with a send that draws in its transcript, as the now line's.
+    /// What the now line says while a message is on its way: the step the workbench said it waits on, until the log
+    /// shows it.
+    fn sending_words(&self, view: &CodeView) -> String {
+        let unlogged = !self.cloud_ui.outgoing.unseen(&view.id, &view.blocks).is_empty();
+        pending_sends::words(self.cloud_ui.outgoing.step_of(&view.id).filter(|_| unlogged))
+    }
+
     pub(super) fn start_send_clock(&mut self) {
         let shows = matches!(&self.view, View::Code(view)
             if pending_sends::in_transcript(self.cloud_delivering(&view.id), self.code_running()));
@@ -2538,7 +2545,7 @@ impl Workspace {
             .or_else(|| {
                 setup_running(&view.blocks).map(|command| ("Running the setup script".to_string(), Some(command)))
             })
-            .or_else(|| sending.then(|| (pending_sends::SENDING.to_string(), None)));
+            .or_else(|| sending.then(|| (self.sending_words(view), None)));
         let (now, verb, target) = now_line(start, waiting, now_doing(&view.blocks), thought_summary(&view.blocks));
         let line = working_line(
             now,

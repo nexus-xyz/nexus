@@ -353,6 +353,11 @@ impl Workspace {
                     self.cloud_ui.sent(&id);
                     self.cloud_ui.outgoing.answered(&id);
                 }
+                // The now line names what the message waits on (`pending_sends.rs`).
+                CodeEvent::SendStep(step) => {
+                    self.cloud_ui.outgoing.step(&step.thread_id, step.step);
+                    cx.notify();
+                }
                 CodeEvent::TurnEnded(id) => self.update_followed_share(&id, cx),
                 CodeEvent::AppAction(notice) => self.show_app_action(notice, cx),
                 // The draft view takes the session's id in place; with it closed, the session only joins the list.

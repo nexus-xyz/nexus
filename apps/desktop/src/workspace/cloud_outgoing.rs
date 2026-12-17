@@ -11,12 +11,16 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use nexus_workbench::send_step::Step;
+
 use crate::code::Block;
 
 /// The messages on their way, by session, oldest first.
 #[derive(Default)]
 pub(super) struct Outgoing {
     by_session: HashMap<String, VecDeque<Message>>,
+    /// What the oldest message to each session waits on, as the workbench last told it (`wb:send_step`).
+    steps: HashMap<String, Step>,
 }
 
 struct Message {
@@ -54,6 +58,7 @@ impl Outgoing {
 
     /// The machine answered the oldest message to `session`: it took it, or refused it.
     pub(super) fn answered(&mut self, session: &str) {
+        self.steps.remove(session);
         if let Some(waiting) = self.by_session.get_mut(session) {
             waiting.pop_front();
             if waiting.is_empty() {
@@ -65,6 +70,20 @@ impl Outgoing {
     /// `session` is gone: nothing is on its way to it.
     pub(super) fn forget(&mut self, session: &str) {
         self.by_session.remove(session);
+        self.steps.remove(session);
+    }
+
+    /// The oldest message to `session` waits on `step`. Sends go out in order, so the step is that message's. A
+    /// step for a session with nothing on its way (another window's send) is dropped.
+    pub(super) fn step(&mut self, session: &str, step: Step) {
+        if self.by_session.contains_key(session) {
+            self.steps.insert(session.to_string(), step);
+        }
+    }
+
+    /// What the oldest message to `session` waits on, if the workbench said.
+    pub(super) fn step_of(&self, session: &str) -> Option<&Step> {
+        self.steps.get(session)
     }
 
     /// The messages still on their way to `session`, oldest first.
@@ -112,6 +131,23 @@ mod tests {
         // An answer for a session with nothing waiting changes nothing.
         outgoing.answered("s1");
         assert_eq!(outgoing.waiting("s2").collect::<Vec<_>>(), ["elsewhere"]);
+    }
+
+    #[test]
+    fn a_step_lasts_until_its_message_is_answered() {
+        let mut outgoing = Outgoing::default();
+        outgoing.step("s1", Step::Stopping);
+        assert_eq!(outgoing.step_of("s1"), None, "nothing of this window's is on its way");
+        outgoing.sent("s1", "first".into(), None);
+        outgoing.sent("s1", "second".into(), None);
+        outgoing.step("s1", Step::Stopping);
+        assert_eq!(outgoing.step_of("s1"), Some(&Step::Stopping));
+        outgoing.answered("s1");
+        assert_eq!(
+            outgoing.step_of("s1"),
+            None,
+            "the next message has not waited on anything yet"
+        );
     }
 
     fn user(seq: i64, text: &str) -> Block {
