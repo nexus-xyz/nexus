@@ -137,7 +137,10 @@ impl Workbench {
                 return;
             }
             let sent = this
-                .continue_by_nexus(&id, ByNexus::Notice(crate::event::WbEvent::notice(RETRY_NOTICE)))
+                .continue_by_nexus(
+                    &id,
+                    ByNexus::Notice(Box::new(crate::event::WbEvent::notice(RETRY_NOTICE))),
+                )
                 .await;
             if let Err(error) = sent {
                 eprintln!("nexus-workbench: {id}: the turn could not run again: {error}");

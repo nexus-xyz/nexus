@@ -98,7 +98,9 @@ impl Workbench {
     async fn wake_restarted(&self, thread: &str, text: String) {
         let said = format!("{text}\n{REPORT_IT}");
         let context = crate::SendContext {
-            by_nexus: Some(crate::ByNexus::Notice(crate::event::WbEvent::notice(text.clone()))),
+            by_nexus: Some(crate::ByNexus::Notice(Box::new(crate::event::WbEvent::notice(
+                text.clone(),
+            )))),
             ..crate::SendContext::default()
         };
         let sent = self.send_with(thread, &said, vec![], None, false, context).await;

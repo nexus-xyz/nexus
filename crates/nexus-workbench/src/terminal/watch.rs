@@ -638,7 +638,7 @@ impl Workbench {
             let notice = format_notice(&exit);
             let row = NoticeKind::Watch(exit.notice(true)).notice(notice.clone());
             let context = crate::SendContext {
-                by_nexus: Some(crate::ByNexus::Notice(row)),
+                by_nexus: Some(crate::ByNexus::Notice(Box::new(row))),
                 ..crate::SendContext::default()
             };
             if let Err(error) = this

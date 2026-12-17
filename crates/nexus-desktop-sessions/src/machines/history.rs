@@ -311,7 +311,10 @@ mod tests {
         };
         assert_eq!(
             events_of(&page),
-            vec![(2, 20, notice("two")), (3, 30, notice(OMITTED))],
+            vec![
+                (2, 20, notice("two")),
+                (3, 30, nexus_workbench::event::NoticeKind::Omitted.notice(OMITTED))
+            ],
             "the unknown kind is left out, as a pushed one would be"
         );
     }

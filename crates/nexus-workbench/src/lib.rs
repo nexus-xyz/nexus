@@ -261,7 +261,7 @@ pub(crate) struct SendContext<'a> {
 /// The row that stands for a turn Nexus starts by itself ([`SendContext::by_nexus`]).
 pub(crate) enum ByNexus {
     /// Log this `Notice` row in the message's place.
-    Notice(WbEvent),
+    Notice(Box<WbEvent>),
     /// The notice logged at this seq already says why: the turn goes in under it. A resume logs it before it waits
     /// to send, so a second resume sees it at once (`resume_after_update`).
     Logged(i64),
@@ -5306,7 +5306,7 @@ impl Workbench {
             .transpose()?;
         let user_seq = match by_nexus {
             Some(ByNexus::Logged(seq)) => seq,
-            Some(ByNexus::Notice(row)) => self.append(thread_id, row)?.seq,
+            Some(ByNexus::Notice(row)) => self.append(thread_id, *row)?.seq,
             None => match &mut inbox_delivery {
                 Some(admission) => admission.log(user)?.seq,
                 None => self.append(thread_id, user)?.seq,
