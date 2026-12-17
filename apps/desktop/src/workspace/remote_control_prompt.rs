@@ -1,23 +1,18 @@
 //! "Enable Remote control on this computer?" (`nexus_workbench::device_link::consent`), asked by the app itself: after
-//! a sign-in, or at the next start, while the session server switch is on and the person has not answered on this
-//! computer. "Not now" keeps no answer and does not ask again in this run. Settings › Devices still asks and changes
-//! the answer later.
+//! a sign-in, or at the next start, while the person has not answered on this computer. "Not now" keeps no answer and
+//! does not ask again in this run. Settings › Devices still asks and changes the answer later.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_workbench::device_link::consent;
+use nexus_workbench::device_link::consent::{self, ASK, TITLE};
 use nexus_workbench::session_sync::control::Settings;
 
 use super::Workspace;
 use crate::pages::ui;
 
-const TITLE: &str = "Enable Remote control on this computer?";
-const ASK: &str = "Your phone and your other signed-in devices will see this computer's sessions with their full \
-                   history, and can steer them. Nexus Gateway keeps the history for you. You can turn Remote control off \
-                   at any time in Settings › Devices.";
 const SIGN_IN_AGAIN: &str = "To turn it on, sign in again first. Nexus asks for a sign-in within the last 18 hours.";
 
 /// "Not now" in this run: the app does not ask by itself again until it starts again.
@@ -221,7 +216,7 @@ impl Render for RemoteControlPrompt {
 mod tests {
     use super::{Settings, shows};
 
-    fn settings(session_server: bool, consent: Option<bool>) -> Settings {
+    fn settings(consent: Option<bool>) -> Settings {
         Settings {
             available: true,
             enabled: false,
@@ -230,22 +225,20 @@ mod tests {
             pairing: None,
             controllers: Vec::new(),
             link: None,
-            session_server,
             consent,
         }
     }
 
     #[test]
     fn the_app_asks_once_while_there_is_no_answer_and_never_once_there_is_one() {
-        let open = settings(true, None);
+        let open = settings(None);
         assert!(shows(&open, false), "no answer here: the app asks");
         assert!(!shows(&open, true), "after Not now: not again in this run");
-        assert!(!shows(&settings(true, Some(false)), false), "answered no");
-        assert!(!shows(&settings(true, Some(true)), false), "answered yes");
-        assert!(!shows(&settings(false, None), false), "switch off");
+        assert!(!shows(&settings(Some(false)), false), "answered no");
+        assert!(!shows(&settings(Some(true)), false), "answered yes");
         let unavailable = Settings {
             available: false,
-            ..settings(true, None)
+            ..settings(None)
         };
         assert!(!shows(&unavailable, false), "Remote control cannot run here");
     }

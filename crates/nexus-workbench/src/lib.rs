@@ -644,9 +644,6 @@ pub struct Config {
     /// presence heartbeat, the per-thread leases and the live command stream. On by default for one release, so phones
     /// that speak only the mailbox keep working; `NEXUS_LEGACY_MAILBOX=0` turns it off ([`device_link::legacy_mailbox`]).
     pub legacy_mailbox: bool,
-    /// Gateway holds remote control sessions ([`device_link::session_server`]): the link host opens Gateway's `serve`
-    /// socket once the person agreed on this computer. Off by default; `NEXUS_SESSION_SERVER=on` turns it on.
-    pub session_server: bool,
     /// A turn that a host restart cut resumes once, by itself, at the next start ([`restart_resume`]). Off by default:
     /// a standalone host (a cloud machine) turns it on.
     pub resume_cut_turns: bool,
@@ -686,7 +683,6 @@ impl Default for Config {
             transcripts: None,
             control_records: Vec::new(),
             legacy_mailbox: device_link::legacy_mailbox(&|name| std::env::var(name).ok()),
-            session_server: device_link::session_server(&|name| std::env::var(name).ok()),
             resume_cut_turns: false,
         }
     }

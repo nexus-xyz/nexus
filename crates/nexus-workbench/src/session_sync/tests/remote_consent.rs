@@ -1,14 +1,9 @@
 //! "Enable Remote control on this computer?": only the person's answer here sets it.
 use super::*;
 
-fn session_server(f: &Fixture, on: bool) {
-    f.wb.inner.config.lock().expect("config").session_server = on;
-}
-
 #[tokio::test]
 async fn only_the_persons_answer_here_sets_the_consent() {
     let f = Fixture::new();
-    session_server(&f, true);
     f.backend.controls.store(true, Ordering::SeqCst);
     f.backend.gateway_trust.store(true, Ordering::SeqCst);
     let identity = f.backend.identity.clone();
@@ -45,11 +40,4 @@ async fn only_the_persons_answer_here_sets_the_consent() {
     f.wb.set_code_control(false).expect("off");
     assert!(!f.wb.serves_sessions(backend.as_ref()));
     assert_eq!(f.wb.code_control().expect("settings").consent, Some(true));
-
-    // With the session server switch off, nothing asks and nothing serves.
-    f.wb.set_code_control(true).expect("on");
-    session_server(&f, false);
-    assert!(!f.wb.serves_sessions(backend.as_ref()));
-    assert!(f.wb.answer_remote_control(true, Some(now)).is_err());
-    assert_eq!(f.wb.code_control().expect("settings").consent, None, "not shown");
 }

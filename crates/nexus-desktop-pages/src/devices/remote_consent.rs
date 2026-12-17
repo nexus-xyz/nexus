@@ -1,6 +1,6 @@
-//! "Enable Remote control on this computer?" (`nexus_workbench::device_link::consent`): asked once per account here
-//! while the session server switch is on. A yes needs a sign-in within the last 18 hours, so a stale one first asks
-//! the person to sign in again. The answer stays on this computer.
+//! "Enable Remote control on this computer?" (`nexus_workbench::device_link::consent`): asked once per account here.
+//! Nothing goes to Gateway's session server before a yes. A yes needs a sign-in within the last 18 hours, so a stale
+//! one first asks the person to sign in again. The answer stays on this computer.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
@@ -11,10 +11,7 @@ use nexus_workbench::session_sync::control::Settings;
 
 use super::{DevicesPage, Load, palette, ui};
 
-const TITLE: &str = "Enable Remote control on this computer?";
-const ASK: &str = "Your phone and your other signed-in devices will see this computer's sessions with their full \
-                   history, and can steer them. Nexus Gateway keeps the history for you. You can turn Remote control \
-                   off at any time.";
+use consent::{ASK, TITLE};
 const SIGN_IN_AGAIN: &str = "To turn it on, sign in again first. Nexus asks for a sign-in within the last 18 hours.";
 
 /// What the page shows for the question.
@@ -36,11 +33,11 @@ pub(super) struct Prompt {
     pub error: Option<String>,
 }
 
-/// Whether the question shows: the switch is on, Remote control is available, and the person has not said yes here.
-/// It shows by itself until the first answer; after a no, only when the person turns the switch on (`reopened`).
+/// Whether the question shows: Remote control is available, and the person has not said yes here. It shows by itself
+/// until the first answer; after a no, only when the person turns the switch on (`reopened`).
 pub(super) fn ask(settings: &Settings, reopened: bool, fresh: bool) -> Ask {
     let open = settings.consent.is_none() || reopened;
-    if !settings.session_server || !settings.available || settings.consent == Some(true) || !open {
+    if !settings.available || settings.consent == Some(true) || !open {
         Ask::Hidden
     } else if fresh {
         Ask::Question
@@ -51,7 +48,7 @@ pub(super) fn ask(settings: &Settings, reopened: bool, fresh: bool) -> Ask {
 
 /// Whether turning the switch on must go through the question first.
 pub(super) fn switch_asks(settings: &Settings, enabling: bool) -> bool {
-    enabling && settings.session_server && settings.consent != Some(true)
+    enabling && settings.consent != Some(true)
 }
 
 impl DevicesPage {
@@ -143,7 +140,7 @@ impl DevicesPage {
 mod tests {
     use super::{Ask, Settings, ask, switch_asks};
 
-    fn settings(session_server: bool, available: bool, consent: Option<bool>) -> Settings {
+    fn settings(available: bool, consent: Option<bool>) -> Settings {
         Settings {
             available,
             enabled: false,
@@ -152,54 +149,29 @@ mod tests {
             pairing: None,
             controllers: Vec::new(),
             link: None,
-            session_server,
             consent,
         }
     }
 
     #[test]
     fn the_question_shows_once_until_the_person_turns_the_switch_on_again() {
+        assert_eq!(ask(&settings(false, None), false, true), Ask::Hidden, "unavailable");
+        assert_eq!(ask(&settings(true, None), false, true), Ask::Question);
+        assert_eq!(ask(&settings(true, None), false, false), Ask::SignInAgain);
+        assert_eq!(ask(&settings(true, Some(false)), false, true), Ask::Hidden, "said no");
         assert_eq!(
-            ask(&settings(false, true, None), false, true),
-            Ask::Hidden,
-            "switch off"
-        );
-        assert_eq!(
-            ask(&settings(true, false, None), false, true),
-            Ask::Hidden,
-            "unavailable"
-        );
-        assert_eq!(ask(&settings(true, true, None), false, true), Ask::Question);
-        assert_eq!(ask(&settings(true, true, None), false, false), Ask::SignInAgain);
-        assert_eq!(
-            ask(&settings(true, true, Some(false)), false, true),
-            Ask::Hidden,
-            "said no"
-        );
-        assert_eq!(
-            ask(&settings(true, true, Some(false)), true, true),
+            ask(&settings(true, Some(false)), true, true),
             Ask::Question,
             "switch on after a no"
         );
-        assert_eq!(
-            ask(&settings(true, true, Some(true)), true, true),
-            Ask::Hidden,
-            "said yes"
-        );
+        assert_eq!(ask(&settings(true, Some(true)), true, true), Ask::Hidden, "said yes");
     }
 
     #[test]
     fn turning_the_switch_on_asks_until_the_person_said_yes() {
-        assert!(switch_asks(&settings(true, true, None), true));
-        assert!(switch_asks(&settings(true, true, Some(false)), true));
-        assert!(!switch_asks(&settings(true, true, Some(true)), true));
-        assert!(
-            !switch_asks(&settings(true, true, None), false),
-            "turning it off never asks"
-        );
-        assert!(
-            !switch_asks(&settings(false, true, None), true),
-            "switch off: today's switch"
-        );
+        assert!(switch_asks(&settings(true, None), true));
+        assert!(switch_asks(&settings(true, Some(false)), true));
+        assert!(!switch_asks(&settings(true, Some(true)), true));
+        assert!(!switch_asks(&settings(true, None), false), "turning it off never asks");
     }
 }
