@@ -214,6 +214,7 @@ impl Workspace {
         self.cancel_live_chats(cx);
         self.chat_share = None;
         self.forget_org_pays(cx);
+        self.forget_owner_cloud(cx);
         // Auto's preview and its pending answer were the old sign-in's.
         self.auto_route = Default::default();
         self.free_start_max = None;
@@ -320,6 +321,8 @@ impl Workspace {
             .unwrap_or_default();
         self.reset_chat(cx);
         let page = cx.new(|cx| crate::pages::bots::BotPage::new(bots, id.to_string(), org_name, cx));
+        let links = super::bot_pay::links(cx.entity().downgrade());
+        page.update(cx, |page, cx| page.set_pay_links(links, cx));
         self.set_view(View::Bot(page), cx);
         cx.notify();
     }

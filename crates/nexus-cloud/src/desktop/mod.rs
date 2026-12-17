@@ -31,9 +31,10 @@
 //!   browser in `mcp.json`, [`AGENT_INSTRUCTIONS`] in `~/.claude/CLAUDE.md` and Codex's `~/.codex/AGENTS.md`, git's
 //!   name and email from this computer, and the GitHub token for `gh` and git. A token changed in Settings reaches the
 //!   machine on the next connect; setting or clearing it reconnects the connected machines at once.
-//! - **Codex runs through Nexus**. No ChatGPT sign-in goes to a machine: OpenAI permits a ChatGPT plan on
-//!   a hosted machine only through its Sign in with ChatGPT partner program. The machine's host starts Codex on Team
-//!   API with its own Nexus key, and refuses Codex on a plan. [`agent_env`] is where that program's token would join.
+//! - **Codex signs in on the machine**. This computer's ChatGPT sign-in never goes to a machine: its refresh token
+//!   rotates, so a copy would sign this computer out. A Codex session on the plan runs `codex login --device-auth` on
+//!   its new machine over SSH ([`Cloud::codex_sign_in`], `cloud:codex`), and the person enters the code. The machine
+//!   keeps that sign-in while it sleeps. On Team API, the host starts Codex with its own Nexus key.
 //! - **Sleep is Gateway's.** The machine's host tells Gateway what its sessions do every minute, and Gateway decides
 //!   when the machine sleeps. Archiving a cloud session deletes its machine ([`Cloud::delete`]).
 //! - **GitHub, repos, ports, previews** over SSH to the machine (the target the last connect reached).
@@ -53,6 +54,7 @@
 //! fake boat server) and a local sshd (desktop-gpui's src/cloud/tests.rs).
 
 mod bot_plan;
+pub mod codex_sign_in;
 pub mod files;
 pub mod gateway;
 pub mod history;
@@ -60,6 +62,8 @@ mod plan_accounts;
 mod repos;
 pub mod sessions;
 
+pub use bot_plan::BotAccounts;
+pub use plan_accounts::MAIN as MAIN_ACCOUNT;
 pub use repos::RepositoryList;
 
 use std::collections::{HashMap, HashSet};
@@ -722,8 +726,7 @@ pub fn playwright_config() -> String {
 
 /// The machine's `agent.env` from the plan sign-ins kept on this device, or None with none. One line per agent plan,
 /// named by the agent's plan credential (nexus-host's `agent_files::plan_credential` reads the same names).
-/// Only Claude's today: a ChatGPT plan never goes to a cloud machine until Nexus can use Sign in with ChatGPT, and then
-/// its token is one more line here.
+/// Only Claude's: a ChatGPT plan signs in on the machine itself ([`Cloud::codex_sign_in`]).
 pub fn agent_env(claude: Option<String>) -> Option<String> {
     let lines: String = [(SessionAgent::Claude, claude)]
         .into_iter()
@@ -1431,6 +1434,15 @@ impl Cloud {
         self.inner.ssh_target(owner, id, &live).await
     }
 
+    /// [`Cloud::awake_as`] for what a screen reads by itself as it shows: a sleeping machine answers [`ASLEEP`] and
+    /// stays so. One on its way is waited for.
+    async fn read_as(&self, owner: Owner, id: &str) -> Result<Target, String> {
+        if self.inner.asleep(id) {
+            return Err(ASLEEP.into());
+        }
+        self.awake_as(owner, id).await
+    }
+
     /// The machine awake and its relay connected, waking it first when it sleeps.
     async fn connected_as(&self, owner: Owner, id: &str) -> Result<Arc<Live>, String> {
         let inner = &self.inner;
@@ -1661,10 +1673,10 @@ impl Cloud {
         Ok(())
     }
 
-    /// The ports something listens on, on the machine.
+    /// The ports something listens on, on the machine. A sleeping one stays asleep ([`ASLEEP`]).
     pub async fn ports(&self, id: &str) -> Result<Vec<CloudPort>, String> {
         let owner = self.inner.owner()?;
-        let target = self.awake_as(owner, id).await?;
+        let target = self.read_as(owner, id).await?;
         let output = target.run(PORTS, &[], None, Duration::from_secs(30)).await?;
         self.inner.still(owner)?;
         let host_port = output
@@ -1679,13 +1691,14 @@ impl Cloud {
     }
 
     /// Forwards `port` on the machine to a free port here (`ssh -N -L`), kept while the machine is awake, and returns
-    /// its address for the preview tab.
+    /// its address for the preview tab. A Browser tab asks for it as it shows, so a sleeping machine stays asleep
+    /// ([`ASLEEP`]): nothing listens on its ports.
     pub async fn preview(&self, id: &str, port: u16) -> Result<String, String> {
         if port == 0 {
             return Err("Port 0 cannot be previewed.".into());
         }
         let owner = self.inner.owner()?;
-        let target = self.awake_as(owner, id).await?;
+        let target = self.read_as(owner, id).await?;
         let live = self.inner.live_get(id).ok_or_else(|| CHANGED.to_string())?;
         if let Some(local) = live.forwards.live(port) {
             return Ok(format!("http://127.0.0.1:{local}"));
@@ -2255,7 +2268,10 @@ impl Inner {
                 sleeping_since: machine.sleeping_since.filter(|_| state == CloudState::Sleeping),
                 created_at: machine.created_at.unwrap_or_else(now_ms),
                 claude_accounts: Vec::new(),
-                claude_primary: self.bot_runs.take_account(&machine.id),
+                claude_primary: self.bot_runs.take_account(&machine.id).or_else(|| {
+                    let session = machine.session_id.as_deref()?;
+                    self.bot_runs.take_account(session)
+                }),
             }),
         };
         let mut saved = None;

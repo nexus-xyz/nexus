@@ -85,8 +85,8 @@ pub fn queue_line(queued_until: Option<i64>, now: i64) -> String {
     }
 }
 
-/// Whether the machine is asleep or going to sleep. Opening one of its sessions does not wake it; typing in its
-/// composer or sending a message does (`workspace/cloud_view.rs`).
+/// Whether the machine is asleep or going to sleep. Opening one of its sessions or their tabs, or typing in the
+/// composer, does not wake it. Sending a message or Wake does (`workspace/cloud_asleep.rs`).
 pub fn is_asleep(info: &CloudInfo) -> bool {
     matches!(info.state, CloudState::Sleeping | CloudState::Stopping)
 }
@@ -201,13 +201,15 @@ pub const SENDS_WHEN_READY: &str = "Sends when the machine is ready";
 const TOKEN_DAYS: i64 = 365;
 const TOKEN_WARN_DAYS: i64 = 335;
 
+/// The days a cloud approval saved at `saved_at` has left (0 or less once ended), from its last month on; None before.
+pub fn approval_days_left(saved_at: i64, now: i64) -> Option<i64> {
+    let age = (now - saved_at).div_euclid(DAY);
+    (age >= TOKEN_WARN_DAYS).then_some(TOKEN_DAYS - age)
+}
+
 /// When the saved Claude token needs replacing: None while it is fine.
 pub fn token_warning(saved_at: Option<i64>, now: i64) -> Option<String> {
-    let age = (now - saved_at?).div_euclid(DAY);
-    if age < TOKEN_WARN_DAYS {
-        return None;
-    }
-    let left = TOKEN_DAYS - age;
+    let left = approval_days_left(saved_at?, now)?;
     Some(if left > 0 {
         format!(
             "Expires in {left} day{}, make a new one.",

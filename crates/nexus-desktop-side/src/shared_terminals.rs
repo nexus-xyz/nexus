@@ -8,8 +8,10 @@ mod countdown_rim;
 mod dispatch;
 mod finished;
 mod inline;
+mod input;
 mod list;
 mod now;
+mod opening;
 mod pane;
 #[cfg(test)]
 mod pane_tests;
@@ -222,6 +224,13 @@ pub struct SharedTerminals {
     editing: Option<(String, Entity<TextareaState>)>,
     focus_output: Option<String>,
     pending_input: Rc<std::cell::RefCell<Vec<crate::code_run::Answer<Value>>>>,
+    /// What the person typed into each command and has not reached it yet (`input.rs`).
+    inputs: std::cell::RefCell<HashMap<String, input::SharedQueue>>,
+    /// A server's pane: what was typed, for the task that reads its echo.
+    echo: Option<futures::channel::mpsc::UnboundedSender<String>>,
+    _echo: Option<Task<()>>,
+    /// The row of a server's shell that has not started yet (`opening.rs`).
+    opening: Option<Entry>,
     runner: Rc<CodeRunner>,
     /// Where the pane's actions go: the runner's own workbench, or a server's host.
     dispatch: Dispatch,
@@ -313,7 +322,9 @@ impl SharedTerminals {
         cx: &mut Context<Self>,
     ) -> Self {
         let dispatch = dispatch::server(machines, machine);
-        Self::new_dispatched(runner, dispatch, thread, guard, window, cx)
+        let mut view = Self::new_dispatched(runner, dispatch, thread, guard, window, cx);
+        view.follow_echo(cx);
+        view
     }
 
     fn new_dispatched(
@@ -357,6 +368,10 @@ impl SharedTerminals {
             editing: None,
             focus_output: None,
             pending_input: Rc::default(),
+            inputs: Default::default(),
+            echo: None,
+            _echo: None,
+            opening: None,
             runner,
             dispatch,
             thread,
@@ -554,6 +569,7 @@ impl SharedTerminals {
                                                 && e.status != "declined"))
                                 })
                                 .collect();
+                            let entries = this.with_opening(entries);
                             let failed = this.list_error.take();
                             if failed.is_some() && this.error == failed {
                                 this.error = None;
@@ -621,6 +637,7 @@ impl SharedTerminals {
                                 this.inline_expanded.retain(|id| ids.contains_key(id.as_str()));
                                 this.outputs
                                     .retain(|id, _| ids.get(id.as_str()).is_some_and(|private| !private));
+                                this.inputs.borrow_mut().retain(|id, _| ids.contains_key(id.as_str()));
                             }
                             if !this.read_only && !this.entries.iter().any(|e| Some(&e.id) == this.selected.as_ref()) {
                                 this.selected = this
@@ -656,6 +673,7 @@ impl SharedTerminals {
                         .iter()
                         .filter(|e| {
                             e.attached()
+                                && !this.is_opening(&e.id)
                                 && !e.private
                                 && !matches!(e.status.as_str(), "awaitingUser" | "declined")
                                 && (e.status == "running" || !this.collapsed.contains(&e.id))
@@ -666,6 +684,7 @@ impl SharedTerminals {
                             let writable = entry.accepts_input(this.read_only);
                             (
                                 id.clone(),
+                                cursor,
                                 writable,
                                 this.terminal(
                                     this.thread.clone(),
@@ -678,7 +697,7 @@ impl SharedTerminals {
                 }) else {
                     break;
                 };
-                for (id, writable, read) in reads {
+                for (id, after, writable, read) in reads {
                     let result = read.await.unwrap_or_else(|_| Err("The session runner stopped.".into()));
                     let _ = this.update(cx, |this, cx| {
                         if !this.is_current() {
@@ -689,18 +708,12 @@ impl SharedTerminals {
                                 // The output view redraws itself when it takes bytes; the pane redraws only when the
                                 // row gains its output.
                                 if !this.outputs.contains_key(&id) {
-                                    let send = this.output_sender(id.clone());
+                                    let send = this.output_sender(id.clone(), cx);
                                     let view = cx.new(|cx| Terminal::attached(send, cx));
                                     this.outputs.insert(id.clone(), Output { view, cursor: 0 });
                                     cx.notify();
                                 }
-                                let output = this.outputs.get_mut(&id).unwrap();
-                                let applied = output
-                                    .view
-                                    .update(cx, |view, cx| view.feed(&read.bytes, writable, read.truncated, cx));
-                                if applied {
-                                    output.cursor = read.next;
-                                }
+                                this.apply_read(&id, after, &read, writable, cx);
                             }
                             Err(error) => {
                                 this.error = Some(error);
@@ -766,6 +779,7 @@ impl SharedTerminals {
     }
     pub fn open_shell(&mut self, cx: &mut Context<Self>) {
         self.tab = Tab::Active;
+        self.show_opening(cx);
         self.perform(
             "stage_shell",
             json!({"request_id":uuid::Uuid::new_v4().to_string()}),

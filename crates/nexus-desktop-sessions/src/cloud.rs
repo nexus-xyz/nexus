@@ -10,6 +10,7 @@
 //! The cloud machines run only while this build owns the store ([`start`]): they write
 //! settings.json. While the Nexus app runs, it runs them, and they are listed here as it saved them.
 
+pub mod codex_sign_in;
 mod first_message;
 pub mod project_start;
 pub mod setup_line;
@@ -187,6 +188,8 @@ pub struct CloudStart {
     /// (`workspace/cloud_memory.rs`). None: no note goes, as while shared memory or the project's Memory is off, and an
     /// empty copy clears what an earlier attempt left on the machine.
     pub memory: Option<nexus_agent_memory::CloudNotes>,
+    /// The saved Claude account its machine runs on; None: the one every machine gets.
+    pub account: Option<String>,
 }
 
 impl CloudStart {

@@ -39,10 +39,22 @@ struct ClaimedRun {
     bot_id: String,
 }
 
+/// The Claude accounts a bot can run on, for its who-pays strip.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BotAccounts {
+    /// Whether the account every machine gets is saved (id `""`).
+    pub main: bool,
+    /// The other saved accounts: id and the person's label.
+    pub extra: Vec<(String, String)>,
+    /// The account the bot runs on from its next run: `""` is the main one.
+    pub picked: String,
+}
+
 /// What the claims keep while the app is open.
 #[derive(Default)]
 pub(super) struct BotRuns {
-    /// The account of each machine a claim started, until the machine is saved here.
+    /// The account of each machine a claim or a session's start made, until the machine is saved here. A start whose
+    /// machine Gateway did not name yet keeps it by the session's id.
     accounts: Mutex<HashMap<String, String>>,
     /// Until when each account has no allowance left (unix ms), as the app last read it.
     used_up: Mutex<HashMap<String, i64>>,
@@ -51,6 +63,13 @@ pub(super) struct BotRuns {
 }
 
 impl BotRuns {
+    /// Keeps the account a start picked, by the id of its machine or of its session, until the machine is saved here.
+    pub(super) fn keep_account(&self, id: &str, account: &str) {
+        if let Ok(mut accounts) = self.accounts.lock() {
+            accounts.insert(id.to_string(), account.to_string());
+        }
+    }
+
     pub(super) fn take_account(&self, machine: &str) -> Option<String> {
         self.accounts.lock().ok()?.remove(machine)
     }
@@ -85,6 +104,22 @@ impl Cloud {
         owner
             .and_then(|owner| self.inner.bot_account(owner, bot))
             .unwrap_or_default()
+    }
+
+    /// The Claude accounts bot `bot` can run on, and the one it runs on from its next run. No secret leaves.
+    pub fn bot_accounts(&self, bot: &str) -> BotAccounts {
+        let Some(owner) = self.inner.owner().ok() else {
+            return BotAccounts::default();
+        };
+        let Ok(secrets) = self.inner.secrets(owner) else {
+            return BotAccounts::default();
+        };
+        let extra = self.inner.claude_accounts(&secrets.account);
+        BotAccounts {
+            main: secrets.claude.is_some(),
+            extra: extra.into_iter().map(|account| (account.id, account.label)).collect(),
+            picked: self.inner.bot_account(owner, bot).unwrap_or_default(),
+        }
     }
 
     /// Bot `bot` runs on account `account` from its next run.
