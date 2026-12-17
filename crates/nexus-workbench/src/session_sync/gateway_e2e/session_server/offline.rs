@@ -58,6 +58,13 @@ pub(super) async fn new_then_deleted_session(w: &World) {
     let doomed_id = within(15, || async { desktop.sync_id(&doomed) })
         .await
         .expect("a sync id");
+    // A screen opened on the new id before the computer's first upload: Gateway does not hold the session yet.
+    w.phone
+        .op(
+            "watch",
+            json!({"computerId": w.computer, "sessionId": doomed_id, "as": "early"}),
+        )
+        .await;
     let shown = w
         .phone
         .op("listed", json!({"sessionId": doomed_id, "timeoutMs": 15_000}))
@@ -82,6 +89,18 @@ pub(super) async fn new_then_deleted_session(w: &World) {
         seen["events"].to_string().contains("Doomed slow"),
         "new session: the phone watching it mid-turn gets its events",
         &seen,
+    );
+    let early = w
+        .phone
+        .op(
+            "events",
+            json!({"sessionId": doomed_id, "as": "early", "field": "text", "value": "Doomed slow", "timeoutMs": 15_000}),
+        )
+        .await;
+    w.found.check(
+        early["events"].to_string().contains("Doomed slow"),
+        "new session: a watch opened before its first upload gets its events once it uploads",
+        &early,
     );
     let ended = within(45, || async {
         let events = desktop.wb.events(&doomed, 0).ok()?;

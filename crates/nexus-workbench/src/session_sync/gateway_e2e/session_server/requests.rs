@@ -56,6 +56,23 @@ pub(super) async fn new_session(w: &World) {
         "H1: a served start opens its session",
         &started,
     );
+    // The driver watched the new id as soon as the computer answered, before its first upload.
+    let opened = match started["created"]["threadId"].as_str() {
+        Some(id) => {
+            w.phone
+                .op(
+                    "events",
+                    json!({"sessionId": id, "as": "created", "field": "text", "value": "Phone-created first prompt", "timeoutMs": 20_000}),
+                )
+                .await
+        }
+        None => Value::Null,
+    };
+    w.found.check(
+        opened["events"].to_string().contains("Phone-created first prompt"),
+        "startSession: the new session's screen, watched before its first upload, gets its events",
+        &opened,
+    );
     let wb = &w.desktop().wb;
     let ran = within(30, || async {
         wb.threads().ok()?.iter().find_map(|thread| {

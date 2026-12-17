@@ -192,17 +192,23 @@ async function driver() {
       held.selectProject(String(input.projectId));
       held.setDraft(String(input.text));
       await held.start();
-      await until(Number(input.timeoutMs ?? 20_000), () => held.snapshot().created?.ready || held.snapshot().created?.stalled || !!held.snapshot().error);
+      const timeout = Number(input.timeoutMs ?? 20_000);
+      // The session screen opens on the new id at once, before the computer's first upload: watched as `created`.
+      if (await until(timeout, () => !!held.snapshot().created || !!held.snapshot().error)) {
+        const created = held.snapshot().created;
+        if (created) await ops.watch({ computerId: input.computerId, sessionId: created.threadId, as: "created" });
+      }
+      await until(timeout, () => held.snapshot().created?.ready || held.snapshot().created?.stalled || !!held.snapshot().error);
       const sealedReads = fetched.filter((entry) => entry.at >= since && entry.method === "GET" && entry.path.startsWith("/v1/threads/"));
       return { ...view(held.snapshot()), sealedReads, ms: Date.now() - since };
     },
-    /** Follows a session's events over the socket, as the session screen does. */
+    /** Follows a session's events over the socket, as the session screen does; `as` names a second watch of it. */
     async watch(input) {
-      const key = String(input.sessionId);
+      const key = String(input.as ?? input.sessionId);
       if (!watched.has(key)) {
         const events: Json[] = [];
         watched.set(key, events);
-        server().connection.watch(String(input.computerId), key, -1, {
+        server().connection.watch(String(input.computerId), String(input.sessionId), -1, {
           events: (page) => { events.push(...(page as Json[])); },
           error: (code) => { watchErrors.set(key, [...(watchErrors.get(key) ?? []), code]); },
         });
@@ -211,7 +217,7 @@ async function driver() {
     },
     /** The watched events, once one matches `field` = `value` (any event without them), and the watch's errors. */
     async events(input) {
-      const key = String(input.sessionId);
+      const key = String(input.as ?? input.sessionId);
       const events = watched.get(key) ?? [];
       const field = input.field as string | undefined;
       await until(Number(input.timeoutMs ?? 10_000), () => events.some((event) => !field || JSON.stringify(event[field]) === JSON.stringify(input.value)));
