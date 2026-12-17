@@ -435,3 +435,23 @@ async fn an_automatic_turn_end_result_carries_setup_rights_to_its_parent() {
     t.next_turn(&parent_id, None).await;
     assert_eq!(parent.propose(EXAMPLE).await["status"], "pending");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_report_keeps_the_rights_of_its_own_queue_entry() {
+    let t = Linked::new();
+    let (parent_id, parent) = t.root(true).await;
+    let (child_id, child) = t.start(&parent).await;
+    t.wb.report_to_parent(&child_id, "Short report without setup rights.")
+        .expect("first report");
+    t.wb.send(&parent_id, "Read the short report.")
+        .await
+        .expect("person's message");
+    finish_turn(&t.wb, &parent_id).await;
+
+    let report = child
+        .tool("report_to_parent", json!({"text": "Long report. ".repeat(3000)}))
+        .await;
+    assert_eq!(report["status"], "queued", "{report}");
+    t.next_turn(&parent_id, None).await;
+    assert_eq!(parent.propose(EXAMPLE).await["status"], "pending");
+}

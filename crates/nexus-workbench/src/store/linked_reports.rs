@@ -375,17 +375,15 @@ impl Store {
                 params![child, parent, text],
             )
             .map_err(sql)?;
-        if rows != 0
-            && let Some(whole) = whole
-        {
+        let id = (rows != 0).then(|| tx.last_insert_rowid());
+        if let (Some(id), Some(whole)) = (id, whole) {
             tx.execute(
                 "insert into linked_report_texts (thread_id, id, parent_thread_id, text, tests)
-                 values (?1, last_insert_rowid(), ?2, ?3, ?4)",
-                params![child, parent, whole, crate::branch_changes::tests_line(whole)],
+                 values (?1, ?2, ?3, ?4, ?5)",
+                params![child, id, parent, whole, crate::branch_changes::tests_line(whole)],
             )
             .map_err(sql)?;
         }
-        let id = (rows != 0).then(|| tx.last_insert_rowid());
         tx.commit().map_err(sql)?;
         Ok(id)
     }
