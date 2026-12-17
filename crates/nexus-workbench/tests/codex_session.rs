@@ -270,7 +270,10 @@ async fn a_host_that_resumes_cut_turns_continues_one_its_stop_cut_once() {
     // A cloud machine's host resumes it once.
     let on = reopen(true);
     // The resume counts as work at once, before its turn starts: a cloud machine's first heartbeat says busy.
-    assert!(on.starting_work() && on.has_active_work(), "the resume counts as work at once");
+    assert!(
+        on.starting_work() && on.has_active_work(),
+        "the resume counts as work at once"
+    );
     let events = wait_for(&on, &id, |events| turn_ends(events).len() == 2).await;
     assert!(!on.starting_work(), "the resume let go once its turn ran");
     assert_eq!(resumed(&events), 1);
