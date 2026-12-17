@@ -1,7 +1,8 @@
 //! The person takes back or rewrites a queued message, or presses Send now on it, just as it left the queue: the queue
 //! gave it to the agent, or the run ended. The row they pressed was drawn a moment before. Nothing here refuses them:
 //!
-//! - Take back a message the agent already has, or one the run ended with: there is nothing left to take back. Ok.
+//! - Take back a message the agent already has, or one the run ended with: there is nothing left to take back. Ok. One
+//!   the run ended with is logged as taken back, so its row goes.
 //! - Rewrite a message the agent already has: the new words go as a follow-up message, queued behind the turn.
 //! - Rewrite, or Send now, a message the run ended with before the agent got it: it starts the agent, as a message
 //!   sent now does.
@@ -102,9 +103,11 @@ impl Workbench {
     }
 
     /// A take-back of the person's message `seq` the live queue no longer holds: Ok, as nothing is left to take back.
+    /// One the run ended with is logged as taken back, so its row goes instead of waiting there unsent.
     pub(crate) fn cancel_left(&self, thread_id: &str, seq: i64, ended: bool) -> Result<()> {
         match self.left_queue(thread_id, seq, ended)? {
-            Left::Given | Left::Unsent { .. } | Left::Cancelled => Ok(()),
+            Left::Given | Left::Cancelled => Ok(()),
+            Left::Unsent { .. } => self.append(thread_id, WbEvent::QueueCancel { seq }).map(|_| ()),
             Left::Unknown => Err(NOT_WAITING.into()),
         }
     }

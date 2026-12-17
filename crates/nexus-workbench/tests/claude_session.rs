@@ -3705,9 +3705,13 @@ async fn a_rewrite_of_a_message_the_agent_has_goes_as_a_follow_up() {
 #[tokio::test]
 async fn send_now_or_a_rewrite_after_the_run_stopped_starts_the_agent() {
     let s = setup_with_interrupt_grace("queue-after-stop", QUEUE_INTERRUPT_GRACE);
-    let (id, seqs) = busy_with_queue(&s, &["first recall", "second recall"]).await;
+    let (id, seqs) = busy_with_queue(&s, &["first recall", "second recall", "third recall"]).await;
     s.workbench.stop(&id).unwrap_or_else(|e| panic!("{e}"));
     until_stopped(&s.workbench, &id).await;
+    // A take-back of one the run stopped with is Ok, and its row goes.
+    s.workbench.queue_cancel(&id, seqs[2]).unwrap_or_else(|e| panic!("{e}"));
+    let events = s.workbench.events(&id, 0).unwrap_or_default();
+    assert!(events.iter().any(|e| e.event == WbEvent::QueueCancel { seq: seqs[2] }));
     s.workbench.queue_steer(&id, seqs[0]).unwrap_or_else(|e| panic!("{e}"));
     wait_for(&s.workbench, &id, |e| {
         texts(e).iter().any(|text| text.ends_with("Heard: first recall"))
