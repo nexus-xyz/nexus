@@ -32,7 +32,7 @@ impl Workspace {
         let machines = crate::machines::get();
         let machine = machines
             .machine_of(id)
-            .or_else(|| self.cloud_machine_id(id).map(str::to_string));
+            .or_else(|| self.session_machine(id).map(str::to_string));
         match machine {
             Some(machine) => Some(Runs::There(Relay::new(machine, machines, self.relay.clone()))),
             // Gateway's session id names a cloud session, never one on this computer: its runner answers "No session

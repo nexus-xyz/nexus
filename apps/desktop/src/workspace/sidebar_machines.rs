@@ -283,7 +283,7 @@ impl Workspace {
     }
 
     /// The cloud machine that runs session `id`: one of this device's that holds it, else the one Gateway's row names.
-    pub(super) fn cloud_machine_id(&self, id: &str) -> Option<&str> {
+    pub(super) fn session_machine(&self, id: &str) -> Option<&str> {
         self.cloud_machine_of_session(id)
             .map(|machine| machine.id.as_str())
             .or_else(|| self.gateway_row(id)?.machine_id())
