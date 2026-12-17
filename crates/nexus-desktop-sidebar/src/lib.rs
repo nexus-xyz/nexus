@@ -5,7 +5,7 @@
 //! (`session_order.rs`, `sessions_list.rs`), and where a dragged session lands (`session_drop.rs`,
 //! `session_drag_machine.rs`, `drag_edge.rs`). Also its kept folds (`folds.rs`), the edge cue (`edge_cue.rs`), its ask
 //! to bring a new head into view (`reveal.rs`), select mode's picks (`picked.rs`), the More menu (`more.rs`), the
-//! usage card's view (`usage_card.rs`), and the find field (`filter.rs`), and the section rows that New session's chip and the session menu share (`section_pick.rs`). The app's `workspace/sidebar*.rs` draw the panel from the window's data and re-export what
+//! usage card's view (`usage_card.rs`), and the find field (`filter.rs`), and the session menu's section rows (`section_pick.rs`). The app's `workspace/sidebar*.rs` draw the panel from the window's data and re-export what
 //! moved here at the old paths.
 
 pub mod drag_edge;
