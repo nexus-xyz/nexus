@@ -24,7 +24,8 @@ pub struct Snapshot {
     pub more: bool,
     pub messages: Vec<Message>,
 }
-/// Independent of LiveState: store -> live registry -> partial is the only nested lock order.
+/// Snapshot reads and durable writes take store, registry, then partial.
+/// Withdrawal takes LiveState, then partial. A partial guard never takes another lock.
 /// In particular, reading a log must not erase logical text, unlike sent-suffix bookkeeping.
 pub(crate) struct Partial {
     pub(crate) incarnation: String,

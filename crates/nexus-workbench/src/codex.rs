@@ -33,7 +33,7 @@ use crate::harness::codex::{collaboration_mode, policy, reviewer, sandbox_policy
 use crate::provider_retry::Busy;
 
 mod lead_replies;
-use lead_replies::LeadReply;
+use lead_replies::LeadReplies;
 
 /// The arguments for one run: the model and effort as config overrides (so the host can replace the model, as it does
 /// Claude Code's `--model`), then the app server.
@@ -168,7 +168,7 @@ pub struct Driver {
     elicitations: HashMap<String, Value>,
     /// The open approvals a sub-agent asked for, by our request id: a decline of one says no reason to the session.
     asked_by_children: HashSet<String>,
-    lead_replies: HashMap<String, LeadReply>,
+    lead_replies: LeadReplies,
     /// Streamed sub-agent text so far, by item.
     texts: HashMap<String, String>,
     /// The first tool of each item seen starting, for the approval that follows it.
@@ -270,7 +270,7 @@ impl Driver {
             questions: HashSet::new(),
             elicitations: HashMap::new(),
             asked_by_children: HashSet::new(),
-            lead_replies: HashMap::new(),
+            lead_replies: LeadReplies::default(),
             texts: HashMap::new(),
             tools: HashMap::new(),
             started: HashSet::new(),
@@ -656,10 +656,7 @@ impl Driver {
             return vec![];
         };
         self.turn = Turn::Running { id: id.into() };
-        self.lead_replies.retain(|_, reply| match reply {
-            LeadReply::Streaming(_) => true,
-            LeadReply::Withdrawn => false,
-        });
+        self.lead_replies.started();
         self.failure = None;
         let mut out = vec![Out::Cursor(id.into())];
         if interrupt {
@@ -851,6 +848,7 @@ impl Driver {
             }
             (Asked::Turn, Some(error)) => {
                 self.turn = Turn::Idle;
+                self.lead_replies.clear_streaming();
                 let mut out = self.defer_steers();
                 out.push(Out::Result {
                     total_cost_usd: None,
@@ -895,6 +893,7 @@ impl Driver {
             _ => return vec![],
         }
         self.turn = Turn::Idle;
+        self.lead_replies.ended(id);
         // Ended before Codex named it: what was meant for it runs next.
         let mut out = self.defer_steers();
         let status = text(turn.get("status"));
@@ -1944,6 +1943,87 @@ mod tests {
             [Out::Event(WbEvent::Text { text, .. })] if text == "Final")
         );
         assert!(lines(&mut codex, &[delta("later")]).is_empty());
+    }
+
+    #[test]
+    fn legacy_turns_expire_lead_buffers_without_a_usable_item_completion() {
+        let mut codex = codex(false);
+        running(&mut codex);
+        let notification = |method: &str, id: &str| {
+            json!({"method":method,"params":{
+                "threadId":"thr_1","turn":{"id":id,"status":"completed"}
+            }})
+        };
+        for (turn, draft, item) in [
+            ("first", "First", json!({"id":"shared","text":" "})),
+            ("second", "Second", json!({"id":"shared"})),
+            ("third", "Third", json!({"id":"","text":""})),
+        ] {
+            lines(&mut codex, &[notification("turn/started", turn)]);
+            let out = lines(
+                &mut codex,
+                &[json!({"method":"item/agentMessage/delta","params":{
+                    "threadId":"thr_1","itemId":"shared","delta":draft
+                }})],
+            );
+            assert!(matches!(&out[..], [Out::Delta { text, .. }] if text == draft));
+            let mut item = item;
+            item["type"] = json!("agentMessage");
+            assert!(lines(&mut codex, &[json!({"method":"item/completed","params":{"item":item}})]).is_empty());
+            lines(&mut codex, &[notification("turn/completed", turn)]);
+        }
+    }
+
+    #[test]
+    fn a_new_turn_keeps_its_early_text_when_the_previous_item_id_is_reused() {
+        let mut codex = codex(false);
+        running(&mut codex);
+        let turn = |method: &str, id: &str| {
+            json!({"method":method,"params":{
+                "threadId":"thr_1","turn":{"id":id,"status":"completed"}
+            }})
+        };
+        let delta = |turn: Option<&str>, tail: &str| {
+            json!({"method":"item/agentMessage/delta","params":{
+                "threadId":"thr_1","turnId":turn,"itemId":"shared","delta":tail
+            }})
+        };
+        let completion = |turn: &str, text: &str| {
+            json!({"method":"item/completed","params":{
+                "threadId":"thr_1","turnId":turn,"item":{"type":"agentMessage","id":"shared","text":text}
+            }})
+        };
+        lines(
+            &mut codex,
+            &[turn("turn/started", "first"), delta(Some("first"), "Old")],
+        );
+        assert!(matches!(
+            &lines(&mut codex, &[completion("first", " ")])[..],
+            [Out::WithdrawDraft { .. }]
+        ));
+        lines(&mut codex, &[turn("turn/completed", "first")]);
+
+        assert!(
+            lines(
+                &mut codex,
+                &[delta(None, "late legacy"), delta(Some("first"), "late scoped")]
+            )
+            .is_empty()
+        );
+        let early = lines(&mut codex, &[delta(Some("second"), "New")]);
+        assert!(matches!(&early[..], [Out::Delta { text, .. }] if text == "New"));
+        assert!(lines(&mut codex, &[completion("first", "Old final")]).is_empty());
+        lines(&mut codex, &[turn("turn/started", "second")]);
+
+        assert!(
+            lines(
+                &mut codex,
+                &[completion("first", " "), completion("first", "Old final")]
+            )
+            .is_empty()
+        );
+        let current = lines(&mut codex, &[delta(Some("second"), " draft")]);
+        assert!(matches!(&current[..], [Out::Delta { text, .. }] if text == "New draft"));
     }
 
     #[test]
