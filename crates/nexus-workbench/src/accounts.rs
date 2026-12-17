@@ -117,6 +117,17 @@ pub fn memory_profiles(
     profiles
 }
 
+/// The non-secret identifier shown in plan usage reports and MCP start results.
+pub(crate) fn public_id(account: Option<&str>) -> String {
+    match account {
+        None => OWN.into(),
+        Some(id) if valid_id(id) => id.into(),
+        Some(id) => uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, id.as_bytes()).to_string(),
+    }
+}
+
+pub(crate) const OWN: &str = "own";
+
 /// An id `add` makes: `a_` and the time it was made, in milliseconds, so the folders' names sort oldest first.
 pub fn valid_id(id: &str) -> bool {
     id.strip_prefix("a_")

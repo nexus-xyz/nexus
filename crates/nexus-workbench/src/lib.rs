@@ -3221,6 +3221,9 @@ impl Workbench {
     /// The rotation state of a plan session that can move between turns.
     fn live_plan_rotation(&self, summary: &ThreadSummary) -> Option<MutexGuard<'_, Accounts>> {
         Self::plan_accounts(summary).filter(|folders| folders.moves_running_session)?;
+        if self.reader().account_is_pinned(&summary.id).ok()? {
+            return None;
+        }
         self.rotation_of(summary.agent)
     }
 
@@ -3236,7 +3239,9 @@ impl Workbench {
         // A linked session starts on its parent's account (`start_child`), and never moves the active one.
         let linked = record.summary.parent_thread_id.is_some();
         let settled = record.native_started || linked || record.summary.source_thread_id.is_some();
-        if !folders.moves_running_session && settled {
+        if (!folders.moves_running_session && settled)
+            || (linked && self.reader().account_is_pinned(&record.summary.id)?)
+        {
             return Ok(record.summary.account.clone());
         }
         // A start-only agent with manual rotation skips the limits probe.

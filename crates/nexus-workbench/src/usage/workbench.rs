@@ -155,6 +155,19 @@ impl Workbench {
         Ok(report)
     }
 
+    pub(crate) fn account_known_signed_out(&self, agent: SessionAgent, account: &Option<String>) -> bool {
+        let state = self.inner.usage.state();
+        state.received.get(&(agent, account.clone())).is_some_and(|received| {
+            received.elapsed() < REPORT_COOLDOWN
+                && state.plans.iter().any(|plan| {
+                    plan.agent == agent
+                        && plan.account == *account
+                        && plan.source.is_live()
+                        && plan.no_reading == Some(crate::plans::NoReading::SignedOut)
+                })
+        })
+    }
+
     fn build_usage_report(
         &self,
         agent: Option<SessionAgent>,
