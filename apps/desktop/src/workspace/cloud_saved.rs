@@ -63,6 +63,9 @@ struct SavedStart {
     waiting: Vec<SavedMessage>,
     /// The first of `waiting` was on its way.
     out: bool,
+    /// The saved Claude account its machine runs on; None (and in files kept before it) the one every machine gets.
+    #[serde(default)]
+    account: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -227,6 +230,7 @@ fn of(one: &Starting, began: i64, open: bool) -> (SavedStart, Vec<(String, Parke
             })
             .collect(),
         out: waiting.out,
+        account: start.account.clone(),
     };
     (saved, messages.collect())
 }
@@ -273,6 +277,7 @@ fn back(saved: SavedStart, mut messages: Vec<ParkedDraft>, draft: String) -> Sta
             }),
             run: ProjectRun::restored(saved.run),
             memory: None,
+            account: saved.account,
         },
         home: saved.home,
         since: now.checked_sub(elapsed).unwrap_or(now),

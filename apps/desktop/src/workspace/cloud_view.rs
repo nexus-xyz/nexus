@@ -187,7 +187,7 @@ impl CloudUi {
     }
 
     /// Forget the old owner's setup, repository choices and starts. Invalidate outstanding reads, even on re-entry.
-    fn reset_repos(&mut self) {
+    pub(super) fn reset_repos(&mut self) {
         self.account_revision = CloudRevision::next();
         self.repos_revision = CloudRevision::next();
         self.account = None;
