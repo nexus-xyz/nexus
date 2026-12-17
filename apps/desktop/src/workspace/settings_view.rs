@@ -185,19 +185,28 @@ impl Workspace {
 
     /// Read the colour theme on the person's account, when account themes are on (`colour_theme::enabled`).
     pub(super) fn load_colour_theme(&self) {
-        if nexus_desktop_ui::colour_theme::enabled()
-            && let Some(account) = self.account_gateway()
-        {
-            account.load_colour_theme();
+        if !nexus_desktop_ui::colour_theme::enabled() {
+            log::debug!("colour theme: off ({} is not 1)", nexus_desktop_ui::colour_theme::SWITCH);
+            return;
+        }
+        match self.account_gateway() {
+            Some(account) => account.load_colour_theme(),
+            None => log::info!("colour theme: not read, no account Gateway yet"),
         }
     }
 
     /// Wear the account's colour theme. A failed read keeps what the windows wear now; Nexus's look at first.
     pub(super) fn colour_theme_read(&mut self, answer: Result<serde_json::Value, String>, cx: &mut Context<Self>) {
-        let Ok(answer) = answer else {
-            return;
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(error) => {
+                log::warn!("colour theme: the read failed, keeping the current colours: {error}");
+                return;
+            }
         };
+        let selected = answer.get("selected").and_then(serde_json::Value::as_str).unwrap_or("");
         let theme = nexus_desktop_ui::colour_theme::from_account(&answer);
+        log::info!("colour theme: account selects {selected:?}, wearable: {}", theme.is_some());
         if nexus_desktop_ui::colour_theme::enabled() && nexus_desktop_ui::colour_theme::set_active(theme) {
             cx.refresh_windows();
         }
