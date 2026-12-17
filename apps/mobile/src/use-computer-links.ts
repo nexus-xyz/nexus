@@ -15,7 +15,6 @@ import { ComputerLinks, type LinkPeerInfo, type LinkState, type LinkStatus, read
 import { computerAccount, verifiedPresence } from "./computers";
 import { openLinkSocket, openPinnedLinkSocket } from "./link-socket";
 import { DEVICES_TTL_MS, gatewayNow, onTrustChange } from "./remote-cache";
-import { sessionServerOn } from "./session-server-switch";
 import { load, save } from "./store";
 import { closeSessionServer, sessionServer } from "./use-session-server";
 
@@ -44,8 +43,8 @@ export function computerLinks(core: CoreClient, gateway: string): ComputerLinks 
     return account.value;
   };
   const links = new ComputerLinks({
-    // Gateway's session server carries every computer it knows, when the build's switch is on.
-    ...(sessionServerOn ? { carrier: sessionServer(core, gateway).carrier } : {}),
+    // Gateway's session server carries every computer it knows, once the person enabled Remote control on this phone.
+    carrier: sessionServer(core, gateway).carrier,
     async peer(computerId): Promise<LinkPeerInfo | undefined> {
       const refused = notDestinations.get(computerId);
       if (refused !== undefined && Date.now() - refused < DEVICES_TTL_MS) return undefined;

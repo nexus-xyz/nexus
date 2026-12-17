@@ -4,7 +4,8 @@
  * again on a network change. The device links take it as their carrier (`use-computer-links.ts`), so requests,
  * commands and control go through it for every computer it knows.
  *
- * It runs only when the build's switch is on (`session-server-switch.ts`).
+ * It runs only once the person enabled Remote control on this phone (`remote-control-consent.ts`). Before that, the
+ * phone uses the sealed path and the device links, as before.
  */
 import type { CoreClient } from "@nexus/kit";
 import { sign } from "@nexus/kit/e2e";
@@ -20,7 +21,7 @@ import { openServerSocket } from "./link-socket";
 import { gatewayNow } from "./remote-cache";
 import { phoneIdentity, type ServerIdentity } from "./server-identity";
 import { serverCarrier } from "./session-server-carrier";
-import { sessionServerAllowed } from "./session-server-switch";
+import { remoteControlConsent, remoteControlOn } from "./remote-control-consent-store";
 
 export interface SessionServer {
   core: CoreClient;
@@ -48,24 +49,28 @@ export function sessionServer(core: CoreClient, gateway: string): SessionServer 
   const connection = new SessionServerClient({
     open: async () => core.computersLiveConnect(await proof(), openServerSocket),
   });
-  connection.setForeground(AppState.currentState === "active");
-  const foreground = AppState.addEventListener("change", (state) => connection.setForeground(state === "active"));
+  // The socket is open only in the foreground, and only once the person enabled Remote control on this phone.
+  const follow = () => connection.setForeground(remoteControlOn() && AppState.currentState === "active");
+  const foreground = AppState.addEventListener("change", follow);
+  const consent = remoteControlConsent.subscribe(follow);
+  void remoteControlConsent.load();
+  follow();
   let network: string | undefined;
   const networkChanges = addNetworkStateListener((state) => {
     const now = `${state.type ?? ""}:${state.isConnected ?? ""}:${state.isInternetReachable ?? ""}`;
-    if (network !== undefined && now !== network && state.isConnected !== false) connection.networkChanged();
+    if (network !== undefined && now !== network && state.isConnected !== false && remoteControlOn()) connection.networkChanged();
     network = now;
   });
-  const server: SessionServer = { core, connection, carrier: serverCarrier(connection, sessionServerAllowed), identity: () => identity, proof };
+  const server: SessionServer = { core, connection, carrier: serverCarrier(connection, remoteControlOn), identity: () => identity, proof };
   owners.set(core, {
     server,
     close: () => {
       foreground.remove();
+      consent();
       networkChanges.remove();
       connection.close();
     },
   });
-  if (sessionServerAllowed()) connection.start();
   return server;
 }
 
@@ -78,8 +83,10 @@ export function closeSessionServer(core: CoreClient) {
 /** The signed-in client's session server while this phone may use it, else `undefined`. */
 export function useSessionServer(): SessionServer | undefined {
   const { core, gateway } = useAuth();
-  const server = core && gateway && sessionServerAllowed() ? sessionServer(core, gateway) : undefined;
-  useEffect(() => server?.connection.start(), [server]);
+  // The person's consent turns it on without a restart.
+  const on = useSyncExternalStore(remoteControlConsent.subscribe, remoteControlOn, () => false);
+  useEffect(() => { void remoteControlConsent.load(); }, []);
+  const server = core && gateway && on ? sessionServer(core, gateway) : undefined;
   useSyncExternalStore(
     (listener) => (server ? server.connection.subscribe(listener) : () => {}),
     () => (server ? server.connection.state : undefined),

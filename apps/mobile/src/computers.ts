@@ -22,7 +22,7 @@ import { gatewayListWaits, trustGatewayHere } from "./trust-pin";
 import type { ComputerLinks } from "./computer-links";
 import { computerLinks, useComputerLink, useComputerLinks, useLinksVersion } from "./use-computer-links";
 import { phoneIdentity } from "./server-identity";
-import { sessionServerAllowed } from "./session-server-switch";
+import { remoteControlOn } from "./remote-control-consent-store";
 import { COMPUTERS_REFRESH_MS, refreshWhileVisible } from "./visible-refresh";
 
 /**
@@ -149,7 +149,7 @@ export function useComputers({ poll = false }: { poll?: boolean } = {}) {
     reading.current = owner;
     try {
       const account = await computerAccount(core, gateway).catch((e: unknown) => {
-        if (e instanceof PairingError && sessionServerAllowed()) return undefined;
+        if (e instanceof PairingError && remoteControlOn()) return undefined;
         throw e;
       });
       if (!account) {
@@ -263,7 +263,7 @@ export async function servedComputers(core: CoreClient, gateway: string, signal?
 async function acquire(core: CoreClient, gateway: string, computerId: string, threadId?: string) {
   // A phone that is not trusted yet steers over the session server only: its mailbox and device links still refuse it.
   const account = await computerAccount(core, gateway).catch((e: unknown) => {
-    if (e instanceof PairingError && sessionServerAllowed()) return servedAccount(core, gateway);
+    if (e instanceof PairingError && remoteControlOn()) return servedAccount(core, gateway);
     throw e;
   });
   const journal = computerJournal(`${JSON.stringify(account.scope)}:${computerId}${threadId ? `:session:${threadId}` : ""}`, account.sender.deviceId, account.sender.holder, parseSaved);
