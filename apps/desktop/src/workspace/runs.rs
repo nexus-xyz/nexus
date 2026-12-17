@@ -19,6 +19,14 @@ use crate::code_run::{CodeEvent, CodeRunner};
 pub(crate) use nexus_desktop_sessions::runs::{Relay, Runs, Source};
 
 impl Workspace {
+    /// A command answered: the queued rows take presses again. While a Send now or take back is out, the row dims and
+    /// a second press does nothing (`Dock::acting`); a failure note passes over the composer (`ComposerFrame::pass_note`).
+    pub(super) fn queue_actions_answered(&mut self) {
+        if let View::Code(view) = &mut self.view {
+            view.dock.acting.clear();
+        }
+    }
+
     /// The commands for session or project `id`: its server's, else this computer's runner (None while the Nexus app
     /// holds this computer's sessions).
     pub(super) fn runs(&self, id: &str) -> Option<Runs> {
@@ -346,7 +354,7 @@ impl Workspace {
         }
         for event in events {
             match event {
-                // A command answered: a queued row's Send now or take back is over (`queue_actions.rs`).
+                // A command answered: a queued row's Send now or take back is over (`queue_actions_answered`).
                 CodeEvent::Changed => self.queue_actions_answered(),
                 CodeEvent::Streamed => {}
                 // The machine took a message: the session's own state follows, and its queue row goes
@@ -500,7 +508,7 @@ impl Workspace {
                 }
                 // Another command's failure (approve, stop, rename, the agents' list): a note. A start goes on.
                 // Its note passes: it answers one action, not what the person writes. A queued row's Send now or
-                // take back that failed can be pressed again (`queue_actions.rs`).
+                // take back that failed can be pressed again (`queue_actions_answered`).
                 CodeEvent::Failed(error) => {
                     self.queue_actions_answered();
                     self.composer.pass_note(error, cx);
