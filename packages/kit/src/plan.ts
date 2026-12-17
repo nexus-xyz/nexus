@@ -39,22 +39,34 @@ export function livePlan<P extends { status: string }>(plan: P | null | undefine
   return plan && HOLDS_THE_PLAN.has(plan.status) ? plan : null;
 }
 
-/** A plan's key as people read it. */
-export function planName(plan: string): string {
-  switch (plan) {
-    case "teams_free": return "Teams Free";
-    case "teams_plus": return "Teams Plus";
-    case "teams_pro": return "Teams Pro";
-    default: {
-      const words = plan.replaceAll("_", " ");
-      return words.charAt(0).toUpperCase() + words.slice(1);
-    }
-  }
+/** The previous price list's plan keys. Their subscribers keep them, and see each under its current name. */
+const PREVIOUS_PLANS = ["plus", "pro", "teams_plus", "teams_pro"];
+
+/**
+ * The current name of a previous plan key, as the plan catalogue's `legacy_names` give it: the old Plus is Lite, and
+ * the old Pro is Plus.
+ */
+export const LEGACY_PLAN_NAMES: Record<string, string> = { plus: "Lite", pro: "Plus" };
+
+const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
+
+/**
+ * A plan's key as people read it: `v4_pro` is "Pro", `v4_teams_max` "Teams Max", and a previous key reads as its
+ * current name (`plus` is "Lite", `teams_pro` "Teams Plus").
+ */
+export function planName(plan: string, legacyNames: Record<string, string> = LEGACY_PLAN_NAMES): string {
+  const words = plan.split("_").filter(Boolean);
+  const current = words.includes("v4");
+  const teams = words.includes("teams");
+  const key = words.filter((word) => word !== "v4" && word !== "teams").join("_");
+  if (!key) return words.map(capital).join(" ");
+  const name = (!current && legacyNames[key]) || key.split("_").map(capital).join(" ");
+  return teams ? `Teams ${name}` : name;
 }
 
-/** A catalogue entry that belongs to Pricing v3. Legacy plans have no included cloud hours. */
-export function v3Plan(plan: CataloguePlan): boolean {
-  return (plan.includedHours ?? 0) > 0 && ["plus", "pro", "teams_plus", "teams_pro"].includes(plan.plan);
+/** A catalogue entry this app sells or shows: a current or previous plan. Older plans have no included cloud hours. */
+export function sellablePlan(plan: CataloguePlan): boolean {
+  return (plan.includedHours ?? 0) > 0 && (PREVIOUS_PLANS.includes(plan.plan) || plan.plan.split("_").includes("v4"));
 }
 
 const hours = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });

@@ -42,7 +42,7 @@ fn the_cards_show_pricing_v3_plans_with_their_prices() {
     // $240 a year against $300 for twelve months.
     assert_eq!(catalogue.yearly_saving(), 20);
     let plus = cards[0];
-    assert_eq!(plans::plan_label(&plus.name), "Teams Plus");
+    assert_eq!(plans::plan_name(&plus.key), "Teams Lite");
     let month = plans::card_price(plus, Interval::Month).unwrap();
     assert_eq!(
         plans::price_line(plus, &month).as_deref(),
@@ -55,7 +55,7 @@ fn the_cards_show_pricing_v3_plans_with_their_prices() {
     );
     let year = plans::card_price(plus, Interval::Year).unwrap();
     assert_eq!(plans::price_note(&year).as_deref(), Some("$20 a month, billed yearly"));
-    // Teams Pro sells monthly only, whichever interval is picked.
+    // Teams Plus sells monthly only, whichever interval is picked.
     let pro = plans::card_price(cards[1], Interval::Year).unwrap();
     assert!(pro.only && pro.interval == Interval::Month);
     assert_eq!(plans::price_note(&pro).as_deref(), Some("Billed monthly only"));
@@ -88,7 +88,7 @@ fn a_card_subscribes_without_a_plan_and_switches_with_one() {
     );
     assert_eq!(
         plans::card_action(pro, Interval::Month, Some(&held)),
-        (false, CardAction::Switch("Switch to Teams Pro".into()))
+        (false, CardAction::Switch("Switch to Teams Plus".into()))
     );
     // A switch keeps the seats bought, and asks for a dry run first.
     let upgrade = PlanChoice::of(pro, Interval::Month, Some(&held));
@@ -126,10 +126,13 @@ fn a_switch_says_what_it_charges_and_when() {
         interval: Interval::Month,
         seats: Some(10),
     };
-    assert_eq!(plans_view::plan_changed_note(&choice, &now), "You're on Teams Pro now.");
+    assert_eq!(
+        plans_view::plan_changed_note(&choice, &now),
+        "You're on Teams Plus now."
+    );
     assert_eq!(
         plans_view::plan_changed_note(&choice, &later),
-        "You move to Teams Pro on 1 Jan 2027."
+        "You move to Teams Plus on 1 Jan 2027."
     );
 }
 
@@ -226,7 +229,7 @@ fn the_seat_stepper_prices_and_bounds_the_change() {
     assert_eq!(price, Some(("25.00".into(), Interval::Month)));
     assert_eq!(
         seats::plan_seat_line("teams_plus", price.as_ref(), 10),
-        "Teams Plus · $25 a seat each month · $250 a month"
+        "Teams Lite · $25 a seat each month · $250 a month"
     );
 
     // An older Gateway sends no cap: up to 1,000, with nothing said at the top.
@@ -325,7 +328,7 @@ fn at(iso: &str) -> i64 {
 fn the_free_period_card_counts_the_days_left() {
     let trial = trial(None, false);
     let head = free_period::head(&trial, at("2026-11-08T12:00:00Z"));
-    assert_eq!(head.title, "Teams Plus · free until 1 Dec 2026");
+    assert_eq!(head.title, "Teams Lite · free until 1 Dec 2026");
     assert_eq!(head.left, "23 days left");
     assert_eq!((head.from.as_str(), head.to.as_str()), ("1 Nov", "1 Dec"));
     assert!((head.elapsed - 0.25).abs() < 0.01);
@@ -384,7 +387,7 @@ fn the_choice_after_the_free_period_opens_a_week_before_its_end() {
     let catalogue = catalogue();
     assert_eq!(
         free_period::chosen_line(&chosen, "teams_pro", Some(&catalogue)),
-        "From 1 Dec: Teams Pro, $600 a month"
+        "From 1 Dec: Teams Plus, $600 a month"
     );
     assert_eq!(
         free_period::chosen_line(&chosen, "free", Some(&catalogue)),
@@ -398,14 +401,14 @@ fn the_choice_after_the_free_period_opens_a_week_before_its_end() {
     let cards = free_period::choice_cards(&open, Some(&catalogue));
     assert_eq!(
         cards.iter().map(|card| card.action.as_str()).collect::<Vec<_>>(),
-        ["Keep Teams Plus", "Move to Teams Pro", "Drop to Free"]
+        ["Keep Teams Lite", "Move to Teams Plus", "Drop to Free"]
     );
     assert!(cards[0].current && !cards[1].current);
     assert_eq!(cards[0].price, "$25 × 10 seats = $250 a month");
     assert_eq!(cards[0].includes, "$20 AI and 40 hours per seat, pooled");
     assert_eq!(
         cards[1].summary.as_deref(),
-        Some("Teams Pro · 10 seats · $600 a month · starts 1 Dec · nothing charged before")
+        Some("Teams Plus · 10 seats · $600 a month · starts 1 Dec · nothing charged before")
     );
     // Free saves at once: it has no confirm.
     assert_eq!(cards[2].summary, None);

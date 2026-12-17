@@ -186,8 +186,9 @@ fn billing_only_names_a_plan_with_a_current_allowance() {
     answer["planAllowance"] =
         value(r#"{"resetAt":"2026-12-01T00:00:00Z","cloud":{"usedHours":12,"leftHours":138},"ai":null}"#);
     for (status, name) in [
-        ("active", Some("Pro")),
-        ("past_due", Some("Pro")),
+        // The previous Pro reads as its current name.
+        ("active", Some("Plus")),
+        ("past_due", Some("Plus")),
         ("incomplete", None),
         ("canceled", None),
     ] {
@@ -196,6 +197,8 @@ fn billing_only_names_a_plan_with_a_current_allowance() {
         assert_eq!(billing.plan_name, name, "{status}");
         assert_eq!(billing.allowance.unwrap().cloud, Some((12., 138.)));
     }
+    answer["plan"] = value(r#"{"plan":"v4_teams_max","status":"active"}"#);
+    assert_eq!(parse_billing(&answer).unwrap().plan_name, Some("Teams Max"));
 }
 
 #[test]

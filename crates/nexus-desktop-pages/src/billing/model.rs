@@ -559,11 +559,16 @@ pub(super) fn parse_billing(answer: &Value) -> Option<Billing> {
     let allowance = Allowance::read(answer);
     let plan = &answer["plan"];
     let plan_name = match (allowance.is_some(), plan["status"].as_str(), plan["plan"].as_str()) {
+        // A previous plan's key reads as its current name: the old Plus is Lite, and the old Pro is Plus.
         (true, Some("active" | "trialing" | "past_due" | "unpaid"), Some(name)) => match name {
-            "plus" => Some("Plus"),
-            "pro" => Some("Pro"),
-            "teams_plus" => Some("Teams Plus"),
-            "teams_pro" => Some("Teams Pro"),
+            "plus" | "v4_lite" => Some("Lite"),
+            "pro" | "v4_plus" => Some("Plus"),
+            "v4_pro" => Some("Pro"),
+            "v4_max" => Some("Max"),
+            "teams_plus" | "v4_teams_lite" => Some("Teams Lite"),
+            "teams_pro" | "v4_teams_plus" => Some("Teams Plus"),
+            "v4_teams_pro" => Some("Teams Pro"),
+            "v4_teams_max" => Some("Teams Max"),
             _ => None,
         },
         _ => None,

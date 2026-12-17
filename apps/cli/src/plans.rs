@@ -70,16 +70,37 @@ pub fn plan_command(args: &[String], cmd: &Cmd) -> Result<i32> {
     }
 }
 
-/// A plan's name as people read it.
+/// The current name of a plan key that an earlier price list sold. Those subscribers keep their key and see the
+/// current name: the old Plus is Lite, and the old Pro is Plus.
+const RENAMED: [(&str, &str); 2] = [("plus", "Lite"), ("pro", "Plus")];
+
+/// A plan's name as people read it: `v4_pro` is "Pro", `v4_teams_max` "Teams Max", and an older key reads as its
+/// current name (`plus` is "Lite", `teams_pro` "Teams Plus").
 pub fn plan_name(plan: &str) -> String {
-    match plan {
-        "teams_free" => return "Teams Free".into(),
-        "teams_plus" => return "Teams Plus".into(),
-        "teams_pro" => return "Teams Pro".into(),
-        _ => {}
+    let words: Vec<&str> = plan.split('_').filter(|word| !word.is_empty()).collect();
+    let current = words.contains(&"v4");
+    let teams = words.contains(&"teams");
+    let key: Vec<&str> = words
+        .iter()
+        .copied()
+        .filter(|word| *word != "v4" && *word != "teams")
+        .collect();
+    let renamed = (!current)
+        .then(|| RENAMED.iter().find(|(old, _)| key.join("_") == *old))
+        .flatten();
+    let name = match renamed {
+        Some((_, name)) => (*name).to_string(),
+        None => key.iter().map(|word| capital(word)).collect::<Vec<_>>().join(" "),
+    };
+    match (teams, name.is_empty()) {
+        (true, true) => "Teams".into(),
+        (true, false) => format!("Teams {name}"),
+        (false, _) => name,
     }
-    let words = plan.replace('_', " ");
-    let mut chars = words.chars();
+}
+
+fn capital(word: &str) -> String {
+    let mut chars = word.chars();
     chars
         .next()
         .map(|first| first.to_uppercase().chain(chars).collect())
@@ -378,7 +399,7 @@ fn start_plan(cmd: &Cmd, name: Option<&str>) -> Result<i32> {
         return usage(
             PLAN_USAGE,
             Some(
-                "It opens Stripe Checkout to start a plan, such as plus, pro or teams_pro (`nexus billing` shows yours).",
+                "It opens Stripe Checkout to start a plan, such as v4_lite, v4_plus or v4_teams_pro (`nexus billing` shows yours).",
             ),
         );
     };
@@ -444,9 +465,23 @@ mod tests {
     #[test]
     fn names_a_plan_as_people_read_it() {
         assert_eq!(plan_name("teams_free"), "Teams Free");
-        assert_eq!(plan_name("teams_pro"), "Teams Pro");
-        assert_eq!(plan_name("teams_plus"), "Teams Plus");
-        assert_eq!(plan_name("plus"), "Plus");
-        assert_eq!(plan_name("pro"), "Pro");
+        assert_eq!(plan_name("free"), "Free");
+        assert_eq!(plan_name("max_200"), "Max 200");
+    }
+
+    #[test]
+    fn an_older_plan_reads_as_its_current_name() {
+        assert_eq!(plan_name("plus"), "Lite");
+        assert_eq!(plan_name("pro"), "Plus");
+        assert_eq!(plan_name("teams_plus"), "Teams Lite");
+        assert_eq!(plan_name("teams_pro"), "Teams Plus");
+    }
+
+    #[test]
+    fn names_the_current_plans() {
+        let names = ["v4_lite", "v4_plus", "v4_pro", "v4_max"].map(plan_name);
+        assert_eq!(names, ["Lite", "Plus", "Pro", "Max"]);
+        assert_eq!(plan_name("v4_teams_max"), "Teams Max");
+        assert_eq!(plan_name("teams_v4_plus"), "Teams Plus");
     }
 }
