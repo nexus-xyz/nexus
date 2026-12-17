@@ -387,12 +387,13 @@ fn independent_store_connections_compete_for_one_resume_claim() -> Result<()> {
                 .is_err()
         );
         unchanged(&store, &row)?;
-        let invalid = [WbEvent::TurnStart { turn_id: "late".into() }];
+        let invalid = [text("rolled back"), WbEvent::TurnStart { turn_id: "late".into() }];
         assert!(
             store
                 .finish_custom_with_events(&row.scope, &row.id, winner, RunEnd::ProcessExited, 2, &invalid,)
                 .is_err()
         );
+        unchanged(&store, &row)?;
         store.append_custom(&row.scope, &row.id, winner, 2, &text("winning run"), ThreadStatus::Idle)?;
     }
     store.end_custom_run(&row.scope, &row.id, winner, RunEnd::ProcessExited)
