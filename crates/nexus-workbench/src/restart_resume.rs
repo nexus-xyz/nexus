@@ -211,9 +211,19 @@ impl Workbench {
                 held(&this, unread.len());
                 return;
             }
-            let sent = this
-                .send_with(&id, CONTINUE, vec![], None, false, SendContext::default())
-                .await;
+            // A message the person sent as the agent died starts a run of its own, and that run resumes the
+            // conversation: no Continue then. The messages the crashed run never read still follow.
+            let running = |this: &Workbench| this.live(&id).is_some_and(|live| !live.state().done);
+            let sent = if running(&this) {
+                Ok(())
+            } else {
+                this.send_with(&id, CONTINUE, vec![], None, false, SendContext::default())
+                    .await
+            };
+            let sent = match sent {
+                Err(error) if error == crate::linked::inbox::BUSY => Ok(()),
+                sent => sent,
+            };
             if sent.is_ok() && halted(&this) {
                 let _ = this.stop_turn(&id, crate::InterruptSource::Halt);
                 held(&this, unread.len());
