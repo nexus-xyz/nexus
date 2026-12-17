@@ -3526,7 +3526,7 @@ impl Workbench {
     /// empty answer would read as an empty session on the other side; the error says the id is wrong.
     pub(crate) fn known_session(&self, thread_id: &str, found_nothing: bool) -> Result<()> {
         if found_nothing && self.reader().thread(thread_id)?.is_none() {
-            return Err(format!("No such session: {thread_id}.").into());
+            return Err(format!("No such session: {thread_id}."));
         }
         Ok(())
     }
