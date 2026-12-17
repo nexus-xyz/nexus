@@ -1,6 +1,5 @@
 //! The Grok 1.0.92 ACP handshake, exercised through the same Workbench used by Desktop.
-#![cfg(feature = "grok")]
-mod support;
+use crate::support;
 
 #[path = "grok_session/app_tools.rs"]
 mod app_tools;
@@ -502,6 +501,44 @@ async fn prepared_grok_usage_reads_the_cached_log_when_live_probes_are_off() {
 }
 
 #[tokio::test]
+async fn usage_report_preserves_the_remembered_grok_tier() {
+    use nexus_workbench::harness::{PlanDepth, PlanProbe, harness};
+    use nexus_workbench::plan_tier;
+
+    let s = setup("grok-read-only-usage", Default::default());
+    let probe = billing_fixture(&s);
+    let profile = std::path::Path::new(&probe.env["GROK_HOME"]);
+    let report = || {
+        harness(SessionAgent::Grok)
+            .read_plan(
+                PlanProbe {
+                    program: probe.program.clone(),
+                    env: probe.env.clone(),
+                    account: None,
+                    dir: None,
+                    cwd: probe.cwd.clone(),
+                },
+                PlanDepth::Report,
+            )
+            .expect("Grok report reader")
+    };
+    plan_tier::remember(SessionAgent::Grok, Some(profile), Some("SuperGrok"));
+
+    billing_log(&probe, true, true, "Free");
+    let log = report().await;
+    assert!(!log.source.is_live());
+    assert_eq!(log.limits[0].used_percent, 3.);
+    assert_eq!(plan_tier::known(SessionAgent::Grok, Some(profile)), Some("supergrok"));
+
+    billing_log(&probe, true, false, "Free");
+    let live = report().await;
+    assert!(live.source.is_live());
+    assert_eq!(live.limits[0].used_percent, 9.);
+    assert_eq!(plan_tier::known(SessionAgent::Grok, Some(profile)), Some("supergrok"));
+    plan_tier::forget(SessionAgent::Grok, Some(profile));
+}
+
+#[tokio::test]
 async fn billing_is_live_and_independent_of_turns_and_falls_back_when_unavailable() {
     use std::sync::atomic::Ordering;
 
@@ -675,10 +712,19 @@ async fn billing_is_live_and_independent_of_turns_and_falls_back_when_unavailabl
     let other = setup("grok-background-billing", Default::default());
     let mut probe = billing_fixture(&other);
     let program = other.host.memory.join(if cfg!(windows) { "grok.exe" } else { "grok" });
-    std::fs::copy(&probe.program, &program).expect("copy the fake Grok to a new executable path");
+    // The cache keys on the executable path. On Unix, link it so a concurrent fork cannot
+    // inherit a writable descriptor and keep the executable busy when the probe starts.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&probe.program, &program).expect("link the fake Grok at a new path");
+    #[cfg(not(unix))]
+    std::fs::copy(&probe.program, &program).expect("copy the fake Grok to a new path");
     probe.program = program;
     let live = read_billing(&probe).await;
-    assert_eq!(live.limits[0].used_percent, 9.);
+    assert_eq!(
+        live.limits.first().map(|limit| limit.used_percent),
+        Some(9.),
+        "expected live usage from the alternate executable: {live:?}"
+    );
     assert!(live.source.is_live());
     assert!(!other.host.memory.join("prompts").exists());
     let profile = std::path::Path::new(&probe.env["GROK_HOME"]);

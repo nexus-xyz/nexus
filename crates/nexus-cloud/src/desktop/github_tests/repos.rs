@@ -283,6 +283,8 @@ async fn a_start_sends_only_a_locally_saved_token() {
         title: "Fix the login".into(),
         key: "req-1".into(),
         payer: "nexus",
+        app_creation_id: None,
+        account: None,
     };
     let _ = cloud.start_session(&start).await;
     keep_token(&env);

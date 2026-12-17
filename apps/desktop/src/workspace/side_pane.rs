@@ -456,6 +456,12 @@ impl SidePane {
         self.scope = Some(Scope::Session(id.into()));
     }
 
+    /// Session `id`'s command list, for tests that answer it.
+    #[cfg(test)]
+    pub(super) fn fixture_commands(&mut self, id: &str, commands: Entity<SharedTerminals>) {
+        self.shared.insert(id.into(), commands);
+    }
+
     /// The pane's saved width, for tests that draw it narrow.
     #[cfg(test)]
     pub(super) fn fixture_width(&mut self, width: f32) {
@@ -1041,7 +1047,7 @@ impl Workspace {
         let (Scope::Session(id) | Scope::Project(id)) = scope else {
             return None;
         };
-        crate::machines::get().machine_of(id).or_else(|| {
+        self.machine_source.machine_of(id).or_else(|| {
             matches!(scope, Scope::Project(_))
                 .then(|| self.projects.iter().find(|project| &project.id == id))
                 .flatten()
@@ -1051,7 +1057,7 @@ impl Workspace {
 
     /// Where the scope's tools read: its server's session or project, else its folder here.
     pub(super) fn scope_place(&self, scope: &Scope) -> crate::side::Place {
-        let machines = crate::machines::get();
+        let machines = self.machine_source.clone();
         if let Scope::Session(id) | Scope::Project(id) = scope
             && let Some(machine) = self.scope_machine(scope)
         {
@@ -1470,9 +1476,11 @@ impl Workspace {
         }
         let resolved = self.code_list.loaded
             && self.side_scope(cx) == scope
-            && self
-                .scope_folder(&scope)
-                .is_ok_and(|folder| folder.path == self.side.dir);
+            && match self.scope_place(&scope) {
+                // Its folder is on the machine: there is none here to wait for.
+                crate::side::Place::Server(_) => true,
+                crate::side::Place::Here(folder) => folder.is_ok_and(|folder| folder.path == self.side.dir),
+            };
         if resolved {
             self.side.restoring_scope = None;
         }
@@ -1516,6 +1524,8 @@ impl Workspace {
         if (self.side.open || ide)
             && self.side.has_folder()
             && self.side.files.is_none()
+            // Another window holds a machine session's Files (`adopt_machine_files`).
+            && (self.side.files_key.is_none() || self.side.server.is_none())
             && !self.side.files_blocked
             && !(matches!(&scope, Scope::Session(_)) && self.side.server.is_none())
         {
@@ -1525,7 +1535,10 @@ impl Workspace {
             self.side.files = Some(
                 cx.new(|cx| Files::for_workspace(place, state, std::sync::Arc::new(|| true), account, window, cx)),
             );
-            self.side.files_key = None;
+            if self.side.server.is_some() {
+                // A machine session's pane can move to a window from its first frame.
+                self.side.files_key = self.selected_files_key(cx);
+            }
         }
         if let Some(files) = &self.side.files
             && files.read(cx).is_ide() != ide
@@ -1760,7 +1773,7 @@ impl Workspace {
         }
     }
 
-    fn refresh_side(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn refresh_side(&mut self, cx: &mut Context<Self>) {
         if let Some(changes) = &self.side.changes {
             changes.update(cx, |changes, cx| changes.refresh(cx));
         }
@@ -1825,7 +1838,16 @@ impl Workspace {
         }
         let id = view.id.clone();
         if let Some(terminal) = self.side.shared.get(&id) {
-            return terminal.read(cx).is_current().then(|| terminal.clone());
+            let terminal = terminal.read(cx).is_current().then(|| terminal.clone());
+            // Made before its account was accepted: it can move to a window from now on.
+            if terminal.is_some()
+                && self.side.server.is_some()
+                && !self.side.shared_keys.contains_key(&id)
+                && let Some(key) = self.commands_key(&id, cx)
+            {
+                self.side.shared_keys.insert(id, key);
+            }
+            return terminal;
         }
         if let Some(machine) = self.side.server.clone() {
             return self.ensure_server_commands(machine, id, window, cx);
@@ -1849,7 +1871,7 @@ impl Workspace {
     }
 
     /// The Commands of session `id` on server `machine`, when its host shares its sessions' commands
-    /// (`shared-terminal` in its hello). They stay in this window: a server's session has no local owner to move with.
+    /// (`shared-terminal` in its hello), unless they are in a window of their own (`commands_detach`).
     fn ensure_server_commands(
         &mut self,
         machine: String,
@@ -1857,7 +1879,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<SharedTerminals>> {
-        let machines = crate::machines::get();
+        let key = self.commands_key(&id, cx);
+        self.side.shared_keys.remove(&id);
+        if let Some(key) = &key {
+            if let Some(terminal) = self.restore_returned_commands(key, window, cx) {
+                return Some(terminal);
+            }
+            if super::commands_detach::reserved(key, window.window_handle().window_id(), cx) {
+                self.side.shared_keys.insert(id, key.clone());
+                return None;
+            }
+        }
+        let machines = self.machine_source.clone();
         if !machines.offers(&machine, nexus_workbench::terminal::FEATURE) {
             return None;
         }
@@ -1867,6 +1900,9 @@ impl Workspace {
         let terminal =
             cx.new(|cx| SharedTerminals::new_server(runner, machines, machine, id.clone(), guard, window, cx));
         self.rebind_shared_terminal(&terminal, id.clone(), window, cx);
+        if let Some(key) = key {
+            self.side.shared_keys.insert(id.clone(), key);
+        }
         self.side.shared.insert(id, terminal.clone());
         Some(terminal)
     }
@@ -1953,11 +1989,12 @@ impl Workspace {
     /// The folder's terminals, made when there are none yet, for a new shell; a server session's on its server, None
     /// when its host opens no shells.
     fn ensure_shell_set(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<TerminalSet>> {
-        if self.side.server.is_some() {
-            return self.ensure_server_terminal(window, cx);
-        }
+        // First, for a server's session too: a shell behind its Commands would open unseen.
         if self.side.has_commands() {
             return None;
+        }
+        if self.side.server.is_some() {
+            return self.ensure_server_terminal(window, cx);
         }
         Some(self.ensure_local_terminal(window, cx))
     }
@@ -2260,6 +2297,9 @@ impl Workspace {
 
     /// A new terminal in the folder's set, shown and focused.
     pub(super) fn new_side_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.terminal_waits_for_wake(cx) {
+            return;
+        }
         if self.ide_active() {
             if self.side.bottom_beta {
                 self.open_bottom_panel(true, window, cx);
@@ -2298,6 +2338,41 @@ impl Workspace {
         cx.notify();
     }
 
+    /// While the open session's machine sleeps, a terminal needs a wake first: the Terminal tab opens on its note, or
+    /// the panel that would hold the terminal says so. True when that happened.
+    pub(super) fn terminal_waits_for_wake(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.open_session_asleep() {
+            return false;
+        }
+        if self.ide_active() {
+            let asleep = super::cloud_asleep::NO_SHELL;
+            self.show_notice(crate::i18n::tr(asleep), None, nexus_desktop_core::notice::NOTICE, cx);
+        } else {
+            self.manual_workbench();
+            self.side.open = true;
+            self.side.side_chat_visible = false;
+            self.side.connection = None;
+            self.side.select_tool(Tool::Terminal);
+        }
+        cx.notify();
+        true
+    }
+
+    /// Whether `tool` has nothing to show until the open session's machine answers (`cloud_asleep.rs`).
+    pub(super) fn side_needs_machine(&self, tool: Tool, cx: &App) -> bool {
+        match tool {
+            // Commands in a window of their own keep their note here.
+            Tool::Terminal => self.side.shared_terminal().is_some() || !self.side.has_commands(),
+            Tool::Changes => self.side.changes.as_ref().is_some_and(|view| view.read(cx).failed()),
+            Tool::Files => self.side.files.as_ref().is_some_and(|view| view.read(cx).failed()),
+            Tool::Browser => self.side.browser().is_some_and(|browser| {
+                let (_, page) = browser.read(cx).tabs();
+                page.is_some_and(|page| crate::side::browser::server_preview::server_port(&page.url).is_some())
+            }),
+            Tool::Artifacts | Tool::Agents => false,
+        }
+    }
+
     /// The server the side pane's shells run on, or None on this computer.
     pub(super) fn side_server(&self) -> Option<&str> {
         self.side.server.as_deref()
@@ -2313,6 +2388,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.terminal_waits_for_wake(cx) {
+            return;
+        }
         self.sync_side(window, cx);
         if let Some(view) = self.ensure_shared_terminal(window, cx) {
             let command = command.to_string();
@@ -2848,17 +2926,19 @@ impl Workspace {
                 Tool::Artifacts => in_side_chat || self.page.is_none(),
                 _ => true,
             };
-        // Following the agent: a small button among the pane's (`navigation.rs`), not a row over it.
+        // Paused, not following the agent: a small "Resume following" pill among the pane's buttons (`navigation.rs`).
         let follow = if in_side_chat {
             None
         } else {
             self.render_navigation(palette, cx)
         };
-        let buttons = usize::from(maximize)
-            + usize::from(close)
-            + usize::from(plus)
-            + usize::from(move_window.is_some())
-            + usize::from(follow.is_some());
+        let follow_width = if follow.is_some() {
+            self.navigation_width() + 6.
+        } else {
+            0.
+        };
+        let buttons =
+            usize::from(maximize) + usize::from(close) + usize::from(plus) + usize::from(move_window.is_some());
         let named: f32 = tabs
             .iter()
             .map(|tool| {
@@ -2873,6 +2953,7 @@ impl Workspace {
                 0.
             }
             + buttons as f32 * 32.
+            + follow_width
             + window_controls
             + 10.
             + 16.
@@ -2959,6 +3040,8 @@ impl Workspace {
                 .into_any_element()
         } else if empty {
             self.render_workbench_empty(palette, cx)
+        } else if let Some(asleep) = super::cloud_asleep::tab(self, self.side.tool, palette, cx) {
+            asleep
         } else {
             match self.side.tool {
                 Tool::Changes => self.side.changes.clone().map(|view| view.into_any_element()),

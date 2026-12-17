@@ -313,10 +313,11 @@ fn the_rows_wait_for_this_computers_first_read_and_then_arrive_together(cx: &mut
 fn machine(id: &str, repo: &str, status: nexus_remote::machine::Status) -> crate::machines::CloudView {
     crate::machines::CloudView {
         id: id.into(),
-        name: id.into(),
         info: crate::cloud::CloudInfo {
             provider: "nexus".into(),
             size: "small".into(),
+            vcpu: None,
+            memory_gb: None,
             state: crate::cloud::CloudState::Ready,
             error: None,
             sleeping_since: None,
@@ -363,10 +364,20 @@ fn one_group_s_cloud_sessions_load_or_fail_alone(cx: &mut TestAppContext) {
     assert!(drawn(cx, "code-s-m2-title"));
     assert!(drawn(cx, "code-s-m1-title"));
     assert!(!drawn(cx, "cloud-skeleton"));
-    // It could not be read: one line with Retry, in that group only. A named one keeps its row.
+    // Its link tries again on its own: still loading, not lost.
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.cloud_machines = vec![unnamed(Status::Unreachable {
+            error: "refused".into(),
+            retry_in_secs: 30,
+        })];
+        cx.notify();
+    });
+    assert!(drawn(cx, "cloud-skeleton"));
+    assert!(!drawn(cx, "cloud-failed"));
+    // Its link gave up: one line with Retry, in that group only. A named one keeps its row.
     let lost = || Status::Unreachable {
         error: "refused".into(),
-        retry_in_secs: 30,
+        retry_in_secs: 0,
     };
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.cloud_machines = vec![unnamed(lost()), machine("m2", "acme/web", lost())];
@@ -376,6 +387,37 @@ fn one_group_s_cloud_sessions_load_or_fail_alone(cx: &mut TestAppContext) {
     assert!(drawn(cx, "cloud-failed"));
     assert!(drawn(cx, "code-s-m2-title"));
     assert!(drawn(cx, "project-gw:pay"));
+}
+
+#[gpui_kit::test]
+fn a_synced_machine_s_session_files_by_gateway_s_repository(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("sync", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("sync", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    // Gateway's sync added the machine: this device saved no repository, and Gateway's row names it.
+    let mut synced = machine(
+        "m1",
+        "acme/web",
+        nexus_remote::machine::Status::Connecting { attempt: 1 },
+    );
+    synced.info.repo = None;
+    let row = nexus_client::sessions::Session {
+        id: "s-m1".into(),
+        repo: Some("acme/web".into()),
+        ..Default::default()
+    };
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.code_state.gateway_tree.answered(Some(vec![row]));
+        workspace.cloud_machines = vec![synced];
+        cx.notify();
+    });
+    assert!(drawn(cx, "code-s-m1-title"));
+    let inside = workspace.read_with(cx, |workspace, cx| {
+        workspace.unread_in(&["github.com/acme/web".into()], false, cx).sessions
+    });
+    assert_eq!(inside.len(), 1, "the row draws in Web App's group");
+    assert!(!drawn(cx, "cloud-project"), "no Cloud project");
 }
 
 #[gpui_kit::test]
@@ -537,6 +579,42 @@ fn a_clone_that_only_shares_a_repository_is_not_the_project_s_copy(cx: &mut Test
         assert!(view.own_copy(&workspace.projects[1], "web"));
         assert_eq!(view.owner(&workspace.projects[1]).as_deref(), Some("web"));
     });
+}
+
+#[gpui_kit::test]
+fn esc_minimizes_the_set_up_to_a_chip_on_the_project_s_row(cx: &mut TestAppContext) {
+    use crate::workspace::project_clone_here::CloneHere;
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("chip", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("chip", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.groups.groups.set_runs_here("web", true);
+        let lead = workspace.gateway_view(cx).unwrap().leads().remove(0);
+        workspace.open_new_in_gateway(&lead, None, window, cx);
+        let here = workspace.groups.clone_here.as_ref().expect("the set-up dialog");
+        assert!(here.from_new_session, "a session waits on it");
+        // Esc while it clones minimizes it; the clones go on.
+        assert!(CloneHere::escape(workspace, cx));
+        let dialog = workspace.groups.clone_here.as_ref().unwrap().dialog.read(cx);
+        assert!(dialog.minimized.is_some());
+        assert!(dialog.clones.is_some());
+    });
+    cx.executor().advance_clock(crate::motion::UI_EXIT);
+    cx.run_until_parked();
+    // Tests have no git, so the clone fails: the chip says so, and the dialog is out of the window.
+    assert!(drawn(cx, "clone-here-chip-failed"));
+    assert!(!drawn(cx, "clone-here"));
+    // Esc no longer reaches it.
+    workspace.update_in(cx, |workspace, _, cx| assert!(!CloneHere::escape(workspace, cx)));
+    // A click on the chip brings it back, on the failure.
+    workspace.update_in(cx, |workspace, window, cx| {
+        CloneHere::chip_clicked(workspace, window, cx)
+    });
+    cx.run_until_parked();
+    assert!(drawn(cx, "clone-here"));
+    assert!(!drawn(cx, "clone-here-chip-failed"));
 }
 
 #[gpui_kit::test]
@@ -788,4 +866,64 @@ fn the_notice_says_what_stayed() {
         notice_text("Checkout", "Acme", true, 0),
         "Checkout was deleted from Acme."
     );
+}
+
+/// A Gateway project's menu has the trust row too: a folder never answered offers Trust project, which writes to it.
+/// Without it, a session there is refused with `project_untrusted` and nothing in the app fixes it.
+#[gpui_kit::test]
+fn a_gateway_project_s_menu_offers_trust_for_a_never_answered_folder(cx: &mut TestAppContext) {
+    use crate::workspace::runs::{Runs, Source};
+    use nexus_workbench::claude_trust::ClaudeTrust;
+    use std::sync::Mutex;
+
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("trust", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("trust", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    let writes: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let runs = {
+        let writes = writes.clone();
+        Runs::deferred_source(
+            Source::Local {
+                data: "fixture-store".into(),
+                scope: "fixture-org".into(),
+            },
+            Arc::new(move |name, args| {
+                let (reply, receive) = futures::channel::oneshot::channel();
+                let answer = match name {
+                    "wb_project_claude_trust" => json!(ClaudeTrust::default()),
+                    "wb_project_claude_trust_set" => {
+                        writes.lock().unwrap().push(args.clone());
+                        json!(ClaudeTrust {
+                            trusted: args["trusted"].as_bool(),
+                            ..Default::default()
+                        })
+                    }
+                    _ => json!("shared"),
+                };
+                reply.send(Ok(answer)).ok();
+                receive
+            }),
+        )
+    };
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.projects = vec![folder("l-pay", Some("https://github.com/acme/payments"), false)];
+        workspace.groups.groups.set_gateway_link("l-pay", "pay");
+        workspace.code_state.run_fixtures.insert("l-pay".into(), runs);
+        workspace.toggle_project_menu("gw:pay", &["l-pay".into()], cx);
+    });
+    cx.run_until_parked();
+    assert!(drawn(cx, "project-delete-gateway"), "the Gateway menu is open");
+    assert!(drawn(cx, "Trust project"));
+
+    let row = cx.debug_bounds("project-trust").expect("the trust row");
+    cx.simulate_click(row.center(), gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        *writes.lock().unwrap(),
+        [json!({ "projectId": "l-pay", "trusted": true })]
+    );
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.claude_trust.read["l-pay"].trusted, Some(true));
+    });
 }

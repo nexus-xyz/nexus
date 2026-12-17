@@ -84,9 +84,19 @@ impl Paths {
         self.dir.join(MEMORY_COPY)
     }
 
+    /// On a cloud machine only: the note changes that wait for the person's app ([`crate::memory_queue`]).
+    pub fn memory_queue(&self) -> PathBuf {
+        self.dir.join("memory-queue.json")
+    }
+
     /// On a cloud machine only: where its own setup at boot stands (nexus-workbench `cloud_setup`).
     pub fn setup(&self) -> PathBuf {
         self.dir.join("setup.json")
+    }
+
+    /// On a cloud machine only: the hold and keep-awake settings ([`nexus_workbench::machine_awake`]).
+    pub fn keep_awake(&self) -> PathBuf {
+        self.dir.join("keep-awake.json")
     }
 
     /// On a server or a cloud machine: Settings' MCP servers as the app last handed them ([`crate::saved_mcp`]).

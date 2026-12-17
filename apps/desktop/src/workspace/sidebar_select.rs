@@ -29,7 +29,9 @@ use crate::i18n::tr;
 use crate::palette::Palette;
 use crate::snooze;
 use crate::ui::tooltip::Tip as _;
-pub(super) use nexus_desktop_sidebar::picked::{BulkMenu, Check, Picked, check_of, hidden};
+#[cfg(test)]
+pub(super) use nexus_desktop_sidebar::picked::Picked;
+pub(super) use nexus_desktop_sidebar::picked::{BulkMenu, Check, check_of, hidden};
 
 /// The bar's height, and how far its buttons sit from its edge on every side (the 1px ring included).
 const BAR_HEIGHT: f32 = 40.;
@@ -687,7 +689,12 @@ impl Workspace {
             Some(BulkMenu::Delete) => Some({
                 // Confirming deletes them all, worktrees and uncommitted changes too: nothing asks again.
                 let worktrees = picked.iter().filter(|session| session.has_worktree).count();
-                let (what, worktrees) = super::bulk_delete::confirm_lines(count, worktrees);
+                let machines = picked
+                    .iter()
+                    .filter_map(|session| self.cloud_machine_for(&session.id))
+                    .collect::<std::collections::HashSet<_>>()
+                    .len();
+                let (what, worktrees) = super::bulk_delete::confirm_lines(count, worktrees, machines);
                 let line = |text: String| div().px(px(8.)).pb(px(6.)).text_color(palette.muted).child(text);
                 bulk_menu_box(BulkMenu::Delete, palette)
                     .child(

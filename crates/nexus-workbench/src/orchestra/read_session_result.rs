@@ -19,17 +19,18 @@ pub(super) fn supported(agent: SessionAgent) -> bool {
 pub(super) fn definition() -> Value {
     json!({
         "name": NAME,
-        "title": "Read a truncated subsession answer",
+        "title": "Read a truncated subsession answer or report",
         "description": format!(
             "Read the stored answer when a result preview offers {NAME}. Use its session and seq as session_id and \
-             turn_end_seq. Start at byte offset 0. The JSON answer gives text and next_offset. Use that offset with \
-             the same session and sequence until next_offset is null. {NOT_THE_PERSON}"
+             turn_end_seq (a report's seq is negative). Start at byte offset 0. The JSON answer gives text and \
+             next_offset. Use that offset with the same session and sequence until next_offset is null. \
+             {NOT_THE_PERSON}"
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "session_id": {"type": "string", "minLength": 1},
-                "turn_end_seq": {"type": "integer", "minimum": 1},
+                "turn_end_seq": {"type": "integer"},
                 "offset": {"type": "integer", "minimum": 0, "default": 0}
             },
             "required": ["session_id", "turn_end_seq"],
@@ -48,18 +49,25 @@ struct Input {
     offset: usize,
 }
 
-pub(super) async fn call(workbench: &Workbench, caller: &str, arguments: Option<&Value>) -> Value {
+pub(super) async fn call(workbench: &Workbench, caller: &str, arguments: Option<&Value>, run: Option<&str>) -> Value {
     let input = arguments.and_then(|value| serde_json::from_value::<Input>(value.clone()).ok());
-    let Some(input) = input.filter(|input| !input.session_id.is_empty() && input.turn_end_seq > 0) else {
+    let Some(input) = input.filter(|input| !input.session_id.is_empty() && input.turn_end_seq != 0) else {
         return result(Err(bad(
-            "Use a session_id, a positive turn_end_seq, and an optional byte offset.",
+            "Use a session_id, the result's seq as turn_end_seq, and an optional byte offset.",
         )));
     };
 
     let workbench = workbench.clone();
     let caller = caller.to_owned();
+    let run = run.map(str::to_owned);
     let page = tokio::task::spawn_blocking(move || {
-        workbench.read_session_result(&caller, &input.session_id, input.turn_end_seq, input.offset)
+        workbench.read_session_result_in_run(
+            &caller,
+            &input.session_id,
+            input.turn_end_seq,
+            input.offset,
+            run.as_deref(),
+        )
     })
     .await
     .map_err(|error| OrchError::from(error.to_string()))

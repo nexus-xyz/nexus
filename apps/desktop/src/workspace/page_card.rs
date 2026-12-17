@@ -11,7 +11,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::share_ui::{share_face, share_tip};
-use super::{Workspace, glyph};
+use super::{Workspace, glyph, status_glyph};
 use crate::library::{Action, Lists, Row};
 use crate::palette::Palette;
 use crate::ui::tooltip::Tip as _;
@@ -184,7 +184,7 @@ impl Workspace {
             return button
                 .map(|button| match arc {
                     Some(arc) => button.child(arc),
-                    None => button.child(glyph(Lucide::LoaderCircle, palette.icon).size(px(16.))),
+                    None => button.child(status_glyph("opening", Lucide::LoaderCircle, palette.icon, px(16.))),
                 })
                 .into_any_element();
         }

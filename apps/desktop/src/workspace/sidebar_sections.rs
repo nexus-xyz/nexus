@@ -293,7 +293,9 @@ impl Workspace {
                 .filter(|project| start.project.as_ref().is_none_or(|id| *id == project.id))
                 .flat_map(|project| &project.sessions)
                 .filter(|session| {
-                    session.linked.is_none()
+                    // A cloud start names no project: a session made here meanwhile is not the one it makes.
+                    (start.project.is_some() || session.machine.is_some())
+                        && session.linked.is_none()
                         && session.parent.is_none()
                         && session.created_at >= start.since - SKEW_MS
                         && !start.known.contains(&session.id)
@@ -808,7 +810,7 @@ impl Workspace {
                 .flex_1()
                 .min_w(px(0.))
                 .truncate()
-                .child(section.name.clone())
+                .child(section_label(section))
                 .into_any_element(),
         };
         let menu_open = self.overlay.section_menu().map(String::as_str) == Some(id.as_str());
@@ -834,7 +836,7 @@ impl Workspace {
             },
         );
         let tip: SharedString = tr("New session in {section}")
-            .replace("{section}", &section.name)
+            .replace("{section}", &section_label(section))
             .into();
         let new = small_button(SharedString::from(format!("section-new-{id}")), Lucide::Plus, palette)
             .debug_selector({
@@ -1013,6 +1015,16 @@ pub(super) fn keep_shown<'a>(tree: &[(&'a CodeSession, usize)], shown: &[bool]) 
         })
         .map(|(_, row)| row)
         .collect()
+}
+
+/// A section's name as its head shows it. The default section was named "General" in the language of the day it was
+/// made; while it keeps that name, it reads in the interface's language. A name the person gave stays as typed.
+pub(super) fn section_label(section: &Section) -> SharedString {
+    if section.id == DEFAULT_SECTION && section.name == "General" {
+        tr("General")
+    } else {
+        section.name.clone().into()
+    }
 }
 
 /// "Show N more" under a list (a project's or a section's), in the rows' column.

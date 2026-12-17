@@ -12,6 +12,7 @@ pub(crate) mod process;
 #[cfg(test)]
 mod tests;
 pub(crate) mod tools;
+mod waits;
 pub(crate) mod watch;
 mod watch_limit;
 
@@ -32,9 +33,18 @@ use serde_json::{Value, json};
 
 use crate::event::PermissionMode;
 
-pub(crate) use tools::{NAMES, definitions};
+pub use leftover::{LeftoverCommand, LeftoverNotice, leftover_notice};
+pub(crate) use tools::{DeferredReview, EXECUTION_TOOLS, NAMES, defer_review, definitions};
+pub use watch::silence::{SilentNotice, silent_notice};
 pub use watch::{WatchEnd, WatchNotice, watch_notice};
 pub const FEATURE: &str = "shared-terminal";
+/// The longest command the shared terminal takes, in bytes. A command runs as the shell's one `-c` argument, so it
+/// stays under the most the system takes for one argument: 128 KiB on Linux (`MAX_ARG_STRLEN`), less on Windows,
+/// whose whole command line is 32767 characters.
+#[cfg(unix)]
+pub(crate) const MAX_COMMAND: usize = 128 * 1024 - 1;
+#[cfg(windows)]
+pub(crate) const MAX_COMMAND: usize = 32_000;
 
 /// The app's call to a host for the person's terminal actions (`threadId`, `op`, `args`), with the authority of the
 /// window that checked them ([`crate::Workbench::terminal`]'s `human`): to its own background service, or to a
@@ -42,8 +52,14 @@ pub const FEATURE: &str = "shared-terminal";
 /// its sessions have the shared terminal. Agents' tools never reach it.
 pub const SERVICE_CALL: &str = "host_terminal";
 const OUTPUT_LIMIT: usize = 512 * 1024;
+/// How many command records the registry keeps in memory: past it, the oldest ended ones go first. A live command is
+/// never dropped and never refused for it, and the store keeps every receipt.
 const MAX_ENTRIES: usize = 256;
+/// How many command records one session keeps in memory: past it, its oldest ended ones go first.
 const MAX_PER_THREAD: usize = 64;
+/// How many commands one session may have running or waiting for approval at once. Only a runaway loop meets it. The
+/// machine's own PTY limit is the real bound across sessions.
+const MAX_LIVE_PER_THREAD: usize = 256;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -101,6 +117,17 @@ pub struct Info {
     /// Nexus closed while this watched command ran, so no notice came. The next start tells the session and clears it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nexus_closed: bool,
+    /// The agent waits on it, while it runs ([`waits`]). An older record has none: true.
+    #[serde(default = "crate::event::yes", skip_serializing_if = "Clone::clone")]
+    pub waits: bool,
+}
+
+/// A command still holds, or may soon hold, a process: none of the ended statuses.
+fn live(status: &str) -> bool {
+    !matches!(
+        status,
+        "completed" | "failed" | "interrupted" | "declined" | "cancelled" | "unknown" | "denied"
+    )
 }
 
 fn workbench_route() -> String {
@@ -170,6 +197,8 @@ struct State {
     /// A turn-end reminder already named it, so no later one does: an agent that keeps it running on purpose is asked
     /// once.
     reminded: bool,
+    /// The person said whether the agent waits on it: no later rule changes that ([`waits`]). In memory only.
+    moved: bool,
 }
 
 impl State {
@@ -357,6 +386,7 @@ impl Terminals {
                 .unwrap_or_default()
                 .to_string(),
                 started_at: info.started_at,
+                waits: info.waits,
             })
             .collect()
     }
@@ -421,6 +451,7 @@ impl Terminals {
                 watch: watch::Watch::default(),
                 keep_running: false,
                 reminded: false,
+                moved: false,
             }),
         })
     }
@@ -502,7 +533,7 @@ impl Terminals {
     }
 
     fn stage(&self, scope: &str, thread: &str, cwd: PathBuf, args: &Value) -> Result<Arc<Execution>, String> {
-        let command = text(args, "command", 32_000)?;
+        let command = command_text(args)?;
         let key = text(args, "request_id", 128)?;
         let mut registry = self.0.lock().map_err(|_| "terminal_unavailable")?;
         if registry.scope != scope {
@@ -551,30 +582,25 @@ impl Terminals {
             ));
         }
         let entries = &mut registry.entries;
-        // Keep active commands; discard the oldest ended records first.
-        while entries.len() >= MAX_ENTRIES
-            || entries
-                .iter()
-                .filter(|e| e.scope == scope && e.thread == thread)
-                .count()
-                >= MAX_PER_THREAD
-        {
-            let full_thread = entries
-                .iter()
-                .filter(|e| e.scope == scope && e.thread == thread)
-                .count()
-                >= MAX_PER_THREAD;
-            let at = entries
-                .iter()
-                .position(|entry| {
-                    (!full_thread || (entry.scope == scope && entry.thread == thread))
-                        && matches!(
-                            entry.info().status.as_str(),
-                            "completed" | "failed" | "interrupted" | "declined" | "cancelled" | "unknown" | "denied"
-                        )
-                })
-                .ok_or("terminal_limit: Close a terminal before starting another.")?;
+        // Bound memory: drop the oldest ended records, never a live command. Only a runaway session is refused.
+        let same = |e: &Arc<Execution>| e.scope == scope && e.thread == thread;
+        let ended = |e: &Arc<Execution>| !live(&e.info().status);
+        loop {
+            let full_thread = entries.iter().filter(|e| same(e)).count() >= MAX_PER_THREAD;
+            let full = entries.len() >= MAX_ENTRIES;
+            let at = full_thread
+                .then(|| entries.iter().position(|e| same(e) && ended(e)))
+                .flatten()
+                .or_else(|| full.then(|| entries.iter().position(ended)).flatten());
+            let Some(at) = at else { break };
             entries.remove(at);
+        }
+        let running = entries.iter().filter(|e| same(e) && !ended(e)).count();
+        if running >= MAX_LIVE_PER_THREAD {
+            return Err(format!(
+                "terminal_limit: This session has {running} commands running or waiting for approval. Stop the ones \
+                 you no longer need with terminal_stop, then start this one."
+            ));
         }
         let pending_parent = registry.pending_parent(thread, &key, &command);
         let entry = Arc::new(Execution {
@@ -627,6 +653,7 @@ impl Terminals {
                     deleted: false,
                     watched: false,
                     nexus_closed: false,
+                    waits: true,
                 },
                 output: Output::default(),
                 reviewed: Output::default(),
@@ -636,6 +663,7 @@ impl Terminals {
                 watch: watch::Watch::default(),
                 keep_running: false,
                 reminded: false,
+                moved: false,
             }),
         });
         store
@@ -673,6 +701,12 @@ fn text(args: &Value, field: &str, max: usize) -> Result<String, String> {
         })
         .map(String::from)
         .ok_or_else(|| format!("terminal_invalid_arguments: {field} must contain 1 to {max} bytes."))
+}
+
+/// A command, or a refusal that says how to run a longer one.
+fn command_text(args: &Value) -> Result<String, String> {
+    text(args, "command", MAX_COMMAND)
+        .map_err(|error| format!("{error} Write a longer script to a file, then run the file."))
 }
 
 /// The agent controls the command: Auto or Full access, not private, and the person has not taken it over.

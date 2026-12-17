@@ -249,7 +249,7 @@ fn profile_env(
     profiles: &AccountProfiles,
 ) -> HashMap<String, String> {
     let mut env = env.clone();
-    if let Some(account) = profiles.get(&agent)
+    if let Some(account) = crate::accounts::config_dir(profiles.get(&agent).map(PathBuf::as_path))
         && let Some(variable) = crate::accounts::account_variable(agent)
     {
         env.insert(variable.into(), account.to_string_lossy().into_owned());
@@ -400,7 +400,7 @@ pub async fn check_launch_payer(
     program: PathBuf,
     mut env: HashMap<String, String>,
 ) -> Result<()> {
-    if let Some(dir) = &request.account_dir
+    if let Some(dir) = crate::accounts::config_dir(request.account_dir.as_deref())
         && let Some(variable) = crate::accounts::account_variable(request.agent)
     {
         env.insert(variable.into(), dir.to_string_lossy().into_owned());
@@ -439,12 +439,16 @@ pub(crate) async fn check_spawn_payer(
     }
     let agent = agent.coding().ok_or("This agent cannot use direct provider billing.")?;
     crate::agent_launch::remove_mcp_grants(&mut env);
-    let login = tokio::task::spawn_blocking(move || {
-        nexus_client::local_agents::login_with(agent, &program, &env, &cwd)
-            .map_or(Login::Unknown, |(login, _, _)| login)
-    })
-    .await
-    .map_err(|_| "Could not verify this computer's provider sign-in.")?;
+    let checked =
+        tokio::task::spawn_blocking(move || nexus_client::local_agents::check_login(agent, &program, &env, &cwd))
+            .await
+            .map_err(|_| "Could not verify this computer's provider sign-in.")?;
+    // A check that gave no answer in time does not stop the start: the agent's own sign-in error says what is wrong.
+    let login = match checked {
+        Some(nexus_client::local_agents::LoginCheck::NoAnswer) => return Ok(()),
+        Some(nexus_client::local_agents::LoginCheck::Read(login)) => login,
+        None => Login::Unknown,
+    };
     if matches!(
         (payer, login),
         (BillingPayer::Plan, Login::Plan) | (BillingPayer::ApiKey, Login::ApiKey)

@@ -12,7 +12,8 @@
 //! Gateway's relay. On a cloud machine, several of the person's apps may be connected: the first answer wins.
 //!
 //! A cloud session's `remember`, `edit` and `forget` go the same way (`MEMORY_TOOLS`): the app writes the person's
-//! notes and sends a fresh copy first. With no app connected, the agent hears at once that the note was not saved.
+//! notes and sends a fresh copy first. With no app connected, a cloud machine keeps the change for the next connect
+//! ([`crate::memory_queue`]).
 //!
 //! The agents also get the MCP servers from the app's Settings, with their keychain values, which the app hands the
 //! service in its sign-in and again when Settings saves the list ([`AppTools::set_servers`]).
@@ -91,6 +92,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+pub(crate) enum FileLocation {
+    Desktop(PathBuf),
+    Server(PathBuf),
+}
+
 /// The app's socket, served by the service, and the calls waiting for the app's answer.
 pub struct AppRelay {
     address: SocketAddr,
@@ -100,11 +106,17 @@ pub struct AppRelay {
     stop: Arc<AtomicBool>,
     hub: Hub,
     current: Current,
-    /// On a person's own server: where `request_secret`'s files go, and the files written there, by run. The app hands
-    /// the value back in its answer, and the agent reads the file here. Unset on the app's own service,
-    /// whose app writes them on its own computer.
-    secret_files: std::sync::OnceLock<PathBuf>,
-    written: Mutex<Vec<(String, PathBuf)>>,
+    /// On a cloud machine: the machine's own browser, which answers the browser's calls here ([`AppRelay::browse_here`]).
+    browser: std::sync::OnceLock<Arc<crate::cloud_browser::Browsers>>,
+    /// On a cloud machine: the note changes made while no app is connected ([`AppRelay::keep_memory`]).
+    memory: std::sync::OnceLock<Arc<crate::memory_queue::MemoryQueue>>,
+    /// The store owner creates and expires files, even while no window is connected.
+    secret_files: std::sync::OnceLock<(FileLocation, tokio::runtime::Handle)>,
+    written: Arc<secret_files::Grants>,
+}
+
+fn secret_error(message: &Value, text: &str) -> Value {
+    json!({"jsonrpc":"2.0","id":message["id"],"result":{"content":[{"type":"text","text":text}],"isError":true}})
 }
 
 impl AppRelay {
@@ -122,7 +134,9 @@ impl AppRelay {
             hub,
             current,
             secret_files: std::sync::OnceLock::new(),
-            written: Mutex::default(),
+            browser: std::sync::OnceLock::new(),
+            memory: std::sync::OnceLock::new(),
+            written: Arc::default(),
         });
         let weak: Weak<AppRelay> = Arc::downgrade(&relay);
         std::thread::Builder::new()
@@ -176,21 +190,48 @@ impl AppRelay {
         lock(&self.grants).end_run(run);
     }
 
-    /// On a person's own server: `request_secret`'s files go in `base` (see [`AppRelay::secret_files`]).
-    pub fn write_secrets_in(&self, base: PathBuf) {
-        let _ = std::fs::remove_dir_all(&base);
-        let _ = self.secret_files.set(base);
+    /// Initialize once after acquiring the session store.
+    pub(crate) fn write_secrets_in(&self, base: FileLocation) {
+        self.secret_files.get_or_init(|| {
+            if let FileLocation::Server(path) = &base {
+                let _ = std::fs::remove_dir_all(path);
+            }
+            (base, tokio::runtime::Handle::current())
+        });
+    }
+
+    /// On a cloud machine: the agents' browser calls run on `browsers`, the machine's own, not in the app.
+    pub fn browse_here(&self, browsers: Arc<crate::cloud_browser::Browsers>) {
+        let _ = self.browser.set(browsers);
+    }
+
+    /// The machine's own browser, when it has one ([`AppRelay::browse_here`]).
+    pub fn browsers(&self) -> Option<&Arc<crate::cloud_browser::Browsers>> {
+        self.browser.get()
+    }
+
+    /// On a cloud machine: the note changes made while no app is connected wait in `queue`.
+    pub fn keep_memory(&self, queue: Arc<crate::memory_queue::MemoryQueue>) {
+        let _ = self.memory.set(queue);
+    }
+
+    /// The organization the host is signed in to now (`<gateway>|<org>`).
+    pub(crate) fn scope(&self) -> String {
+        (self.current)().0
+    }
+
+    /// The note changes that wait for the app, on a cloud machine ([`AppRelay::keep_memory`]).
+    pub fn memory_queue(&self) -> Option<Arc<crate::memory_queue::MemoryQueue>> {
+        self.memory.get().cloned()
     }
 
     /// The run `run` ended: its credentials go, and the app hears it.
     pub fn end_run(&self, run: &str) {
-        lock(&self.written).retain(|(of, path)| {
-            if of == run {
-                secret_files::remove(path);
-            }
-            of != run
-        });
-        if lock(&self.grants).end_run(run) {
+        let ended = lock(&self.grants).end_run(run);
+        if self.written.end_run(run) {
+            self.hub.push(secret_files::CHANGED, &Value::Null);
+        }
+        if ended {
             self.hub.push(RUN_ENDED_EVENT, &json!({ "run": run }));
         }
     }
@@ -210,6 +251,7 @@ impl AppRelay {
             return;
         }
         lock(&self.grants).clear();
+        self.written.clear();
         // Wake the accept loop so it sees the flag.
         let _ = TcpStream::connect(self.address);
     }
@@ -222,7 +264,11 @@ impl AppRelay {
         let checked = lock(&self.grants).check(&input, &scope, &sign_in);
         let reply = match checked {
             Checked::Answered(reply) => reply,
-            Checked::Call(grant) => self.ask(grant, &input),
+            // A browser call (no `tools`) on a cloud machine runs on the machine's own browser.
+            Checked::Call(grant) => match self.browser.get() {
+                Some(browsers) if input["tools"].is_null() => browsers.answer(&grant.thread, &input["message"]),
+                _ => self.ask(grant, &input),
+            },
         };
         writeln!(stream, "{reply}").map_err(|error| error.to_string())
     }
@@ -230,8 +276,22 @@ impl AppRelay {
     /// Passes a granted call to the app and waits for its answer, as long as the built-in server waits.
     fn ask(&self, grant: Grant, input: &Value) -> Value {
         let message = &input["message"];
+        if input["tools"] == secret_files::OWNER_TOOLS {
+            let files = self.secret_files.get().map(|_| self.written.as_ref());
+            return secret_files::owner_reply(files, &grant, message, || {
+                self.hub.push(secret_files::CHANGED, &Value::Null)
+            });
+        }
         let memory = input["tools"] == MEMORY_TOOLS;
-        if self.hub.clients() == 0 {
+        if memory
+            && let Some(queue) = self.memory.get()
+            && let Some(kept) = queue.answer(&grant.thread, message, self.hub.clients() > 0)
+        {
+            return kept;
+        }
+        let local_secret =
+            input["tools"] == SECRET_TOOLS && matches!(self.secret_files.get(), Some((FileLocation::Desktop(_), _)));
+        if !local_secret && self.hub.clients() == 0 {
             if memory {
                 return nexus_workbench::memory::no_app(message);
             }
@@ -247,7 +307,7 @@ impl AppRelay {
         } else {
             REPLY_WAIT
         };
-        let (thread, run) = (grant.thread.clone(), grant.run.clone());
+
         let call = Relayed {
             id: self.next.fetch_add(1, Ordering::SeqCst),
             grant,
@@ -255,11 +315,37 @@ impl AppRelay {
         };
         let (waiter, answer) = mpsc::channel();
         lock(&self.waiting).insert(call.id, waiter);
-        self.hub.push(CALL_EVENT, &call.payload());
+        if local_secret {
+            if !self.hub.request_secret(&call.payload()) {
+                lock(&self.waiting).remove(&call.id);
+                return secret_error(
+                    message,
+                    "Open or update Nexus Desktop to match the running service, then request the secret again.",
+                );
+            }
+        } else {
+            self.hub.push(CALL_EVENT, &call.payload());
+        }
         let reply = answer.recv_timeout(wait);
         lock(&self.waiting).remove(&call.id);
         match reply {
-            Ok(reply) => self.deliver(&thread, &run, reply),
+            Ok(reply) if reply.get(secret_files::VALUE_FIELD).is_some() => {
+                // Serialize the final consent check and registration with run end.
+                let grants = lock(&self.grants);
+                let (scope, sign_in) = (self.current)();
+                let token = input["token"].as_str().unwrap_or_default();
+                if input["tools"] != SECRET_TOOLS
+                    || grants.authorize(token, &scope, &sign_in).as_ref() != Some(&call.grant)
+                {
+                    return secret_error(message, "The secret request ended.");
+                }
+                self.deliver_for(&call.grant, reply)
+            }
+            Ok(reply) if local_secret && reply["result"]["isError"] == false => secret_error(
+                message,
+                "Desktop did not send the secret to the service. Update Desktop and try again.",
+            ),
+            Ok(reply) => reply,
             Err(_) => relayed(message, Err("it took too long".into())),
         }
     }
@@ -291,27 +377,81 @@ impl AppRelay {
     }
 
     /// The app's answer as the agent gets it. A `request_secret` value the app handed back is written to a file here
-    /// first, and the agent gets its path; it goes when the run ends or after `SECRET_TTL`. Without a folder for them
-    /// (the app's own service), such a value is dropped and the call fails.
-    fn deliver(&self, thread: &str, run: &str, mut reply: Value) -> Value {
-        let Some((name, value)) = secret_files::take_value(&mut reply) else {
+    /// first, and the agent gets its path; it goes when the run ends or after `SECRET_TTL`. A host without a folder refuses delivery.
+    #[cfg(test)]
+    pub(crate) fn deliver(&self, thread: &str, run: &str, reply: Value) -> Value {
+        let (scope, sign_in) = (self.current)();
+        self.deliver_for(
+            &Grant {
+                thread: thread.into(),
+                run: run.into(),
+                scope,
+                sign_in,
+            },
+            reply,
+        )
+    }
+
+    /// On a machine wake, old tool credentials no longer identify a live owner.
+    pub(crate) fn credentials_changed(&self) {
+        let _credentials = lock(&self.grants);
+        let (scope, identity) = (self.current)();
+        self.written.retire_previous(&scope, &identity);
+        self.hub.push(secret_files::CHANGED, &Value::Null);
+    }
+
+    pub(crate) fn active_secrets(
+        &self,
+        authority: &(String, String),
+        call: &str,
+        args: Value,
+    ) -> Result<Value, String> {
+        let (scope, identity) = (self.current)();
+        if self.secret_files.get().is_none() || identity.is_empty() || scope != authority.0 || identity != authority.1 {
+            return Err("Secret controls are unavailable.".into());
+        }
+        if call == secret_files::REVOKE {
+            let request = serde_json::from_value(args).map_err(|_| "Choose which secrets to revoke.")?;
+            let result = self.written.revoke(&scope, &identity, &request);
+            self.hub.push(secret_files::CHANGED, &Value::Null);
+            result?;
+            return Ok(Value::Null);
+        }
+        Ok(json!(self.written.snapshot(&scope, &identity)))
+    }
+
+    fn deliver_for(&self, owner: &Grant, mut reply: Value) -> Value {
+        if reply.get(secret_files::VALUE_FIELD).is_none() {
             return reply;
+        }
+        let Some((name, value)) = secret_files::take_value(&mut reply) else {
+            return secret_error(&reply, "The secret answer is incomplete.");
         };
-        let failed = |text: String| json!({"jsonrpc": "2.0", "id": reply["id"], "result": {"content": [{"type": "text", "text": text}], "isError": true}});
-        let Some(base) = self.secret_files.get() else {
-            return failed("This Nexus host keeps no secret files.".into());
+        let Some((base, runtime)) = self.secret_files.get() else {
+            return secret_error(&reply, "This Nexus host keeps no secret files.");
         };
-        let path = match secret_files::write(base, thread, &value) {
-            Ok(path) => path,
-            Err(error) => return failed(error),
+        let result = match base {
+            FileLocation::Desktop(base) => self.written.issue(base, owner, &name, &value, false),
+            FileLocation::Server(path) => self.written.issue(path, owner, &name, &value, true),
         };
-        lock(&self.written).push((run.to_string(), path.clone()));
-        let expired = path.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(SECRET_TTL);
-            secret_files::remove(&expired);
+        let issued = match result {
+            Ok(issued) => issued,
+            Err(error) => return secret_error(&reply, &error),
+        };
+        let hub = self.hub.clone();
+        hub.push(secret_files::CHANGED, &Value::Null);
+        let files = Arc::downgrade(&self.written);
+        let expires = tokio::time::Instant::now() + SECRET_TTL;
+        let expired = issued.path.clone();
+        runtime.spawn(async move {
+            tokio::time::sleep_until(expires).await;
+            if let Some(files) = files.upgrade()
+                && files.discard(&expired)
+            {
+                hub.push(secret_files::CHANGED, &Value::Null);
+            }
         });
-        secret_files::provided(&reply, &name, &path)
+        secret_files::provided(&reply, &name, &issued)
     }
 }
 
@@ -530,17 +670,59 @@ mod tests {
     use nexus_workbench::app_socket::INVALID;
     use nexus_workbench::mcp_servers::{APP_ADDRESS_VAR, APP_TOKEN_VAR, PULL_REQUEST_TOOLS};
 
+    #[tokio::test]
+    async fn release_secret_reaches_the_authenticated_owner_without_desktop() {
+        use nexus_workbench::mcp_bridge::relay_to_app;
+        let relay = AppRelay::bind(Hub::new(), signed_in("gw|acme", "me")).expect("bind");
+        let token = relay.grant("thr", "gw|acme", "run", "me");
+        let call = |token: &str, message: Value| relay_to_app(&relay.address(), token, &message);
+        let probe = || call(&token, json!({"id":1, "method":secret_files::CAPABILITIES}));
+        let release = |token: &str| {
+            call(
+                token,
+                json!({"id":2,"method":"tools/call",
+            "params":{"name":"release_secret","arguments":{"all":true}}}),
+            )
+        };
+        assert_eq!(probe()["result"]["release"], false);
+        assert_eq!(release(&token)["result"]["isError"], true);
+        let dir = tempfile::tempdir().expect("store");
+        relay.write_secrets_in(FileLocation::Server(dir.path().join("files")));
+        assert_eq!(probe()["result"]["release"], true);
+        let issue = || {
+            relay.deliver(
+                "thr",
+                "run",
+                json!({"id":3,secret_files::VALUE_FIELD:{"name":"key","value":"fixture"}}),
+            )
+        };
+        let rows = || relay.written.snapshot("gw|acme", "me");
+        assert!(issue()["result"]["structuredContent"]["grant_id"].is_string());
+        assert_eq!(relay.hub.clients(), 0);
+        for (thread, run) in [("other", "run"), ("thr", "other")] {
+            let other = relay.grant(thread, "gw|acme", run, "me");
+            assert_eq!(release(&other)["result"]["isError"], false);
+            assert_eq!(rows().len(), 1);
+        }
+        assert_eq!(release(&token)["result"]["isError"], false);
+        assert!(rows().is_empty());
+        issue();
+        let mut events = relay.hub.subscribe();
+        assert_eq!(release(&token)["result"]["isError"], false);
+        assert!(events.try_recv().expect("event").contains(secret_files::CHANGED));
+    }
+
     fn signed_in(scope: &'static str, sign_in: &'static str) -> Current {
         Arc::new(move || (scope.to_string(), sign_in.to_string()))
     }
 
     /// A server's host writes the secret the app handed back, tells the agent only the file's path, and deletes it
     /// when the run ends.
-    #[test]
-    fn a_servers_secret_is_written_here_and_goes_with_its_run() {
+    #[tokio::test]
+    async fn a_servers_secret_is_written_here_and_goes_with_its_run() {
         let base = std::env::temp_dir().join(format!("nh-secrets-{}", std::process::id()));
         let relay = AppRelay::bind(Hub::new(), signed_in("gw|acme", "me")).expect("bind");
-        relay.write_secrets_in(base.clone());
+        relay.write_secrets_in(FileLocation::Server(base.clone()));
         let reply = json!({"jsonrpc": "2.0", "id": 9, "result": {"content": [{"type": "text", "text": ""}], "isError": false},
             secret_files::VALUE_FIELD: {"name": "API key", "value": "sk-123"}});
         let delivered = relay.deliver("thr_1", "run_1", reply);
@@ -551,7 +733,37 @@ mod tests {
             .expect("text")
             .to_string();
         assert!(!text.contains("sk-123"), "{text}");
-        let path = lock(&relay.written)[0].1.clone();
+        let owner = ("gw|acme".to_string(), "me".to_string());
+        let snapshot = || {
+            relay
+                .active_secrets(&owner, secret_files::SNAPSHOT, Value::Null)
+                .expect("snapshot")
+        };
+        let rows = snapshot();
+        assert_eq!(rows[0]["name"], "API key");
+        assert!(!rows.to_string().contains("sk-123"));
+        assert!(!rows.to_string().contains(&base.display().to_string()));
+        let other = ("gw|acme".to_string(), "other".to_string());
+        assert!(
+            relay
+                .active_secrets(&other, secret_files::SNAPSHOT, Value::Null)
+                .is_err()
+        );
+        assert!(
+            relay
+                .active_secrets(
+                    &other,
+                    secret_files::REVOKE,
+                    json!({"thread":"thr_1","ids":[rows[0]["id"]]})
+                )
+                .is_err()
+        );
+        let path = std::fs::read_dir(secret_files::session_dir(&base, "thr_1"))
+            .expect("session folder")
+            .next()
+            .expect("delivered file")
+            .expect("directory entry")
+            .path();
         assert!(text.contains(&path.display().to_string()), "{text}");
         assert_eq!(std::fs::read_to_string(&path).expect("file"), "sk-123");
         #[cfg(unix)]
@@ -561,12 +773,64 @@ mod tests {
             assert_eq!(mode, 0o600);
         }
         relay.end_run("run_1");
+        assert_eq!(snapshot(), json!([]));
         assert!(!path.exists());
-        assert!(lock(&relay.written).is_empty());
-        let _ = std::fs::remove_dir_all(&base);
+        secret_files::clear_files(&base);
     }
 
-    /// The app's own service writes no secret files: a value handed back there is dropped, and the call fails.
+    #[test]
+    fn malformed_secret_answers_return_only_an_error() {
+        let relay = AppRelay::bind(Hub::new(), signed_in("gw|acme", "me")).expect("bind relay");
+        let reply = json!({"id":4, "result":{"isError":false}, secret_files::VALUE_FIELD:{"value":"fixture"}});
+        let result = relay.deliver("session", "run", reply);
+        assert_eq!(result["id"], 4);
+        assert_eq!(result["result"]["isError"], true);
+        assert!(!result.to_string().contains("fixture"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn local_service_secret_files_require_a_relay_and_expire_without_a_window() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let data = tmp.path();
+        let mode = crate::Mode::Local(crate::local::Options {
+            data: data.into(),
+            socket: data.join("socket"),
+            worktrees: None,
+            reviews: None,
+            idle_exit: Duration::from_secs(60),
+            app_program: Some("desktop".into()),
+        });
+        let mut features = vec![];
+        let custom = data.join("custom-store");
+        let stale = secret_files::write(&custom, "session", "old").expect("stale file");
+        let location = crate::secret_file_location(&mode, data, |selected| {
+            assert_eq!(selected, data);
+            Some(custom.clone())
+        });
+        crate::configure_secret_files(location, None, &mut features);
+        assert!(!stale.exists());
+        assert!(features.is_empty());
+        let relay = AppRelay::bind(Hub::new(), signed_in("gw|acme", "me")).expect("bind relay");
+        let location = crate::secret_file_location(&mode, data, crate::local::desktop_secrets);
+        crate::configure_secret_files(location, Some(&relay), &mut features);
+        assert_eq!(features, [secret_files::SERVICE_FEATURE, secret_files::ACTIVE_FEATURE]);
+        let reply = json!({"id":1,secret_files::VALUE_FIELD:{"name":"test","value":"fixture"}});
+        let result = relay.deliver("session", "run", reply);
+        assert_eq!(result["result"]["isError"], false);
+        let folder = data.join("service-secret-files/session");
+        let path = std::fs::read_dir(folder)
+            .expect("session folder")
+            .next()
+            .expect("delivered file")
+            .expect("directory entry")
+            .path();
+        tokio::time::advance(SECRET_TTL - Duration::from_secs(1)).await;
+        assert!(path.is_file());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+        assert!(!path.exists());
+    }
+
     #[test]
     fn a_host_without_a_secrets_folder_keeps_no_value() {
         let relay = AppRelay::bind(Hub::new(), signed_in("gw|acme", "me")).expect("bind");
@@ -574,7 +838,6 @@ mod tests {
         let delivered = relay.deliver("thr_1", "run_1", reply);
         assert_eq!(delivered["result"]["isError"], true);
         assert!(!delivered.to_string().contains("\"v\""));
-        assert!(lock(&relay.written).is_empty());
         // Any other answer passes as it is.
         let plain = json!({"jsonrpc": "2.0", "id": 4, "result": {"ok": true}});
         assert_eq!(relay.deliver("thr_1", "run_1", plain.clone()), plain);
@@ -584,6 +847,56 @@ mod tests {
         let request = json!({"token": token, "tools": PULL_REQUEST_TOOLS, "message": {"jsonrpc": "2.0", "id": 5}});
         let reply = app_socket::relay(&address, &request, REPLY_WAIT).expect("a reply");
         serde_json::from_str(reply.trim()).expect("json")
+    }
+
+    #[tokio::test]
+    async fn secret_delivery_checks_the_run_again_and_survives_a_window_disconnect() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let base = dir.path().join("files");
+        let hub = Hub::new();
+        let relay = AppRelay::bind(hub.clone(), signed_in("gw|acme", "me")).expect("bind relay");
+        relay.write_secrets_in(FileLocation::Server(base.clone()));
+        for ended in [true, false] {
+            let mut pushes = hub.subscribe();
+            let run = if ended { "ended" } else { "live" };
+            let token = relay.grant("t1", "gw|acme", run, "me");
+            let address = relay.address();
+            let caller = tokio::task::spawn_blocking(move || {
+                let input = json!({"token":token, "tools":SECRET_TOOLS, "message":{"jsonrpc":"2.0","id":1}});
+                let reply = app_socket::relay(&address, &input, REPLY_WAIT).expect("relay reply");
+                serde_json::from_str::<Value>(&reply).expect("JSON reply")
+            });
+            let push = tokio::time::timeout(Duration::from_secs(5), pushes.recv())
+                .await
+                .expect("request timeout")
+                .expect("request push");
+            let event: Value = serde_json::from_str(&push).expect("JSON push");
+            let call = Relayed::from_payload(&event["payload"]).expect("relayed call");
+            if ended {
+                relay.end_run(run);
+            }
+            relay
+                .answered(&call.reply(json!({"id":1,secret_files::VALUE_FIELD:{"name":"test","value":"fixture"}})))
+                .expect("answer");
+            let reply = caller.await.expect("caller");
+            assert_eq!(reply["result"]["isError"], ended);
+            assert!(!reply.to_string().contains("fixture"));
+            drop(pushes);
+            if ended {
+                assert_eq!(reply["result"]["content"][0]["text"], "The secret request ended.");
+                assert!(!base.exists());
+            }
+        }
+        let folder = secret_files::session_dir(&base, "t1");
+        let path = std::fs::read_dir(folder)
+            .expect("session folder")
+            .next()
+            .expect("delivered file")
+            .expect("directory entry")
+            .path();
+        assert!(path.exists());
+        relay.close();
+        assert!(!path.exists());
     }
 
     #[test]

@@ -154,8 +154,8 @@ impl Harness for Claude {
         args
     }
 
-    fn protocol(&self, _start: &Start) -> Box<dyn Protocol> {
-        Box::new(crate::claude::Translator::default())
+    fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
+        Box::new(crate::claude::Translator::new(start.on_subscription))
     }
 
     /// A foreground nested agent's `background_tasks` is not recorded: only commands move.
@@ -300,6 +300,13 @@ impl Harness for Claude {
                 probe.env,
                 probe.account,
                 probe.dir,
+            ))),
+            PlanDepth::Report => Some(Box::pin(plans::claude_with_tier(
+                probe.program,
+                probe.env,
+                probe.account,
+                probe.dir,
+                plans::TierUpdate::Skip,
             ))),
             PlanDepth::TierOnly => Some(Box::pin(read_tier(probe))),
         }

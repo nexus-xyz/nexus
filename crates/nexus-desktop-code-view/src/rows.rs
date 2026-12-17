@@ -21,7 +21,7 @@ impl<F: Fn(&ClickEvent, &mut Window, &mut App) + 'static> Click for F {}
 
 /// A sub-agent's row (`tool-view.tsx`'s `AgentRow`): how it stands, what it does, its type or what it does now,
 /// and its steps. `mark` is its state's shape. `inspect` is Open's click. `toggle` opens it to what it did, or folds
-/// it to this one line.
+/// it to this one line. It has no tooltip: a prompt covers the screen, and Open shows it.
 pub fn agent_row(
     row: &AgentRow,
     open: bool,
@@ -112,6 +112,9 @@ pub struct FailedTool<'a> {
     pub error: &'a str,
     pub open: bool,
     pub marks: Vec<(Range<usize>, HighlightStyle)>,
+    /// A refused cloud start: "Couldn't start" in the failed tone in place of "Failed" (board W2 of the cloud
+    /// subsessions design page).
+    pub couldnt_start: bool,
 }
 
 /// A tool call that failed: a red ✕ in place of its icon, its words as any call's, and "Failed" after them in the
@@ -126,7 +129,13 @@ pub fn failed_tool(tool: FailedTool<'_>, palette: Palette, toggle: impl Click, f
         error,
         open,
         marks,
+        couldnt_start,
     } = tool;
+    let (word, tone) = if couldnt_start {
+        (crate::subsession_card::rules::COULDNT_START, palette.destructive)
+    } else {
+        ("Failed", palette.muted)
+    };
     let row = tool_row(
         ("tool", ix),
         glyph(Lucide::CircleX, palette.status_failed),
@@ -135,13 +144,7 @@ pub fn failed_tool(tool: FailedTool<'_>, palette: Palette, toggle: impl Click, f
         false,
         palette,
     )
-    .child(
-        div()
-            .flex_none()
-            .text_size(px(13.))
-            .text_color(palette.muted)
-            .child("Failed"),
-    );
+    .child(div().flex_none().text_size(px(13.)).text_color(tone).child(word));
     let area = SharedString::from(format!("tool-error-{call_id}"));
     // With no error text there is nothing to open: no chevron, no pointer.
     let row = if error.is_empty() {
@@ -173,7 +176,7 @@ pub fn failed_tool(tool: FailedTool<'_>, palette: Palette, toggle: impl Click, f
                     })
                     .child(
                         action_button(("copy-error", ix), None, "Copy error", false, palette)
-                            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
+                            .on_click(move |_, _, cx| nexus_desktop_ui::clipboard::write(copy.clone(), cx)),
                     ),
             )
             .into_any_element()

@@ -21,13 +21,13 @@ use crate::motion;
 use crate::palette::Palette;
 
 /// How long the pointer rests on a row before its card opens.
-const DELAY: Duration = Duration::from_millis(500);
+pub(super) const DELAY: Duration = Duration::from_millis(500);
 /// After a card closes, the next row's card opens at once for this long: the pointer is reading down the list.
 const WARM: Duration = Duration::from_millis(300);
 const WIDTH: f32 = 280.;
 /// Pull requests get room for their titles and review text.
 const WIDE: f32 = 384.;
-const CLOSE_DELAY: Duration = Duration::from_millis(180);
+pub(super) const CLOSE_DELAY: Duration = Duration::from_millis(180);
 
 /// The session row under the pointer, and whether its card shows.
 #[derive(Default)]
@@ -219,7 +219,7 @@ impl Workspace {
                     self.cloud_machines
                         .iter()
                         .find(|machine| machine.id == *id)
-                        .map(|machine| machine.name.to_string())
+                        .map(|machine| machine.label(crate::machines::Room::Compact))
                 })
                 .unwrap_or_else(|| "A server".into())
         });
@@ -251,7 +251,7 @@ impl Workspace {
             (Status::Scheduled | Status::ScheduledUnread, Some(wake)) => {
                 Some(super::session_peek_wake::state_word(wake, now, palette))
             }
-            _ => session_state_word(mark, session.background_count(), palette),
+            _ => session_state_word(mark, session.waiting_count(), palette),
         };
         let wake = super::session_peek_wake::section(session.wake.as_ref(), mark, now, palette);
         let background = super::session_peek_background::section(

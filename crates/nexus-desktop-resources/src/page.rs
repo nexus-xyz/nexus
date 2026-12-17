@@ -41,6 +41,9 @@ pub struct ResourcesPage {
     /// Why each live session stays loaded, by id.
     pub(crate) holds: HashMap<String, Hold>,
     /// The sessions as last read from the host.
+    pub(crate) listed_sessions: Vec<SessionRow>,
+    /// The same rows with `live` from what this page sees: a turn runs, or the sampler found the session's processes
+    /// (`session_rules::running`). Computed again with each sample.
     pub(crate) sessions: Vec<SessionRow>,
     /// The host's session list has been read: an empty list is then "no sessions", not "still reading".
     pub(crate) sessions_read: bool,
@@ -142,6 +145,7 @@ impl ResourcesPage {
             sampling,
             disk,
             holds: HashMap::new(),
+            listed_sessions: Vec::new(),
             sessions: Vec::new(),
             sessions_read: false,
             holds_read: false,
@@ -204,10 +208,10 @@ impl ResourcesPage {
 
     /// Read the sessions again, and tell the sampler each subsession's parent.
     pub fn refresh_sessions(&mut self, cx: &mut Context<Self>) {
-        self.sessions = self.host.sessions(cx);
+        self.listed_sessions = self.host.sessions(cx);
         self.sessions_read = self.host.sessions_loaded(cx);
         let parents: HashMap<String, String> = self
-            .sessions
+            .listed_sessions
             .iter()
             .filter_map(|row| Some((row.id.clone(), row.parent.clone()?)))
             .collect();
@@ -424,13 +428,16 @@ impl Render for ResourcesPage {
             .key_context("ResourcesPage")
             .track_focus(&self.focus)
             // The free-disk dialog takes Enter and Esc first. Esc then closes the sheet, then clears the picked rows,
-            // as the bulk bar's ✕. ↑ ↓ move the sheet.
-            .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
+            // as the bulk bar's ✕, then empties the Disk tab's find field. ↑ ↓ move the sheet.
+            .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
                     "enter" if this.freeing.is_some() => this.run_free(cx),
                     "escape" if this.freeing.is_some() => this.cancel_free(cx),
                     "escape" if this.sheet.is_some() => this.close_sheet(cx),
                     "escape" if !this.sessions_ui.selection.is_empty() => this.clear_selection(cx),
+                    "escape" if this.tab == Tab::Disk && !this.disk_ui.find_text.is_empty() => {
+                        this.clear_disk_find(window, cx)
+                    }
                     "up" if this.sheet.is_some() => this.step_sheet(-1, cx),
                     "down" if this.sheet.is_some() => this.step_sheet(1, cx),
                     _ => return,

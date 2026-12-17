@@ -110,6 +110,18 @@ struct Setup {
     root: PathBuf,
 }
 
+pub(super) fn api_for(workbench: Workbench, home: PathBuf) -> Api {
+    Api::new(
+        workbench,
+        Arc::new(TestMachine {
+            home,
+            calls: Default::default(),
+            discoveries: Default::default(),
+            list_models: false,
+        }),
+    )
+}
+
 fn setup(name: &str) -> Setup {
     setup_with_models(name, false)
 }
@@ -481,6 +493,20 @@ async fn a_sessions_files_are_read_and_searched_inside_its_folder_only() {
             .is_err()
     );
 
+    std::fs::write(s.root.join("deck.pptx"), [0u8, 1, 2]).unwrap_or_else(|e| panic!("{e}"));
+    let deck = json!({ "threadId": id, "path": "../deck.pptx", "offset": 0 });
+    assert_eq!(
+        call(&s.api, "wb_file_preview", deck.clone()).await["status"],
+        "unsupported"
+    );
+    let mut copy = deck;
+    copy["copy"] = json!(true);
+    let copy = call(&s.api, "wb_file_preview", copy).await;
+    assert_eq!(
+        (&copy["status"], &copy["data"], &copy["offset"]),
+        (&json!("ready"), &json!("AAEC"), &json!(0))
+    );
+
     let found = call(&s.api, "wb_file_search", json!({ "threadId": id, "query": "hello" })).await;
     assert_eq!(
         found,
@@ -585,6 +611,30 @@ async fn mentioned_sessions_reach_the_agent_but_not_the_log() {
             .is_some_and(|t| t.contains("Heard: recall And") && t.contains("Title: Fix the login"))),
         "{events:?}"
     );
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// A start that asks for fast mode gets it where its agent and payer allow it (`driver::fast_allowed`): Claude Code on
+/// any payer, Codex only on the person's plan. A start that does not ask starts without it.
+#[tokio::test]
+async fn a_start_asks_for_fast_mode_where_its_payer_allows_it() {
+    let s = setup("start-fast");
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let create = |agent: &str, fast: Value| {
+        json!({
+            "projectId": project["id"], "agent": agent, "model": null, "permissionMode": "default",
+            "effort": null, "via": "nexus", "text": "Hello", "images": [], "worktree": null, "fast": fast
+        })
+    };
+    for (agent, fast, started) in [
+        ("claude", json!(true), true),
+        ("claude", Value::Null, false),
+        ("codex", json!(true), false),
+    ] {
+        let created = call(&s.api, "wb_thread_create", create(agent, fast.clone())).await;
+        assert_eq!(created["fast"] == true, started, "{agent} {fast}");
+    }
     s.api.workbench().shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }
@@ -778,7 +828,7 @@ async fn overview_answers_as_the_code_page_reads_it() {
             "persistent": true,
             "agentSubscriptions": true,
             "executionIdentities": [],
-            "features": ["orchestration", "session-commands", "session-connection", "orchestration-controls", "session-start-choice", "project-clone", "project-dirs", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "file-write", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree"],
+            "features": ["orchestration", "session-commands", "session-connection", "orchestration-controls", "session-start-choice", "session-start-place", "project-clone", "project-dirs", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "file-write", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree"],
             // The fixture's Sandbox switch is off, and no agy has run.
             "runFacts": { "sandbox": false, "autoOffered": null },
         })
@@ -1236,6 +1286,8 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ("wb_phone_invitation_cancel", json!({ "inviteId": "invite" })),
         ("wb_code_control", json!({})),
         ("wb_code_control_set", json!({ "enabled": false })),
+        ("wb_remote_control_answer", json!({ "accept": false })),
+        ("wb_remote_control_sign_out", json!({})),
         ("wb_control_recent", json!({ "threadId": t })),
         ("wb_overview", json!({})),
         ("wb_threads", json!({})),
@@ -1265,6 +1317,11 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ("wb_session_start_preference", json!({ "projectId": p })),
         ("wb_session_start_overrides", json!({ "clear": false })),
         ("wb_project_orchestration_set", json!({ "projectId": p, "on": true })),
+        ("wb_session_start_place", json!({ "projectId": p })),
+        (
+            "wb_session_start_place_set",
+            json!({ "projectId": p, "place": "local" }),
+        ),
         (
             "wb_session_start_preference_set",
             json!({ "projectId": p, "preference": "ask" }),
@@ -1402,6 +1459,10 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             "wb_thread_page",
             json!({ "threadId": t, "beforeSeq": null, "limit": 400 }),
         ),
+        (
+            "wb_session_result_snapshot",
+            json!({ "threadId": t, "childId": "child", "turnEndSeq": 42 }),
+        ),
         ("wb_search", json!({ "query": "words" })),
         ("wb_send", json!({ "threadId": t, "text": "hi", "images": [] })),
         (
@@ -1480,6 +1541,27 @@ async fn every_shared_command_takes_the_contracts_arguments() {
     }
     s.api.workbench().shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn a_result_snapshot_command_refuses_a_missing_parent_and_invalid_sequence() {
+    use nexus_workbench::session_results::snapshot::{CALL, Failure, Reply};
+
+    let s = setup("result-page");
+    let mut args = json!({ "threadId": "missing", "childId": "another", "turnEndSeq": 22 });
+    let response = s.api.call(CALL, args.clone()).await.expect("typed refusal");
+    assert_eq!(
+        serde_json::from_value::<Reply>(response).expect("parsed refusal"),
+        Err(Failure::Unavailable)
+    );
+    args["turnEndSeq"] = json!(-22);
+    assert!(
+        s.api
+            .call(CALL, args)
+            .await
+            .expect_err("negative turn sequence")
+            .starts_with("Invalid arguments")
+    );
 }
 
 /// A machine with no setup of its own answers `idle`, with the fields contract.ts's `CloudSetup` declares.
@@ -1840,6 +1922,40 @@ async fn a_project_is_renamed_over_the_wire() {
     assert_eq!(blank, "A project needs a name.");
     let overview = call(&s.api, "wb_overview", json!({})).await;
     assert_eq!(overview["projects"][0]["name"], json!("Web app"));
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A folder the person adds in the app (`own`) and the empty workspace start trusted for their own settings. A folder
+/// an agent's tool adds keeps the question, and adding a folder again never undoes Don't trust.
+#[tokio::test]
+async fn the_persons_own_projects_start_trusted() {
+    let s = setup("own-trust");
+    let trusted = |project: &Value| {
+        let id = project["id"].as_str().unwrap_or_default().to_string();
+        let api = &s.api;
+        async move { call(api, "wb_project_claude_trust", json!({ "projectId": id })).await["trusted"].clone() }
+    };
+    let by_tool = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    assert_eq!(trusted(&by_tool).await, Value::Null);
+
+    let mine = s.root.join("mine");
+    std::fs::create_dir_all(&mine).unwrap_or_else(|e| panic!("{e}"));
+    let own = call(&s.api, "wb_project_add", json!({ "path": mine, "own": true })).await;
+    assert_eq!(trusted(&own).await, json!(true));
+
+    let default = call(&s.api, "wb_project_default", json!({})).await;
+    assert_eq!(trusted(&default).await, json!(true));
+
+    let id = by_tool["id"].clone();
+    call(
+        &s.api,
+        "wb_project_claude_trust_set",
+        json!({ "projectId": id, "trusted": false }),
+    )
+    .await;
+    let again = call(&s.api, "wb_project_add", json!({ "path": s.repo, "own": true })).await;
+    assert_eq!(trusted(&again).await, json!(false));
     s.api.workbench().shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

@@ -214,6 +214,7 @@ impl Workspace {
         self.cancel_live_chats(cx);
         self.chat_share = None;
         self.forget_org_pays(cx);
+        self.forget_owner_cloud(cx);
         // Auto's preview and its pending answer were the old sign-in's.
         self.auto_route = Default::default();
         self.free_start_max = None;
@@ -320,6 +321,8 @@ impl Workspace {
             .unwrap_or_default();
         self.reset_chat(cx);
         let page = cx.new(|cx| crate::pages::bots::BotPage::new(bots, id.to_string(), org_name, cx));
+        let links = super::bot_pay::links(cx.entity().downgrade());
+        page.update(cx, |page, cx| page.set_pay_links(links, cx));
         self.set_view(View::Bot(page), cx);
         cx.notify();
     }
@@ -350,6 +353,7 @@ impl Workspace {
                     .map(|project| crate::pages::bot_new::ProjectChoice {
                         id: project.id.clone(),
                         name: project.name.clone(),
+                        repos: project.repos.iter().map(|repo| repo.full_name.clone()).collect(),
                     })
                     .collect()
             })
@@ -381,7 +385,12 @@ impl Workspace {
     /// The New bot dialog over the window, while it is open.
     pub(super) fn render_new_bot(&self) -> Option<AnyElement> {
         let open = self.overlay.new_bot()?;
-        Some(deferred(open.entity.clone()).with_priority(3).into_any_element())
+        // The form's menus draw on this layer too, after the dialog (`bot_new::select::drop_layer`).
+        Some(
+            deferred(open.entity.clone())
+                .with_priority(crate::pages::bot_new::DIALOG_PRIORITY)
+                .into_any_element(),
+        )
     }
 
     /// While New bot is open it takes every key, so no window shortcut fires under it, and Escape goes to the form:
@@ -689,12 +698,18 @@ impl Workspace {
         };
         let workspace = cx.entity().downgrade();
         let target = row.to_string();
+        let github = workspace.clone();
         Some(CloudLink {
             cloud,
             setup,
             row: row.to_string(),
             open: Rc::new(move |tab, window, cx| {
                 let _ = workspace.update(cx, |this, cx| this.open_project_page(&target, tab, window, cx));
+            }),
+            connect_github: Rc::new(move |window, cx| {
+                if let Err(error) = github.update(cx, |this, cx| this.open_github_connection(window, cx)) {
+                    eprintln!("nexus-desktop-gpui: open the GitHub connection: {error}");
+                }
             }),
         })
     }
@@ -732,6 +747,7 @@ impl Workspace {
         let page = cx.new(|cx| ProjectPage::new(row, target, tab, org, person, mode, under, host, window, cx));
         let subscription = cx.subscribe_in(&page, window, |this, _, event: &PageEvent, window, cx| match event {
             PageEvent::Closed => this.close_project_page(cx),
+            PageEvent::ConnectGithub => this.open_github_connection(window, cx),
             PageEvent::Session { row, prompt } => {
                 this.close_project_page(cx);
                 this.open_new_code_in(row.clone(), window, cx);

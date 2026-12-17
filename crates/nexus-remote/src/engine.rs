@@ -262,6 +262,28 @@ impl Engine {
         }
     }
 
+    pub async fn answer_remote_control(
+        &self,
+        accept: bool,
+        signed_in_at: Option<i64>,
+    ) -> Result<nexus_workbench::session_sync::control::Settings, String> {
+        match &self.service {
+            Some(remote) => {
+                let args = json!({"accept": accept, "signedInAt": signed_in_at});
+                Self::relay(remote, "wb_remote_control_answer", args).await
+            }
+            None => self.api.answer_remote_control(accept, signed_in_at).await,
+        }
+    }
+
+    /// Before sign-out: Gateway forgets this computer's Remote control yes, and the next sign-in asks again.
+    pub async fn remote_control_sign_out(&self) -> Result<(), String> {
+        match &self.service {
+            Some(remote) => Self::relay(remote, "wb_remote_control_sign_out", json!({})).await,
+            None => self.api.remote_control_sign_out().await,
+        }
+    }
+
     /// The commands on the app's own workbench.
     pub fn here(api: Arc<Api>) -> Engine {
         Engine {
@@ -654,10 +676,27 @@ impl Engine {
     pub async fn queue_edit(&self, thread_id: String, seq: i64, text: String) -> Result<(), String> {
         match &self.service {
             Some(remote) => {
-                let args = json!({ "threadId": thread_id, "seq": seq, "text": text });
+                let args = json!({"threadId": thread_id, "seq": seq, "text": text});
                 Self::relay::<Value>(remote, "wb_queue_edit", args).await.map(drop)
             }
             None => self.api.queue_edit(thread_id, seq, text).await,
+        }
+    }
+
+    pub async fn queue_edit_attached(
+        &self,
+        thread_id: String,
+        seq: i64,
+        text: String,
+        images: Vec<Image>,
+        files: Vec<nexus_workbench::attachments::FileInput>,
+    ) -> Result<(), String> {
+        match &self.service {
+            Some(remote) => {
+                let args = json!({"threadId": thread_id, "seq": seq, "text": text, "images": images, "files": files});
+                Self::relay::<Value>(remote, "wb_queue_edit", args).await.map(drop)
+            }
+            None => self.api.queue_edit_attached(thread_id, seq, text, images, files).await,
         }
     }
 
@@ -851,13 +890,16 @@ impl Engine {
         }
     }
 
+    /// Adds the folder at `path` for an agent's tool: the project keeps the trust question.
     pub async fn project_add(&self, path: String) -> Result<Project, String> {
-        self.project_add_guarded(path, None).await
+        self.project_add_guarded(path, false, None).await
     }
 
+    /// Adds the folder at `path`; `own` when the person picked it in the app, which trusts a project never answered.
     pub async fn project_add_guarded(
         &self,
         path: String,
+        own: bool,
         valid: Option<&(dyn Fn() -> bool + Send + Sync)>,
     ) -> Result<Project, String> {
         if valid.is_some_and(|valid| !valid()) {
@@ -866,8 +908,10 @@ impl Engine {
             );
         }
         match &self.service {
-            Some(remote) => Self::relay_guarded(remote, "wb_project_add", json!({ "path": path }), valid).await,
-            None => self.api.project_add(path).await,
+            Some(remote) => {
+                Self::relay_guarded(remote, "wb_project_add", json!({ "path": path, "own": own }), valid).await
+            }
+            None => self.api.project_add(path, own).await,
         }
     }
 
@@ -950,6 +994,22 @@ impl Engine {
     pub async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
         match &self.service {
             Some(remote) => Self::relay(remote, name, args).await,
+            None => self.api.call(name, args).await,
+        }
+    }
+
+    /// Read a result on the original store, while the caller's source is current.
+    pub async fn result_snapshot(
+        &self,
+        args: Value,
+        valid: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<Value, String> {
+        let name = nexus_workbench::session_results::snapshot::CALL;
+        if !valid() {
+            return Err("The result's original source is unavailable.".into());
+        }
+        match &self.service {
+            Some(remote) => Self::relay_guarded(remote, name, args, Some(valid)).await,
             None => self.api.call(name, args).await,
         }
     }

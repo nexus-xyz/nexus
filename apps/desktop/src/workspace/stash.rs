@@ -349,6 +349,7 @@ impl Workspace {
                 let id = entry.id.clone();
                 let delete_id = entry.id.clone();
                 let images = entry.draft.images.len();
+                // No tooltip: a draft can be a whole prompt, and a click brings it back to read.
                 menu = menu.child(
                     h_flex()
                         .id(("stash-entry", ix))

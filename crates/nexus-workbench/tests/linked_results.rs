@@ -6,7 +6,7 @@
 
 #[path = "linked_results/prompt_privacy.rs"]
 mod prompt_privacy;
-mod support;
+use crate::support;
 
 use std::time::Duration;
 
@@ -208,6 +208,7 @@ async fn f5_an_interrupted_childs_result_resumes_the_reaped_parent() {
     for agent in [SessionAgent::Claude, SessionAgent::Codex] {
         let s = setup_with(&format!("f5-{agent:?}"), bounded(), true, |config| Config {
             idle_after: Duration::from_millis(1),
+            interrupt_grace: Duration::from_secs(60),
             ..config
         });
         let lead = root(
@@ -226,6 +227,16 @@ async fn f5_an_interrupted_childs_result_resumes_the_reaped_parent() {
             !s.workbench.is_live(&lead.id)
         })
         .await;
+        // The parent's next launch starts a fresh conversation with its saved context.
+        let seed = "Context from the old conversation.";
+        if agent == SessionAgent::Claude {
+            let store = Store::open(&s.root.join("workbench.sqlite3")).expect("store");
+            let mut record = store.thread(&lead.id).expect("read lead").expect("lead");
+            record.native_started = false;
+            record.native_id = uuid::Uuid::new_v4().to_string();
+            record.seed = Some(format!("{seed}\n\n"));
+            store.save_thread(&record).expect("save the seed");
+        }
         assert!(s.workbench.is_live(&c.id), "a child in a turn is not idle");
         s.workbench.interrupt(&c.id).unwrap_or_else(|e| panic!("{e}"));
         wait_for(&s.workbench, &c.id, |e| turn_ends(e) == [TurnStatus::Interrupted]).await;
@@ -236,7 +247,18 @@ async fn f5_an_interrupted_childs_result_resumes_the_reaped_parent() {
         assert!(rows[1].0.starts_with(RESULTS_HEADER) && rows[1].0.contains("status=\"stopped\""));
         assert_eq!(rows[1].1, from(&c.id, "Builder"));
         until("the result is read", || !has_result(&s.workbench, &lead.id, &c.id)).await;
-        assert_eq!(launches_of(&s, &lead.id).len(), 2);
+        let launches = launches_of(&s, &lead.id);
+        assert_eq!(launches.len(), 2);
+        if agent == SessionAgent::Claude {
+            let native = launches[1]
+                .args
+                .windows(2)
+                .find(|arg| arg[0] == "--session-id")
+                .expect("fresh ID");
+            let prompts =
+                std::fs::read_to_string(s.host.memory.join(format!("{}.prompts", native[1]))).expect("agent prompts");
+            assert_eq!(prompts.matches(seed).count(), 1, "{prompts}");
+        }
         s.workbench.shutdown().await;
         let _ = std::fs::remove_dir_all(&s.root);
     }
@@ -634,8 +656,13 @@ async fn limits_auto_turns_pause() {
     }
 }
 
-/// Waits that bring no new result count per parent: at the limit, the tree pauses, and the next wait lists the child
-/// still at work as blocked.
+/// A `slow` child logged its answer and its usage, and logs nothing more until its turn ends: a wait on it is empty.
+fn answered(events: &[nexus_workbench::event::StoredEvent]) -> bool {
+    events.iter().any(|e| matches!(e.event, WbEvent::Usage { .. }))
+}
+
+/// Waits that bring no new result and no event from the child count per parent: at the limit, the tree pauses, and
+/// the next wait lists the child still at work as blocked.
 #[tokio::test]
 async fn empty_waits_pause_the_tree() {
     let limits = Limits {
@@ -645,7 +672,7 @@ async fn empty_waits_pause_the_tree() {
     let s = setup("idle-waits", limits);
     let lead = root_at_work(&s, new_root(&s.project, "relay Plan the release")).await;
     let c = start(&s, &lead.id, SessionAgent::Claude, "Holder", "slow Hold on").await;
-    wait_for(&s.workbench, &c.id, started).await;
+    wait_for(&s.workbench, &c.id, answered).await;
     for _ in 0..2 {
         let got = answer(&s, &lead.id, wait(&[&c.id], WaitMode::All, Duration::from_secs(1))).await;
         assert!(got.timed_out && got.results.is_empty(), "{got:?}");
@@ -664,6 +691,33 @@ async fn empty_waits_pause_the_tree() {
     assert!(!got.timed_out, "a new blocked set answers at once: {got:?}");
     assert_eq!(got.blocked.len(), 1);
     assert_eq!(got.blocked[0].reason, BlockReason::Paused);
+    s.workbench.interrupt(&c.id).unwrap_or_else(|e| panic!("{e}"));
+    end_relay(&s, &lead.id).await;
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A child that logs events while it works is not a loop: waits on it that bring no result do not pause the tree.
+#[tokio::test]
+async fn empty_waits_on_a_child_at_work_do_not_pause_the_tree() {
+    let limits = Limits {
+        max_idle_waits: Some(2),
+        ..bounded()
+    };
+    let s = setup("idle-waits-at-work", limits);
+    let lead = root_at_work(&s, new_root(&s.project, "relay Plan the release")).await;
+    let c = start(&s, &lead.id, SessionAgent::Claude, "Builder", "slow ticking Build it").await;
+    wait_for(&s.workbench, &c.id, started).await;
+    for _ in 0..4 {
+        let got = answer(&s, &lead.id, wait(&[&c.id], WaitMode::All, Duration::from_secs(1))).await;
+        assert!(got.timed_out && got.results.is_empty(), "{got:?}");
+        assert_eq!(got.running.len(), 1, "{got:?}");
+    }
+    assert!(!shown(&s, &lead.id).is_some_and(|t| t.crew_paused), "the tree goes on");
+    s.workbench
+        .start_child(&lead.id, child(SessionAgent::Claude, "Build more"))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
     s.workbench.interrupt(&c.id).unwrap_or_else(|e| panic!("{e}"));
     end_relay(&s, &lead.id).await;
     s.workbench.shutdown().await;
@@ -761,9 +815,39 @@ async fn a_long_last_message_is_cut_at_8_kib() {
     assert!(message.ends_with("seq as turn_end_seq.]"));
     assert!(escape(message).len() <= MAX_MESSAGE);
     assert_eq!(got.text().matches("</nexus-session-result>").count(), 1);
+    let batch = format!("{RESULTS_HEADER}\n{}", result.frame());
+    let framed = nexus_workbench::session_results::session_results(&batch).expect("result batch");
+    let (turn, prefix) = framed[0].page_request().expect("pageable frame");
+    assert_eq!(
+        framed[0].availability,
+        nexus_workbench::session_results::ResultAvailability::Pageable
+    );
+    assert_eq!(i64::from(turn), last_end(&s, &c.id));
+    assert!(message.starts_with(prefix));
 
     let read = |seq, offset| s.workbench.read_session_result(&lead.id, &c.id, seq, offset);
     let expected = format!("Message 1 of this session. Heard: {long}");
+    use nexus_workbench::session_results::snapshot::{self, Answer, Failure, Reply, Request};
+    let api = crate::api::api_for(s.workbench.clone(), s.root.clone());
+    let mut request = Request {
+        thread_id: lead.id.clone(),
+        child_id: c.id.clone(),
+        turn_end_seq: turn,
+        expected: None,
+    };
+    let snapshot = async |request: &Request| {
+        let value = api
+            .call(snapshot::CALL, serde_json::to_value(request).expect("encoded request"))
+            .await
+            .expect("snapshot command replied");
+        serde_json::from_value::<Reply>(value).expect("parsed snapshot reply")
+    };
+    let Answer::Body(body) = snapshot(&request).await.expect("authorized result") else {
+        panic!("expected a complete answer")
+    };
+    assert_eq!(body.text, expected);
+    request.expected = Some(body.digest);
+    assert_eq!(snapshot(&request).await, Ok(Answer::Confirmed));
     let before = s.workbench.events(&lead.id, 0).expect("parent events");
     let mut rebuilt = String::new();
     let mut offset = 0;
@@ -823,6 +907,7 @@ async fn a_long_last_message_is_cut_at_8_kib() {
         .await
         .expect("rewind parent");
     assert!(read(result.seq, 0).is_err());
+    assert_eq!(snapshot(&request).await, Err(Failure::Unavailable));
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -831,7 +916,7 @@ async fn a_long_last_message_is_cut_at_8_kib() {
 async fn a_result_message_allows_a_later_read_of_the_full_answer() {
     let s = setup("long-result-message", bounded());
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
-    let long = format!("recall {}", "&".repeat(2_000));
+    let long = format!("recall {}", "&".repeat(40_000));
     let child = start(&s, &lead.id, SessionAgent::Claude, "Builder", "Build it").await;
     wait_for(&s.workbench, &lead.id, |events| turn_ends(events).len() == 2).await;
     let first = last_end(&s, &child.id);
@@ -1286,7 +1371,7 @@ async fn a_pause_by_empty_waits_shows_on_the_whole_tree() {
     let s = setup("idle-waits-shown", limits);
     let lead = root_at_work(&s, new_root(&s.project, "relay Plan the release")).await;
     let c = start(&s, &lead.id, SessionAgent::Claude, "Holder", "slow Hold on").await;
-    wait_for(&s.workbench, &c.id, started).await;
+    wait_for(&s.workbench, &c.id, answered).await;
     assert!(!shown(&s, &c.id).is_some_and(|t| t.crew_paused));
     let got = answer(&s, &lead.id, wait(&[&c.id], WaitMode::All, Duration::from_secs(1))).await;
     assert!(got.timed_out && got.results.is_empty(), "{got:?}");

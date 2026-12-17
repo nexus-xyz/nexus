@@ -11,6 +11,7 @@ use crate::{Config, Host, Launch, LaunchRequest, ProcessEnd, Store};
 
 struct TestHost {
     reads: AtomicUsize,
+    rotation_reads: AtomicUsize,
     started: Semaphore,
     replies: Arc<Semaphore>,
     finished: Arc<Semaphore>,
@@ -31,6 +32,17 @@ impl Host for TestHost {
     }
     fn emit(&self, _: Emit) {}
     fn plans(&self) -> BoxFuture<'static, Vec<PlanUsage>> {
+        self.rotation_reads.fetch_add(1, Ordering::SeqCst);
+        self.read()
+    }
+
+    fn plans_for_usage_report(&self) -> BoxFuture<'static, Vec<PlanUsage>> {
+        self.read()
+    }
+}
+
+impl TestHost {
+    fn read(&self) -> BoxFuture<'static, Vec<PlanUsage>> {
         self.reads.fetch_add(1, Ordering::SeqCst);
         self.started.add_permits(1);
         assert!(!self.panics.load(Ordering::SeqCst), "private fake host failure");
@@ -61,6 +73,7 @@ impl Host for TestHost {
 fn workbench() -> (Workbench, Arc<TestHost>) {
     let host = Arc::new(TestHost {
         reads: AtomicUsize::new(0),
+        rotation_reads: AtomicUsize::new(0),
         started: Semaphore::new(0),
         replies: Arc::new(Semaphore::new(0)),
         finished: Arc::new(Semaphore::new(0)),
@@ -387,7 +400,7 @@ fn subscription_session(
         fn open(&mut self) -> Vec<Out> {
             vec![]
         }
-        fn say(&mut self, _: Say) -> Vec<Out> {
+        fn say_with_seq(&mut self, _: Say, _seq: Option<i64>) -> Vec<Out> {
             vec![]
         }
         fn read(&mut self, _: &str) -> Vec<Out> {
@@ -444,8 +457,7 @@ async fn a_refusal_keeps_its_reset_when_rotation_offers_an_alternate_account() {
     assert_eq!(
         workbench
             .limit_stop(&thread.summary.id, Some(resets_at))
-            .expect("compute the existing rotation stop")
-            .resets_at,
+            .expect("compute the existing rotation stop"),
         None
     );
     let report = workbench
@@ -664,4 +676,33 @@ async fn a_reset_ends_the_old_stop_and_a_later_refusal_can_stop_the_login_again(
         .append(id, crate::now_ms() + 1, &turn("new"))
         .expect("save a refusal after the reset");
     assert_eq!(codex(&workbench).await, Status::Exhausted);
+}
+
+#[tokio::test(start_paused = true)]
+async fn reports_use_the_report_reader_and_rotation_uses_the_regular_reader() {
+    let (workbench, host) = workbench();
+    host.replies.add_permits(2);
+
+    assert_eq!(codex(&workbench).await, Status::Exhausted);
+    assert_eq!(host.reads.load(Ordering::SeqCst), 1);
+    assert_eq!(host.rotation_reads.load(Ordering::SeqCst), 0);
+
+    assert_eq!(workbench.read_plans_for_rotation().await.len(), 1);
+    assert_eq!(host.reads.load(Ordering::SeqCst), 2);
+    assert_eq!(host.rotation_reads.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_usage_report_omits_refusals_recorded_in_another_scope() {
+    let (workbench, _) = workbench();
+    let (thread, _) = subscription_session(&workbench, SessionAgent::Codex, None);
+    let mut plan = reading(SessionAgent::Codex, "Session", 25., None);
+    let at = crate::now_ms();
+    plan.limits[0].resets_at = Some(at + 3_600_000);
+    workbench.inner.usage.accept(&[plan], std::time::Instant::now());
+    workbench.record_plan_refusal(&thread.summary, None, at, None);
+
+    assert_eq!(codex(&workbench).await, Status::Exhausted);
+    workbench.set_scope("gw|other-org");
+    assert_eq!(codex(&workbench).await, Status::Ok);
 }

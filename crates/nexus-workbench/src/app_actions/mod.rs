@@ -18,10 +18,12 @@
 //!
 //! Agents read and change only the settings on an allowlist ([`settings`]), in a window too.
 
+pub mod acp_setup;
 mod confirm;
 mod outside;
 mod owned;
 pub mod settings;
+pub mod setup_rights;
 mod store;
 mod undo;
 pub mod window;
@@ -33,7 +35,7 @@ use crate::event::Project;
 use crate::linked::{OrchCode, OrchError};
 use crate::store::ThreadRecord;
 pub(crate) use confirm::Requests;
-pub use confirm::{ActionRequest, MAX_WAITING};
+pub use confirm::{ActionRequest, MAX_WAITING, mcp};
 pub use owned::Owned;
 pub(crate) use undo::Undos;
 pub use undo::{Notice, UNDO, done_text};
@@ -76,6 +78,10 @@ pub enum Runs {
     /// Replays the undo steps an earlier change kept ([`Workbench::undo_app_action`]): it needs the calling session,
     /// so the tool runs it, not [`run_store`].
     Undo,
+    /// A disabled settings proposal or its status, scoped to a direct Desktop run.
+    Mcp(mcp::Action),
+    /// Local custom ACP help, proposal or review status.
+    AcpSetup(acp_setup::Action),
 }
 
 /// One entry in the catalog.
@@ -163,6 +169,46 @@ pub trait Targets {
 
 /// Every action, in the order `find_app_action` lists them.
 pub const CATALOG: &[Action] = &[
+    Action {
+        id: acp_setup::HELP,
+        summary: "Help set up a custom ACP agent in Desktop. Show configuration examples and review steps.",
+        args: store::no_args,
+        tier: Tier::Read,
+        runs: Runs::AcpSetup(acp_setup::Action::Help),
+        ui: None,
+    },
+    Action {
+        id: acp_setup::PROPOSE,
+        summary: "Add a custom ACP agent profile. Propose a draft for human review in Desktop.",
+        args: acp_setup::Action::proposal_args,
+        tier: Tier::Confirm,
+        runs: Runs::AcpSetup(acp_setup::Action::Propose),
+        ui: None,
+    },
+    Action {
+        id: acp_setup::STATUS,
+        summary: "Check the review status of this run's latest custom ACP agent proposal.",
+        args: store::no_args,
+        tier: Tier::Read,
+        runs: Runs::AcpSetup(acp_setup::Action::Status),
+        ui: None,
+    },
+    Action {
+        id: mcp::ADD,
+        summary: "Add a personal MCP server. Propose a disabled save for Desktop review.",
+        args: mcp::Action::add_args,
+        tier: Tier::Confirm,
+        runs: Runs::Mcp(mcp::Action::Add),
+        ui: None,
+    },
+    Action {
+        id: mcp::STATUS,
+        summary: "Check a personal MCP setup request. Expired reviews require a new proposal.",
+        args: mcp::Action::status_args,
+        tier: Tier::Read,
+        runs: Runs::Mcp(mcp::Action::Status),
+        ui: None,
+    },
     Action {
         id: "session.list",
         summary: "List the person's sessions: id, title, project, status. Filter by project or title.",
@@ -406,6 +452,14 @@ pub fn find(query: Option<&str>) -> Vec<&'static Action> {
     scored.into_iter().map(|(_, action)| action).collect()
 }
 
+/// Discover actions available from Outside access.
+pub fn find_outside(query: Option<&str>) -> Vec<&'static Action> {
+    find(query)
+        .into_iter()
+        .filter(|action| !matches!(action.runs, Runs::Mcp(_) | Runs::AcpSetup(_)))
+        .collect()
+}
+
 /// Runs `action` with `args` against the store. The caller has already decided the call may run.
 pub fn run_store(
     workbench: &Workbench,
@@ -425,9 +479,9 @@ pub fn run_store(
             OrchCode::BadInput,
             format!("{} runs in a window, through do_app_action.", action.id),
         )),
-        Runs::Undo => Err(OrchError::new(
+        Runs::Mcp(_) | Runs::AcpSetup(_) | Runs::Undo => Err(OrchError::new(
             OrchCode::BadInput,
-            "app.undo runs only through do_app_action.",
+            format!("{} runs only through do_app_action.", action.id),
         )),
     }
 }

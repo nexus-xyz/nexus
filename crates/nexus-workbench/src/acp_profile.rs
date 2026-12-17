@@ -4,6 +4,7 @@
 
 mod policy;
 mod registry;
+pub mod setup;
 pub use registry::{ApprovedProfile, Profiles, Review};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,7 +25,7 @@ pub enum ToolGroup {
     App,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Request {
     version: u32,
@@ -39,7 +40,7 @@ struct Request {
     nexus_tools: ToolRequest,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ToolRequest {
     enabled: bool,
@@ -83,11 +84,14 @@ fn tool_names<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<ToolGrou
 }
 
 /// A portable request carries neither a local identity nor any approval.
+#[derive(Clone)]
 pub struct Profile(Request);
+
+const MAX_PROFILE_JSON: usize = 64 * 1024;
 
 impl Profile {
     pub fn parse(json: &str) -> Result<Self, String> {
-        if json.len() > 64 * 1024 {
+        if json.len() > MAX_PROFILE_JSON {
             return Err("Limit profile JSON to 64 KiB.".into());
         }
         if !json.trim_start().starts_with('{') {
@@ -153,11 +157,39 @@ impl Profile {
         serde_json::to_string(&self.0).expect("profile contains only JSON values")
     }
 
+    fn persisted_json(&self) -> Result<String, &'static str> {
+        let json = self.portable_json();
+        if json.len() > MAX_PROFILE_JSON {
+            return Err("Limit the saved profile JSON to 64 KiB.");
+        }
+        Ok(json)
+    }
+
     pub fn name(&self) -> &str {
         &self.0.name
     }
     pub fn environment_names(&self) -> &[String] {
         &self.0.env
+    }
+
+    fn declaration(&self, environment: BTreeMap<String, String>) -> Result<Declaration, &'static str> {
+        let Request {
+            version: _,
+            name: _,
+            protocol: _,
+            command,
+            args,
+            env: _,
+            nexus_tools,
+        } = &self.0;
+        Ok(Declaration {
+            command: command.clone(),
+            resolved: policy::resolve(Path::new(command))?,
+            args: args.clone(),
+            environment,
+            tools_enabled: nexus_tools.enabled,
+            tools: nexus_tools.effective(),
+        })
     }
 }
 
@@ -208,14 +240,21 @@ pub struct LocalProfile {
 
 impl LocalProfile {
     pub fn new(profile: Profile, values: BTreeMap<String, String>) -> Result<Self, &'static str> {
-        let names = profile.environment_names();
+        let local = Self { profile, values };
+        local.check_values()?;
+        Ok(local)
+    }
+
+    fn check_values(&self) -> Result<(), &'static str> {
+        let names = self.profile.environment_names();
+        let values = &self.values;
         if values.values().map(String::len).sum::<usize>() > 64 * 1024 {
             return Err("Limit local environment values to 64 KiB.");
         }
         if names.len() != values.len() || names.iter().any(|key| values.get(key).is_none_or(|s| s.contains('\0'))) {
             return Err("Supply exactly the requested env values locally.");
         }
-        Ok(Self { profile, values })
+        Ok(())
     }
 
     pub fn profile(&self) -> &Profile {
@@ -223,23 +262,8 @@ impl LocalProfile {
     }
 
     fn declaration(&self) -> Result<Declaration, &'static str> {
-        let Request {
-            version: _,
-            name: _,
-            protocol: _,
-            command,
-            args,
-            env: _,
-            nexus_tools,
-        } = &self.profile.0;
-        Ok(Declaration {
-            command: command.clone(),
-            resolved: policy::resolve(Path::new(command))?,
-            args: args.clone(),
-            environment: self.values.clone(),
-            tools_enabled: nexus_tools.enabled,
-            tools: nexus_tools.effective(),
-        })
+        self.check_values()?;
+        self.profile.declaration(self.values.clone())
     }
 }
 

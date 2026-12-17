@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use super::cite_selection::{BoundsCell, bounds_probe};
 use super::glass::FloatingGround;
 use super::{View, Workspace};
-pub(super) use crate::models::stacked_replies::{Reply, chip_fill, chip_label, message, segments};
+pub(super) use crate::models::stacked_replies::{Reply, chip_fill, chip_label, message};
 use crate::palette::Palette;
 use crate::ui::tooltip::Tip as _;
 

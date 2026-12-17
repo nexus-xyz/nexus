@@ -3,6 +3,7 @@
 //! to the agent, queues behind a running turn, stops it, and answers what the agent asks: a question, a plan or a
 //! request to use a tool. While the Nexus app runs them, the session is read-only here and follows the store, polled.
 
+use super::held_send::{self, Blocker};
 pub(super) use crate::models::code_turns::{EditCall, edit_calls, restored_draft, turn_answer, turn_of};
 pub(super) use crate::ui::fold_rows::tool_icon;
 use crate::ui::format;
@@ -18,9 +19,14 @@ use gpui_kit::*;
 use nexus_desktop_code_view::nav::NavView as _;
 use nexus_desktop_code_view::rows;
 pub(super) use nexus_desktop_composer::message_actions::{MessageAction, action_now, can_act_on};
-pub(super) use nexus_desktop_composer::tool_rows::{ask_line, ask_verb, fix_request, step_row, tool_mark, tool_row};
-pub(super) use nexus_desktop_composer::transcript_lines::{error_row, notice_row, with_copy, working_line};
-pub(super) use nexus_desktop_composer::user_message::{shown_text, user_bubble, user_prompt};
+#[cfg(test)]
+pub(super) use nexus_desktop_composer::tool_rows::ask_line;
+pub(super) use nexus_desktop_composer::tool_rows::{ask_verb, fix_request, step_row, tool_mark, tool_row};
+pub(super) use nexus_desktop_composer::transcript_lines::{error_row, with_copy, working_line};
+pub(super) use nexus_desktop_composer::transcript_lines::{notice_row, now_on};
+#[cfg(test)]
+pub(super) use nexus_desktop_composer::user_message::user_bubble;
+pub(super) use nexus_desktop_composer::user_message::{shown_text, user_prompt};
 pub(super) use nexus_desktop_sessions::now_line::{
     Now, now_doing, now_line, setup_running, start_words, thought_summary, turn_seed,
 };
@@ -68,7 +74,7 @@ pub(in crate::workspace) use nexus_desktop_code_view::prompt_stops::{
     focused_minimap_preview, focused_minimap_rows, minimap_preview, minimap_rows,
 };
 use nexus_desktop_code_view::transcript_parts::{
-    render_agent_end, render_receipt, render_restore_confirm, render_rewind_confirm,
+    render_agent_end, render_receipt, render_restore_confirm, render_rewind_confirm, render_waiting_receipt,
 };
 #[cfg(test)]
 use nexus_desktop_code_view::view::retain_texts;
@@ -96,15 +102,19 @@ pub(in crate::workspace) fn new_code_view(id: String, window: &mut Window, cx: &
     )
 }
 
+/// A new draft view's id: no other one of this launch has it.
+pub(in crate::workspace) fn draft_id() -> String {
+    static DRAFTS: AtomicU64 = AtomicU64::new(0);
+    format!("draft-{}", DRAFTS.fetch_add(1, Ordering::Relaxed))
+}
+
 /// The view of a session not made yet, under a draft id, with its first message showing.
 pub(in crate::workspace) fn pending_code_view(
     new: NewSession,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> CodeView {
-    static DRAFTS: AtomicU64 = AtomicU64::new(0);
-    let draft = DRAFTS.fetch_add(1, Ordering::Relaxed);
-    let mut view = new_code_view(format!("draft-{draft}"), window, cx);
+    let mut view = new_code_view(draft_id(), window, cx);
     view.pending = Some(Pending {
         images: std::sync::Arc::new(crate::code_media::tool_images(crate::attachments::session_images(
             &new.attachments,
@@ -224,10 +234,23 @@ impl Workspace {
     }
 
     fn submit_code_checked(&mut self, prompt: String, queued: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // No project on this computer: the session runs in the empty workspace, made first when missing.
+        self.submit_code_in(prompt, queued, None, window, cx);
+    }
+
+    /// `empty` is this computer's empty workspace, once it is made for a session with no project.
+    fn submit_code_in(
+        &mut self,
+        prompt: String,
+        queued: bool,
+        empty: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // No project on this computer: the session runs in the empty workspace, made first when missing, whatever
+        // project was picked before.
         if matches!(self.view, View::NewCode)
             && self.code_form.plain
-            && self.code_form.project.is_none()
+            && empty.is_none()
             && !self.cloud_ui.on
             && !self.is_local()
             && let Some(runner) = self.runner.as_ref()
@@ -238,18 +261,12 @@ impl Workspace {
                     .await
                     .unwrap_or_else(|_| Err("This computer's runner stopped.".into()));
                 this.update_in(cx, |this, window, cx| {
-                    if !matches!(this.view, View::NewCode) || !this.code_form.plain || this.code_form.project.is_some()
-                    {
+                    if !matches!(this.view, View::NewCode) || !this.code_form.plain || this.cloud_ui.on {
                         return;
                     }
                     match made {
-                        Ok(project) => {
-                            this.code_form.project = Some(project);
-                            this.submit_code_checked(prompt, queued, window, cx);
-                            // The context row still reads No project.
-                            this.code_form.project = None;
-                        }
-                        Err(error) => this.composer.set_note(Some(error.into()), cx),
+                        Ok(project) => this.submit_code_in(prompt, queued, Some(project), window, cx),
+                        Err(error) => this.composer.pass_note(error, cx),
                     }
                     cx.notify();
                 })
@@ -258,16 +275,16 @@ impl Workspace {
             .detach();
             return;
         }
-        if self.code_handoff_blocker().is_some() || (self.is_local() && self.local_code_blocker().is_some()) {
-            return;
-        }
         let submitted = self.draft_submission(cx);
         // Stacked replies go first, each passage quoted over its reply, then the composer's text (`stacked_replies.rs`).
         let prompt = self.compose_code_prompt(&prompt);
         if prompt.is_empty() && self.draft.is_empty() {
             return;
         }
-        if self.composer.state(cx).attaching > 0 {
+        // Signing in, the service still connecting or an attachment still being read: the message waits for it in the
+        // composer, and goes once it clears (`held_send.rs`).
+        if let Some(blocker @ (Blocker::Service | Blocker::Attaching)) = self.send_blocker(cx) {
+            self.hold_send(blocker, queued, cx);
             return;
         }
         // A used-up budget holds the message: its line says why, and it sends once the budget is raised.
@@ -275,12 +292,11 @@ impl Workspace {
             cx.notify();
             return;
         }
-        // One send of files in pieces at a time, as the Nexus app's composer (`uploads.rs`).
-        if self.uploading() {
-            self.composer.edit(cx, |composer, _| {
-                composer.note = Some("Files are still sending. Wait, or cancel them.".into())
-            });
-            cx.notify();
+        // One send of files in pieces at a time in a session, as the Nexus app's composer (`uploads.rs`). A cloud session
+        // still starting queues the message behind its first.
+        // The message waits for them, and goes once they are sent (`held_send.rs`).
+        if self.send_blocker(cx) == Some(Blocker::Uploading) {
+            self.hold_send(Blocker::Uploading, queued, cx);
             return;
         }
         // A new message leaves a failed compaction behind.
@@ -305,13 +321,6 @@ impl Workspace {
         self.note_setup_start();
         // A new cloud session starts on a machine of its own (`cloud_view.rs`).
         if matches!(self.view, View::NewCode) && self.cloud_ui.on {
-            if self.code_form.starting.is_some() {
-                self.composer.edit(cx, |composer, _| {
-                    composer.note = Some("The last session is still starting.".into())
-                });
-                cx.notify();
-                return;
-            }
             self.cancel_dictation();
             if self.start_cloud(prompt, window, cx) {
                 self.code_state
@@ -338,7 +347,7 @@ impl Workspace {
                 return;
             }
             self.cancel_dictation();
-            self.send_while_starting(prompt, cx);
+            self.send_while_starting(prompt, queued, cx);
             if let View::Code(view) = &self.view {
                 let id = view.id.clone();
                 self.replies_sent(&id);
@@ -355,7 +364,7 @@ impl Workspace {
         // A server's session or project runs there; this computer's need this build's runner.
         let target = match &self.view {
             View::Code(view) => Some(view.id.clone()),
-            View::NewCode => self.code_form.project.clone(),
+            View::NewCode => empty.or_else(|| super::run_place::start_project_id(self).map(String::from)),
             _ => None,
         };
         let runs = match &target {
@@ -377,15 +386,14 @@ impl Workspace {
             return;
         }
         let new = match &self.view {
+            // The message waits for the session to open, and goes then (`held_send.rs`).
             View::Code(view) if view.pending.is_some() => {
-                self.composer.edit(cx, |composer, _| {
-                    composer.note = Some("The session is still starting.".into())
-                });
-                cx.notify();
+                self.hold_send(Blocker::Starting, queued, cx);
                 return;
             }
             View::Code(view) => {
                 let id = view.id.clone();
+                let after = super::cloud_outgoing::last_logged(view.loaded, &view.blocks);
                 if let Some(runs) = self.runs(&id) {
                     // To a sleeping cloud machine, the send wakes it and waits: the session shows as working.
                     self.sending_to_cloud(&id);
@@ -393,6 +401,12 @@ impl Workspace {
                     // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
                     let prompt = draft.take_artifacts(&prompt, self.gateway.url());
                     self.begin_upload(&mut draft, &prompt, window, cx);
+                    // On a server or cloud machine, the message shows until the machine takes it: in the transcript
+                    // when it starts the next turn, else on the queue (`cloud_outgoing.rs`).
+                    if matches!(runs, super::runs::Runs::There(_)) {
+                        let place = self.cloud_ui.outgoing.place_for(&id, self.code_running());
+                        self.cloud_ui.outgoing.sent(&id, prompt.clone(), after, place);
+                    }
                     runs.send(id.clone(), prompt, draft, queued);
                     self.code_state.diff_comments.remove(&id);
                     self.save_diff_comments(cx);
@@ -401,14 +415,7 @@ impl Workspace {
                 None
             }
             View::NewCode => {
-                if self.code_form.starting.is_some() {
-                    self.composer.edit(cx, |composer, _| {
-                        composer.note = Some("The last session is still starting.".into())
-                    });
-                    cx.notify();
-                    return;
-                }
-                let Some(project_id) = self.code_form.project.clone() else {
+                let Some(project_id) = target else {
                     // The project menu opens as the way on, and the note links to it (`place_links.rs`).
                     self.open_project_menu(window, cx);
                     self.composer.edit(cx, |composer, _| {
@@ -490,7 +497,8 @@ impl Workspace {
     pub(super) fn retry_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A cloud session starts again with the same request id: the same machine, from the step that failed. Its
         // line can show a failed step before its start has stopped: then the start goes on as it is.
-        if self.starting_cloud().is_some() && (self.code_form.starting.is_some() || crate::cloud::get().is_none()) {
+        let going = matches!(&self.view, View::Code(view) if self.cloud_ui.starts.going(&view.id));
+        if self.starting_cloud().is_some() && (going || crate::cloud::get().is_none()) {
             return;
         }
         let cloud = match &mut self.view {
@@ -544,6 +552,11 @@ impl Workspace {
         };
         let draft = view.id.clone();
         self.open_new_code_form(window, cx);
+        // A cloud start goes back to New session still meant for its plain project.
+        if let Some(started) = self.cloud_ui.starts.take(&draft) {
+            self.groups.pending = started.home;
+            super::cloud_saved::SavedStarts::sync(self);
+        }
         // A start from a section's "+" goes back to New session still meant for that section.
         self.groups.section_pending = self.groups.section_starts.remove(&draft).map(|start| start.section);
         if let Some(start) = &pending.cloud {
@@ -582,7 +595,17 @@ impl Workspace {
                 self.cloud_ui.run_picked = true;
             }
         } else {
-            self.code_form.project = Some(pending.new.project_id);
+            let project = pending.new.project_id;
+            let empty = self
+                .projects
+                .iter()
+                .any(|listed| listed.id == project && listed.empty_workspace);
+            if empty {
+                self.code_form.plain = true;
+            } else {
+                self.code_form.plain = false;
+                self.code_form.project = Some(project);
+            }
         }
         // New session's one draft, which `open_new_code_form` showed: the text goes back into it.
         self.draft = pending.new.attachments;
@@ -630,6 +653,33 @@ impl Workspace {
         }
         self.visit(Place::Code(id.to_string()), cx);
         true
+    }
+
+    /// The open cloud session was opened by Gateway's id (`cs_…`), and its own (`t_…`) is known now: the view goes on
+    /// under that one, with its draft, and reads its history. A message on its way goes by the first id, so it lands
+    /// first.
+    pub(super) fn settle_open_id(&mut self, cx: &mut Context<Self>) {
+        let View::Code(view) = &self.view else {
+            return;
+        };
+        let (from, to) = (view.id.clone(), self.change_target(&view.id));
+        if from == to || self.cloud_delivering(&from) {
+            return;
+        }
+        if let View::Code(view) = &mut self.view {
+            view.id = to.clone();
+            view.reading = None;
+        }
+        self.code_state.voice.renamed(&from, &to);
+        self.rename_draft(&from, &to, cx);
+        let place = Place::Code(to);
+        for kept in &mut self.journal.places {
+            if *kept == Place::Code(from.clone()) {
+                *kept = place.clone();
+            }
+        }
+        self.remember_place(&place, cx);
+        self.read_code_transcript(cx);
     }
 
     /// The session could not be made: the draft view says why, if it is open.
@@ -1167,18 +1217,27 @@ impl Workspace {
                 call_id,
                 name,
                 summary,
+                call,
                 error: Some(error),
                 ..
-            }) => column.pt(top).child(self.render_failed_tool(
-                ix,
-                call_id,
-                name,
-                summary,
-                error,
-                view.open_errors.contains(call_id),
-                palette,
-                cx,
-            )),
+            }) => {
+                // A refused cloud start reads "Couldn't start", and opens to Gateway's reason, not its JSON.
+                let refused = match crate::code::cloud_start(name, call) {
+                    Some(crate::code::CloudStart::Refused(reason)) => Some(reason),
+                    _ => None,
+                };
+                column.pt(top).child(self.render_failed_tool(
+                    ix,
+                    call_id,
+                    name,
+                    summary,
+                    refused.as_deref().unwrap_or(error),
+                    refused.is_some(),
+                    view.open_errors.contains(call_id),
+                    palette,
+                    cx,
+                ))
+            }
             Some(Block::Page { page_id, title, .. }) => {
                 column.child(self.render_code_page(ix, page_id, title.as_deref(), palette, cx))
             }
@@ -1198,6 +1257,28 @@ impl Workspace {
             // A watched command's end reads as its step, not as the sentence the agent got (`watched_row.rs`).
             Some(Block::Notice(text)) if let Some(watch) = nexus_workbench::terminal::watch_notice(text) => {
                 column.pt(top).child(self.render_watched(ix, &watch, palette, cx))
+            }
+            // The commands the agent left running, and a watched one that went silent: steps too, with their state now
+            // (`leftover_row.rs`).
+            Some(Block::Notice(text)) if let Some(left) = nexus_workbench::terminal::leftover_notice(text) => {
+                let open = view.open_leftovers.contains(left.key());
+                column.pt(top).child(super::leftover_row::left_running(
+                    self, ix, &left, open, palette, window, cx,
+                ))
+            }
+            Some(Block::Notice(text)) if let Some(silent) = nexus_workbench::terminal::silent_notice(text) => column
+                .pt(top)
+                .child(super::leftover_row::silent(self, ix, &silent, palette, window, cx)),
+            // A project nobody trusted yet: the notice with its answer, Trust project or Keep off (`trust_notice_row.rs`).
+            Some(Block::Notice(text)) if let Some(notice) = nexus_workbench::claude_trust::trust_notice(text) => {
+                column.pt(top).child(self.render_trust_notice(ix, &notice, palette, cx))
+            }
+            // The session moved to another plan account, named as the accounts here name it (`account_names.rs`).
+            Some(Block::AccountMove { account, name }) => {
+                let name = name
+                    .clone()
+                    .or_else(|| super::account_names::name(self, &view.id, account.as_deref()));
+                column.pt(top).child(notice_row(ix, now_on(name.as_deref()), palette))
             }
             // A voice call's end-of-call card, as the Assistant's thread draws it (`session_voice.rs`).
             Some(Block::Voice(summary)) => column
@@ -1498,7 +1579,7 @@ impl Workspace {
 
     /// Copy a message's text, and show a check on its Copy for a moment.
     pub(super) fn copy_message(&mut self, seq: i64, text: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        crate::ui::clipboard::write(text, cx);
         let View::Code(view) = &mut self.view else {
             return;
         };
@@ -2002,6 +2083,7 @@ impl Workspace {
         name: &str,
         summary: &str,
         error: &str,
+        couldnt_start: bool,
         open: bool,
         palette: Palette,
         cx: &mut Context<Self>,
@@ -2021,6 +2103,7 @@ impl Workspace {
                 error,
                 open,
                 marks,
+                couldnt_start,
             },
             palette,
             cx.listener(move |this, _, _, cx| {
@@ -2129,7 +2212,13 @@ impl Workspace {
         };
         let name = model.as_deref().map(code::model_label);
         let about = [
-            Some(super::answer_footer::words(name.as_deref(), cost_usd, None)).filter(|words| !words.is_empty()),
+            // On the person's plan the turn's dollar figure is only an API-price estimate: left out.
+            Some(super::answer_footer::words(
+                name.as_deref(),
+                cost_usd.filter(|_| !self.code_session().is_some_and(|session| session.plan_billed())),
+                None,
+            ))
+            .filter(|words| !words.is_empty()),
             (duration_ms > 0).then(|| format!("Worked for {}", format::duration_precise(duration_ms))),
             (tokens > 0).then(|| format!("{} tokens", format::compact(tokens))),
         ]
@@ -2204,13 +2293,6 @@ impl Workspace {
         if self.runner.is_none() {
             return;
         }
-        if self.code_form.starting.is_some() {
-            self.composer.edit(cx, |composer, _| {
-                composer.note = Some("The last session is still starting.".into())
-            });
-            cx.notify();
-            return;
-        }
         let View::Code(view) = &self.view else {
             return;
         };
@@ -2259,14 +2341,17 @@ impl Workspace {
             };
             tail.push(self.render_asleep_note(note, palette, cx));
         }
-        if !pending && view.loaded && view.blocks.is_empty() {
-            tail.push(
+        // One whose agent works, or with a message on its way, is not empty: its transcript is still to come.
+        if !pending && view.loaded && view.blocks.is_empty() && !self.code_running() {
+            tail.push(if self.cloud_delivering(&view.id) {
+                self.render_asleep_note(super::cloud_view::AsleepNote::Opening, palette, cx)
+            } else {
                 div()
                     .text_sm()
                     .text_color(palette.faint)
                     .child("Nothing in this session yet")
-                    .into_any_element(),
-            );
+                    .into_any_element()
+            });
         }
         // The answer the agent is still writing, until its text event lands.
         if let Some((_, text)) = &view.streamed {
@@ -2290,6 +2375,7 @@ impl Workspace {
         // A cloud session's first message waits for its machine, and says so.
         if let Some(pending) = view.pending.as_ref() {
             let waits = pending.failed.is_none() && pending.cloud.as_ref().is_some_and(|start| start.waiting.is_open());
+            let sends_when = super::cloud_codex::sends_when(view);
             let message = v_flex()
                 .w_full()
                 .gap(px(4.))
@@ -2308,15 +2394,25 @@ impl Workspace {
                     Some(self.artifact_actions(cx)),
                     Some(self.sent_file_opener(cx)),
                 ))
+                // One check: Nexus has it, the agent doesn't yet. Waiting for the machine also says how long a start
+                // usually takes.
                 .when(waits, |message| {
+                    let words = if sends_when == crate::cloud::words::SENDS_WHEN_READY {
+                        super::cloud_view::sends_when_ready(pending.cloud.as_ref())
+                    } else {
+                        sends_when.to_string()
+                    };
                     message.child(
                         h_flex()
                             .w_full()
                             .justify_end()
-                            .text_size(px(12.))
-                            .text_color(palette.faint)
                             .debug_selector(|| "pending-sends-when-ready".into())
-                            .child(crate::cloud::words::SENDS_WHEN_READY),
+                            .child(render_waiting_receipt(
+                                "pending-receipt",
+                                words.into(),
+                                crate::i18n::tr(super::cloud_outgoing::NOT_READ_YET),
+                                palette,
+                            )),
                     )
                 });
             tail.push(if self.launch_owns_arrival(cx) {
@@ -2324,6 +2420,17 @@ impl Workspace {
             } else {
                 motion::arrive(message, ElementId::Name(format!("arrive-{}", view.id).into()), 12.).into_any_element()
             });
+        }
+        // A message on its way to a machine that is asleep, starting or reconnecting, which starts the next turn: at the
+        // transcript's end with one check, until the log's own message takes its place (`cloud_outgoing.rs`).
+        if self.cloud_delivering(&view.id) {
+            let outgoing =
+                self.cloud_ui
+                    .outgoing
+                    .unseen_at(&view.id, &view.blocks, super::cloud_outgoing::Place::Transcript);
+            for (ix, text) in outgoing.into_iter().enumerate() {
+                tail.push(self.render_outgoing_message(&view.id, ix, text, palette, cx));
+            }
         }
         // Cloud startup has its own status line.
         if !cloud {
@@ -2387,6 +2494,44 @@ impl Workspace {
             );
         }
         (!tail.is_empty()).then(|| v_flex().gap(px(14.)).children(tail).into_any_element())
+    }
+
+    /// A message on its way to session `session`'s machine that starts its next turn: the person's bubble, with one
+    /// check and what it waits for (`cloud_outgoing.rs`). It arrives as a sent message does.
+    fn render_outgoing_message(
+        &self,
+        session: &str,
+        ix: usize,
+        text: &str,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let message = v_flex()
+            .w_full()
+            .items_end()
+            .gap(px(4.))
+            .pt(px(10.))
+            .debug_selector(move || format!("outgoing-message-{ix}"))
+            .child(user_prompt(
+                text.to_string(),
+                Vec::new(),
+                None,
+                palette,
+                Some(self.artifact_actions(cx)),
+                Some(self.sent_file_opener(cx)),
+            ))
+            .child(render_waiting_receipt(
+                ("outgoing-receipt", ix),
+                crate::i18n::tr(super::cloud_outgoing::WAITING_WORDS),
+                crate::i18n::tr(super::cloud_outgoing::NOT_READ_YET),
+                palette,
+            ));
+        motion::arrive(
+            message,
+            ElementId::Name(format!("arrive-outgoing-{session}-{ix}").into()),
+            12.,
+        )
+        .into_any_element()
     }
 
     /// The now line at the end of the transcript: the one spinner for the session's
@@ -2468,8 +2613,16 @@ impl Workspace {
 
     /// Under the session: its cloud machine's line while it comes up, then the dock.
     fn render_code_dock(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        // While Codex's code waits, its card stands in for the start line (`cloud_codex.rs`).
+        let start = super::cloud_codex::render(view, self.plan_probe.local_reading(), palette, cx)
+            .or_else(|| self.render_start_line(view, palette, cx));
+        let asleep = match start {
+            None => super::cloud_asleep::row(self, view, palette, cx),
+            Some(_) => None,
+        };
         let notices: Vec<_> = [
-            self.render_start_line(view, palette, cx),
+            start,
+            asleep,
             self.render_background_workbench(palette, cx),
             self.render_browser_permission(&view.id, palette, cx),
         ]
@@ -2911,5 +3064,86 @@ mod copy_tests {
             cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
             Some("Antigravity could not start (exit 1).\n\nbwrap failed: No such file or directory")
         );
+    }
+}
+
+/// A Code send held until what it waits for clears (`held_send.rs`).
+impl Workspace {
+    /// The place a held send belongs to: the open Code session (or its draft view), or New session.
+    fn held_place(&self) -> Option<String> {
+        match &self.view {
+            View::Code(view) => Some(view.id.clone()),
+            View::NewCode => Some("new".into()),
+            _ => None,
+        }
+    }
+
+    /// What holds a Code send now, if anything does.
+    pub(super) fn send_blocker(&self, cx: &gpui_kit::App) -> Option<Blocker> {
+        if self.code_handoff_blocker().is_some() || (self.is_local() && self.local_code_blocker().is_some()) {
+            return Some(Blocker::Service);
+        }
+        if self.composer.state(cx).attaching > 0 {
+            return Some(Blocker::Attaching);
+        }
+        // A cloud session still starting queues the message behind its first instead (`cloud_view.rs`).
+        if self.uploading() && self.starting_cloud().is_none() {
+            return Some(Blocker::Uploading);
+        }
+        if matches!(&self.view, View::Code(view) if view.pending.is_some()) {
+            return Some(Blocker::Starting);
+        }
+        None
+    }
+
+    /// Send was pressed while `blocker` holds it: the composer keeps the message and says what it waits for.
+    pub(super) fn hold_send(&mut self, blocker: Blocker, queued: bool, cx: &mut Context<Self>) {
+        let Some(place) = self.held_place() else {
+            return;
+        };
+        self.code_state.held_send.hold(place, queued);
+        self.composer
+            .edit(cx, |composer, _| composer.note = Some(held_send::note(blocker).into()));
+        cx.notify();
+    }
+
+    /// An attachment was read. A send held for it goes with it; one that failed keeps the message in the composer
+    /// under the failure's note, for the person to look at first.
+    pub(super) fn held_send_attached(&mut self, failed: bool, cx: &mut Context<Self>) {
+        if failed {
+            self.code_state.held_send.clear();
+        } else {
+            self.held_send_check(cx);
+        }
+    }
+
+    /// Something a held send waited for may have cleared: once nothing blocks, it goes. Deferred, because the send
+    /// updates this workspace.
+    pub(super) fn held_send_check(&mut self, cx: &mut Context<Self>) {
+        if !self.code_state.held_send.is_held() {
+            return;
+        }
+        let place = self.held_place();
+        let blocked = self.send_blocker(cx).is_some();
+        match self.code_state.held_send.step(place.as_deref(), blocked) {
+            held_send::Step::Idle | held_send::Step::Wait | held_send::Step::Drop => {}
+            held_send::Step::Send { queued } => {
+                let window = self.window_handle;
+                let this = cx.entity().downgrade();
+                cx.defer(move |cx| {
+                    let sent = window.update(cx, |_, window, cx| {
+                        this.update(cx, |workspace, cx| {
+                            workspace.composer.edit(cx, |composer, _| composer.note = None);
+                            if matches!(workspace.view, View::Code(_) | View::NewCode) {
+                                workspace.submit_now(!queued, window, cx);
+                            }
+                        })
+                    });
+                    if !matches!(sent, Ok(Ok(()))) {
+                        eprintln!("nexus-desktop-gpui: held send: the window or workspace closed");
+                    }
+                });
+            }
+        }
     }
 }

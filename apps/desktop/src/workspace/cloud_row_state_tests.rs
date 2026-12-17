@@ -23,6 +23,7 @@ fn at_step(mut machine: CloudView, step: CloudStep, error: Option<&str>) -> Clou
         detail: None,
         error: error.map(str::to_string),
         code: None,
+        wake: false,
     });
     machine
 }
@@ -124,6 +125,23 @@ fn a_failure_shows_over_a_message_on_its_way() {
     }
 }
 
+/// A deleted machine never connects: a message or a start on its way to it has failed, not "Connecting".
+#[test]
+fn a_message_to_a_deleted_machine_shows_as_failed_not_connecting() {
+    let gone = machine(CloudState::Gone, Link::Closed);
+    for delivery in [Delivery::Sending, Delivery::Starting] {
+        let state = row_state(Some(&gone), &delivery, Status::Idle, 0);
+        assert_eq!(
+            (state.mark, state.label.as_deref()),
+            (Status::Failed, Some("Failed")),
+            "{delivery:?}"
+        );
+    }
+    // With nothing on its way, the row keeps its quiet "Deleted".
+    let state = row_state(Some(&gone), &Delivery::None, Status::Idle, 0);
+    assert_eq!((state.mark, state.label.as_deref()), (Status::Idle, Some("Deleted")));
+}
+
 #[test]
 fn with_nothing_sent_the_row_says_what_the_machine_is() {
     let of = |machine: CloudView| {
@@ -190,19 +208,31 @@ fn a_grey_row_never_stands_beside_a_known_row_or_for_it() {
     let all = [named(connecting()), named(unreachable()), named(Link::Closed)];
     let shown = waiting(&all, false);
     assert_eq!((shown.rows.len(), shown.skeleton, shown.failed.len()), (3, false, 0));
-    // Nothing known: one grey row for all of them.
-    let none = [unnamed(connecting()), unnamed(connecting())];
+    // Nothing known: one grey row for all of them. A host that updates is loading, not lost.
+    let none = [unnamed(connecting()), unnamed(Link::Updating)];
     let shown = waiting(&none, false);
-    assert_eq!((shown.rows.len(), shown.skeleton), (0, true));
+    assert_eq!((shown.rows.len(), shown.skeleton, shown.failed.len()), (0, true, 0));
     // Beside a known row, they take rows of their own.
     assert_eq!(waiting(&none, true).rows, [0, 1]);
     let mixed = [unnamed(connecting()), named(connecting())];
     let shown = waiting(&mixed, false);
     assert_eq!((shown.rows, shown.skeleton), (vec![0, 1], false));
-    // With no name and no answer, one line with Retry.
-    let lost = [unnamed(unreachable()), unnamed(Link::Closed)];
+    // With no name and a link that gave up, one line with Retry.
+    let gave_up = Link::Unreachable {
+        error: "refused".into(),
+        retry_in_secs: 0,
+    };
+    let lost = [unnamed(gave_up), unnamed(Link::Closed)];
     let shown = waiting(&lost, true);
     assert_eq!((shown.failed, shown.rows.len()), (vec![0, 1], 0));
+    // A link that tries again on its own, or a machine still coming up, is loading: no "Couldn't load".
+    let loading = [
+        unnamed(unreachable()),
+        machine(CloudState::Starting, Link::Closed),
+        machine(CloudState::Queued, Link::Closed),
+    ];
+    let shown = waiting(&loading, false);
+    assert_eq!((shown.failed.len(), shown.skeleton), (0, true));
 }
 
 #[test]

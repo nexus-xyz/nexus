@@ -16,8 +16,45 @@ use serde_json::{Map, Value, json};
 use crate::code_run::{CodeEvent, CodeRunner, NewSession};
 use crate::machines::Machines;
 
+mod result_snapshot;
+pub use result_snapshot::ResultReader;
+
 /// How long `Runs::call` waits for a command's answer.
 const CALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(25);
+
+/// How often a message asks Gateway for the session it goes to, and how long it goes on with no answer. While Gateway
+/// says the session still starts, the message waits: the project's setup runs as long as it keeps printing.
+const SESSION_LOOK: std::time::Duration = std::time::Duration::from_secs(1);
+const SESSION_MOST: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The session on the machine, once `read` (Gateway's session) names it. A read that fails is asked again.
+async fn thread_once_started<F, Fut>(
+    read: F,
+    look: std::time::Duration,
+    most: std::time::Duration,
+) -> Result<String, String>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<nexus_cloud::desktop::sessions::CloudSession, nexus_cloud::Error>>,
+{
+    const GONE: &str = "This session is gone, so the message was not sent.";
+    let mut since = std::time::Instant::now();
+    loop {
+        match read().await {
+            Ok(session) => match session.thread_id.clone() {
+                Some(thread) => return Ok(thread),
+                None if session.ended() => return Err(GONE.into()),
+                None => since = std::time::Instant::now(),
+            },
+            Err(nexus_cloud::Error::NotFound) => return Err(GONE.into()),
+            Err(_) => {}
+        }
+        if since.elapsed() >= most {
+            return Err("Nexus could not reach the session, so the message was not sent.".into());
+        }
+        tokio::time::sleep(look).await;
+    }
+}
 
 /// How a command's answer came back.
 enum Settled {
@@ -88,6 +125,16 @@ pub enum Source {
     Machine(String),
 }
 
+impl Source {
+    pub fn draft_store(&self) -> crate::stream::DraftStore {
+        use crate::stream::DraftStore;
+        match self {
+            Self::Local { .. } => DraftStore::Local,
+            Self::Machine(id) => DraftStore::Machine(id.clone()),
+        }
+    }
+}
+
 /// A session's or a project's commands.
 #[derive(Clone)]
 pub enum Runs {
@@ -125,6 +172,35 @@ impl Relay {
         }
     }
 
+    /// The session `id` names on its machine. A cloud session opened before its start finished goes by Gateway's id
+    /// (`cs_…`), which the machine does not know: its message waits until Gateway says which session it is there.
+    async fn session_there(&self, id: &str) -> Result<String, String> {
+        let Some(cloud) = self.machines.cloud_machines().filter(|_| id.starts_with("cs_")) else {
+            return Ok(id.to_string());
+        };
+        let machine = self
+            .machines
+            .cloud()
+            .into_iter()
+            .find(|machine| machine.id == self.machine);
+        if let Some(thread) = machine.and_then(|machine| machine.info.thread_id) {
+            return Ok(thread);
+        }
+        let read = || cloud.gateway_session(id);
+        let thread = thread_once_started(read, SESSION_LOOK, SESSION_MOST).await?;
+        cloud.remember_thread(&self.machine, &thread);
+        Ok(thread)
+    }
+
+    /// An error of this machine in plain words: a cloud machine's in the cloud's words, a server's in ssh's.
+    fn plain_error(&self, error: &str) -> String {
+        if self.machines.is_cloud(&self.machine) {
+            crate::cloud::words::cloud_error(None, error)
+        } else {
+            crate::machine_view::plain_error(error)
+        }
+    }
+
     /// `call` with `args` on the server; its answer goes to `then` on the runtime, and a failure to the window.
     fn run(&self, call: &'static str, args: Value, then: impl FnOnce(Value) -> Option<CodeEvent> + Send + 'static) {
         let answered = self.request(call, args);
@@ -156,6 +232,22 @@ impl Relay {
 }
 
 impl Runs {
+    pub fn result_revision(&self, thread: &str, seq: i64) -> crate::services::browser_calls::Guard {
+        match self {
+            Self::Here(runner) => runner.result_revision(thread, seq),
+            Self::There(relay) => relay.machines.result_revision(&relay.machine, thread, seq),
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn result_event_for_test(&self, event: &nexus_workbench::event::StoredEvent) {
+        let Self::There(relay) = self else {
+            panic!("expected a deferred runner")
+        };
+        assert!(relay.calls.is_some());
+        relay.machines.result_event_for_test(&relay.machine, event);
+    }
+
     pub fn source_guard(&self) -> crate::services::browser_calls::Guard {
         match self {
             Self::Here(runner) => runner.source_guard(),
@@ -264,11 +356,12 @@ impl Runs {
                 crate::code_run::runtime().spawn(async move {
                     place.wait().await;
                     let sent = async {
-                        let files = relay.machines.upload(&relay.machine, &thread_id, &attachments).await?;
+                        let session = relay.session_there(&thread_id).await?;
+                        let files = relay.machines.upload(&relay.machine, &session, &attachments).await?;
                         let images = crate::attachments::session_images(&attachments);
                         // An older host must refuse files rather than take the text and drop them (`relayedCall`).
                         let call = if files.is_empty() { "wb_send" } else { "wb_send_files" };
-                        let mut args = json!({ "threadId": thread_id, "text": text, "images": images, "files": files });
+                        let mut args = json!({ "threadId": session, "text": text, "images": images, "files": files });
                         // Only when set: an older host ignores it, and the message joins the turn.
                         if queued {
                             args["queued"] = Value::Bool(true);
@@ -284,7 +377,7 @@ impl Runs {
                             thread_id,
                             text,
                             attachments,
-                            error: crate::machine_view::plain_error(&error),
+                            error: relay.plain_error(&error),
                         },
                     };
                     let _ = events.unbounded_send(event);
@@ -485,6 +578,31 @@ impl Runs {
         }
     }
 
+    pub async fn queue_edit_attached(
+        &self,
+        thread_id: String,
+        seq: i64,
+        text: String,
+        images: Vec<nexus_workbench::event::Image>,
+        files: Vec<nexus_workbench::attachments::FileInput>,
+    ) -> Result<(), String> {
+        let lost = || "The rewrite's answer was lost. Read the queue before you try again.".to_string();
+        match self {
+            Runs::Here(runner) => runner
+                .queue_edit_attached(thread_id, seq, text, images, files)
+                .await
+                .map_err(|_| lost())?,
+            Runs::There(_) => self
+                .call(
+                    "wb_queue_edit",
+                    json!({"threadId": thread_id, "seq": seq, "text": text, "images": images, "files": files}),
+                )
+                .await
+                .map_err(|_| lost())?
+                .map(drop),
+        }
+    }
+
     pub fn queue_move(&self, thread_id: String, seq: i64, before: Option<i64>) {
         match self {
             Runs::Here(runner) => runner.queue_move(thread_id, seq, before),
@@ -667,6 +785,7 @@ impl Runs {
                     orchestration: None,
                     name: None,
                     files,
+                    fast: None,
                 };
                 let call = if args.files.is_empty() {
                     "wb_thread_create"
@@ -703,7 +822,53 @@ fn isolated_machines() -> std::sync::Arc<Machines> {
 
 #[cfg(test)]
 mod tests {
-    use super::Runs;
+    use std::cell::RefCell;
+    use std::time::Duration;
+
+    use nexus_cloud::Error;
+    use nexus_cloud::desktop::sessions::{CloudSession, State};
+
+    use super::{Runs, thread_once_started};
+
+    /// It came back with "No session cs_…": the machine knows the session by its own id only.
+    #[tokio::test]
+    async fn a_message_waits_for_the_session_gateway_is_still_starting() {
+        let session = |state, thread: Option<&str>| CloudSession {
+            id: "cs_1".into(),
+            state,
+            thread_id: thread.map(String::from),
+            ..CloudSession::default()
+        };
+        let wait = |answers: Vec<Result<CloudSession, Error>>, most| async move {
+            let answers = RefCell::new(answers);
+            let read = || {
+                let next = answers.borrow_mut().remove(0);
+                async move { next }
+            };
+            thread_once_started(read, Duration::from_millis(1), most).await
+        };
+        let long = Duration::from_secs(5);
+        let started = wait(
+            vec![
+                Err(Error::Network("offline".into())),
+                Ok(session(State::Starting, None)),
+                Ok(session(State::Running, Some("t_1"))),
+            ],
+            long,
+        );
+        assert_eq!(started.await.as_deref(), Ok("t_1"));
+        for gone in [Err(Error::NotFound), Ok(session(State::Failed, None))] {
+            let error = wait(vec![gone], long).await.expect_err("it is gone");
+            assert!(!error.contains("cs_"), "{error}");
+        }
+        // A setup longer than the limit: Gateway still says the session starts, so the message still waits.
+        let mut slow: Vec<_> = (0..200).map(|_| Ok(session(State::Starting, None))).collect();
+        slow.push(Ok(session(State::Running, Some("t_2"))));
+        assert_eq!(wait(slow, Duration::from_millis(100)).await.as_deref(), Ok("t_2"));
+        // No answer at all gives up.
+        let silent = (0..1000).map(|_| Err(Error::Network("offline".into()))).collect();
+        assert!(wait(silent, Duration::from_millis(100)).await.is_err());
+    }
 
     #[test]
     fn an_answer_already_in_comes_back_without_waiting_on_the_runtime() {

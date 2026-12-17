@@ -116,6 +116,8 @@ pub struct SideChat {
     files: Option<nexus_desktop_side::file_chips::FileChips>,
     streamed: Option<(String, Entity<TextViewState>)>,
     input: Entity<TextareaState>,
+    /// The one-line composer has stacked (`composer_parts::ComposerBody`).
+    stacked: std::rc::Rc<std::cell::Cell<bool>>,
     /// The composer's "/" and "@"/"#" menus (`menus.rs`).
     menus: nexus_desktop_composer::slash_menu::SlashState,
     /// The window that shows it (`host.rs`): its mic, the "@" menu's sessions and folder, mention pills, voice's
@@ -245,6 +247,7 @@ impl SideChat {
             files: None,
             streamed: None,
             input,
+            stacked: Default::default(),
             menus: Default::default(),
             host: None,
             draft: Default::default(),
@@ -390,7 +393,11 @@ impl SideChat {
         }
         if !events.is_empty() {
             if self.allow_partial_stream {
-                crate::stream::settle(&self.summary.id, events.iter().map(|stored| &stored.event));
+                crate::stream::settle(
+                    &self.runs.source().draft_store(),
+                    &self.summary.id,
+                    events.iter().map(|stored| &stored.event),
+                );
             }
             if !self.allow_partial_stream
                 && events.iter().any(|event| {
@@ -527,7 +534,8 @@ impl SideChat {
         if self.retired || !self.pending.valid() || !self.ready || !self.allow_partial_stream {
             return;
         }
-        if self.set_stream(crate::stream::text(&self.summary.id), cx) {
+        let store = self.runs.source().draft_store();
+        if self.set_stream(crate::stream::text(&store, &self.summary.id), cx) {
             cx.notify();
         }
     }

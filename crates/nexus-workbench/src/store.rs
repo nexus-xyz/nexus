@@ -28,6 +28,13 @@ mod computer;
 #[path = "device_link/storage.rs"]
 mod device_link;
 
+#[path = "device_link/consent_storage.rs"]
+mod remote_consent;
+
+#[path = "device_link/serve_storage.rs"]
+mod session_server;
+pub(crate) use session_server::{Kept, Served};
+
 #[path = "cli_log/storage.rs"]
 mod cli_log;
 
@@ -149,6 +156,7 @@ create table if not exists threads (
   effort text,
   worktree text,
   account text,
+  account_pinned integer not null default 0,
   fork_from text,
   seed text,
   automatic_title integer not null default 0,
@@ -184,6 +192,11 @@ create index if not exists threads_scope on threads (scope, updated_at);
 create index if not exists threads_project on threads (project_id);
 create table if not exists session_start_preferences (
   scope text not null, identity text not null, project_id text not null, preference text not null,
+  primary key (scope, identity, project_id)
+);
+-- Where a project's subsessions run, beside its saved preference (`session_choice::place::StartPlace`).
+create table if not exists session_start_places (
+  scope text not null, identity text not null, project_id text not null, place text not null,
   primary key (scope, identity, project_id)
 );
 create table if not exists session_start_receipts (
@@ -233,6 +246,14 @@ create table if not exists linked_reports (
   text text not null
 );
 create index if not exists linked_reports_thread on linked_reports (thread_id, id);
+create table if not exists linked_report_texts (
+  thread_id text not null,
+  id integer not null,
+  parent_thread_id text not null,
+  text text not null,
+  tests text,
+  primary key (thread_id, id)
+);
 create table if not exists pushed_branches (
   thread_id text not null,
   host text not null,
@@ -446,6 +467,14 @@ impl Target {
     }
 }
 
+fn account_is_pinned(db: &Connection, thread_id: &str) -> Result<bool> {
+    db.prepare_cached("select account_pinned from threads where id = ?1")
+        .and_then(|mut statement| statement.query_row([thread_id], |row| row.get(0)))
+        .optional()
+        .map(|value| value.unwrap_or(false))
+        .map_err(sql)
+}
+
 fn memory_flags() -> OpenFlags {
     OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_CREATE
@@ -466,13 +495,28 @@ fn memory_uri() -> String {
 pub struct Reader {
     target: Arc<Target>,
     idle: Arc<Mutex<Vec<Connection>>>,
+    snapshot: Option<Arc<Mutex<Connection>>>,
     /// Whether a failed open was already logged: callers often drop read errors, so the first one is said out loud.
     warned: Arc<AtomicBool>,
 }
 
 impl Reader {
+    /// Pin a read transaction for a proof that spans records in several logs.
+    pub(crate) fn read_snapshot(&self) -> Result<Self> {
+        let db = self.target.open_reader()?;
+        db.pragma_update(None, "read_uncommitted", false).map_err(sql)?;
+        db.execute_batch("BEGIN DEFERRED").map_err(sql)?;
+        Ok(Self {
+            snapshot: Some(Arc::new(Mutex::new(db))),
+            ..self.clone()
+        })
+    }
+
     /// Runs `read` on a connection of its own, so a long read does not hold up other reads.
     fn with<T>(&self, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        if let Some(snapshot) = &self.snapshot {
+            return read(&snapshot.lock().unwrap_or_else(|p| p.into_inner()));
+        }
         let pooled = self.idle.lock().unwrap_or_else(|p| p.into_inner()).pop();
         let db = match pooled {
             Some(db) => db,
@@ -520,6 +564,10 @@ impl Reader {
 
     pub fn thread(&self, id: &str) -> Result<Option<ThreadRecord>> {
         self.with(|db| thread(db, id))
+    }
+
+    pub(crate) fn account_is_pinned(&self, thread_id: &str) -> Result<bool> {
+        self.with(|db| account_is_pinned(db, thread_id))
     }
 
     pub fn events_after(&self, thread_id: &str, after: i64) -> Result<Vec<StoredEvent>> {
@@ -816,6 +864,8 @@ impl Store {
         code_control::migrate(&db)?;
         db.execute_batch(computer::SCHEMA).map_err(sql)?;
         db.execute_batch(device_link::SCHEMA).map_err(sql)?;
+        db.execute_batch(remote_consent::SCHEMA).map_err(sql)?;
+        db.execute_batch(session_server::SCHEMA).map_err(sql)?;
         db.execute_batch(cli_log::SCHEMA).map_err(sql)?;
         db.execute_batch(hooks::SCHEMA).map_err(sql)?;
         db.execute_batch(claude_trust::SCHEMA).map_err(sql)?;
@@ -838,6 +888,7 @@ impl Store {
             ("threads", "effort", "text"),
             ("threads", "worktree", "text"),
             ("threads", "account", "text"),
+            ("threads", "account_pinned", "integer not null default 0"),
             ("threads", "fork_from", "text"),
             ("threads", "seed", "text"),
             ("threads", "provider", "text"),
@@ -970,6 +1021,7 @@ impl Store {
         Reader {
             target: self.target.clone(),
             idle: Arc::new(Mutex::new(Vec::new())),
+            snapshot: None,
             warned: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -1098,6 +1150,9 @@ impl Store {
             .execute("delete from session_start_preferences where project_id = ?1", [id])
             .map_err(sql)?;
         self.db
+            .execute("delete from session_start_places where project_id = ?1", [id])
+            .map_err(sql)?;
+        self.db
             .execute("delete from project_defaults where project_id = ?1", [id])
             .map_err(sql)?;
         self.forget_claude_trust(id)?;
@@ -1147,22 +1202,48 @@ impl Store {
             .map_err(sql)
     }
 
+    /// Counts, or clears, the projects with a saved preference or place of their own.
     pub(crate) fn start_preference_overrides(&self, scope: &str, identity: &str, clear: bool) -> Result<u32> {
         if clear {
-            self.db
-                .execute(
-                    "delete from session_start_preferences where scope=?1 and identity=?2",
-                    params![scope, identity],
-                )
-                .map_err(sql)?;
+            for table in ["session_start_preferences", "session_start_places"] {
+                self.db
+                    .execute(
+                        &format!("delete from {table} where scope=?1 and identity=?2"),
+                        params![scope, identity],
+                    )
+                    .map_err(sql)?;
+            }
         }
         self.db
             .query_row(
-                "select count(*) from session_start_preferences pref
-                 join projects on projects.id = pref.project_id where pref.scope=?1 and pref.identity=?2",
+                "select count(*) from projects where id in (
+                   select project_id from session_start_preferences where scope=?1 and identity=?2
+                   union select project_id from session_start_places where scope=?1 and identity=?2)",
                 params![scope, identity],
                 |row| row.get(0),
             )
+            .map_err(sql)
+    }
+
+    pub(crate) fn start_place(&self, scope: &str, identity: &str, project: &str) -> Result<Option<String>> {
+        self.db
+            .query_row(
+                "select place from session_start_places where scope=?1 and identity=?2 and project_id=?3",
+                params![scope, identity, project],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)
+    }
+
+    pub(crate) fn set_start_place(&self, scope: &str, identity: &str, project: &str, place: &str) -> Result<()> {
+        self.db
+            .execute(
+                "insert into session_start_places (scope, identity, project_id, place) values (?1,?2,?3,?4)
+                 on conflict(scope,identity,project_id) do update set place=excluded.place",
+                params![scope, identity, project, place],
+            )
+            .map(|_| ())
             .map_err(sql)
     }
 
@@ -1426,6 +1507,10 @@ impl Store {
     }
 
     pub fn insert_thread(&self, record: &ThreadRecord) -> Result<()> {
+        self.insert_thread_with_account_pin(record, false)
+    }
+
+    pub(crate) fn insert_thread_with_account_pin(&self, record: &ThreadRecord, account_pinned: bool) -> Result<()> {
         let s = &record.summary;
         crate::local_acp::require_builtin(s.agent)?;
         self.db
@@ -1435,10 +1520,10 @@ impl Store {
                    archived, effort, worktree, account, fork_from, seed, automatic_title, parent_thread_id, spawned_by,
                    group_id, depth, delivered_seq, orchestration, halt, listed_at, pinned, source_thread_id, limit_stop,
                    snoozed_until, settled_at, settled_by, keep_listed, side_chat, name, pull_requests, fast, acted_at, provider, handoff_from,
-                   cross_project, merged_head)
+                   cross_project, merged_head, account_pinned)
                  values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21,
                    ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41,
-                   ?42, ?43, ?44, ?45, ?46, ?47, ?48)",
+                   ?42, ?43, ?44, ?45, ?46, ?47, ?48, ?49)",
                 params![
                     s.id,
                     s.project_id,
@@ -1489,6 +1574,7 @@ impl Store {
                     handoff_json(s),
                     s.cross_project,
                     s.aside.merged_head,
+                    account_pinned,
                 ],
             )
             .map_err(name_clash)?;
@@ -1515,7 +1601,9 @@ impl Store {
         if changed != 1 {
             return Err("The session changed before the handoff.".into());
         }
-        self.insert_thread(next)?;
+        let preserve_account = old.summary.agent == next.summary.agent && old.summary.account == next.summary.account;
+        let pinned = preserve_account && account_is_pinned(&tx, &old.summary.id)?;
+        self.insert_thread_with_account_pin(next, pinned)?;
         tx.execute(
             "update threads set handoff_at = ?2 where id = ?1",
             params![next.summary.id, handoff_at],
@@ -1588,7 +1676,10 @@ impl Store {
                    settled_at = ?32, settled_by = ?33, keep_listed = ?34, side_chat = ?35, name = ?36, agent = ?37,
                    pull_requests = ?38, fast = ?39,
                    acted_at = nullif(max(coalesce(?40, 0), coalesce(acted_at, 0)), 0), provider = ?41, handoff_from = ?42,
-                   merged_head = ?43, idle_reaped = case when ?13 or ?26 is not null then 2 else idle_reaped end
+                   merged_head = ?43,
+                   account_pinned = case when account is not ?17 or agent != ?37 or via != ?5 or provider is not ?41
+                       then 0 else account_pinned end,
+                   idle_reaped = case when ?13 or ?26 is not null then 2 else idle_reaped end
                  where id = ?1 and known_identity(agent,via)",
             )
             .map_err(sql)?
@@ -1667,6 +1758,8 @@ impl Store {
         tx.execute("delete from linked_subscriptions where thread_id = ?1", [id])
             .map_err(sql)?;
         tx.execute("delete from linked_reports where thread_id = ?1", [id])
+            .map_err(sql)?;
+        tx.execute("delete from linked_report_texts where thread_id = ?1", [id])
             .map_err(sql)?;
         tx.execute("delete from pushed_branches where thread_id = ?1", [id])
             .map_err(sql)?;
@@ -2304,9 +2397,38 @@ mod tests {
     use crate::event::Worktree;
 
     #[test]
+    fn a_result_proof_reads_one_revision_while_the_parent_appends_and_rewinds()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let store = Store::open(&temp.path().join("snapshot.sqlite3"))?;
+        let project = store.add_project(temp.path(), 1)?;
+        let mut parent = record("parent", "scope");
+        parent.summary.project_id = project.id;
+        store.insert_thread(&parent)?;
+        let first = WbEvent::Read { seq: 1 };
+        store.append("parent", 1, &first)?;
+        let reader = store.reader();
+        let proof = reader.read_snapshot()?;
+        assert_eq!(proof.latest_event_seq("parent")?, 1);
+        store.append("parent", 2, &WbEvent::Read { seq: 2 })?;
+        assert_eq!(proof.events_after("parent", 0)?.len(), 1);
+        assert_eq!(reader.events_after("parent", 0)?.len(), 2);
+        let rewind = WbEvent::Rewind {
+            before: 1,
+            cursor: None,
+        };
+        store.append("parent", 3, &rewind)?;
+        assert_eq!(proof.events_after("parent", 0)?[0].event, first);
+        let fresh = reader.read_snapshot()?;
+        assert_eq!(fresh.events_after("parent", 0)?[2].event, rewind);
+        Ok(())
+    }
+
+    #[test]
     fn opens_a_file_from_before_effort_worktrees_accounts_and_links() {
         let db = Connection::open_in_memory().unwrap_or_else(|e| panic!("{e}"));
         let old_schema = SCHEMA
+            .replace("  account_pinned integer not null default 0,\n", "")
             .replace(
                 "  archived integer not null default 0,\n  effort text,\n  worktree text,\n  account text,\n  fork_from text,\n  seed text,\n  automatic_title integer not null default 0,\n  parent_thread_id text,\n  spawned_by text,\n  group_id text,\n  depth integer not null default 0,\n  delivered_seq integer not null default 0,\n  orchestration integer not null default 0,\n  halt text,\n  listed_at integer,\n  pinned integer not null default 0,\n  source_thread_id text,\n  limit_stop text,\n  snoozed_until integer,\n  settled_at integer,\n  settled_by integer,\n  keep_listed integer not null default 0,\n  side_chat integer not null default 0,\n  name text,\n  pull_requests text,\n  fast integer not null default 0,\n  acted_at integer,\n  provider text,\n  handoff_from text,\n  handoff_at integer,\n  cross_project integer not null default 0,\n  -- Durable permission to resume a non-live parent for child results.
   idle_reaped integer not null default 0,\n  merged_head text\n",
