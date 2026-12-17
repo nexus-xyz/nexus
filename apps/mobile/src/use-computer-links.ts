@@ -15,7 +15,9 @@ import { ComputerLinks, type LinkPeerInfo, type LinkState, type LinkStatus, read
 import { computerAccount, verifiedPresence } from "./computers";
 import { openLinkSocket, openPinnedLinkSocket } from "./link-socket";
 import { DEVICES_TTL_MS, gatewayNow, onTrustChange } from "./remote-cache";
+import { sessionServerOn } from "./session-server-switch";
 import { load, save } from "./store";
+import { closeSessionServer, sessionServer } from "./use-session-server";
 
 
 const managers = new WeakMap<CoreClient, { links: ComputerLinks; close: () => void }>();
@@ -42,6 +44,8 @@ export function computerLinks(core: CoreClient, gateway: string): ComputerLinks 
     return account.value;
   };
   const links = new ComputerLinks({
+    // Gateway's session server carries every computer it knows, when the build's switch is on.
+    ...(sessionServerOn ? { carrier: sessionServer(core, gateway).carrier } : {}),
     async peer(computerId): Promise<LinkPeerInfo | undefined> {
       const refused = notDestinations.get(computerId);
       if (refused !== undefined && Date.now() - refused < DEVICES_TTL_MS) return undefined;
@@ -124,6 +128,7 @@ export function computerLinks(core: CoreClient, gateway: string): ComputerLinks 
 export function closeComputerLinks(core: CoreClient) {
   managers.get(core)?.close();
   managers.delete(core);
+  closeSessionServer(core);
 }
 
 /** Closes the signed-in client's links when it signs out or switches organization. Mounted once, in the app's layout. */
