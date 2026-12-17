@@ -53,6 +53,8 @@ pub struct Toolsets {
     pub app: bool,
     /// The bot tools ([`super::bots`]).
     pub bots: bool,
+    /// `keep_awake` ([`super::keep_awake`]): on a cloud machine only.
+    pub awake: bool,
 }
 
 /// One run's grant. Clones share its open waits.
