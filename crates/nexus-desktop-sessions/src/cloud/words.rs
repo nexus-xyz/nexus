@@ -199,7 +199,7 @@ pub fn machine_line(machine: &CloudView, now: i64) -> Option<StartLine> {
 /// line still says, and the line names that step.
 pub fn with_step(line: StartLine, running: Option<&str>) -> StartLine {
     match (line, running) {
-        (StartLine::Busy(_), Some(step)) => StartLine::Busy(format!("{STARTING_SESSION} · {step}")),
+        (StartLine::Busy(_), Some(step)) => StartLine::Busy(format!("{} · {step}", starting_session())),
         (line, _) => line,
     }
 }
