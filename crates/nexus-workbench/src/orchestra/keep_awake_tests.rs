@@ -41,7 +41,7 @@ fn an_agent_holds_the_machine_with_its_reason_and_ends_its_own_hold() {
 
 #[test]
 fn only_an_agent_on_a_cloud_machine_is_offered_the_tool() {
-    use super::super::{Toolsets, definitions};
+    use super::super::{AppActions, Toolsets, definitions};
     let listed = |toolsets| {
         definitions(toolsets, false, crate::linked::SubsessionAgents::all())
             .iter()
@@ -51,7 +51,7 @@ fn only_an_agent_on_a_cloud_machine_is_offered_the_tool() {
         crew: true,
         report: true,
         terminal: true,
-        app: true,
+        app: AppActions::Full,
         ..Toolsets::default()
     };
     assert!(!listed(everything_else));
