@@ -9,7 +9,7 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_ui::card_buttons::{focusable_control, mode_icon};
-use nexus_desktop_ui::menu::menu_item_hover;
+use nexus_desktop_ui::model_panel_parts::{reasoning_choices, section, segment, track};
 use nexus_desktop_ui::palette::Palette;
 use nexus_workbench::event::{Effort, PermissionMode};
 use nexus_workbench::provider::InstanceId;
@@ -80,33 +80,6 @@ pub struct DetailLook {
     pub mode_words: (&'static str, &'static str),
     /// The pane edits an open session.
     pub in_session: bool,
-}
-
-fn section(name: &'static str, palette: Palette) -> Div {
-    div().text_size(px(11.5)).text_color(palette.faint).child(name)
-}
-
-fn segment(id: SharedString, content: AnyElement, on: bool, palette: Palette) -> Stateful<Div> {
-    let selector = id.to_string();
-    h_flex()
-        .id(id)
-        .debug_selector(move || selector.clone())
-        .flex_1()
-        .min_w(px(0.))
-        .h(px(26.))
-        .px(px(8.))
-        .justify_center()
-        .rounded(px(6.))
-        .text_size(px(12.5))
-        .when(on, |button| button.bg(palette.selected).text_color(palette.foreground))
-        .when(!on, |button| button.text_color(palette.muted))
-        .cursor_pointer()
-        .when(!on, |button| button.hover(|style| menu_item_hover(style, palette)))
-        .child(content)
-}
-
-fn track(palette: Palette) -> Div {
-    h_flex().p(px(2.)).gap(px(2.)).rounded(px(8.)).bg(palette.hover)
 }
 
 /// A control's click: ask the window to pick `pick` for `row`.
@@ -209,18 +182,13 @@ pub fn render_model_detail<H: NewSessionHost>(
 
     // Reasoning: Default and the model's own levels.
     if !look.efforts.is_empty() {
-        let buttons = std::iter::once((None, "Default"))
-            .chain(look.efforts.iter().map(|&(effort, name)| (Some(effort), name)))
-            .map(|(effort, name)| {
-                segment(
-                    SharedString::from(format!("launch-effort-{}", effort.map_or("default", Effort::as_str))),
-                    name.into_any_element(),
-                    look.effort == effort,
-                    palette,
-                )
-                // Each level keeps its word whole: on a narrow pane the track wraps.
-                .flex_none()
-                .on_click(pick(&row, DetailPick::Effort { effort, in_session }, cx))
+        let buttons = reasoning_choices("launch-effort", &look.efforts, Effort::as_str)
+            .into_iter()
+            .map(|(id, effort, name)| {
+                segment(id, name.into_any_element(), look.effort == effort, palette)
+                    // Each level keeps its word whole: on a narrow pane the track wraps.
+                    .flex_none()
+                    .on_click(pick(&row, DetailPick::Effort { effort, in_session }, cx))
             })
             .collect::<Vec<_>>();
         pane = pane.child(
