@@ -5,8 +5,8 @@
  */
 import { base64, readLinkEvents, rfc3339 } from "./link/protocol";
 
-/** The proof's role: `live` for a viewer, `serve` for a computer. */
-export type SessionServerRole = "live" | "serve";
+/** The proof's role: `live` for a viewer, `serve` for a computer, `consent` to record or withdraw a device's consent. */
+export type SessionServerRole = "live" | "serve" | "consent";
 
 /**
  * The text a device signs to open a session server socket. A viewer's `computerId` is empty. The label and the role
@@ -16,11 +16,18 @@ export function sessionServerProofMessage(input: { role: SessionServerRole; gate
   return ["nexus-session-server-v1", input.role, input.gatewayOrigin, input.computerId ?? "", input.deviceId, input.issuedAt].join("\n");
 }
 
-/** The viewer's proof headers. `now` is Gateway's clock (the client's offset applied), in ms. */
-export async function sessionServerLiveHeaders(input: { gatewayOrigin: string; deviceId: string; now: number; sign: (message: string) => Promise<Uint8Array> }): Promise<Record<string, string>> {
+type ProofInput = { gatewayOrigin: string; deviceId: string; now: number; sign: (message: string) => Promise<Uint8Array> };
+
+/** A device's proof headers for `role`, with no computer. `now` is Gateway's clock (the client's offset applied), in ms. */
+export async function sessionServerHeaders(role: Exclude<SessionServerRole, "serve">, input: ProofInput): Promise<Record<string, string>> {
   const issuedAt = rfc3339(input.now);
-  const signature = await input.sign(sessionServerProofMessage({ role: "live", gatewayOrigin: input.gatewayOrigin, deviceId: input.deviceId, issuedAt }));
+  const signature = await input.sign(sessionServerProofMessage({ role, gatewayOrigin: input.gatewayOrigin, deviceId: input.deviceId, issuedAt }));
   return { "x-nexus-device-id": input.deviceId, "x-nexus-link-proof": base64(signature), "x-nexus-link-issued-at": issuedAt };
+}
+
+/** The viewer's proof headers. */
+export function sessionServerLiveHeaders(input: ProofInput): Promise<Record<string, string>> {
+  return sessionServerHeaders("live", input);
 }
 
 /** One of the person's computers, and whether its `serve` socket is up. `since`: when that last changed (ms). */
@@ -87,6 +94,8 @@ export interface ServerError {
 /** Error codes that change what the viewer does. */
 export const WATCH_LAGGED = "watch_lagged";
 export const END_TO_END_ORG = "end_to_end_org";
+/** Gateway has no record of this device's consent: record it (`PUT /v1/computers/consent`), then try once more. */
+export const REMOTE_CONTROL_NOT_ENABLED = "remote_control_not_enabled";
 /** Gateway has no session store (no database): the 503 code. */
 export const SESSION_SERVER_UNAVAILABLE = "session_server_unavailable";
 

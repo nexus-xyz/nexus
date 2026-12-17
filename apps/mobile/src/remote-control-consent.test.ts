@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { consentStep, consentStore, FRESH_SIGN_IN_MS } from "./remote-control-consent";
+import { consentAlert, consentStep, consentStore, FRESH_SIGN_IN_MS } from "./remote-control-consent";
 
 const now = Date.parse("2026-12-16T12:00:00Z");
 const ago = (ms: number) => new Date(now - ms).toISOString();
@@ -15,6 +15,30 @@ describe("consentStep", () => {
 
   it("keeps consent already given, however old the sign-in", () => {
     expect(consentStep(true, ago(FRESH_SIGN_IN_MS * 10), now)).toBe("on");
+  });
+});
+
+describe("consentAlert", () => {
+  const actions = () => ({ enable: vi.fn(), signInAgain: vi.fn() });
+  const press = (alert: ReturnType<typeof consentAlert>, text: string) => alert.buttons.find((button) => button.text === text)?.onPress?.();
+
+  it("enables with a fresh sign-in", () => {
+    const act = actions();
+    press(consentAlert("ask", "google", ["google", "email"], act), "Enable");
+    expect(act.enable).toHaveBeenCalled();
+  });
+
+  it("signs in again the way the person signed in, else offers each way", () => {
+    const act = actions();
+    const known = consentAlert("sign_in_again", "apple", ["apple", "google", "email"], act);
+    expect(known.buttons.map((button) => button.text)).toEqual(["Not now", "Sign in again"]);
+    press(known, "Sign in again");
+    expect(act.signInAgain).toHaveBeenLastCalledWith("apple");
+
+    const unknown = consentAlert("sign_in_again", undefined, ["google", "email"], act);
+    expect(unknown.buttons.map((button) => button.text)).toEqual(["Not now", "Continue with Google", "Continue with email"]);
+    press(unknown, "Continue with email");
+    expect(act.signInAgain).toHaveBeenLastCalledWith("email");
   });
 });
 

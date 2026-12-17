@@ -1003,6 +1003,15 @@ export function createCoreClient(options: CoreClientOptions) {
     /** The session server: a page of a session's events, after `after` or ending before `before` (at most 100). */
     serverSessionEvents: (proof: Record<string, string>, computerId: string, sessionId: string, query: { after?: number; before?: number; limit?: number } = {}, signal?: AbortSignal) =>
       call<ServerEventPage>("GET", `${serverSessionPath(computerId, sessionId)}/events${search({ ...query })}`, undefined, undefined, signal, proof),
+    /**
+     * The session server: records that the person enabled Remote control on this device, with a `consent` proof
+     * (`sessionServerHeaders`). Idempotent: the phone sends it again on each start while its own consent is yes.
+     */
+    recordServerConsent: (proof: Record<string, string>) =>
+      call<unknown>("PUT", "/v1/computers/consent", undefined, undefined, undefined, proof),
+    /** The session server: the person withdrew Remote control on this device. */
+    withdrawServerConsent: (proof: Record<string, string>) =>
+      call<unknown>("DELETE", "/v1/computers/consent", undefined, undefined, undefined, proof),
     /** The session server: deletes a session and its events. */
     deleteServerSession: (proof: Record<string, string>, computerId: string, sessionId: string) =>
       call<Record<string, never>>("DELETE", serverSessionPath(computerId, sessionId), undefined, undefined, undefined, proof),

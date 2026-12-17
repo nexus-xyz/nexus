@@ -1,3 +1,5 @@
+import type { Provider } from "./app-sign-in";
+
 /**
  * The person's one "Enable Remote control on this phone?" consent. It is the gate for Gateway's session server: before
  * it, the phone reads and steers sessions through the sealed path and the device links; after it, through the session
@@ -18,6 +20,40 @@ export function consentStep(consented: boolean, signedInAt: string | undefined, 
   const at = signedInAt ? Date.parse(signedInAt) : NaN;
   // A sign-in from before the phone kept its time, or one from the future, counts as old.
   return Number.isFinite(at) && at <= now && now - at < FRESH_SIGN_IN_MS ? "ask" : "sign_in_again";
+}
+
+const CONTINUE: Record<Provider, string> = { apple: "Continue with Apple", google: "Continue with Google", email: "Continue with email" };
+
+export interface ConsentAlert {
+  title: string;
+  body: string;
+  buttons: { text: string; style?: "cancel"; onPress?: () => void }[];
+}
+
+/**
+ * The one prompt, for a step that is not `on`. `ask`: Enable grants. `sign_in_again`: the same person signs in again,
+ * with the way they signed in (`provider`), else with one of `methods` (a sign-in from before the phone kept it). That
+ * renews the sign-in in place and never signs out, so this phone keeps its device.
+ */
+export function consentAlert(step: Exclude<ConsentStep, "on">, provider: Provider | undefined, methods: Provider[], actions: {
+  enable(): void;
+  signInAgain(provider: Provider): void;
+}): ConsentAlert {
+  const notNow = { text: "Not now", style: "cancel" as const };
+  if (step === "ask") {
+    return {
+      title: "Enable Remote control on this phone?",
+      body: "Nexus servers store your sessions, encrypted at rest and in transit, so any device you sign in on can show and control them. Nexus staff can't read them except to keep the service running or when the law requires it.",
+      buttons: [notNow, { text: "Enable", onPress: actions.enable }],
+    };
+  }
+  const ways = provider ? [{ text: "Sign in again", onPress: () => actions.signInAgain(provider) }]
+    : methods.map((method) => ({ text: CONTINUE[method], onPress: () => actions.signInAgain(method) }));
+  return {
+    title: "Sign in again to turn on Remote control",
+    body: "Remote control needs a sign-in from the last 18 hours on this phone. You stay signed in, and this phone keeps its place in your devices.",
+    buttons: [notNow, ...ways],
+  };
 }
 
 /** Where the consent is kept: the Keychain or the Android Keystore in the app (`remote-control-consent-store.ts`). */
