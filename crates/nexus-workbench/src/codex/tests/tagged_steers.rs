@@ -51,7 +51,10 @@ fn echo(request: &Value) -> Value {
 
 fn untagged_echo(request: &Value) -> Value {
     let mut message = echo(request);
-    message["params"]["item"].as_object_mut().unwrap().remove("clientId");
+    message["params"]["item"]
+        .as_object_mut()
+        .expect("echo fixture should contain a user message item object")
+        .remove("clientId");
     message
 }
 
