@@ -271,7 +271,10 @@ fn a_change_waits_until_a_machine_routes_the_session(cx: &mut TestAppContext) {
     let runs = crate::workspace::runs::Runs::deferred(
         "cm_1",
         std::sync::Arc::new(move |_, args| {
-            seen.lock().expect("calls").push(args);
+            // Only the rename: the list read also reads the machine's sessions.
+            if args.get("title").is_some() {
+                seen.lock().expect("calls").push(args);
+            }
             let (answer, answered) = futures::channel::oneshot::channel();
             drop(answer.send(Ok(serde_json::Value::Null)));
             answered
