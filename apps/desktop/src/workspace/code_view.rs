@@ -20,9 +20,8 @@ pub(super) use nexus_desktop_composer::message_actions::{MessageAction, action_n
 #[cfg(test)]
 pub(super) use nexus_desktop_composer::tool_rows::ask_line;
 pub(super) use nexus_desktop_composer::tool_rows::{ask_verb, fix_request, step_row, tool_mark, tool_row};
-#[cfg(test)]
-pub(super) use nexus_desktop_composer::transcript_lines::notice_row;
 pub(super) use nexus_desktop_composer::transcript_lines::{error_row, with_copy, working_line};
+pub(super) use nexus_desktop_composer::transcript_lines::{notice_row, now_on};
 #[cfg(test)]
 pub(super) use nexus_desktop_composer::user_message::user_bubble;
 pub(super) use nexus_desktop_composer::user_message::{shown_text, user_prompt};
@@ -234,10 +233,23 @@ impl Workspace {
     }
 
     fn submit_code_checked(&mut self, prompt: String, queued: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // No project on this computer: the session runs in the empty workspace, made first when missing.
+        self.submit_code_in(prompt, queued, None, window, cx);
+    }
+
+    /// `empty` is this computer's empty workspace, once it is made for a session with no project.
+    fn submit_code_in(
+        &mut self,
+        prompt: String,
+        queued: bool,
+        empty: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // No project on this computer: the session runs in the empty workspace, made first when missing, whatever
+        // project was picked before.
         if matches!(self.view, View::NewCode)
             && self.code_form.plain
-            && self.code_form.project.is_none()
+            && empty.is_none()
             && !self.cloud_ui.on
             && !self.is_local()
             && let Some(runner) = self.runner.as_ref()
@@ -248,17 +260,11 @@ impl Workspace {
                     .await
                     .unwrap_or_else(|_| Err("This computer's runner stopped.".into()));
                 this.update_in(cx, |this, window, cx| {
-                    if !matches!(this.view, View::NewCode) || !this.code_form.plain || this.code_form.project.is_some()
-                    {
+                    if !matches!(this.view, View::NewCode) || !this.code_form.plain || this.cloud_ui.on {
                         return;
                     }
                     match made {
-                        Ok(project) => {
-                            this.code_form.project = Some(project);
-                            this.submit_code_checked(prompt, queued, window, cx);
-                            // The context row still reads No project.
-                            this.code_form.project = None;
-                        }
+                        Ok(project) => this.submit_code_in(prompt, queued, Some(project), window, cx),
                         Err(error) => this.composer.pass_note(error, cx),
                     }
                     cx.notify();
@@ -359,7 +365,7 @@ impl Workspace {
         // A server's session or project runs there; this computer's need this build's runner.
         let target = match &self.view {
             View::Code(view) => Some(view.id.clone()),
-            View::NewCode => self.code_form.project.clone(),
+            View::NewCode => empty.or_else(|| super::run_place::start_project_id(self).map(String::from)),
             _ => None,
         };
         let runs = match &target {
@@ -390,6 +396,7 @@ impl Workspace {
             }
             View::Code(view) => {
                 let id = view.id.clone();
+                let after = super::cloud_outgoing::last_logged(view.loaded, &view.blocks);
                 if let Some(runs) = self.runs(&id) {
                     // To a sleeping cloud machine, the send wakes it and waits: the session shows as working.
                     self.sending_to_cloud(&id);
@@ -399,7 +406,7 @@ impl Workspace {
                     self.begin_upload(&mut draft, &prompt, window, cx);
                     // On a server or cloud machine, the message shows in the queue until the machine takes it.
                     if matches!(runs, super::runs::Runs::There(_)) {
-                        self.cloud_ui.outgoing.sent(&id, prompt.clone());
+                        self.cloud_ui.outgoing.sent(&id, prompt.clone(), after);
                     }
                     runs.send(id.clone(), prompt, draft, queued);
                     self.code_state.diff_comments.remove(&id);
@@ -409,7 +416,7 @@ impl Workspace {
                 None
             }
             View::NewCode => {
-                let Some(project_id) = self.code_form.project.clone() else {
+                let Some(project_id) = target else {
                     // The project menu opens as the way on, and the note links to it (`place_links.rs`).
                     self.open_project_menu(window, cx);
                     self.composer.edit(cx, |composer, _| {
@@ -589,7 +596,17 @@ impl Workspace {
                 self.cloud_ui.run_picked = true;
             }
         } else {
-            self.code_form.project = Some(pending.new.project_id);
+            let project = pending.new.project_id;
+            let empty = self
+                .projects
+                .iter()
+                .any(|listed| listed.id == project && listed.empty_workspace);
+            if empty {
+                self.code_form.plain = true;
+            } else {
+                self.code_form.plain = false;
+                self.code_form.project = Some(project);
+            }
         }
         // New session's one draft, which `open_new_code_form` showed: the text goes back into it.
         self.draft = pending.new.attachments;
@@ -1256,6 +1273,13 @@ impl Workspace {
             // A project nobody trusted yet: the notice with its answer, Trust project or Keep off (`trust_notice_row.rs`).
             Some(Block::Notice(text)) if let Some(notice) = nexus_workbench::claude_trust::trust_notice(text) => {
                 column.pt(top).child(self.render_trust_notice(ix, &notice, palette, cx))
+            }
+            // The session moved to another plan account, named as the accounts here name it (`account_names.rs`).
+            Some(Block::AccountMove { account, name }) => {
+                let name = name
+                    .clone()
+                    .or_else(|| super::account_names::name(self, &view.id, account.as_deref()));
+                column.pt(top).child(notice_row(ix, now_on(name.as_deref()), palette))
             }
             // A voice call's end-of-call card, as the Assistant's thread draws it (`session_voice.rs`).
             Some(Block::Voice(summary)) => column
@@ -2383,7 +2407,12 @@ impl Workspace {
                             .text_size(px(12.))
                             .text_color(palette.faint)
                             .debug_selector(|| "pending-sends-when-ready".into())
-                            .child(sends_when),
+                            // Waiting for the machine also says how long a start usually takes.
+                            .child(if sends_when == crate::cloud::words::SENDS_WHEN_READY {
+                                super::cloud_view::sends_when_ready(pending.cloud.as_ref())
+                            } else {
+                                sends_when.to_string()
+                            }),
                     )
                 });
             tail.push(if self.launch_owns_arrival(cx) {
@@ -2535,10 +2564,16 @@ impl Workspace {
 
     /// Under the session: its cloud machine's line while it comes up, then the dock.
     fn render_code_dock(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        // While Codex's code waits, its card stands in for the start line (`cloud_codex.rs`).
+        let start = super::cloud_codex::render(view, self.plan_probe.local_reading(), palette, cx)
+            .or_else(|| self.render_start_line(view, palette, cx));
+        let asleep = match start {
+            None => super::cloud_asleep::row(self, view, palette, cx),
+            Some(_) => None,
+        };
         let notices: Vec<_> = [
-            // While Codex's code waits, its card stands in for the start line (`cloud_codex.rs`).
-            super::cloud_codex::render(view, self.plan_probe.local_reading(), palette, cx)
-                .or_else(|| self.render_start_line(view, palette, cx)),
+            start,
+            asleep,
             self.render_background_workbench(palette, cx),
             self.render_browser_permission(&view.id, palette, cx),
         ]

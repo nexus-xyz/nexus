@@ -435,6 +435,10 @@ async fn a_sleeping_machine_wakes_for_a_call_the_person_makes() {
             serde_json::json!({ "threadId": &thread, "afterSeq": 0 }),
         ),
         ("wb_git_state", serde_json::json!({ "threadId": &thread })),
+        // The trust notice in its transcript reads this by itself.
+        ("wb_project_claude_trust", serde_json::json!({ "projectId": "p" })),
+        // A terminal tab opens its shell as it shows.
+        ("wb_shell_open", serde_json::json!({ "threadId": &thread })),
     ] {
         let read = machines.call(&id, call, args).await;
         assert_eq!(
@@ -443,6 +447,14 @@ async fn a_sleeping_machine_wakes_for_a_call_the_person_makes() {
             "{call}"
         );
     }
+    // New terminal in the Commands tab, the Cloud panel's ports and the Browser tab's forward.
+    let shell = machines
+        .terminal(&id, &thread, "stage_shell", serde_json::json!({}))
+        .await;
+    assert!(matches!(shell, Ok(Err(_))), "{shell:?}");
+    let asleep_now = Some(nexus_cloud::desktop::ASLEEP.to_string());
+    assert_eq!(cloud.ports(&id).await.err(), asleep_now);
+    assert_eq!(cloud.preview(&id, 3000).await.err(), asleep_now);
     assert_eq!(
         boat.state(&boat_id).as_deref(),
         Some("archived"),
@@ -466,7 +478,7 @@ async fn a_sleeping_machine_wakes_for_a_call_the_person_makes() {
 }
 
 /// After a restart the machine sleeps and its threads are not read: the session on it (`t_…`) still finds its cloud
-/// machine, so its Code view shows the session by its machine and typing wakes it.
+/// machine, so its Code view shows the session by its machine and a message wakes it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_sleeping_machines_session_is_found_by_its_thread_id_from_a_fresh_list() {
     let dir = Scratch::new("thread-id");
@@ -1074,6 +1086,11 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
     assert_eq!(
         words::start_line(Some(&running), None, false, now()),
         busy("Starting the session")
+    );
+    // Once the host reports its running step, the line names it, even before this app saw the machine run.
+    assert_eq!(
+        words::with_step(words::start_line(None, None, now()), Some("Running the setup")),
+        busy("Starting the session · Running the setup")
     );
     // A failed step says why; so does a start that failed after it.
     let broken = CloudProgress {

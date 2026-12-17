@@ -85,8 +85,8 @@ pub fn queue_line(queued_until: Option<i64>, now: i64) -> String {
     }
 }
 
-/// Whether the machine is asleep or going to sleep. Opening one of its sessions does not wake it; typing in its
-/// composer or sending a message does (`workspace/cloud_view.rs`).
+/// Whether the machine is asleep or going to sleep. Opening one of its sessions or their tabs, or typing in the
+/// composer, does not wake it. Sending a message or Wake does (`workspace/cloud_asleep.rs`).
 pub fn is_asleep(info: &CloudInfo) -> bool {
     matches!(info.state, CloudState::Sleeping | CloudState::Stopping)
 }
@@ -180,6 +180,15 @@ pub fn machine_line(machine: &CloudView, now: i64) -> Option<StartLine> {
         Some(progress) => format!("{} · {}", coming.title, step_line(progress.step)),
         None => coming.title,
     }))
+}
+
+/// `line` once the host reports its step `running`: the session starts on the machine then, whatever the machine's own
+/// line still says, and the line names that step.
+pub fn with_step(line: StartLine, running: Option<&str>) -> StartLine {
+    match (line, running) {
+        (StartLine::Busy(_), Some(step)) => StartLine::Busy(format!("{STARTING_SESSION} · {step}")),
+        (line, _) => line,
+    }
 }
 
 /// The line of a new cloud session while it starts: why its start failed (`failed`), else its machine's line; before
