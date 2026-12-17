@@ -32,6 +32,12 @@ use crate::harness::Harness;
 use crate::harness::codex::{collaboration_mode, policy, reviewer, sandbox_policy};
 use crate::provider_retry::Busy;
 
+mod child_turns;
+mod lead_replies;
+
+use child_turns::{ChildTurns, Item as ChildItem, Start as ChildStart};
+use lead_replies::LeadReplies;
+
 /// The arguments for one run: the model and effort as config overrides (so the host can replace the model, as it does
 /// Claude Code's `--model`), then the app server.
 pub fn args(model: Option<&str>, effort: Option<Effort>) -> Vec<String> {
@@ -165,7 +171,8 @@ pub struct Driver {
     elicitations: HashMap<String, Value>,
     /// The open approvals a sub-agent asked for, by our request id: a decline of one says no reason to the session.
     asked_by_children: HashSet<String>,
-    /// Streamed text so far, by item.
+    lead_replies: LeadReplies,
+    /// Streamed sub-agent text so far, by item.
     texts: HashMap<String, String>,
     /// The first tool of each item seen starting, for the approval that follows it.
     tools: HashMap<String, (String, Value)>,
@@ -214,9 +221,14 @@ struct Child {
     open: HashSet<String>,
     /// Its latest message: on its end, how it went.
     last: String,
-    ended: bool,
-    /// Its turn under way, which a stop interrupts. None between its turns.
-    turn: Option<String>,
+    turns: ChildTurns,
+}
+
+#[derive(Clone, Copy)]
+enum ChildItemEvent {
+    Started,
+    Completed,
+    Delta,
 }
 
 /// A message as `turn/start` and `turn/steer` take it: images first, then the text.
@@ -266,6 +278,7 @@ impl Driver {
             questions: HashSet::new(),
             elicitations: HashMap::new(),
             asked_by_children: HashSet::new(),
+            lead_replies: LeadReplies::default(),
             texts: HashMap::new(),
             tools: HashMap::new(),
             started: HashSet::new(),
@@ -315,8 +328,7 @@ impl Driver {
                 tools: 0,
                 open: HashSet::new(),
                 last: String::new(),
-                ended: false,
-                turn: None,
+                turns: ChildTurns::default(),
             },
         );
         let detail = TaskDetail {
@@ -356,10 +368,6 @@ impl Driver {
             return vec![];
         };
         let running = status == TaskStatus::Running;
-        if child.ended != running {
-            return vec![];
-        }
-        child.ended = !running;
         let report = |description: String| {
             Out::Event(WbEvent::Task {
                 task_id: thread.into(),
@@ -413,31 +421,48 @@ impl Driver {
         out
     }
 
-    /// A sub-agent's own thread: its work goes under its `Agent` call, and its turn is its own, not the session's.
+    fn child_status_from_parent(&mut self, thread: &str, status: TaskStatus, message: Option<&str>) -> Vec<Out> {
+        let Some(child) = self.children.get_mut(thread) else {
+            return vec![];
+        };
+        if !child.turns.finish_from_parent() {
+            return vec![];
+        }
+        if let Some(message) = message.filter(|message| child.last.is_empty() && !message.trim().is_empty()) {
+            child.last = message.into();
+        }
+        self.child_status(thread, status, None, None)
+    }
+
+    /// A sub-agent's own thread: its work goes under its Agent call.
     fn child_notification(&mut self, thread: &str, method: &str, params: &Value) -> Vec<Out> {
-        let call = self.children.get(thread).map(|child| child.call.clone());
+        let Some(child) = self.children.get_mut(thread) else {
+            return vec![];
+        };
         match method {
             "turn/started" => {
-                let run = params.pointer("/turn/id").and_then(Value::as_str).map(String::from);
-                if let Some(child) = self.children.get_mut(thread) {
-                    if child.turn == run {
-                        return vec![];
+                let Some(id) = params.pointer("/turn/id").and_then(Value::as_str) else {
+                    return vec![];
+                };
+                let mut out = match child.turns.start(id) {
+                    ChildStart::Ignore => return vec![],
+                    ChildStart::First => vec![],
+                    ChildStart::Replaced => {
+                        child.last.clear();
+                        vec![]
                     }
-                    child.turn = run.clone();
-                }
-                let ready = run.is_some();
-                let mut out = self.child_status(thread, TaskStatus::Running, None, run);
-                if ready {
-                    out.push(Out::TaskReady(thread.into()));
-                }
+                    ChildStart::Reopened => {
+                        child.last.clear();
+                        self.child_status(thread, TaskStatus::Running, None, Some(id.into()))
+                    }
+                };
+                out.push(Out::TaskReady(thread.into()));
                 out
             }
             "turn/completed" => {
                 let turn = params.get("turn").unwrap_or(&Value::Null);
-                if let Some(child) = self.children.get_mut(thread)
-                    && child.turn.as_deref() == turn.get("id").and_then(Value::as_str)
-                {
-                    child.turn = None;
+                if !child.turns.finish(turn.get("id").and_then(Value::as_str)) {
+                    return vec![];
                 }
                 let status = match text(turn.get("status")).as_str() {
                     "failed" => TaskStatus::Failed,
@@ -446,43 +471,17 @@ impl Driver {
                 };
                 self.child_status(thread, status, turn.get("durationMs").and_then(Value::as_u64), None)
             }
-            "item/agentMessage/delta" => {
-                let id = text(params.get("itemId"));
-                let so_far = self.texts.entry(id.clone()).or_default();
-                so_far.push_str(params.get("delta").and_then(Value::as_str).unwrap_or_default());
-                vec![Out::Delta {
-                    id,
-                    text: so_far.clone(),
-                    parent: call,
-                }]
+            "item/started" => self.child_item(thread, ChildItemEvent::Started, params),
+            "item/completed" => self.child_item(thread, ChildItemEvent::Completed, params),
+            "item/agentMessage/delta" => self.child_item(thread, ChildItemEvent::Delta, params),
+            "turn/plan/updated" => {
+                let call = Some(child.call.clone());
+                self.plan(params, call)
             }
-            "item/started" | "item/completed" => {
-                let item = params.get("item").unwrap_or(&Value::Null);
-                let mut out = self.item(item, method == "item/completed", call);
-                if let Some(child) = self.children.get_mut(thread) {
-                    if text(item.get("type")) == "commandExecution" {
-                        let id = text(item.get("id"));
-                        if method == "item/started" {
-                            child.open.insert(id);
-                        } else if child.open.remove(&id) && child.ended && child.open.is_empty() {
-                            // The last command of a child that already ended has finished: it no longer runs.
-                            out.push(Out::Background(Background::Ended(thread.to_string())));
-                        }
-                    }
-                    for out in &out {
-                        match out {
-                            Out::Event(WbEvent::Tool { .. }) => child.tools += 1,
-                            Out::Event(WbEvent::Text { text, .. }) => child.last = text.clone(),
-                            _ => {}
-                        }
-                    }
-                }
-                out
-            }
-            "turn/plan/updated" => self.plan(params, call),
             "thread/tokenUsage/updated" => {
                 let last = params.pointer("/tokenUsage/last").unwrap_or(&Value::Null);
-                let model = self.children.get(thread).and_then(|child| child.model.clone());
+                let call = Some(child.call.clone());
+                let model = child.model.clone();
                 let mut out = self.call(last, model);
                 if let Some(Out::Call { parent, .. }) = out.first_mut() {
                     *parent = call;
@@ -491,6 +490,58 @@ impl Driver {
             }
             _ => vec![],
         }
+    }
+
+    fn child_item(&mut self, thread: &str, event: ChildItemEvent, params: &Value) -> Vec<Out> {
+        let child = self.children.get_mut(thread).expect("known child");
+        let turn = params.get("turnId").and_then(Value::as_str);
+        let item = params.get("item").unwrap_or(&Value::Null);
+        let done = matches!(event, ChildItemEvent::Completed);
+        let kind = item.get("type").and_then(Value::as_str);
+        let id = text(item.get("id"));
+        let mut out = match child.turns.item(turn) {
+            ChildItem::Current => vec![],
+            ChildItem::Discovered => vec![Out::TaskReady(thread.into())],
+            ChildItem::Ignore => {
+                // A known command can finish after its turn or while a successor runs.
+                let draining = kind == Some("commandExecution") && child.open.contains(&id);
+                if !done || !(draining || (kind == Some("agentMessage") && child.turns.admits_late_turn(turn))) {
+                    return vec![];
+                }
+                vec![]
+            }
+        };
+        let call = Some(child.call.clone());
+        if matches!(event, ChildItemEvent::Delta) {
+            let id = text(params.get("itemId"));
+            let so_far = self.texts.entry(id.clone()).or_default();
+            so_far.push_str(params.get("delta").and_then(Value::as_str).unwrap_or_default());
+            out.push(Out::Delta {
+                id,
+                text: so_far.clone(),
+                parent: call,
+            });
+            return out;
+        }
+
+        let events = self.item(item, done, call);
+        let child = self.children.get_mut(thread).expect("known child");
+        for event in &events {
+            match event {
+                Out::Event(WbEvent::Tool { .. }) => child.tools += 1,
+                Out::Event(WbEvent::Text { text, .. }) if !child.turns.ended() => child.last = text.clone(),
+                _ => {}
+            }
+        }
+        out.extend(events);
+        if kind == Some("commandExecution") {
+            if !done {
+                child.open.insert(id);
+            } else if child.open.remove(&id) && child.turns.ended() && child.open.is_empty() {
+                out.push(Out::Background(Background::Ended(thread.into())));
+            }
+        }
+        out
     }
 
     /// Codex's whole plan as it stands, as a `TodoWrite` call and its result. Codex gives a step no `activeForm`.
@@ -651,6 +702,7 @@ impl Driver {
             return vec![];
         };
         self.turn = Turn::Running { id: id.into() };
+        self.lead_replies.started();
         self.failure = None;
         let mut out = vec![Out::Cursor(id.into())];
         if interrupt {
@@ -842,6 +894,7 @@ impl Driver {
             }
             (Asked::Turn, Some(error)) => {
                 self.turn = Turn::Idle;
+                self.lead_replies.clear_streaming();
                 let mut out = self.defer_steers();
                 out.push(Out::Result {
                     total_cost_usd: None,
@@ -886,6 +939,7 @@ impl Driver {
             _ => return vec![],
         }
         self.turn = Turn::Idle;
+        self.lead_replies.ended(id);
         // Ended before Codex named it: what was meant for it runs next.
         let mut out = self.defer_steers();
         let status = text(turn.get("status"));
@@ -1046,8 +1100,8 @@ impl Driver {
                         out.extend(self.spawned(&thread, &id, &name, parent, model));
                         out
                     }
-                    "completed" => self.child_status(&thread, TaskStatus::Completed, None, None),
-                    "interrupted" => self.child_status(&thread, TaskStatus::Stopped, None, None),
+                    "completed" => self.child_status_from_parent(&thread, TaskStatus::Completed, None),
+                    "interrupted" => self.child_status_from_parent(&thread, TaskStatus::Stopped, None),
                     _ => vec![],
                 }
             }
@@ -1101,13 +1155,11 @@ impl Driver {
                         "interrupted" | "shutdown" => TaskStatus::Stopped,
                         _ => continue,
                     };
-                    if let Some(child) = self.children.get_mut(thread) {
-                        let message = text(state.get("message"));
-                        if child.last.is_empty() && !message.trim().is_empty() {
-                            child.last = message;
-                        }
-                    }
-                    out.extend(self.child_status(thread, status, None, None));
+                    out.extend(self.child_status_from_parent(
+                        thread,
+                        status,
+                        state.get("message").and_then(Value::as_str),
+                    ));
                 }
                 out
             }
@@ -1133,7 +1185,7 @@ impl Driver {
                 let item = request_id.split('#').next().unwrap_or_default().to_string();
                 let mut out = vec![Out::Cancelled { request_id }];
                 for (thread, child) in self.children.iter_mut() {
-                    if child.open.remove(&item) && child.ended && child.open.is_empty() {
+                    if child.open.remove(&item) && child.turns.ended() && child.open.is_empty() {
                         out.push(Out::Background(Background::Ended(thread.clone())));
                     }
                 }
@@ -1236,16 +1288,7 @@ impl Driver {
                 vec![]
             }
             "turn/completed" => self.completed(params.get("turn").unwrap_or(&Value::Null)),
-            "item/agentMessage/delta" => {
-                let id = text(params.get("itemId"));
-                let so_far = self.texts.entry(id.clone()).or_default();
-                so_far.push_str(params.get("delta").and_then(Value::as_str).unwrap_or_default());
-                vec![Out::Delta {
-                    id,
-                    text: so_far.clone(),
-                    parent: None,
-                }]
-            }
+            "item/agentMessage/delta" => self.lead_reply_delta(params),
             "item/started" => self.item(params.get("item").unwrap_or(&Value::Null), false, None),
             // One of the person's messages, recorded in the conversation: a steer only once Codex takes it in.
             "item/completed" if params.pointer("/item/type").and_then(Value::as_str) == Some("userMessage") => {
@@ -1258,6 +1301,9 @@ impl Driver {
                     .map(|part| text(part.get("text")))
                     .collect();
                 vec![Out::Taken { texts }]
+            }
+            "item/completed" if params.pointer("/item/type").and_then(Value::as_str) == Some("agentMessage") => {
+                self.complete_lead_reply(params)
             }
             "item/completed" => self.item(params.get("item").unwrap_or(&Value::Null), true, None),
             // Only the turn under way's: a plan outside it would open a turn of the session's that Codex never ends.
@@ -1446,7 +1492,7 @@ impl Protocol for Driver {
         ]
     }
 
-    fn say(&mut self, say: Say) -> Vec<Out> {
+    fn say_with_seq(&mut self, say: Say, _seq: Option<i64>) -> Vec<Out> {
         let ack = |request_id: String| {
             vec![Out::Ack {
                 request_id,
@@ -1510,7 +1556,12 @@ impl Protocol for Driver {
             }],
             // A child stops by its own turn; its command under way runs on to its end (0.164.0, `late-child`).
             Say::TaskStop { request, task_id } => {
-                match self.children.get(&task_id).and_then(|child| child.turn.clone()) {
+                match self
+                    .children
+                    .get(&task_id)
+                    .and_then(|child| child.turns.current())
+                    .map(str::to_owned)
+                {
                     Some(turn) => vec![self.request(
                         Asked::Task(request),
                         "turn/interrupt",
@@ -1522,7 +1573,7 @@ impl Protocol for Driver {
                     }],
                 }
             }
-            Say::LinkedSteer { seq, text } => {
+            Say::LinkedSteer { seq, text, .. } => {
                 let steer = Steer::Linked {
                     input: input(&text, &[]),
                     seq,
@@ -1892,7 +1943,139 @@ fn suggestions(command: bool, params: &Value) -> Vec<PermissionSuggestion> {
 
 #[cfg(test)]
 mod tests {
+    mod child_turns;
+
     use super::*;
+
+    #[test]
+    fn only_a_scoped_empty_lead_completion_withdraws_its_draft() {
+        let mut codex = codex(false);
+        running(&mut codex);
+        lines(
+            &mut codex,
+            &[json!({"method":"turn/started","params":{
+                "threadId":"thr_1","turn":{"id":"current"}
+            }})],
+        );
+        let delta = |tail| {
+            json!({"method":"item/agentMessage/delta","params":{
+                "threadId":"thr_1","turnId":"current","itemId":"reply","delta":tail
+            }})
+        };
+        let completed = |thread: Option<&str>, turn: Option<&str>, text| {
+            json!({"method":"item/completed","params":{
+                "threadId":thread,"turnId":turn,"item":{"type":"agentMessage","id":"reply","text":text}
+            }})
+        };
+        assert!(matches!(&lines(&mut codex, &[delta("A draft")])[..],
+            [Out::Delta { text, .. }] if text == "A draft"));
+        for invalid in [
+            completed(None, Some("current"), " "),
+            completed(Some("thr_1"), None, " "),
+            completed(Some("foreign"), Some("current"), " "),
+            completed(Some("thr_1"), Some("old"), " "),
+        ] {
+            assert!(lines(&mut codex, &[invalid]).is_empty());
+        }
+        assert!(matches!(&lines(&mut codex, &[delta(" survives")])[..],
+            [Out::Delta { text, .. }] if text == "A draft survives"));
+
+        let blank = completed(Some("thr_1"), Some("current"), " \n");
+        assert_eq!(
+            lines(&mut codex, std::slice::from_ref(&blank)),
+            [Out::WithdrawDraft {
+                id: "reply".into(),
+                parent: None
+            }]
+        );
+        assert!(lines(&mut codex, &[blank, delta("late")]).is_empty());
+        assert!(
+            matches!(&lines(&mut codex, &[completed(Some("thr_1"), Some("current"), "Final")])[..],
+            [Out::Event(WbEvent::Text { text, .. })] if text == "Final")
+        );
+        assert!(lines(&mut codex, &[delta("later")]).is_empty());
+    }
+
+    #[test]
+    fn legacy_turns_expire_lead_buffers_without_a_usable_item_completion() {
+        let mut codex = codex(false);
+        running(&mut codex);
+        let notification = |method: &str, id: &str| {
+            json!({"method":method,"params":{
+                "threadId":"thr_1","turn":{"id":id,"status":"completed"}
+            }})
+        };
+        for (turn, draft, item) in [
+            ("first", "First", json!({"id":"shared","text":" "})),
+            ("second", "Second", json!({"id":"shared"})),
+            ("third", "Third", json!({"id":"","text":""})),
+        ] {
+            lines(&mut codex, &[notification("turn/started", turn)]);
+            let out = lines(
+                &mut codex,
+                &[json!({"method":"item/agentMessage/delta","params":{
+                    "threadId":"thr_1","itemId":"shared","delta":draft
+                }})],
+            );
+            assert!(matches!(&out[..], [Out::Delta { text, .. }] if text == draft));
+            let mut item = item;
+            item["type"] = json!("agentMessage");
+            assert!(lines(&mut codex, &[json!({"method":"item/completed","params":{"item":item}})]).is_empty());
+            lines(&mut codex, &[notification("turn/completed", turn)]);
+        }
+    }
+
+    #[test]
+    fn a_new_turn_keeps_its_early_text_when_the_previous_item_id_is_reused() {
+        let mut codex = codex(false);
+        running(&mut codex);
+        let turn = |method: &str, id: &str| {
+            json!({"method":method,"params":{
+                "threadId":"thr_1","turn":{"id":id,"status":"completed"}
+            }})
+        };
+        let delta = |turn: Option<&str>, tail: &str| {
+            json!({"method":"item/agentMessage/delta","params":{
+                "threadId":"thr_1","turnId":turn,"itemId":"shared","delta":tail
+            }})
+        };
+        let completion = |turn: &str, text: &str| {
+            json!({"method":"item/completed","params":{
+                "threadId":"thr_1","turnId":turn,"item":{"type":"agentMessage","id":"shared","text":text}
+            }})
+        };
+        lines(
+            &mut codex,
+            &[turn("turn/started", "first"), delta(Some("first"), "Old")],
+        );
+        assert!(matches!(
+            &lines(&mut codex, &[completion("first", " ")])[..],
+            [Out::WithdrawDraft { .. }]
+        ));
+        lines(&mut codex, &[turn("turn/completed", "first")]);
+
+        assert!(
+            lines(
+                &mut codex,
+                &[delta(None, "late legacy"), delta(Some("first"), "late scoped")]
+            )
+            .is_empty()
+        );
+        let early = lines(&mut codex, &[delta(Some("second"), "New")]);
+        assert!(matches!(&early[..], [Out::Delta { text, .. }] if text == "New"));
+        assert!(lines(&mut codex, &[completion("first", "Old final")]).is_empty());
+        lines(&mut codex, &[turn("turn/started", "second")]);
+
+        assert!(
+            lines(
+                &mut codex,
+                &[completion("first", " "), completion("first", "Old final")]
+            )
+            .is_empty()
+        );
+        let current = lines(&mut codex, &[delta(Some("second"), " draft")]);
+        assert!(matches!(&current[..], [Out::Delta { text, .. }] if text == "New draft"));
+    }
 
     #[test]
     fn preserves_mcp_and_dynamic_tool_images() {
