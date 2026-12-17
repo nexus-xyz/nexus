@@ -164,14 +164,21 @@ pub enum StartLine {
     Failed(String),
 }
 
+/// The line while it starts, in English; [`starting`] gives it in the interface's language.
+const STARTING: &str = "Starting a machine";
+
+/// The line once the machine runs and Gateway starts the session there, in English; [`starting_session`] gives it in
+/// the interface's language.
+const STARTING_SESSION: &str = "Starting the session";
+
 /// The line while it starts.
 fn starting() -> String {
-    tr("Starting a machine").into()
+    tr(STARTING).into()
 }
 
 /// The line once the machine runs and Gateway starts the session there.
 fn starting_session() -> String {
-    tr("Starting the session").into()
+    tr(STARTING_SESSION).into()
 }
 
 /// The line of a machine on its way (`coming`), in short: the queue's line, a wake or a restart, the step it is at,
