@@ -27,7 +27,12 @@ fn scope_lookup_retries_and_keeps_suffixes_and_boundaries_in_order() {
 
     host.admit_draft(source, &delta("first", "Unverified", None));
     let failed = host.next_draft_scope().expect("first full draft needs a lookup");
+    host.admit_draft(source, &delta("first", " pending", Some(10)));
     host.finish_draft_scope(failed, None);
+    assert!(
+        host.next_draft_scope().is_none(),
+        "a staged suffix cannot schedule a retry"
+    );
     host.admit_draft(source, &delta("first", " suffix", Some(10)));
     assert!(host.next_draft_scope().is_none(), "a suffix cannot start a retry");
 
@@ -54,6 +59,41 @@ fn scope_lookup_retries_and_keeps_suffixes_and_boundaries_in_order() {
         crate::stream::text(&DraftStore::Local, THREAD).as_deref(),
         Some("🦀 kept")
     );
+    host.stop_draft_admission();
+}
+
+#[test]
+fn a_failed_lookup_keeps_a_new_prefix_and_its_suffix() {
+    use nexus_workbench::{Emit, Host as _};
+
+    let _serial = LOCAL_DRAFT_TEST.blocking_lock();
+    let host = fixture_host(Arc::new(|| None));
+    host.swap_draft_scope(SCOPE);
+
+    host.emit(Emit::Delta(delta("first", "Unverified", None)));
+    let old = host.next_draft_scope().expect("first full draft needs a lookup");
+    host.emit(Emit::Event(StoredEvent {
+        thread_id: THREAD.into(),
+        seq: 1,
+        at: 1,
+        event: WbEvent::Text {
+            id: "first".into(),
+            text: "Final".into(),
+            parent: None,
+        },
+    }));
+    host.emit(Emit::Delta(delta("second", "🦀", None)));
+    host.emit(Emit::Delta(delta("second", " kept", Some(2))));
+
+    host.finish_draft_scope(old, None);
+    assert_eq!(crate::stream::text(&DraftStore::Local, THREAD), None);
+    let retry = host.next_draft_scope().expect("new prefix needs a fresh lookup");
+    host.finish_draft_scope(retry, Some(SessionScope::from(SCOPE)));
+    assert_eq!(
+        crate::stream::text(&DraftStore::Local, THREAD).as_deref(),
+        Some("🦀 kept")
+    );
+    assert!(host.next_draft_scope().is_none());
     host.stop_draft_admission();
 }
 

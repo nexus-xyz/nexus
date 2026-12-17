@@ -9,7 +9,10 @@
 //! A sub-agent's text streams inside its own row, identified by the parent call and message id.
 
 use std::collections::{HashMap, hash_map::Entry};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{
+    Mutex, OnceLock,
+    atomic::{AtomicU64, Ordering},
+};
 
 use nexus_workbench::draft_boundary::{DraftBoundary, DraftTarget};
 use nexus_workbench::event::{Delta, DeltaUpdate, WbEvent};
@@ -55,6 +58,7 @@ impl DraftSource {
 struct SessionDrafts {
     source: DraftSource,
     messages: Vec<Draft>,
+    prefix_revision: DraftPrefixRevision,
 }
 
 impl SessionDrafts {
@@ -62,7 +66,20 @@ impl SessionDrafts {
         Self {
             source: source.clone(),
             messages: Vec::new(),
+            prefix_revision: DraftPrefixRevision::default(),
         }
+    }
+}
+
+/// Changes when the thread starts or replaces a draft prefix.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DraftPrefixRevision(u64);
+
+impl DraftPrefixRevision {
+    fn next() -> Self {
+        // Drafts can move between caches. Keep revisions unique across caches.
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
 }
 
@@ -122,8 +139,14 @@ impl Streams {
         let messages = &mut session.messages;
         let at = messages.iter().position(|draft| draft.matches(target));
         match (offset, at) {
-            (None, Some(at)) => messages[at] = Draft::from_delta(delta),
-            (None, None) => messages.push(Draft::from_delta(delta)),
+            (None, Some(at)) => {
+                messages[at] = Draft::from_delta(delta);
+                session.prefix_revision = DraftPrefixRevision::next();
+            }
+            (None | Some(0), None) => {
+                messages.push(Draft::from_delta(delta));
+                session.prefix_revision = DraftPrefixRevision::next();
+            }
             (Some(offset), Some(at)) if messages[at].utf16_len == offset => {
                 let draft = &mut messages[at];
                 draft.text.push_str(&delta.text);
@@ -133,7 +156,6 @@ impl Streams {
             (Some(_), Some(at)) => {
                 messages.remove(at);
             }
-            (Some(0), None) => messages.push(Draft::from_delta(delta)),
             (Some(_), None) => return false,
         }
         if messages.is_empty() {
@@ -183,8 +205,17 @@ impl Streams {
         self.0.get(store)?.get(thread).map(|session| &session.source)
     }
 
-    pub fn discard_thread(&mut self, store: &DraftStore, thread: &str) {
-        if let Some(threads) = self.0.get_mut(store) {
+    pub fn thread_prefix_revision(&self, store: &DraftStore, thread: &str) -> Option<DraftPrefixRevision> {
+        self.0.get(store)?.get(thread).map(|session| session.prefix_revision)
+    }
+
+    /// Drop a thread's staged drafts if it has received no newer prefix.
+    pub fn discard_thread(&mut self, store: &DraftStore, thread: &str, revision: DraftPrefixRevision) {
+        if let Some(threads) = self.0.get_mut(store)
+            && threads
+                .get(thread)
+                .is_some_and(|session| session.prefix_revision == revision)
+        {
             threads.remove(thread);
         }
     }

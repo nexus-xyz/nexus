@@ -9,7 +9,7 @@ use nexus_workbench::session_scope::SessionScope;
 use tokio::sync::Notify;
 
 use super::GpuiHost;
-use crate::stream::{DraftSource, DraftStore, Streams};
+use crate::stream::{DraftPrefixRevision, DraftSource, DraftStore, Streams};
 
 pub(super) struct Admission {
     state: Mutex<AdmissionState>,
@@ -46,6 +46,7 @@ struct Lookup {
     source: DraftSource,
     scope_generation: u64,
     thread: String,
+    prefix_revision: DraftPrefixRevision,
 }
 
 impl GpuiHost {
@@ -70,6 +71,7 @@ impl GpuiHost {
             source: source.clone(),
             scope_generation: self.draft_scope_generation(),
             thread: thread.to_owned(),
+            prefix_revision: admission.staged.thread_prefix_revision(&DraftStore::Local, thread)?,
         })
     }
 
@@ -87,9 +89,11 @@ impl GpuiHost {
         if admission.staged.thread_source(&DraftStore::Local, &lookup.thread) != Some(&lookup.source) {
             return;
         }
-        // Leave the thread uncached when the reader could not establish its scope.
+        // A newer prefix still needs a lookup. A suffix alone cannot schedule a retry.
         let Some(scope) = scope else {
-            admission.staged.discard_thread(&DraftStore::Local, &lookup.thread);
+            admission
+                .staged
+                .discard_thread(&DraftStore::Local, &lookup.thread, lookup.prefix_revision);
             return;
         };
         if self.draft_scope_visible(&active, &scope) && admission.staged.publish_thread(&lookup.source, &lookup.thread)
