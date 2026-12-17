@@ -74,6 +74,7 @@ pub mod diff_comment;
 pub mod diff_source;
 pub mod dirs;
 pub mod draft;
+pub mod draft_boundary;
 pub mod draft_write;
 pub mod driver;
 pub mod event;
@@ -1369,6 +1370,7 @@ impl Live {
     fn tell_if(&self, say: Say, ready: impl FnOnce(&mut LiveState, u64) -> bool) -> Option<(u64, Vec<Out>)> {
         self.tell_before_output(
             say,
+            None,
             |state, n, _, _| ready(state, n),
             |queued| Some(Out::TurnQueued(queued)),
         )
@@ -1377,6 +1379,7 @@ impl Live {
     fn tell_before_output(
         &self,
         mut say: Say,
+        seq: Option<i64>,
         ready: impl FnOnce(&mut LiveState, u64, &mut Say, bool) -> bool,
         mut reserve: impl FnMut(QueuedTurn) -> Option<Out>,
     ) -> Option<(u64, Vec<Out>)> {
@@ -1390,7 +1393,7 @@ impl Live {
             state.said = n;
             n
         };
-        let outs = protocol.say(say);
+        let outs = protocol.say_with_seq(say, seq);
         self.mark_result(&outs);
         let outs = outs
             .into_iter()
@@ -5326,6 +5329,7 @@ impl Workbench {
         let mut deferred = None;
         let sent = live.tell_before_output(
             say,
+            seq,
             |state, _, say, can_run_unreserved_steer| {
                 if let Some(seq) = linked_seq {
                     if !state.linked_steer_current(seq) || self.message_refusal(thread_id).is_some() {
@@ -7719,7 +7723,7 @@ impl Workbench {
                         self.append_from(thread_id, live, WbEvent::QueueNoticeHold { seq, held: true })?;
                     }
                     self.record_watch_turn(thread_id, live, Some(&turn))?;
-                    self.end_main_replies(live);
+                    self.end_main_replies(thread_id, live);
                     // The same words as the turn's error, inside the turn: the screen shows them once, as a quiet line.
                     if let (Some(_), Some(text)) = (busy_retry, &error) {
                         self.append_from(thread_id, live, WbEvent::Notice { text: text.clone() })?;
@@ -7964,7 +7968,7 @@ impl Workbench {
         started: Instant,
     ) {
         // Text held back shows before the run's last events.
-        self.finish_replies(thread_id, live, |_| true);
+        self.finish_replies(thread_id, live, draft_boundary::DraftTarget::All);
         let turn_order = live.turn_order();
         let (
             turns,
@@ -8647,7 +8651,7 @@ impl Workbench {
             }
             state.turns.front().map(|turn| turn.id.clone())
         };
-        self.finish_replies(thread_id, &live, |_| true);
+        self.finish_replies(thread_id, &live, draft_boundary::DraftTarget::All);
         live.partial.lock().unwrap_or_else(|p| p.into_inner()).stop();
         // Its wait ends, and what that carried goes back (linked `interrupt`). A result message's turn settles at
         // its end: a queued message may still carry results in front of it.
@@ -9399,22 +9403,6 @@ impl Workbench {
             || self.inner.update_activities.load(std::sync::atomic::Ordering::SeqCst) != 0
     }
 
-    /// Reserve an update restart when Code has no active work, across all organizations.
-    /// Idle processes may remain: shut them down before installing. Holding `live` and each state closes the race
-    /// with agent launches, messages, compaction and automatic turns (`begin_turn_if`).
-    pub fn reserve_update_restart(&self) -> Result<()> {
-        let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
-        let states: Vec<_> = lives.values().map(|live| live.state()).collect();
-        let active = states.iter().any(|state| state.has_active_work());
-        if active || self.inner.update_activities.load(std::sync::atomic::Ordering::SeqCst) != 0 {
-            return Err("Code sessions are still running. Finish or stop them, then choose Restart now again.".into());
-        }
-        self.inner
-            .update_restart
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        Ok(())
-    }
-
     pub fn cancel_update_restart(&self) {
         use std::sync::atomic::Ordering::SeqCst;
 
@@ -9511,7 +9499,7 @@ impl Unwritten {
 }
 
 /// A streamed message as the screen keys its draft: the message id and the sub-agent call it belongs to, if any.
-type StreamKey = (String, Option<String>);
+type StreamKey = draft_boundary::DraftKey;
 
 /// What the screen has of a streamed message: its text, and that text's length in UTF-16 units (JavaScript's).
 #[derive(Debug, Clone, PartialEq, Eq)]

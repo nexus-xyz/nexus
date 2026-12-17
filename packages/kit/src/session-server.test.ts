@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LinkError, LinkReplyError } from "./link/device-link";
 import { classifyServerEnd, serverBackoffMs, SessionServerClient, type ServerSocket } from "./session-server";
+import type { ServerSessionPage } from "./session-server-protocol";
 
 class FakeSocket implements ServerSocket {
   readyState = 0;
@@ -31,7 +32,7 @@ class FakeSocket implements ServerSocket {
   of(type: string) { return this.sent.filter((message) => message.type === type); }
 }
 
-function setup(options: { requestMs?: number; recordConsent?: () => Promise<void> } = {}) {
+function setup(options: { requestMs?: number; recordConsent?: () => Promise<void>; listSessions?: (cursor?: string) => Promise<ServerSessionPage> } = {}) {
   const sockets: FakeSocket[] = [];
   const client = new SessionServerClient({
     open: () => {
@@ -66,6 +67,46 @@ describe("the session server client", () => {
     last().receive({ type: "thread", computerId: "mac", sessionId: "s2", lastSeq: -1, updatedAt: 9 });
     expect(client.threads().map((thread) => thread.sessionId)).toEqual(["s2", "s1"]);
     expect(client.computerOf("s1")).toBe("mac");
+  });
+
+  it("connects when the app says it is in the foreground, with no start", async () => {
+    const { client, sockets } = setup();
+    client.setForeground(true);
+    await flush();
+    expect(sockets).toHaveLength(1);
+    expect(client.state.kind).toBe("connecting");
+    // Said again while it connects: still one socket.
+    client.setForeground(true);
+    await flush();
+    expect(sockets).toHaveLength(1);
+  });
+
+  it("lists the sessions on each connect, every page, and drops one a full listing no longer has", async () => {
+    const pages: Record<string, ServerSessionPage> = {
+      first: { sessions: [{ computerId: "mac", sessionId: "s1", lastSeq: 3, updatedAt: 5 }], nextCursor: "c2" },
+      c2: { sessions: [{ computerId: "mac", sessionId: "s2", lastSeq: 1, updatedAt: 4 }], nextCursor: null },
+    };
+    const listSessions = vi.fn(async (cursor?: string) => pages[cursor ?? "first"]!);
+    const { client, last } = setup({ listSessions });
+    client.start();
+    await flush();
+    last().accept();
+    await flush();
+    expect(listSessions.mock.calls.map(([cursor]) => cursor)).toEqual([undefined, "c2"]);
+    expect(client.threads().map((thread) => thread.sessionId)).toEqual(["s1", "s2"]);
+    expect(client.computerOf("s2")).toBe("mac");
+
+    // s2 was deleted while the phone was away; s1 changed live while the list was read, and keeps the live word.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    pages.first = { sessions: [{ computerId: "mac", sessionId: "s1", lastSeq: 3, updatedAt: 5 }], nextCursor: null };
+    listSessions.mockImplementationOnce(async () => { await held; return pages.first!; });
+    const refreshed = client.refreshSessions();
+    expect(client.refreshSessions()).toBe(refreshed);
+    last().receive({ type: "thread", computerId: "mac", sessionId: "s1", lastSeq: 9, updatedAt: 8 });
+    release();
+    await refreshed;
+    expect(client.threads().map((thread) => [thread.sessionId, thread.lastSeq])).toEqual([["s1", 9]]);
   });
 
   it("resumes every watch after a drop from the last event it delivered, and keeps serving meanwhile", async () => {
@@ -142,6 +183,82 @@ describe("the session server client", () => {
     last().receive({ type: "error", id: "r2", code: "refused", message: "No." });
     await expect(answered).resolves.toEqual({ ok: true });
     await expect(refused).rejects.toBeInstanceOf(LinkReplyError);
+  });
+
+  it("fails a request that ends with no reply at once, not at its timeout", async () => {
+    const { client, last } = setup();
+    client.start();
+    await flush();
+    last().accept();
+    const expired = client.request("mac", { kind: "describeProjects" }, { id: "r1" });
+    expired.catch(() => undefined);
+    last().receive({ type: "command.state", id: "r1", state: "queued" });
+    last().receive({ type: "command.state", id: "r1", state: "expired" });
+    await expect(expired).rejects.toBeInstanceOf(LinkReplyError);
+    await expect(expired).rejects.toMatchObject({ code: "expired" });
+
+    // A rejected one may still carry the computer's reply, right after its state.
+    const answered = client.request("mac", { kind: "describeProjects" }, { id: "r2" });
+    last().receive({ type: "command.state", id: "r2", state: "rejected" });
+    last().receive({ type: "reply", id: "r2", reply: { ok: false } });
+    await expect(answered).resolves.toEqual({ ok: false });
+    const rejected = client.request("mac", { kind: "describeProjects" }, { id: "r3" });
+    rejected.catch(() => undefined);
+    last().receive({ type: "command.state", id: "r3", state: "rejected", reason: "offline" });
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(rejected).rejects.toMatchObject({ code: "rejected", message: "offline" });
+  });
+
+  it("takes a deleted session off the list and ends its watch", async () => {
+    const { client, last } = setup();
+    client.start();
+    await flush();
+    last().accept();
+    last().receive({ type: "thread", computerId: "mac", sessionId: "s1", lastSeq: 3, updatedAt: 5 });
+    const errors: string[] = [];
+    client.watch("mac", "s1", 3, { error: (code) => errors.push(code) });
+    last().receive({ type: "thread", computerId: "mac", sessionId: "s1", lastSeq: -1, deleted: true });
+    expect(client.threads()).toEqual([]);
+    expect(client.computerOf("s1")).toBeUndefined();
+    expect(errors).toEqual(["session_not_found"]);
+  });
+
+  it("keeps watching a session Gateway does not hold yet, and asks again once its row arrives", async () => {
+    const { client, last } = setup();
+    client.start();
+    await flush();
+    last().accept();
+    const errors: string[] = [];
+    const seen: number[] = [];
+    client.watch("mac", "s1", -1, { error: (code) => errors.push(code), events: (fresh) => seen.push(...fresh.map((event) => event.seq)) });
+    // Opened right after the phone started it, before the computer's first upload.
+    last().receive({ type: "error", computerId: "mac", sessionId: "s1", code: "session_not_found" });
+    expect(errors).toEqual([]);
+    expect(last().of("watch")).toHaveLength(1);
+    last().receive({ type: "thread", computerId: "mac", sessionId: "s1", lastSeq: 0, updatedAt: 5 });
+    expect(last().of("watch")).toEqual([
+      { type: "watch", computerId: "mac", sessionId: "s1", after: -1 },
+      { type: "watch", computerId: "mac", sessionId: "s1", after: -1 },
+    ]);
+    last().receive({ type: "events", computerId: "mac", sessionId: "s1", events: [{ seq: 0 }] });
+    expect(seen).toEqual([0]);
+    // A deleted row still ends it.
+    last().receive({ type: "thread", computerId: "mac", sessionId: "s1", lastSeq: -1, deleted: true });
+    expect(errors).toEqual(["session_not_found"]);
+  });
+
+  it("asks again for a waiting watch when a listing names its session", async () => {
+    const pages: ServerSessionPage[] = [];
+    const { client, last } = setup({ listSessions: async () => pages.shift() ?? { sessions: [], nextCursor: null } });
+    client.start();
+    await flush();
+    last().accept();
+    await flush();
+    client.watch("mac", "s1", -1, {});
+    last().receive({ type: "error", computerId: "mac", sessionId: "s1", code: "session_not_found" });
+    pages.push({ sessions: [{ computerId: "mac", sessionId: "s1", lastSeq: 0, updatedAt: 5 }], nextCursor: null });
+    await client.refreshSessions();
+    expect(last().of("watch")).toHaveLength(2);
   });
 
   it("falls back for an end-to-end organization: no retry, and what waits is refused with the reason", async () => {
@@ -227,6 +344,18 @@ describe("the session server client", () => {
     expect(client.state).toEqual({ kind: "stopped", reason: "forbidden" });
   });
 
+  it("falls back when Gateway refuses to record consent for an end-to-end organization", async () => {
+    const recordConsent = vi.fn(async () => { throw Object.assign(new Error("end to end"), { status: 409, code: "end_to_end_org" }); });
+    const { client, sockets, last } = setup({ recordConsent });
+    client.start();
+    await flush();
+    last().refuse(403);
+    await flush();
+    expect(recordConsent).toHaveBeenCalledTimes(1);
+    expect(client.state).toEqual({ kind: "unavailable", reason: "end_to_end_org" });
+    expect(sockets).toHaveLength(1);
+  });
+
   it("moves to a replacement socket after a network change", async () => {
     const { client, sockets, last } = setup();
     client.start();
@@ -282,5 +411,7 @@ describe("the session server's reconnect rules", () => {
     expect(classifyServerEnd({ status: 429 })).toEqual({ retryAfterMs: 30_000 });
     expect(classifyServerEnd({ code: 1012 })).toEqual({});
     expect(classifyServerEnd({ code: 1008 })).toEqual({ stopped: "signed_out" });
+    // Gateway closes an end-to-end organization's socket with 1008 too: its `bye` says which.
+    expect(classifyServerEnd({ code: 1008, bye: "end_to_end_org" })).toEqual({ unavailable: "end_to_end_org" });
   });
 });
