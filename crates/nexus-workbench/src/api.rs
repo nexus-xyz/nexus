@@ -123,6 +123,9 @@ pub struct CreateArgs {
     pub model: Option<String>,
     pub permission_mode: String,
     pub effort: Option<String>,
+    /// Start in fast mode (`driver::fast_allowed`); absent: without it. Gateway sends it for a bot's run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
     pub via: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<nexus_providers::InstanceId>,
@@ -219,6 +222,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_code_control",
     "wb_code_control_set",
     "wb_remote_control_answer",
+    "wb_remote_control_sign_out",
     "wb_control_recent",
     "wb_agent_models",
     "wb_project_add",
@@ -1018,6 +1022,7 @@ impl Api {
                 let answer: Answer = args_of(name, args)?;
                 json(self.answer_remote_control(answer.accept, answer.signed_in_at).await)
             }
+            "wb_remote_control_sign_out" => json(self.remote_control_sign_out().await),
             "wb_control_recent" => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1881,6 +1886,13 @@ impl Api {
         self.setup.set_script(script);
     }
 
+    /// The project's folder under the home folder, as Gateway's `cloud.json` names it: every repository is cloned into
+    /// it, and it is the session's project. None keeps them in the home folder, the primary as the project.
+    /// nexus-host sets it before [`Api::begin_cloud_setup`].
+    pub fn set_cloud_project_folder(&self, folder: Option<String>) {
+        self.setup.set_project_folder(folder);
+    }
+
     /// The primary's folder and base branch, as Gateway's `cloud.json` names them. nexus-host sets it before
     /// [`Api::begin_cloud_setup`]; unset, the primary is cloned as before.
     pub fn set_cloud_setup_checkout(&self, checkout: cloud_setup::Checkout) {
@@ -2021,7 +2033,8 @@ impl Api {
                 &known,
                 &secrets,
             )?;
-            wb.add_project(&dest)
+            // The project's folder holds every repository: it is the project, and sessions start there.
+            wb.add_project(&setup.project_path(&home, &dest))
         })
         .await;
         match done {
@@ -2377,6 +2390,7 @@ impl Api {
             parent: None,
             orchestration,
             name: args.name.filter(|name| !name.is_empty()),
+            fast: args.fast.unwrap_or(false),
         };
         self.wb.check_creation_guard(guard.as_ref())?;
         match args.request_id {
@@ -2849,6 +2863,13 @@ impl Api {
         blocking(move || wb.answer_remote_control(accept, signed_in_at)).await
     }
 
+    /// Before the app signs out: Gateway forgets this device's Remote control yes, and the answer here goes
+    /// ([`crate::Workbench::sign_out_remote_control`]).
+    pub async fn remote_control_sign_out(&self) -> Result<()> {
+        self.wb.sign_out_remote_control().await;
+        Ok(())
+    }
+
     pub async fn approve(
         &self,
         thread_id: String,
@@ -2896,7 +2917,7 @@ impl Api {
         images: Vec<Image>,
         files: Vec<FileInput>,
     ) -> Result<()> {
-        let authority = crate::app_actions::mcp::direct_input();
+        let authority = crate::app_actions::setup_rights::direct_input();
         self.queue_edit_input(thread_id, seq, text, images, files, authority)
             .await
     }
@@ -2921,7 +2942,7 @@ impl Api {
         text: String,
         images: Vec<Image>,
         files: Vec<FileInput>,
-        authority: Option<String>,
+        authority: Option<crate::app_actions::setup_rights::Authority>,
     ) -> Result<()> {
         if !files.is_empty() && self.wb.record(&thread_id)?.summary.provider.is_some() {
             return Err("This computer cannot save shared files for a local provider session.".into());

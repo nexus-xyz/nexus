@@ -960,7 +960,7 @@ impl Protocol for Translator {
         true
     }
 
-    fn say(&mut self, say: Say) -> Vec<Out> {
+    fn say_with_seq(&mut self, say: Say, _seq: Option<i64>) -> Vec<Out> {
         if let Say::ForgetInspection { request } = &say {
             self.task_asks.remove(request);
             return vec![];
@@ -990,7 +990,7 @@ impl Protocol for Translator {
             self.renames += 1;
             return vec![Out::Reply(user_message(&format!("/rename {name}"), &[]))];
         }
-        if let Say::LinkedSteer { seq, text } = say {
+        if let Say::LinkedSteer { seq, text, .. } = say {
             return vec![
                 Out::Reply(user_message(&text, &[])),
                 Out::LinkedSteer { seq, taken: true },

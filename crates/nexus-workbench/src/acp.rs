@@ -943,7 +943,7 @@ impl Driver {
         json!({ "sessionId": session, "prompt": prompt })
     }
 
-    fn end_text(&mut self) -> Vec<Out> {
+    pub(crate) fn end_text(&mut self) -> Vec<Out> {
         let mut out = Vec::new();
         if let Some((id, text)) = self.thought.take().filter(|(_, text)| !text.trim().is_empty()) {
             out.push(Out::Event(WbEvent::Thinking { id, text, parent: None }));
@@ -1832,18 +1832,26 @@ impl Driver {
 }
 
 impl Driver {
-    fn read_frame(&mut self, line: &str) -> Vec<Out> {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn read_after_exit(&mut self, line: &str) -> Vec<Out> {
+        self.read_frame(line, true)
+    }
+
+    fn read_frame(&mut self, line: &str, draining: bool) -> Vec<Out> {
         if self.closed {
             return Vec::new();
         }
         let Ok(message) = serde_json::from_str::<Value>(line) else {
-            return if self.profile.is_generic() && !self.asked.is_empty() {
+            return if !draining && self.profile.is_generic() && !self.asked.is_empty() {
                 self.reject_generic_run("The agent sent invalid JSON.")
             } else {
                 Vec::new()
             };
         };
         let method = field(&message, "method");
+        if draining && method == Some(wire::PERMISSION_METHOD) {
+            return Vec::new();
+        }
         if self.profile.is_generic()
             && let Some(out) = self.reject_generic_frame(&message)
         {
@@ -1971,8 +1979,8 @@ impl Protocol for Driver {
         self.version.as_deref()
     }
 
-    fn say(&mut self, say: Say) -> Vec<Out> {
-        if let Say::LinkedSteer { seq, text } = say {
+    fn say_with_seq(&mut self, say: Say, _seq: Option<i64>) -> Vec<Out> {
+        if let Say::LinkedSteer { seq, text, .. } = say {
             return self.steer(SteerOrigin::Linked(seq), text);
         }
         if self.closed {
@@ -2004,9 +2012,9 @@ impl Protocol for Driver {
                 text,
                 images,
                 person,
-                mcp_setup,
+                setup_authority,
             } if self.running => {
-                let queued = crate::driver::QueuedTurn::steer(person, &text, mcp_setup);
+                let queued = crate::driver::QueuedTurn::steer(person, &text, setup_authority);
                 self.waiting.push_back((text, images));
                 vec![Out::TurnQueued(queued)]
             }
@@ -2142,7 +2150,7 @@ impl Protocol for Driver {
     }
 
     fn read(&mut self, line: &str) -> Vec<Out> {
-        self.read_frame(line)
+        self.read_frame(line, false)
     }
 
     fn live_steering(&self) -> Option<bool> {

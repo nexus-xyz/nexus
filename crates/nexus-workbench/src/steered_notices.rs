@@ -14,8 +14,9 @@ pub(super) enum NoticeKind {
 #[derive(Clone, Copy)]
 pub(super) enum TurnCause<'a> {
     Ordinary,
-    DriverInput(Option<&'a str>),
-    DeferredInput(Option<&'a str>),
+    Message(Option<&'a crate::app_actions::setup_rights::Authority>),
+    DriverInput(Option<&'a crate::app_actions::setup_rights::Authority>),
+    DeferredInput(Option<&'a crate::app_actions::setup_rights::Authority>),
     Own,
     Notice(NoticeKind),
     QueuedNotice(&'a str),
@@ -144,7 +145,9 @@ impl SteeredNotices {
             false
         });
         match cause {
-            TurnCause::Ordinary | TurnCause::DriverInput(_) | TurnCause::DeferredInput(_) => false,
+            TurnCause::Ordinary | TurnCause::Message(_) | TurnCause::DriverInput(_) | TurnCause::DeferredInput(_) => {
+                false
+            }
             TurnCause::Own => {
                 // Without a matching receipt, the new turn can settle without waiting for another notice.
                 // A late exact receipt restores the holds for other notices this turn could still leave unread.
@@ -288,7 +291,7 @@ impl crate::Workbench {
     ) -> crate::Result<()> {
         use crate::driver::QueuedTurn;
         let (person, cause) = match &queued {
-            QueuedTurn::DriverInput(authority) => (true, TurnCause::DriverInput(authority.as_deref())),
+            QueuedTurn::DriverInput(authority) => (true, TurnCause::DriverInput(authority.as_ref())),
             QueuedTurn::Notice(text) => (false, TurnCause::QueuedNotice(text)),
         };
         self.begin_turn_if(id, live, false, None, None, person, |_| true, cause)?;
