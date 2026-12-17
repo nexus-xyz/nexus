@@ -1,4 +1,7 @@
 //! Real in-memory store, registered producers, handle/append and coherent read; no agent process/toolchain fixtures.
+
+mod receipts;
+
 use super::Partial;
 use crate::driver::{Out, Protocol, Say};
 use crate::event::{ThreadSummary, TurnStatus, Usage, WbEvent};
@@ -446,5 +449,3 @@ fn concurrent_final_append_and_snapshot_never_describe_finalized_text_as_live() 
         }
     }
 }
-
-mod receipts;
