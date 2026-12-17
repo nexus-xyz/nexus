@@ -2665,12 +2665,18 @@ impl Workbench {
     /// tasks (the agent's stream and a queue edit, say) are pushed in the order of their `seq`, so a client that keeps
     /// only seqs above the last it has never drops one.
     fn append(&self, thread_id: &str, event: WbEvent) -> Result<StoredEvent> {
-        self.append_bound(thread_id, None, event)
+        self.append_bound(thread_id, None, event, None)
     }
     fn append_from(&self, thread_id: &str, live: &Live, event: WbEvent) -> Result<StoredEvent> {
-        self.append_bound(thread_id, Some(live), event)
+        self.append_bound(thread_id, Some(live), event, None)
     }
-    fn append_bound(&self, thread_id: &str, producer: Option<&Live>, mut event: WbEvent) -> Result<StoredEvent> {
+    fn append_bound(
+        &self,
+        thread_id: &str,
+        producer: Option<&Live>,
+        mut event: WbEvent,
+        setup_authority: Option<app_actions::setup_rights::Authority>,
+    ) -> Result<StoredEvent> {
         orchestra::redact_arguments(&mut event);
         let store = self.store();
         let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
@@ -2678,7 +2684,22 @@ impl Workbench {
         if producer.is_some_and(|producer| live.is_none_or(|current| !std::ptr::eq(current.as_ref(), producer))) {
             return Err("The session's original process has retired.".into());
         }
-        let stored = store.append(thread_id, now_ms(), &event)?;
+        let stored = if let (Some(authority), WbEvent::TurnEnd { turn_id, .. }) = (setup_authority, &event) {
+            // Readers that find the turn end wait for its provenance before they frame a result.
+            let mut provenance = self.setup_provenance();
+            let stored = store.append(thread_id, now_ms(), &event)?;
+            provenance.remember(
+                app_actions::setup_rights::Evidence::Turn {
+                    session: thread_id.into(),
+                    seq: stored.seq,
+                    turn: turn_id.clone(),
+                },
+                authority,
+            );
+            stored
+        } else {
+            store.append(thread_id, now_ms(), &event)?
+        };
         let mut created = created_pulls::Found::default();
         if let Some(live) = live {
             live.partial.lock().unwrap_or_else(|p| p.into_inner()).event(&event);
@@ -7625,7 +7646,7 @@ impl Workbench {
                 let mut cleared_halt = false;
                 let (turn, interrupted, turn_cost, total, next, first, written, expired, cursor, unwritten, parked) = {
                     let mut state = live.state();
-                    let Some(turn) = state.turns.pop_front() else {
+                    let Some(mut turn) = state.turns.pop_front() else {
                         return Ok(());
                     };
                     let unwritten = state.unwritten.take();
@@ -7636,6 +7657,9 @@ impl Workbench {
                     state.confirmed += turn_cost;
                     state.estimate = 0.0;
                     state.unreserved_steers.ended_turn();
+                    if state.unreserved_steers.crossed_result {
+                        turn.setup_authority = None;
+                    }
                     if state
                         .interrupt_after_release
                         .as_ref()
@@ -7806,35 +7830,26 @@ impl Workbench {
                         self.append_from(thread_id, live, WbEvent::Notice { text: text.clone() })?;
                     }
                     let setup_authority = turn.setup_authority.filter(|_| {
-                        self.record(thread_id).is_ok_and(|record| {
-                            record.summary.parent_thread_id.is_some()
-                                && app_actions::setup_rights::mode(self, &record)
-                                    .is_some_and(|mode| mode != PermissionMode::Plan)
-                        })
+                        let grant = live.state().grant.clone();
+                        grant
+                            .and_then(|grant| {
+                                app_actions::setup_rights::eligible_record(self, thread_id, &grant.agent_id)
+                            })
+                            .is_some_and(|record| record.summary.parent_thread_id.is_some())
                     });
-                    let turn_id = turn.id;
-                    let ended = self.append_from(
+                    let ended = self.append_bound(
                         thread_id,
-                        live,
+                        Some(live),
                         WbEvent::TurnEnd {
-                            turn_id: turn_id.clone(),
+                            turn_id: turn.id,
                             status,
                             cost_usd: Some(turn_cost),
                             duration_ms: turn.started.elapsed().as_millis() as u64,
                             error,
                             cursor,
                         },
+                        setup_authority,
                     )?;
-                    if let Some(authority) = setup_authority {
-                        self.setup_provenance().remember(
-                            app_actions::setup_rights::Evidence::Turn {
-                                session: thread_id.into(),
-                                seq: ended.seq,
-                                turn: turn_id,
-                            },
-                            authority,
-                        );
-                    }
                     self.checkpoint_after(thread_id, ended.seq, written);
                     if let Some(wait) = busy_retry {
                         self.retry_busy_turn(thread_id, ended.seq, wait);

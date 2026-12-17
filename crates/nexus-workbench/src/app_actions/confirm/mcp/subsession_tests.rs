@@ -474,3 +474,28 @@ async fn a_long_report_keeps_the_rights_of_its_own_queue_entry() {
     t.next_turn(&parent_id, None).await;
     assert_eq!(parent.propose(EXAMPLE).await["status"], "pending");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_steer_that_crosses_the_childs_turn_end_strips_its_results_rights() {
+    let t = Linked::new();
+    let (parent_id, parent) = t.root(true).await;
+    let (child_id, _) = t.start(&parent).await;
+    finish_turn(&t.wb, &parent_id).await;
+    let live = t.wb.live(&child_id).expect("child run");
+    live.state()
+        .unreserved_steers
+        .sent(None, "A notice without a driver receipt.");
+    t.wb.handle(
+        &child_id,
+        &live,
+        crate::driver::Out::Event(WbEvent::Text {
+            id: "reply".into(),
+            text: "The docs server is needed.".into(),
+            parent: None,
+        }),
+    )
+    .expect("child reply");
+    finish_turn(&t.wb, &child_id).await;
+    t.next_turn(&parent_id, None).await;
+    assert_eq!(parent.propose(EXAMPLE).await["status"], "unavailable");
+}

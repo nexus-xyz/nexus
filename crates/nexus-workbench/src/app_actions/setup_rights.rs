@@ -100,12 +100,14 @@ pub(crate) fn mode(wb: &Workbench, record: &ThreadRecord) -> Option<PermissionMo
     Some(ceiling.map_or(mode, |ceiling| mode.lower(ceiling)))
 }
 
+pub(crate) fn eligible_record(wb: &Workbench, caller: &str, run: &str) -> Option<ThreadRecord> {
+    let record = bound_record(wb, caller, run)?;
+    (record.summary.orchestration && mode(wb, &record)? != PermissionMode::Plan).then_some(record)
+}
+
 /// Capture the active turn's right to propose setup for this Desktop account.
 pub(crate) fn origin(wb: &Workbench, caller: &str, run: &str) -> Option<Origin> {
-    let record = bound_record(wb, caller, run)?;
-    if !record.summary.orchestration || mode(wb, &record)? == PermissionMode::Plan {
-        return None;
-    }
+    let record = eligible_record(wb, caller, run)?;
     let live = wb.live(caller)?;
     let state = live.state();
     let turn = state.turns.front()?;
