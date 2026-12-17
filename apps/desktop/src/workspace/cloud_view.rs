@@ -19,6 +19,7 @@ use gpui_kit::*;
 use super::cloud_default::InProject;
 use super::cloud_ending::{self, Ending};
 use super::cloud_questions::{Question, Questions};
+use super::cloud_start_account::{self, StartOn};
 use super::cloud_starts::{CloudStarts, Starting};
 use super::code_dock::text_button;
 use super::code_view::{ASLEEP_UNREAD, CodeView};
@@ -31,8 +32,8 @@ use crate::cloud::{CloudAccount, CloudRepo, CloudStart};
 use crate::code_run::{CodeEvent, NewSession};
 use crate::i18n::tr;
 use crate::machines::{CloudView, HistoryRead, NOT_HERE};
-use crate::pages::PageId;
 use crate::pages::ui;
+use crate::pages::{CloudRevision, PageId};
 use crate::palette::Palette;
 use crate::ui::format::elapsed_clock;
 
@@ -56,6 +57,8 @@ fn use_machine_actions(state: crate::cloud::CloudState, start_failed: bool) -> b
     !start_failed || state != crate::cloud::CloudState::Gone
 }
 
+pub(super) type GithubRead = Option<Result<std::rc::Rc<nexus_cloud::desktop::RepositoryList>, SharedString>>;
+
 /// The cloud parts of the Code screen.
 pub(super) struct CloudUi {
     /// Cloud is picked in the new session's "where it runs" menu.
@@ -69,7 +72,9 @@ pub(super) struct CloudUi {
     pub project: Option<super::cloud_default::InProject>,
     /// The person picked where this new session runs: the project's default no longer moves it.
     pub run_picked: bool,
-    pub(super) repos: Option<Result<Vec<CloudRepo>, SharedString>>,
+    pub(super) repos: GithubRead,
+    pub(super) account_revision: CloudRevision,
+    repos_revision: CloudRevision,
     search: Entity<InputState>,
     pub query: String,
     /// The project menu's lit row, for Up, Down and Enter from its search (`project_picks`).
@@ -82,6 +87,8 @@ pub(super) struct CloudUi {
     pub github_all: bool,
     /// The person's cloud setup on this computer (`cloud_account`).
     pub account: Option<Result<CloudAccount, SharedString>>,
+    /// The cloud approval a held start waits for (`cloud_start_account.rs`).
+    pub approval: Option<cloud_start_account::Held>,
     /// The questions before machines go with commits that are on no remote, one per machine (`cloud_questions.rs`).
     pub questions: Questions,
     /// The machines on their way out, whose rows have left (`cloud_ending.rs`).
@@ -179,13 +186,19 @@ impl CloudUi {
         self.sending.remove(session);
     }
 
-    /// The repository picked, the list read and the sessions starting belong to one account: forget them.
-    pub fn reset_repos(&mut self) {
+    /// Forget the old owner's setup, repository choices and starts. Invalidate outstanding reads, even on re-entry.
+    fn reset_repos(&mut self) {
+        self.account_revision = CloudRevision::next();
+        self.repos_revision = CloudRevision::next();
+        self.account = None;
+        self.missing = None;
+        self.project = None;
         self.repo = None;
         self.repos = None;
         self.refusal_note = None;
         self.kept = None;
         self.start_again = None;
+        self.approval = None;
         self.saved.leave(&self.starts);
         self.starts.clear();
     }
@@ -210,6 +223,8 @@ impl CloudUi {
             project: None,
             run_picked: false,
             repos: None,
+            account_revision: CloudRevision::next(),
+            repos_revision: CloudRevision::next(),
             search,
             query: String::new(),
             cursor: 0,
@@ -217,6 +232,7 @@ impl CloudUi {
             scope: Default::default(),
             github_all: false,
             account: None,
+            approval: None,
             questions: Questions::default(),
             ending: Ending::default(),
             starts: CloudStarts::default(),
@@ -255,10 +271,28 @@ pub(super) fn on_runtime<T: Send + 'static>(
     .detach();
 }
 
-/// Whether an account that arrives is not the one the cloud pick and repository list were read for: another
-/// organization, or the first account after a sign-out or a Gateway switch (`clear_session` leaves none before it).
-pub(super) fn new_owner(before: Option<&str>, org: &str) -> bool {
-    before != Some(org)
+/// A different person can use the same organization.
+pub(super) fn new_owner(before: Option<&crate::gateway::Account>, next: &crate::gateway::Account) -> bool {
+    before.is_none_or(|old| old.org != next.org || old.person_id != next.person_id || old.user_id != next.user_id)
+}
+
+pub(super) struct CloudRead {
+    owner: crate::gateway::identity::Identity,
+    revision: CloudRevision,
+}
+
+impl CloudRead {
+    fn start(owner: crate::gateway::identity::Identity, revision: &mut CloudRevision) -> Self {
+        *revision = CloudRevision::next();
+        Self {
+            owner,
+            revision: *revision,
+        }
+    }
+
+    fn current(&self, workspace: &Workspace, revision: CloudRevision, cx: &App) -> bool {
+        self.revision == revision && workspace.cloud_identity(cx).as_ref() == Some(&self.owner)
+    }
 }
 
 fn now_ms() -> i64 {
@@ -314,10 +348,22 @@ impl Workspace {
     /// "Run on this computer", or another machine picked: the session runs there.
     pub(super) fn leave_cloud(&mut self, cx: &mut Context<Self>) {
         self.cloud_ui.on = false;
+        self.cloud_ui.approval = None;
         if !self.offers_agent(self.code_form.agent) {
             self.code_form.take_agent(super::new_code::CodeForm::default().agent);
         }
         cx.notify();
+    }
+
+    pub(super) fn cloud_identity(&self, cx: &App) -> Option<crate::gateway::identity::Identity> {
+        self.current_identity(self.org_scope.account(cx)?)
+    }
+
+    pub(super) fn begin_setup_read(&mut self, cx: &App) -> Option<CloudRead> {
+        Some(CloudRead::start(
+            self.cloud_identity(cx)?,
+            &mut self.cloud_ui.account_revision,
+        ))
     }
 
     /// Read the cloud setup again (`cloud_account`): availability, and the Claude and GitHub sign-ins.
@@ -326,11 +372,12 @@ impl Workspace {
             self.cloud_ui.account = Some(Err(NOT_HERE.into()));
             return;
         };
+        let Some(read) = self.begin_setup_read(cx) else { return };
         on_runtime(
             window,
             cx,
             async move { cloud.account().await },
-            |this, account, window, cx| this.cloud_account_read(Ok(account), window, cx),
+            move |this, account, window, cx| this.finish_setup_read(read, Ok(account), window, cx),
         );
     }
 
@@ -339,6 +386,7 @@ impl Workspace {
         let Some(cloud) = crate::cloud::get() else {
             return;
         };
+        let Some(read) = self.begin_setup_read(cx) else { return };
         self.cloud_ui.account = None;
         on_runtime(
             window,
@@ -347,11 +395,23 @@ impl Workspace {
                 let synced = cloud.sync().await;
                 (synced, cloud.account().await)
             },
-            |this, (synced, account), window, cx| {
-                this.cloud_account_read(setup_line::read_again(synced, account), window, cx)
+            move |this, (synced, account), window, cx| {
+                this.finish_setup_read(read, setup_line::read_again(synced, account), window, cx)
             },
         );
         cx.notify();
+    }
+
+    pub(super) fn finish_setup_read(
+        &mut self,
+        read: CloudRead,
+        account: Result<CloudAccount, SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if read.current(self, self.cloud_ui.account_revision, cx) {
+            self.cloud_account_read(account, window, cx);
+        }
     }
 
     /// The cloud setup arrived. Once cloud machines are available again, a cloud start that waited for them goes on
@@ -373,7 +433,18 @@ impl Workspace {
         self.follow_cloud_default(window, cx);
         if available && (was_blocked || crate::setup::state::waiting(&key, cx)) {
             // After this update: what resumes may update the workspace.
-            window.defer(cx, move |window, cx| crate::setup::done(&key, window, cx));
+            let workspace = cx.weak_entity();
+            let revision = self.cloud_ui.account_revision;
+            let owner = self.cloud_identity(cx);
+            window.defer(cx, move |window, cx| {
+                if let Some(workspace) = workspace.upgrade()
+                    && workspace.read(cx).cloud_ui.account_revision == revision
+                    && owner.is_some()
+                    && workspace.read(cx).cloud_identity(cx) == owner
+                {
+                    crate::setup::done(&key, window, cx);
+                }
+            });
         }
     }
 
@@ -381,28 +452,56 @@ impl Workspace {
         let Some(cloud) = crate::cloud::get() else {
             return;
         };
-        self.cloud_ui.repos = None;
-        // An answer for the organization before a switch is dropped: the list is the new organization's.
-        let org = self.org_scope.account(cx).map(|account| account.org.clone());
+        let Some(read) = self.begin_repo_read(cx) else { return };
         on_runtime(
             window,
             cx,
-            async move { cloud.repos(None).await },
-            move |this, repos, _, cx| {
-                if this.org_scope.account(cx).map(|account| account.org.clone()) == org {
-                    this.cloud_ui.repos = Some(repos.map_err(SharedString::from));
-                }
-            },
+            async move { cloud.repository_list(None).await },
+            move |this, repos, _, cx| this.finish_repo_read(read, repos, cx),
         );
+    }
+
+    pub(super) fn begin_repo_read(&mut self, cx: &mut Context<Self>) -> Option<CloudRead> {
+        let read = CloudRead::start(self.cloud_identity(cx)?, &mut self.cloud_ui.repos_revision);
+        self.show_github_repos(None, cx);
+        Some(read)
+    }
+
+    pub(super) fn finish_repo_read(
+        &mut self,
+        read: CloudRead,
+        repos: Result<nexus_cloud::desktop::RepositoryList, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if read.current(self, self.cloud_ui.repos_revision, cx) {
+            self.show_github_repos(Some(repos.map(std::rc::Rc::new).map_err(SharedString::from)), cx);
+        }
+    }
+
+    /// Both pickers use one result. Opening a replacement dialog during a read starts a newer read.
+    fn show_github_repos(&mut self, repos: GithubRead, cx: &mut Context<Self>) {
+        if let Some((dialog, _)) = &self.groups.new_project {
+            dialog.update(cx, |dialog, cx| {
+                dialog.seen = repos.clone();
+                cx.notify();
+            });
+        }
+        self.cloud_ui.repos = repos;
+    }
+
+    pub(super) fn forget_owner_cloud(&mut self, cx: &mut Context<Self>) {
+        self.groups.new_project = None;
+        self.cloud_ui.reset_repos();
+        crate::setup::state::forget(&setup_line::KEY.into(), cx);
     }
 
     /// Another organization: its repositories are not the last one's, and a repository picked there cannot start a
     /// session here. The list is read again when the menu is in use.
-    pub(super) fn reset_cloud_repos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.cloud_ui.reset_repos();
-        if self.cloud_ui.on {
+    pub(super) fn reload_owner_cloud(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cloud_ui.on || self.overlay.launch_menu() == Some(LaunchMenu::Project) {
             self.load_cloud_repos(window, cx);
-            // A sign-in or another organization: whether cloud machines are available is the new account's.
+        }
+        if self.cloud_ui.on {
             self.load_cloud_account(window, cx);
         }
     }
@@ -416,12 +515,12 @@ impl Workspace {
                     via: self.code_form.effective_via(),
                     repository: !self.code_form.plain,
                 };
-                words::missing(
-                    self.code_form.agent,
-                    start,
-                    account.claude.connected,
-                    account.github.connected,
-                )
+                // An account with no approval yet gets it at Send: only no account at all is a step here.
+                let claude = match cloud_start_account::of(self, account) {
+                    Some(on) => on != StartOn::Missing,
+                    None => account.claude.connected,
+                };
+                words::missing(self.code_form.agent, start, claude, account.github.connected)
             }
             _ => Vec::new(),
         }
@@ -444,6 +543,9 @@ impl Workspace {
             Some(Ok(_)) if !self.cloud_missing().is_empty() => Some("Finish setting up Cloud first.".into()),
             // No project starts on an empty workspace: only a session in a project needs its repository.
             Some(Ok(_)) if self.cloud_ui.repo.is_none() && !self.code_form.plain => Some(PICK_FIRST.into()),
+            Some(Ok(account)) if cloud_start_account::of(self, account) == Some(StartOn::Reading) => {
+                Some(cloud_start_account::READING.into())
+            }
             Some(Ok(_)) => None,
         }
     }
@@ -475,7 +577,7 @@ impl Workspace {
         if !missing.is_empty() {
             return Some(self.render_setup_card(&missing, palette, cx).into_any_element());
         }
-        None
+        cloud_start_account::render(self, palette, cx)
     }
 
     /// Cloud machines can't run for the person: the setup line with its fix (sign in, ask, try again), and "Run on this
@@ -509,6 +611,11 @@ impl Workspace {
     /// `CloudSetupCard`: what is missing, and the way there.
     fn render_setup_card(&self, missing: &[Check], palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let names: Vec<&str> = missing.iter().map(|check| check.name()).collect();
+        // A Claude account signs in under Agents and plans; GitHub connects under Cloud.
+        let (open, page) = match missing {
+            [Check::Claude] => ("Add a Claude account", PageId::Agents),
+            _ => ("Open Cloud settings", PageId::Cloud),
+        };
         card(palette)
             .child(
                 h_flex()
@@ -538,11 +645,9 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, _, cx| this.leave_cloud(cx))),
                     )
                     .child(
-                        ui::primary_button("cloud-open-settings", "Open Cloud settings", palette).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.open_settings(SettingsSection::Page(PageId::Cloud), window, cx)
-                            }),
-                        ),
+                        ui::primary_button("cloud-open-settings", open, palette).on_click(cx.listener(
+                            move |this, _, window, cx| this.open_settings(SettingsSection::Page(page), window, cx),
+                        )),
                     ),
             )
     }
@@ -563,7 +668,7 @@ impl Workspace {
         let query = self.repo_query();
         match self.cloud_ui.repos.as_ref()? {
             Err(error) => Some(Err(error.clone())),
-            Ok(repos) => Some(Ok(words::pick_repos(repos, query))),
+            Ok(list) => Some(Ok(words::pick_repos(&list.repos, query))),
         }
     }
 
@@ -573,7 +678,7 @@ impl Workspace {
         crate::cloud::get()?;
         match self.cloud_ui.repos.as_ref()? {
             Err(error) => Some(Err(error.clone())),
-            Ok(repos) => Some(Ok(words::pick_repos(repos, ""))),
+            Ok(list) => Some(Ok(words::pick_repos(&list.repos, ""))),
         }
     }
 
@@ -649,6 +754,19 @@ impl Workspace {
             Some(repo) => repo.url,
             None => return false,
         };
+        let on = match &self.cloud_ui.account {
+            Some(Ok(account)) => cloud_start_account::of(self, account),
+            _ => None,
+        };
+        let account = match on {
+            Some(StartOn::Ready(account)) => account,
+            // Held: the composer keeps the text, and it goes once the person approves.
+            Some(StartOn::Ask { account, email }) => {
+                cloud_start_account::hold(self, account, email, window, cx);
+                return false;
+            }
+            Some(StartOn::Reading | StartOn::Missing) | None => None,
+        };
         // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
         let mut attachments = std::mem::take(&mut self.draft);
         let prompt = attachments.take_artifacts(&prompt, self.gateway.url());
@@ -682,6 +800,7 @@ impl Workspace {
             waiting: Waiting::default(),
             run,
             memory: None,
+            account,
         };
         self.begin_launch_motion(cx);
         let launch_motion = self.launch_motion.clone();
@@ -1735,6 +1854,7 @@ mod tests {
             waiting: Waiting::default(),
             run: crate::cloud::project_start::ProjectRun::repo("acme/app"),
             memory: None,
+            account: None,
         };
         start.new.attachments.upload = Some(std::sync::Arc::default());
         for text in ["second", "third"] {
@@ -1848,12 +1968,12 @@ mod tests {
 
     #[test]
     fn a_new_organization_or_a_first_account_is_a_new_owner() {
-        assert!(new_owner(Some("a"), "b"), "organization switch");
-        assert!(
-            new_owner(None, "a"),
-            "first account after a sign-out or a Gateway switch"
-        );
-        assert!(!new_owner(Some("a"), "a"), "the same organization again keeps the pick");
+        use crate::workspace::gateway_chat::tests::account;
+        let ada = account("a", "ada");
+        assert!(new_owner(Some(&ada), &account("b", "ada")), "organization switch");
+        assert!(new_owner(Some(&ada), &account("a", "bob")), "person switch");
+        assert!(new_owner(None, &ada), "first account after sign-out");
+        assert!(!new_owner(Some(&ada), &ada), "the same account keeps the pick");
     }
 
     /// A pick belongs to one account: a sign-out or a Gateway switch (`clear_session`) takes it with the account.
