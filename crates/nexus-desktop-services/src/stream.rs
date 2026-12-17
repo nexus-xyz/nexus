@@ -142,6 +142,53 @@ impl Streams {
         true
     }
 
+    /// Move a verified thread's pending drafts into the cache the windows read.
+    pub fn publish_thread(&mut self, source: &DraftSource, thread: &str) -> bool {
+        let store = source.store();
+        let Some(threads) = self.0.get_mut(&store) else {
+            return false;
+        };
+        let Entry::Occupied(entry) = threads.entry(thread.to_owned()) else {
+            return false;
+        };
+        if entry.get().source != *source {
+            return false;
+        }
+        streams().lock().is_ok_and(|mut streams| {
+            let (thread, session) = entry.remove_entry();
+            streams.0.entry(store).or_default().insert(thread, session);
+            true
+        })
+    }
+
+    /// Keep a store's published drafts private until each thread's scope is checked again.
+    pub fn stage_store(&mut self, store: &DraftStore) -> bool {
+        let Some(staged) = streams().lock().ok().and_then(|mut visible| visible.0.remove(store)) else {
+            return false;
+        };
+        let changed = !staged.is_empty();
+        self.0.entry(store.clone()).or_default().extend(staged);
+        changed
+    }
+
+    pub fn thread_sources(&self, store: &DraftStore) -> impl Iterator<Item = (&str, &DraftSource)> {
+        self.0
+            .get(store)
+            .into_iter()
+            .flatten()
+            .map(|(thread, session)| (thread.as_str(), &session.source))
+    }
+
+    pub fn thread_source(&self, store: &DraftStore, thread: &str) -> Option<&DraftSource> {
+        self.0.get(store)?.get(thread).map(|session| &session.source)
+    }
+
+    pub fn discard_thread(&mut self, store: &DraftStore, thread: &str) {
+        if let Some(threads) = self.0.get_mut(store) {
+            threads.remove(thread);
+        }
+    }
+
     /// Takes a live event. Final text replaces its draft. A turn boundary drops main drafts.
     /// A sub-agent's end drops its own drafts.
     /// True when what the session shows changed.
@@ -230,6 +277,13 @@ pub fn event_from(source: &DraftSource, thread: &str, event: &WbEvent) -> bool {
     streams()
         .lock()
         .is_ok_and(|mut streams| streams.event_from(source, thread, event))
+}
+
+/// Drop a store's published drafts.
+pub fn clear_store(store: &DraftStore) -> bool {
+    streams()
+        .lock()
+        .is_ok_and(|mut streams| streams.0.remove(store).is_some_and(|sessions| !sessions.is_empty()))
 }
 
 /// Remove drafts whose final text appears in a transcript from the same store.
