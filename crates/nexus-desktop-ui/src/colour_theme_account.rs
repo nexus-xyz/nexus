@@ -1,10 +1,12 @@
 //! The colour theme choice on the person's account: `{ selected, imported }`, the copy web keeps at
 //! Gateway's `/v1/theme`. Settings shows these choices; picking one
-//! wears it at once and sends the same record back.
+//! wears it at once and sends the same record back. With theme sync off, the same record is kept on this computer
+//! instead, and the account is neither read nor written.
 //!
 //! Every imported theme is kept as the account sent it, so a save never drops one the app cannot wear: the picker only
 //! lists the ones that pass `colour_theme::parse`.
 
+#[cfg(not(any(test, feature = "test-support")))]
 use std::sync::RwLock;
 
 use serde_json::{Value, json};
@@ -42,6 +44,14 @@ pub struct Account {
 }
 
 impl Account {
+    /// Nexus's own look and no imported theme: where a computer that keeps its own theme starts.
+    pub fn nexus() -> Account {
+        Account {
+            selected: NEXUS.to_string(),
+            imported: Vec::new(),
+        }
+    }
+
     /// The record from Gateway's answer, or `None` when it is not the shape Gateway sends.
     pub fn read(answer: &Value) -> Option<Account> {
         let selected = answer.get("selected")?.as_str()?.to_string();
@@ -115,16 +125,37 @@ fn name_of(raw: &Value) -> String {
         )
 }
 
+#[cfg(not(any(test, feature = "test-support")))]
 static KNOWN: RwLock<Option<Account>> = RwLock::new(None);
 
+// Per thread in tests, as `colour_theme`'s worn theme.
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static KNOWN: std::cell::RefCell<Option<Account>> = const { std::cell::RefCell::new(None) };
+}
+
 /// The account's record as the app last read or saved it.
+#[cfg(not(any(test, feature = "test-support")))]
 pub fn known() -> Option<Account> {
     KNOWN.read().ok().and_then(|known| known.clone())
 }
 
 /// Keep `account` as the record the next save starts from.
+#[cfg(not(any(test, feature = "test-support")))]
 pub fn remember(account: Option<Account>) {
     *KNOWN.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = account;
+}
+
+/// The account's record as the app last read or saved it.
+#[cfg(any(test, feature = "test-support"))]
+pub fn known() -> Option<Account> {
+    KNOWN.with_borrow(Clone::clone)
+}
+
+/// Keep `account` as the record the next save starts from.
+#[cfg(any(test, feature = "test-support"))]
+pub fn remember(account: Option<Account>) {
+    KNOWN.set(account);
 }
 
 #[cfg(test)]

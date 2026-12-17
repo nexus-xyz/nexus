@@ -1,7 +1,8 @@
-//! Appearance's colour themes:Nexus, Graphite, Paper, Harbor and the person's imported themes, from
+//! Appearance's colour themes: Nexus, Graphite, Paper, Harbor and the person's imported themes, from
 //! their account (`colour_theme_account`). Each card is a window in miniature in that theme's colours, for each mode
 //! the theme has; Nexus shows its light and dark. Picking one wears it at once and keeps it on the account, so web and
-//! the person's other devices wear it too. System, Light and Dark stay this computer's own choice, as on web.
+//! the person's other devices wear it too, or on this computer only while theme sync is off. System, Light and Dark
+//! stay this computer's own choice, as on web.
 
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;

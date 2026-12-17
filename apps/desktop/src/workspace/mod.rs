@@ -1532,7 +1532,8 @@ impl Workspace {
                             Event::Inbox(_) => account_gateway.load_inbox(),
                             Event::NotificationSettings(_) => account_gateway.load_notification_settings(),
                             Event::MonthReport(_) => account_gateway.load_month_report(),
-                            Event::ColourTheme(_) => account_gateway.load_colour_theme(),
+                            // Through the window: theme sync off asks the account nothing.
+                            Event::ColourTheme(_) => self.load_colour_theme(),
                             Event::Tokens(_) => account_gateway.list_tokens(),
                             Event::Notifications { .. } if matches!(self.view, View::Inbox) => self.reload_inbox(),
                             Event::Library(_) if matches!(self.view, View::Library) => account_gateway
