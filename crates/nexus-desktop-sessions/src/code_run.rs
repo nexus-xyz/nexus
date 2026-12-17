@@ -129,6 +129,8 @@ pub enum CodeEvent {
     Changed,
     /// Session `0`, here or on another machine, took the oldest message sent to it. The UI also reads the store again.
     Sent(String),
+    /// A message to the session waits on this step before the workbench logs it. Nothing is stored.
+    SendStep(nexus_workbench::send_step::SendStep),
     /// The session that draft view `draft` (`draft-N`) asked for was made: that view, if open, takes `id`.
     Created { draft: String, id: String },
     /// A project was added (its id); the new-session form selects it.
@@ -2321,7 +2323,7 @@ impl GpuiHost {
                 crate::pr_watch::saw_links(thread);
             }
             Emit::Plan(report) => crate::plan_book::reported(report),
-            Emit::Delta(_) | Emit::Projects(_) | Emit::AppAction(_) => {}
+            Emit::Delta(_) | Emit::Projects(_) | Emit::AppAction(_) | Emit::SendStep(_) => {}
         }
     }
 }
@@ -3081,6 +3083,11 @@ impl GpuiHost {
                 let _ = self.events().unbounded_send(CodeEvent::AppAction(notice.clone()));
                 return;
             }
+            // Nothing is stored: only the now line of the session's view changes.
+            Emit::SendStep(step) => {
+                let _ = self.events().unbounded_send(CodeEvent::SendStep(step.clone()));
+                return;
+            }
             Emit::Thread(_) | Emit::Projects(_) => {}
         }
         let _ = self.events().unbounded_send(CodeEvent::Changed);
@@ -3331,6 +3338,7 @@ impl nexus_remote::machine::Sink for ServiceSink {
             "wb:delta" => serde_json::from_value(push.payload.clone()).ok().map(Emit::Delta),
             "wb:plan" => serde_json::from_value(push.payload.clone()).ok().map(Emit::Plan),
             "wb:app_action" => serde_json::from_value(push.payload.clone()).ok().map(Emit::AppAction),
+            "wb:send_step" => serde_json::from_value(push.payload.clone()).ok().map(Emit::SendStep),
             _ => None,
         };
         match emit {
