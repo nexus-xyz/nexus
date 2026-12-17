@@ -382,7 +382,8 @@ export type SourceHost = "github" | "gitlab";
 /** An open pull request of a project's repository, as the GitHub CLI lists it (or a GitLab merge request, as `glab` does). */
 /**
  * Why a live session stays loaded (`idle_hold::Hold`): a turn runs, a wake-up may come, work it left keeps it for the
- * longer time, or nothing does. `stopsInMs`: until the idle stop ends it.
+ * longer time, or nothing does. `stopsInMs`: until the idle stop ends it. A `keeps` hold with a watched command says
+ * the largest u64 (`idle_hold::NEVER`): it lasts while the command runs.
  */
 export type IdleHold =
   | { kind: "working" }
