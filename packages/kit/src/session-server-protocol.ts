@@ -110,6 +110,24 @@ function timeOf(value: unknown): number | undefined {
   return Number.isFinite(ms) ? ms : undefined;
 }
 
+/** Gateway's record of this device's Remote control consent (`GET /v1/computers/consent`). */
+export interface ServerConsent {
+  /** When the person enabled Remote control on this device, in ms; `null` when they have not. */
+  acceptedAt: number | null;
+  /** The account's organization keeps sessions end to end: the session server does not hold them. */
+  endToEnd: boolean;
+}
+
+/** `undefined` when the answer is not one: the phone then does not know whether the account is end to end. */
+export function readServerConsent(value: unknown): ServerConsent | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const entry = value as Record<string, unknown>;
+  if (typeof entry.endToEnd !== "boolean") return undefined;
+  const acceptedAt = entry.acceptedAt === null ? null : timeOf(entry.acceptedAt);
+  if (acceptedAt === undefined) return undefined;
+  return { acceptedAt, endToEnd: entry.endToEnd };
+}
+
 export function readServerComputer(value: unknown): ServerComputer | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const entry = value as Record<string, unknown>;
