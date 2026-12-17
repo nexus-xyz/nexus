@@ -473,6 +473,10 @@ pub trait Host: Send + Sync + 'static {
     fn window(&self, _call: app_actions::WindowCall) -> std::result::Result<serde_json::Value, linked::OrchError> {
         Err(app_actions::window::unavailable())
     }
+    /// The local Desktop review adapter for custom ACP setup.
+    fn acp_setup(&self) -> Option<Arc<dyn app_actions::acp_setup::Review>> {
+        None
+    }
     fn mcp_setup(&self) -> Option<Arc<dyn app_actions::mcp::Store>> {
         None
     }
@@ -3581,6 +3585,15 @@ impl Workbench {
             self.replies_reloaded(thread_id, &live);
         }
         self.reader().events_after(thread_id, after_seq)
+    }
+
+    /// Refuses a remote read that found nothing of a session this store has no row for (`api.rs`). By a wrong id, an
+    /// empty answer would read as an empty session on the other side; the error says the id is wrong.
+    pub(crate) fn known_session(&self, thread_id: &str, found_nothing: bool) -> Result<()> {
+        if found_nothing && self.reader().thread(thread_id)?.is_none() {
+            return Err(format!("No such session: {thread_id}."));
+        }
+        Ok(())
     }
 
     /// A page of the session's log (page.rs): the latest when `before` is None, else the one ending before it.
@@ -8021,7 +8034,10 @@ impl Workbench {
                 refused,
                 resets_at,
             } => {
-                let summary = self.record(thread_id)?.summary;
+                let mut summary = self.record(thread_id)?.summary;
+                // The limits are the login the process started on. A pick for the session (`ThreadPatch::account`)
+                // changes the summary at once, but the running process keeps its login until its next start.
+                summary.account = live.state().connection.selected_account.clone();
                 let at = now_ms();
                 if summary.provider.is_none()
                     && summary.via == Via::Subscription
