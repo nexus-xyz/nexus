@@ -377,7 +377,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "prompt": {"type": "string", "description": "Each run's first message: the whole task, 1 to 32000 characters."},
+                    "prompt": {"type": "string", "description": format!("Each run's first message: the whole task, 1 to {} characters.", crate::schedules::MAX_PROMPT)},
                     "title": {"type": "string", "description": "A short name, at most 80 characters."},
                     "every_minutes": {"type": "integer", "minimum": 10, "maximum": 10080, "description": "Run every this many minutes. Give this, or weekly_days and time."},
                     "weekly_days": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 6}, "minItems": 1,

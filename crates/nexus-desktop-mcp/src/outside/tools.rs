@@ -792,7 +792,10 @@ mod tests {
         let shown = &turns(&events, 1)[0];
         assert_eq!(shown["promptChars"], total);
         assert!(shown.get("answerChars").is_none());
-        assert_eq!(shown["prompt"].as_str().map(|text| text.chars().count()), Some(MAX_TURN_TEXT + 1));
+        assert_eq!(
+            shown["prompt"].as_str().map(|text| text.chars().count()),
+            Some(MAX_TURN_TEXT + 1)
+        );
 
         let mut rebuilt = String::new();
         let mut offset = Some(0);

@@ -778,6 +778,7 @@ async fn a_report_that_fits_comes_whole_and_has_no_pages() {
 async fn a_long_report_reaches_the_parent_cut_and_reads_whole_in_pages() {
     use nexus_workbench::linked::MAX_PROMPT;
     use nexus_workbench::linked::results::{MAX_MESSAGE, MAX_RESULT_PAGE_BYTES};
+    use nexus_workbench::session_results::ResultAvailability;
 
     let s = setup("report-long", bounded());
     let lead = root_at_work(&s, new_root(&s.project, "relay Coordinate")).await;
@@ -810,6 +811,10 @@ async fn a_long_report_reaches_the_parent_cut_and_reads_whole_in_pages() {
     );
     assert!(long.starts_with(report.last_message.split("\n[Cut here:").next().expect("head")));
     assert_eq!(report.tests.as_deref(), Some("Tests: cargo test passed"));
+    // The preview fills the frame as a cut turn's does, so Desktop reads it as cut and shows it without the marker.
+    assert_eq!(report.availability, ResultAvailability::Truncated);
+    let escaped = nexus_workbench::linked::results::escape(&report.last_message).len();
+    assert!((MAX_MESSAGE - 5..=MAX_MESSAGE).contains(&escaped), "{escaped}");
 
     // The parent read the preview, and the whole text stays for it to page through.
     relay(&s, &lead.id, &got.text()).await;

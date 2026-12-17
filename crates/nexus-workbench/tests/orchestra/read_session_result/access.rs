@@ -150,7 +150,7 @@ async fn an_unsupported_caller_keeps_its_crew_tools_and_its_parent_can_read_its_
         env.insert("FAKE_AGY_VERSION".into(), "1.5.24".into());
         env.insert("FAKE_AGY_RECORD_APP_ENDPOINT".into(), "1".into());
     }
-    let text = "&".repeat(6_000);
+    let text = "&".repeat(40_000);
     let child = start(s, &lead.id, SessionAgent::Antigravity, "Builder", &text).await;
     let events = wait_for(&s.workbench, &child.id, |events| turn_ends(events).len() == 1).await;
 
