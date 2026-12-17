@@ -129,7 +129,7 @@ fn settings(watch: bool, settle: bool) -> Settings {
 }
 
 #[test]
-fn a_session_is_watched_only_when_the_setting_the_agent_or_the_person_asks() {
+fn a_session_is_watched_only_when_the_setting_or_the_person_asks() {
     let off = Settings::default();
     assert!(!watched(&off, &AutoWake::default()), "off by default");
     assert!(watched(&settings(true, false), &AutoWake::default()));
@@ -137,8 +137,9 @@ fn a_session_is_watched_only_when_the_setting_the_agent_or_the_person_asks() {
         agent: true,
         ..AutoWake::default()
     };
-    assert!(watched(&off, &agent), "the agent's own watch still runs");
-    assert!(!tells_person(&off, &agent), "and tells only the agent");
+    assert!(!watched(&off, &agent), "the agent's own watch waits for the switch");
+    assert!(!in_force(&off, agent.clone()).agent, "and wakes no agent");
+    assert!(in_force(&settings(true, false), agent).agent, "on, it does");
     let person = AutoWake {
         watch: true,
         ..AutoWake::default()
@@ -202,6 +203,51 @@ fn a_turn_end_starts_the_watch_with_it_on() {
     turn_ended(&fake, "s1");
     let registry = registry(&fake).expect("registry");
     assert!(registry.running.contains_key("s1"));
+}
+
+fn call(tool: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": {}}})
+}
+
+#[tokio::test]
+async fn an_agent_cannot_arm_a_watch_while_watch_pull_requests_is_off() {
+    let fake = Fake::new(Settings::default());
+    let answer = answer(&fake, "s1", &call("watch_pull_request")).await;
+    assert_eq!(answer["result"]["isError"], true);
+    let text = answer["result"]["content"][0]["text"].as_str().expect("text");
+    assert!(text.contains("\"Watch pull requests\""), "{text}");
+    assert!(!fake.settings().pull_request_wakes.contains_key("s1"), "nothing saved");
+    assert!(registry(&fake).expect("registry").running.is_empty(), "no watch starts");
+}
+
+#[tokio::test]
+async fn an_agent_watch_armed_before_the_switch_went_off_does_nothing_and_can_still_be_stopped() {
+    let mut off = Settings::default();
+    off.pull_request_wakes.insert(
+        "s1".into(),
+        AutoWake {
+            agent: true,
+            ..AutoWake::default()
+        },
+    );
+    let fake = Fake::new(off);
+    let state = with_switch(
+        &fake,
+        PullWatch {
+            thread_id: "s1".into(),
+            ..PullWatch::default()
+        },
+    );
+    assert!(!state.agent_watch && !state.watch_on, "the card shows no agent watch");
+    let mut watch = Watch::default();
+    assert_eq!(tick(&fake, "s1", &mut watch).await, None, "its watch ends");
+
+    let answer = answer(&fake, "s1", &call("unwatch_pull_request")).await;
+    assert_eq!(answer["result"]["isError"], false);
+    assert!(
+        !fake.settings().pull_request_wakes.contains_key("s1"),
+        "unwatch clears what was saved"
+    );
 }
 
 #[test]

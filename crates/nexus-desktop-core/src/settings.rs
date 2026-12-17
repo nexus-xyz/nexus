@@ -110,7 +110,8 @@ pub struct Settings {
     pub archive_merged: Option<bool>,
     /// Whether the pull request watch reads every Code session's pull request in the background and tells the person
     /// (Settings › Desktop app, nexus-pull-requests' watch). Default false ([`Settings::watches_pull_requests`]): a
-    /// session's pull request is read when its card shows, and watched only when the agent or the person asks.
+    /// session's pull request is read when its card shows, and watched only when the person asks. Off, agents'
+    /// `watch_pull_request` is refused too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch_pull_requests: Option<bool>,
     /// Whether a Code session whose pull request merged settles on its own (Settings › Desktop app). Default false

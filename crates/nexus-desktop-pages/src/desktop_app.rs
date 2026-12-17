@@ -1167,7 +1167,8 @@ impl Render for DesktopAppPage {
                             ui::setting_row(
                                 "Watch pull requests",
                                 "Check each session's pull request every 2 minutes. You get a notification and \
-                                 \"Needs you\" when a check fails, changes are requested or a conflict appears.",
+                                 \"Needs you\" when a check fails, changes are requested or a conflict appears. \
+                                 Off, agents can't ask Nexus to watch one either.",
                                 self.choice_switch("app-watch-pull-requests", Choice::WatchPullRequests, palette, cx),
                                 palette,
                             ),

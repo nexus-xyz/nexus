@@ -34,8 +34,9 @@
 //!
 //! Two settings, both off by default, turn this on (Settings › Desktop app). "Watch pull requests"
 //! (`watchPullRequests`, [`watched`]) is the background watch of every session. While it is off, a session is watched
-//! only when its agent armed a watch or the person picked "Watch this one" (`AutoWake::watch`). Only the person's own
-//! watch notifies them ([`tells_person`]). A card that shows reads its pull request once ([`pull_watch`]).
+//! only when the person picked "Watch this one" (`AutoWake::watch`), and agents' `watch_pull_request` is refused: a
+//! watch an agent armed before waits, saved, until the switch is on again ([`in_force`]). Only the switch or the
+//! person's own watch notifies them ([`tells_person`]). A card that shows reads its pull request once ([`pull_watch`]).
 //! "Settle merged sessions" (`settleMerged`) gates [`settle`]. With the watch off, a turn's end reads the session once
 //! to see whether it merged ([`look`]).
 
@@ -254,7 +255,7 @@ pub struct PullWatch {
     pub agent_watch: bool,
     /// The person asked to watch this session's pull request ("Watch this one").
     pub person_watch: bool,
-    /// A task may watch it ([`watched`]): "Watch pull requests" is on, or the agent or the person asked.
+    /// A task may watch it ([`watched`]): "Watch pull requests" is on, or the person asked.
     pub watch_on: bool,
     /// "Settle merged sessions" is on: a merge settles the session, so the card offers no Settle.
     pub auto_settle: bool,
@@ -759,7 +760,15 @@ fn registry(shell: &impl Shell) -> Option<std::sync::MutexGuard<'_, Registry>> {
     shell.watches()?.0.lock().ok()
 }
 
+/// The session's entry in Settings' `pullRequestWakes`, as it is in force ([`in_force`]).
 fn auto_wake(shell: &impl Shell, thread_id: &str) -> AutoWake {
+    let settings = shell.settings();
+    let saved = settings.pull_request_wakes.get(thread_id).cloned().unwrap_or_default();
+    in_force(&settings, saved)
+}
+
+/// The session's entry in Settings' `pullRequestWakes` as saved, with an agent's watch kept while the switch is off.
+fn saved_wake(shell: &impl Shell, thread_id: &str) -> AutoWake {
     shell
         .settings()
         .pull_request_wakes
@@ -767,6 +776,20 @@ fn auto_wake(shell: &impl Shell, thread_id: &str) -> AutoWake {
         .cloned()
         .unwrap_or_default()
 }
+
+/// A session's entry as the watch acts on it: with "Watch pull requests" off, the agent's own watch
+/// (`watch_pull_request`) does nothing. It stays saved, and works again once the switch is on.
+pub fn in_force(settings: &Settings, mut wake: AutoWake) -> AutoWake {
+    if !settings.watches_pull_requests() {
+        wake.agent = false;
+    }
+    wake
+}
+
+/// Said to an agent that calls `watch_pull_request` while "Watch pull requests" is off.
+const WATCH_OFF: &str = "The person turned off \"Watch pull requests\" in Nexus's settings (Settings › Desktop app), so \
+                         Nexus does not watch pull requests for agents. Check the pull request yourself when you need \
+                         to, for example with `gh pr checks`.";
 
 /// Changes the session's entry in Settings' `pullRequestWakes`, and drops one left with nothing in it.
 fn edit_wake(shell: &impl Shell, thread_id: &str, edit: impl FnOnce(&mut AutoWake)) -> Result<(), String> {
@@ -783,11 +806,12 @@ fn edit_wake(shell: &impl Shell, thread_id: &str, edit: impl FnOnce(&mut AutoWak
 
 fn with_switch(shell: &impl Shell, mut state: PullWatch) -> PullWatch {
     let settings = shell.settings();
-    let auto = settings
+    let saved = settings
         .pull_request_wakes
         .get(&state.thread_id)
         .cloned()
         .unwrap_or_default();
+    let auto = in_force(&settings, saved);
     state.auto_wake = auto.on;
     state.agent_watch = auto.agent;
     state.person_watch = auto.watch;
@@ -796,10 +820,11 @@ fn with_switch(shell: &impl Shell, mut state: PullWatch) -> PullWatch {
     state
 }
 
-/// Whether a task watches a session's pull request: "Watch pull requests" is on, or the session's agent
-/// (`watch_pull_request`) or the person ("Watch this one") asked for this one.
+/// Whether a task watches a session's pull request: "Watch pull requests" is on, or the person ("Watch this one")
+/// asked for this one. The agent's own watch (`watch_pull_request`) counts only while the switch is on, which
+/// watches it anyway.
 pub fn watched(settings: &Settings, wake: &AutoWake) -> bool {
-    settings.watches_pull_requests() || wake.agent || wake.watch
+    settings.watches_pull_requests() || wake.watch
 }
 
 /// Whether the watch tells the person of what needs fixing (a notification, "Needs you"): not for a watch only the
@@ -959,7 +984,7 @@ fn release(shell: &impl Shell, thread_id: &str) {
 
 /// One read of a watched session, and what follows from it; None: stop watching.
 async fn tick(shell: &impl Shell, thread_id: &str, watch: &mut Watch) -> Option<Duration> {
-    // "Watch pull requests" turned off, and neither the agent nor the person asked for this one: the watch ends.
+    // "Watch pull requests" turned off, and the person did not ask for this one: the watch ends, the agent's too.
     if !watches(shell, thread_id) {
         return None;
     }
@@ -1032,7 +1057,7 @@ async fn tick(shell: &impl Shell, thread_id: &str, watch: &mut Watch) -> Option<
     }
     settle(shell, thread_id).await;
     // A merge or a close ends the agent's watch and the person's "Watch this one" too, once it was told.
-    let wake = auto_wake(shell, thread_id);
+    let wake = saved_wake(shell, thread_id);
     if closed
         && (wake.agent || wake.watch)
         && edit_wake(shell, thread_id, |entry| {
@@ -1433,7 +1458,8 @@ pub async fn watch_at_launch(shell: impl Shell) {
     let threads = shell.threads().unwrap_or_default();
     let settings = shell.settings();
     for thread in threads.iter().filter(|thread| watchable(thread)) {
-        let wake = settings.pull_request_wakes.get(&thread.id).cloned().unwrap_or_default();
+        let saved = settings.pull_request_wakes.get(&thread.id).cloned().unwrap_or_default();
+        let wake = in_force(&settings, saved);
         if watched(&settings, &wake)
             && resume_watch(
                 thread.worktree.as_ref(),
@@ -1614,6 +1640,9 @@ const NOT_LOCAL: &str = "This session is not one of this computer's sessions, or
 
 /// `watch_pull_request`: reads the pull request now, and arms the session's watch for its agent.
 async fn arm(shell: &impl Shell, thread_id: &str, target: Option<String>) -> Result<String, String> {
+    if !shell.settings().watches_pull_requests() {
+        return Err(WATCH_OFF.into());
+    }
     let session = thread(shell, thread_id).ok_or(NOT_LOCAL)?;
     if !watchable(&session) {
         return Err(
@@ -1665,7 +1694,8 @@ async fn arm(shell: &impl Shell, thread_id: &str, target: Option<String>) -> Res
 
 /// `unwatch_pull_request`, and the person's switch off: the watch goes on for the person, without waking the agent.
 fn disarm(shell: &impl Shell, thread_id: &str, target: Option<String>) -> Result<String, String> {
-    if !auto_wake(shell, thread_id).agent {
+    // As saved: an agent's watch kept while the switch is off can still be stopped.
+    if !saved_wake(shell, thread_id).agent {
         return Ok("This session was not watching a pull request for you. Nothing changed.".into());
     }
     let known =
