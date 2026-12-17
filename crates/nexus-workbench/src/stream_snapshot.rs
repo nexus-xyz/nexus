@@ -121,6 +121,15 @@ impl Partial {
         }
     }
 
+    pub(crate) fn withdraw(&mut self, target: DraftTarget<'_>) {
+        let before = self.messages.len();
+        self.messages
+            .retain(|message| !target.matches(&message.id, message.parent.as_deref()));
+        if self.messages.len() != before {
+            self.revision += 1;
+        }
+    }
+
     pub(crate) fn stop(&mut self) {
         self.messages.clear();
         self.stopped = true;

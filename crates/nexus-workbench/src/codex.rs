@@ -32,6 +32,9 @@ use crate::harness::Harness;
 use crate::harness::codex::{collaboration_mode, policy, reviewer, sandbox_policy};
 use crate::provider_retry::Busy;
 
+mod lead_replies;
+use lead_replies::LeadReply;
+
 /// The arguments for one run: the model and effort as config overrides (so the host can replace the model, as it does
 /// Claude Code's `--model`), then the app server.
 pub fn args(model: Option<&str>, effort: Option<Effort>) -> Vec<String> {
@@ -165,7 +168,8 @@ pub struct Driver {
     elicitations: HashMap<String, Value>,
     /// The open approvals a sub-agent asked for, by our request id: a decline of one says no reason to the session.
     asked_by_children: HashSet<String>,
-    /// Streamed text so far, by item.
+    lead_replies: HashMap<String, LeadReply>,
+    /// Streamed sub-agent text so far, by item.
     texts: HashMap<String, String>,
     /// The first tool of each item seen starting, for the approval that follows it.
     tools: HashMap<String, (String, Value)>,
@@ -266,6 +270,7 @@ impl Driver {
             questions: HashSet::new(),
             elicitations: HashMap::new(),
             asked_by_children: HashSet::new(),
+            lead_replies: HashMap::new(),
             texts: HashMap::new(),
             tools: HashMap::new(),
             started: HashSet::new(),
@@ -651,6 +656,10 @@ impl Driver {
             return vec![];
         };
         self.turn = Turn::Running { id: id.into() };
+        self.lead_replies.retain(|_, reply| match reply {
+            LeadReply::Streaming(_) => true,
+            LeadReply::Withdrawn => false,
+        });
         self.failure = None;
         let mut out = vec![Out::Cursor(id.into())];
         if interrupt {
@@ -1236,16 +1245,7 @@ impl Driver {
                 vec![]
             }
             "turn/completed" => self.completed(params.get("turn").unwrap_or(&Value::Null)),
-            "item/agentMessage/delta" => {
-                let id = text(params.get("itemId"));
-                let so_far = self.texts.entry(id.clone()).or_default();
-                so_far.push_str(params.get("delta").and_then(Value::as_str).unwrap_or_default());
-                vec![Out::Delta {
-                    id,
-                    text: so_far.clone(),
-                    parent: None,
-                }]
-            }
+            "item/agentMessage/delta" => self.lead_reply_delta(params),
             "item/started" => self.item(params.get("item").unwrap_or(&Value::Null), false, None),
             // One of the person's messages, recorded in the conversation: a steer only once Codex takes it in.
             "item/completed" if params.pointer("/item/type").and_then(Value::as_str) == Some("userMessage") => {
@@ -1258,6 +1258,9 @@ impl Driver {
                     .map(|part| text(part.get("text")))
                     .collect();
                 vec![Out::Taken { texts }]
+            }
+            "item/completed" if params.pointer("/item/type").and_then(Value::as_str) == Some("agentMessage") => {
+                self.complete_lead_reply(params)
             }
             "item/completed" => self.item(params.get("item").unwrap_or(&Value::Null), true, None),
             // Only the turn under way's: a plan outside it would open a turn of the session's that Codex never ends.
@@ -1893,6 +1896,55 @@ fn suggestions(command: bool, params: &Value) -> Vec<PermissionSuggestion> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_scoped_empty_lead_completion_withdraws_its_draft() {
+        let mut codex = codex(false);
+        running(&mut codex);
+        lines(
+            &mut codex,
+            &[json!({"method":"turn/started","params":{
+                "threadId":"thr_1","turn":{"id":"current"}
+            }})],
+        );
+        let delta = |tail| {
+            json!({"method":"item/agentMessage/delta","params":{
+                "threadId":"thr_1","turnId":"current","itemId":"reply","delta":tail
+            }})
+        };
+        let completed = |thread: Option<&str>, turn: Option<&str>, text| {
+            json!({"method":"item/completed","params":{
+                "threadId":thread,"turnId":turn,"item":{"type":"agentMessage","id":"reply","text":text}
+            }})
+        };
+        assert!(matches!(&lines(&mut codex, &[delta("A draft")])[..],
+            [Out::Delta { text, .. }] if text == "A draft"));
+        for invalid in [
+            completed(None, Some("current"), " "),
+            completed(Some("thr_1"), None, " "),
+            completed(Some("foreign"), Some("current"), " "),
+            completed(Some("thr_1"), Some("old"), " "),
+        ] {
+            assert!(lines(&mut codex, &[invalid]).is_empty());
+        }
+        assert!(matches!(&lines(&mut codex, &[delta(" survives")])[..],
+            [Out::Delta { text, .. }] if text == "A draft survives"));
+
+        let blank = completed(Some("thr_1"), Some("current"), " \n");
+        assert_eq!(
+            lines(&mut codex, &[blank.clone()]),
+            [Out::WithdrawDraft {
+                id: "reply".into(),
+                parent: None
+            }]
+        );
+        assert!(lines(&mut codex, &[blank, delta("late")]).is_empty());
+        assert!(
+            matches!(&lines(&mut codex, &[completed(Some("thr_1"), Some("current"), "Final")])[..],
+            [Out::Event(WbEvent::Text { text, .. })] if text == "Final")
+        );
+        assert!(lines(&mut codex, &[delta("later")]).is_empty());
+    }
 
     #[test]
     fn preserves_mcp_and_dynamic_tool_images() {
