@@ -82,13 +82,23 @@ impl Expiry {
     }
 }
 
-/// The notice its sender gets when message `id` to the session titled `title` expires.
-pub fn bounce(id: i64, title: &str, expiry: Expiry) -> String {
+/// The notice its sender gets when message `id` to the session titled `title` expires. `successor`: the session that
+/// took over the archived one's work, named so the sender can send it there.
+pub fn bounce(id: i64, title: &str, expiry: Expiry, successor: Option<&str>) -> String {
     let why = match expiry {
         Expiry::Archived => "that session was archived",
         Expiry::Ttl => "that session did not take it within 24 hours",
     };
-    format!("Your message {} to \"{title}\" expired: {why}.", label(id))
+    let text = format!("Your message {} to \"{title}\" expired: {why}.", label(id));
+    match successor {
+        Some(next) => format!("{text} {}", handed_off(next)),
+        None => text,
+    }
+}
+
+/// What a sender reads about a session that handed its work to session `next`.
+pub fn handed_off(next: &str) -> String {
+    format!("That session handed off its work. Send to its successor, session {next}.")
 }
 
 #[cfg(test)]
@@ -126,7 +136,7 @@ mod tests {
 
     #[test]
     fn a_notice_is_nobodys_request() {
-        let body = bounce(812, "Fix CI", Expiry::Archived);
+        let body = bounce(812, "Fix CI", Expiry::Archived, None);
         assert_eq!(
             body,
             "Your message i_812 to \"Fix CI\" expired: that session was archived."
@@ -136,7 +146,7 @@ mod tests {
         assert!(text.starts_with(NOTICES));
         assert!(text.contains("<nexus-notice id=\"i_9\" session=\"t_a1\">Your message i_812"));
         assert_eq!(Expiry::Ttl.reason(), "ttl");
-        assert!(bounce(1, "A", Expiry::Ttl).ends_with("within 24 hours."));
+        assert!(bounce(1, "A", Expiry::Ttl, None).ends_with("within 24 hours."));
     }
 
     #[test]

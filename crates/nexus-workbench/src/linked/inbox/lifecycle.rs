@@ -94,11 +94,17 @@ impl Workbench {
         if row.relation == InboxRelation::Notice || !matches!(self.reader().thread(&row.sender_id), Ok(Some(_))) {
             return;
         }
-        let title = match self.reader().thread(&row.thread_id) {
-            Ok(Some(record)) => record.summary.title,
-            _ => String::new(),
+        let (title, successor) = match self.reader().thread(&row.thread_id) {
+            Ok(Some(record)) => {
+                let successor = match expiry {
+                    Expiry::Archived => self.reader().successor(&row.thread_id, &record.scope).ok().flatten(),
+                    Expiry::Ttl => None,
+                };
+                (record.summary.title, successor)
+            }
+            _ => (String::new(), None),
         };
-        let bounce = frame::bounce(row.id, &title, expiry);
+        let bounce = frame::bounce(row.id, &title, expiry, successor.as_deref());
         match self.inbox_accept(
             &row.thread_id,
             &title,
