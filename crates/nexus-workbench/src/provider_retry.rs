@@ -136,9 +136,7 @@ impl Workbench {
             if !this.busy_retry_due(&id, ended) {
                 return;
             }
-            let sent = this
-                .continue_by_nexus(&id, ByNexus::Notice(RETRY_NOTICE.into()))
-                .await;
+            let sent = this.continue_by_nexus(&id, ByNexus::Notice(RETRY_NOTICE.into())).await;
             if let Err(error) = sent {
                 eprintln!("nexus-workbench: {id}: the turn could not run again: {error}");
                 let _ = this.append(

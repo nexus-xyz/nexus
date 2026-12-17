@@ -80,7 +80,13 @@ fn resumes_a_turn_cut_by_either_kind_of_restart() {
     assert!(Log::default().person(30).work(5).cut(0, CLOSED_NOTICE).decide(false));
     // Clean stop: the host ended it as it quit, or as its machine shut down.
     assert!(Log::default().person(30).work(5).cut(4, QUIT_NOTICE).decide(false));
-    assert!(Log::default().person(30).work(5).cut(4, MACHINE_STOP_NOTICE).decide(false));
+    assert!(
+        Log::default()
+            .person(30)
+            .work(5)
+            .cut(4, MACHINE_STOP_NOTICE)
+            .decide(false)
+    );
     // An approval that expired with the turn does not count as the agent's work, nor as a message.
     let expired = WbEvent::ApprovalResolved {
         request_id: "r".into(),
@@ -259,7 +265,12 @@ fn an_older_hosts_continue_row_does_not_start_the_count_again() {
         let log = resumed(log, 55).work(40).cut(30, QUIT_NOTICE);
         resumed(log, 30)
     };
-    assert!(!thrice(Log::resumed_by_older_host).work(10).cut(0, CLOSED_NOTICE).decide(false));
+    assert!(
+        !thrice(Log::resumed_by_older_host)
+            .work(10)
+            .cut(0, CLOSED_NOTICE)
+            .decide(false)
+    );
     // Today's log: the person clicked Continue in the resumed turn.
     let clicked = thrice(Log::resumed).work(20).at(15, user(CONTINUE)).work(10);
     assert!(clicked.cut(0, CLOSED_NOTICE).decide(false));
