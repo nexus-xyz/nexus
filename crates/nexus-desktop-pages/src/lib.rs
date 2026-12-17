@@ -127,7 +127,7 @@ mod usage_export;
 mod worktrees;
 
 pub use agents::connect_on_open;
-pub use cloud::{CloudAccountSaved, GITHUB_ANCHOR as CLOUD_GITHUB_ANCHOR};
+pub use cloud::{CloudAccountSaved, CloudRevision, CloudSetupChanged, GITHUB_ANCHOR as CLOUD_GITHUB_ANCHOR};
 pub use connectors::{authorize_url, oauth_request, row_anchor, usable_accounts};
 #[cfg_attr(test, allow(unused_imports))] // The workspace calls it outside tests.
 pub use devices::register_this_computer;
@@ -193,12 +193,16 @@ pub struct DeviceCtx {
 pub struct Ctx {
     pub device: DeviceCtx,
     pub gateway: crate::gateway::account::AccountGateway,
+    /// The account that opened this page. Only matching windows can use its cloud setup.
+    pub identity: Option<crate::gateway::identity::Identity>,
     /// The organization's segment in Nexus UI's URLs: its slug, else its id.
     pub org: String,
     pub org_name: String,
     pub email: String,
     /// Settings › Cloud's "Start a session": New session with Cloud picked.
     pub new_cloud_session: Rc<dyn Fn(&mut Window, &mut App)>,
+    /// Settings › Cloud's Codex "Use Team API instead": Codex sessions run on Team API, and New session opens on Cloud.
+    pub codex_team_api: Rc<dyn Fn(&mut Window, &mut App)>,
     /// The sidebar's presence poll as it stands now, for Settings › Members.
     pub team: Rc<dyn Fn(&App) -> members_presence::Team>,
     /// Open a teammate's shared sessions, by user id.
@@ -236,7 +240,19 @@ pub struct CodeAccess {
     /// Settings › Devices made or replaced the device key: session sync takes it up
     /// (`CodeRunner::device_key_changed`). None without a runner.
     pub device_key_changed: Option<Rc<dyn Fn()>>,
+    /// Settings › Devices' approval: this computer's session keys sealed for the device it approves
+    /// (`CodeRunner::approval_keys`). None without a runner.
+    pub approval_keys: Option<ApprovalKeysFn>,
 }
+
+/// [`CodeAccess::approval_keys`].
+pub type ApprovalKeysFn = Rc<
+    dyn Fn(
+        nexus_workbench::session_sync::ApprovalDevice,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Option<nexus_workbench::session_sync::ApprovalKeys>> + Send>,
+    >,
+>;
 
 impl Ctx {
     /// Open a Nexus UI page of the organization (`/app/<org>/<path>`) in the browser: for what is not drawn here.

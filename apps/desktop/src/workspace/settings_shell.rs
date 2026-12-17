@@ -1582,6 +1582,7 @@ impl Workspace {
         let this = cx.entity().downgrade();
         Some(crate::pages::Ctx {
             device: self.device_page_ctx(cx),
+            identity: self.current_identity(&account),
             gateway,
             org: account.org.clone(),
             org_name: account.org_name.clone(),
@@ -1591,6 +1592,21 @@ impl Workspace {
                 let this = this.clone();
                 move |window, cx| {
                     this.update(cx, |workspace, cx| {
+                        workspace.open_new_code(window, cx);
+                        workspace.pick_cloud(window, cx);
+                    })
+                    .ok();
+                }
+            }),
+            codex_team_api: std::rc::Rc::new({
+                let this = this.clone();
+                move |window, cx| {
+                    // Codex runs on Team API until the person picks the plan again in Who pays.
+                    this.update(cx, |workspace, cx| {
+                        workspace.code_form.save_via(
+                            nexus_workbench::event::SessionAgent::Codex,
+                            Some(nexus_workbench::event::Via::Nexus),
+                        );
                         workspace.open_new_code(window, cx);
                         workspace.pick_cloud(window, cx);
                     })
@@ -1697,6 +1713,7 @@ impl Workspace {
                     outside: workspace.runner.as_ref().map(|runner| runner.outside()),
                     service: workspace.runner.as_ref().and_then(|runner| runner.service_status()),
                     device_key_changed: workspace.runner.as_ref().map(|runner| runner.device_key_changed()),
+                    approval_keys: workspace.runner.as_ref().map(|runner| runner.approval_keys()),
                 }
             }),
         }

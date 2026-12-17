@@ -76,7 +76,20 @@ struct FakeBackend {
     /// Each thread made private, with how many uploads were tried before it, and whether the next one fails.
     private_calls: Mutex<Vec<(String, usize)>>,
     private_failure: AtomicBool,
+    /// Forwarding: the plan, each `forward_keys` batch, the threads the next batch fails for, and a gate that holds a
+    /// batch until it opens.
+    forwardable: Mutex<Vec<String>>,
+    plans: AtomicUsize,
+    forwarded: Mutex<Vec<Vec<String>>>,
+    forward_fails: Mutex<Vec<String>>,
+    forward_gate: AtomicBool,
+    forward_entered: tokio::sync::Notify,
+    forward_resume: tokio::sync::Notify,
+    /// Approvals: the order each was asked in, and the versions each one that stood carried.
+    approval_orders: Mutex<Vec<Vec<String>>>,
+    approvals: Mutex<Vec<(String, Versions)>>,
 }
+type Versions = Vec<(String, u64)>;
 impl FakeBackend {
     fn new(user: &str) -> Arc<Self> {
         Arc::new(Self {
@@ -117,6 +130,15 @@ impl FakeBackend {
             archive_failure: AtomicBool::new(false),
             private_calls: Mutex::new(Vec::new()),
             private_failure: AtomicBool::new(false),
+            forwardable: Mutex::new(Vec::new()),
+            plans: AtomicUsize::new(0),
+            forwarded: Mutex::new(Vec::new()),
+            forward_fails: Mutex::new(Vec::new()),
+            forward_gate: AtomicBool::new(false),
+            forward_entered: tokio::sync::Notify::new(),
+            forward_resume: tokio::sync::Notify::new(),
+            approval_orders: Mutex::new(Vec::new()),
+            approvals: Mutex::new(Vec::new()),
         })
     }
     async fn delay(&self) {
@@ -325,6 +347,47 @@ impl Backend for FakeBackend {
         server.deleted.push(thread.to_string());
         Box::pin(async { Ok(()) })
     }
+    fn forwardable(&self) -> BoxFuture<'_, Result<Vec<String>>> {
+        self.plans.fetch_add(1, Ordering::SeqCst);
+        let threads = self.forwardable.lock().expect("plan").clone();
+        Box::pin(async { Ok(threads) })
+    }
+    fn forward_keys<'a>(&'a self, threads: &'a [String]) -> BoxFuture<'a, Result<Vec<String>>> {
+        Box::pin(async move {
+            if self.forward_gate.load(Ordering::SeqCst) {
+                self.forward_entered.notify_one();
+                self.forward_resume.notified().await;
+            }
+            self.forwarded.lock().expect("forwarded").push(threads.to_vec());
+            let fails = std::mem::take(&mut *self.forward_fails.lock().expect("fails"));
+            Ok(threads
+                .iter()
+                .filter(|thread| fails.contains(thread))
+                .cloned()
+                .collect())
+        })
+    }
+    fn approval_keys<'a>(
+        &'a self,
+        device: &'a ApprovalDevice,
+        order: &'a [String],
+    ) -> BoxFuture<'a, Result<SealedApproval>> {
+        self.approval_orders.lock().expect("orders").push(order.to_vec());
+        // One copy per thread, at most two: the rest is left to the backfill.
+        let sent: Vec<(String, u64)> = order.iter().take(2).map(|thread| (thread.clone(), 0)).collect();
+        let keys = sent
+            .iter()
+            .map(|(thread, _)| serde_json::json!({ "threadId": thread, "deviceId": device.id }))
+            .collect();
+        Box::pin(async move { Ok(SealedApproval { keys, sent }) })
+    }
+    fn approved(&self, device: &str, sent: &[(String, u64)]) {
+        self.approvals
+            .lock()
+            .expect("approvals")
+            .push((device.to_string(), sent.to_vec()));
+        self.gained.fetch_add(1, Ordering::SeqCst);
+    }
 }
 /// Test-only RustCrypto adapter. Production key storage, HPKE and trust verification are still to do.
 struct TestKey(u64);
@@ -379,8 +442,12 @@ fn open(thread: &str, event: &Event) -> Result<Plaintext> {
         .map_err(|_| "cannot open".to_string())?;
     serde_json::from_slice(&plaintext).map_err(|e| e.to_string())
 }
+#[path = "tests/approval.rs"]
+mod approval;
 #[path = "tests/archive.rs"]
 mod archive;
+#[path = "tests/forwarding.rs"]
+mod forwarding;
 #[path = "tests/gateway_trust.rs"]
 mod gateway_trust;
 #[path = "tests/policy_grace.rs"]
@@ -1086,17 +1153,41 @@ async fn unknown_event_fields_survive_byte_for_byte() {
     assert_eq!(open(&batch.thread, &batch.events[0]).expect("open").event_json, raw);
 }
 #[tokio::test]
-async fn oversized_event_blocks_only_its_thread_without_skipping_it() {
+async fn oversized_event_uploads_as_a_placeholder_at_its_number() {
     let f = Fixture::new();
     f.thread("a");
-    f.thread("b");
-    f.event("a", &"x".repeat(MAX_PLAINTEXT + 1));
-    f.event("b", "small");
+    let output = "x".repeat(MAX_PLAINTEXT + 1);
+    let large = serde_json::json!({ "kind": "toolResult", "id": "t1", "output": output, "isError": true }).to_string();
+    let after = r#"{"kind":"notice","text":"after"}"#;
+    let db = rusqlite::Connection::open(f.root.join("test.sqlite3")).expect("fixture connection");
+    for (seq, body) in [(1, large.as_str()), (2, after)] {
+        db.execute(
+            "insert into events (thread_id,seq,at,body) values ('a',?1,42,?2)",
+            rusqlite::params![seq, body],
+        )
+        .expect("raw fixture");
+    }
     let report = f.wb.sync_sessions_once().await;
-    assert_eq!(report.confirmed_events, 1);
-    assert_eq!(report.failures, vec![("a".into(), FailureKind::TooLarge)]);
-    assert_eq!(f.target("a").confirmed, 0);
-    assert_eq!(f.target("b").confirmed, 1);
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert_eq!(report.confirmed_events, 2, "the thread goes on past it");
+    assert_eq!(f.target("a").confirmed, 2);
+    let batch = &f.backend.attempts()[0];
+    assert_eq!(batch.events[0].seq, 0);
+    let placeholder: serde_json::Value =
+        serde_json::from_str(&open(&batch.thread, &batch.events[0]).expect("open").event_json).expect("json");
+    assert_eq!(placeholder["kind"], "toolResult", "it still closes its tool call");
+    assert_eq!(placeholder["id"], "t1");
+    assert_eq!(placeholder["isError"], true);
+    assert_eq!(placeholder["omittedBytes"], large.len());
+    assert_eq!(open(&batch.thread, &batch.events[1]).expect("open").event_json, after);
+    // The device link sends the same events: nothing is skipped.
+    let target = f.target("a");
+    let (_, linked) = f.wb.store().link_events(&target, 0, 10).expect("link events");
+    assert_eq!(linked.iter().map(|event| event.seq).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(
+        linked[0].body,
+        open(&batch.thread, &batch.events[0]).expect("open").event_json
+    );
 }
 #[tokio::test]
 async fn batches_are_bounded_by_count_and_bytes() {
@@ -1476,7 +1567,7 @@ async fn malformed_usage_stays_local_without_publishing_keys_or_skipping_events(
 }
 
 #[tokio::test]
-async fn escaped_payload_limit_is_checked_before_publishing_keys_on_every_retry() {
+async fn an_event_too_large_once_escaped_uploads_as_a_placeholder() {
     let f = Fixture::new();
     f.thread("a");
     f.event("a", &"\"".repeat(MAX_PLAINTEXT / 3));
@@ -1489,15 +1580,14 @@ async fn escaped_payload_limit_is_checked_before_publishing_keys_on_every_retry(
         )
         .expect("raw size");
     assert!(raw_bytes < MAX_PLAINTEXT as i64);
-    for _ in 0..2 {
-        f.ready();
-        let report = f.wb.sync_sessions_once().await;
-        assert_eq!(report.failures, vec![("a".into(), FailureKind::TooLarge)]);
-        assert_eq!(f.target("a").confirmed, 0);
-        assert!(f.wb.store().sync_pending("a").expect("outbox").is_none());
-    }
-    assert_eq!(f.backend.key_calls.load(Ordering::SeqCst), 0);
-    assert!(f.backend.attempts().is_empty());
+    let report = f.wb.sync_sessions_once().await;
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert_eq!(f.target("a").confirmed, 1);
+    let batch = &f.backend.attempts()[0];
+    let placeholder: serde_json::Value =
+        serde_json::from_str(&open(&batch.thread, &batch.events[0]).expect("open").event_json).expect("json");
+    assert_eq!(placeholder["kind"], "user");
+    assert_eq!(placeholder["omittedBytes"], raw_bytes);
 }
 
 #[tokio::test]

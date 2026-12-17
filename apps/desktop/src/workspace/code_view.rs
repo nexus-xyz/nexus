@@ -634,6 +634,33 @@ impl Workspace {
         true
     }
 
+    /// The open cloud session was opened by Gateway's id (`cs_…`), and its own (`t_…`) is known now: the view goes on
+    /// under that one, with its draft, and reads its history. A message on its way goes by the first id, so it lands
+    /// first.
+    pub(super) fn settle_open_id(&mut self, cx: &mut Context<Self>) {
+        let View::Code(view) = &self.view else {
+            return;
+        };
+        let (from, to) = (view.id.clone(), self.change_target(&view.id));
+        if from == to || self.cloud_delivering(&from) {
+            return;
+        }
+        if let View::Code(view) = &mut self.view {
+            view.id = to.clone();
+            view.reading = None;
+        }
+        self.code_state.voice.renamed(&from, &to);
+        self.rename_draft(&from, &to, cx);
+        let place = Place::Code(to);
+        for kept in &mut self.journal.places {
+            if *kept == Place::Code(from.clone()) {
+                *kept = place.clone();
+            }
+        }
+        self.remember_place(&place, cx);
+        self.read_code_transcript(cx);
+    }
+
     /// The session could not be made: the draft view says why, if it is open.
     pub(super) fn pending_failed(&mut self, draft: &str, error: &str) -> bool {
         let View::Code(view) = &mut self.view else {
@@ -1169,18 +1196,27 @@ impl Workspace {
                 call_id,
                 name,
                 summary,
+                call,
                 error: Some(error),
                 ..
-            }) => column.pt(top).child(self.render_failed_tool(
-                ix,
-                call_id,
-                name,
-                summary,
-                error,
-                view.open_errors.contains(call_id),
-                palette,
-                cx,
-            )),
+            }) => {
+                // A refused cloud start reads "Couldn't start", and opens to Gateway's reason, not its JSON.
+                let refused = match crate::code::cloud_start(name, call) {
+                    Some(crate::code::CloudStart::Refused(reason)) => Some(reason),
+                    _ => None,
+                };
+                column.pt(top).child(self.render_failed_tool(
+                    ix,
+                    call_id,
+                    name,
+                    summary,
+                    refused.as_deref().unwrap_or(error),
+                    refused.is_some(),
+                    view.open_errors.contains(call_id),
+                    palette,
+                    cx,
+                ))
+            }
             Some(Block::Page { page_id, title, .. }) => {
                 column.child(self.render_code_page(ix, page_id, title.as_deref(), palette, cx))
             }
@@ -1517,7 +1553,7 @@ impl Workspace {
 
     /// Copy a message's text, and show a check on its Copy for a moment.
     pub(super) fn copy_message(&mut self, seq: i64, text: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        crate::ui::clipboard::write(text, cx);
         let View::Code(view) = &mut self.view else {
             return;
         };
@@ -2021,6 +2057,7 @@ impl Workspace {
         name: &str,
         summary: &str,
         error: &str,
+        couldnt_start: bool,
         open: bool,
         palette: Palette,
         cx: &mut Context<Self>,
@@ -2040,6 +2077,7 @@ impl Workspace {
                 error,
                 open,
                 marks,
+                couldnt_start,
             },
             palette,
             cx.listener(move |this, _, _, cx| {
@@ -2279,14 +2317,17 @@ impl Workspace {
             };
             tail.push(self.render_asleep_note(note, palette, cx));
         }
-        if !pending && view.loaded && view.blocks.is_empty() {
-            tail.push(
+        // One whose agent works, or with a message on its way, is not empty: its transcript is still to come.
+        if !pending && view.loaded && view.blocks.is_empty() && !self.code_running() {
+            tail.push(if self.cloud_delivering(&view.id) {
+                self.render_asleep_note(super::cloud_view::AsleepNote::Opening, palette, cx)
+            } else {
                 div()
                     .text_sm()
                     .text_color(palette.faint)
                     .child("Nothing in this session yet")
-                    .into_any_element(),
-            );
+                    .into_any_element()
+            });
         }
         // The answer the agent is still writing, until its text event lands.
         if let Some((_, text)) = &view.streamed {
@@ -2310,6 +2351,7 @@ impl Workspace {
         // A cloud session's first message waits for its machine, and says so.
         if let Some(pending) = view.pending.as_ref() {
             let waits = pending.failed.is_none() && pending.cloud.as_ref().is_some_and(|start| start.waiting.is_open());
+            let sends_when = super::cloud_codex::sends_when(view);
             let message = v_flex()
                 .w_full()
                 .gap(px(4.))
@@ -2336,7 +2378,7 @@ impl Workspace {
                             .text_size(px(12.))
                             .text_color(palette.faint)
                             .debug_selector(|| "pending-sends-when-ready".into())
-                            .child(crate::cloud::words::SENDS_WHEN_READY),
+                            .child(sends_when),
                     )
                 });
             tail.push(if self.launch_owns_arrival(cx) {
@@ -2489,7 +2531,9 @@ impl Workspace {
     /// Under the session: its cloud machine's line while it comes up, then the dock.
     fn render_code_dock(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let notices: Vec<_> = [
-            self.render_start_line(view, palette, cx),
+            // While Codex's code waits, its card stands in for the start line (`cloud_codex.rs`).
+            super::cloud_codex::render(view, self.plan_probe.local_reading(), palette, cx)
+                .or_else(|| self.render_start_line(view, palette, cx)),
             self.render_background_workbench(palette, cx),
             self.render_browser_permission(&view.id, palette, cx),
         ]

@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use nexus_desktop_sessions::code::{Block, Todo};
+use nexus_desktop_sessions::code::{Block, CloudStart, Todo, cloud_start};
 use nexus_workbench::crew_fold::CrewFolder;
 use nexus_workbench::event::{Sender, SessionAgent, StoredEvent, WbEvent};
 use nexus_workbench::session_results::{ReadResult, session_results};
@@ -39,6 +39,7 @@ pub struct Cards {
     pub starts: HashMap<String, usize>,
     /// The latest result each subsession sent back, as the transcript holds it.
     pub results: HashMap<String, ReadResult>,
+    result_deliveries: HashMap<String, i64>,
     /// What each child read from its log does now and asks.
     pub live: HashMap<String, Live>,
     /// The approvals being answered from a card, by request id: their buttons wait.
@@ -54,6 +55,8 @@ pub struct Cards {
     pub folds: HashMap<String, Fold>,
     /// The blocks whose task card shows the whole prompt ("Show more").
     pub prompts_open: HashSet<String>,
+    /// The subsessions Gateway started in the cloud (`code::cloud_start`).
+    pub cloud: HashSet<String>,
 }
 
 /// A block the person opened or folded.
@@ -174,23 +177,31 @@ impl Cards {
     /// Return the open rows whose results changed so the transcript can measure their new height.
     pub fn index_blocks(&mut self, blocks: &[Block]) -> Vec<usize> {
         self.starts.clear();
+        self.cloud.clear();
+        self.result_deliveries.clear();
         let old_results = std::mem::take(&mut self.results);
         for (ix, block) in blocks.iter().enumerate() {
             match block.inner() {
-                Block::Tool { call, .. } => {
+                Block::Tool { call, name, .. } => {
                     if let Some(child) = call.output.as_ref().and_then(|output| output.subsession.as_ref()) {
                         self.starts.entry(child.clone()).or_insert(ix);
+                        if cloud_start(name, call) == Some(CloudStart::Starting) {
+                            self.cloud.insert(child.clone());
+                        }
                         if let Some(prompt) = block::prompt_of(&call.input) {
                             self.prompts.entry(child.clone()).or_insert(prompt);
                         }
                     }
                 }
                 Block::User {
+                    seq,
                     text,
                     from: Some(Sender::Session { .. }),
+                    rewound: false,
                     ..
                 } => {
                     for result in session_results(text).into_iter().flatten() {
+                        self.result_deliveries.insert(result.session_id.clone(), *seq);
                         self.results.insert(result.session_id.clone(), result);
                     }
                 }
@@ -214,6 +225,10 @@ impl Cards {
     /// (`compare_card.rs`).
     pub fn results(&self) -> &HashMap<String, ReadResult> {
         &self.results
+    }
+
+    pub fn result_delivery(&self, child: &str) -> Option<i64> {
+        self.result_deliveries.get(child).copied()
     }
 
     /// The open approval of `child` its card answers.
@@ -259,6 +274,10 @@ pub struct Card {
     pub agent: Option<SessionAgent>,
     pub model: Option<String>,
     pub state: CardState,
+    /// The head leads with the cloud mark in place of the state mark (`rules::cloud_mark`).
+    pub cloud: bool,
+    /// The shimmering words at the head's right end: "Starting in the cloud" (`rules::head_note`).
+    pub note: Option<&'static str>,
     pub step: Option<String>,
     pub time: Option<String>,
     pub branch: Option<String>,
