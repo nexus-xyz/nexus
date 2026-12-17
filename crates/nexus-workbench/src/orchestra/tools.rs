@@ -13,8 +13,10 @@ use crate::harness::harness;
 use crate::linked::cloud::{Location, Placement};
 use crate::linked::handoff::HandOff;
 use crate::linked::outbox::MessageEdit;
-use crate::linked::results::{MAX_MESSAGE, REPORT_ESCAPE_NOTE, Wait, WaitAnswer, WaitMode};
-use crate::linked::{OrchCode, OrchError, StartChild, SubsessionAgents, plan_only_labels};
+use crate::linked::results::{Wait, WaitAnswer, WaitMode};
+use crate::linked::{
+    MAX_CLOUD_PROMPT, MAX_PROMPT, OrchCode, OrchError, StartChild, SubsessionAgents, plan_only_labels,
+};
 use crate::schedules::When;
 use crate::schedules::agents::AgentSchedule;
 
@@ -94,10 +96,15 @@ const LOCATION: &str = "Where the subsession runs. auto: the project's Runs on d
                         unless the task needs a place. cloud: a cloud machine of its own, on the project's GitHub \
                         repository. Pick it for long or parallel work, or work that must go on while this computer \
                         sleeps. It works on the pushed branch, not on this computer's files. local: a worktree on \
-                        this computer. Pick it for work on uncommitted files, local tools or local services.";
+                        this computer. Pick it for work on uncommitted files, local tools or local services. It is a \
+                        request: the person confirms the place, or saved where subsessions run, and the answer's \
+                        location says where it runs.";
 
 const PERSON_TURNS: &str =
     "Turns the person starts in a subsession stay there, and the subsession can send news with report_to_parent.";
+
+/// What the report tool says of a long report: the parent gets its start and reads the rest in pages.
+const LONG_REPORT: &str = "A long report reaches the parent cut, and the parent can read the rest.";
 
 pub(crate) fn report_definition() -> Value {
     json!({
@@ -106,8 +113,8 @@ pub(crate) fn report_definition() -> Value {
         "description": "Use when the person asks you to tell your parent, or your parent needs the news. Do not use for every reply.",
         "inputSchema": {
             "type": "object",
-            "properties": {"text": {"type": "string", "minLength": 1, "maxLength": MAX_MESSAGE,
-                "description": format!("At most {MAX_MESSAGE} bytes after escaping. {REPORT_ESCAPE_NOTE}")}},
+            "properties": {"text": {"type": "string", "minLength": 1, "maxLength": MAX_PROMPT,
+                "description": format!("At most {MAX_PROMPT} characters. {LONG_REPORT}")}},
             "required": ["text"],
             "additionalProperties": false
         },
@@ -152,8 +159,8 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                  branch from the default branch. It may run any of these agents: {labels}. {route} Nexus first asks \
                  the person where to run it, unless they saved a preference. If the answer has choice here, continue \
                  the task in this session: no subsession exists. Otherwise the subsession works on its own, on the \
-                 branch the answer names. A \
-                 {nesting} subsession can start subsessions of its own, up to the depth limit. With project, it runs \
+                 branch the answer names. The answer includes its account ID when known. A \
+                 {nesting} subsession can start subsessions of its own. With project, it runs \
                  in another project open in Nexus and trusted there. A subsession in another project can't hand off. \
                  After you start it, end your turn: its result arrives as a message. Never wait longer than 60 \
                  seconds. When you replace a subsession with another session, archive the \
@@ -167,10 +174,12 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                 "properties": {
                     "agent": {"type": "string", "enum": agents,
                         "description": "The agent the subsession runs, on this session's route or the person's own sign-in to it. nexus: Nexus's agent, on any model the organization allows."},
-                    "prompt": {"type": "string", "description": "The subsession's first message: the whole task, 1 to 32000 characters."},
+                    "account": {"type": "string",
+                        "description": "The account ID from check_usage for this agent. Use own for its own login. Supported on local plan routes for agents with multiple accounts. Cloud placement refuses account selection even when Cloud is unavailable. Omit to keep default routing. An unpinned Claude login can settle after the reply, which leaves account absent."},
+                    "prompt": {"type": "string", "description": format!("The subsession's first message: the whole task, 1 to {MAX_PROMPT} characters ({MAX_CLOUD_PROMPT} on a cloud machine).")},
                     "title": {"type": "string", "description": "A short name for the subsession, at most 80 characters."},
                     "model": {"type": "string", "description": MODEL_DESCRIPTION},
-                    "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Never above this session's."},
+                    "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Choose a supported reasoning effort. Omit to inherit this session's effort where supported."},
                     "permission_mode": {"type": "string", "enum": ["plan", "default", "acceptEdits", "auto", "bypassPermissions"],
                         "description": "Never above this session's; default: this session's. An agent that does not offer the mode is refused, with the modes it offers. Antigravity's Auto runs agy's own auto when the account offers it; otherwise it runs as Auto-accept edits, with commands run unasked inside the sandbox."},
                     "key": {"type": "string", "description": "1 to 64 characters. A retry with the same key returns the same subsession instead of a second one."},
@@ -278,10 +287,10 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "agent": {"type": "string", "enum": agents, "description": "The agent the new session runs."},
-                    "prompt": {"type": "string", "description": "The handoff: the new session's first message, 1 to 32000 characters."},
+                    "prompt": {"type": "string", "description": format!("The handoff: the new session's first message, 1 to {MAX_PROMPT} characters.")},
                     "title": {"type": "string", "description": "At most 80 characters; default: this session's title."},
                     "model": {"type": "string", "description": MODEL_DESCRIPTION},
-                    "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Never above this session's."}
+                    "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Choose a supported reasoning effort. Omit to inherit this session's effort where supported."}
                 },
                 "required": ["agent", "prompt"],
                 "additionalProperties": false
@@ -325,7 +334,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                 "properties": {
                     "session_id": {"type": "string", "description": "The session the message went to."},
                     "message_id": {"type": "integer", "description": "message_session's message_id."},
-                    "text": {"type": "string", "description": "The new text, 1 to 32000 characters."},
+                    "text": {"type": "string", "description": format!("The new text, 1 to {MAX_PROMPT} characters.")},
                     "cancel": {"type": "boolean", "description": "Take the message back instead."}
                 },
                 "required": ["session_id", "message_id"],
@@ -368,7 +377,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "prompt": {"type": "string", "description": "Each run's first message: the whole task, 1 to 32000 characters."},
+                    "prompt": {"type": "string", "description": format!("Each run's first message: the whole task, 1 to {} characters.", crate::schedules::MAX_PROMPT)},
                     "title": {"type": "string", "description": "A short name, at most 80 characters."},
                     "every_minutes": {"type": "integer", "minimum": 10, "maximum": 10080, "description": "Run every this many minutes. Give this, or weekly_days and time."},
                     "weekly_days": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 6}, "minItems": 1,
@@ -452,11 +461,24 @@ pub(crate) enum Call {
     /// A `tools/call` result.
     Now(Value),
     Wait(Wait),
-    Start(StartChild, Placement),
+    Start(
+        Box<StartChild>,
+        Placement,
+        Option<String>,
+        Option<crate::app_actions::setup_rights::Origin>,
+    ),
 }
 
 /// Calls `name` for the session `caller` with `args`. None: no such tool.
-pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, arguments: Option<&Value>) -> Option<Call> {
+pub(crate) async fn call(
+    workbench: &Workbench,
+    caller: &str,
+    name: &str,
+    arguments: Option<&Value>,
+    grant: Option<&super::Grant>,
+) -> Option<Call> {
+    let origin =
+        || grant.and_then(|grant| crate::app_actions::setup_rights::origin(workbench, caller, &grant.agent_id));
     if name == CHECK_USAGE {
         return Some(Call::Now(result(check_usage(workbench, caller, arguments).await)));
     }
@@ -466,25 +488,30 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
         )))));
     }
     if name == READ_SESSION_RESULT {
-        return Some(Call::Now(read_session_result::call(workbench, caller, arguments).await));
+        return Some(Call::Now(
+            read_session_result::call(workbench, caller, arguments, grant.map(|grant| grant.agent_id.as_str())).await,
+        ));
     }
     let empty = Map::new();
     let args = arguments.and_then(Value::as_object).unwrap_or(&empty);
-    if let Some(answer) = inbox_tools::call(workbench, caller, name, args).await {
+    if let Some(answer) = inbox_tools::call(workbench, caller, name, args, &origin).await {
         return Some(Call::Now(answer));
     }
     let answer = match name {
         START => {
             return Some(
-                match start_args(args).and_then(|child| Ok((child, placement_args(args)?))) {
-                    Ok((child, placement)) => Call::Start(child, placement),
+                match start_args(args).and_then(|child| {
+                    let account = args.get("account").map(|_| string(args, "account")).transpose()?;
+                    Ok((child, placement_args(args)?, account))
+                }) {
+                    Ok((child, placement, account)) => Call::Start(Box::new(child), placement, account, origin()),
                     Err(error) => Call::Now(result(Err(error))),
                 },
             );
         }
         REPORT => string(args, "text").and_then(|text| {
             workbench
-                .report_to_parent(caller, &text)
+                .report_to_parent_with_setup(caller, &text, origin().as_ref())
                 .map(|()| json!({"status": "queued"}))
         }),
         WAIT => {
@@ -501,10 +528,12 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
         EDIT_MESSAGE => message_ref(args).and_then(|(target, message_id)| {
             let edit = edit_args(args)?;
             let cancelled = edit == MessageEdit::Cancel;
-            workbench.edit_message(caller, &target, message_id, edit).map(|()| {
-                json!({"session_id": target, "message_id": message_id,
+            workbench
+                .edit_message_with_setup(caller, &target, message_id, edit, origin().as_ref())
+                .map(|()| {
+                    json!({"session_id": target, "message_id": message_id,
                            "status": if cancelled { "cancelled" } else { "queued" }})
-            })
+                })
         }),
         MESSAGE_STATUS => message_ref(args).and_then(|(target, message_id)| {
             workbench
@@ -614,8 +643,15 @@ pub(crate) fn result(answer: Result<Value, OrchError>) -> Value {
         Err(OrchError {
             gateway_code: Some(code),
             message,
+            location,
             ..
-        }) => text_result(json!({"code": code, "message": message}).to_string(), true),
+        }) => {
+            let mut body = json!({"code": code, "message": message});
+            if let Some(location) = location {
+                body["location"] = json!(location);
+            }
+            text_result(body.to_string(), true)
+        }
         Err(error) => text_result(json!(error).to_string(), true),
     }
 }
@@ -916,8 +952,8 @@ mod tests {
             report["inputSchema"],
             json!({
                 "type": "object",
-                "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 8192,
-                    "description": "At most 8192 bytes after escaping. Escaping uses 5 bytes for &, 4 for < or >, and 6 for \"."}},
+                "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 1_000_000,
+                    "description": "At most 1000000 characters. A long report reaches the parent cut, and the parent can read the rest."}},
                 "required": ["text"],
                 "additionalProperties": false
             })

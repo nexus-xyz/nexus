@@ -5,6 +5,7 @@
 //! and its model menu) and [`code_view`] (a Code session). This file holds the state they share and what changes it.
 
 mod account_chip;
+mod account_names;
 mod account_states;
 mod agent_settings;
 mod agent_setup;
@@ -21,6 +22,7 @@ mod assistant_title;
 mod backdrop;
 mod backdrop_live;
 mod blocked_models;
+mod bot_pay;
 mod bulk_delete;
 mod chat_attachments;
 mod chat_choices;
@@ -37,17 +39,24 @@ mod claude_trust;
 mod clone_form;
 mod clones;
 mod cloud_accounts;
+mod cloud_asleep;
+mod cloud_codex;
 mod cloud_default;
 #[cfg(test)]
 #[path = "cloud_default_view_tests.rs"]
 mod cloud_default_view_tests;
 mod cloud_ending;
 mod cloud_memory;
+mod cloud_plan_login;
 mod cloud_questions;
+mod cloud_ready;
 mod cloud_row_state;
+mod cloud_saved;
 #[cfg(test)]
 #[path = "cloud_stale_tests.rs"]
 mod cloud_stale_tests;
+mod cloud_start_account;
+mod cloud_starts;
 mod cloud_view;
 pub(crate) use crate::ui::code_block;
 mod code_dock;
@@ -68,12 +77,17 @@ mod controlled_from;
 mod diff_fold;
 mod gateway_chat;
 mod gateway_groups;
+mod gateway_pick;
+#[cfg(test)]
+#[path = "gateway_pick_tests.rs"]
+mod gateway_pick_tests;
 mod gateway_project_delete;
 use nexus_desktop_sidebar::gateway_rows;
 mod ide;
 mod kept_chats;
 pub(crate) mod key_bindings;
 mod launch_motion;
+mod leftover_row;
 mod live_chat;
 #[cfg(test)]
 mod local_mode_tests;
@@ -156,6 +170,7 @@ mod frame_cost_tests;
 mod model_picker_cost_tests;
 mod send_now;
 /// Write every window's composer drafts now (`drafts.rs`): the app is quitting.
+pub(crate) use cloud_saved::SavedStarts;
 pub(crate) use drafts::flush as flush_composer_drafts;
 mod agent_switch;
 mod base_pick;
@@ -267,6 +282,7 @@ mod picker_navigation;
 mod place_links;
 mod plans_off;
 mod project_clone_here;
+mod project_clone_here_chip;
 mod project_clone_here_folder;
 mod project_clone_here_setup;
 #[cfg(test)]
@@ -296,7 +312,9 @@ use crate::ui::row_exit;
 mod browser_origin_tests;
 mod first_connection;
 mod handoff_card;
+mod held_send;
 mod pull_rollup;
+mod run_place;
 mod runs;
 mod search;
 mod secret_card;
@@ -328,6 +346,8 @@ mod session_drag_edge;
 use nexus_desktop_sidebar::session_drop;
 mod session_drop_undo;
 mod session_message;
+mod session_message_body;
+mod session_result_body;
 // Other sessions' messages in the transcript: their rules (`inbox_rows.rs`) and the senders' logo stack.
 #[cfg(test)]
 mod agent_inbox_tests;
@@ -372,6 +392,7 @@ mod sidebar_history;
 mod sidebar_hold;
 mod sidebar_host;
 mod sidebar_machines;
+mod sidebar_plans;
 // The sidebar's session marks (`crates/nexus-desktop-composer/src/status_marks.rs`), at their old path.
 use nexus_desktop_composer::status_marks as sidebar_marks;
 mod sidebar_resize;
@@ -397,6 +418,7 @@ mod team_sessions;
 mod text_paste;
 mod title_bar;
 use crate::ui::title_fade;
+mod remote_control_prompt;
 mod tool_body;
 mod transcript;
 mod update_restart;
@@ -752,7 +774,7 @@ pub struct Workspace {
     /// Passages of answers and their replies waiting over a Code session's composer (`stacked_replies.rs`).
     replies: stacked_replies::Replies,
     /// A sent message's files while they go up in pieces (`uploads.rs`).
-    uploading: Option<uploads::Uploading>,
+    uploading: Vec<uploads::Uploading>,
     file_drag: bool,
     dictation: MicState,
     /// A next prompt Gateway suggested after the last answer: the composer's placeholder, and Tab takes it.
@@ -948,6 +970,7 @@ impl Workspace {
                     this.activated(cx);
                 }
                 if !window.is_window_active() {
+                    crate::ui::clipboard::cancel_window(window.window_handle().window_id(), cx);
                     this.code_state.card_input.blur();
                     this.dismiss_cite(cx);
                 }
@@ -998,9 +1021,22 @@ impl Workspace {
         // A sign-in saved in Settings › Cloud: the new session's card shows the account the page saved, so a step the
         // person finished leaves the card without a restart (`pages/cloud.rs`).
         subscriptions.push(
+            cx.observe_global_in::<crate::pages::CloudSetupChanged>(window, |this, window, cx| {
+                if crate::cloud::get().is_some() && (this.cloud_ui.on || this.cloud_ui.account.is_some()) {
+                    this.load_cloud_account(window, cx);
+                }
+            }),
+        );
+        subscriptions.push(
             cx.observe_global_in::<crate::pages::CloudAccountSaved>(window, |this, window, cx| {
-                let account = cx.global::<crate::pages::CloudAccountSaved>().account.clone();
-                this.cloud_account_read(Ok(account), window, cx);
+                let saved = cx.global::<crate::pages::CloudAccountSaved>();
+                if saved.revision <= this.cloud_ui.account_revision
+                    || this.cloud_identity(cx).as_ref() != Some(&saved.owner)
+                {
+                    return;
+                }
+                this.cloud_ui.account_revision = saved.revision;
+                this.cloud_account_read(Ok(saved.account.clone()), window, cx);
                 cx.notify();
             }),
         );
@@ -1024,6 +1060,7 @@ impl Workspace {
         let usage_prompt = usage_prompt::UsagePrompt::mount(cx);
         let outside_prompt = outside_prompt::OutsidePrompt::mount(cx);
         let restart_prompt = restart_prompt::RestartPrompt::mount(&mut subscriptions, window, cx);
+        let remote_control_prompt = remote_control_prompt::RemoteControlPrompt::mount(&mut subscriptions, window, cx);
         let this = cx.entity().downgrade();
         subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
             nexus_desktop_core::signals::input(&usage::window_key(window));
@@ -1303,6 +1340,7 @@ impl Workspace {
                 usage_prompt,
                 outside_prompt,
                 restart_prompt,
+                remote_control_prompt,
             ),
             groups: Default::default(),
             session_anchor: None,
@@ -1331,7 +1369,7 @@ impl Workspace {
             draft: Default::default(),
             draft_slot: Default::default(),
             replies: stacked_replies::Replies::new(window, cx),
-            uploading: None,
+            uploading: Vec::new(),
             file_drag: false,
             dictation: MicState::new(),
             suggestion: None,
@@ -1494,6 +1532,7 @@ impl Workspace {
                             Event::Inbox(_) => account_gateway.load_inbox(),
                             Event::NotificationSettings(_) => account_gateway.load_notification_settings(),
                             Event::MonthReport(_) => account_gateway.load_month_report(),
+                            Event::ColourTheme(_) => account_gateway.load_colour_theme(),
                             Event::Tokens(_) => account_gateway.list_tokens(),
                             Event::Notifications { .. } if matches!(self.view, View::Inbox) => self.reload_inbox(),
                             Event::Library(_) if matches!(self.view, View::Library) => account_gateway
@@ -1578,6 +1617,10 @@ impl Workspace {
                 // The last run's crash waits for a sign-in that can send it, in an app window.
                 if !self.panel {
                     self.take_crash(window, cx);
+                    let projects = self.runner.as_ref().map(|runner| runner.projects());
+                    let signed_in_at = crate::paths::signed_in_at(self.gateway.url());
+                    let prompt = &self.prompts.remote_control_prompt;
+                    prompt.update(cx, |prompt, cx| prompt.ask(projects, signed_in_at, cx));
                 }
                 if let Some(account) = self.account_gateway() {
                     account.list_sessions();
@@ -1615,6 +1658,7 @@ impl Workspace {
                 let authority = self.pending_account_authority.take();
                 self.accept_navigation_identity(&account, cx);
                 self.gateway_account_authority = authority.filter(|authority| authority.current());
+                let new_owner = cloud_view::new_owner(self.org_scope.account(cx), &account);
                 // Another organization with no `SignedIn` before it: leave the old one here, and read the new one's.
                 if self
                     .org_scope
@@ -1627,12 +1671,11 @@ impl Workspace {
                         account.list_sessions();
                         account.load_inbox();
                     }
-                } else if self
-                    .org_scope
-                    .account(cx)
-                    .is_some_and(|before| before.user_id != account.user_id || before.person_id != account.person_id)
-                {
-                    self.onboarding.forget_plans();
+                } else if new_owner {
+                    if self.org_scope.account(cx).is_some() {
+                        self.onboarding.forget_plans();
+                    }
+                    self.forget_owner_cloud(cx);
                 }
                 // A view fixture still accepts the real read envelope and Account identity above.
                 // It does not start local Code resources or background account datasets.
@@ -1644,11 +1687,6 @@ impl Workspace {
                     });
                     return;
                 }
-                // Another organization, or the first account after a sign-out or a Gateway switch (`clear_session`).
-                let new_owner = cloud_view::new_owner(
-                    self.org_scope.account(cx).map(|before| before.org.as_str()),
-                    &account.org,
-                );
                 // An organization switch is another sign-in for the cloud machines.
                 if let Some(account) = self.account_gateway() {
                     account.update_workspace_services(false);
@@ -1685,6 +1723,10 @@ impl Workspace {
                     self.enter_org_accounts(&account.org, cx);
                 }
                 self.org_scope.entity.update(cx, |scope, cx| scope.enter(account, cx));
+                if let (Some(runner), Some(scope)) = (&self.runner, &self.code_scope) {
+                    self.set_mcp_setup_target(runner, scope, cx);
+                }
+
                 // Who may fix what, for the setup lines (`setup_fix.rs`).
                 self.read_setup_access(cx);
                 self.open_onboarding_plan(window, cx);
@@ -1696,8 +1738,9 @@ impl Workspace {
                 // After the account is the new organization's: the reload asks for its repositories and its answer is
                 // kept (`load_cloud_repos` guards on the account that is current when it answers).
                 if new_owner {
-                    self.reset_cloud_repos(window, cx);
+                    self.reload_owner_cloud(window, cx);
                 }
+                cloud_saved::SavedStarts::restore(self, window, cx);
                 // Not at a window's first account: its view reads what it needs as it opens.
                 if self.org_scope.had_account(cx)
                     && before.as_deref() != self.org_scope.account(cx).map(|account| account.org.as_str())
@@ -2099,6 +2142,7 @@ impl Workspace {
             Event::NotificationSettings(channels) => self.channels_loaded(channels, cx),
             Event::MonthReport(report) => self.settings.month_report.read(report),
             Event::MonthReportSaved(report) => self.month_report_saved(report, cx),
+            Event::ColourTheme(answer) => self.colour_theme_read(answer, cx),
             Event::Tokens(tokens) => self.tokens_loaded(tokens),
             Event::TokenCreated(made) => self.token_created(made, window, cx),
             Event::Created { .. }
@@ -2117,6 +2161,8 @@ impl Workspace {
             return;
         }
         self.update_code_blocker();
+        // Signed in: a send held for it goes (`held_send.rs`).
+        self.held_send_check(cx);
         self.sync_tray(cx);
         cx.notify();
     }
@@ -2155,9 +2201,6 @@ impl Workspace {
         self.code_state.diff_comments.clear();
         self.replies.clear();
         self.forget_assistant();
-        // The pick and the list belong to the account that is gone: a sign-in as someone else, or on another Gateway,
-        // starts from none.
-        self.cloud_ui.reset_repos();
         self.overlay.close_person_menu();
         self.code_list.cancel();
         self.code_scope = None;
@@ -2308,9 +2351,13 @@ impl Workspace {
         self.sidebar.edit(cx, |_, cx| cx.notify());
         self.cloud_machines = machines.cloud();
         self.settle_wakes();
+        cloud_asleep::follow(self, cx);
         // A machine on its way out was read: its row may go by another id now (`cloud_ending.rs`).
         cloud_ending::Ending::follow(self, cx);
         self.cloud_panel_follow(cx);
+        cloud_saved::SavedStarts::go_on(self);
+        cloud_saved::SavedStarts::sync(self);
+        self.cloud_ui.codex_pages.open_once(&self.view, cx);
         self.refresh_code(cx);
         cx.notify();
     }
@@ -2349,6 +2396,12 @@ impl Workspace {
         if !self.navigation_allowed() {
             return;
         }
+        // A cloud session still starting here opens where its messages wait.
+        if cloud_starts::CloudStarts::reopen(self, id, window, cx) {
+            return;
+        }
+        // Gateway keeps a cloud session's history under its own id: by the other (`cs_…`) it opens with no messages.
+        let id: &str = &self.change_target(id);
         if !self.journal.restoring {
             self.returns.clear();
             self.reopen_commands(id, cx);
@@ -2371,8 +2424,10 @@ impl Workspace {
             .map(Into::into)
             .unwrap_or_else(|| "Code session".into());
         self.open_chat.edit_head(cx, |head| head.set_title(title));
-        let view = View::Code(crate::workspace::code_view::new_code_view(id.to_string(), window, cx));
-        self.set_view(view, cx);
+        // A cloud session made here shows its first message until its machine records it.
+        let view = cloud_starts::CloudStarts::made_view(self, id, window, cx)
+            .unwrap_or_else(|| crate::workspace::code_view::new_code_view(id.to_string(), window, cx));
+        self.set_view(View::Code(view), cx);
         self.load_diff_comments(cx);
         self.sync_draft(window, cx);
         // The session opens ready for typing, as a chat does.
@@ -2390,9 +2445,8 @@ impl Workspace {
     /// the background service). Turned off, the service stops first, with its agents (`CodeRunner::shutdown`). Then
     /// this app starts again and this copy quits.
     pub(super) fn restart_for_service(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
-        const RUNNING: &str = "Code sessions are still running. Finish or stop them, then restart.";
         if let Some(runner) = &self.runner {
-            runner.reserve_update_restart().map_err(|_| RUNNING.to_string())?;
+            runner.reserve_update_restart()?;
         }
         let exe = std::env::current_exe().map_err(|error| format!("Couldn't find this app: {error}."))?;
         if let Some(runner) = self.runner.take() {
@@ -2838,6 +2892,11 @@ impl Workspace {
             }
         }
         if plain && key == "escape" {
+            // The set-up dialog minimizes while it clones, else closes (`project_clone_here.rs`).
+            if project_clone_here::CloneHere::escape(self, cx) {
+                cx.stop_propagation();
+                return;
+            }
             // Esc shuts whatever overlay or title field is open, and then leaves Settings. It never reaches a running
             // turn's Stop or an approval's Deny while one is open (`escape_tests.rs`).
             if self.escape_overlay(window, cx) {
@@ -3165,6 +3224,7 @@ impl Render for Workspace {
             return div()
                 .id("panel-text-menu")
                 .size_full()
+                .capture_action(|_: &gpui_kit::base::input::Copy, _, cx| crate::ui::clipboard::cancel(cx))
                 .child(usage::listener(self.panel, &self.view, window))
                 .child(crate::selection::release_ends_selection())
                 .child(self.render_panel(window, cx))
@@ -3307,6 +3367,7 @@ impl Render for Workspace {
             .key_context("Workspace")
             .relative()
             .track_focus(&self.focus)
+            .capture_action(|_: &gpui_kit::base::input::Copy, _, cx| crate::ui::clipboard::cancel(cx))
             .on_action(cx.listener(Self::on_new_chat))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_find_chat))
@@ -3435,6 +3496,7 @@ impl Render for Workspace {
             .children(self.render_file_picker())
             .child(self.prompts.crash_prompt.clone())
             .child(self.prompts.usage_prompt.clone())
+            .child(self.prompts.remote_control_prompt.clone())
             .children(self.render_link_menu())
             .children(self.render_feedback())
             .children(self.render_new_bot())
@@ -3530,7 +3592,7 @@ impl Workspace {
     }
 }
 
-pub(crate) use crate::ui::buttons::{disclosure, glyph};
+pub(crate) use crate::ui::buttons::{disclosure, glyph, status_glyph};
 
 /// Back or forward: faint, and inert, when there is nowhere to go.
 fn nav_button(id: &'static str, icon: Lucide, enabled: bool, palette: Palette) -> Stateful<Div> {
@@ -3689,6 +3751,12 @@ fn apply_kit_theme(dark: bool, window: &mut Window, cx: &mut App) {
                 style.editor_active_line = active_line;
             }
         });
+    }
+    // The kit fills the clipped corners of scrolling Markdown tables with its Base background.
+    // Use the transcript's pane color so the fill follows the rounded border on the window's ground.
+    let pane = crate::frost::Look::now(&solid).veil.alpha(1.);
+    if cx.global::<gpui_kit::base::Theme>().tokens.colors.background != pane {
+        gpui_kit::base::Theme::global_mut(cx).tokens.colors.background = pane;
     }
 }
 
@@ -3852,6 +3920,19 @@ mod tests {
                 let style = &Theme::global(cx).highlight_theme.style;
                 assert_eq!(style.editor_gutter_background, Some(gpui_kit::transparent_black()));
                 assert_eq!(style.editor_active_line, Some(palette.hover));
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn markdown_table_corner_fill_uses_the_pane_color(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.add_empty_window().update(|window, cx| {
+            for dark in [true, false, true] {
+                super::apply_kit_theme(dark, window, cx);
+                let palette = crate::palette::Palette::solid_for(dark);
+                let pane = crate::frost::Look::now(&palette).veil.alpha(1.);
+                assert_eq!(gpui_kit::base::Theme::global(cx).tokens.colors.background, pane);
             }
         });
     }

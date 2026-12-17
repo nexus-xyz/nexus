@@ -27,15 +27,21 @@ pub struct HandOff {
     pub title: Option<String>,
     /// None: the old session's model for the same agent, else the agent's default.
     pub model: Option<String>,
-    /// Never above the old session's.
+    /// None inherits the old session's effort where supported.
     pub effort: Option<Effort>,
 }
 
 struct HandoffAdmission {
     caller: ThreadRecord,
-    chain: Vec<ThreadRecord>,
     mode: crate::PermissionMode,
     root: String,
+}
+
+struct StartedHandoff {
+    record: ThreadRecord,
+    caller: ThreadRecord,
+    children: Vec<ThreadRecord>,
+    account_lock: Option<crate::accounts::launch::LaunchLock>,
 }
 
 impl Workbench {
@@ -63,7 +69,12 @@ impl Workbench {
         if self.missing_spend_prices() {
             self.inner.host.ensure_prices().await;
         }
-        let (record, caller, children) = self.admit_handoff(caller_id, &hand_off)?;
+        let StartedHandoff {
+            record,
+            caller,
+            children,
+            account_lock,
+        } = self.admit_handoff(caller_id, &hand_off)?;
         let id = record.summary.id.clone();
         let from = Sender::Session {
             thread_id: caller_id.into(),
@@ -85,6 +96,7 @@ impl Workbench {
         let native_id = record.native_id;
         let prompt = hand_off.prompt.trim().to_string();
         tokio::spawn(async move {
+            let _account_lock = account_lock;
             let start = async {
                 this.finish_archived_run(&old).await?;
                 if this.halt(&old)?.is_some() {
@@ -92,7 +104,7 @@ impl Workbench {
                     this.end_ended_child(&id);
                     return Ok(());
                 }
-                this.first_prompt(&id, &native_id, &prompt, Some(from.clone()), vec![])
+                this.first_prompt(&id, &native_id, &prompt, Some(from.clone()), None)
                     .await
             }
             .await;
@@ -177,28 +189,14 @@ impl Workbench {
                 ),
             );
         }
-        Ok(HandoffAdmission {
-            caller,
-            chain,
-            mode,
-            root,
-        })
+        Ok(HandoffAdmission { caller, mode, root })
     }
 
-    fn admit_handoff(
-        &self,
-        caller_id: &str,
-        hand_off: &HandOff,
-    ) -> Result<(ThreadRecord, ThreadRecord, Vec<ThreadRecord>), OrchError> {
+    fn admit_handoff(&self, caller_id: &str, hand_off: &HandOff) -> Result<StartedHandoff, OrchError> {
         let gate = self.settings_gate(caller_id);
         let _settings = gate.lock().unwrap_or_else(|p| p.into_inner());
         let mut trees = self.trees();
-        let HandoffAdmission {
-            caller,
-            chain,
-            mode,
-            root,
-        } = self.check_handoff(caller_id, hand_off, &trees)?;
+        let HandoffAdmission { caller, mode, root } = self.check_handoff(caller_id, hand_off, &trees)?;
         if self.missing_spend_prices() {
             return refuse(
                 OrchCode::UnpricedModel,
@@ -226,7 +224,7 @@ impl Workbench {
                     .filter(|model| !model.is_empty())
                     .or_else(|| c.model.clone().filter(|_| same_agent)),
                 permission_mode: mode,
-                effort: self.effort_under_all(hand_off.agent, hand_off.effort.or(c.effort), &chain),
+                effort: super::child_effort(hand_off.agent, hand_off.effort, c),
                 fast: false,
                 // The old session's account only for the same agent: a Claude account is no Codex login.
                 account: c.account.clone().filter(|_| same_agent),
@@ -280,6 +278,14 @@ impl Workbench {
         };
         let id = record.summary.id.clone();
         let identity = self.inherited_sync_identity(&caller);
+        let account_lock = if same_agent && self.reader().account_is_pinned(&c.id)? {
+            c.account
+                .as_deref()
+                .map(|id| self.hold_start_account(c.agent, id))
+                .transpose()?
+        } else {
+            None
+        };
         let children = self.store().replace_for_handoff(&caller, &record, identity.as_ref())?;
         let key = if root == caller_id {
             let counters = trees.remove(&root).unwrap_or_default();
@@ -289,7 +295,12 @@ impl Workbench {
             root
         };
         trees.entry(key).or_default().starts += 1;
-        Ok((record, caller, children))
+        Ok(StartedHandoff {
+            record,
+            caller,
+            children,
+            account_lock,
+        })
     }
 
     // Let the current tool return and the agent finish its turn. Reap the owner before reusing its checkout,

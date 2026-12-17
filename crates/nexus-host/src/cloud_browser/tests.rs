@@ -265,6 +265,44 @@ async fn the_agents_calls_drive_the_machines_browser_and_the_app_hears_its_tabs(
 }
 
 #[tokio::test]
+async fn a_full_browser_closes_its_oldest_tab_for_a_new_one() {
+    let (browsers, calls, _hub, dir) = browsers().await;
+    let url = json!({"url": "https://docs.example.com/"});
+    tool(&browsers, "t1", "browser_open", url.clone()).await;
+    for _ in 1..super::machine::MAX_TABS {
+        let new = tool(&browsers, "t1", "browser_new_tab", url.clone()).await;
+        assert_eq!(new["isError"], false, "{new}");
+    }
+    assert!(
+        !calls
+            .lock()
+            .expect("calls")
+            .iter()
+            .any(|call| call == "Target.closeTarget")
+    );
+    let new = tool(&browsers, "t1", "browser_new_tab", url.clone()).await;
+    assert_eq!(new["isError"], false, "a full browser still opens a tab: {new}");
+    let listed = text(&tool(&browsers, "t1", "browser_tabs", json!({})).await);
+    let ids: Vec<&str> = listed["tabs"]
+        .as_array()
+        .expect("tabs")
+        .iter()
+        .filter_map(|tab| tab["tab"].as_str())
+        .collect();
+    assert_eq!(ids.len(), super::machine::MAX_TABS);
+    assert!(!ids.contains(&"t1"), "the oldest tab closed");
+    assert_eq!(listed["active"], text(&new)["tab"], "the new tab is active");
+    assert!(
+        calls
+            .lock()
+            .expect("calls")
+            .iter()
+            .any(|call| call == "Target.closeTarget")
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
 async fn a_secret_field_or_a_purchase_is_refused_on_the_machine() {
     let (browsers, calls, _hub, dir) = browsers().await;
     tool(
@@ -342,6 +380,44 @@ async fn at_most_three_browsers_run_and_the_one_idle_longest_closes() {
     assert!(lock(&browsers.slots).values().all(|slot| lock(&slot.machine).is_none()));
     let listed = text(&tool(&browsers, "a", "browser_tabs", json!({})).await);
     assert_eq!(listed["tabs"].as_array().map(Vec::len), Some(1));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_fourth_browser_waits_for_a_busy_one_to_become_idle() {
+    let (browsers, _calls, _hub, dir) = browsers().await;
+    let mut acting = Vec::new();
+    for thread in ["a", "b", "c"] {
+        tool(&browsers, thread, "browser_tabs", json!({})).await;
+        acting.push(browsers.slot(thread));
+    }
+    let mut held = Vec::new();
+    for slot in &acting {
+        held.push(slot.acting.lock().await);
+    }
+    // Every browser acts: a call of another session is refused only after the wait.
+    tokio::time::pause();
+    let refused = tool(&browsers, "d", "browser_tabs", json!({})).await;
+    tokio::time::resume();
+    assert_eq!(refused["isError"], true, "{refused}");
+    // One action ends while two other sessions wait: each gets a browser in turn, and no more than the most run.
+    let end = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        held.clear();
+    };
+    let (d, e, ()) = tokio::join!(
+        tool(&browsers, "d", "browser_tabs", json!({})),
+        tool(&browsers, "e", "browser_tabs", json!({})),
+        end
+    );
+    for result in [&d, &e] {
+        assert_eq!(result["isError"], false, "{result}");
+    }
+    let running = lock(&browsers.slots)
+        .values()
+        .filter(|slot| lock(&slot.machine).is_some())
+        .count();
+    assert_eq!(running, MAX_BROWSERS);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -448,4 +524,24 @@ fn popups_join_the_tabs_and_closed_pages_leave() {
         tabs,
         vec![("t2".to_string(), "https://a.example/".to_string(), String::new(), true)]
     );
+}
+
+#[tokio::test]
+async fn parallel_calls_on_one_session_wait_their_turn_instead_of_failing() {
+    let (browsers, _calls, _hub, dir) = browsers().await;
+    // The first call holds the session while it starts the browser; the others arrive meanwhile.
+    let (opened, tabs, read) = tokio::join!(
+        tool(
+            &browsers,
+            "t1",
+            "browser_open",
+            json!({"url": "https://shop.example.com/"})
+        ),
+        tool(&browsers, "t1", "browser_tabs", json!({})),
+        tool(&browsers, "t1", "browser_read", json!({})),
+    );
+    for result in [&opened, &tabs, &read] {
+        assert_eq!(result["isError"], false, "{result}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }

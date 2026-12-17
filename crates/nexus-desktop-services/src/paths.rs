@@ -294,6 +294,21 @@ pub fn save_app_gateway_url(url: &str) {
     });
 }
 
+/// When this app last finished a person's sign-in to `url`, in Unix ms by this computer's clock: "Enable Remote control
+/// on this computer?" asks for a recent one. None before the first sign-in this app recorded, or for another Gateway.
+pub fn signed_in_at(url: &str) -> Option<i64> {
+    let stored = stored_setting("lastSignIn")?;
+    (stored.get("url")?.as_str()? == url)
+        .then(|| stored.get("at")?.as_i64())
+        .flatten()
+}
+
+pub fn set_signed_in_at(url: &str, at: i64) {
+    update_app_settings(|stored| {
+        stored.insert("lastSignIn".into(), serde_json::json!({"url": url, "at": at}));
+    });
+}
+
 /// A Gateway chosen from Local keeps its saved credential parked across app launches.
 pub fn gateway_restore_suppressed(url: &str) -> bool {
     stored_setting("signedOutGateway")
@@ -325,6 +340,21 @@ pub fn setup_line() -> nexus_desktop_core::setup_line::State {
 pub fn save_setup_line(state: nexus_desktop_core::setup_line::State) {
     update_app_settings(|stored| {
         stored.insert("setupLine".into(), serde_json::to_value(state).unwrap_or(Value::Null));
+    });
+}
+
+/// How long the person's last cloud starts took, in seconds, oldest first (`cloud/start_steps.rs`).
+pub fn cloud_start_times() -> Vec<u64> {
+    app_settings_file()
+        .and_then(|file| std::fs::read_to_string(file).ok())
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|settings| serde_json::from_value(settings.get("cloudStartTimes")?.clone()).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_cloud_start_times(times: &[u64]) {
+    update_app_settings(|stored| {
+        stored.insert("cloudStartTimes".into(), times.into());
     });
 }
 
@@ -402,6 +432,26 @@ pub fn save_sidebar_open(open: bool) {
     }
     update_app_settings(|stored| {
         stored.insert("sidebarOpen".into(), Value::from(open));
+    });
+}
+
+/// What the sidebar's usage card shows, as the person last picked it (`sidebarUsageCard`: `nexus` or `plans`); None
+/// when never picked. Kept as `sidebar_folds` is in a test.
+pub fn sidebar_usage_card() -> Option<String> {
+    #[cfg(any(test, feature = "test-support"))]
+    if !app_settings_isolated() {
+        return None;
+    }
+    stored_setting("sidebarUsageCard").and_then(|view| view.as_str().map(String::from))
+}
+
+pub fn save_sidebar_usage_card(view: &str) {
+    #[cfg(any(test, feature = "test-support"))]
+    if !app_settings_isolated() {
+        return;
+    }
+    update_app_settings(|stored| {
+        stored.insert("sidebarUsageCard".into(), Value::from(view));
     });
 }
 
@@ -810,6 +860,54 @@ thread_local! {
 
 /// `minimal_composer`'s value in memory, in `AGENT_LOGOS`'s states.
 static MINIMAL_COMPOSER: AtomicU8 = AtomicU8::new(LOGOS_UNREAD);
+
+/// Settings › Appearance's "Pin the prompt while scrolling" (`pinPrompt`): scrolled up in a session, the prompt the
+/// visible part answers stays at the top of the transcript (`code_scrollback.rs`). Off by default; on keeps `true`.
+/// The transcript reads it while it draws, so the value is kept in memory, as `agent_logos`'s.
+pub fn pin_prompt() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(on) = PIN_PROMPT_HERE.with(std::cell::Cell::get) {
+        return on;
+    }
+    match PIN_PROMPT.load(Ordering::Relaxed) {
+        LOGOS_ON => true,
+        LOGOS_OFF => false,
+        _ => {
+            let on = stored_setting("pinPrompt")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            PIN_PROMPT.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+pub fn save_pin_prompt(on: bool) -> Result<(), String> {
+    try_update_app_settings(|stored| {
+        if on {
+            stored.insert("pinPrompt".into(), Value::Bool(true));
+        } else {
+            stored.remove("pinPrompt");
+        }
+    })?;
+    PIN_PROMPT.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Tests turn the pin on or off in memory only, for their own thread, as `set_minimal_composer_in_memory` does.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_pin_prompt_in_memory(on: bool) {
+    PIN_PROMPT_HERE.with(|here| here.set(Some(on)));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// The pin a test picked on this thread (`set_pin_prompt_in_memory`).
+    static PIN_PROMPT_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `pin_prompt`'s value in memory, in `AGENT_LOGOS`'s states.
+static PIN_PROMPT: AtomicU8 = AtomicU8::new(LOGOS_UNREAD);
 
 /// Where the clones of each machine go: `cloneParent.<machine>`, `""` for this computer. The Nexus app keeps the
 /// same map in its window's local storage (`clone.ts`, `nexus.wb.cloneParent`), which no other process reads.

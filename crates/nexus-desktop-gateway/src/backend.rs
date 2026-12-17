@@ -42,6 +42,9 @@ impl ExecutionAuthority {
     pub fn current(&self) -> bool {
         self.epoch.load(std::sync::atomic::Ordering::SeqCst) == self.expected
     }
+    pub(crate) fn same_read(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.epoch, &other.epoch) && self.expected == other.expected
+    }
     pub fn matches(&self, epoch: &std::sync::Arc<std::sync::atomic::AtomicU64>) -> bool {
         std::sync::Arc::ptr_eq(&self.epoch, epoch) && self.current()
     }
@@ -371,6 +374,8 @@ pub trait Backend: Send + Sync {
     fn load_month_report(&self);
     /// `MonthReportSaved`: the switch, after the change.
     fn set_month_report(&self, on: bool);
+    /// `ColourTheme`: the colour theme on the person's account. A backend without one sends nothing.
+    fn load_colour_theme(&self) {}
     /// `Tokens`.
     fn list_tokens(&self);
     /// `TokenCreated`, then `Tokens`.
@@ -612,6 +617,9 @@ impl Backend for Gateway {
     }
     fn set_month_report(&self, on: bool) {
         Gateway::set_month_report(self, on)
+    }
+    fn load_colour_theme(&self) {
+        Gateway::load_colour_theme(self)
     }
     fn list_tokens(&self) {
         Gateway::list_tokens(self)

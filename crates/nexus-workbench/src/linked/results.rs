@@ -9,6 +9,9 @@
 //! Each batch that goes out is also a `result` note in the parent's inbox ([`notes`]): delivered when it goes, read when
 //! the parent read it, cancelled when its way is cut.
 
+mod setup;
+use setup::PendingResult;
+
 mod notes;
 #[cfg(test)]
 mod owed_tests;
@@ -17,7 +20,8 @@ mod read;
 pub(crate) mod stalls;
 mod watch_results;
 
-pub use read::{MAX_RESULT_PAGE_BYTES, SessionResultPage};
+pub use read::{MAX_PAGE_JSON, MAX_RESULT_PAGE_BYTES, ResultTurnEnd, SessionResultPage};
+pub(crate) use read::{preview_prefix, report_head};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, MutexGuard, Weak};
@@ -33,6 +37,7 @@ use crate::driver::Say;
 use crate::event::{
     InboxRelation, Sender, SessionAgent, StoredEvent, ThreadStatus, ThreadSummary, TurnStatus, WbEvent,
 };
+use crate::session_results::ResultAvailability;
 use crate::store::ThreadRecord;
 use crate::{Emit, Live, Sending, StartTurn, UpdateActivity, Workbench, short_id};
 
@@ -43,7 +48,6 @@ pub const RESULTS_HEADER: &str =
 pub(crate) const FORGED: &str = "A prompt or message can't start with the line that opens a batch of results.";
 /// The most a result's last message takes in its frame, escaped; then it is cut with [`CUT_MARK`].
 pub const MAX_MESSAGE: usize = 8 * 1024;
-pub(crate) const REPORT_ESCAPE_NOTE: &str = "Escaping uses 5 bytes for &, 4 for < or >, and 6 for \".";
 /// The most a wait's answer, or a batch of results in a message, holds: under the 64 KiB a tool's output is logged at.
 pub const MAX_ANSWER: usize = 48 * 1024;
 /// Room an answer keeps for its receipts and its running and blocked lines.
@@ -120,6 +124,8 @@ pub struct SessionResult {
     pub status: ResultStatus,
     /// Its agent's last answer in that turn (or why it failed), cut so it takes at most [`MAX_MESSAGE`] framed.
     pub last_message: String,
+    #[serde(default, skip_serializing_if = "ResultAvailability::is_unknown")]
+    pub availability: ResultAvailability,
     pub cost_usd: f64,
     /// Its worktree's branch. None: no worktree (a start that failed before it was made, a cloud child).
     #[serde(default)]
@@ -178,6 +184,9 @@ impl SessionResult {
         }
         if let Some(tests) = &self.tests {
             attribute("tests", tests);
+        }
+        if let Some(availability) = self.availability.attribute() {
+            attribute("availability", availability);
         }
         if self.report_id().is_some() {
             attributes.push_str(" report=\"true\"");
@@ -277,7 +286,7 @@ pub struct Running {
 pub enum BlockReason {
     /// The person stopped or interrupted it, or one of its ancestors.
     Halted,
-    /// Its tree reached its limit on automatic turns, empty waits or spend: a person message to the root goes on.
+    /// Its tree is paused by the loop guard ([`crate::Limits::loop_guard`]): a person message to the root goes on.
     Paused,
     /// It waits for the person to answer an approval.
     Approval,
@@ -434,6 +443,7 @@ struct Slot {
     covered: Vec<String>,
     open: bool,
     results: Vec<SessionResult>,
+    setup_authority: Option<crate::app_actions::setup_rights::Authority>,
     /// What its results take, framed.
     used: usize,
     notify: Arc<Notify>,
@@ -497,16 +507,19 @@ impl Links {
         mut running: Vec<Running>,
         mut blocked: Vec<Blocked>,
         timed_out: bool,
-    ) -> WaitAnswer {
+    ) -> (WaitAnswer, Option<crate::app_actions::setup_rights::Authority>) {
         let Some(slot) = self.slots.get_mut(parent_id).filter(|slot| slot.id == id) else {
-            return WaitAnswer {
-                receipt: format!("r_{id}"),
-                results: Vec::new(),
-                running: Vec::new(),
-                blocked: Vec::new(),
-                timed_out: false,
-                superseded: true,
-            };
+            return (
+                WaitAnswer {
+                    receipt: format!("r_{id}"),
+                    results: Vec::new(),
+                    running: Vec::new(),
+                    blocked: Vec::new(),
+                    timed_out: false,
+                    superseded: true,
+                },
+                None,
+            );
         };
         slot.open = false;
         let results = slot.results.clone();
@@ -515,14 +528,17 @@ impl Links {
         running.retain(|running| !answered(&running.session_id));
         blocked.retain(|blocked| !answered(&blocked.session_id));
         self.blocked.insert(parent_id.into(), blocked_set(&blocked));
-        WaitAnswer {
-            receipt,
-            results,
-            running,
-            blocked,
-            timed_out,
-            superseded: false,
-        }
+        (
+            WaitAnswer {
+                receipt,
+                results,
+                running,
+                blocked,
+                timed_out,
+                superseded: false,
+            },
+            slot.setup_authority.clone(),
+        )
     }
 }
 
@@ -538,7 +554,7 @@ fn blocked_set(blocked: &[Blocked]) -> Vec<(String, BlockReason)> {
 
 /// Where an open wait stands.
 enum Check {
-    Due(WaitAnswer),
+    Due((WaitAnswer, Option<crate::app_actions::setup_rights::Authority>)),
     /// A covered child finished since the wait last offered: offer again now.
     Offer,
     Wait,
@@ -638,14 +654,25 @@ pub(super) fn fits_result_message(text: &str) -> bool {
 
 /// `text`, cut with [`CUT_MARK`] so it takes at most [`MAX_MESSAGE`] escaped.
 pub fn cut_message(text: &str) -> String {
-    cut_preview(text, CUT_MARK).unwrap_or_else(|| text.to_owned())
+    unpageable_preview(text).0
+}
+
+pub(super) fn unpageable_preview(text: &str) -> (String, ResultAvailability) {
+    match cut_preview(text, CUT_MARK) {
+        Some(preview) => (preview, ResultAvailability::Truncated),
+        None => (text.to_owned(), ResultAvailability::Complete),
+    }
 }
 
 fn cut_preview(text: &str, marker: &str) -> Option<String> {
     if fits_result_message(text) {
         return None;
     }
-    let room = MAX_MESSAGE - marker.len();
+    Some(format!("{}{marker}", fit_prefix(text, MAX_MESSAGE - marker.len())))
+}
+
+/// The longest start of `text` that takes at most `room` bytes escaped.
+fn fit_prefix(text: &str, room: usize) -> &str {
     let mut used = 0;
     let mut end = 0;
     for (at, ch) in text.char_indices() {
@@ -655,7 +682,7 @@ fn cut_preview(text: &str, marker: &str) -> Option<String> {
         }
         end = at + ch.len_utf8();
     }
-    Some(format!("{}{marker}", &text[..end]))
+    &text[..end]
 }
 
 /// The answers of the held turns, `earlier` newest first, then `last`, oldest first and one blank line apart. The
@@ -684,11 +711,11 @@ fn fits_batch(used: usize, size: usize) -> bool {
 }
 
 /// The first of `results`, in order, that fit [`MAX_ANSWER`] with its room kept, after `used` bytes; at least one.
-fn fitting(results: Vec<SessionResult>, used: usize) -> Vec<SessionResult> {
+fn fitting<T>(results: Vec<T>, used: usize, view: impl Fn(&T) -> &SessionResult) -> Vec<T> {
     let mut used = used;
     let mut taken = Vec::new();
     for result in results {
-        let size = result.frame().len() + 1;
+        let size = view(&result).frame().len() + 1;
         if !taken.is_empty() && !fits_batch(used, size) {
             break;
         }
@@ -896,6 +923,7 @@ struct ResultTurn {
     root: String,
     pauses: bool,
     taken: Vec<SessionResult>,
+    setup_authority: Option<crate::app_actions::setup_rights::Authority>,
     row: i64,
     begun: bool,
 }
@@ -983,7 +1011,11 @@ impl Workbench {
     }
 
     fn turn_end_through(&self, thread_id: &str, through: i64) -> crate::Result<Option<End>> {
-        let ends = self.reader().turn_ends_through(thread_id, through)?;
+        Self::turn_end_in(self.reader(), thread_id, through)
+    }
+
+    fn turn_end_in(reader: &crate::store::Reader, thread_id: &str, through: i64) -> crate::Result<Option<End>> {
+        let ends = reader.turn_ends_through(thread_id, through)?;
         let mut ends = ends.into_iter().filter_map(|stored| match stored.event {
             WbEvent::TurnEnd {
                 turn_id, status, error, ..
@@ -1014,6 +1046,7 @@ impl Workbench {
                 }
             })
         };
+        let app_approval = !self.app_action_requests(id).is_empty();
         let mut snap = snapshot();
         // Only an idle session with nothing else holding it can be held for a notice.
         let mut watching = None;
@@ -1030,7 +1063,12 @@ impl Workbench {
             None => (false, true, false, false),
             Some(snap) => {
                 let held = snap.held || watching.is_some();
-                (true, snap.idle && !held, snap.idle && held, snap.approval)
+                (
+                    true,
+                    snap.idle && !held && !app_approval,
+                    snap.idle && held,
+                    snap.approval || app_approval,
+                )
             }
         };
         let starting = !live && record.summary.status == ThreadStatus::Starting;
@@ -1105,7 +1143,7 @@ impl Workbench {
                     || self.watch_reply_owed(record, end)?)))
     }
 
-    fn pending_of(&self, view: &View) -> crate::Result<Vec<SessionResult>> {
+    fn pending_of(&self, view: &View) -> crate::Result<Vec<PendingResult>> {
         let summary = &view.record.summary;
         let mut pending = Vec::new();
         // A turn's result goes once what its branch changed is measured, and the reports queued after it wait with it.
@@ -1114,36 +1152,63 @@ impl Workbench {
         }
         if let Some(end) = &view.reply_end {
             let result = self.result_of(view, end, summary.parent_thread_id.as_deref())?;
-            pending.push((result.seq, result));
+            pending.push((result.result.seq, result));
         }
         if view.report_pending {
-            for report in self.reader().linked_reports(&summary.id)? {
+            let reports = self.reader().linked_reports(&summary.id)?;
+            // A long report's queue keeps its start; its preview offers the rest as the parent can read it.
+            let access = match (reports.iter().any(|report| report.long), &summary.parent_thread_id) {
+                (true, Some(parent)) => self
+                    .reader()
+                    .thread(parent)?
+                    .map(|parent| self.result_page_access(&parent.summary)),
+                _ => None,
+            }
+            .unwrap_or(crate::orchestra::ResultPageAccess::Unavailable);
+            for report in reports {
+                // Desktop pages turn ends only, so a long report's preview reads as cut there.
+                let (tests, last_message, availability) = if report.long {
+                    let whole = match &summary.parent_thread_id {
+                        Some(parent) => self.reader().linked_report_text(&summary.id, report.id, parent)?,
+                        None => None,
+                    };
+                    let preview = read::report_preview(whole.as_deref().unwrap_or(&report.text), access);
+                    (report.tests, preview, ResultAvailability::Truncated)
+                } else {
+                    (tests_line(&report.text), report.text, ResultAvailability::Complete)
+                };
                 let (branch, base, changes) = worktree_fields(summary);
                 pending.push((
                     report.after_seq,
-                    SessionResult {
-                        session_id: summary.id.clone(),
-                        title: summary.title.clone(),
-                        agent: summary.agent,
-                        // Sent while a watched command or a sub-agent holds it: the parent knows more is to come.
-                        status: if view.background {
-                            ResultStatus::Waiting
-                        } else {
-                            ResultStatus::Completed
+                    PendingResult {
+                        setup_authority: self
+                            .setup_provenance()
+                            .authority(&crate::app_actions::setup_rights::Evidence::Report(report.id)),
+                        result: SessionResult {
+                            session_id: summary.id.clone(),
+                            title: summary.title.clone(),
+                            agent: summary.agent,
+                            // Sent while a watched command or a sub-agent holds it: the parent knows more is to come.
+                            status: if view.background {
+                                ResultStatus::Waiting
+                            } else {
+                                ResultStatus::Completed
+                            },
+                            tests,
+                            last_message,
+                            availability,
+                            cost_usd: summary.cost_usd,
+                            branch,
+                            base,
+                            changes,
+                            seq: -report.id,
                         },
-                        tests: tests_line(&report.text),
-                        last_message: report.text,
-                        cost_usd: summary.cost_usd,
-                        branch,
-                        base,
-                        changes,
-                        seq: -report.id,
                     },
                 ));
             }
         }
         // A report follows the events already in the log when it was queued.
-        pending.sort_by_key(|(after, result)| (*after, -result.seq));
+        pending.sort_by_key(|(after, result)| (*after, -result.result.seq));
         Ok(pending.into_iter().map(|(_, result)| result).collect())
     }
 
@@ -1177,12 +1242,12 @@ impl Workbench {
         view.end
             .as_ref()
             .filter(|_| view.finished)
-            .map(|end| self.result_of(&view, end, None))
+            .map(|end| self.result_of(&view, end, None).map(|pending| pending.result))
             .transpose()
     }
 
     /// The result a finished child's last turn left.
-    fn result_of(&self, view: &View, end: &End, parent_id: Option<&str>) -> crate::Result<SessionResult> {
+    fn result_of(&self, view: &View, end: &End, parent_id: Option<&str>) -> crate::Result<PendingResult> {
         let summary = &view.record.summary;
         let status = ResultStatus::of(end.status);
         let text = turn_result_text(end.status, end.error.as_deref(), || {
@@ -1207,36 +1272,47 @@ impl Workbench {
         };
         // Its final message's own Tests line, whole even when the joined text is cut.
         let tests = tests_line(&text);
-        let text = self.with_held_turns(&view.record, end, text)?;
+        let (text, setup_authority) = self.with_held_turns(&view.record, end, text)?;
         // A turn a watched command held, and nothing woke again: the parent is told it stalled, and why.
         let (status, text) = match self.stall_of(view, end) {
             Some(why) => (ResultStatus::Stalled, format!("{why}\n\nIts last message:\n{text}")),
             None => (status, text),
         };
         let (branch, base, changes) = worktree_fields(summary);
-        Ok(SessionResult {
-            session_id: summary.id.clone(),
-            title: summary.title.clone(),
-            agent: summary.agent,
-            status,
-            last_message: self.result_preview(&view.record, parent_id, end, status, text)?,
-            cost_usd: summary.cost_usd,
-            branch,
-            base,
-            changes,
-            tests,
-            seq: end.seq,
+        let (last_message, availability) = self.result_preview(&view.record, parent_id, end, status, text)?;
+        Ok(PendingResult {
+            setup_authority,
+            result: SessionResult {
+                session_id: summary.id.clone(),
+                title: summary.title.clone(),
+                agent: summary.agent,
+                status,
+                last_message,
+                availability,
+                cost_usd: summary.cost_usd,
+                branch,
+                base,
+                changes,
+                tests,
+                seq: end.seq,
+            },
         })
     }
 
-    /// Join the answers held since the last receipt, back to the turn that took the parent's message.
-    fn with_held_turns(&self, record: &ThreadRecord, end: &End, last: String) -> crate::Result<String> {
+    /// Join answers held since the last receipt and capture their authority with the text.
+    fn with_held_turns(
+        &self,
+        record: &ThreadRecord,
+        end: &End,
+        last: String,
+    ) -> crate::Result<(String, Option<crate::app_actions::setup_rights::Authority>)> {
         let Some(parent) = &record.summary.parent_thread_id else {
-            return Ok(last);
+            return Ok((last, None));
         };
         let reader = self.reader();
         let id = &record.summary.id;
         let mut earlier = Vec::new();
+        let mut parts = vec![end.clone()];
         let mut turn = end.clone();
         while turn.after > record.delivered_seq && !reader.has_parent_message(id, parent, turn.after, turn.seq)? {
             let Some(previous) = self.turn_end_through(id, turn.after)? else {
@@ -1245,9 +1321,10 @@ impl Workbench {
             if let Some(text) = reader.last_text(id, previous.after, previous.seq)? {
                 earlier.push(text);
             }
+            parts.push(previous.clone());
             turn = previous;
         }
-        Ok(join_held(earlier, last))
+        Ok((join_held(earlier, last), self.held_setup_authority(id, parts)))
     }
 
     /// The id of the root of the session's tree.
@@ -1397,7 +1474,11 @@ impl Workbench {
                 let mut taken = false;
                 let way = Way::Wait(slot.receipt.clone());
                 let mut full_children = HashSet::new();
-                for result in ready {
+                for PendingResult {
+                    result,
+                    setup_authority,
+                } in ready
+                {
                     let key = result.key();
                     if !slot.covered.contains(&result.session_id)
                         || full_children.contains(&result.session_id)
@@ -1424,6 +1505,14 @@ impl Workbench {
                         },
                     );
                     slot.used += size;
+                    if slot.results.is_empty() {
+                        slot.setup_authority = setup_authority;
+                    } else {
+                        crate::app_actions::setup_rights::Authority::restrict(
+                            &mut slot.setup_authority,
+                            setup_authority.as_ref(),
+                        );
+                    }
                     slot.results.push(result);
                     taken = true;
                 }
@@ -1437,7 +1526,7 @@ impl Workbench {
     }
 
     /// Sends a result batch as one automatic turn. An armed parent resumes with the batch.
-    fn deliver(&self, parent: &ThreadRecord, results: Vec<SessionResult>) -> crate::Result<()> {
+    fn deliver(&self, parent: &ThreadRecord, results: Vec<PendingResult>) -> crate::Result<()> {
         let id = &parent.summary.id;
         let live = self.live(id);
         if parent.summary.archived || parent.halt.is_some() || !self.in_scope(&parent.scope) {
@@ -1449,7 +1538,8 @@ impl Workbench {
             }
             if let Some(mut batch) = self.reserve_result_turn(parent, results)? {
                 let say = batch.log()?;
-                batch.begun = match self.begin_idle_turn(id, &live, say, batch.row) {
+                let turn = crate::StartTurn::LINKED.with_setup(batch.setup_authority.take());
+                batch.begun = match self.begin_idle_turn(id, &live, say, batch.row, &turn) {
                     Err(error) if super::halts::is_refusal(&error) => false,
                     begun => begun?,
                 };
@@ -1475,7 +1565,7 @@ impl Workbench {
         let gate = self.creation_gate(&super::halts::message_gate(id));
         let _serial = gate.lock().await;
         let _activity = UpdateActivity::begin(self)?;
-        let _sending = Sending::hold(self, id, false)?;
+        let _sending = Sending::hold(self, id, false).await;
         let parent = self.record(id)?;
         if self.is_live(id) || !self.can_resume_results(&parent)? {
             return Ok(());
@@ -1486,13 +1576,9 @@ impl Workbench {
             ready.extend(self.pending_of(&view)?);
         }
         if let Some(mut batch) = self.reserve_result_turn(&parent, ready)? {
-            let mut say = batch.log()?;
-            if let (Some(seed), Say::User { text, .. }) = (&parent.seed, &mut say)
-                && !parent.native_started
-            {
-                *text = format!("{seed}{text}");
-            }
-            batch.begun = self.start(parent, say, batch.row, StartTurn::IdleResult, None).await?;
+            let say = batch.log()?;
+            let turn = StartTurn::IDLE_RESULT.with_setup(batch.setup_authority.take());
+            batch.begun = self.start(parent, say, batch.row, turn, 0, None).await?;
         }
         Ok(())
     }
@@ -1500,7 +1586,7 @@ impl Workbench {
     fn reserve_result_turn(
         &self,
         parent: &ThreadRecord,
-        results: Vec<SessionResult>,
+        results: Vec<PendingResult>,
     ) -> crate::Result<Option<ResultTurn>> {
         let id = &parent.summary.id;
         let root = self.root_of(parent)?;
@@ -1519,10 +1605,11 @@ impl Workbench {
             root,
             pauses,
             taken: Vec::new(),
+            setup_authority: None,
             row: 0,
             begun: false,
         };
-        turn.taken = {
+        (turn.taken, turn.setup_authority) = {
             let mut links = self.links();
             if links.slots.get(id).is_some_and(|slot| slot.open) {
                 return Ok(None);
@@ -1569,17 +1656,23 @@ impl Workbench {
         &self,
         links: &mut Links,
         parent_id: &str,
-        results: Vec<SessionResult>,
-    ) -> crate::Result<Vec<SessionResult>> {
+        results: Vec<PendingResult>,
+    ) -> crate::Result<(Vec<SessionResult>, Option<crate::app_actions::setup_rights::Authority>)> {
         let mut free = Vec::new();
         for result in results {
-            if !links.carried.keys().any(|(child, _)| child == &result.session_id)
-                && self.available(&result, parent_id)?
+            if !links
+                .carried
+                .keys()
+                .any(|(child, _)| child == &result.result.session_id)
+                && self.available(&result.result, parent_id)?
             {
                 free.push(result);
             }
         }
-        let taken = fitting(free, RESULTS_HEADER.len());
+        let taken = fitting(free, RESULTS_HEADER.len(), |result| &result.result);
+        let authority =
+            crate::app_actions::setup_rights::shared(taken.iter().map(|result| result.setup_authority.clone()));
+        let taken: Vec<_> = taken.into_iter().map(|pending| pending.result).collect();
         for result in &taken {
             links.carried.insert(
                 result.key(),
@@ -1590,7 +1683,7 @@ impl Workbench {
                 },
             );
         }
-        Ok(taken)
+        Ok((taken, authority))
     }
 
     /// Waits (each up to `CHECKPOINT_WAIT`) until what the session's children's branches changed is measured, so their
@@ -1612,7 +1705,7 @@ impl Workbench {
         for view in self.unread_children(id)? {
             ready.extend(self.pending_of(&view)?);
         }
-        let taken = self.reserve_batch(&mut self.links(), id, ready)?;
+        let (taken, _) = self.reserve_batch(&mut self.links(), id, ready)?;
         let Some(first) = taken.first() else {
             return Ok(None);
         };
@@ -2190,7 +2283,9 @@ impl Workbench {
             );
         };
         let run = Arc::downgrade(&run);
+        let waiting_run = run.clone();
         let root = self.root_of(&parent)?;
+        let baseline = self.wait_baseline(&root, parent_id, &covered);
         let (id, notify) = {
             let mut links = self.links();
             links.next += 1;
@@ -2212,6 +2307,7 @@ impl Workbench {
                     covered: covered.clone(),
                     open: true,
                     results: Vec::new(),
+                    setup_authority: None,
                     used: 0,
                     notify: notify.clone(),
                 },
@@ -2228,7 +2324,7 @@ impl Workbench {
         };
         self.emit_summary(parent_id);
         let deadline = tokio::time::Instant::now() + wait.timeout;
-        let answer = loop {
+        let (answer, setup_authority) = loop {
             self.offer_results(parent_id);
             match self.check_wait(parent_id, &root, id, &covered, wait.mode, deadline)? {
                 Check::Due(answer) => break answer,
@@ -2245,17 +2341,26 @@ impl Workbench {
             }
         };
         guard.armed = false;
+        if !answer.results.is_empty()
+            && let Some(run) = waiting_run.upgrade()
+            && let Some(turn) = run.state().turns.front_mut()
+        {
+            turn.restrict_setup(setup_authority.as_ref());
+        }
         let mut paused = false;
-        if !answer.superseded && answer.results.is_empty() {
+        if !answer.superseded {
+            let marks = self.wait_marks(&baseline);
             let mut trees = self.trees();
-            let before = self.paused_in(&trees, &root);
-            *trees
-                .entry(root.clone())
-                .or_default()
-                .idle_waits
-                .entry(parent_id.into())
-                .or_default() += 1;
-            paused = !before && self.paused_in(&trees, &root);
+            // A pause holds until the person writes: a later event does not lift it.
+            if !self.paused_in(&trees, &root) {
+                trees.entry(root.clone()).or_default().count_wait(
+                    parent_id,
+                    &baseline,
+                    marks,
+                    !answer.results.is_empty(),
+                );
+                paused = self.paused_in(&trees, &root);
+            }
             if paused {
                 self.clear_tree_result_resumes(&root);
             }
@@ -2314,7 +2419,7 @@ impl Workbench {
                         blocked.push(block(BlockReason::Halted));
                     } else if paused {
                         blocked.push(block(BlockReason::Paused));
-                    } else if fits_batch(used, result.frame().len() + 1) {
+                    } else if fits_batch(used, result.result.frame().len() + 1) {
                         // It finished since the wait last offered: the next pass carries it.
                         unoffered = true;
                     } else {
@@ -2365,7 +2470,7 @@ impl Workbench {
                 return Ok(Check::Wait);
             }
         }
-        let answer = self.links().answer(parent_id, id, running, blocked, timed_out);
+        let (answer, setup_authority) = self.links().answer(parent_id, id, running, blocked, timed_out);
         if let Some(first) = answer.results.first()
             && !answer.superseded
         {
@@ -2376,7 +2481,7 @@ impl Workbench {
                 &batch_text(&answer.results),
             );
         }
-        Ok(Check::Due(answer))
+        Ok(Check::Due((answer, setup_authority)))
     }
 
     /// Sends a direct child a message from its parent (`message_session`), through its inbox (`linked::inbox`): an
@@ -2389,7 +2494,7 @@ impl Workbench {
     /// active children at the limit when waking an idle child (`children_limit`); archived child at work, empty or
     /// overlong text, or forged header (`bad_input`); a full inbox (`inbox_full`).
     pub async fn message_child(&self, parent_id: &str, child_id: &str, text: &str) -> Result<SentMessage, OrchError> {
-        self.message_child_keyed(parent_id, child_id, text, None, super::MessageTiming::Normal)
+        self.message_child_keyed(parent_id, child_id, text, None, super::MessageTiming::Normal, None)
             .await
     }
 
@@ -2402,6 +2507,7 @@ impl Workbench {
         text: &str,
         key: Option<&str>,
         timing: super::MessageTiming,
+        origin: Option<&crate::app_actions::setup_rights::Origin>,
     ) -> Result<SentMessage, OrchError> {
         let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
             return refuse(
@@ -2542,6 +2648,7 @@ impl Workbench {
             return Err(error.into());
         }
         let interrupt = interrupt.filter(|_| super::child_interrupt::next_turn(timing, &delivery));
+        let setup_authority = origin.and_then(|origin| origin.current_authority(self, parent_id));
         let id = match self.inbox_accept(
             &parent.summary.id,
             &parent.summary.title,
@@ -2552,6 +2659,7 @@ impl Workbench {
                 counted: true,
                 key,
                 next_turn_only: interrupt.is_some(),
+                setup_authority: setup_authority.as_ref(),
             },
         ) {
             Ok(id) => id,
@@ -2700,7 +2808,15 @@ impl Workbench {
 
     /// The session `child_id` if `parent_id` started it, else `not_your_session`.
     pub(super) fn direct_child(&self, parent_id: &str, child_id: &str) -> Result<ThreadRecord, OrchError> {
-        match self.reader().thread(child_id)? {
+        Self::direct_child_in(self.reader(), parent_id, child_id)
+    }
+
+    fn direct_child_in(
+        reader: &crate::store::Reader,
+        parent_id: &str,
+        child_id: &str,
+    ) -> Result<ThreadRecord, OrchError> {
+        match reader.thread(child_id)? {
             Some(child) if child.summary.parent_thread_id.as_deref() == Some(parent_id) => Ok(child),
             _ => refuse(
                 OrchCode::NotYourSession,
@@ -2721,6 +2837,7 @@ mod tests {
             agent: SessionAgent::Codex,
             status: ResultStatus::Completed,
             last_message: message.into(),
+            availability: ResultAvailability::Unknown,
             cost_usd: 0.5,
             branch: None,
             base: None,
@@ -2896,7 +3013,7 @@ mod tests {
     #[test]
     fn a_batch_holds_what_fits_48_kib_and_at_least_one() {
         let big = |n: usize| result(&format!("t_{n}"), &cut_message(&"y".repeat(20_000)));
-        let taken = fitting((0..10).map(big).collect(), RESULTS_HEADER.len());
+        let taken = fitting((0..10).map(big).collect(), RESULTS_HEADER.len(), |result| result);
         assert_eq!(taken.len(), 5);
         let answer = WaitAnswer {
             receipt: "r_1".into(),
@@ -2913,7 +3030,7 @@ mod tests {
             superseded: false,
         };
         assert!(answer.text().len() <= MAX_ANSWER, "{}", answer.text().len());
-        assert_eq!(fitting(vec![big(1)], MAX_ANSWER).len(), 1);
+        assert_eq!(fitting(vec![big(1)], MAX_ANSWER, |result| result).len(), 1);
     }
 
     #[test]
@@ -2959,6 +3076,7 @@ mod tests {
                 covered: vec!["t_a".into(), "t_b".into(), "t_c".into()],
                 open: true,
                 results: vec![result("t_a", "Built.")],
+                setup_authority: None,
                 used: 0,
                 notify: Arc::new(Notify::new()),
             },
@@ -2980,7 +3098,7 @@ mod tests {
         if let Some(slot) = links.slots.get_mut("t_lead") {
             slot.results.push(result("t_b", "Reviewed."));
         }
-        let answer = links.answer("t_lead", 7, running, vec![], false);
+        let (answer, _) = links.answer("t_lead", 7, running, vec![], false);
         assert_eq!(
             answer.results.iter().map(|r| r.session_id.as_str()).collect::<Vec<_>>(),
             ["t_a", "t_b"]
@@ -2996,7 +3114,7 @@ mod tests {
         assert!(!answer.superseded && answer.receipt == "r_7");
         assert!(links.slots.get("t_lead").is_some_and(|slot| !slot.open));
         // A wait whose slot another took answers superseded, with nothing.
-        let gone = links.answer("t_lead", 6, vec![], vec![], true);
+        let (gone, _) = links.answer("t_lead", 6, vec![], vec![], true);
         assert!(gone.superseded && gone.results.is_empty() && !gone.timed_out);
     }
 

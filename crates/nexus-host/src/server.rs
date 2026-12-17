@@ -33,7 +33,7 @@
 //! is (`host_folder`), for the app's "Open in" on this computer. It passes its agents' calls of the app's tools to the
 //! app as `host:app_call` pushes, which the app answers with `host_app_reply` ([`crate::app_relay`]).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io;
 use std::path::PathBuf;
@@ -47,6 +47,7 @@ use nexus_workbench::Emit;
 use nexus_workbench::api::{Answer, Api, Push, Reply, Request};
 pub use nexus_workbench::api::{HostInfo, PROTOCOL};
 use nexus_workbench::event::ThreadStatus;
+use nexus_workbench::machine_awake::Settings;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -87,18 +88,41 @@ fn busy(status: ThreadStatus) -> bool {
 }
 
 /// Whether a session's agent is working right now. A turn that waits for the person's answer (a permission prompt) is
-/// not: for a cloud machine's sleep, that counts as idle.
+/// not: for a cloud machine's sleep, it holds the machine only for the person's answer wait ([`Activity::answering`]).
 fn working(status: ThreadStatus) -> bool {
     matches!(status, ThreadStatus::Starting | ThreadStatus::Running)
 }
 
 /// Whether work outside a turn holds the machine awake: a sub-agent or a command left running, a wake-up the agent set,
-/// or a session waiting on its subsessions. A turn's own hold is left out: [`working`] counts turns, and a turn that
-/// waits for the person's answer is idle.
-fn background_work(holds: &[nexus_workbench::awake::Hold]) -> bool {
-    holds
-        .iter()
-        .any(|hold| hold.activity != nexus_workbench::awake::Activity::Turn)
+/// a session waiting on its subsessions, or the machine's own setup (`setup_running`: the clone and the setup script,
+/// which run with no session open). A turn's own hold is left out: [`working`] counts turns, and a turn that waits for
+/// the person's answer is idle.
+fn background_work(holds: &[nexus_workbench::awake::Hold], setup_running: bool) -> bool {
+    setup_running
+        || holds
+            .iter()
+            .any(|hold| hold.activity != nexus_workbench::awake::Activity::Turn)
+}
+
+/// Everything on a cloud machine that runs outside a working turn, read for one heartbeat. While any of it runs the
+/// machine is busy, whatever its idle time: a command is never cut by idle sleep.
+struct MachineWork {
+    /// What holds the machine ([`nexus_workbench::Workbench::holds`]): commands in the shared terminal, wake-ups,
+    /// sub-agents and waits on subsessions past a turn.
+    holds: Vec<nexus_workbench::awake::Hold>,
+    /// The machine's own setup: the clone and the setup script.
+    setup: bool,
+    /// An agent's background command or sub-agent, while its turn runs too. The holds fold it into the turn, and a turn
+    /// that waits for the person's answer does not keep the machine up by itself.
+    agent_work: bool,
+    /// Something runs in one of the person's own shells: a build, a server, a job in the background.
+    shells: bool,
+}
+
+impl MachineWork {
+    fn any(&self) -> bool {
+        background_work(&self.holds, self.setup) || self.agent_work || self.shells
+    }
 }
 
 fn now_ms() -> i64 {
@@ -134,6 +158,8 @@ struct Activity {
     background: bool,
     /// Unix ms: the last call from a client that was the person using the machine. None until the first one.
     interacted: Option<i64>,
+    /// Sessions that wait for the person's answer, with when they began to wait (unix ms).
+    asking: HashMap<String, i64>,
 }
 
 /// Since when, given the sessions remembered as active and how many are active right now: None while any is.
@@ -158,11 +184,17 @@ impl Activity {
             agent_since: now,
             background: false,
             interacted: None,
+            asking: HashMap::new(),
         }
     }
 
     /// A thread update: its session is busy or it is not, working or not.
     fn seen(&mut self, thread: &str, status: ThreadStatus, now: i64) {
+        if status == ThreadStatus::Approval {
+            self.asking.entry(thread.to_string()).or_insert(now);
+        } else {
+            self.asking.remove(thread);
+        }
         if busy(status) {
             self.busy.insert(thread.to_string());
         } else if self.busy.remove(thread) {
@@ -178,6 +210,16 @@ impl Activity {
     /// `idleSince` given how many sessions are busy right now: None while any is.
     fn idle_since(&mut self, running: usize, now: i64) -> Option<i64> {
         quiet_since(&mut self.busy, &mut self.since, running, now)
+    }
+
+    /// Whether a session in `asking` (the sessions that wait for the person's answer now) still counts as work under
+    /// `settings`. A session the host never saw begin to ask began now.
+    fn answering(&mut self, asking: &[&str], settings: Settings, now: i64) -> bool {
+        self.asking.retain(|thread, _| asking.contains(&thread.as_str()));
+        asking.iter().any(|thread| {
+            let since = *self.asking.entry((*thread).to_string()).or_insert(now);
+            settings.answer_counts(since, now)
+        })
     }
 
     /// `agentIdleSince` given how many agents are working right now and whether background work runs: None while
@@ -197,7 +239,8 @@ impl Activity {
 /// What a cloud machine's heartbeat says about its sessions ([`crate::cloud`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Heartbeat {
-    /// An agent is working now, or its background work runs (a turn waiting for a permission answer is idle).
+    /// An agent is working now, its background work runs, or the machine sets itself up. A turn waiting for the
+    /// person's answer counts for the person's answer wait ([`Settings::answer_wait`]), then as idle.
     pub busy: bool,
     /// Unix ms: when the last agent stopped working. None while one works.
     pub agent_idle_since: Option<i64>,
@@ -205,6 +248,8 @@ pub struct Heartbeat {
     pub interacted_at: Option<i64>,
     /// Unix ms: when the machine's next scheduled run is due. None when no schedule is on and timed.
     pub next_run_at: Option<i64>,
+    /// Unix ms: until when the person or an agent asked to keep the machine awake. None when nothing holds it.
+    pub held_until: Option<i64>,
 }
 
 impl Default for Hub {
@@ -250,6 +295,23 @@ impl Hub {
         self.activity.lock().ok().and_then(|activity| activity.interacted)
     }
 
+    /// The sessions that wait for the person's answer, with when each began to wait (unix ms), oldest first.
+    pub fn asking(&self) -> Vec<(String, i64)> {
+        let mut asking: Vec<(String, i64)> = self
+            .activity
+            .lock()
+            .map(|activity| {
+                activity
+                    .asking
+                    .iter()
+                    .map(|(thread, since)| (thread.clone(), *since))
+                    .collect()
+            })
+            .unwrap_or_default();
+        asking.sort_by_key(|(thread, since)| (*since, thread.clone()));
+        asking
+    }
+
     /// Sends the host's own event `event` to every client connected now; with none, it is dropped.
     pub fn push(&self, event: &str, payload: &Value) {
         if self.clients() == 0 {
@@ -286,6 +348,8 @@ struct ClientHello {
 
 #[derive(Debug, Deserialize)]
 struct HelloBody {
+    #[serde(default, rename = "clientFeatures")]
+    features: Vec<String>,
     token: String,
     protocol: u32,
     #[serde(default, rename = "signIn")]
@@ -441,6 +505,13 @@ impl Server {
             "host_status" => Reply {
                 id: request.id,
                 answer: match self.status() {
+                    Ok(value) => Answer::Ok(value),
+                    Err(error) => Answer::Error(error),
+                },
+            },
+            crate::keep_awake::READ_CALL | crate::keep_awake::SET_CALL => Reply {
+                id: request.id,
+                answer: match self.keep_awake(&request.call, request.args) {
                     Ok(value) => Answer::Ok(value),
                     Err(error) => Answer::Error(error),
                 },
@@ -684,7 +755,11 @@ impl Server {
                 "The background service could not open its tools socket. Restart the service before signing in.".into(),
             );
         }
+        let changed = host.signed_in() != owner(body);
         host.sign_in(&body.gateway, &body.token, &body.scope);
+        if changed {
+            self.hub.push(nexus_workbench::secret_files::CHANGED, &Value::Null);
+        }
         host.local_sync().set_device(body.device_key.as_deref());
         if let Some(tools) = host.app_tools() {
             tools.set_servers(body.mcp.clone().unwrap_or_default());
@@ -757,23 +832,67 @@ impl Server {
         Ok(status)
     }
 
+    /// `host_keep_awake` and `host_keep_awake_set` ([`crate::keep_awake`]).
+    fn keep_awake(&self, call: &str, args: Value) -> Result<Value, String> {
+        let awake = crate::keep_awake::of(self.api.workbench())?;
+        let asking = self.hub.asking();
+        let now = now_ms();
+        if call == crate::keep_awake::SET_CALL {
+            crate::keep_awake::set(&awake, args, &asking, now)
+        } else {
+            Ok(crate::keep_awake::read(&awake, &asking, now))
+        }
+    }
+
     /// What a cloud machine's heartbeat sends: whether an agent works now, since when none has, the person's last
-    /// call, and when the next scheduled run is due.
+    /// call, when the next scheduled run is due, and until when a hold keeps the machine awake.
     pub fn heartbeat(&self) -> Result<Heartbeat, String> {
-        let threads = self.api.workbench().threads()?;
-        let next_run_at = self.api.workbench().next_schedule_at();
+        let workbench = self.api.workbench();
+        let next_run_at = workbench.next_schedule_at();
+        let awake = workbench.machine_awake();
+        let now = now_ms();
+        // A host that cannot read its sessions cannot tell that nothing runs: it says busy rather than let a command
+        // be cut. Without a report Gateway would sleep the machine once the host is silent for long enough.
+        let threads = match workbench.threads() {
+            Ok(threads) => threads,
+            Err(error) => {
+                eprintln!("nexus-host: heartbeat: the sessions are unreadable, so the machine stays busy: {error}");
+                return Ok(Heartbeat {
+                    busy: true,
+                    agent_idle_since: None,
+                    interacted_at: self.hub.interacted_at(),
+                    next_run_at,
+                    held_until: awake.and_then(|awake| awake.hold(now)).map(|hold| hold.until),
+                });
+            }
+        };
         let working_now = threads.iter().filter(|t| working(t.status)).count();
-        let background = background_work(&self.api.workbench().holds());
+        let asking: Vec<&str> = threads
+            .iter()
+            .filter(|t| t.status == ThreadStatus::Approval)
+            .map(|t| t.id.as_str())
+            .collect();
+        let settings = awake.as_ref().map(|awake| awake.settings()).unwrap_or_default();
+        // Read before the activity's lock: each looks at the sessions and the shells.
+        let running = MachineWork {
+            holds: workbench.holds(),
+            setup: self.api.cloud_setup_running(),
+            agent_work: workbench.agent_work_running(),
+            shells: self.shells.as_ref().is_some_and(|shells| shells.any_busy()),
+        };
         let mut activity = self
             .hub
             .activity
             .lock()
             .map_err(|_| "The host's activity is unavailable.")?;
+        // A question to the person holds the machine as background work does: its idle time starts when it stops.
+        let background = running.any() || activity.answering(&asking, settings, now);
         Ok(Heartbeat {
             busy: working_now > 0 || background,
-            agent_idle_since: activity.agent_idle_since(working_now, background, now_ms()),
+            agent_idle_since: activity.agent_idle_since(working_now, background, now),
             interacted_at: activity.interacted,
             next_run_at,
+            held_until: awake.and_then(|awake| awake.hold(now)).map(|hold| hold.until),
         })
     }
 }
@@ -870,7 +989,9 @@ pub fn relayed_refusal(relayed: bool, on_cloud: bool, call: &str) -> Option<&'st
     }
     match call {
         nexus_workbench::mcp_servers::SERVICE_CALL => Some(RELAYED_MCP_SERVERS),
-        nexus_workbench::app_socket::REPLY_CALL => Some(RELAYED_APP_REPLY),
+        nexus_workbench::app_socket::REPLY_CALL
+        | nexus_workbench::secret_files::SNAPSHOT
+        | nexus_workbench::secret_files::REVOKE => Some(RELAYED_APP_REPLY),
         _ => None,
     }
 }
@@ -899,8 +1020,21 @@ impl Peer {
     }
 }
 
+struct Subscription {
+    pushes: broadcast::Receiver<Arc<str>>,
+    active: bool,
+    authority: Option<(String, String)>,
+}
+
+fn owner(body: &SignInBody) -> (String, String) {
+    (
+        body.scope.clone(),
+        nexus_workbench::session_choice::sign_in_identity(&body.token),
+    )
+}
+
 /// Reads the client's hello; the error is what the client is told.
-async fn hello<S>(source: &mut S, server: &Server, peer: Peer) -> Result<broadcast::Receiver<Arc<str>>, String>
+async fn hello<S>(source: &mut S, server: &Server, peer: Peer) -> Result<Subscription, String>
 where
     S: futures::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
 {
@@ -928,8 +1062,12 @@ where
                 .iter()
                 .any(|f| f == nexus_workbench::secret_files::SERVICE_FEATURE)
         });
+    let mut authority = None;
     match hello.hello.sign_in.map(|desktop| desktop.session) {
-        Some(HelloSession::SignedIn(sign_in)) => server.sign_in(&sign_in)?,
+        Some(HelloSession::SignedIn(sign_in)) => {
+            server.sign_in(&sign_in)?;
+            authority = Some(owner(&sign_in));
+        }
         Some(session @ (HelloSession::Local { .. } | HelloSession::LocalAccountPending { .. })) => {
             let Some(host) = server.local.as_ref().filter(|host| {
                 peer == Peer::Local && nexus_workbench::Host::local_providers_opt_in(host.as_ref()).enabled()
@@ -951,10 +1089,19 @@ where
         }
         None => {}
     }
-    Ok(if accepts_secrets {
-        server.hub.desktop.subscribe()
-    } else {
-        server.hub.subscribe()
+    let active = hello
+        .hello
+        .features
+        .iter()
+        .any(|f| f == nexus_workbench::secret_files::ACTIVE_FEATURE);
+    Ok(Subscription {
+        pushes: if accepts_secrets {
+            server.hub.desktop.subscribe()
+        } else {
+            server.hub.subscribe()
+        },
+        active,
+        authority,
     })
 }
 
@@ -1055,7 +1202,11 @@ pub async fn serve_socket<S>(
 {
     let (mut sink, mut source) = ws.split();
     // Subscribe before answering the hello so the client gets every update during catch-up.
-    let mut pushes = match hello(&mut source, &server, peer).await {
+    let Subscription {
+        mut pushes,
+        active,
+        mut authority,
+    } = match hello(&mut source, &server, peer).await {
         Ok(pushes) => pushes,
         Err(error) => {
             let mut refusal = json!({ "error": error });
@@ -1068,7 +1219,20 @@ pub async fn serve_socket<S>(
             return;
         }
     };
-    if sink.send(text(&json!({ "hello": server.info }))).await.is_err() {
+    let controls = active
+        && relayed_refusal(
+            peer == Peer::Relayed,
+            server.on_cloud(),
+            nexus_workbench::secret_files::SNAPSHOT,
+        )
+        .is_none();
+    let mut info = server.info.clone();
+    if !controls {
+        info.features
+            .retain(|f| f != nexus_workbench::secret_files::ACTIVE_FEATURE);
+    }
+    let changed = json!({"event":nexus_workbench::secret_files::CHANGED,"payload":Value::Null}).to_string();
+    if sink.send(text(&json!({ "hello": info }))).await.is_err() {
         return;
     }
     let (replies, mut answered) = mpsc::unbounded_channel::<Reply>();
@@ -1098,11 +1262,39 @@ pub async fn serve_socket<S>(
                 Some(Ok(Message::Text(body))) => match serde_json::from_str::<Request>(body.as_str()) {
                     // What only the person's own app may hand the host comes only from a client that passed the
                     // hello's token.
+                    Ok(request) if controls && request.call=="host_sign_in" && peer==Peer::Local => {
+                        let next=serde_json::from_value::<SignInBody>(request.args.clone()).ok().as_ref().map(owner);
+                        let reply=server.answer(request,peer).await;
+                        if matches!(&reply.answer,Answer::Ok(_)){
+                            authority=next;
+                            server.hub.push(nexus_workbench::secret_files::CHANGED,&Value::Null);
+                        }
+                        let _=replies.send(reply);
+                    }
                     Ok(request) if relayed_refusal(relayed, on_cloud, &request.call).is_some() => {
                         let refusal = relayed_refusal(relayed, on_cloud, &request.call).unwrap_or_default();
                         let _ = replies.send(Reply {
                             id: request.id,
                             answer: Answer::Error(refusal.into()),
+                        });
+                    }
+                    Ok(request) if matches!(request.call.as_str(),
+                        nexus_workbench::secret_files::SNAPSHOT | nexus_workbench::secret_files::REVOKE) => {
+                        if server.local.is_none() {
+                            authority=server.tools_host.as_ref().map(|host|host.signed_in());
+                        }
+                        let relay=server.app_tools().and_then(|tools| tools.relay.clone());
+                        let owner=authority.clone();
+                        let replies=replies.clone();
+                        tokio::task::spawn_blocking(move||{
+                            let answer=match (controls,relay,owner) {
+                                (true,Some(relay),Some(owner))=>match relay.active_secrets(&owner,&request.call,request.args) {
+                                    Ok(value)=>Answer::Ok(value),
+                                    Err(error)=>Answer::Error(error),
+                                },
+                                _=>Answer::Error("Secret controls are unavailable.".into()),
+                            };
+                            let _=replies.send(Reply{id:request.id,answer});
                         });
                     }
                     // Each call runs on its own: a long one (starting a session) does not hold up the others.
@@ -1128,6 +1320,7 @@ pub async fn serve_socket<S>(
                 }
             }
             push = pushes.recv() => match push {
+                Ok(push) if !controls && *push==changed => continue,
                 Ok(push) => {
                     if sink.send(Message::text(push.to_string())).await.is_err() {
                         return;
@@ -1211,7 +1404,7 @@ mod tests {
                 .subsessions()
         });
         let workbench = server.api.workbench();
-        assert_eq!(workbench.watch_notice_limit().cap(), Some(10));
+        assert_eq!(workbench.watch_notice_limit().cap(), None);
         let reply = server
             .answer(
                 Request {
@@ -1245,7 +1438,7 @@ mod tests {
         );
         server.local = None;
         assert_eq!(handed(&server).await.answer, Answer::Ok(Value::Null));
-        // The ceiling itself is `capped`'s, tested in nexus-workbench.
+        // The host keeps its own limits: `subsession_settings` tests that.
         assert_eq!(server.api.workbench().watch_notice_limit().cap(), Some(27));
     }
 
@@ -1258,6 +1451,74 @@ mod tests {
         }});
         let mut input = futures::stream::iter([Ok(Message::text(packet.to_string()))]);
         hello(&mut input, server, peer).await.map(drop)
+    }
+
+    #[tokio::test]
+    async fn secret_controls_follow_the_authenticated_window_across_sign_in() {
+        tokio::time::timeout(std::time::Duration::from_secs(10), check_secret_windows())
+            .await
+            .expect("service answered");
+    }
+
+    async fn check_secret_windows() {
+        use crate::app_relay::{AppRelay, AppTools, FileLocation};
+        use nexus_workbench::secret_files::{ACTIVE_FEATURE, CHANGED, REVOKE, SNAPSHOT, VALUE_FIELD};
+        let mut server = local_service(true);
+        let host = server.local.as_ref().expect("local");
+        let weak = Arc::downgrade(host);
+        let relay = AppRelay::bind(
+            server.hub.clone(),
+            Arc::new(move || weak.upgrade().expect("host").signed_in()),
+        )
+        .expect("relay");
+        host.set_app_tools(AppTools::new("fixture".into(), relay.clone()));
+        let dir = tempfile::tempdir().expect("store");
+        crate::configure_secret_files(
+            FileLocation::Desktop(dir.path().into()),
+            Some(&relay),
+            &mut server.info.features,
+        );
+        let server = Arc::new(server);
+        let (_stop, stopped) = watch::channel(false);
+        let connect = |auth: Value| {
+            let (client, stream) = tokio::io::duplex(65536);
+            tokio::spawn(connection(stream, server.clone(), stopped.clone()));
+            let token = server.token.clone();
+            async move {
+                let (socket, info, pushes) = nexus_remote::client::open(Box::new(client), &token, Some(&auth))
+                    .await
+                    .expect("connected");
+                assert!(info.features.iter().any(|feature| feature == ACTIVE_FEATURE));
+                (socket, pushes)
+            }
+        };
+        let (a, mut events) = connect(json!({"localMcp":{"servers":[],"values":{}},"accounts":[]})).await;
+        assert!(a.call(SNAPSHOT, Value::Null).await.is_err());
+        let org = |id: &str| json!({"gateway":"https://gateway.invalid","scope":format!("gw|{id}"),"token":id});
+        a.call("host_sign_in", org("first")).await.expect("sign in");
+        relay.deliver(
+            "thread",
+            "run",
+            json!({"id":1,VALUE_FIELD:{"name":"key","value":"private-fixture"}}),
+        );
+        let rows = a.call(SNAPSHOT, Value::Null).await.expect("snapshot");
+        assert_eq!(rows[0]["name"], "key");
+        assert!(!rows.to_string().contains("private-fixture"));
+        let (b, _other_events) = connect(org("first")).await;
+        b.call(REVOKE, json!({"thread":"thread","ids":[rows[0]["id"]]}))
+            .await
+            .expect("revoke");
+        assert_eq!(a.call(SNAPSHOT, Value::Null).await.expect("removed"), json!([]));
+        assert!(
+            std::iter::from_fn(|| events.try_recv().ok())
+                .any(|event| event.event == CHANGED && event.payload.is_null())
+        );
+        b.call("host_sign_in", org("second")).await.expect("switch");
+        assert!(a.call(SNAPSHOT, Value::Null).await.is_err());
+        assert_eq!(b.call(SNAPSHOT, Value::Null).await.expect("new account"), json!([]));
+        assert!(relayed_refusal(true, false, REVOKE).is_some());
+        assert!(relayed_refusal(true, false, SNAPSHOT).is_some());
+        assert!(relayed_refusal(true, true, SNAPSHOT).is_none());
     }
 
     #[tokio::test]
@@ -1280,7 +1541,10 @@ mod tests {
             let server = &server;
             async move {
                 let mut input = futures::stream::iter([Ok(Message::text(packet.to_string()))]);
-                hello(&mut input, server, Peer::Local).await.expect("local hello")
+                hello(&mut input, server, Peer::Local)
+                    .await
+                    .expect("local hello")
+                    .pushes
             }
         };
         let ask = || {
@@ -1318,6 +1582,10 @@ mod tests {
             let reply = caller.await.expect("caller");
             assert_eq!(reply["result"]["isError"], false);
             assert!(!reply.to_string().contains("fixture"));
+            for queue in [&mut old, &mut current] {
+                let event: Value = serde_json::from_str(&queue.try_recv().expect("invalidation")).expect("event");
+                assert_eq!(event, json!({"event":secret_files::CHANGED,"payload":null}));
+            }
             server.hub.push(CALL_EVENT, &json!({"tools":"ordinary"}));
             assert_eq!(
                 old.try_recv().expect("legacy app call"),
@@ -1543,6 +1811,31 @@ mod tests {
         assert_eq!(activity.idle_since(0, 550), Some(500));
     }
 
+    /// A question to the person holds the machine for the person's answer wait, counted from when the agent asked; its
+    /// idle time starts when the wait runs out, and an answer ends the question.
+    #[test]
+    fn a_question_holds_the_machine_for_the_answer_wait_only() {
+        const MIN: i64 = 60_000;
+        let wait = Settings::with_answer_wait(Some(10)).expect("valid");
+        let mut activity = Activity::new(0);
+        activity.seen("a", ThreadStatus::Running, MIN);
+        activity.seen("a", ThreadStatus::Approval, 2 * MIN);
+        assert!(activity.answering(&["a"], wait, 11 * MIN));
+        assert!(!activity.answering(&["a"], wait, 12 * MIN), "the wait ran out");
+        let held = activity.answering(&["a"], wait, 11 * MIN);
+        assert_eq!(activity.agent_idle_since(0, held, 11 * MIN), None);
+        assert_eq!(activity.agent_idle_since(0, false, 12 * MIN), Some(12 * MIN));
+        // Answered, then asked again: the wait starts over.
+        activity.seen("a", ThreadStatus::Running, 13 * MIN);
+        activity.seen("a", ThreadStatus::Approval, 14 * MIN);
+        assert!(activity.answering(&["a"], wait, 23 * MIN));
+        // A question the host never saw begin (a restart) begins at the first look.
+        assert!(activity.answering(&["b"], wait, 30 * MIN));
+        assert!(!activity.answering(&["b"], wait, 40 * MIN));
+        let none = Settings::with_answer_wait(Some(0)).expect("valid");
+        assert!(!activity.answering(&["c"], none, 50 * MIN));
+    }
+
     /// A sub-agent or a command left running after the turn keeps the machine up; its idle time starts when it ends.
     #[test]
     fn background_work_keeps_the_agent_busy_until_it_ends() {
@@ -1562,9 +1855,24 @@ mod tests {
             activity,
             ..serde_json::from_value(serde_json::json!({"thread": "a", "activity": "turn"})).expect("a hold")
         };
-        assert!(!background_work(&[]));
-        assert!(!background_work(&[hold(Held::Turn)]));
-        assert!(background_work(&[hold(Held::Turn), hold(Held::Subagent)]));
+        assert!(!background_work(&[], false));
+        assert!(!background_work(&[hold(Held::Turn)], false));
+        assert!(background_work(&[hold(Held::Turn), hold(Held::Subagent)], false));
+        assert!(background_work(&[hold(Held::Command)], false));
+    }
+
+    /// A new machine clones and runs its setup script with no session open: that keeps it up, and its idle time starts
+    /// when the setup ends, so a long clone never meets Gateway's idle limit.
+    #[test]
+    fn the_machines_own_setup_keeps_it_busy_until_it_ends() {
+        assert!(background_work(&[], true));
+        let mut activity = Activity::new(100);
+        assert_eq!(activity.agent_idle_since(0, background_work(&[], true), 200), None);
+        assert_eq!(activity.agent_idle_since(0, background_work(&[], true), 900_000), None);
+        assert_eq!(
+            activity.agent_idle_since(0, background_work(&[], false), 1_000_000),
+            Some(1_000_000)
+        );
     }
 
     /// Only the person's calls move `interactedAt`; the app's own background reads do not.

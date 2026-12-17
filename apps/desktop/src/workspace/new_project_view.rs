@@ -9,9 +9,9 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::glyph;
-use super::new_project::{Load, NewProjectDialog, Picker};
+use super::new_project::{DialogEvent, Load, NewProjectDialog, Picker};
 use super::project_dialog::view::project_button;
+use super::{glyph, status_glyph};
 use crate::models::local_clone::CloneState;
 use crate::models::project_create::{Access, LinkedRepo, Owner, Step, listed_in};
 use crate::models::project_writes::StepState;
@@ -173,7 +173,7 @@ fn chip(
         .text_size(px(12.5))
         .when(!failed, |chip| chip.bg(palette.hover))
         .when(failed, |chip| chip.border_1().border_color(palette.status_failed))
-        .child(glyph(icon, icon_color).size(px(12.)))
+        .child(status_glyph("mark", icon, icon_color, px(12.)))
         .child(text)
 }
 
@@ -622,20 +622,26 @@ impl NewProjectDialog {
                         "new-project-github-unknown",
                         Lucide::Info,
                         palette.icon,
-                        "Connect GitHub to see which ones you can read.",
+                        if self.github_waiting {
+                            "Waiting for GitHub in your browser…"
+                        } else {
+                            "Connect GitHub to see which ones you can read."
+                        },
                         palette,
                     )
                     .debug_selector(|| "new-project-github-unknown".into())
                     .px(px(8.))
                     .pb(px(4.))
-                    .child(
-                        div()
-                            .id("new-project-github-connect")
-                            .text_color(palette.foreground)
-                            .cursor_pointer()
-                            .child("Connect")
-                            .on_click(cx.listener(|this, _, window, cx| this.open_settings(PageId::Cloud, window, cx))),
-                    )
+                    .when(!self.github_waiting, |row| {
+                        row.child(
+                            div()
+                                .id("new-project-github-connect")
+                                .text_color(palette.foreground)
+                                .cursor_pointer()
+                                .child("Connect")
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::ConnectGithub))),
+                        )
+                    })
                     .into_any_element(),
                 );
             }
@@ -828,7 +834,7 @@ impl NewProjectDialog {
                         palette,
                     ))
                     .child(div().flex_1().min_w(px(0.)).truncate().child(member.who.name.clone()))
-                    .child(glyph(icon, color).size(px(12.)))
+                    .child(status_glyph("mark", icon, color, px(12.)))
                     .child(quiet_text(member.role.label(), palette)),
                 );
                 if let StepState::Failed(why) = &write.state {
@@ -895,7 +901,11 @@ impl NewProjectDialog {
                             .min_w(px(0.))
                             .gap(px(8.))
                             .items_start()
-                            .child(div().pt(px(2.5)).child(glyph(icon, palette.icon).size(px(12.))))
+                            .child(
+                                div()
+                                    .pt(px(2.5))
+                                    .child(status_glyph("mark", icon, palette.icon, px(12.))),
+                            )
                             .child(div().flex_1().min_w(px(0.)).child(text))
                     })),
             );

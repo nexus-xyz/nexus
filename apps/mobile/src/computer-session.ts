@@ -2,11 +2,12 @@ import { CoreError, type CoreClient, type E2eDevice } from "@nexus/kit";
 import type { DeviceTrustMode } from "@nexus/kit/device-trust";
 import type { DeviceKey } from "@nexus/kit/e2e";
 import type { ComputerAgent, ComputerAgentChoices, ComputerBranchList, ComputerEffort, ComputerHandoffChoices, ComputerOperation, ComputerPresence, ComputerProjectChoice, ComputerRequest, ComputerRequestEnvelope, ComputerResult, ComputerScope, ComputerSelection, ComputerSessionChanges, ComputerSessionSettings, ExecutionOrigin } from "@nexus/kit/computer-types";
-import { checkComputerPresence, type ComputerProblem, computerRequestPayload, isComputerEffort, openComputerReply, readLinkComputerReply, sealComputerRequest } from "@nexus/kit/computer-sessions";
+import { checkComputerPresence, type ComputerProblem, computerRequestPayload, isComputerEffort, openComputerReply, readLinkComputerReply, readServedPresence, sealComputerRequest } from "@nexus/kit/computer-sessions";
 import { LinkReplyError } from "@nexus/kit/link/device-link";
 import { thisDevice } from "@nexus/kit/pairing";
 import { followComputerEvents } from "@nexus/kit/synced-follow";
 import type { ComputerLinks } from "./computer-links";
+import { GATEWAY_TOO_OLD, gatewayLacksRoute } from "./computer-reasons";
 import { computerIssue, issueText } from "./computer-status";
 import { connectionSignal, RECONNECT_MS } from "./reconnect";
 import { keepComputers, readDevices } from "./remote-cache";
@@ -64,6 +65,10 @@ export interface ComputerState {
   preparing: boolean;
 }
 
+/** Over the session server, an "off" presence is read again at most this often, and by the timer at most OFF_READS times. */
+const OFF_READ_MS = 3000;
+const OFF_READS = 20;
+
 /** Reconnection refreshes descriptors and receipts without replaying actions or replacing uncertain request IDs. */
 export class ComputerSession {
   private state: ComputerState = { draft: "", computers: [], projects: [], agents: [], loaded: false, preparing: false };
@@ -98,15 +103,33 @@ export class ComputerSession {
   /** A live device link to this computer: requests go over it, and nothing is polled. */
   private linked() { return !!this.options.links?.live(this.options.computerId); }
   /**
+   * Gateway's session server carries this computer's requests. Gateway checks this phone's device on its socket and the
+   * computer checks each request, so the phone need not be trusted. The mailbox and a direct link still need it.
+   */
+  private served() { return !!this.options.links?.carried?.(this.options.computerId); }
+  /**
    * The held presence may be out of date: a link just went live (the computer may have restarted or toggled Remote
    * control, which gives it a new generation), or the computer refused a request. One read of `GET /v1/computers` per
    * such event; nothing is polled.
    */
   private presenceStale = true;
+  /** Reads of an "off" presence over the session server since it was last on: the fallback timer stops at {@link OFF_READS}. */
+  private offReads = 0;
+  /**
+   * Over Gateway's session server, the held presence says Remote control is off. The computer may have turned it on
+   * since: it publishes a new presence, and the session server gives no hello to say so.
+   */
+  private servedOff() {
+    const held = this.state.computers.find((each) => each.computerId === this.options.computerId);
+    return !!held && this.served() && this.reach(held) === "off";
+  }
   /** Whether the presence must be read before going on: no link, nothing held yet, or held presence out of date. */
   private needsPresence() {
     const held = this.state.computers.find((each) => each.computerId === this.options.computerId);
-    if (!this.linked() || !held || !this.directory.length || this.presenceStale) return true;
+    if (!this.linked() || !held || (!this.served() && !this.directory.length) || this.presenceStale) return true;
+    // An "off" presence is read again on a change from the session server, and by the fallback timer, at most every
+    // OFF_READ_MS.
+    if (this.servedOff()) return Date.now() - this.checkedAt >= OFF_READ_MS;
     // The computer's hello names its generation: a different one means a new presence on Gateway.
     const hello = this.options.links?.hello(this.options.computerId);
     return !!hello && hello.generation !== held.generation;
@@ -188,6 +211,7 @@ export class ComputerSession {
   }
   setActive(active: boolean) {
     this.active = active;
+    this.offReads = 0;
     clearTimeout(this.timer);
     if (!active) this.poll?.abort();
     this.unlink?.();
@@ -262,7 +286,8 @@ export class ComputerSession {
     // started from here waits for its first history on Gateway, and a mailbox request from before keeps its receipt.
     // A saved settings change is read back a few times over the link (no Gateway request).
     if (this.linked() && !this.state.pending && !(this.state.created && !this.state.created.ready && !this.state.created.stalled)
-      && !(this.state.settings?.pending && this.ackReads < 5 && Date.now() < this.ackUntil) && !this.refreshModel) return;
+      && !(this.state.settings?.pending && this.ackReads < 5 && Date.now() < this.ackUntil) && !this.refreshModel
+      && !(this.servedOff() && this.offReads < OFF_READS)) return;
     let delay = 15_000;
     const computer = this.state.computers.find((each) => each.computerId === this.options.computerId);
     if (!computer || !this.awake(computer) || this.state.error) delay = RECONNECT_MS;
@@ -271,9 +296,11 @@ export class ComputerSession {
     else if (this.state.created && !this.state.created.ready && !this.state.created.stalled) delay = 2000;
     else if (this.state.settings?.pending && this.ackReads < 5 && Date.now() < this.ackUntil) delay = 5000;
     else if (this.refreshModel) delay = Math.max(2000, this.modelReadAfter - Date.now());
+    else if (this.linked() && this.servedOff()) delay = OFF_READ_MS;
     this.timer = setTimeout(() => void this.check(), delay);
   }
   async refresh(signal?: AbortSignal) {
+    if (this.served()) { await this.refreshServed(signal); return; }
     const { core, scope, sender } = this.options;
     const readSignal = connectionSignal(signal);
     // The devices list is kept (`remote-cache.ts`): read again only when it is old or this computer does not verify.
@@ -295,12 +322,33 @@ export class ComputerSession {
     }
     if (signal?.aborted) return;
     keepComputers(core, computers, listed.serverTime);
-    this.presenceStale = false;
     this.directory = directory.devices;
     this.trust = trust;
-    this.serverTime = listed.serverTime;
+    this.listed(computers, problem, listed.serverTime);
+  }
+  /**
+   * The computers over Gateway's session server: read, not checked against this phone's trusted devices. They are not
+   * kept with the verified computers, which a device link takes its peer from.
+   */
+  private async refreshServed(signal?: AbortSignal) {
+    const { core, scope } = this.options;
+    const listed = await core.computers(connectionSignal(signal));
+    const computers: ComputerPresence[] = [];
+    let problem: ComputerProblem | undefined;
+    for (const presence of listed.computers) {
+      const checked = readServedPresence(presence, scope);
+      if ("presence" in checked) computers.push(checked.presence);
+      else if (computerIssue(presence, checked.problem).computerId === this.options.computerId) problem = checked.problem;
+    }
+    if (signal?.aborted) return;
+    this.listed(computers, problem, listed.serverTime);
+  }
+  private listed(computers: ComputerPresence[], problem: ComputerProblem | undefined, serverTime: number) {
+    this.presenceStale = false;
+    this.serverTime = serverTime;
     this.checkedAt = Date.now();
     this.update({ computers, problem: computers.some((each) => each.computerId === this.options.computerId) ? undefined : problem });
+    this.offReads = this.servedOff() ? this.offReads + 1 : 0;
     const computer = computers.find((each) => each.computerId === this.options.computerId);
     if (!computer || !this.awake(computer)) this.needsDescription = true;
   }
@@ -316,15 +364,10 @@ export class ComputerSession {
       if (controller.signal.aborted || !this.active) return;
       if (this.state.created && !this.state.created.ready) {
         const created = this.state.created;
-        try {
-          const thread = await this.options.core.syncedThread(created.threadId);
-          if (controller.signal.aborted || !this.active) return;
-          if (Number.isSafeInteger(thread.lastSeq) && Number.isSafeInteger(thread.keyVersion) && thread.keyVersion !== null && thread.keyVersion > 0) this.update({ created: { ...created, ready: true }, notice: "Opening session…", error: undefined });
-          else this.waitForHistory(created);
-        } catch (e) {
-          if (!(e instanceof CoreError && e.status === 404)) throw e;
-          if (!controller.signal.aborted) this.waitForHistory(created);
-        }
+        const ready = await this.createdReady(created.threadId, controller.signal);
+        if (controller.signal.aborted || !this.active) return;
+        if (ready) this.update({ created: { ...created, ready: true }, notice: "Opening session…", error: undefined });
+        else this.waitForHistory(created);
       }
       const pending = this.state.pending;
       if (pending && pending.state !== "uncertain") {
@@ -350,6 +393,21 @@ export class ComputerSession {
       if (generation === this.generation) this.update({ error: undefined });
     } catch (e) { if (!controller.signal.aborted && generation === this.generation) { this.needsDescription = true; this.update({ error: message(e) }); } }
     finally { this.checking = false; this.schedule(); }
+  }
+  /**
+   * Whether the session this phone started can open. Gateway's session server never seals a session: it is ready once
+   * Gateway holds its row, and each change there checks again (`setActive`). On the sealed path, once its history and
+   * key are synced.
+   */
+  private async createdReady(threadId: string, signal: AbortSignal): Promise<boolean> {
+    if (this.served()) return this.options.links!.holds(this.options.computerId, threadId);
+    try {
+      const thread = await this.options.core.syncedThread(threadId);
+      return Number.isSafeInteger(thread.lastSeq) && Number.isSafeInteger(thread.keyVersion) && thread.keyVersion !== null && thread.keyVersion > 0;
+    } catch (e) {
+      if (e instanceof CoreError && e.status === 404 && !signal.aborted) return false;
+      throw e;
+    }
   }
   /** Keeps waiting for the started session's history; past {@link CREATED_WAIT_MS} the composer explains and offers a way on. */
   private waitForHistory(created: NonNullable<ComputerState["created"]>) {
@@ -567,7 +625,7 @@ export class ComputerSession {
     // The same change again after one was cut off keeps its id: the computer runs a request id at most once.
     const key = JSON.stringify(operation);
     const kept = !reads && this.cutOff?.key === key ? this.cutOff.id : undefined;
-    const { id, runnerDeviceId, payload } = await computerRequestPayload({ scope: this.options.scope, computer, operation, sender: { ...this.options.sender, trust: this.trust }, devices: this.directory, now, expiresAt: now + (operation.kind === "startSession" ? 15_000 : 30_000), online: true, ...(kept ? { id: kept } : {}) });
+    const { id, runnerDeviceId, payload } = await computerRequestPayload({ scope: this.options.scope, computer, operation, sender: { ...this.options.sender, trust: this.trust }, devices: this.directory, now, expiresAt: now + (operation.kind === "startSession" ? 15_000 : 30_000), online: true, served: this.served(), ...(kept ? { id: kept } : {}) });
     if (generation !== this.generation) return;
     this.update({ notice: operation.kind === "startSession" ? "Starting on the computer…" : "Waiting for the computer…" });
     let reply: unknown;
@@ -726,7 +784,7 @@ export function refusalText(e: CoreError, name: string) {
 }
 
 // Gateway's words that send the person to pay become a fact (`shown-error.ts`); the app's own words stay.
-function message(e: unknown) { if (e instanceof CoreError) return e.status === 404 ? "Update Nexus Gateway to connect computers from this phone." : shownError(e); return e instanceof Error ? e.message : String(e); }
+function message(e: unknown) { if (e instanceof CoreError) return gatewayLacksRoute(e) ? GATEWAY_TOO_OLD : shownError(e); return e instanceof Error ? e.message : String(e); }
 
 const owners = new WeakMap<CoreClient, Map<string, Promise<ComputerSession>>>();
 /** A route releases only its foreground lease; the same account and phone reacquire the unresolved request. */

@@ -727,6 +727,13 @@ impl Dest {
                         S::Appearance,
                     ),
                     field(
+                        "Pin the prompt while scrolling",
+                        "Scrolled up in a session, the message being answered stays at the top. Click it to go back to it.",
+                        "pin-prompt",
+                        &["pinned", "sticky", "floating", "last message", "scroll", "transcript"],
+                        S::Appearance,
+                    ),
+                    field(
                         "Notifications",
                         "Get an alert when a session needs your attention.",
                         "notifications",
@@ -844,7 +851,7 @@ impl Dest {
                     ),
                     field(
                         "Wake-ups from finished commands",
-                        "Set how many watched commands can wake a session before you send a message.",
+                        "Unlimited by default. Set a number to limit how many watched commands can wake a session before you send a message.",
                         "watch-notice-limit",
                         &["watch", "wake", "notices"],
                         S::Page(PageId::Subsessions),
@@ -1699,6 +1706,7 @@ mod tests {
         "commit-co-author",
         "watch-notice-limit",
         "minimal-composer",
+        "pin-prompt",
         "import-setup",
         "browse",
     ];

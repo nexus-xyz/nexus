@@ -5,6 +5,7 @@ use crate::cloud::{
     waiting::{Message, Waiting},
 };
 use crate::code_run::CodeEvent;
+use crate::workspace::cloud_starts::Starting;
 use crate::workspace::{Auth, View, Workspace, code_start_tests::starting};
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 
@@ -21,7 +22,7 @@ fn file(id: u64) -> Attachment {
     }
 }
 
-fn pending(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext, String) {
+pub(in crate::workspace) fn pending(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext, String) {
     let (workspace, cx, draft) = starting(cx);
     workspace.update(cx, |workspace, cx| {
         workspace.auth = Auth::SignedIn;
@@ -40,6 +41,7 @@ fn pending(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
             waiting: Waiting::default(),
             run: project_start::ProjectRun::repo("acme/web"),
             memory: None,
+            account: None,
         };
         let mut message = Message {
             text: "Check the tests".into(),
@@ -48,7 +50,14 @@ fn pending(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
         message.attachments.files.push(file(2));
         start.waiting.push(message);
         pending.cloud = Some(start.clone());
-        workspace.cloud_ui.starting = Some(start);
+        workspace.code_form.starting = None;
+        workspace.cloud_ui.starts.add(Starting {
+            draft: draft.clone(),
+            start,
+            home: None,
+            since: std::time::Instant::now(),
+            failed: None,
+        });
     });
     (workspace, cx, draft)
 }
@@ -179,8 +188,7 @@ fn a_hidden_github_refusal_restores_the_setup_action(cx: &mut TestAppContext) {
     let (workspace, cx, draft) = pending(cx);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.set_view(View::Inbox, cx);
-        let start = workspace.cloud_ui.starting.take();
-        workspace.code_form.starting = None;
+        let start = workspace.cloud_ui.starts.take(&draft).map(|one| one.start);
         let line = crate::cloud::words::refusal(0, "connection_expired").unwrap();
         workspace.project_start_refused(&draft, start, line.into(), window, cx);
         workspace.open_new_code(window, cx);
@@ -202,30 +210,79 @@ fn a_hidden_start_keeps_its_reply_and_queued_messages(cx: &mut TestAppContext) {
     let (workspace, cx, draft) = pending(cx);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_new_code(window, cx);
-        assert_eq!(workspace.code_form.starting.as_ref(), Some(&draft));
+        assert!(workspace.cloud_ui.starts.going(&draft));
         workspace
             .composer
             .text
             .update(cx, |state, cx| state.set_value("Typed later", window, cx));
         workspace.draft.files.push(file(3));
     });
-    fail(&workspace, draft, cx);
-    workspace.read_with(cx, |workspace, cx| {
-        assert!(workspace.cloud_ui.starting.is_none());
-        assert!(workspace.code_form.starting.is_none());
-        assert!(
-            !workspace
-                .composer
-                .state(cx)
-                .note
-                .as_ref()
-                .unwrap()
-                .contains("PRIVATE_DETAIL")
+    fail(&workspace, draft.clone(), cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        assert_eq!(
+            workspace.composer.text.read(cx).value().as_ref(),
+            "Typed later",
+            "its messages do not join what is typed for another session"
         );
+        let notice = workspace.notices.read(cx).current().map(|notice| notice.text.clone());
+        let notice = notice.expect("a notice says so");
+        assert!(notice.contains("Fix the login"), "{notice}");
+        assert!(!notice.contains("PRIVATE_DETAIL"), "{notice}");
+        // Its row opens it, with its failure and its messages. Edit takes them all to New session.
+        workspace.open_cloud_session(&draft, window, cx);
+        let View::Code(view) = &workspace.view else {
+            panic!("the failed session is open");
+        };
+        assert!(view.pending.as_ref().unwrap().failed.is_some());
+        workspace.edit_pending(window, cx);
+        assert_eq!(workspace.cloud_ui.starts.iter().count(), 0);
         assert_eq!(
             workspace.composer.text.read(cx).value().as_ref(),
             "Typed later\n\nFix the login\n\nCheck the tests"
         );
         assert_eq!(workspace.draft.files.len(), 3);
     });
+}
+
+#[gpui_kit::test]
+fn a_start_names_its_step_folds_the_finished_ones_and_keeps_to_the_column(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let (workspace, cx, _) = pending(cx);
+    let start = workspace.read_with(cx, |workspace, _| workspace.starting_cloud().unwrap().clone());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        cx.debug_bounds("cloud-start-done").is_none(),
+        "a host that reports no steps"
+    );
+    assert_eq!(
+        super::sends_when_ready(Some(&start)),
+        "Sends when the machine is ready",
+        "no typical time before three starts"
+    );
+
+    start.run.at_step(
+        &[230, 250, 900],
+        &serde_json::json!({ "start": { "version": 1, "now": 90_000, "steps": [
+            { "id": "code", "label": "getting_code", "startedAt": 0, "finishedAt": 86_000 },
+            { "id": "setup", "label": "running_setup", "startedAt": 86_000, "finishedAt": null }
+        ] } }),
+    );
+    assert_eq!(
+        super::sends_when_ready(Some(&start)),
+        "Sends when the machine is ready · usually about 4 min"
+    );
+    for width in [560., 1400.] {
+        cx.simulate_resize(size(px(width), px(760.)));
+        workspace.update(cx, |_, cx| cx.notify());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let step = cx.debug_bounds("cloud-start-step").unwrap();
+        let done = cx.debug_bounds("cloud-start-done").unwrap();
+        let next = cx.debug_bounds("cloud-start-next").unwrap();
+        assert!(done.top() >= step.bottom(), "under the running step");
+        assert!(
+            next.top() > done.top(),
+            "the waiting step comes after the finished ones"
+        );
+        assert!(done.right() <= px(width) && step.right() <= done.right());
+    }
 }

@@ -244,6 +244,7 @@ fn start(session_id: &str) -> CloudStart {
         waiting: Waiting::default(),
         run: crate::cloud::run_of(repo),
         memory: None,
+        account: None,
     }
 }
 
@@ -265,6 +266,25 @@ fn file(name: &str) -> crate::attachments::Attachment {
 
 fn now() -> i64 {
     1_793_534_400_000
+}
+
+/// A cloud machine in `state`, with a session, as the words tests read it.
+fn machine_info(state: CloudState) -> CloudInfo {
+    CloudInfo {
+        provider: "boat".into(),
+        size: "default".into(),
+        vcpu: None,
+        memory_gb: None,
+        state,
+        error: None,
+        sleeping_since: None,
+        session_id: Some("t_1".into()),
+        title: Some("Fix the login".into()),
+        queued_until: None,
+        stop_reason: None,
+        repo: None,
+        thread_id: None,
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -434,6 +454,10 @@ async fn a_sleeping_machine_wakes_for_a_call_the_person_makes() {
             serde_json::json!({ "threadId": &thread, "afterSeq": 0 }),
         ),
         ("wb_git_state", serde_json::json!({ "threadId": &thread })),
+        // The trust notice in its transcript reads this by itself.
+        ("wb_project_claude_trust", serde_json::json!({ "projectId": "p" })),
+        // A terminal tab opens its shell as it shows.
+        ("wb_shell_open", serde_json::json!({ "threadId": &thread })),
     ] {
         let read = machines.call(&id, call, args).await;
         assert_eq!(
@@ -442,6 +466,14 @@ async fn a_sleeping_machine_wakes_for_a_call_the_person_makes() {
             "{call}"
         );
     }
+    // New terminal in the Commands tab, the Cloud panel's ports and the Browser tab's forward.
+    let shell = machines
+        .terminal(&id, &thread, "stage_shell", serde_json::json!({}))
+        .await;
+    assert!(matches!(shell, Ok(Err(_))), "{shell:?}");
+    let asleep_now = Some(nexus_cloud::desktop::ASLEEP.to_string());
+    assert_eq!(cloud.ports(&id).await.err(), asleep_now);
+    assert_eq!(cloud.preview(&id, 3000).await.err(), asleep_now);
     assert_eq!(
         boat.state(&boat_id).as_deref(),
         Some("archived"),
@@ -465,7 +497,7 @@ async fn a_sleeping_machine_wakes_for_a_call_the_person_makes() {
 }
 
 /// After a restart the machine sleeps and its threads are not read: the session on it (`t_…`) still finds its cloud
-/// machine, so its Code view shows the session by its machine and typing wakes it.
+/// machine, so its Code view shows the session by its machine and a message wakes it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_sleeping_machines_session_is_found_by_its_thread_id_from_a_fresh_list() {
     let dir = Scratch::new("thread-id");
@@ -770,7 +802,7 @@ fn typed(text: &str) -> Message {
     Message {
         id: 0,
         text: text.into(),
-        attachments: Default::default(),
+        ..Message::default()
     }
 }
 
@@ -1040,6 +1072,7 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
         detail: None,
         error: None,
         code: None,
+        wake: false,
     };
     let view = |info: CloudInfo, progress: Option<CloudProgress>| CloudView {
         id: "cm_1".into(),
@@ -1053,14 +1086,14 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
     // The one line above the composer while a new session's machine comes up: its step, in short.
     let creating = view(info(CloudState::Creating), Some(progress.clone()));
     assert_eq!(
-        words::start_line(Some(&creating), None, now()),
+        words::start_line(Some(&creating), None, false, now()),
         busy("Starting a machine · Connecting")
     );
-    assert_eq!(words::start_line(None, None, now()), busy("Starting a machine"));
+    assert_eq!(words::start_line(None, None, false, now()), busy("Starting a machine"));
     // Queued: the queue's line, with its wait.
     let waiting = view(queued, None);
     assert_eq!(
-        words::start_line(Some(&waiting), None, now()),
+        words::start_line(Some(&waiting), None, false, now()),
         busy("Waiting for a machine (about 3 min)")
     );
     // Running: Gateway starts the session there.
@@ -1071,8 +1104,13 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
     let running = view(info(CloudState::Ready), Some(ready));
     assert_eq!(words::machine_line(&running, now()), None);
     assert_eq!(
-        words::start_line(Some(&running), None, now()),
+        words::start_line(Some(&running), None, false, now()),
         busy("Starting the session")
+    );
+    // Once the host reports its running step, the line names it, even before this app saw the machine run.
+    assert_eq!(
+        words::with_step(words::start_line(None, None, false, now()), Some("Running the setup")),
+        busy("Starting the session · Running the setup")
     );
     // A failed step says why; so does a start that failed after it.
     let broken = CloudProgress {
@@ -1082,16 +1120,27 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
     };
     let broken = view(info(CloudState::Creating), Some(broken));
     assert_eq!(
-        words::start_line(Some(&broken), None, now()),
+        words::start_line(Some(&broken), None, false, now()),
         StartLine::Failed("Could not install nexus-host: the download failed.".into())
     );
     assert_eq!(
         words::start_line(
             Some(&running),
             Some(super::stuck_error(super::Step::Booting).as_str()),
+            false,
             now()
         ),
         StartLine::Failed("The machine did not start within 5 minutes.".into())
+    );
+    // After a restart, until its machine is reached: one that still comes up says its step.
+    assert_eq!(words::start_line(None, None, true, now()), busy(words::RECONNECTING));
+    assert_eq!(
+        words::start_line(Some(&running), None, true, now()),
+        busy(words::RECONNECTING)
+    );
+    assert_eq!(
+        words::start_line(Some(&creating), None, true, now()),
+        words::start_line(Some(&creating), None, false, now())
     );
     // Asleep with nothing waking it: no line at all, the session reads as it was.
     assert_eq!(
@@ -1099,12 +1148,143 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
         None
     );
     // A wake (the person typed or sent) shows its own title with the step.
-    let waking = view(info(CloudState::Sleeping), Some(progress));
+    let waking = view(info(CloudState::Sleeping), Some(progress.clone()));
     assert_eq!(
         words::machine_line(&waking, now()),
         Some(busy("Waking the machine · Connecting"))
     );
     assert_eq!(words::step_line(CloudStep::Connect), "Starting Nexus");
+}
+
+/// A start waiting out an error that heals reads as busy, never as the red failure with Gateway's raw code.
+#[test]
+fn a_start_that_waits_out_an_error_reads_as_reconnecting() {
+    let machine = CloudView {
+        id: "cm_1".into(),
+        info: machine_info(CloudState::Creating),
+        status: Status::Unreachable {
+            error: "HTTP 502".into(),
+            retry_in_secs: 4,
+        },
+        progress: Some(CloudProgress {
+            machine: "cm_1".into(),
+            step: CloudStep::Connect,
+            detail: Some(RECONNECTING.into()),
+            error: None,
+            code: None,
+            wake: false,
+        }),
+        read: false,
+    };
+    assert_eq!(
+        words::machine_line(&machine, now()),
+        Some(StartLine::Busy("Starting a machine · Reconnecting".into()))
+    );
+}
+
+/// The reported bug: a session whose machine ran read "Starting a machine" after a reconnect or a wake.
+#[test]
+fn a_running_or_waking_machine_never_reads_as_a_new_one() {
+    let step = |wake| CloudProgress {
+        machine: "cm_1".into(),
+        step: CloudStep::Ssh,
+        detail: None,
+        error: None,
+        code: None,
+        wake,
+    };
+    let view = |state, status: Status, progress| CloudView {
+        id: "cm_1".into(),
+        info: machine_info(state),
+        status,
+        progress,
+        read: false,
+    };
+    let connected = Status::Connected {
+        host: nexus_workbench::api::HostInfo {
+            version: "1.0.0".into(),
+            protocol: PROTOCOL,
+            machine: "cloud".into(),
+            org: None,
+            features: Vec::new(),
+        },
+        update: None,
+    };
+    // A wake's later steps: the provider says Starting now, and the title stays the wake's.
+    let waking = view(CloudState::Starting, Status::Closed, Some(step(true)));
+    assert_eq!(
+        words::machine_line(&waking, now()),
+        Some(StartLine::Busy("Waking the machine · Connecting".into()))
+    );
+    // A connected link is the truth: a step still kept, or Gateway's late "starting", shows nothing.
+    let live = view(CloudState::Starting, connected.clone(), Some(step(false)));
+    assert_eq!(words::machine_line(&live, now()), None);
+    assert_eq!(words::cloud_view(&live.info, &connected, now()).label, "Ready");
+}
+
+/// A cloud error reads in plain words: Gateway's code first, never transport or parser noise, the app's own sentence
+/// kept. The start line, a failed machine and an offline machine all read it so, never in ssh's words.
+#[test]
+fn a_cloud_error_reads_in_plain_words_everywhere_it_shows() {
+    use words::{CANT_REACH, cloud_error};
+    let busy = words::refusal(0, "cloud_busy").expect("words for cloud_busy");
+    assert_eq!(cloud_error(Some("cloud_busy"), "HTTP 429"), busy);
+    for noise in [
+        "HTTP 502",
+        "sandbox_not_ready",
+        "The cloud provider refused: sandbox_unreachable.",
+        "connection reset by peer (os error 104)",
+        "missing field `uploadId` at line 1 column 20",
+        "The server's answer was lost.",
+        "Nexus Gateway is unreachable: error sending request",
+        "",
+    ] {
+        assert_eq!(cloud_error(None, noise), CANT_REACH, "{noise:?}");
+    }
+    let expired = "The machine's disk expired after 14 days asleep, so it cannot be woken.";
+    assert_eq!(cloud_error(None, expired), expired);
+
+    let view = |state, status: Status, error: Option<&str>| CloudView {
+        id: "cm_1".into(),
+        info: machine_info(state),
+        status,
+        progress: error.map(|error| CloudProgress {
+            machine: "cm_1".into(),
+            step: CloudStep::Start,
+            detail: None,
+            error: Some(error.into()),
+            code: None,
+            wake: false,
+        }),
+        read: false,
+    };
+    let failed_step = view(CloudState::Creating, Status::Closed, Some("HTTP 502"));
+    assert_eq!(
+        words::machine_line(&failed_step, now()),
+        Some(StartLine::Failed(CANT_REACH.into()))
+    );
+    let mut failed = machine_info(CloudState::Failed);
+    failed.error = Some("sandbox_unreachable".into());
+    assert_eq!(
+        words::cloud_view(&failed, &Status::Closed, now()).detail.as_deref(),
+        Some(CANT_REACH)
+    );
+    // Offline: not "The server is up but not taking SSH connections".
+    let refused = Status::Unreachable {
+        error: "connection refused".into(),
+        retry_in_secs: 5,
+    };
+    let offline = words::cloud_view(&machine_info(CloudState::Ready), &refused, now());
+    assert_eq!(
+        (offline.label, offline.detail.as_deref()),
+        ("Offline", Some(CANT_REACH))
+    );
+    // The cloud host is set up in the start's own steps: no "the first time takes a minute".
+    let connecting = Status::Connecting { attempt: 1 };
+    assert_eq!(
+        words::cloud_view(&machine_info(CloudState::Ready), &connecting, now()).detail,
+        None
+    );
 }
 
 #[test]
@@ -1133,7 +1313,8 @@ fn the_setup_the_repositories_and_the_endings_read_as_in_the_nexus_app() {
         ),
         vec![words::Check::Github]
     );
-    assert!(words::plan_refused(SessionAgent::Codex, Via::Subscription));
+    // Codex on the ChatGPT plan runs: its machine signs in with Codex's device code.
+    assert!(!words::plan_refused(SessionAgent::Codex, Via::Subscription));
     assert!(!words::plan_refused(SessionAgent::Claude, Via::Subscription));
     // Antigravity runs on its Google AI plan only, whose sign-in stays here: never on Cloud, and no Claude step for it.
     for via in [Via::Subscription, Via::Nexus] {
@@ -1153,7 +1334,7 @@ fn the_setup_the_repositories_and_the_endings_read_as_in_the_nexus_app() {
     );
     let line = |agent, via| words::plan_refused_line(agent, via).unwrap_or_default();
     assert!(line(SessionAgent::Antigravity, Via::Subscription).starts_with("Antigravity doesn't run on Cloud."));
-    assert!(line(SessionAgent::Codex, Via::Subscription).starts_with("Codex on Cloud runs on Team API."));
+    assert_eq!(words::plan_refused_line(SessionAgent::Codex, Via::Subscription), None);
     assert_eq!(words::plan_refused_line(SessionAgent::Codex, Via::Nexus), None);
     assert_eq!(words::plan_refused_line(SessionAgent::Claude, Via::Subscription), None);
     assert_eq!(words::session_title("  \n"), "Cloud session");

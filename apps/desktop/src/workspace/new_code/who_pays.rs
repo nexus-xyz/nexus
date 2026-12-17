@@ -58,6 +58,14 @@ pub(in crate::workspace) fn pay_options(
     options
 }
 
+/// What the plan means for an agent that signs in on each cloud machine (design page "Codex", board C2).
+const CLOUD_PLAN_NOTE: &str = "Sign in once on each new cloud machine with a code";
+
+/// Whether `agent` signs in on each cloud machine (Codex): its plan on Cloud needs its login on this computer.
+fn signs_in_on_machine(agent: SessionAgent) -> bool {
+    nexus_workbench::cloud_agent::cloud_agent(agent).device_sign_in()
+}
+
 /// What the pick means, under its name in the closed row. `None` when a reason line under the select says it instead.
 pub(in crate::workspace) fn pay_note(
     pick: Option<Via>,
@@ -87,11 +95,18 @@ pub(in crate::workspace) fn shown_pick(agent: SessionAgent, marked: Option<Via>)
     }
 }
 
-/// The route Auto takes for `agent`, as [`super::CodeForm::row_pay`] resolves it with no pick.
+/// The route Auto takes for `agent`, as [`super::CodeForm::row_pay`] resolves it with no pick. On Cloud, an agent that
+/// signs in on its machine runs on the person's plan when they have one (C2), else on the budget.
 fn auto_via(workspace: &Workspace, agent: SessionAgent) -> Option<Via> {
     let form = &workspace.code_form;
     if agent == SessionAgent::Acp {
         return None;
+    }
+    if workspace.cloud_ui.on && signs_in_on_machine(agent) {
+        return Some(match workspace.has_plan_account(agent) {
+            true => Via::Subscription,
+            false => Via::Nexus,
+        });
     }
     let access = form.access.as_ref()?;
     Some(if plan_only(agent) {
@@ -104,6 +119,26 @@ fn auto_via(workspace: &Workspace, agent: SessionAgent) -> Option<Via> {
 }
 
 impl Workspace {
+    /// Whether the person has `agent`'s plan here: plans are allowed, and this computer is signed in to it.
+    fn has_plan_account(&self, agent: SessionAgent) -> bool {
+        let signed_in = self
+            .plan_probe
+            .local_reading()
+            .and_then(|reading| reading.as_ref().ok())
+            .is_some_and(|plans| plans.iter().any(|plan| plan.agent == agent && plan.signed_in));
+        self.code_form.plans_allowed() && signed_in
+    }
+
+    /// Who pays for the new cloud session this form starts: Auto's route ([`auto_via`]) for an agent that signs in on
+    /// its machine with no pick, else as the form says.
+    pub(in crate::workspace) fn cloud_via(&self) -> Via {
+        let agent = self.code_form.agent;
+        match self.code_form.via_for(agent) {
+            None if signs_in_on_machine(agent) => auto_via(self, agent).unwrap_or(Via::Nexus),
+            _ => self.code_form.effective_via(),
+        }
+    }
+
     /// The Who pays section of the model panel for `row`, on Gateway.
     pub(super) fn render_who_pays(&self, row: &LaunchRow, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let form = &self.code_form;
@@ -118,10 +153,15 @@ impl Workspace {
             .unwrap_or_default();
         let plans = form.plans_allowed();
         let coding = agent.coding().is_some();
-        let installed = coding && self.agent_installed(agent);
+        // On Cloud, an agent that signs in on its machine needs its login here, not its install.
+        let cloud = self.cloud_ui.on && signs_in_on_machine(agent);
+        let installed = match cloud {
+            true => self.has_plan_account(agent),
+            false => coding && self.agent_installed(agent),
+        };
         let row_pay = form.row_pay(agent, &org);
-        let marked = shown_pick(agent, row_pay.marked());
         let options = pay_options(agent, &org, plans, installed);
+        let marked = shown_pick(agent, row_pay.marked());
         let auto_hint = {
             let resolved = auto_via(self, agent)
                 .and_then(|via| form.access.as_ref().map(|access| access.payer(agent, via, &org).0));
@@ -134,7 +174,10 @@ impl Workspace {
             .or(options.first())
             .map(|option| option.name.clone())
             .unwrap_or_default();
-        let note = pay_note(marked, agent, row_pay.payer, &auto_hint, &org);
+        let note = match marked {
+            Some(Via::Subscription) if cloud => Some(CLOUD_PLAN_NOTE.to_string()),
+            _ => pay_note(marked, agent, row_pay.payer, &auto_hint, &org),
+        };
 
         let toggle = row.clone();
         let select = h_flex()
@@ -214,6 +257,17 @@ impl Workspace {
             None
         } else if !plans {
             Some(self.plan_off_reason(&plan_payer_label(agent), &org, palette))
+        } else if !installed && cloud {
+            Some(
+                div()
+                    .text_size(px(12.))
+                    .text_color(palette.faint)
+                    .child(format!(
+                        "Sign in to your {} on this computer first",
+                        plan_payer_label(agent)
+                    ))
+                    .into_any_element(),
+            )
         } else if !installed {
             Some(self.plan_install_reason(agent, palette, cx))
         } else {

@@ -1,12 +1,11 @@
 //! Settings' subsession settings as the app hands them to a server or a cloud machine ([`SUBSESSIONS_CALL`]): the
 //! limits, the watch-notice cap and the switches. The app sends them when the machine connects and after each save.
-//! The host applies them under its own ceiling ([`capped`]): a limit the app leaves off, or sets higher, stays at the
-//! host's.
+//! The host takes the switches and the watch-notice cap, and keeps its own limits (the loop guard only).
 
 use serde::{Deserialize, Serialize};
 
 use crate::event::SessionAgent;
-use crate::session_choice::Preference;
+use crate::session_choice::{Preference, StartPlace};
 use crate::{Limits, SubsessionAgents, Subsessions, WatchNoticeLimit};
 
 /// The host's call that takes [`HandedSubsessions`].
@@ -22,6 +21,8 @@ pub struct HandedSubsessions {
     pub on: bool,
     #[serde(default)]
     pub first_start: Preference,
+    #[serde(default)]
+    pub runs_on: StartPlace,
     #[serde(default = "loop_guard")]
     pub limits: HandedLimits,
     #[serde(default)]
@@ -93,6 +94,7 @@ impl From<Subsessions> for HandedSubsessions {
         HandedSubsessions {
             on: settings.on,
             first_start: settings.first_start,
+            runs_on: settings.runs_on,
             limits: settings.limits.into(),
             watch_notice_limit: settings.watch_notice_limit,
             cross_agent_off: settings.cross_agent_off,
@@ -118,6 +120,7 @@ impl HandedSubsessions {
         Ok(Subsessions {
             on: self.on,
             first_start: self.first_start,
+            runs_on: self.runs_on,
             limits: self.limits.into(),
             watch_notice_limit: self.watch_notice_limit,
             cross_agent_off: self.cross_agent_off,
@@ -127,53 +130,18 @@ impl HandedSubsessions {
     }
 }
 
-/// The lower of two limits, where `None` is no limit.
-fn lower<T: PartialOrd + Copy>(app: Option<T>, ceiling: Option<T>) -> Option<T> {
-    match (app, ceiling) {
-        (Some(app), Some(ceiling)) => Some(if app < ceiling { app } else { ceiling }),
-        (app, None) => app,
-        (None, ceiling) => ceiling,
-    }
-}
-
-/// `settings` with each limit at most the host's `ceiling`: the app can tighten a host's limits, never loosen them.
-pub fn capped(mut settings: Subsessions, ceiling: &Limits) -> Subsessions {
-    let app = settings.limits;
-    settings.limits = Limits {
-        max_depth: lower(app.max_depth, ceiling.max_depth),
-        max_live_children: lower(app.max_live_children, ceiling.max_live_children),
-        max_live_linked: lower(app.max_live_linked, ceiling.max_live_linked),
-        max_child_worktrees: lower(app.max_child_worktrees, ceiling.max_child_worktrees),
-        max_starts: lower(app.max_starts, ceiling.max_starts),
-        max_auto_turns: lower(app.max_auto_turns, ceiling.max_auto_turns),
-        max_idle_waits: lower(app.max_idle_waits, ceiling.max_idle_waits),
-        crew_spend_usd: lower(app.crew_spend_usd, ceiling.crew_spend_usd),
-    };
-    settings
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
 
-    const CEILING: Limits = Limits {
-        max_depth: Some(1),
-        max_live_children: Some(4),
-        max_live_linked: Some(8),
-        max_child_worktrees: Some(16),
-        max_starts: Some(8),
-        max_auto_turns: Some(12),
-        max_idle_waits: Some(30),
-        crew_spend_usd: Some(20.0),
-    };
-
     #[test]
     fn settings_cross_the_wire_unchanged() {
         let settings = Subsessions {
             on: false,
             first_start: Preference::New,
+            runs_on: StartPlace::Cloud,
             limits: Limits {
                 max_starts: Some(3),
                 crew_spend_usd: Some(5.0),
@@ -198,30 +166,5 @@ mod tests {
         // Left out, each field reads as the app's default.
         let bare: HandedSubsessions = serde_json::from_value(json!({"on": true})).expect("decodes");
         assert_eq!(bare.settings(), Ok(Subsessions::default()));
-    }
-
-    #[test]
-    fn the_app_tightens_a_hosts_limits_and_never_loosens_them() {
-        let app = Subsessions {
-            limits: Limits {
-                max_depth: Some(3),
-                max_starts: Some(2),
-                crew_spend_usd: Some(5.0),
-                ..Limits::default()
-            },
-            watch_notice_limit: WatchNoticeLimit::UNLIMITED,
-            ..Subsessions::default()
-        };
-        let run = capped(app, &CEILING);
-        assert_eq!(run.limits.max_depth, Some(1), "higher than the ceiling");
-        assert_eq!(run.limits.max_starts, Some(2), "lower than the ceiling");
-        assert_eq!(run.limits.crew_spend_usd, Some(5.0));
-        assert_eq!(run.limits.max_auto_turns, Some(12), "off in the app");
-        assert_eq!(
-            run.watch_notice_limit,
-            WatchNoticeLimit::UNLIMITED,
-            "no ceiling of its own"
-        );
-        assert_eq!(capped(app, &Limits::default()).limits, app.limits);
     }
 }

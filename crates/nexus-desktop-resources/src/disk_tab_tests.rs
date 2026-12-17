@@ -136,10 +136,53 @@ fn free_all_asks_then_runs_each_step_and_says_what_it_freed(cx: &mut TestAppCont
         host.asked(),
         vec!["clear /w/idle".to_string(), "remove /w/arch".to_string()]
     );
+    // Board F4: the button became the progress bar, each line is checked, and "Done" holds.
+    for selector in [
+        "resources-free-progress",
+        "resources-free-line-0-done",
+        "resources-free-line-1-done",
+    ] {
+        assert!(cx.debug_bounds(selector).is_some(), "{selector} is drawn");
+    }
+    assert!(cx.debug_bounds("resources-free-confirm").is_none());
+    assert!(
+        cx.debug_bounds("resources-free-cancel").is_none(),
+        "nothing to cancel once it runs"
+    );
+    page.read_with(&cx, |page, _| {
+        let freeing = page.freeing.as_ref().expect("the dialog holds");
+        assert!(freeing.done);
+        assert_eq!(freeing.plan.title(freeing.freed, freeing.done), "Freed 1.0 GB");
+    });
+    cx.executor()
+        .advance_clock(nexus_desktop_ui::motion::SLOW + nexus_desktop_ui::motion::UI_EXIT);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("resources-free-dialog").is_none(), "then it closes");
     page.read_with(&cx, |page, _| {
         assert!(page.freeing.is_none());
         // The fake host's clear frees nothing; the removed worktree held 1 GB.
         assert_eq!(page.freed.map(|freed| (freed.bytes, freed.skipped)), Some((GB, 0)));
+    });
+}
+
+#[gpui_kit::test]
+fn under_less_motion_the_run_ends_with_no_fade(cx: &mut TestAppContext) {
+    let host = FakeHost::with(vec![]);
+    let (page, mut cx) = open(host.clone(), Tab::Disk, cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    set_rows(
+        &page,
+        vec![worktree("/w/arch", Some("t_arch"), true, CanGo::Pushed, 0)],
+        &mut cx,
+    );
+    click(&mut cx, "resources-free-all");
+    click(&mut cx, "resources-free-confirm");
+    assert!(cx.debug_bounds("resources-free-line-0-done").is_some());
+    cx.executor().advance_clock(nexus_desktop_ui::motion::SLOW);
+    cx.run_until_parked();
+    page.read_with(&cx, |page, _| {
+        assert!(page.freeing.is_none(), "it closes right after the hold");
+        assert_eq!(page.freed.map(|freed| freed.bytes), Some(GB));
     });
 }
 
@@ -446,4 +489,77 @@ fn a_stopped_session_frees_its_disk_after_asking(cx: &mut TestAppContext) {
     click(&mut cx, "resources-free-t_b");
     click(&mut cx, "resources-free-confirm");
     assert_eq!(host.asked(), vec!["remove /w/b".to_string()]);
+}
+
+/// Four worktrees: two that can go, one kept, one orphan that can go (toolbar boards T1–T4).
+fn toolbar_rows() -> Vec<WorktreeRow> {
+    vec![
+        worktree("/w/idle", Some("t_idle"), false, CanGo::Pushed, 0),
+        worktree("/w/arch", Some("t_arch"), true, CanGo::Pushed, 0),
+        worktree("/w/dirty", Some("t_dirty"), false, CanGo::Uncommitted { files: 2 }, 0),
+        worktree("/w/orphan", None, false, CanGo::Merged, 0),
+    ]
+}
+
+fn find(page: &Entity<ResourcesPage>, text: &str, cx: &mut VisualTestContext) {
+    page.update(cx, |page, cx| {
+        page.disk_ui.find_text = text.into();
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+fn drawn(cx: &mut VisualTestContext, selector: &'static str) -> bool {
+    cx.debug_bounds(selector).is_some()
+}
+
+#[gpui_kit::test]
+fn the_filter_and_find_narrow_the_list_while_the_counts_stay_whole(cx: &mut TestAppContext) {
+    let (page, mut cx) = open(FakeHost::with(vec![]), Tab::Disk, cx);
+    set_rows(&page, toolbar_rows(), &mut cx);
+    for selector in [
+        "resources-disk-filter-All",
+        "resources-disk-find",
+        "resources-disk-sort",
+    ] {
+        assert!(cx.debug_bounds(selector).is_some(), "{selector} is drawn");
+    }
+    click(&mut cx, "resources-disk-filter-Can go");
+    assert!(
+        !drawn(&mut cx, "resources-wt-/w/dirty"),
+        "a kept worktree hides under Can go"
+    );
+    assert!(drawn(&mut cx, "resources-wt-/w/idle") && drawn(&mut cx, "resources-wt-/w/orphan"));
+    find(&page, "ARCH", &mut cx);
+    assert!(drawn(&mut cx, "resources-wt-/w/arch"));
+    assert!(
+        !drawn(&mut cx, "resources-wt-/w/idle"),
+        "find narrows within the filter"
+    );
+    assert_eq!(page.read_with(&cx, |page, _| page.disk_ui.counts), [4, 3, 1, 1]);
+    // Nothing left: one line in the frame, and a way back to every worktree.
+    find(&page, "zzz", &mut cx);
+    assert!(cx.debug_bounds("resources-wt-no-match").is_some());
+    click(&mut cx, "resources-wt-show-all");
+    assert!(drawn(&mut cx, "resources-wt-/w/dirty"));
+    page.read_with(&cx, |page, _| {
+        assert_eq!(page.disk_ui.filter, crate::disk_rules::DiskFilter::All);
+        assert!(page.disk_ui.find_text.is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn the_header_box_picks_shown_rows_that_can_go_and_hidden_picks_drop(cx: &mut TestAppContext) {
+    let (page, mut cx) = open(FakeHost::with(vec![]), Tab::Disk, cx);
+    set_rows(&page, toolbar_rows(), &mut cx);
+    click(&mut cx, "resources-wt-check-all");
+    let picked = |cx: &VisualTestContext| -> Vec<String> {
+        page.read_with(cx, |page, _| page.disk_ui.picked.iter().cloned().collect())
+    };
+    assert_eq!(picked(&cx), ["/w/arch", "/w/idle", "/w/orphan"]);
+    assert!(cx.debug_bounds("resources-remove-picked").is_some());
+    click(&mut cx, "resources-disk-filter-No session");
+    assert_eq!(picked(&cx), ["/w/orphan"], "a pick the filter hides drops out");
+    click(&mut cx, "resources-wt-check-all");
+    assert!(picked(&cx).is_empty(), "with all shown picked, the box clears them");
 }

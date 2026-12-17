@@ -83,6 +83,16 @@ impl AccountGateway {
         }
     }
 
+    /// Whether both handles belong to the same accepted sign-in.
+    pub fn same_sign_in(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.backend, &other.backend)
+            && match (&self.credential, &other.credential) {
+                (AccountCredential::SignedIn(a), AccountCredential::SignedIn(b)) => a.same_read(b),
+                (AccountCredential::Fixture, AccountCredential::Fixture) => true,
+                _ => false,
+            }
+    }
+
     pub fn url(&self) -> &str {
         self.backend.url()
     }
@@ -285,6 +295,7 @@ account_events! {
     fn set_notification_setting(group: String, channel: String, on: bool);
     fn load_month_report();
     fn set_month_report(on: bool);
+    fn load_colour_theme();
     fn list_tokens();
     fn create_token(label: String);
     fn revoke_tokens(ids: Vec<String>);
