@@ -397,7 +397,14 @@ async fn start_run(
     let creation = session.app_creation_id.as_deref();
     if let (Some(creation), None) = (creation, &session.thread_id)
         && let Err(error) = beside(
-            super::first_message::start_thread(machines, &machine, start, &run.target, &prompt, (&session.id, creation)),
+            super::first_message::start_thread(
+                machines,
+                &machine,
+                start,
+                &run.target,
+                &prompt,
+                (&session.id, creation),
+            ),
             start_steps::watch_host(machines, &machine, run),
         )
         .await
