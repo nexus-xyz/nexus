@@ -94,9 +94,6 @@ pub(super) struct CloudUi {
     pub approval: Option<cloud_start_account::Held>,
     /// An open cloud session asked for `account` already (`account_names.rs`).
     pub account_asked: bool,
-    /// The plan account picked for the next cloud start; `""`: the agent's own login. None: the Active account
-    /// (`cloud_account_chip.rs`).
-    pub account_pick: Option<String>,
     /// The questions before machines go with commits that are on no remote, one per machine (`cloud_questions.rs`).
     pub questions: Questions,
     /// The machines on their way out, whose rows have left (`cloud_ending.rs`).
@@ -255,7 +252,6 @@ impl CloudUi {
             account: None,
             approval: None,
             account_asked: false,
-            account_pick: None,
             questions: Questions::default(),
             ending: Ending::default(),
             starts: CloudStarts::default(),
@@ -854,13 +850,11 @@ impl Workspace {
             Some(StartOn::Ready(account)) => account,
             // Held: the composer keeps the text, and it goes once the person approves.
             Some(StartOn::Ask { account, email }) => {
-                cloud_start_account::hold(self, account, email, window, cx);
+                cloud_start_account::hold(self, account, email, false, window, cx);
                 return false;
             }
             Some(StartOn::Reading | StartOn::Missing) | None => None,
         };
-        // The account chip's pick is for this start only (`cloud_account_chip.rs`).
-        self.cloud_ui.account_pick = None;
         // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
         let mut attachments = std::mem::take(&mut self.draft);
         let prompt = attachments.take_artifacts(&prompt, self.gateway.url());
@@ -1175,9 +1169,13 @@ impl Workspace {
         // The message follows the session here: drafts are kept per place.
         self.carry_draft(
             |this, window, cx| {
+                let key = (this.cloud_ui.repo.as_ref())
+                    .filter(|_| this.cloud_ui.on)
+                    .and_then(super::repo_groups::cloud_repo_key);
+                let own = this.own_copy_on(None, key.as_deref(), cx);
                 let missing = this
                     .cloud_ui
-                    .run_here_after_refusal(&mut this.code_form, &this.projects);
+                    .run_here_after_refusal(&mut this.code_form, &this.projects, own);
                 if missing.is_some() {
                     this.set_missing(missing, None, window, cx);
                 }
