@@ -1602,7 +1602,10 @@ impl Workspace {
                 // The last run's crash waits for a sign-in that can send it, in an app window.
                 if !self.panel {
                     self.take_crash(window, cx);
-                    self.ask_remote_control(cx);
+                    let projects = self.runner.as_ref().map(|runner| runner.projects());
+                    let signed_in_at = crate::paths::signed_in_at(self.gateway.url());
+                    let prompt = &self.prompts.remote_control_prompt;
+                    prompt.update(cx, |prompt, cx| prompt.ask(projects, signed_in_at, cx));
                 }
                 if let Some(account) = self.account_gateway() {
                     account.list_sessions();

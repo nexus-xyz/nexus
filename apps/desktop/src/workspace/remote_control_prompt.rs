@@ -105,24 +105,28 @@ impl RemoteControlPrompt {
     }
 }
 
-impl Workspace {
+impl RemoteControlPrompt {
     /// After a sign-in, and at start once signed in: asks the question when it is open for this account here.
-    pub(super) fn ask_remote_control(&mut self, cx: &mut Context<Self>) {
+    /// `projects` is the code runner's, and `signed_in_at` when the app last signed in to this Gateway.
+    pub(super) fn ask(
+        &mut self,
+        projects: Option<nexus_desktop_sessions::code_run::Projects>,
+        signed_in_at: Option<i64>,
+        cx: &mut Context<Self>,
+    ) {
         if DISMISSED.load(Ordering::Relaxed) {
             return;
         }
-        let Some(projects) = self.runner.as_ref().map(|runner| runner.projects()) else {
+        let Some(projects) = projects else {
             return;
         };
-        let signed_in_at = crate::paths::signed_in_at(self.gateway.url());
         let fresh = consent::sign_in_fresh(signed_in_at, nexus_desktop_services::clock::now_ms());
-        let prompt = self.prompts.remote_control_prompt.clone();
         let request = projects.code_control();
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |prompt, cx| {
             let Ok(Ok(settings)) = request.await else {
                 return;
             };
-            prompt.update(cx, |prompt, cx| {
+            let _ = prompt.update(cx, |prompt, cx| {
                 if prompt.open || !shows(&settings, DISMISSED.load(Ordering::Relaxed)) {
                     return;
                 }
