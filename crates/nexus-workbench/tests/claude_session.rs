@@ -6886,11 +6886,15 @@ async fn a_turn_the_agent_died_in_after_a_revert_keeps_its_cursor() {
         .send(&id, "slow dies")
         .await
         .unwrap_or_else(|e| panic!("{e}"));
-    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 3).await;
-    let died = events.iter().rev().find_map(|e| match &e.event {
-        WbEvent::TurnEnd { status, cursor, .. } => Some((*status, cursor.clone())),
-        _ => None,
-    });
+    // At least: the resumed turn can end before the next look.
+    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() >= 3).await;
+    let died = events
+        .iter()
+        .filter_map(|e| match &e.event {
+            WbEvent::TurnEnd { status, cursor, .. } => Some((*status, cursor.clone())),
+            _ => None,
+        })
+        .nth(2);
     assert!(
         matches!(&died, Some((TurnStatus::Interrupted, Some(cursor))) if cursor.ends_with("-a2")),
         "{died:?}"
