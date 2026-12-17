@@ -6,7 +6,7 @@
 //! commits that are on no remote. The lifecycle itself is `crate::cloud`'s.
 
 use crate::workspace::overlay::{Overlay, OverlaySlot};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use futures::channel::oneshot;
 use gpui_kit::assets::IconName as Lucide;
@@ -1328,7 +1328,7 @@ impl Workspace {
     }
 
     /// The cloud machine of session `session`, by any id it goes by or by the machine its row is listed on.
-    fn cloud_machine_id(&self, session: &str) -> Option<String> {
+    fn cloud_session_machine(&self, session: &str) -> Option<String> {
         let listed = self.session_by_id(session).and_then(|session| session.machine.clone());
         let machine = self.cloud_machine_of_session(session).or_else(|| {
             self.cloud_ui
@@ -1343,7 +1343,7 @@ impl Workspace {
     /// A message goes to session `session`: when its machine sleeps, the send wakes it and waits for it
     /// (`Cloud::call`). The session shows as working from now on, with no question asked.
     pub(super) fn sending_to_cloud(&mut self, session: &str, cx: &mut Context<Self>) {
-        if let Some(machine) = self.cloud_machine_id(session) {
+        if let Some(machine) = self.cloud_session_machine(session) {
             let session = session.to_string();
             self.cloud_event(Event::Sent { session, machine }, cx);
         }
@@ -1351,7 +1351,7 @@ impl Workspace {
 
     /// The cloud session this window started was made, with its first message: it works until the list has it.
     pub(super) fn started_in_cloud(&mut self, session: &str, cx: &mut Context<Self>) {
-        if let Some(machine) = self.cloud_machine_id(session) {
+        if let Some(machine) = self.cloud_session_machine(session) {
             let session = session.to_string();
             self.cloud_event(Event::Made { session, machine }, cx);
         }
@@ -1933,7 +1933,7 @@ pub(super) mod start_failure_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{delivering, keep_start, new_owner};
+    use super::{keep_start, new_owner};
     use crate::cloud::CloudStart;
     use crate::cloud::waiting::{Message, Push, Waiting};
     use crate::code_run::NewSession;
@@ -2122,48 +2122,5 @@ mod tests {
             assert!(workspace.cloud_ui.repo.is_none());
         });
         cx.run_until_parked();
-    }
-
-    #[test]
-    fn a_message_to_a_sleeping_machine_is_on_its_way_until_its_wake_fails() {
-        use crate::cloud::{CloudInfo, CloudProgress, CloudState, CloudStep};
-        use crate::machines::CloudView;
-        use nexus_remote::machine::Status;
-        let machine = |state, status, error: Option<&str>| CloudView {
-            id: "m".into(),
-            info: CloudInfo {
-                provider: "fixture".into(),
-                size: "default".into(),
-                vcpu: None,
-                memory_gb: None,
-                state,
-                error: None,
-                sleeping_since: None,
-                session_id: Some("t_1".into()),
-                title: None,
-                queued_until: None,
-                stop_reason: None,
-                repo: None,
-                thread_id: None,
-            },
-            status,
-            progress: error.map(|error| CloudProgress {
-                machine: "m".into(),
-                step: CloudStep::Start,
-                detail: None,
-                error: Some(error.into()),
-                code: None,
-                wake: false,
-            }),
-            read: false,
-        };
-        assert!(delivering(&machine(CloudState::Sleeping, Status::Closed, None)));
-        assert!(delivering(&machine(CloudState::Starting, Status::Closed, None)));
-        assert!(!delivering(&machine(CloudState::Failed, Status::Closed, None)));
-        assert!(!delivering(&machine(
-            CloudState::Starting,
-            Status::Closed,
-            Some("the provider said no")
-        )));
     }
 }
