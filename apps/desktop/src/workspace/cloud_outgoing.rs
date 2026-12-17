@@ -67,6 +67,7 @@ impl Outgoing {
     }
 
     /// The messages still on their way to `session`, oldest first.
+    #[cfg(test)]
     pub(super) fn waiting(&self, session: &str) -> impl Iterator<Item = &str> {
         self.by_session
             .get(session)
