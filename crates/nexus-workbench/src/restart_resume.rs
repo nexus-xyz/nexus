@@ -123,9 +123,19 @@ impl Workbench {
             }
             let this = self.clone();
             runtime.spawn(async move {
+                // The person's Stop can land after `should_resume` read the halt and before the agent registers: a
+                // root's start does not check a halt, and `interrupt` finds no turn to stop. Look again before the send
+                // and after it.
+                let halted = |this: &Workbench| this.halt(&id).ok().flatten().is_some();
+                if halted(&this) {
+                    return;
+                }
                 let sent = this
                     .send_with(&id, CONTINUE, vec![], None, false, SendContext::default())
                     .await;
+                if sent.is_ok() && halted(&this) {
+                    let _ = this.stop_turn(&id, crate::InterruptSource::Halt);
+                }
                 if let Err(error) = sent {
                     eprintln!("nexus-workbench: {id}: the cut turn could not resume: {error}");
                     let _ = this.append(

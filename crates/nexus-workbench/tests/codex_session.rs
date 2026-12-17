@@ -278,6 +278,45 @@ async fn a_host_that_resumes_cut_turns_continues_one_its_stop_cut_once() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A1: the person's Stop reaches the new host before the resumed agent registers. It must not be resumed under the halt.
+/// (The test above is its control: without the Stop, the same setup resumes the turn once.)
+#[tokio::test]
+async fn a_stop_that_lands_before_the_resume_starts_keeps_the_cut_turn_from_running() {
+    let Setup {
+        host,
+        workbench,
+        project,
+        root,
+    } = setup("restart-resume-stop", &[]);
+    let id = create_on(&workbench, &project, "slow").await;
+    wait_for(&workbench, &id, |events| {
+        events.iter().any(|event| matches!(event.event, WbEvent::Read { .. }))
+    })
+    .await;
+    workbench.shutdown().await;
+    drop(workbench);
+    let store = Store::open(&root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+    let config = Config {
+        scope: "gw|org".into(),
+        worktrees: Some(root.join("worktrees")),
+        shell: nexus_workbench::process::Shell::sh(),
+        resume_cut_turns: true,
+        ..Config::default()
+    };
+    let on = Workbench::new(store, host.clone(), config).unwrap_or_else(|e| panic!("{e}"));
+    // The resume's task has not run yet: this is the Stop arriving as the host starts.
+    on.interrupt(&id).expect("stop");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let events = on.events(&id, 0).expect("events");
+    let continues = events
+        .iter()
+        .filter(|e| matches!(&e.event, WbEvent::User { text, .. } if text == nexus_workbench::CONTINUE))
+        .count();
+    assert_eq!(continues, 0, "a turn the person stopped ran again: {events:#?}");
+    on.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[tokio::test]
 async fn another_build_cannot_recover_a_running_owners_session() {
     let s = setup("second-build", &[]);
