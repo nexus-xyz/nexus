@@ -20,7 +20,7 @@ use nexus_workbench::clone::{Source, github_key};
 use serde_json::{Value, json};
 
 use super::history::{HistoryPage, Page};
-use super::{CloudRepo, MACHINE_ONLY_FOR_A_SESSION};
+use super::{CloudRepo, MACHINE_ONLY_FOR_A_SESSION, bot_plan};
 
 /// Gateway's machine (`{id, name, sessionId, title, provider, size, state, error, createdAt, sleepingSince, queuedUntil,
 /// stopReason, hostOnline}`).
@@ -57,8 +57,9 @@ pub struct GatewayMachine {
 pub enum Unavailable {
     /// 503 `cloud_unavailable`: this Gateway has no provider account.
     Unconfigured,
-    /// 403: the person's role may not use cloud machines in this organization. An organization without cloud machines
-    /// (403 `cloud_not_enabled`) is [`Unavailable::Unconfigured`].
+    /// 403 `cloud_not_enabled`: cloud machines are off for this organization.
+    NotEnabled,
+    /// 403: the person's role may not use cloud machines in this organization.
     NotAllowed,
     /// No Nexus sign-in on this computer.
     SignedOut,
@@ -70,6 +71,7 @@ impl Unavailable {
     pub fn reason(&self) -> &'static str {
         match self {
             Unavailable::Unconfigured => "unconfigured",
+            Unavailable::NotEnabled => "not_enabled",
             Unavailable::NotAllowed => "not_allowed",
             Unavailable::SignedOut => "signed_out",
             Unavailable::Degraded => "degraded",
@@ -79,15 +81,30 @@ impl Unavailable {
     /// What a refused call means for availability, if anything.
     pub fn of(error: &Error) -> Option<Unavailable> {
         match error {
-            Error::Api { code, .. } if code == "cloud_unavailable" || code == "cloud_not_enabled" => {
-                Some(Unavailable::Unconfigured)
-            }
+            Error::Api { code, .. } if code == "cloud_unavailable" => Some(Unavailable::Unconfigured),
+            Error::Api { code, .. } if code == "cloud_not_enabled" => Some(Unavailable::NotEnabled),
             Error::Api { status: 403, .. } => Some(Unavailable::NotAllowed),
             Error::Api { status: 503, .. } => Some(Unavailable::Degraded),
             Error::Unauthorized(_) | Error::Api { status: 401, .. } => Some(Unavailable::SignedOut),
             _ => None,
         }
     }
+}
+
+/// Gateway's machine list: the machines, and why no new one can start, if so.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MachineList {
+    pub machines: Vec<GatewayMachine>,
+    pub unavailable: Option<Unavailable>,
+}
+
+/// The list's `unavailable`: the code a start is refused with. A Gateway that does not say, or a null, is no reason.
+fn list_unavailable(answer: &Value) -> Option<Unavailable> {
+    Some(match answer.get("unavailable")?.as_str()? {
+        "cloud_not_enabled" => Unavailable::NotEnabled,
+        "cloud_unavailable" => Unavailable::Unconfigured,
+        _ => Unavailable::Degraded,
+    })
 }
 
 /// The time Gateway sends as unix ms or RFC 3339, as unix ms.
@@ -361,9 +378,12 @@ impl GatewayCloud {
     }
 
     /// The person's machines in the current organization.
-    pub async fn list(&self) -> Result<Vec<GatewayMachine>> {
+    pub async fn list(&self) -> Result<MachineList> {
         let answer = self.client.get("/v1/cloud/machines").await.map_err(error)?;
-        machines_of(&answer)
+        Ok(MachineList {
+            machines: machines_of(&answer)?,
+            unavailable: list_unavailable(&answer),
+        })
     }
 
     /// The person's connected accounts and the organization's (`GET /v1/connections`): which connectors they
@@ -382,6 +402,18 @@ impl GatewayCloud {
             .await
             .map_err(start_error)?;
         OwnRepos::from_json(&answer)
+    }
+
+    /// The next of the person's bot runs that waits for their plan, started now; None when none can start.
+    pub(super) async fn claim_bot_run(&self, body: &Value) -> Result<Option<bot_plan::Claimed>> {
+        let answer = self.client.post(bot_plan::CLAIM, body.clone()).await.map_err(error)?;
+        // The client reads an empty answer (204) as an empty object.
+        if answer.get("run").is_none() {
+            return Ok(None);
+        }
+        serde_json::from_value(answer)
+            .map(Some)
+            .map_err(|_| Error::Other("Nexus's answer about the bot run did not read.".into()))
     }
 
     pub async fn machine(&self, id: &str) -> Result<GatewayMachine> {
@@ -688,6 +720,25 @@ mod tests {
     }
 
     #[test]
+    fn the_list_says_why_no_machine_can_start() {
+        for (answer, unavailable) in [
+            (json!({ "machines": [] }), None),
+            (json!({ "machines": [], "unavailable": null }), None),
+            (json!([]), None),
+            (
+                json!({ "machines": [], "unavailable": "cloud_not_enabled" }),
+                Some(Unavailable::NotEnabled),
+            ),
+            (
+                json!({ "machines": [], "unavailable": "cloud_stopped" }),
+                Some(Unavailable::Degraded),
+            ),
+        ] {
+            assert_eq!(list_unavailable(&answer), unavailable, "{answer}");
+        }
+    }
+
+    #[test]
     fn refusals_say_why_and_keep_the_provider_codes() {
         let unavailable = error(core(503, "cloud_unavailable"));
         assert_eq!(Unavailable::of(&unavailable), Some(Unavailable::Unconfigured));
@@ -700,7 +751,7 @@ mod tests {
             not_enabled.to_string(),
             "Cloud machines are not turned on for this organization."
         );
-        assert_eq!(Unavailable::of(&not_enabled), Some(Unavailable::Unconfigured));
+        assert_eq!(Unavailable::of(&not_enabled), Some(Unavailable::NotEnabled));
         assert!(!not_enabled.is_retryable());
         assert_eq!(
             Unavailable::of(&error(core(401, "unauthorized"))),

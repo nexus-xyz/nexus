@@ -13,6 +13,9 @@
 //! workbench. "Having trouble?" offers the vendor's login in a terminal, with the shared login scripts.
 
 pub mod account_controls;
+pub mod cloud_step;
+#[cfg(test)]
+mod cloud_step_tests;
 pub mod login;
 #[cfg(test)]
 mod removal_tests;
@@ -339,9 +342,40 @@ pub fn probe_each(
     progress: futures::channel::mpsc::UnboundedSender<Progress>,
     allow_live_probe: bool,
 ) -> Result<(), String> {
+    probe_each_with(progress, allow_live_probe, Profiles::Discover)
+}
+
+#[derive(Clone, Copy)]
+enum Profiles {
+    Discover,
+    Existing,
+}
+
+impl Profiles {
+    fn prepare(
+        self,
+        agents: impl IntoIterator<Item = SessionAgent>,
+        find: impl FnMut(SessionAgent) -> Option<PathBuf>,
+        adopt: impl FnMut(&Path, SessionAgent),
+        env: impl FnMut(SessionAgent) -> HashMap<String, String>,
+        root: Option<&Path>,
+        allow_live_probe: bool,
+    ) -> usage::PlanReads {
+        match self {
+            Self::Discover => usage::prepare(agents, find, adopt, env, root, allow_live_probe),
+            Self::Existing => usage::prepare_desktop_report(agents, find, env, root),
+        }
+    }
+}
+
+fn probe_each_with(
+    progress: futures::channel::mpsc::UnboundedSender<Progress>,
+    allow_live_probe: bool,
+    profiles: Profiles,
+) -> Result<(), String> {
     use futures::StreamExt;
     let root = accounts_root();
-    let reads = usage::prepare(
+    let reads = profiles.prepare(
         nexus_desktop_agents::plan_agents(),
         find,
         adopt_profiles,
@@ -549,8 +583,17 @@ pub fn chosen_by_person(agent: SessionAgent) -> bool {
 /// Every login's reading once all have answered: [`probe_each`] without its progress. The workbench's `rotate` reads
 /// it (`code_run.rs`).
 pub fn probe_all() -> Result<Vec<PlanUsage>, String> {
+    probe_all_with(Profiles::Discover)
+}
+
+/// Plan readings for the agent report, using the logins Nexus already knows.
+pub fn probe_usage_report() -> Result<Vec<PlanUsage>, String> {
+    probe_all_with(Profiles::Existing)
+}
+
+fn probe_all_with(profiles: Profiles) -> Result<Vec<PlanUsage>, String> {
     let (send, progress) = futures::channel::mpsc::unbounded();
-    probe_each(send, false)?;
+    probe_each_with(send, false, profiles)?;
     // `probe_each` dropped its sender, so the stream ends after the last reading it sent.
     Ok(futures::executor::block_on_stream(progress)
         .last()
@@ -670,40 +713,37 @@ fn finish_sign_out(logout: &Spawn) -> Result<(), String> {
 fn remove_account(agent: SessionAgent, id: Option<String>) -> Result<(), String> {
     let Some(id) = id else { return sign_out_original(agent) };
     let root = accounts_root().ok_or("This computer has no app data folder.")?;
-    // A linked profile is the person's own: Remove forgets it here and never signs it out.
-    if accounts::linked(&root, agent, &id).is_some() {
-        return accounts::remove(&root, agent, &id);
-    }
-    let dir = accounts::dir(&root, agent, &id)?;
-    // A removal's account id comes from a plan reading, and only Claude Code's and Codex's carry one; both have a
-    // sign-out. An agent without one keeps no login to sign out here.
-    if let (Some(program), Some(args)) = (find(agent), nexus_desktop_agents::ui(agent).sign_out_args()) {
-        let mut env = plan_env(agent);
-        if let Some(variable) = accounts::account_variable(agent) {
-            env.insert(variable.into(), dir.to_string_lossy().into_owned());
-        }
-        let logout = Spawn {
-            program,
-            args: args.iter().map(|arg| arg.to_string()).collect(),
-            env,
-            cwd: dir,
-        };
-        // A sign-out that fails or hangs does not keep the folder.
-        runtime()?.block_on(async {
-            match process::spawn(&logout) {
-                Ok(mut child) => {
-                    if tokio::time::timeout(Duration::from_secs(10), child.wait())
-                        .await
-                        .is_err()
-                    {
-                        log::warn!("signing {id} out did not end; removing it anyway");
-                    }
-                }
-                Err(error) => log::warn!("could not sign {id} out: {error}; removing it anyway"),
+    accounts::remove_with_sign_out(&root, agent, &id, |dir| {
+        // A removal's account id comes from a plan reading, and only Claude Code's and Codex's carry one; both have a
+        // sign-out. An agent without one keeps no login to sign out here.
+        if let (Some(program), Some(args)) = (find(agent), nexus_desktop_agents::ui(agent).sign_out_args()) {
+            let mut env = plan_env(agent);
+            if let Some(variable) = accounts::account_variable(agent) {
+                env.insert(variable.into(), dir.to_string_lossy().into_owned());
             }
-        });
-    }
-    accounts::remove(&root, agent, &id)
+            let logout = Spawn {
+                program,
+                args: args.iter().map(|arg| arg.to_string()).collect(),
+                env,
+                cwd: dir.to_path_buf(),
+            };
+            // A sign-out that fails or hangs does not keep the folder.
+            runtime()?.block_on(async {
+                match process::spawn(&logout) {
+                    Ok(mut child) => {
+                        if tokio::time::timeout(Duration::from_secs(10), child.wait())
+                            .await
+                            .is_err()
+                        {
+                            log::warn!("signing {id} out did not end; removing it anyway");
+                        }
+                    }
+                    Err(error) => log::warn!("could not sign {id} out: {error}; removing it anyway"),
+                }
+            });
+        }
+        Ok(())
+    })
 }
 
 // ---------------------------------------------------------------- the state
@@ -724,6 +764,8 @@ pub struct Backend {
     remove: Remove,
     /// The sign-in's work ([`sign_in::Ops`]).
     sign_in: sign_in::Ops,
+    /// The cloud approval's work ([`cloud_step::Ops`]).
+    cloud: cloud_step::Ops,
 }
 
 impl Backend {
@@ -735,6 +777,7 @@ impl Backend {
                 Box::pin(off_thread(move || remove_login(agent, id, replacement)))
             }),
             sign_in: sign_in::Ops::local(),
+            cloud: cloud_step::Ops::local(),
         }
     }
 }
@@ -747,10 +790,17 @@ impl gpui::Global for FixtureBackend {}
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn fixture_backend(cx: &mut App) {
+    fixture_cloud_backend(cloud_step::Ops::inert(), cx);
+}
+
+/// [`fixture_backend`], with the cloud approval's work given.
+#[cfg(any(test, feature = "test-support"))]
+pub fn fixture_cloud_backend(cloud: cloud_step::Ops, cx: &mut App) {
     cx.set_global(FixtureBackend(Backend {
         probe: Rc::new(|_| Box::pin(async { Ok(()) })),
         remove: Rc::new(|_, _, _| panic!("unexpected login removal")),
         sign_in: sign_in::Ops::inert(),
+        cloud,
     }));
 }
 
@@ -835,6 +885,8 @@ pub struct Plans {
     pub removed: HashMap<String, u64>,
     /// What the last removal did, under its agent's card. The next action on the card clears it.
     pub removed_note: Option<(SessionAgent, String)>,
+    /// Claude's cloud approvals ([`cloud_step`]).
+    pub cloud: cloud_step::CloudApprovals,
 }
 
 impl Plans {
@@ -881,6 +933,7 @@ impl Plans {
             removal_errors: HashMap::new(),
             removed: HashMap::new(),
             removed_note: None,
+            cloud: cloud_step::CloudApprovals::default(),
         }
     }
 
@@ -932,6 +985,7 @@ impl Plans {
                     Err(error) if !matches!(page.plans, Load::Ready(_)) => page.plans = Load::Failed(error.into()),
                     Err(error) => page.problem = Some(error),
                 }
+                page.read_cloud(cx);
                 if std::mem::take(&mut page.recheck) {
                     page.check(cx);
                 }
@@ -1148,6 +1202,9 @@ impl Plans {
                     )),
                     None => {}
                 }
+                if self.forget_cloud(&key, removal.account.clone(), cx) {
+                    note.push_str(" Cloud sessions no longer use it.");
+                }
                 self.removed.insert(key.clone(), self.check_seq);
                 self.removed_note = Some((removal.agent, note));
                 cx.spawn(async move |this, cx| {
@@ -1327,6 +1384,10 @@ pub fn starts_open(plan: &PlanUsage) -> bool {
 pub fn tightest(plan: &PlanUsage) -> Option<&Limit> {
     plan.limits.iter().max_by_key(|limit| used_pct(limit))
 }
+
+#[cfg(test)]
+#[path = "subscriptions/probe_tests.rs"]
+mod probe_tests;
 
 #[cfg(test)]
 mod tests {

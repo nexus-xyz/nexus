@@ -45,6 +45,8 @@ pub(crate) const UPLOAD_GAP: Duration = Duration::from_secs(10);
 const KEY_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 pub(crate) const MAX_IDLE_THREADS: usize = 2;
 
+mod approval;
+pub use approval::ApprovalKeys;
 pub mod approver;
 pub(crate) mod archive;
 mod contract;
@@ -53,10 +55,14 @@ pub mod control;
 pub mod control_loop;
 pub mod control_records;
 mod explain;
+mod forwarding;
+pub(crate) use forwarding::Forwarding;
+pub use forwarding::forwarding_by_env;
 mod gateway;
 mod keystore;
 pub mod org_key;
 pub mod slot;
+pub(crate) mod too_large;
 mod trust;
 pub use explain::explain;
 pub use gateway::GatewayBackend;
@@ -274,6 +280,8 @@ impl Workbench {
         if !self.sync_current(backend.as_ref()) {
             return report;
         }
+        // Before the targets are read: a session given back to sealed sync may bind again under a new id.
+        let held = self.held_sessions(backend.as_ref());
         let mut coordinator = self.inner.session_sync.lock().await;
         let mut targets = match self.store().sync_targets(backend.identity()) {
             Ok(targets) => targets,
@@ -311,6 +319,7 @@ impl Workbench {
             if let Ok(Some(target)) = self.store().sync_target(&local)
                 && target.identity == *backend.identity()
                 && target.epoch.is_some()
+                && !held.contains(&target.sync_id)
                 && !targets.iter().any(|queued| queued.sync_id == target.sync_id)
             {
                 targets.push(target);
@@ -332,7 +341,11 @@ impl Workbench {
             }
             coordinator.next_keys = Some(now + KEY_REFRESH_INTERVAL);
         }
-        targets.retain(|target| target.deleted || !coordinator.unsupported_agents.contains(&target.sync_id));
+        // A session the session server holds uploads there; its deletion still removes any sealed copy.
+        targets.retain(|target| {
+            target.deleted
+                || !(coordinator.unsupported_agents.contains(&target.sync_id) || held.contains(&target.sync_id))
+        });
         {
             let active: HashSet<_> = targets.iter().map(|target| target.sync_id.as_str()).collect();
             coordinator.retry.retain(|sync_id, _| active.contains(sync_id.as_str()));
@@ -516,6 +529,18 @@ impl Workbench {
                 self.sync_archives_once().await;
             }
         };
+        // Forwarding runs beside the uploads, never inside their pass (`forwarding.rs`).
+        let forwards = async {
+            if !control {
+                return std::future::pending::<()>().await;
+            }
+            let mut ticks = tokio::time::interval(forwarding::TICK);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticks.tick().await;
+                self.forward_keys_once().await;
+            }
+        };
         // Each worker keeps progressing when another's Gateway request is slow. Dropping the futures on
         // shutdown cancels in-flight requests; durable outboxes and command receipts survive the next launch.
         tokio::select! {
@@ -524,6 +549,7 @@ impl Workbench {
             _ = uploads => {},
             _ = leases => {},
             _ = archives => {},
+            _ = forwards => {},
             _ = controls => {},
             _ = local_children => {},
             () = self.watch_control(wakes.clone()) => {},
@@ -606,6 +632,10 @@ impl Workbench {
             if current.as_ref().is_none_or(|current| current.sync_id != target.sync_id) {
                 return Ok(0);
             }
+            // The session server took the session while it was queued: its sealed copy is gone for good.
+            if self.sealed_copy_gone(backend.identity(), &target.sync_id) {
+                return Ok(0);
+            }
         }
         local(self.store().sync_touch(target))?;
         if target.deleted {
@@ -635,6 +665,7 @@ impl Workbench {
             }
             None => {
                 let (header, agent, rows) = self.store().sync_raw(&target)?;
+                let rows: Vec<RawEvent> = rows.into_iter().map(|row| sealable(&header, row)).collect();
                 if rows.is_empty() {
                     if target.epoch.is_some() && policy != ContentPolicy::NeverLeaves {
                         // Pairing can happen after the final event. Reuse the verified key path without an append.
@@ -772,6 +803,17 @@ fn seal_batch(
         batch.events.push(event);
     }
     Ok(batch)
+}
+
+/// `row`, or its placeholder when its plaintext is too large to seal ([`too_large`]): the thread goes on past it.
+pub(crate) fn sealable(header: &PrivateThread, row: RawEvent) -> RawEvent {
+    match plaintext(header, &row) {
+        Err(FailureKind::TooLarge) => {
+            let body = too_large::placeholder_of(&row.body);
+            RawEvent { body, ..row }
+        }
+        _ => row,
+    }
 }
 
 fn plaintext(header: &PrivateThread, row: &RawEvent) -> SyncResult<Vec<u8>> {

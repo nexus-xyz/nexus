@@ -75,7 +75,7 @@ fn a_held_old_read_never_advances_the_transferred_cursor(cx: &mut TestAppContext
     });
     let old = host.read_with(cx, |host, _| host.0.clone());
     old.update(cx, |view, cx| {
-        let send = view.output_sender("same-command".into());
+        let send = view.output_sender("same-command".into(), cx);
         let output = cx.new(|cx| Terminal::attached(send, cx));
         output.update(cx, |view, cx| {
             view.feed(b"prefix\x1b[3", true, false, cx);
@@ -137,7 +137,7 @@ fn staging_and_receipts_cross_retirement_once_and_new_controls_remain_live(cx: &
     let old = host.read_with(cx, |host, _| host.0.clone());
     old.update(cx, |view, cx| {
         view.query = "nondefault query".into();
-        view.show_history = true;
+        view.tab = super::Tab::History;
         view.history_allowed = true;
         view.selected = Some("same-command".into());
         view.collapsed.insert("same-command".into());
@@ -220,7 +220,7 @@ fn input_delete_and_undo_receipts_follow_the_state_and_old_callbacks_are_inert(c
         HostView(cx.new(|cx| SharedTerminals::new(Rc::new(runner), "session".into(), window, cx)))
     });
     let old = host.read_with(cx, |host, _| host.0.clone());
-    let sender = old.read_with(cx, |view, _| view.output_sender("same-command".into()));
+    let sender = old.read_with(cx, |view, cx| view.output_sender("same-command".into(), cx));
     sender("input", json!({"data":"one"}));
     old.update(cx, |view, cx| view.perform("delete", json!({"id":"same-command"}), cx));
     let saved = old.update(cx, |view, cx| view.retain(cx));
@@ -247,10 +247,10 @@ fn input_delete_and_undo_receipts_follow_the_state_and_old_callbacks_are_inert(c
     let returned = cx.update(|window, cx| cx.new(|cx| SharedTerminals::restore(saved, Arc::new(|| true), window, cx)));
     returned.update(cx, |view, cx| {
         view.drain_receipts(cx);
-        assert!(view.show_history);
+        assert_eq!(view.tab, super::Tab::History);
         assert!(view.undo_ids.is_empty());
         assert_eq!(view.pending_actions, 0);
-        let sender = view.output_sender("same-command".into());
+        let sender = view.output_sender("same-command".into(), cx);
         sender("input", json!({"data":"fresh"}));
     });
     assert!((rpc.take("input").valid)());

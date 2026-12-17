@@ -18,24 +18,27 @@ fn deleted(id: &str, cloud: bool, answer: Result<Option<&str>, &str>) -> Deleted
     Deleted {
         id: id.into(),
         title: format!("Session {id}"),
-        cloud,
+        machine: cloud.then(|| format!("cm_{id}")),
         answer: answer.map(|left| left.map(String::from)).map_err(String::from),
     }
 }
 
 #[test]
 fn the_confirmation_says_the_worktrees_go_with_their_changes() {
-    let (what, worktrees) = confirm_lines(3, 2);
+    let (what, worktrees) = confirm_lines(3, 2, 0);
     assert!(what.contains("stay on GitHub"), "{what}");
     assert_eq!(
         worktrees.as_deref(),
         Some("2 worktrees are removed too, with any uncommitted changes.")
     );
     assert_eq!(
-        confirm_lines(1, 1).1.as_deref(),
+        confirm_lines(1, 1, 0).1.as_deref(),
         Some("Its worktree is removed too, with any uncommitted changes.")
     );
-    assert_eq!(confirm_lines(4, 0).1, None, "no worktree, nothing to say");
+    assert_eq!(confirm_lines(4, 0, 0).1, None, "no worktree, nothing to say");
+    assert!(confirm_lines(1, 0, 1).0.contains("its cloud machine go away"));
+    assert!(confirm_lines(4, 0, 1).0.contains("and 1 cloud machine go away"));
+    assert!(confirm_lines(4, 0, 3).0.contains("and 3 cloud machines go away"));
 }
 
 #[test]
@@ -69,7 +72,7 @@ fn a_batch_with_failures_lists_them_and_brings_back_only_their_local_rows() {
         "Deleted 2 of 4 sessions. Couldn\u{2019}t delete \u{201c}Session b\u{201d} (busy); \u{201c}Session c\u{201d} \
          (offline). \u{201c}Session d\u{201d}: Its folder /w/d is still there."
     );
-    assert_eq!(brought_back(&done), ["b"], "a cloud row never left");
+    assert_eq!(brought_back(&done), ["b"], "a cloud row comes back with its machine");
     let none = vec![deleted("a", false, Err("x")), deleted("b", false, Err("y"))];
     assert!(batch_notice(&none).0.starts_with("Couldn\u{2019}t delete 2 sessions: "));
 }

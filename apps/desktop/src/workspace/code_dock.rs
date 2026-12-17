@@ -19,7 +19,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::api::UpdateArgs;
-use nexus_workbench::event::{Decision, Effort, LimitStop, PermissionMode, PermissionSuggestion, SessionAgent};
+use nexus_workbench::event::{Decision, Effort, LimitStop, PermissionMode, SessionAgent};
 use nexus_workbench::limit_stop;
 use serde_json::{Map, Value};
 
@@ -36,19 +36,16 @@ pub(super) use crate::ui::buttons::small_icon_button as icon_button;
 pub(super) use crate::ui::menu::menu_layer;
 
 pub(super) use crate::agents::agent_name;
-pub(crate) use crate::agents::modes::permission_copy;
 pub(super) use crate::models::agent_questions::{
     PLAN_TOOL, QUESTION_TOOL, Question, next_step, plan_of, question_answers, question_receipt, question_values,
     questions_of,
 };
 pub(super) use crate::models::permission_rules::describe_all;
-pub(super) use crate::ui::card_buttons::{
-    answer_button, answer_button_with, card, card_head, reason_field, text_button,
-};
+pub(super) use crate::ui::card_buttons::{answer_button, card, card_head, reason_field, text_button};
 #[cfg(test)]
 use crate::ui::dock_pieces::QUEUE_LINE;
-use crate::ui::dock_pieces::{QUEUE_OPEN_EXTRA, QUEUED_CHIP_LINE, queue_actions, queue_opens};
-pub(super) use crate::ui::dock_pieces::{action_button, queue_line, queued_chip, queued_header};
+use crate::ui::dock_pieces::{QUEUE_OPEN_EXTRA, queue_actions, queue_opens};
+pub(super) use crate::ui::dock_pieces::{action_button, queue_line};
 
 pub(super) use crate::models::effort::{self, EFFORTS};
 pub(super) use nexus_desktop_code_view::dock::{Dock, Menu, QUESTIONS, QueueRow, plan_title};
@@ -58,10 +55,14 @@ pub(super) use nexus_desktop_code_view::dock_parts::{
     todo_bar, todo_row,
 };
 #[cfg(test)]
-pub(super) use nexus_desktop_code_view::dock_parts::{
-    mode_chip_names, mode_tip, mode_tip_with_shift_tab, unavailable_mode_hint,
-};
+pub(super) use nexus_desktop_code_view::dock_parts::{mode_chip_names, mode_tip_with_shift_tab, unavailable_mode_hint};
 pub(super) use nexus_desktop_composer::marks::chip;
+
+/// A queue row's tooltip while its message waits for the session's machine. The row itself reads as any "On queue"
+/// row: the message waits behind another, which is what the person needs to see.
+fn waits_tooltip(window: &mut Window, cx: &mut App) -> AnyView {
+    gpui_kit::component::tooltip::Tooltip::new(tr(super::cloud_outgoing::NOT_READ_YET)).build(window, cx)
+}
 
 /// The dock for an opened session: its fields, and what the window does when they change.
 pub(super) fn new_dock(window: &mut Window, cx: &mut Context<Workspace>) -> Dock {
@@ -737,7 +738,6 @@ impl Workspace {
                 dock.child(self.render_limit_stop(view, stop, palette, cx))
             })
             .children(self.render_continue_bar(view, palette, cx))
-            .children(self.render_waiting_messages(palette, cx))
             .children(self.render_usage_warning(palette, cx))
             // Cached on a frame where it did not change, as in the chat's dock (`composer_cache.rs`): the session's
             // output draws its transcript and not the composer. Its looping marks paint over it from their own view
@@ -828,14 +828,23 @@ impl Workspace {
                 _ => None,
             })
             .collect();
-        // Messages on their way to the session's machine while it is asleep, starting or reconnecting
-        // (`cloud_outgoing.rs`): first, as the oldest of what waits.
+        // Messages on their way to the session's machine while it is asleep, starting or reconnecting, that wait behind
+        // a turn or another message (`cloud_outgoing.rs`): first, as the oldest of what waits. The one that starts the
+        // next turn is in the transcript instead.
         let outgoing: Vec<&str> = if self.cloud_delivering(&view.id) {
-            self.cloud_ui.outgoing.waiting(&view.id).collect()
+            self.cloud_ui
+                .outgoing
+                .unseen_at(&view.id, &view.blocks, super::cloud_outgoing::Place::Queue)
         } else {
             Vec::new()
         };
-        if sent.is_empty() && queued.is_empty() && outgoing.is_empty() && view.dock.commands.is_empty() {
+        let waiting_rows = self.waiting_rows(palette, cx);
+        if sent.is_empty()
+            && queued.is_empty()
+            && outgoing.is_empty()
+            && waiting_rows.is_empty()
+            && view.dock.commands.is_empty()
+        {
             return None;
         }
         let outgoing_rows: Vec<AnyElement> = outgoing
@@ -849,21 +858,7 @@ impl Workspace {
                     palette,
                 )
                 .debug_selector(move || format!("on-queue-outgoing-{ix}"))
-                .child(
-                    queue_actions(ON_QUEUE_LINE).child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(palette.muted)
-                            .whitespace_nowrap()
-                            .child(tr("Waiting for the machine")),
-                    ),
-                )
-                .tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(tr(
-                        "The machine is starting. The message goes to the session once it is up.",
-                    ))
-                    .build(window, cx)
-                })
+                .tooltip(waits_tooltip)
                 .into_any_element()
             })
             .collect();
@@ -1074,6 +1069,7 @@ impl Workspace {
                         .max_h(px(cap))
                         .overflow_y_scroll()
                         .children(outgoing_rows)
+                        .children(waiting_rows)
                         .children(sent_rows)
                         .children(queued_rows)
                         .children(command_rows),
@@ -1083,34 +1079,55 @@ impl Workspace {
         )
     }
 
-    /// The messages sent while a cloud session starts, as Queued chips: each waits behind the first message, and can
-    /// be taken back until the session is made.
-    fn render_waiting_messages(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let texts = self.starting_cloud()?.waiting.texts();
-        if texts.is_empty() {
-            return None;
-        }
-        let rows = texts.iter().enumerate().map(|(ix, (id, text))| {
-            let id = *id;
-            queued_chip(("waiting", id as usize), ix, text, palette).child(
-                queue_actions(QUEUED_CHIP_LINE).child(
-                    icon_button(("waiting-take-back", id as usize), Lucide::X, palette)
-                        .on_click(cx.listener(move |this, _, window, cx| this.take_back_waiting(id, window, cx))),
-                ),
+    /// The messages sent while the open cloud session starts: each waits behind the first one, until its machine is
+    /// ready (`cloud/waiting.rs`).
+    fn waiting_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(start) = self.starting_cloud() else {
+            return Vec::new();
+        };
+        let row = |message: crate::cloud::waiting::Message| {
+            let id = message.id;
+            let words = match message.text.trim() {
+                "" => tr("Attached files").to_string(),
+                text => text.to_string(),
+            };
+            on_queue_row(
+                ("on-queue-waiting", id),
+                on_queue_words(queue_line(&words), &words, false, palette),
+                None,
+                palette,
             )
-        });
-        Some(
-            v_flex()
-                .w_full()
-                .gap(px(4.))
-                .child(queued_header(
-                    texts.len(),
-                    "sent in order when the machine is ready",
-                    palette,
-                ))
-                .children(rows)
-                .into_any_element(),
-        )
+            .debug_selector(move || format!("on-queue-waiting-{id}"))
+            .child(
+                queue_actions(ON_QUEUE_LINE)
+                    .when(message.queued, |actions| {
+                        actions.child(
+                            text_button(("waiting-send-now", id), tr("Send now"), false, palette)
+                                .debug_selector(move || format!("waiting-send-now-{id}"))
+                                .on_click(cx.listener(move |this, _, _, cx| this.send_waiting_now(id, cx))),
+                        )
+                    })
+                    .child(
+                        icon_button(("waiting-edit", id), Lucide::Pencil, palette)
+                            .debug_selector(move || format!("waiting-edit-{id}"))
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(tr("Edit")).build(window, cx)
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| this.edit_waiting(id, window, cx))),
+                    )
+                    .child(
+                        icon_button(("waiting-remove", id), Lucide::X, palette)
+                            .debug_selector(move || format!("waiting-remove-{id}"))
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(tr("Remove")).build(window, cx)
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| this.drop_waiting(id, window, cx))),
+                    ),
+            )
+            .tooltip(waits_tooltip)
+            .into_any_element()
+        };
+        start.waiting.messages().into_iter().map(row).collect()
     }
 
     /// The session's model and effort chips, in the composer's toolbar (`effort-menu.tsx`, the model chip beside it).
@@ -1674,8 +1691,8 @@ pub(crate) use crate::ui::menu::{
 #[cfg(test)]
 mod menu_box_scroll {
     use gpui_kit::{
-        AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-        ScrollHandle, StatefulInteractiveElement as _, Styled as _, TestAppContext, Window, WindowAppearance, div, px,
+        Context, IntoElement, ParentElement as _, Pixels, Render, ScrollHandle, StatefulInteractiveElement as _,
+        Styled as _, TestAppContext, Window, WindowAppearance, div, px,
     };
 
     struct Menu {

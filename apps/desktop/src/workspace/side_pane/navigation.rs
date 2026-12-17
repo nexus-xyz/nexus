@@ -205,6 +205,32 @@ impl Workspace {
         self.show_workbench_target(Target::Terminal(execution), false, window, cx);
     }
 
+    /// How command `execution` of the session on screen is doing, when its list knows.
+    pub(in crate::workspace) fn command_now(
+        &self,
+        execution: &str,
+        cx: &App,
+    ) -> Option<crate::side::shared_terminals::CommandNow> {
+        self.side.shared_terminal()?.read(cx).command_now(execution)
+    }
+
+    /// How a row outside the Workbench names `target`: an agent's command by its title in the Commands list, never by
+    /// its execution id.
+    pub(in crate::workspace) fn workbench_target_label(&self, target: &Target, cx: &App) -> String {
+        let name = match target {
+            Target::Terminal(execution) => self.command_now(execution, cx).map(|now| now.title),
+            _ => None,
+        };
+        target.label(name.as_deref())
+    }
+
+    /// Stop command `execution` of the session on screen, as its Stop in the Commands list does.
+    pub(in crate::workspace) fn stop_command(&mut self, execution: &str, cx: &mut Context<Self>) {
+        if let Some(commands) = self.side.shared_terminal().cloned() {
+            commands.update(cx, |commands, cx| commands.stop_command(execution, cx));
+        }
+    }
+
     pub(in crate::workspace) fn show_workbench_target(
         &mut self,
         target: Target,
@@ -382,6 +408,46 @@ impl Workspace {
                 .into_any_element(),
         )
     }
+    fn view_workbench_once(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        self.manual_workbench();
+        if let Some(id) = self.navigation_id() {
+            self.navigation(&id).unread.clear();
+        }
+        self.show_workbench_target(target, false, window, cx);
+    }
+
+    /// A hidden workbench reports activity in the conversation, without repeating its mode controls.
+    pub(in crate::workspace) fn render_background_workbench(
+        &self,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.side.open {
+            return None;
+        }
+        let id = self.navigation_id()?;
+        let state = self.side.navigation.get(&id)?;
+        let target = state.unread.last()?.clone();
+        let label = self.workbench_target_label(&target, cx);
+        Some(
+            h_flex()
+                .gap(px(8.))
+                .text_size(px(12.))
+                .text_color(palette.muted)
+                .child(div().flex_1().min_w(px(0.)).truncate().child(format!(
+                    "Workbench activity · {} {} · {}",
+                    state.unread.len(),
+                    if state.unread.len() == 1 { "update" } else { "updates" },
+                    label
+                )))
+                .child(
+                    crate::side::chip("workbench-view-latest", "View latest", false, palette).on_click(
+                        cx.listener(move |this, _, window, cx| this.view_workbench_once(target.clone(), window, cx)),
+                    ),
+                )
+                .into_any_element(),
+        )
+    }
 
     /// The Workbench follows the agent by default, and the head shows nothing for it. A click inside the Workbench
     /// pauses it; then the head shows a small "Resume following" pill, with the count of updates missed, and a click on
@@ -397,7 +463,12 @@ impl Workspace {
         let id = self.navigation_id()?;
         let state = self.side.navigation.get(&id)?;
         let label = status::resume_label(state.manual, state.unread.len())?;
-        let tip: SharedString = status::resume_tip(state.unread.last().or(state.latest.as_ref())).into();
+        let newest = state
+            .unread
+            .last()
+            .or(state.latest.as_ref())
+            .map(|target| self.workbench_target_label(target, cx));
+        let tip: SharedString = status::resume_tip(newest.as_deref()).into();
         Some(
             h_flex()
                 .id("workbench-resume-following")

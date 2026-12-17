@@ -33,6 +33,7 @@ struct Held {
 /// This computer's sessions, read from the store the background service holds.
 pub type Threads = Arc<dyn Fn() -> Result<Vec<ThreadSummary>, String> + Send + Sync>;
 
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn service_writes(status: &nexus_remote::machine::Status) -> bool {
     matches!(status, nexus_remote::machine::Status::Connected { host, .. }
         if host.features.iter().any(|feature| feature == nexus_workbench::secret_files::SERVICE_FEATURE))
@@ -94,8 +95,13 @@ impl GpuiSecrets {
     }
 
     /// Answers a relayed `request_secret` call of the session `thread`'s run `run`: waits for the card's answer.
-    pub async fn answer(&self, thread: &str, run: &str, message: &Value) -> Value {
-        secret_request::answer(self, thread, run, message).await
+    pub async fn answer(
+        &self,
+        grant: &nexus_workbench::app_socket::Grant,
+        message: &Value,
+        current: secret_request::Current,
+    ) -> Value {
+        secret_request::answer(self, grant, message, current).await
     }
 
     /// The run `run` ended: its open card closes, and its files go.

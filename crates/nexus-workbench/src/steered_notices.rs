@@ -14,6 +14,9 @@ pub(super) enum NoticeKind {
 #[derive(Clone, Copy)]
 pub(super) enum TurnCause<'a> {
     Ordinary,
+    Message(Option<&'a crate::app_actions::setup_rights::Authority>),
+    DriverInput(Option<&'a crate::app_actions::setup_rights::Authority>),
+    DeferredInput(Option<&'a crate::app_actions::setup_rights::Authority>),
     Own,
     Notice(NoticeKind),
     QueuedNotice(&'a str),
@@ -59,9 +62,12 @@ pub(super) struct Admission {
 pub(super) fn admission(state: &crate::LiveState, person_message: bool, cause: TurnCause<'_>) -> Admission {
     let notice_holds = state.steered_notices.holds();
     let park_message = person_message && notice_holds;
-    let has_open_turn = !state.turns.is_empty() && !state.paused;
+    let has_open_turn = state.has_open_turn();
     let continues_notice = matches!(cause, TurnCause::Notice(_)) && notice_holds && !has_open_turn;
-    let automatic = matches!(cause, TurnCause::Own | TurnCause::QueuedNotice(_));
+    let automatic = matches!(
+        cause,
+        TurnCause::Own | TurnCause::QueuedNotice(_) | TurnCause::DriverInput(_)
+    );
     Admission {
         park_message,
         has_open_turn,
@@ -139,7 +145,9 @@ impl SteeredNotices {
             false
         });
         match cause {
-            TurnCause::Ordinary => false,
+            TurnCause::Ordinary | TurnCause::Message(_) | TurnCause::DriverInput(_) | TurnCause::DeferredInput(_) => {
+                false
+            }
             TurnCause::Own => {
                 // Without a matching receipt, the new turn can settle without waiting for another notice.
                 // A late exact receipt restores the holds for other notices this turn could still leave unread.
@@ -283,7 +291,7 @@ impl crate::Workbench {
     ) -> crate::Result<()> {
         use crate::driver::QueuedTurn;
         let (person, cause) = match &queued {
-            QueuedTurn::Person => (true, TurnCause::Ordinary),
+            QueuedTurn::DriverInput(authority) => (true, TurnCause::DriverInput(authority.as_ref())),
             QueuedTurn::Notice(text) => (false, TurnCause::QueuedNotice(text)),
         };
         self.begin_turn_if(id, live, false, None, None, person, |_| true, cause)?;

@@ -214,6 +214,7 @@ impl Workspace {
         self.cancel_live_chats(cx);
         self.chat_share = None;
         self.forget_org_pays(cx);
+        self.forget_owner_cloud(cx);
         // Auto's preview and its pending answer were the old sign-in's.
         self.auto_route = Default::default();
         self.free_start_max = None;
@@ -320,6 +321,8 @@ impl Workspace {
             .unwrap_or_default();
         self.reset_chat(cx);
         let page = cx.new(|cx| crate::pages::bots::BotPage::new(bots, id.to_string(), org_name, cx));
+        let links = super::bot_pay::links(cx.entity().downgrade());
+        page.update(cx, |page, cx| page.set_pay_links(links, cx));
         self.set_view(View::Bot(page), cx);
         cx.notify();
     }
@@ -350,6 +353,7 @@ impl Workspace {
                     .map(|project| crate::pages::bot_new::ProjectChoice {
                         id: project.id.clone(),
                         name: project.name.clone(),
+                        repos: project.repos.iter().map(|repo| repo.full_name.clone()).collect(),
                     })
                     .collect()
             })
@@ -381,7 +385,12 @@ impl Workspace {
     /// The New bot dialog over the window, while it is open.
     pub(super) fn render_new_bot(&self) -> Option<AnyElement> {
         let open = self.overlay.new_bot()?;
-        Some(deferred(open.entity.clone()).with_priority(3).into_any_element())
+        // The form's menus draw on this layer too, after the dialog (`bot_new::select::drop_layer`).
+        Some(
+            deferred(open.entity.clone())
+                .with_priority(crate::pages::bot_new::DIALOG_PRIORITY)
+                .into_any_element(),
+        )
     }
 
     /// While New bot is open it takes every key, so no window shortcut fires under it, and Escape goes to the form:

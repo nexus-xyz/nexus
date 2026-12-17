@@ -36,8 +36,8 @@ pub(super) use nexus_desktop_composer::slash_menu::{SlashState, menu_rows, recen
 pub(super) mod mention;
 use crate::models::slash::no_session;
 pub(super) use crate::models::slash::{
-    Action, QueuedCommand, SlashAt, SlashCommand, Submission, enqueue, palette_commands, rows_for, session_rules,
-    slash_at, slash_commands, submission,
+    Action, SlashAt, SlashCommand, Submission, enqueue, palette_commands, rows_for, session_rules, slash_at,
+    slash_commands, submission,
 };
 pub(super) use nexus_desktop_composer::menu::{Glyph, MenuLook, render_menu};
 
@@ -435,7 +435,8 @@ impl Workspace {
             session.effort,
             session.mode,
         );
-        self.open_new_code_in(project, window, cx);
+        // It stays where the session is, on its cloud machine too.
+        self.open_new_code_at(project, window, cx);
         self.code_form.take_agent(agent);
         self.code_form.model = model;
         self.code_form.effort = effort;

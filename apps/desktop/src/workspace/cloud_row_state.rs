@@ -18,6 +18,8 @@ pub(super) enum Delivery {
     Sending,
     /// The session itself: until it is listed. It can take minutes.
     Starting,
+    /// It started before Nexus closed, and its machine is not reached again yet.
+    Reconnecting,
     /// The session did not start, and why.
     StartFailed(String),
 }
@@ -41,6 +43,19 @@ pub(super) struct RowState {
 
 /// The line under "Starting the session": it is the long step, and the app knows no more about it.
 const SESSION_TAKES: &str = "This can take a few minutes.";
+
+/// A start that goes on after a restart: the line over its composer, in two.
+fn reconnecting(
+    machine: Option<&CloudView>,
+    now: i64,
+    working: impl Fn(String, Option<String>) -> RowState,
+) -> RowState {
+    let (StartLine::Busy(text) | StartLine::Failed(text)) = words::start_line(machine, None, true, now);
+    match text.split_once(" · ") {
+        Some((label, detail)) => working(label.into(), Some(detail.into())),
+        None => working(text, None),
+    }
+}
 
 /// What the row of `machine`'s session shows; no machine yet while Gateway makes it. `own`: the session's own mark.
 /// The first match wins: the person is needed, a failure, what they sent, the machine on its way, its sleep, its lost
@@ -69,9 +84,10 @@ pub(super) fn row_state(machine: Option<&CloudView>, delivery: &Delivery, own: S
             },
             Delivery::Sending => working("Sending".into(), None),
             Delivery::Starting => {
-                let (StartLine::Busy(text) | StartLine::Failed(text)) = words::start_line(None, None, now);
+                let (StartLine::Busy(text) | StartLine::Failed(text)) = words::start_line(None, None, false, now);
                 working(text, None)
             }
+            Delivery::Reconnecting => reconnecting(None, now, working),
         };
     };
     let view = words::cloud_view(&machine.info, &machine.status, now);
@@ -96,6 +112,8 @@ pub(super) fn row_state(machine: Option<&CloudView>, delivery: &Delivery, own: S
     match (delivery, &line) {
         (Delivery::StartFailed(error), _) | (_, Some(StartLine::Failed(error))) => return failed(Some(error.clone())),
         _ if machine.info.state == CloudState::Failed => return failed(view.detail),
+        // A deleted machine never connects: what is on its way to it has failed. Quiet "Deleted" when nothing is.
+        _ if machine.info.state == CloudState::Gone && *delivery != Delivery::None => return failed(view.detail),
         _ => {}
     }
     let coming = match line {
@@ -118,9 +136,10 @@ pub(super) fn row_state(machine: Option<&CloudView>, delivery: &Delivery, own: S
             );
         }
         Delivery::Starting => {
-            let (StartLine::Busy(text) | StartLine::Failed(text)) = words::start_line(Some(machine), None, now);
+            let (StartLine::Busy(text) | StartLine::Failed(text)) = words::start_line(Some(machine), None, false, now);
             return working(text, connected.then(|| SESSION_TAKES.into()));
         }
+        Delivery::Reconnecting => return reconnecting(Some(machine), now, working),
         Delivery::None | Delivery::StartFailed(_) => {}
     }
     if let Some(text) = coming {
@@ -173,10 +192,18 @@ pub(super) fn waiting<'a>(machines: impl IntoIterator<Item = &'a CloudView>, gro
     let mut unnamed = Vec::new();
     for (ix, machine) in machines.into_iter().enumerate() {
         let named = machine.info.title.as_deref().is_some_and(|title| !title.is_empty());
-        match machine.status {
+        let coming = matches!(
+            machine.info.state,
+            CloudState::Queued | CloudState::Creating | CloudState::Starting
+        );
+        match &machine.status {
             _ if named || words::is_asleep(&machine.info) => out.rows.push(ix),
             Link::Connected { .. } => out.rows.push(ix),
-            Link::Connecting { .. } => unnamed.push(ix),
+            // Its host updates, then the link connects on its own: it is still loading, not lost.
+            Link::Connecting { .. } | Link::Updating => unnamed.push(ix),
+            // The link tries again on its own, or the machine is not up yet to connect to: still loading.
+            Link::Unreachable { retry_in_secs, .. } if *retry_in_secs > 0 => unnamed.push(ix),
+            Link::Closed if coming => unnamed.push(ix),
             _ => out.failed.push(ix),
         }
     }

@@ -110,11 +110,13 @@ impl SidebarFrame {
 /// A session's state as a shape (`composer::status_marks`); the box it is drawn in.
 pub(super) use nexus_desktop_composer::status_marks::status_mark;
 pub(super) use nexus_desktop_sidebar::rows::{
-    CHILD_INDENT, HEAD_GAP, MENU_ROW_HEIGHT, ROW, ROW_NAME_SHARE, ROW_TEXT, SESSION_INDENT, TITLE_NAME_MAX, count,
-    group_head, group_head_frame, hint, icon_button, loudest, menu_row, menu_row_still, menu_row_with_icon_color, note,
-    place_row, place_row_with, render_skeleton, row_mark, row_tip, session_name_tag, session_state_word, shortcut_hint,
-    small_button, state_slot, state_text, state_word, thread_row, thread_row_marked,
+    CHILD_INDENT, HEAD_GAP, MENU_ROW_HEIGHT, ROW, ROW_TEXT, SESSION_INDENT, TITLE_NAME_MAX, count, group_head,
+    group_head_frame, hint, icon_button, loudest, menu_row, menu_row_still, menu_row_with_icon_color, note, place_row,
+    place_row_with, render_skeleton, row_mark, session_name_tag, session_state_word, shortcut_hint, small_button,
+    state_slot, state_word, thread_row, thread_row_marked,
 };
+#[cfg(test)]
+pub(super) use nexus_desktop_sidebar::rows::{ROW_NAME_SHARE, row_tip, state_text};
 pub(super) use nexus_desktop_sidebar::view::{Sidebar, SidebarEvent};
 
 /// The new-chat shortcut as this platform writes it.
@@ -474,7 +476,7 @@ impl Workspace {
             // stay.
             .children(
                 (!selecting && self.account_gateway().is_some())
-                    .then(|| self.render_sidebar_budget(palette, cx))
+                    .then(|| self.render_sidebar_budget(sb, palette, cx))
                     .flatten(),
             )
             .children(
@@ -675,7 +677,18 @@ impl Workspace {
             .filter(|(_, sessions)| sessions.is_empty())
             .map(|(project, _)| project.id.as_str())
             .collect();
-        let (filed, mut listed) = super::session_sections::split(&self.groups.groups, listed);
+        // A cloud session not read yet is in the section it has once read (`sidebar_machines.rs`).
+        let unread = if filtering {
+            Default::default()
+        } else {
+            self.unread_by_section()
+        };
+        let (mut filed, mut listed) = super::session_sections::split(&self.groups.groups, listed);
+        for filed in &mut filed {
+            if let Some(unread) = unread.get(&filed.section.id) {
+                filed.sessions = self.with_unread(std::mem::take(&mut filed.sessions), unread);
+            }
+        }
         if filtering {
             listed.retain(|(project, sessions)| !sessions.is_empty() || found_empty.contains(project.id.as_str()));
         }
@@ -923,7 +936,11 @@ impl Workspace {
                 super::session_order::arrange(active, &order)
             };
             // Rows do not move under the pointer, and glide when they move (`sidebar_hold.rs`). The count stays live.
-            let live = active.len();
+            // A row on its way out no longer counts.
+            let live = active
+                .iter()
+                .filter(|session| !sb.row_exits.leaving(&session.id))
+                .count();
             let moment = cx.background_executor().now();
             let active = if filtering {
                 active
@@ -1144,6 +1161,12 @@ impl Workspace {
                 ))
                 // The project's cloud status chip (`projects_mode.rs`); nothing while projects are off.
                 .children(projects_mode::status_slot(self.project_link(&project.id, cx), palette))
+                // The set-up dialog, minimized (`project_clone_here_chip.rs`).
+                .children(
+                    gateway
+                        .then(|| super::project_clone_here::CloneHere::chip(self, &project.id, palette, cx))
+                        .flatten(),
+                )
                 // A folder whose Gateway project was deleted says so here (`gateway_project_delete.rs`).
                 .when_some(
                     (!gateway)
@@ -1254,13 +1277,7 @@ impl Workspace {
                                 last: last.to_string(),
                                 pinned: pinned.get(top).copied().unwrap_or(session.pinned),
                             });
-                            // A session not read yet has no place of its own to save: its row does not lift.
-                            let row = match self.row_kind(session) {
-                                super::sidebar_machines::RowKind::Listed => {
-                                    self.drag_row(sb, row, session, place.clone(), *depth, slot, palette, cx)
-                                }
-                                _ => row,
-                            };
+                            let row = self.drag_row(sb, row, session, place.clone(), *depth, slot, palette, cx);
                             let row = sb.hold.draw(&project.id, &session.id, row, moment, window);
                             let nested = super::session_tree::Nested {
                                 height: sb.row_exits.height(

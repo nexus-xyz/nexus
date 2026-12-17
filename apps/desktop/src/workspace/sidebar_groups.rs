@@ -534,21 +534,21 @@ impl Workspace {
     /// only; in Local mode nothing writes to `/v1/projects`.
     pub(super) fn open_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.close_add_group_menu();
-        let seen = self.cloud_ui.repos.as_ref().map(|repos| {
-            repos
-                .as_ref()
-                .map(|repos| repos.iter().map(|repo| repo.name.clone()).collect())
-                .map_err(Clone::clone)
-        });
+        let seen = self.cloud_ui.repos.clone();
         let (who, mode, gateway) = (
             self.project_who(cx),
             self.org_scope.projects_mode.clone(),
             self.projects_gateway(),
         );
-        let dialog = cx.new(|cx| NewProjectDialog::new(who, seen, mode, gateway, window, cx));
+        let dialog = cx.new(|cx| {
+            let mut dialog = NewProjectDialog::new(who, seen, mode, gateway, window, cx);
+            dialog.github_waiting = self.cloud_ui.github_wait.is_some();
+            dialog
+        });
         let subscription = cx.subscribe_in(&dialog, window, |this, dialog, event: &DialogEvent, window, cx| {
             match event {
                 DialogEvent::Closed => this.groups.new_project = None,
+                DialogEvent::ConnectGithub => this.open_github_connection(window, cx),
                 DialogEvent::MakeHere(folder) => this.make_project_here(dialog, folder, window, cx),
                 DialogEvent::OpenProject(id) => {
                     this.groups.new_project = None;
@@ -566,6 +566,9 @@ impl Workspace {
             cx.notify();
         });
         self.groups.new_project = Some((dialog, subscription));
+        if super::new_project::read_github_again(&self.cloud_ui.repos) {
+            self.load_cloud_repos(window, cx);
+        }
         cx.notify();
     }
 

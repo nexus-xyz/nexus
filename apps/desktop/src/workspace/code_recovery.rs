@@ -91,6 +91,7 @@ impl Workspace {
             return;
         }
         self.code_state.gateway_tree.answered(sessions);
+        self.learn_threads(cx);
         let mut projects = std::mem::take(&mut self.projects);
         self.code_state.gateway_tree.nest(&mut projects);
         self.projects = projects;
@@ -214,6 +215,7 @@ impl Workspace {
                     this.repick_project_after_overview();
                     // What the person sent a cloud session is in this list (`cloud_view.rs`).
                     this.settle_sent();
+                    this.settle_open_id(cx);
                 }
                 if let Some(store) = reopened {
                     this.code = Some(store);
@@ -253,10 +255,15 @@ impl Workspace {
                     })
                     .unwrap_or_default();
                 let reduced = cx.reduce_motion();
+                // A cloud session not read yet is in no list: its machine has its row (`sidebar_machines.rs`).
+                let cloud = this.cloud_machines.clone();
                 this.sidebar.edit(cx, |sidebar, cx| {
                     sidebar.row_exits.forget(
                         |id, leave| {
                             bots.iter().any(|bot| bot == id)
+                                || cloud
+                                    .iter()
+                                    .any(|machine| machine.id == id || machine.holds_session(id))
                                 || listed
                                     .get(id)
                                     .is_some_and(|&(archived, settled)| leave.still_there(archived, settled))
@@ -266,6 +273,7 @@ impl Workspace {
                     );
                     cx.notify();
                 });
+                super::cloud_ending::Ending::follow(this, cx);
                 this.note_seen(cx);
                 // The open session's machine is known now (`seen.rs`).
                 this.viewing_changed(cx);
@@ -372,8 +380,12 @@ impl Workspace {
                 }
                 view.commands = commands;
                 view.set(read, cx);
+                if view.pending.is_none() {
+                    self.cloud_ui.starts.recorded(&view.id);
+                }
                 // A spoken turn hears its answer so far (`session_voice.rs`).
-                let streaming = crate::stream::text(&view.id);
+                let store = crate::stream::DraftStore::from_machine(self.machine_source.machine_of(&view.id));
+                let streaming = crate::stream::text(&store, &view.id);
                 self.code_state
                     .voice
                     .follow(&view.id, &view.blocks, streaming.as_deref(), cx);

@@ -11,7 +11,7 @@ use nexus_client::config::{ManagedConfig, load_managed_config, managed_config_pa
 use crate::chat_width::ChatWidth;
 use crate::policy::{self, Policy};
 use nexus_workbench::event::SessionAgent;
-use nexus_workbench::session_choice::Preference;
+use nexus_workbench::session_choice::{Preference, StartPlace};
 use nexus_workbench::{Limits, SubsessionAgents, Subsessions, WatchNoticeLimit};
 use serde::{Deserialize, Serialize};
 
@@ -192,16 +192,13 @@ pub struct Settings {
         deserialize_with = "lenient_limits"
     )]
     pub orchestration: Option<OrchestrationLimits>,
-    /// How many watched commands can wake one session. A null value means Unlimited.
+    /// How many watched commands can wake one session. Unlimited when absent or null; a number the person set stays.
     #[serde(
         default,
         skip_serializing_if = "default_watch_notice_limit",
         deserialize_with = "read_watch_notice_limit"
     )]
     pub watch_notice_limit: WatchNoticeLimit,
-    /// The person accepted the warning for Unlimited watched command wake-ups on this computer.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub watch_notice_unlimited_confirmed: bool,
     /// Whether new sessions, schedules' runs and starts from another device get subsessions: their agent may start
     /// other sessions through `nexus_app`. A session's own switch changes one session. Default true
     /// ([`Settings::subsessions_on`]).
@@ -210,6 +207,10 @@ pub struct Settings {
     /// The default first-start choice for projects without a saved preference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subsessions_first_start: Option<Preference>,
+    /// "Where new sessions run" for projects without a saved place: this computer, the cloud, or where the agent asks
+    /// (the default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subsessions_runs_on: Option<StartPlace>,
     /// The inverse of "Enable cross-agent subsessions" ([`Settings::cross_agent_subsessions_on`]): true, a subsession
     /// runs only its parent's agent, on every route. False by default, and written only when true, so a saved choice
     /// keeps its meaning.
@@ -228,7 +229,7 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gateways: Vec<KnownGateway>,
     /// Code sessions whose agent is sent its pull request's failed checks and requested changes on its own
-    /// (src/pr_watch.rs), by session id, with how many times it was.
+    /// (src/pr_watch.rs), by session id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pull_request_wakes: BTreeMap<String, AutoWake>,
     /// The agent API's base URL for the agent pane (nexus-desktop-models' agent.rs); `NEXUS_AGENTS_API_URL` wins.
@@ -660,6 +661,9 @@ pub struct CloudSetting {
     /// removed from the machine on its next connect.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub claude_accounts: Vec<String>,
+    /// The account (`CloudClaudeAccount::id`) it runs on instead of the one every machine gets. None: that one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_primary: Option<String>,
 }
 
 /// One more Claude account for cloud sessions, beside the one every machine gets. No secret: its setup token is in the
@@ -673,6 +677,11 @@ pub struct CloudClaudeAccount {
     pub label: String,
     pub hint: String,
     pub saved_at: i64,
+    /// The plan account on this computer it was approved for (`a_<digits>`, `nexus_workbench::accounts::valid_id`).
+    /// None: pasted in Settings › Cloud before approvals came with accounts. The agent's own login has the token
+    /// every machine gets instead (`CloudAccountSetting::claude_hint`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<String>,
 }
 
 /// `settings.json`'s `cloud`: when the Claude token was saved, and its hint.
@@ -690,6 +699,9 @@ pub struct CloudAccountSetting {
     /// The Claude accounts a cloud session can fork onto or switch to, beside the one above.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub claude_accounts: Vec<CloudClaudeAccount>,
+    /// The account each of the person's bots runs on, by bot id, where they picked one of those above.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bot_accounts: BTreeMap<String, String>,
     /// The GitHub login the saved token belongs to, and when it was saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github_user: Option<String>,
@@ -701,14 +713,12 @@ pub struct CloudAccountSetting {
     pub owner: Option<String>,
 }
 
-/// A session's switch that sends the agent the message on its own (Settings' `pullRequestWakes`), how many times
-/// it did, and the watch its agent armed.
+/// A session's switch that sends the agent the message on its own (Settings' `pullRequestWakes`), and the watch its
+/// agent armed. Neither has a cap: a `wakes` count an older app saved is read and dropped.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AutoWake {
     #[serde(default)]
     pub on: bool,
-    #[serde(default)]
-    pub wakes: u32,
     /// The agent asked to be told (`watch_pull_request`): every change wakes it, with the switch off too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent: bool,
@@ -928,6 +938,7 @@ impl Settings {
         Subsessions {
             on: self.subsessions_on(),
             first_start: self.subsessions_first_start.unwrap_or_default(),
+            runs_on: self.subsessions_runs_on.unwrap_or_default(),
             limits: self.linked_limits(),
             watch_notice_limit: self.watch_notice_limit,
             cross_agent_off: !self.cross_agent_subsessions_on(),
@@ -1448,16 +1459,23 @@ mod tests {
         use serde_json::json;
 
         for (input, cap, saved) in [
-            (json!({}), Some(10), json!({})),
+            (json!({}), None, json!({})),
+            (
+                json!({"watchNoticeLimit": 10}),
+                Some(10),
+                json!({"watchNoticeLimit": 10}),
+            ),
             (
                 json!({"watchNoticeLimit": 25}),
                 Some(25),
                 json!({"watchNoticeLimit": 25}),
             ),
+            (json!({"watchNoticeLimit": null}), None, json!({})),
+            // The confirmation an older app saved for Unlimited reads and is dropped.
             (
-                json!({"watchNoticeLimit": null}),
+                json!({"watchNoticeLimit": null, "watchNoticeUnlimitedConfirmed": true}),
                 None,
-                json!({"watchNoticeLimit": null}),
+                json!({}),
             ),
         ] {
             let settings: Settings = serde_json::from_value(input).expect("read settings");
@@ -1469,29 +1487,8 @@ mod tests {
             let settings: Settings = serde_json::from_value(json!({"org": "acme", "watchNoticeLimit": invalid}))
                 .expect("read other settings");
             assert_eq!(settings.org.as_deref(), Some("acme"));
-            assert_eq!(settings.watch_notice_limit.cap(), Some(10));
+            assert_eq!(settings.watch_notice_limit.cap(), None);
         }
-    }
-
-    #[test]
-    fn watch_notice_confirmation_persists_across_settings_reloads() {
-        let dir = std::env::temp_dir().join(format!("watch-notice-settings-{}", uuid::Uuid::new_v4()));
-        let file = path(&dir);
-        let mut settings = Settings {
-            watch_notice_limit: WatchNoticeLimit::UNLIMITED,
-            watch_notice_unlimited_confirmed: true,
-            ..Settings::default()
-        };
-        save(&file, &settings).expect("save confirmation");
-        assert!(load(&file).watch_notice_unlimited_confirmed);
-        assert_eq!(load(&file).watch_notice_limit, WatchNoticeLimit::UNLIMITED);
-
-        settings.watch_notice_limit = WatchNoticeLimit::default();
-        save(&file, &settings).expect("save finite limit");
-        let restored = load(&file);
-        assert!(restored.watch_notice_unlimited_confirmed);
-        assert_eq!(restored.watch_notice_limit.cap(), Some(10));
-        std::fs::remove_dir_all(dir).expect("remove fixture");
     }
 
     /// Subsessions are on in a file written before the switch, and only a choice the person made is written.
@@ -1505,6 +1502,7 @@ mod tests {
             Subsessions {
                 on: true,
                 first_start: Preference::Ask,
+                runs_on: StartPlace::Agent,
                 limits: older.linked_limits(),
                 watch_notice_limit: WatchNoticeLimit::default(),
                 cross_agent_off: false,

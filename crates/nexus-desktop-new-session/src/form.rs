@@ -800,6 +800,18 @@ impl CodeForm {
         self.remember();
     }
 
+    /// Saves who pays for `agent` without picking the agent: its rows restore it. The form's own agent takes it now.
+    pub fn save_via(&mut self, agent: SessionAgent, via: Option<Via>) {
+        if agent == self.agent {
+            return self.set_via(via);
+        }
+        if !self.remembered["via"].is_object() {
+            self.remembered["via"] = json!({});
+        }
+        self.remembered["via"][agent.as_str()] = json!(via.map(Via::as_str));
+        self.save_picks();
+    }
+
     /// A plan runs its own agent, with that agent's saved model and effort.
     pub fn pick_plan(&mut self, agent: SessionAgent) {
         if agent == SessionAgent::Acp {
@@ -880,22 +892,24 @@ impl RowPay {
     }
 }
 
-/// The project New session shows: `pick` while it is one of `projects`, else the first of them (None when there is
-/// none). A pick from another organization is never one of them.
-pub fn project_pick(pick: Option<&str>, projects: &[nexus_desktop_sessions::code::CodeProject]) -> Option<String> {
-    match pick {
-        Some(id)
-            if projects
-                .iter()
-                .any(|project| project.id == id && !project.empty_workspace) =>
-        {
-            Some(id.to_string())
-        }
-        _ => projects
+/// The project New session opens on: `pick` while it is one of `projects`, else the first on this computer, else the
+/// first on a server. A checkout on a cloud machine (`cloud`) is never one: that machine is another session's, and
+/// only the person puts a new session there. A pick from another organization is not in `projects`.
+pub fn project_pick(
+    pick: Option<&str>,
+    projects: &[nexus_desktop_sessions::code::CodeProject],
+    cloud: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let offered = || {
+        projects
             .iter()
-            .find(|project| !project.empty_workspace)
-            .map(|project| project.id.clone()),
-    }
+            .filter(|project| !project.empty_workspace && !project.machine.as_deref().is_some_and(&cloud))
+    };
+    offered()
+        .find(|project| Some(project.id.as_str()) == pick)
+        .or_else(|| offered().find(|project| project.machine.is_none()))
+        .or_else(|| offered().next())
+        .map(|project| project.id.clone())
 }
 
 /// The models a picker lists beside its "Default" row: the agent's own, without its default entry and without the
@@ -939,5 +953,18 @@ mod local_acp_tests {
         assert_eq!(form.agent, SessionAgent::Codex);
         assert_eq!(form.model, None);
         assert_eq!(form.via, None);
+    }
+
+    /// Settings › Cloud's "Use Team API instead" saves Codex's payer whichever agent the form has.
+    #[test]
+    fn a_saved_payer_reaches_the_agent_it_names() {
+        let mut form = CodeForm::default();
+        form.take_agent(SessionAgent::Claude);
+        form.save_via(SessionAgent::Codex, Some(Via::Nexus));
+        assert_eq!(form.via_for(SessionAgent::Codex), Some(Via::Nexus));
+        assert_eq!(form.via_for(SessionAgent::Claude), None);
+        form.take_agent(SessionAgent::Codex);
+        form.save_via(SessionAgent::Codex, Some(Via::Subscription));
+        assert_eq!(form.via, Some(Via::Subscription));
     }
 }

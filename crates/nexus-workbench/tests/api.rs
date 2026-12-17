@@ -110,6 +110,18 @@ struct Setup {
     root: PathBuf,
 }
 
+pub(super) fn api_for(workbench: Workbench, home: PathBuf) -> Api {
+    Api::new(
+        workbench,
+        Arc::new(TestMachine {
+            home,
+            calls: Default::default(),
+            discoveries: Default::default(),
+            list_models: false,
+        }),
+    )
+}
+
 fn setup(name: &str) -> Setup {
     setup_with_models(name, false)
 }
@@ -603,6 +615,30 @@ async fn mentioned_sessions_reach_the_agent_but_not_the_log() {
     let _ = std::fs::remove_dir_all(s.root);
 }
 
+/// A start that asks for fast mode gets it where its agent and payer allow it (`driver::fast_allowed`): Claude Code on
+/// any payer, Codex only on the person's plan. A start that does not ask starts without it.
+#[tokio::test]
+async fn a_start_asks_for_fast_mode_where_its_payer_allows_it() {
+    let s = setup("start-fast");
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let create = |agent: &str, fast: Value| {
+        json!({
+            "projectId": project["id"], "agent": agent, "model": null, "permissionMode": "default",
+            "effort": null, "via": "nexus", "text": "Hello", "images": [], "worktree": null, "fast": fast
+        })
+    };
+    for (agent, fast, started) in [
+        ("claude", json!(true), true),
+        ("claude", Value::Null, false),
+        ("codex", json!(true), false),
+    ] {
+        let created = call(&s.api, "wb_thread_create", create(agent, fast.clone())).await;
+        assert_eq!(created["fast"] == true, started, "{agent} {fast}");
+    }
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
 /// Create, approve, send, interrupt and the session's events, all through `Api::call`.
 #[tokio::test]
 async fn drives_a_session_through_the_shared_commands() {
@@ -792,7 +828,7 @@ async fn overview_answers_as_the_code_page_reads_it() {
             "persistent": true,
             "agentSubscriptions": true,
             "executionIdentities": [],
-            "features": ["orchestration", "session-commands", "session-connection", "orchestration-controls", "session-start-choice", "project-clone", "project-dirs", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "file-write", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree"],
+            "features": ["orchestration", "session-commands", "session-connection", "orchestration-controls", "session-start-choice", "session-start-place", "project-clone", "project-dirs", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "file-write", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree"],
             // The fixture's Sandbox switch is off, and no agy has run.
             "runFacts": { "sandbox": false, "autoOffered": null },
         })
@@ -1250,6 +1286,8 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ("wb_phone_invitation_cancel", json!({ "inviteId": "invite" })),
         ("wb_code_control", json!({})),
         ("wb_code_control_set", json!({ "enabled": false })),
+        ("wb_remote_control_answer", json!({ "accept": false })),
+        ("wb_remote_control_sign_out", json!({})),
         ("wb_control_recent", json!({ "threadId": t })),
         ("wb_overview", json!({})),
         ("wb_threads", json!({})),
@@ -1279,6 +1317,11 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ("wb_session_start_preference", json!({ "projectId": p })),
         ("wb_session_start_overrides", json!({ "clear": false })),
         ("wb_project_orchestration_set", json!({ "projectId": p, "on": true })),
+        ("wb_session_start_place", json!({ "projectId": p })),
+        (
+            "wb_session_start_place_set",
+            json!({ "projectId": p, "place": "local" }),
+        ),
         (
             "wb_session_start_preference_set",
             json!({ "projectId": p, "preference": "ask" }),
@@ -1416,6 +1459,10 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             "wb_thread_page",
             json!({ "threadId": t, "beforeSeq": null, "limit": 400 }),
         ),
+        (
+            "wb_session_result_snapshot",
+            json!({ "threadId": t, "childId": "child", "turnEndSeq": 42 }),
+        ),
         ("wb_search", json!({ "query": "words" })),
         ("wb_send", json!({ "threadId": t, "text": "hi", "images": [] })),
         (
@@ -1494,6 +1541,27 @@ async fn every_shared_command_takes_the_contracts_arguments() {
     }
     s.api.workbench().shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn a_result_snapshot_command_refuses_a_missing_parent_and_invalid_sequence() {
+    use nexus_workbench::session_results::snapshot::{CALL, Failure, Reply};
+
+    let s = setup("result-page");
+    let mut args = json!({ "threadId": "missing", "childId": "another", "turnEndSeq": 22 });
+    let response = s.api.call(CALL, args.clone()).await.expect("typed refusal");
+    assert_eq!(
+        serde_json::from_value::<Reply>(response).expect("parsed refusal"),
+        Err(Failure::Unavailable)
+    );
+    args["turnEndSeq"] = json!(-22);
+    assert!(
+        s.api
+            .call(CALL, args)
+            .await
+            .expect_err("negative turn sequence")
+            .starts_with("Invalid arguments")
+    );
 }
 
 /// A machine with no setup of its own answers `idle`, with the fields contract.ts's `CloudSetup` declares.

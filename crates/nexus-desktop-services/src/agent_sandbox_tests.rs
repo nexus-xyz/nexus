@@ -283,7 +283,21 @@ fn a_running_sandbox_reads_only_its_own_secret_files_through_cleanup() {
     let sibling = secret_files::store_base(&root, &tree.root.join("second-store"));
     let same_session = secret_files::write(&sibling, "own", "other store").expect("other store file");
     let grants = secret_files::Grants::default();
-    let first = grants.provide(&base, "own", "run", "first\n").expect("first file");
+    let first = grants
+        .issue(
+            &base,
+            &nexus_workbench::app_socket::Grant {
+                thread: "own".into(),
+                run: "run".into(),
+                scope: "org".into(),
+                sign_in: "me".into(),
+            },
+            "key",
+            "first\n",
+            false,
+        )
+        .expect("first file")
+        .path;
     let other = secret_files::write(&base, "other", "other\n").expect("other file");
     let own = secret_files::session_dir(&base, "own");
 
@@ -418,4 +432,32 @@ fn a_restricted_command_cannot_read_a_closed_folder() {
     assert_eq!(restricted(&tree.plain()), 0, "the rest stays readable");
     // The person's own processes still read it.
     assert_eq!(std::fs::read_to_string(tree.secret()).expect("read"), "closed words");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_plan_excludes_local_service_credentials() {
+    let plan = plan(Path::new("/home/test-user"), None);
+    let data = crate::paths::data_dir().expect("test data directory");
+    assert!(plan.files.contains(&data.join("token")));
+    assert!(plan.files.contains(&data.join("outside-access.json")));
+    let id = nexus_desktop_core::settings::APP_IDENTIFIER;
+    assert!(
+        plan.files
+            .contains(&nexus_desktop_core::service::socket_here(id, &data))
+    );
+    assert!(plan.files.contains(&data.join("run/service.sock")));
+    assert!(!plan.files.iter().any(|path| path.ends_with("sessions.sock")));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn only_the_bus_rule_hides_its_address() {
+    let runtime = Path::new("/run/user/1000");
+    let mut plan = Plan::default();
+    plan.files.push(runtime.join("token"));
+    assert!(!hides_session_bus(&plan, Some(runtime)));
+    plan.files.push(runtime.join("bus"));
+    assert!(hides_session_bus(&plan, Some(runtime)));
+    assert!(!hides_session_bus(&plan, None));
 }
