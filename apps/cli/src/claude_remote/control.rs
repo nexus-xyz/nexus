@@ -384,9 +384,11 @@ impl Control {
             self.close(asked, Decision::Expired);
             return Err(WITHDRAWN.into());
         }
-        self.emit(WbEvent::Notice {
-            text: notices::approval_notice(&asked.tool, decision, remembered),
-        });
+        self.emit(WbEvent::notice(notices::approval_notice(
+            &asked.tool,
+            decision,
+            remembered,
+        )));
         self.emit(WbEvent::ApprovalResolved {
             request_id: asked.id,
             decision,
@@ -418,9 +420,7 @@ impl Control {
         if !paste && text.contains('\n') {
             return Err("This terminal session takes one line at a time now.".into());
         }
-        self.emit(WbEvent::Notice {
-            text: notices::SENT.into(),
-        });
+        self.emit(WbEvent::notice(notices::SENT));
         let typed = if paste {
             format!("\x1b[200~{text}\x1b[201~")
         } else {
@@ -437,9 +437,7 @@ impl Control {
 
     /// Stops the turn as Esc does at the computer. Nothing to stop is no error.
     fn stop(&self) -> Result<(), String> {
-        self.emit(WbEvent::Notice {
-            text: notices::STOPPED.into(),
-        });
+        self.emit(WbEvent::notice(notices::STOPPED));
         {
             let mut input = lock(&self.0.input);
             let Some(input) = input.as_mut() else {

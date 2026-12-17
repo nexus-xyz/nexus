@@ -49,7 +49,7 @@ pub(super) fn events_of(page: &HistoryPage) -> Vec<(i64, i64, WbEvent)> {
         .filter_map(|event| {
             let read = match &event.body {
                 Some(body) => serde_json::from_str::<WbEvent>(body).ok()?,
-                None => WbEvent::Notice { text: OMITTED.into() },
+                None => nexus_workbench::event::NoticeKind::Omitted.notice(OMITTED),
             };
             Some((event.seq, event.at, read))
         })
@@ -275,7 +275,7 @@ mod tests {
     use nexus_cloud::desktop::history::HistoryEvent;
 
     fn notice(text: &str) -> WbEvent {
-        WbEvent::Notice { text: text.into() }
+        WbEvent::notice(text)
     }
 
     fn body(text: &str) -> Option<String> {

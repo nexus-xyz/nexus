@@ -252,7 +252,7 @@ impl Bench {
             .expect("events")
             .into_iter()
             .filter_map(|row| match row.event {
-                crate::event::WbEvent::Notice { text } => Some(text),
+                crate::event::WbEvent::Notice { text, .. } => Some(text),
                 _ => None,
             })
             .collect()

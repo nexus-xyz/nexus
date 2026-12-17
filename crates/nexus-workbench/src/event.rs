@@ -6,6 +6,8 @@ use serde_json::Value;
 
 mod inbox;
 pub use inbox::{InboxRelation, InboxStatus};
+pub mod notice;
+pub use notice::{Cut, NoticeKind, Resumed, WatchEnd, WatchNotice};
 
 /// The agent a session runs: a coding agent ([`nexus_agents::Agent`], [`SessionAgent::coding`]) or Nexus's own agent,
 /// which only sessions have. Its id ([`SessionAgent::as_str`]) is its serde value, on the wire and in stored rows.
@@ -1278,6 +1280,16 @@ pub enum WbEvent {
     },
     Notice {
         text: String,
+        /// What the notice means, for code to decide by: its words are for the person, and may change. None: it only
+        /// says something, or it was logged before kinds ([`WbEvent::notice_kind`] reads those by their words). Not
+        /// `kind`, which names the event.
+        #[serde(
+            rename = "noticeKind",
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "notice::known"
+        )]
+        kind: Option<NoticeKind>,
     },
     /// A voice call held in the session ended (the desktop's voice mode): its end-of-call card. Nexus writes it, not
     /// the agent, and no agent reads it.
