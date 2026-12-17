@@ -25,6 +25,12 @@ pub fn sign_in_fresh(signed_in_at: Option<i64>, now: i64) -> bool {
     signed_in_at.is_some_and(|at| at <= now.saturating_add(CLOCK_SLACK_MS) && now.saturating_sub(at) < FRESH_SIGN_IN_MS)
 }
 
+/// Whether the app asks the question by itself, after a sign-in or at start: the switch is on, Remote control is
+/// available here, and the person has not answered on this computer. Settings › Devices still changes an answer.
+pub fn asks(settings: &Settings) -> bool {
+    settings.session_server && settings.available && settings.consent.is_none()
+}
+
 impl Workbench {
     /// The person's answer on this computer, for `backend`'s account. None: not asked yet.
     pub(crate) fn remote_control_consent(&self, backend: &dyn Backend) -> Option<bool> {
