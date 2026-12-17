@@ -265,6 +265,7 @@ fn new_thread(project: &str, text: &str) -> NewThread {
         worktree: None,
         parent: None,
         orchestration: false,
+        fast: false,
     }
 }
 
@@ -1512,6 +1513,23 @@ async fn capabilities_reach_the_summary_after_init_and_leave_at_the_end() {
 /// A stop of one sub-agent stops it, its foreground sub-agent and its shell, each with its own stopped row, and its
 /// background sub-agent runs on (Claude Code's `stop_task`). Asked again, or about a task the book never saw, the core
 /// does not ask the stand-in (it would answer with an error of its own): nothing runs under that id, so it is Ok.
+/// While a turn runs, its background shell and sub-agents are folded into the turn's hold. A cloud machine's turn
+/// that waits for the person's answer does not keep it up, so the host reads that work apart: it runs.
+#[tokio::test]
+async fn background_work_inside_a_turn_is_running_work_on_its_own() {
+    let (s, id) = team_running("turn-background-work", "team slow", &[]).await;
+    let holds = s.workbench.holds();
+    assert!(
+        holds
+            .iter()
+            .filter(|hold| hold.thread == id)
+            .all(|hold| hold.activity == nexus_workbench::awake::Activity::Turn),
+        "the turn's hold covers its work: {holds:?}"
+    );
+    assert!(s.workbench.agent_work_running(), "the background shell runs");
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 #[tokio::test]
 async fn stops_one_sub_agent_and_logs_each_stopped_row() {
     let (s, id) = team_running("task-stop", "team", &[]).await;
@@ -1944,10 +1962,12 @@ async fn a_crash_mid_turn_resumes_by_itself() {
         notices(&events),
         ["Claude Code stopped unexpectedly. Resuming your turn."]
     );
+    // Nexus resumed it: the notice stands for the Continue, and no row says the person wrote it.
     assert!(
-        events
+        !events
             .iter()
-            .any(|e| matches!(&e.event, WbEvent::User { text, .. } if text == nexus_workbench::CONTINUE))
+            .any(|e| matches!(&e.event, WbEvent::User { text, .. } if text == nexus_workbench::CONTINUE)),
+        "{events:#?}"
     );
     let ended = s.host.ended.lock().unwrap_or_else(|p| p.into_inner()).clone();
     assert_eq!(ended.first().map(|(_, end)| end.exit_code), Some(3));
@@ -2230,6 +2250,29 @@ async fn idle_setup(name: &str, idle_after: Duration, background_ms: u64, text: 
         .unwrap_or_else(|e| panic!("{e}"));
     wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
     (s, id)
+}
+
+/// A cloud machine's host reads `agent_work_running` for its heartbeat: an agent's background shell keeps the machine
+/// busy until the shell ends, not until the turn that started it ends.
+#[tokio::test]
+async fn an_agents_background_shell_is_running_work_until_it_ends() {
+    let (s, id) = idle_setup(
+        "background-running-work",
+        Duration::from_secs(60),
+        700,
+        "run it in the background",
+    )
+    .await;
+    assert!(s.workbench.agent_work_running(), "the shell runs past its turn");
+    for _ in 0..200 {
+        if !s.workbench.agent_work_running() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(!s.workbench.agent_work_running(), "the shell ended");
+    assert!(s.workbench.is_live(&id));
+    let _ = std::fs::remove_dir_all(&s.root);
 }
 
 #[tokio::test]
@@ -5899,6 +5942,45 @@ async fn a_pick_moves_a_running_session_at_its_next_turn() {
     );
     assert_eq!(thread(&workbench, &id).account, None);
 
+    // Picked during a turn: the agent still runs on its own login, so the limits it reports are that login's, not the
+    // pick's. They were filed under the pick, which then read 95% used though it had made no call.
+    let reports = || -> Vec<nexus_workbench::plan_book::PlanReport> {
+        s.host
+            .emitted
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter_map(|emit| match emit {
+                Emit::Plan(report) => Some(report.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let relay = |command: &str| {
+        let staged = s.host.memory.join("relay.tmp");
+        std::fs::write(&staged, command).expect("write relay command");
+        std::fs::rename(&staged, s.host.memory.join("relay")).expect("publish relay command");
+    };
+    let before = reports().len();
+    workbench.send(&id, "relay").await.unwrap_or_else(|e| panic!("{e}"));
+    workbench
+        .update(&id, pick(Some(extra.clone())))
+        .unwrap_or_else(|e| panic!("{e}"));
+    relay("NEARLIMIT");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while reports().len() == before {
+        assert!(std::time::Instant::now() < deadline, "no plan report");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let reported = reports().pop().unwrap_or_else(|| panic!("no plan report"));
+    assert_eq!(
+        (reported.agent, reported.account.as_deref()),
+        (SessionAgent::Claude, None)
+    );
+    relay("END");
+    wait_for(&workbench, &id, |e| turn_ends(e).len() == 4).await;
+    assert_eq!(thread(&workbench, &id).account.as_deref(), Some(extra.as_str()));
+
     workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -7765,6 +7847,36 @@ async fn a_wait_after_a_send_reads_the_new_turn_and_a_crashed_turn_ends() {
         matches!(status, ThreadStatus::Error | ThreadStatus::Interrupted),
         "a crashed session reads {status:?}, which a wait does not end on"
     );
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A cloud machine's project is its folder holding every repository (`cloud_setup::Setup::project_path`), not a git
+/// repository itself: a session started there with no worktree runs its agent in that folder, where it reaches each
+/// repository by name.
+#[tokio::test]
+async fn a_session_in_a_project_folder_of_repositories_runs_in_that_folder() {
+    let s = setup("project-folder-cwd");
+    let folder = s.root.join("Web app");
+    for repo in ["web", "api"] {
+        let at = folder.join(repo);
+        std::fs::create_dir_all(&at).unwrap_or_else(|e| panic!("{e}"));
+        git(&at, &["init", "--quiet", "--initial-branch", "main"]);
+    }
+    let project = s
+        .workbench
+        .add_project(&folder)
+        .map(|p| p.id)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let session = s
+        .workbench
+        .create_thread(new_thread(&project, "look around"))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&s.workbench, &session.id, |e| turn_ends(e).len() == 1).await;
+    assert_eq!(session.worktree, None);
+    assert_eq!(s.workbench.folder(&session.id).ok(), Some(folder.clone()));
+    assert_eq!(launch_cwd(&s), Some(folder), "the agent runs in the project's folder");
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

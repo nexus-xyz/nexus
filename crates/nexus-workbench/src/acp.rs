@@ -1979,8 +1979,8 @@ impl Protocol for Driver {
         self.version.as_deref()
     }
 
-    fn say(&mut self, say: Say) -> Vec<Out> {
-        if let Say::LinkedSteer { seq, text } = say {
+    fn say_with_seq(&mut self, say: Say, _seq: Option<i64>) -> Vec<Out> {
+        if let Say::LinkedSteer { seq, text, .. } = say {
             return self.steer(SteerOrigin::Linked(seq), text);
         }
         if self.closed {

@@ -53,7 +53,7 @@ impl Workbench {
     /// Remote control is on, and the organization does not keep end-to-end encrypted sessions as far as Gateway said.
     pub fn serves_sessions(&self, backend: &dyn Backend) -> bool {
         self.remote_control_consent(backend) == Some(true)
-            && self.end_to_end_org() != Some(true)
+            && self.end_to_end_org(backend.identity()) != Some(true)
             && self
                 .store()
                 .control_enabled_in(backend.identity(), backend.device_trust())
@@ -91,6 +91,36 @@ impl Workbench {
             .set_remote_control_consent(backend.identity(), false, crate::now_ms())?;
         tell_gateway(backend, false);
         Ok(())
+    }
+}
+
+/// How long a sign-out waits for Gateway to forget this device's yes.
+pub const SIGN_OUT_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+impl Workbench {
+    /// Before the app signs out, while its token still works: Gateway forgets this device's yes
+    /// (`DELETE /v1/computers/consent`, at most [`SIGN_OUT_LIMIT`]), and the answer here goes, so the next sign-in asks
+    /// again. Signing out withdraws the consent, as `PRIVACY.md` says.
+    pub async fn sign_out_remote_control(&self) {
+        let Some(backend) = self.inner.host.session_sync() else {
+            return;
+        };
+        let identity = backend.identity().clone();
+        let Some(answer) = self.remote_control_consent(backend.as_ref()) else {
+            return;
+        };
+        if answer {
+            match tokio::time::timeout(SIGN_OUT_LIMIT, backend.remote_control_consent(false)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    eprintln!("nexus-workbench: Gateway did not forget the Remote control answer: {error}")
+                }
+                Err(_) => eprintln!("nexus-workbench: Gateway did not answer in time about the Remote control answer"),
+            }
+        }
+        if let Err(error) = self.store().forget_remote_control_consent(&identity) {
+            eprintln!("nexus-workbench: the Remote control answer stays: {error}");
+        }
     }
 }
 

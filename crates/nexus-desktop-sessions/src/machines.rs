@@ -809,7 +809,11 @@ impl Machines {
         // Reducing a long transcript must not hold the mutex that UI status reads use.
         answer.map(|answer| {
             answer.map(|(events, more)| {
-                crate::stream::settle(thread, events.iter().map(|(_, _, event)| event));
+                crate::stream::settle(
+                    &crate::stream::DraftStore::Machine(machine.into()),
+                    thread,
+                    events.iter().map(|(_, _, event)| event),
+                );
                 Transcript {
                     more,
                     ..Transcript::of(events)
@@ -929,8 +933,10 @@ impl Machines {
                 machines.with_server(&machine, |server| server.since_read = None);
                 return;
             };
-            let projects = serde_json::from_value::<Vec<Project>>(overview["projects"].clone()).unwrap_or_default();
-            let threads = serde_json::from_value::<Vec<ThreadSummary>>(overview["threads"].clone()).unwrap_or_default();
+            // Read one by one: one entry this build cannot read (a newer host wrote it) must not take every other
+            // project and session off the list.
+            let projects: Vec<Project> = each_readable(&machine, &overview["projects"]);
+            let threads: Vec<ThreadSummary> = each_readable(&machine, &overview["threads"]);
             let told = machines.with_server(&machine, |server| server.read_overview(projects, threads));
             machines.run_hooks(told.into_iter().flatten());
             machines.changed(&machine);
@@ -976,7 +982,11 @@ impl Machines {
                     notify = Some((moment, stored.thread_id.clone(), title, body, buttons));
                 }
                 told.extend(server.told_event(&stored));
-                crate::stream::event(&stored.thread_id, &stored.event);
+                streamed = crate::stream::event_from(
+                    &crate::stream::DraftSource::Machine(machine.into()),
+                    &stored.thread_id,
+                    &stored.event,
+                );
                 match server.followed.get_mut(&stored.thread_id) {
                     Some(followed) => {
                         followed.events.insert(stored.seq, (stored.at, stored.event));
@@ -987,7 +997,7 @@ impl Machines {
             }
             "wb:delta" => {
                 if let Ok(delta) = serde_json::from_value::<Delta>(push.payload.clone())
-                    && crate::stream::delta(&delta)
+                    && crate::stream::delta_from(&crate::stream::DraftSource::Machine(machine.into()), &delta)
                 {
                     streamed = true;
                 }
@@ -1377,6 +1387,23 @@ impl Machines {
 /// `cloneOffered`).
 pub fn clones(status: &Status) -> bool {
     matches!(status, Status::Connected { host, .. } if host.features.iter().any(|feature| feature == nexus_workbench::clone::FEATURE))
+}
+
+/// The entries of `list` (a JSON array) that this build can read, in order. The others are left out, and the log says
+/// how many: they come from a host newer than this build.
+fn each_readable<T: serde::de::DeserializeOwned>(machine: &str, list: &Value) -> Vec<T> {
+    let entries = list.as_array().map(Vec::as_slice).unwrap_or_default();
+    let read: Vec<T> = entries
+        .iter()
+        .filter_map(|entry| serde_json::from_value(entry.clone()).ok())
+        .collect();
+    if read.len() < entries.len() {
+        eprintln!(
+            "nexus-desktop-gpui: machines: {machine}: left out {} entries this build cannot read",
+            entries.len() - read.len()
+        );
+    }
+    read
 }
 
 /// A `wb_project_clone_progress` answer as a stage and a percentage; None while git said nothing yet (`null`).
