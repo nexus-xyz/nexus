@@ -225,6 +225,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_remote_control_sign_out",
     "wb_control_recent",
     "wb_agent_models",
+    "wb_plans",
     "wb_project_add",
     "wb_project_clone",
     "wb_project_clone_progress",
@@ -1033,6 +1034,7 @@ impl Api {
                 json(Ok(self.control_recent(a.thread_id).await))
             }
             "wb_agent_models" => json(self.agent_models().await),
+            "wb_plans" => json(Ok::<_, String>(self.wb.plan_usage().await)),
             "wb_overview" => json(self.overview().await),
             // The sessions with their live fields, and nothing else: no agent check and no Gateway call, so a window
             // may read it on each reconnect (GPUI's `live_fields.rs`).
