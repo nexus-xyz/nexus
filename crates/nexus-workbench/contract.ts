@@ -383,12 +383,12 @@ export type SourceHost = "github" | "gitlab";
 /**
  * Why a live session stays loaded (`idle_hold::Hold`): a turn runs, a wake-up may come, work it left keeps it for the
  * longer time, or nothing does. `stopsInMs`: until the idle stop ends it. A `keeps` hold with a watched command says
- * the largest u64 (`idle_hold::NEVER`): it lasts while the command runs.
+ * null: it lasts while the command runs.
  */
 export type IdleHold =
   | { kind: "working" }
   | { kind: "waking" }
-  | { kind: "keeps"; commands: number; crew: boolean; watched: boolean; stopsInMs: number }
+  | { kind: "keeps"; commands: number; crew: boolean; watched: boolean; stopsInMs: number | null }
   | { kind: "idle"; stopsInMs: number };
 
 /** A worktree as Settings › Worktrees lists it (`cleanup::Listed`): a session's, or one no session names. */
