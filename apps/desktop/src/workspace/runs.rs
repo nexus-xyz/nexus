@@ -347,7 +347,7 @@ impl Workspace {
             match event {
                 CodeEvent::Changed | CodeEvent::Streamed => {}
                 // The machine took a message: the session's own state follows, and its queue row goes
-                // (`cloud_outgoing.rs`).
+                // (`outgoing.rs`).
                 CodeEvent::Sent(id) => {
                     self.cloud_ui.outgoing.answered(&id);
                     self.cloud_event(crate::session_model::Event::Taken(id), cx);
