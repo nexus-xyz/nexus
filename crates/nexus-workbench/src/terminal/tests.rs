@@ -199,7 +199,8 @@ fn a_terminal_command_never_carries_a_runs_mark() {
 }
 
 /// A pasted script far over the old 32000-byte cap stages. One over the system's argument limit is refused with a
-/// way to run it.
+/// way to run it. Windows keeps 32000, under its command line.
+#[cfg(unix)]
 #[test]
 fn a_long_command_stages_and_one_over_the_argument_limit_says_how_to_run_it() {
     let terminals = test_terminals("", &["thread"]);
