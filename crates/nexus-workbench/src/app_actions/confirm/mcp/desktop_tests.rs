@@ -256,10 +256,11 @@ fn request(project: &str, mode: PermissionMode) -> NewThread {
 }
 
 fn fixture() -> (tempfile::TempDir, Workbench, Api, Arc<FileStore>, String) {
-    fixture_with(|_, config| config)
+    fixture_with(|_| crate::store::Store::in_memory().expect("store"), |_, config| config)
 }
 
 fn fixture_with(
+    sessions: impl FnOnce(&std::path::Path) -> crate::store::Store,
     config: impl FnOnce(&std::path::Path, Config) -> Config,
 ) -> (tempfile::TempDir, Workbench, Api, Arc<FileStore>, String) {
     let root = tempfile::tempdir().expect("temporary project");
@@ -274,7 +275,7 @@ fn fixture_with(
     });
     let host = Arc::new(FakeHost(store.clone()));
     let wb = Workbench::new(
-        crate::store::Store::in_memory().expect("store"),
+        sessions(root.path()),
         host.clone(),
         config(
             root.path(),

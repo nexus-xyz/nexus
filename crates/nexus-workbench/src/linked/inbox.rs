@@ -445,7 +445,7 @@ impl Workbench {
     }
 
     /// The frame for `batch`, with each sender's agent as its session says now.
-    fn inbox_setup_authority(&self, batch: &[InboxRow]) -> Option<Authority> {
+    pub(crate) fn inbox_setup_authority(&self, batch: &[InboxRow]) -> Option<Authority> {
         let provenance = self.setup_provenance();
         setup_rights::shared(batch.iter().map(|row| provenance.authority(&Evidence::Inbox(row.id))))
     }

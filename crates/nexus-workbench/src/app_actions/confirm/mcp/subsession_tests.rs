@@ -4,7 +4,7 @@ use super::*;
 use crate::{TurnPhase, event::WbEvent, session_choice::Preference};
 
 struct Linked {
-    _root: tempfile::TempDir,
+    root_dir: tempfile::TempDir,
     wb: Workbench,
     store: Arc<FileStore>,
     project: String,
@@ -12,7 +12,11 @@ struct Linked {
 
 impl Linked {
     fn new() -> Self {
-        let (root, wb, _, store, project) = fixture_with(|path, mut config| {
+        Self::with_session_store(|_| crate::store::Store::in_memory().expect("store"))
+    }
+
+    fn with_session_store(sessions: impl FnOnce(&std::path::Path) -> crate::store::Store) -> Self {
+        let (root, wb, _, store, project) = fixture_with(sessions, |path, mut config| {
             for args in [
                 &["init", "--quiet", "--initial-branch", "main"][..],
                 &["commit", "--quiet", "--allow-empty", "-m", "initial"][..],
@@ -34,7 +38,7 @@ impl Linked {
         });
         wb.set_claude_trust(&project, true).expect("trusted worktree");
         Self {
-            _root: root,
+            root_dir: root,
             wb,
             store,
             project,
@@ -550,22 +554,21 @@ async fn resolving_a_halted_childs_card_releases_its_result_to_an_idle_parent() 
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_restored_inbox_prompt_still_carries_its_setup_rights() {
-    let t = Linked::new();
-    let (_, parent) = t.root(true).await;
-    let (child_id, _) = t.start(&parent).await;
-    finish_turn(&t.wb, &child_id).await;
+async fn restore_trusted_prompt(t: &Linked, parent: &Client, child_id: &str) -> i64 {
+    finish_turn(&t.wb, child_id).await;
     let find = parent.tool("find_app_action", json!({"query": ADD})).await;
     assert_eq!(find["actions"][0]["id"], ADD);
     let sent = parent
         .tool(
             "message_session",
-            json!({"session_id": child_id, "text":"Trusted input to retry."}),
+            json!({
+                "session_id": child_id, "text": "Trusted input to retry."
+            }),
         )
         .await;
     assert_eq!(sent["status"], "started", "{sent}");
-    let live = t.wb.live(&child_id).expect("child run");
+    t.next_turn(child_id, None).await;
+    let live = t.wb.live(child_id).expect("child run");
     let seq = live
         .state()
         .turns
@@ -573,7 +576,7 @@ async fn a_restored_inbox_prompt_still_carries_its_setup_rights() {
         .expect("inbox turn")
         .seq
         .expect("inbox carrier");
-    t.wb.restore_inbox_prompt(&child_id, seq)
+    t.wb.restore_inbox_prompt(child_id, seq)
         .expect("restore the delayed prompt");
     let message_id = sent["message_id"].as_i64().expect("message id");
     let row =
@@ -582,6 +585,15 @@ async fn a_restored_inbox_prompt_still_carries_its_setup_rights() {
             .expect("saved inbox row")
             .expect("restored row");
     assert_eq!(row.state, crate::event::InboxStatus::Pending);
+    message_id
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restored_inbox_prompt_still_carries_its_setup_rights() {
+    let t = Linked::new();
+    let (_, parent) = t.root(true).await;
+    let (child_id, _) = t.start(&parent).await;
+    let message_id = restore_trusted_prompt(&t, &parent, &child_id).await;
     let authority =
         t.wb.setup_provenance()
             .authority(&crate::app_actions::setup_rights::Evidence::Inbox(message_id));
@@ -589,4 +601,54 @@ async fn a_restored_inbox_prompt_still_carries_its_setup_rights() {
         authority.as_ref().map(|authority| authority.as_str()),
         Some(t.store.authority())
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reopened_workbench_clears_restored_inbox_setup_rights() {
+    let t = Linked::with_session_store(|path| {
+        crate::store::Store::open(&path.join("sessions.sqlite")).expect("session store")
+    });
+    let (_, parent) = t.root(true).await;
+    let (child_id, _) = t.start(&parent).await;
+    let message_id = restore_trusted_prompt(&t, &parent, &child_id).await;
+
+    let row =
+        t.wb.reader()
+            .inbox_row(message_id)
+            .expect("inbox store")
+            .expect("restored row");
+    assert!(t.wb.inbox_setup_authority(std::slice::from_ref(&row)).is_some());
+
+    let restarted = Workbench::new(
+        crate::store::Store::open(&t.root_dir.path().join("sessions.sqlite")).expect("reopen session store"),
+        Arc::new(FakeHost(t.store.clone())),
+        t.wb.config(),
+    )
+    .expect("restarted workbench");
+    let restored = restarted
+        .reader()
+        .inbox_row(message_id)
+        .expect("inbox store")
+        .expect("restored row after restart");
+    assert_eq!(restored.body, row.body);
+    assert_eq!(restored.state, crate::event::InboxStatus::Pending);
+    assert!(restarted.inbox_setup_authority(&[restored]).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_untrusted_item_in_a_pull_with_a_restored_prompt_removes_setup_rights() {
+    let t = Linked::new();
+    let (parent_id, parent) = t.root(true).await;
+    let (child_id, child) = t.start(&parent).await;
+    let restored = restore_trusted_prompt(&t, &parent, &child_id).await;
+    let find = child.tool("find_app_action", json!({"query": ADD})).await;
+    assert_eq!(find["actions"][0]["id"], ADD);
+
+    let live = t.wb.live(&child_id).expect("child run");
+    live.state().settling_turn = true;
+    let untrusted = t.cli_send(&parent_id, &child_id).await.message_id.expect("CLI message");
+    live.state().settling_turn = false;
+    let pulled = t.wb.read_inbox(&child_id, None).expect("pull both inbox items");
+    assert_eq!(pulled.message_ids, [restored, untrusted]);
+    assert_eq!(child.propose(EXAMPLE).await["status"], "unavailable");
 }
