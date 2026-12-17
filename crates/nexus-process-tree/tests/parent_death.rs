@@ -13,7 +13,9 @@ fn alive(pid: i32) -> bool {
             .rsplit(')')
             .next()
             .is_some_and(|rest| rest.trim_start().starts_with('Z')),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH) => {
+            false
+        }
         Err(error) => panic!("could not check child {pid}: {error}"),
     }
 }
