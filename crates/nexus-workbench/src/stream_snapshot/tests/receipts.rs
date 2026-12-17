@@ -70,6 +70,27 @@ async fn a_person_receipt_cannot_acknowledge_a_notice_with_the_same_text() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn two_equal_parts_confirm_the_person_and_watch_notice() {
+    for notice_first in [true, false] {
+        let (wb, live) = same_text_receipt_fixture(notice_first);
+        wb.handle(
+            "side",
+            &live,
+            Out::Taken {
+                texts: vec!["same".into(), "same".into()],
+            },
+        )
+        .expect("joined text receipt with equal parts");
+        assert_eq!(person_receipts(&wb), 1);
+        let mut state = live.state();
+        assert!(!state.steered_notices.holds());
+        assert!(state.unreserved_steers.notices.is_empty());
+        state.unreserved_steers.ended_turn();
+        assert!(!state.unreserved_steers.crossed_result);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_distinct_notice_in_a_joined_text_receipt_still_confirms() {
     let (wb, live) = same_text_receipt_fixture(true);
     {

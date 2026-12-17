@@ -67,27 +67,30 @@ impl Workbench {
 /// Match the oldest unread message in a text echo and consecutive matches in a joined echo.
 /// Drop older messages the agent skipped, such as slash commands it handled itself.
 /// An image-only message matches an echo with no text.
-/// Pass only text left after matching messages to the notice trackers.
+/// Each matched message takes one echo part. Pass the rest to the notice trackers.
 fn split_text_receipt(unread: &mut VecDeque<(i64, String)>, mut texts: Vec<String>) -> (Vec<i64>, Vec<String>) {
-    let holds = |text: &str| match text.trim() {
-        "" => texts.iter().all(|t| t.trim().is_empty()),
-        text => texts.iter().any(|t| t.trim() == text),
+    let joined = texts.len() > 1;
+    let image_only = texts.iter().all(|part| part.trim().is_empty());
+    let take_part = |texts: &mut Vec<String>, text: &str| {
+        let text = text.trim();
+        if text.is_empty() && !image_only {
+            return false;
+        }
+        if let Some(index) = texts.iter().position(|part| part.trim() == text) {
+            texts.remove(index);
+            return true;
+        }
+        text.is_empty() && texts.is_empty()
     };
-    let Some(first) = unread.iter().position(|(_, text)| holds(text)) else {
+
+    let Some(first) = unread.iter().position(|(_, text)| take_part(&mut texts, text)) else {
         return (vec![], texts);
     };
     let mut end = first + 1;
-    while texts.len() > 1 && end < unread.len() && holds(&unread[end].1) {
+    while joined && !texts.is_empty() && unread.get(end).is_some_and(|(_, text)| take_part(&mut texts, text)) {
         end += 1;
     }
-    let reads: Vec<_> = unread
-        .drain(..end)
-        .skip(first)
-        .map(|(seq, text)| {
-            texts.retain(|echo| echo.trim() != text.trim());
-            seq
-        })
-        .collect();
+    let reads = unread.drain(..end).skip(first).map(|(seq, _)| seq).collect();
     (reads, texts)
 }
 
@@ -120,5 +123,23 @@ mod tests {
         // A message of only images matches an echo with no text.
         let mut unread: VecDeque<(i64, String)> = [(2, String::new()), (4, "and this".into())].into();
         assert_eq!(read(&mut unread, &[]), [2]);
+    }
+
+    #[test]
+    fn a_second_identical_echo_part_remains_for_a_notice() {
+        let mut unread = [(1, "same".into())].into();
+        let (read, remaining) = split_text_receipt(&mut unread, vec!["same".into(), "same".into()]);
+        assert_eq!(read, [1]);
+        assert_eq!(remaining, ["same"]);
+        assert!(unread.is_empty());
+    }
+
+    #[test]
+    fn consecutive_messages_cannot_share_an_echo_part() {
+        let mut unread = [(1, "same".into()), (2, "same".into()), (3, "other".into())].into();
+        let (read, remaining) = split_text_receipt(&mut unread, vec!["same".into(), "other".into()]);
+        assert_eq!(read, [1]);
+        assert_eq!(remaining, ["other"]);
+        assert_eq!(unread, [(2, String::from("same")), (3, String::from("other"))]);
     }
 }
