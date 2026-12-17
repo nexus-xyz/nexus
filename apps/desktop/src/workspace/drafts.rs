@@ -620,10 +620,18 @@ impl Workspace {
         schedule_save(immediate, cx);
         request_load(&to, false, cx);
     }
+    /// What is wrong with the open draft: its storage's trouble, else the draft's own reason (a message the core did not
+    /// take). A save clears the first, not the second: the reason stays under the draft until the person edits it.
     pub(super) fn draft_problem(&self, cx: &App) -> Option<SharedString> {
         let owner = self.draft_slot.at.as_ref()?;
         let store = cx.try_global::<ComposerDrafts>()?.scopes.get(&owner.scope)?;
-        store.slots.get(&store.key(&owner.key))?.problem.clone().map(Into::into)
+        store
+            .slots
+            .get(&store.key(&owner.key))?
+            .problem
+            .clone()
+            .or_else(|| store.get(&owner.key).problem)
+            .map(Into::into)
     }
     pub(super) fn rename_draft(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
         let Some(owner) = self.draft_slot.at.clone() else {

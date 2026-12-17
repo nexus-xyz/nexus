@@ -262,7 +262,8 @@ impl Workspace {
     }
 }
 
-#[cfg(test)]
+// Linux only, as the service tests whose fixture it shares (`first_connection_tests`).
+#[cfg(all(test, target_os = "linux"))]
 #[path = "unsent_tests.rs"]
 mod unsent_tests;
 
@@ -340,16 +341,17 @@ mod tests {
         });
     }
 
-    /// A failed send of large files from a session that is no longer open puts its text on the clipboard,
-    /// as a message the core did not take does (`unsent`). It was dropped.
+    /// A failed send of large files from a session that is no longer open keeps its text, and leaves the clipboard
+    /// alone. It was dropped once, then written over what the person had copied.
     #[gpui_kit::test]
-    fn a_failure_in_a_closed_session_puts_the_text_on_the_clipboard(cx: &mut gpui_kit::TestAppContext) {
+    fn a_failure_in_a_closed_session_keeps_the_text_and_leaves_the_clipboard(cx: &mut gpui_kit::TestAppContext) {
         use super::super::View;
         use nexus_workbench::attachment_upload::Outcome;
 
         let (workspace, cx) = workspace(cx);
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.view = View::Chat;
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("copied by the person".into()));
             workspace.uploading = vec![super::Uploading {
                 view: "thread-1".into(),
                 text: "look at these logs".into(),
@@ -363,7 +365,12 @@ mod tests {
 
             assert!(!workspace.uploading());
             let copied = cx.read_from_clipboard().and_then(|item| item.text());
-            assert_eq!(copied.as_deref(), Some("look at these logs"));
+            assert_eq!(copied.as_deref(), Some("copied by the person"));
+            // This fixture has no draft store, so the text goes to the one composer there is
+            // (`unsent_tests.rs` covers the session's own draft).
+            assert!(workspace.session_draft_owner("thread-1", cx).is_none());
+            assert_eq!(workspace.composer.text.read(cx).value().as_str(), "look at these logs");
+            assert_eq!(workspace.draft.files.len(), 1, "the file is kept too");
         });
     }
 
