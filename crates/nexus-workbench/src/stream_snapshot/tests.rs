@@ -446,3 +446,5 @@ fn concurrent_final_append_and_snapshot_never_describe_finalized_text_as_live() 
         }
     }
 }
+
+mod receipts;
