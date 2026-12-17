@@ -1,4 +1,7 @@
 //! Real in-memory store, registered producers, handle/append and coherent read; no agent process/toolchain fixtures.
+
+mod receipts;
+
 use super::Partial;
 use crate::driver::{Out, Protocol, Say};
 use crate::event::{ThreadSummary, TurnStatus, Usage, WbEvent};
@@ -8,8 +11,8 @@ use futures::future::BoxFuture;
 use serde_json::json;
 use std::{
     path::Path,
-    sync::{Arc, Mutex, OnceLock, TryLockError, Weak},
-    time::Instant,
+    sync::{Arc, Mutex, OnceLock, TryLockError, Weak, atomic::Ordering, mpsc},
+    time::{Duration, Instant},
 };
 #[derive(Default)]
 struct Owner {
@@ -202,6 +205,69 @@ async fn a_steered_turn_cannot_flush_its_draft_after_completion() {
         Emit::Delta(delta) if delta.id == "abandoned" && delta.parent.is_none()
     )));
 }
+#[tokio::test(start_paused = true)]
+async fn withdrawal_clears_one_published_draft_and_its_pending_flush() {
+    let (wb, owner, live) = fixture();
+    owner
+        .locked_delta_producer
+        .set(Arc::downgrade(&live))
+        .expect("one timer producer");
+    for (id, parent, text) in [
+        ("same-id", None, "First paragraph.\n\nHeld tail"),
+        ("same-id", Some("child"), "Child draft"),
+        ("another", None, "Another lead draft"),
+    ] {
+        wb.handle(
+            "side",
+            &live,
+            Out::Delta {
+                id: id.into(),
+                parent: parent.map(str::to_owned),
+                text: text.into(),
+            },
+        )
+        .expect("stream draft");
+    }
+    let before = wb.thread_stream("side", 0).expect("initial snapshot");
+    assert_eq!(before.messages.len(), 3);
+
+    wb.handle(
+        "side",
+        &live,
+        Out::WithdrawDraft {
+            id: "same-id".into(),
+            parent: None,
+        },
+    )
+    .expect("withdraw only the lead item");
+    let after = wb.thread_stream("side", 0).expect("snapshot after withdrawal");
+    assert!(after.revision > before.revision);
+    assert_eq!(after.through_seq, before.through_seq);
+    let remaining: Vec<_> = after
+        .messages
+        .iter()
+        .map(|draft| (draft.id.as_str(), draft.parent.as_deref()))
+        .collect();
+    assert_eq!(remaining, [("same-id", Some("child")), ("another", None)]);
+
+    wb.flush_due_replies("side", &live, Instant::now() + crate::reply_stream::IDLE_FLUSH);
+    let emitted = owner.emitted.lock().expect("fixture emissions");
+    let mut target = Vec::new();
+    let mut others = Vec::new();
+    for emit in emitted.iter() {
+        if let Emit::Delta(delta) = emit {
+            if delta.id == "same-id" && delta.parent.is_none() {
+                target.push((delta.text.as_str(), delta.offset));
+            } else {
+                others.push(delta.text.as_str());
+            }
+        }
+    }
+    assert_eq!(target, [("First paragraph.\n\n", None), ("", None)]);
+    others.sort_unstable();
+    assert_eq!(others, ["Another lead draft", "Child draft"]);
+}
+
 #[test]
 fn a_task_end_flushes_only_its_held_reply() {
     let (wb, owner, live) = fixture();
@@ -303,6 +369,56 @@ fn coherent_snapshot_survives_log_reads_and_final_text_removes_exact_partial() {
     assert!(!wire.contains("person-a") && !wire.contains("scope-a"));
     assert!(live.state().nexus_session.is_none()); // plan/no Nexus session ID does not prevent a run incarnation.
 }
+#[test]
+fn restart_calls_release_the_registry_when_live_state_is_held() {
+    let (wb, _, live) = fixture();
+    let state = live.state();
+    let store = wb.store();
+    let (result, complete) = mpsc::channel();
+
+    let restart = wb.clone();
+    let worker = std::thread::spawn(move || {
+        result
+            .send((
+                restart.reserve_update_restart(),
+                restart.update_restart_sessions(),
+                restart.reserve_confirmed_update_restart(&[]),
+            ))
+            .expect("return restart results");
+    });
+
+    let while_contended = complete.recv_timeout(Duration::from_secs(5));
+    let append_can_take_registry = wb.inner.live.try_lock().is_ok();
+    let reserved_while_contended = wb.inner.update_restart.load(Ordering::SeqCst);
+    // Release the locks before joining so a blocking regression fails instead of hanging the test.
+    drop(store);
+    drop(state);
+    worker.join().expect("restart worker returns");
+
+    let (idle, preview, confirmed) = while_contended.expect("restart calls return while the session state is held");
+    assert!(
+        append_can_take_registry,
+        "an append holding the store can take the registry"
+    );
+    assert!(!reserved_while_contended);
+    let retry = "A session is changing. Wait a moment, then try restarting again.";
+    assert_eq!(idle.expect_err("idle reservation refuses contention"), retry);
+    assert_eq!(preview.expect_err("preview refuses contention"), retry);
+    assert_eq!(confirmed.expect_err("confirmed reservation refuses contention"), retry);
+
+    let sessions = wb.update_restart_sessions().expect("preview after contention");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].id, "side");
+    assert_eq!(
+        wb.reserve_confirmed_update_restart(&sessions)
+            .expect("reserve after contention"),
+        sessions
+    );
+    wb.cancel_update_restart();
+    live.state().initialized = true;
+    wb.reserve_update_restart().expect("reserve once the session is idle");
+}
+
 #[test]
 fn old_producer_delta_and_final_event_cannot_mutate_replacement_cut() {
     let (wb, _, old) = fixture();

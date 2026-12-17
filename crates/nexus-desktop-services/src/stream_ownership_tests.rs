@@ -25,6 +25,22 @@ fn a_new_source_needs_a_draft_start_and_owns_its_boundaries() {
 }
 
 #[test]
+fn a_stale_withdrawal_leaves_the_current_source_in_control() {
+    let mut streams = Streams::default();
+    let local = DraftSource::InProcess;
+    let service = DraftSource::BackgroundService;
+    let withdrawal = delta("reply", "", None);
+
+    assert!(streams.delta_from(&local, &delta("reply", "Local", None)));
+    assert!(streams.delta_from(&service, &delta("reply", "Service", Some(0))));
+    assert!(!streams.delta_from(&local, &withdrawal));
+    assert!(streams.delta_from(&service, &delta("reply", " reply", Some(7))));
+    assert_eq!(streams.text(&DraftStore::Local, "t").as_deref(), Some("Service reply"));
+    assert!(streams.delta_from(&service, &withdrawal));
+    assert_eq!(streams.text(&DraftStore::Local, "t"), None);
+}
+
+#[test]
 fn same_thread_in_distinct_stores_keeps_both_drafts_and_suffixes() {
     let mut streams = Streams::default();
     let service = DraftSource::BackgroundService;

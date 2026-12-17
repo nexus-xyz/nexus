@@ -12,7 +12,7 @@ use std::collections::{HashMap, hash_map::Entry};
 use std::sync::{Mutex, OnceLock};
 
 use nexus_workbench::draft_boundary::{DraftBoundary, DraftTarget};
-use nexus_workbench::event::{Delta, WbEvent};
+use nexus_workbench::event::{Delta, DeltaUpdate, WbEvent};
 
 /// The text each session's messages have streamed so far, in the order they began.
 #[derive(Debug, Default)]
@@ -93,7 +93,17 @@ impl Draft {
 impl Streams {
     /// Takes a delta. True when what a session shows changed.
     pub fn delta_from(&mut self, source: &DraftSource, delta: &Delta) -> bool {
-        let starts_draft = matches!(delta.offset, None | Some(0));
+        let target = DraftTarget::Item {
+            id: &delta.id,
+            parent: delta.parent.as_deref(),
+        };
+        let offset = match delta.update() {
+            DeltaUpdate::Full => None,
+            DeltaUpdate::Suffix(offset) => Some(offset),
+            DeltaUpdate::Unchanged => return false,
+            DeltaUpdate::Withdraw => return self.retire_from(source, &delta.thread_id, target),
+        };
+        let starts_draft = matches!(offset, None | Some(0));
         let sessions = self.0.entry(source.store()).or_default();
         let session = match sessions.entry(delta.thread_id.clone()) {
             Entry::Occupied(entry) => {
@@ -109,13 +119,9 @@ impl Streams {
             Entry::Vacant(entry) if starts_draft => entry.insert(SessionDrafts::new(source)),
             Entry::Vacant(_) => return false,
         };
-        let target = DraftTarget::Item {
-            id: &delta.id,
-            parent: delta.parent.as_deref(),
-        };
         let messages = &mut session.messages;
         let at = messages.iter().position(|draft| draft.matches(target));
-        match (delta.offset, at) {
+        match (offset, at) {
             (None, Some(at)) => messages[at] = Draft::from_delta(delta),
             (None, None) => messages.push(Draft::from_delta(delta)),
             (Some(offset), Some(at)) if messages[at].utf16_len == offset => {
@@ -292,6 +298,35 @@ mod tests {
         );
         assert!(streams.event_from(&DraftSource::InProcess, "t", &landed.expect("event")));
         assert_eq!(streams.text(&LOCAL, "t").as_deref(), Some("Next"));
+    }
+
+    #[test]
+    fn an_empty_full_delta_withdraws_only_the_exact_draft() {
+        let mut streams = Streams::default();
+        let source = DraftSource::InProcess;
+        let mut child = delta("same", "Child", None);
+        child.parent = Some("call".into());
+        let mut other_thread = delta("same", "Other session", None);
+        other_thread.thread_id = "other".into();
+        for draft in [
+            delta("same", "Lead", None),
+            delta("another", "Second lead", None),
+            child,
+            other_thread,
+        ] {
+            assert!(streams.delta_from(&source, &draft));
+        }
+
+        assert!(!streams.delta_from(&source, &delta("same", "", Some(4))));
+        assert!(!streams.delta_from(&source, &delta("same", "", Some(2))));
+        assert_eq!(streams.text(&LOCAL, "t").as_deref(), Some("Lead\n\nSecond lead"));
+
+        let withdrawal = delta("same", "", None);
+        assert!(streams.delta_from(&source, &withdrawal));
+        assert!(!streams.delta_from(&source, &withdrawal));
+        assert_eq!(streams.text(&LOCAL, "t").as_deref(), Some("Second lead"));
+        assert_eq!(streams.agent_text(&LOCAL, "t", "call").as_deref(), Some("Child"));
+        assert_eq!(streams.text(&LOCAL, "other").as_deref(), Some("Other session"));
     }
 
     #[test]
