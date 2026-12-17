@@ -2619,14 +2619,10 @@ impl Workspace {
             None => super::cloud_asleep::row(self, view, palette, cx),
             Some(_) => None,
         };
-        let notices: Vec<_> = [
-            start,
-            asleep,
-            self.render_browser_permission(&view.id, palette, cx),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
+        let notices: Vec<_> = [start, asleep, self.render_browser_permission(&view.id, palette, cx)]
+            .into_iter()
+            .flatten()
+            .collect();
         if notices.is_empty() {
             view.dock.tray_layout.clear_notices();
         }
