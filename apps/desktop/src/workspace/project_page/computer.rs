@@ -14,7 +14,7 @@ use super::super::glyph;
 use super::super::project_memory_menu::{CHOICES, radio};
 use super::super::project_settings_here::Here;
 use super::general::{card_row, icon_button, section, section_head};
-use super::view::{empty_box, list, primary_small, small_button};
+use super::view::{list, small_button};
 use super::{ProjectPage, Target};
 use crate::palette::Palette;
 
