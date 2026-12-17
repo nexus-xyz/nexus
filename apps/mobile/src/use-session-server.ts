@@ -7,9 +7,8 @@
  * It runs only when the build's switch is on (`session-server-switch.ts`).
  */
 import type { CoreClient } from "@nexus/kit";
-import { type DeviceKey, b64u, sign } from "@nexus/kit/e2e";
+import { sign } from "@nexus/kit/e2e";
 import { gatewayOrigin } from "@nexus/kit/link/protocol";
-import { thisDevice } from "@nexus/kit/pairing";
 import { SessionServerClient } from "@nexus/kit/session-server";
 import { sessionServerLiveHeaders } from "@nexus/kit/session-server-protocol";
 import { addNetworkStateListener } from "expo-network";
@@ -17,18 +16,11 @@ import { useEffect, useSyncExternalStore } from "react";
 import { AppState } from "react-native";
 import { useAuth } from "./auth";
 import type { LinkCarrier } from "./computer-links";
-import { createDeviceKey, loadDeviceKey } from "./device-key";
-import { DEVICE_NAME } from "./code-reader";
 import { openServerSocket } from "./link-socket";
-import { forgetDevices, gatewayNow, readDevices } from "./remote-cache";
+import { gatewayNow } from "./remote-cache";
+import { phoneIdentity, type ServerIdentity } from "./server-identity";
 import { serverCarrier } from "./session-server-carrier";
-import { sessionServerOn } from "./session-server-switch";
-
-/** This phone as the session server knows it: its device id, and the key that signs its proof. */
-export interface ServerIdentity {
-  deviceId: string;
-  holder: DeviceKey;
-}
+import { sessionServerAllowed } from "./session-server-switch";
 
 export interface SessionServer {
   core: CoreClient;
@@ -40,31 +32,7 @@ export interface SessionServer {
   proof(): Promise<Record<string, string>>;
 }
 
-/** Whether this phone may use the session server now. */
-export function sessionServerAllowed(): boolean {
-  return sessionServerOn;
-}
-
 const owners = new WeakMap<CoreClient, { server: SessionServer; close: () => void }>();
-
-/**
- * This phone's device: its key, and its row in the person's devices (registered now when it has none). A pending row is
- * enough: the person's sign-in and this phone's own consent replace an approval. A revoked one is not.
- */
-async function phoneIdentity(core: CoreClient): Promise<ServerIdentity> {
-  const holder = (await loadDeviceKey()) ?? (await createDeviceKey());
-  let self = thisDevice((await readDevices(core)).devices, holder);
-  if (!self) {
-    self = thisDevice((await readDevices(core, { fresh: true })).devices, holder);
-  }
-  if (!self) {
-    await core.registerE2eDevice({ name: DEVICE_NAME, encryptionKey: b64u(holder.encryptionKey), signingKey: b64u(holder.signingKey) });
-    forgetDevices(core);
-    self = thisDevice((await readDevices(core, { fresh: true })).devices, holder);
-  }
-  if (!self || self.state === "revoked") throw new Error("This phone isn't one of your devices.");
-  return { deviceId: self.id, holder };
-}
 
 /** The session server of this signed-in client (`core`). */
 export function sessionServer(core: CoreClient, gateway: string): SessionServer {

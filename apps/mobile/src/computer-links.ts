@@ -303,6 +303,11 @@ export class ComputerLinks {
     return { kind: "offline" };
   }
 
+  /** Whether requests and commands to the computer go through Gateway's session server now, not a direct link. */
+  carried(computerId: string): boolean {
+    return !!this.carrierFor(computerId);
+  }
+
   /** Whether a link is live now, or Gateway's session server carries the computer. */
   live(computerId: string): boolean {
     return this.status(computerId) === "live" || !!this.deps.carrier?.serves(computerId);

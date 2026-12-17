@@ -7,3 +7,8 @@ export const sessionServerOn = sessionServerSwitch(process.env.EXPO_PUBLIC_NEXUS
 export function sessionServerSwitch(value: string | undefined): boolean {
   return value === "on";
 }
+
+/** Whether this phone may use the session server now. */
+export function sessionServerAllowed(): boolean {
+  return sessionServerOn;
+}
