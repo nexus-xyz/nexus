@@ -263,14 +263,25 @@ async fn send_waiting(machines: &Machines, machine: &str, id: &str, waiting: &Wa
     .await
 }
 
+/// How often a send waiting on a message being rewritten in the composer looks again (`waiting::Hold`).
+const HELD_LOOK: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// `send_waiting`'s rule, with the one send given: each message once, in order; a failure that proves the message did
-/// not arrive puts it back, a lost answer does not.
+/// not arrive puts it back, a lost answer does not. A message being rewritten waits, with those after it, until the
+/// rewrite ends.
 async fn send_each<F, Fut>(waiting: &Waiting, mut send: F) -> Result<(), String>
 where
     F: FnMut(Message) -> Fut,
     Fut: Future<Output = Result<(), String>>,
 {
-    while let Some(message) = waiting.next() {
+    loop {
+        let Some(message) = waiting.next() else {
+            if waiting.holds() {
+                tokio::time::sleep(HELD_LOOK).await;
+                continue;
+            }
+            return Ok(());
+        };
         if let Err(error) = send(message.clone()).await {
             if error == LOST {
                 waiting.answered();
@@ -283,7 +294,6 @@ where
         }
         waiting.answered();
     }
-    Ok(())
 }
 
 /// One message to session `id`, with its files (`wb_send`, or `wb_send_files` when it has some).

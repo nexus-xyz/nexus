@@ -932,6 +932,39 @@ async fn a_replacement_session_gets_the_starts_files_once() {
     assert_eq!(files[1]["threadId"].as_str(), Some(replacement.as_str()));
 }
 
+/// A message being rewritten in the composer when the session is made waits, with those after it: the start sends what
+/// is ahead of it, waits for the Save, then sends the new words, in order.
+#[tokio::test]
+async fn the_start_waits_for_a_message_being_rewritten() {
+    let waiting = Waiting::default();
+    for text in ["one", "two", "three"] {
+        assert!(matches!(waiting.push(typed(text)), Push::Queued));
+    }
+    let id = waiting.texts()[1].0;
+    let (hold, _) = super::waiting::Hold::new(waiting.clone(), id).expect("two waits");
+    let sent = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let sending = {
+        let (waiting, sent) = (waiting.clone(), sent.clone());
+        tokio::spawn(async move {
+            super::send_each(&waiting, |message| {
+                sent.lock().expect("sent").push(message.text.clone());
+                async { Ok(()) }
+            })
+            .await
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    assert_eq!(
+        *sent.lock().expect("sent"),
+        ["one"],
+        "two and three wait for the rewrite"
+    );
+    assert!(!sending.is_finished());
+    assert!(hold.save("two, rewritten".into(), Default::default()));
+    assert_eq!(sending.await.expect("joined"), Ok(()));
+    assert_eq!(*sent.lock().expect("sent"), ["one", "two, rewritten", "three"]);
+}
+
 /// A lost answer is the case that must not resend: the host may have the message, so it is tried once, not put back,
 /// and the error says to look in the session. A refusal, which proves it did not arrive, is put back.
 #[tokio::test]

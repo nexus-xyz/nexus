@@ -335,6 +335,26 @@ impl Workspace {
         self.sync_working();
     }
 
+    /// Once nothing is on its way to `session`'s machine, the next message held here behind it goes, on the queue as it
+    /// showed (`cloud_outgoing.rs`).
+    pub(super) fn flush_held_outgoing(&mut self, session: &str, cx: &mut Context<Self>) {
+        let Some(runs) = self.runs(session) else {
+            return;
+        };
+        let Some(message) = self.cloud_ui.outgoing.next_held(session) else {
+            return;
+        };
+        let after = match &self.view {
+            View::Code(view) if view.id == session => super::cloud_outgoing::last_logged(view.loaded, &view.blocks),
+            _ => None,
+        };
+        self.sending_to_cloud(session);
+        let place = super::cloud_outgoing::Place::Queue;
+        self.cloud_ui.outgoing.sent(session, message.text.clone(), after, place);
+        runs.send(session.to_string(), message.text, message.attachments, message.queued);
+        cx.notify();
+    }
+
     /// What this build's Code sessions report: read the store again, open a new session, or show a problem.
     pub(crate) fn on_code_events(&mut self, events: Vec<CodeEvent>, window: &mut Window, cx: &mut Context<Self>) {
         let _span = crate::watchdog::span("Workspace::on_code_events");
@@ -351,6 +371,7 @@ impl Workspace {
                 CodeEvent::Sent(id) => {
                     self.cloud_ui.sent(&id);
                     self.cloud_ui.outgoing.answered(&id);
+                    self.flush_held_outgoing(&id, cx);
                 }
                 CodeEvent::TurnEnded(id) => self.update_followed_share(&id, cx),
                 CodeEvent::AppAction(notice) => self.show_app_action(notice, cx),
@@ -434,7 +455,9 @@ impl Workspace {
                     self.cloud_ui.outgoing.answered(&thread_id);
                     self.code_state.voice.unsent(&thread_id, cx);
                     self.cloud_ui.unsent(&thread_id);
-                    self.unsent(&thread_id, text, attachments, error, window, cx)
+                    self.unsent(&thread_id, text, attachments, error, window, cx);
+                    // Those held behind it go on, as they would have had they gone with it.
+                    self.flush_held_outgoing(&thread_id, cx);
                 }
                 CodeEvent::StartFailed { draft, error } => {
                     // A spoken first prompt hears that its session did not start (`session_voice.rs`).

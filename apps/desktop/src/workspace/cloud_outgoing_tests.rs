@@ -123,6 +123,121 @@ fn the_message_that_starts_the_turn_shows_in_the_transcript_with_one_check(cx: &
     assert!(drawn(cx, "on-queue-outgoing-0"));
 }
 
+type Calls = std::sync::Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>;
+type Answer = futures::channel::oneshot::Sender<Result<serde_json::Value, String>>;
+type Unanswered = std::sync::Arc<std::sync::Mutex<Vec<Answer>>>;
+
+/// The machine's commands, recorded; each waits for [`take`], as a waking machine's.
+fn record_calls(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (Calls, Unanswered) {
+    let calls = Calls::default();
+    let sent = calls.clone();
+    let unanswered = Unanswered::default();
+    let waits = unanswered.clone();
+    let runs = crate::workspace::runs::Runs::deferred(
+        "cm_1",
+        std::sync::Arc::new(move |command, args| {
+            sent.lock().unwrap().push((command.to_string(), args));
+            let (send, receive) = futures::channel::oneshot::channel();
+            waits.lock().unwrap().push(send);
+            receive
+        }),
+    );
+    workspace.update(cx, |workspace, _| {
+        workspace.code_state.run_fixtures.insert("cs_1".into(), runs);
+    });
+    (calls, unanswered)
+}
+
+/// The machine takes what was sent to it: each send is answered, and the window hears it.
+fn take(workspace: &Entity<Workspace>, unanswered: &Unanswered, cx: &mut VisualTestContext) {
+    let answers: Vec<Answer> = unanswered.lock().unwrap().drain(..).collect();
+    for answer in answers {
+        let _ = answer.send(Ok(serde_json::Value::Null));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.on_code_events(vec![crate::code_run::CodeEvent::Sent("cs_1".into())], window, cx)
+        });
+    }
+    cx.run_until_parked();
+}
+
+fn sent_texts(calls: &Calls) -> Vec<String> {
+    calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(command, _)| command == "wb_send")
+        .filter_map(|(_, args)| args.get("text").and_then(|text| text.as_str()).map(String::from))
+        .collect()
+}
+
+fn type_and_send(workspace: &Entity<Workspace>, text: &str, cx: &mut VisualTestContext) {
+    let text = text.to_string();
+    workspace.update_in(cx, move |workspace, window, cx| {
+        workspace
+            .composer
+            .text
+            .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
+        workspace.submit_code(text, false, window, cx);
+    });
+    cx.run_until_parked();
+}
+
+/// The design's "Edit a message on its way" board: messages sent behind one on its way stay on this computer, where
+/// the pencil rewrites them in the composer, in their place. Each goes once nothing is ahead of it, with its new words.
+#[gpui_kit::test]
+fn messages_behind_one_on_its_way_wait_here_and_can_be_rewritten(cx: &mut TestAppContext) {
+    let (workspace, cx) = starting_machine(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let (calls, unanswered) = record_calls(&workspace, cx);
+    type_and_send(&workspace, "Find why the login test fails", cx);
+    type_and_send(&workspace, "Then add a test", cx);
+    type_and_send(&workspace, "And update the docs", cx);
+    assert_eq!(
+        sent_texts(&calls),
+        ["Find why the login test fails"],
+        "only the first left this computer"
+    );
+    let ids: Vec<u64> = workspace.read_with(cx, |workspace, _| {
+        let held = workspace.cloud_ui.outgoing.held("cs_1").expect("the others wait here");
+        held.texts().into_iter().map(|(id, _)| id).collect()
+    });
+    let held_row: &'static str = Box::leak(format!("on-queue-held-{}", ids[0]).into_boxed_str());
+    let held_edit: &'static str = Box::leak(format!("held-edit-{}", ids[0]).into_boxed_str());
+    assert!(drawn(cx, "outgoing-message-0"), "the first in the transcript");
+    assert!(drawn(cx, held_row), "the others on the composer");
+    assert!(drawn(cx, held_edit), "with a pencil");
+
+    // The pencil: the words go into the composer, the row says Editing in its place.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.edit_waiting(crate::workspace::queued_edit::WaitingPlace::Machine, ids[0], window, cx)
+    });
+    assert!(drawn(cx, "queued-editing-row"));
+    workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "Then add a test");
+    });
+    // The machine takes the first meanwhile: the one being rewritten does not go.
+    take(&workspace, &unanswered, cx);
+    assert_eq!(sent_texts(&calls), ["Find why the login test fails"]);
+
+    // Save: it goes with its new words, and the last waits behind it.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.composer.text.update(cx, |state, cx| {
+            state.set_value("Then add a test for the expired token", window, cx)
+        });
+        assert!(workspace.save_queued_edit(window, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        sent_texts(&calls),
+        ["Find why the login test fails", "Then add a test for the expired token"]
+    );
+    take(&workspace, &unanswered, cx);
+    assert_eq!(
+        sent_texts(&calls).last().map(String::as_str),
+        Some("And update the docs")
+    );
+}
+
 #[gpui_kit::test]
 fn a_message_for_a_session_its_machine_lost_comes_back_in_words_inside_the_composer(cx: &mut TestAppContext) {
     let (workspace, cx) = starting_machine(cx);

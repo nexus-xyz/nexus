@@ -400,14 +400,40 @@ impl Workspace {
                     let mut draft = std::mem::take(&mut self.draft);
                     // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
                     let prompt = draft.take_artifacts(&prompt, self.gateway.url());
-                    self.begin_upload(&mut draft, &prompt, window, cx);
-                    // On a server or cloud machine, the message shows until the machine takes it: in the transcript
-                    // when it starts the next turn, else on the queue (`cloud_outgoing.rs`).
-                    if matches!(runs, super::runs::Runs::There(_)) {
-                        let place = self.cloud_ui.outgoing.place_for(&id, self.code_running());
-                        self.cloud_ui.outgoing.sent(&id, prompt.clone(), after, place);
+                    let there = matches!(runs, super::runs::Runs::There(_));
+                    // On a cloud machine, behind a message on its way, it stays here, where it can still be
+                    // rewritten, and goes once nothing is ahead of it (`cloud_outgoing.rs`). Files in pieces go at
+                    // once, as does any message to a server, which answers at once.
+                    let mut send = Some((prompt, draft));
+                    if there
+                        && self.cloud_delivering(&id)
+                        && send.as_ref().is_some_and(|(_, draft)| !draft.sends_in_pieces())
+                        && self.cloud_ui.outgoing.holds_back(&id)
+                        && let Some((text, attachments)) = send.take()
+                    {
+                        let message = crate::cloud::waiting::Message {
+                            id: 0,
+                            text,
+                            attachments,
+                            queued,
+                        };
+                        // A full queue: this one goes now, behind the others on their way.
+                        if let crate::cloud::waiting::Push::Full(message) | crate::cloud::waiting::Push::Late(message) =
+                            self.cloud_ui.outgoing.hold_back(&id, message)
+                        {
+                            send = Some((message.text, message.attachments));
+                        }
                     }
-                    runs.send(id.clone(), prompt, draft, queued);
+                    if let Some((prompt, mut draft)) = send {
+                        self.begin_upload(&mut draft, &prompt, window, cx);
+                        // On a server or cloud machine, the message shows until the machine takes it: in the
+                        // transcript when it starts the next turn, else on the queue (`cloud_outgoing.rs`).
+                        if there {
+                            let place = self.cloud_ui.outgoing.place_for(&id, self.code_running());
+                            self.cloud_ui.outgoing.sent(&id, prompt.clone(), after, place);
+                        }
+                        runs.send(id.clone(), prompt, draft, queued);
+                    }
                     self.code_state.diff_comments.remove(&id);
                     self.save_diff_comments(cx);
                     self.replies_sent(&id);
@@ -544,6 +570,8 @@ impl Workspace {
     /// Back to New session with the message that failed to start in the composer, to change it. A cloud session's
     /// messages that waited behind it come back too, after it.
     pub(super) fn edit_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A waiting message being rewritten goes back as it was, with the others: the person's draft comes back first.
+        self.cancel_queued_edit(window, cx);
         let View::Code(view) = &mut self.view else {
             return;
         };
