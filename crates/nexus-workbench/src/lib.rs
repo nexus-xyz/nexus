@@ -158,6 +158,7 @@ pub mod scope_rename;
 pub mod scripts;
 pub mod secret_files;
 pub mod send_back;
+pub mod send_once;
 pub mod session_choice;
 pub mod session_name;
 pub mod session_notices;
@@ -249,6 +250,8 @@ pub(crate) struct SendContext<'a> {
     /// The inbox messages this message carries (`linked::inbox`): its `User` row names them, and they become delivered
     /// in the transaction that logs it.
     inbox_ids: Vec<i64>,
+    /// The sender's id for the person's message ([`send_once`]): its `User` row is logged once per id.
+    message_id: Option<&'a str>,
 }
 
 /// What a core that pins and archives projects (`wb_project_update`, [`Workbench::update_project`]) says in its
@@ -5048,6 +5051,21 @@ impl Workbench {
         context: &str,
         queued: bool,
     ) -> Result<()> {
+        self.send_message_once(thread_id, text, images, context, queued, None)
+            .await
+    }
+
+    /// [`Workbench::send_message_as`], logged once per `message_id` ([`send_once`]): a send with an id already logged
+    /// does nothing.
+    pub async fn send_message_once(
+        &self,
+        thread_id: &str,
+        text: &str,
+        images: Vec<Image>,
+        context: &str,
+        queued: bool,
+        message_id: Option<&str>,
+    ) -> Result<()> {
         self.send_with(
             thread_id,
             text,
@@ -5058,6 +5076,7 @@ impl Workbench {
                 mentions: context,
                 queued,
                 typed_by_person: true,
+                message_id,
                 ..Default::default()
             },
         )
@@ -5124,6 +5143,7 @@ impl Workbench {
             typed_by_person,
             admitted_execution,
             inbox_ids,
+            message_id,
         } = context;
         let _update_activity = UpdateActivity::begin(self)?;
         let text = text.trim_end();
@@ -5252,6 +5272,12 @@ impl Workbench {
             .transpose()?;
         let user = if let Some(admission) = &mut inbox_delivery {
             admission.log(user)?
+        } else if let Some(message_id) = message_id {
+            match self.log_once(thread_id, message_id, user)? {
+                Some(user) => user,
+                // A send with this id, made at the same time, logged it first.
+                None => return Ok(None),
+            }
         } else {
             self.append(thread_id, user)?
         };
