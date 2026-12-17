@@ -36,10 +36,12 @@ tokio::task_local! {
 }
 
 /// Scope an in-process interaction from the Desktop Code composer.
+/// Wire handlers and service routes never enter this scope.
 pub async fn with_desktop_input<T>(account: Option<String>, input: impl Future<Output = T>) -> T {
     with_input(account.map(Authority::from), input).await
 }
 
+/// Re-enter the composer scope for input the Desktop already captured.
 pub(crate) async fn with_input<T>(authority: Option<Authority>, input: impl Future<Output = T>) -> T {
     DESKTOP_INPUT.scope(authority, input).await
 }
