@@ -475,6 +475,9 @@ impl Workspace {
             self.local_mode.starts.insert(view.id.clone(), provider_start);
         }
         self.code_form.starting = Some(view.id.clone());
+        // New session's Speed Fast goes to the session once it is made (`runs.rs`).
+        let fast = matches!(self.view, View::NewCode) && self.form_fast();
+        self.code_form.fast_start = fast.then(|| view.id.clone());
         self.hold_section_start(&view.id, Some(&new.project_id));
         // The organization's API for one session: the next one asks again.
         self.code_form.api_once = false;
