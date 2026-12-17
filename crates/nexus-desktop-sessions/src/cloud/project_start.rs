@@ -115,6 +115,13 @@ impl ProjectRun {
         self.with(|state| state.session.clone())
     }
 
+    /// This run once Gateway answered it with session `session`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn answered(self, session: &str) -> ProjectRun {
+        self.with(|state| state.session = Some(session.into()));
+        self
+    }
+
     /// Its machine, once known.
     pub fn machine(&self) -> Option<String> {
         self.with(|state| state.machine.clone())
@@ -190,6 +197,7 @@ pub fn ask(start: &CloudStart, run: &ProjectRun) -> SessionStart {
         key: run.key(&start.request_id),
         payer: payer(start.new.via),
         app_creation_id: super::first_message::creation_id(&start.new.attachments),
+        account: start.account.clone(),
     }
 }
 

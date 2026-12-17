@@ -227,6 +227,22 @@ fn settings_only_updates_windows_for_the_same_person(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_save_without_an_owner_cannot_replace_the_windows_github_account(cx: &mut TestAppContext) {
+    let (workspace, cx) = new_session(account(true, false), cx);
+    // This fixture has no cloud service to read. Never substitute the sender's snapshot.
+    cx.update(|_, cx| {
+        crate::pages::CloudAccountSaved::publish(account(true, true), cx);
+        assert!(cx.try_global::<crate::pages::CloudSetupChanged>().is_some());
+        assert!(cx.try_global::<crate::pages::CloudAccountSaved>().is_none());
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        workspace.read_with(cx, |w, _| w.cloud_ui.account.clone()),
+        Some(Ok(account(true, false)))
+    );
+}
+
+#[gpui_kit::test]
 fn sign_out_forgets_the_cloud_setup_and_new_project(cx: &mut TestAppContext) {
     let (workspace, cx) = new_session(account(true, true), cx);
     workspace.update_in(cx, |workspace, window, cx| {

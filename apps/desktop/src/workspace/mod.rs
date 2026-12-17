@@ -50,6 +50,7 @@ mod cloud_row_state;
 #[cfg(test)]
 #[path = "cloud_stale_tests.rs"]
 mod cloud_stale_tests;
+mod cloud_start_account;
 mod cloud_starts;
 mod cloud_view;
 pub(crate) use crate::ui::code_block;
@@ -1004,6 +1005,13 @@ impl Workspace {
         subscriptions.push(cx.observe_global::<stash::PromptStash>(|_, cx| cx.notify()));
         // A sign-in saved in Settings › Cloud: the new session's card shows the account the page saved, so a step the
         // person finished leaves the card without a restart (`pages/cloud.rs`).
+        subscriptions.push(
+            cx.observe_global_in::<crate::pages::CloudSetupChanged>(window, |this, window, cx| {
+                if crate::cloud::get().is_some() && (this.cloud_ui.on || this.cloud_ui.account.is_some()) {
+                    this.load_cloud_account(window, cx);
+                }
+            }),
+        );
         subscriptions.push(
             cx.observe_global_in::<crate::pages::CloudAccountSaved>(window, |this, window, cx| {
                 let saved = cx.global::<crate::pages::CloudAccountSaved>();

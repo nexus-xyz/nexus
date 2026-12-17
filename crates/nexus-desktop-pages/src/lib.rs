@@ -127,7 +127,7 @@ mod usage_export;
 mod worktrees;
 
 pub use agents::connect_on_open;
-pub use cloud::{CloudAccountSaved, CloudRevision, GITHUB_ANCHOR as CLOUD_GITHUB_ANCHOR};
+pub use cloud::{CloudAccountSaved, CloudRevision, CloudSetupChanged, GITHUB_ANCHOR as CLOUD_GITHUB_ANCHOR};
 pub use connectors::{authorize_url, oauth_request, row_anchor, usable_accounts};
 #[cfg_attr(test, allow(unused_imports))] // The workspace calls it outside tests.
 pub use devices::register_this_computer;

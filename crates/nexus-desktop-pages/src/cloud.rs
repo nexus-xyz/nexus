@@ -44,6 +44,18 @@ pub struct CloudAccountSaved {
 
 impl Global for CloudAccountSaved {}
 
+/// A device-level change has no window identity. Each signed-in window must read its own setup.
+pub struct CloudSetupChanged;
+
+impl Global for CloudSetupChanged {}
+
+impl CloudAccountSaved {
+    /// Keep the device notification separate from snapshots that carry their owner's identity.
+    pub fn publish(_account: CloudAccount, cx: &mut App) {
+        cx.set_global(CloudSetupChanged);
+    }
+}
+
 /// Order reads across Settings and all windows by when they start, not when the UI receives the answer.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CloudRevision(u64);
