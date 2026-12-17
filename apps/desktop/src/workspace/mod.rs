@@ -892,7 +892,7 @@ impl Workspace {
         // A theme's layout opens its tool once the window is up (`theme_layout.rs`). Not in the panel.
         if !panel {
             cx.defer_in(window, |this: &mut Self, window, cx| {
-                this.theme_layout_start(window, cx)
+                theme_layout::start(this, window, cx)
             });
         }
         // The saved choice, not the system's appearance, from the first frame: a text view lays out with the kit's colours.
@@ -2150,7 +2150,7 @@ impl Workspace {
             Event::MonthReport(report) => self.settings.month_report.read(report),
             Event::MonthReportSaved(report) => self.month_report_saved(report, cx),
             Event::ColourTheme(answer) => {
-                self.theme_layout_read(&answer, window, cx);
+                theme_layout::read(self, &answer, window, cx);
                 self.colour_theme_read(answer, cx);
             }
             Event::ColourThemeSaved(saved) => self.colour_theme_saved(saved, cx),

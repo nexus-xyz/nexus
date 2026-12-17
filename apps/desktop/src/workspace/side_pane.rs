@@ -2484,7 +2484,7 @@ impl Workspace {
             Command::Files => self.pick_tool(Tool::Files, window, cx),
             Command::Maximize => self.toggle_maximize_side(window, cx),
             Command::ResetLayout => self.on_reset_layout(&ResetLayout, window, cx),
-            Command::ThemePage => self.open_theme_page(window, cx),
+            Command::ThemePage => super::theme_layout::open_page(self, window, cx),
         }
     }
 

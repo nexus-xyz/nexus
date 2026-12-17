@@ -38,86 +38,83 @@ fn layout_of(account: Option<&Value>) -> Option<ThemeLayout> {
         .or_else(|| theme_prefs::local_layout().as_ref().and_then(theme_layout::parse))
 }
 
-impl Workspace {
-    /// The window's first frame: wear the local layout until the account's theme is read.
-    pub(super) fn theme_layout_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !colour_theme::enabled() {
-            return;
-        }
-        if theme_layout::active().is_none() && theme_layout::set_active(layout_of(None)) {
-            cx.refresh_windows();
-        }
-        self.open_theme_focus(window, cx);
-    }
+// Free functions over the window's Workspace rather than another `impl Workspace` file (apps/desktop/ARCHITECTURE.md):
+// the layout's state lives in `nexus_desktop_ui::theme_layout` and `theme_prefs`; these only open what it names.
 
-    /// The account's theme was read: wear its layout. A failed read keeps the one worn now.
-    pub(super) fn theme_layout_read(
-        &mut self,
-        answer: &Result<Value, String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Ok(answer) = answer else {
-            return;
-        };
-        if !colour_theme::enabled() {
-            return;
-        }
-        if theme_layout::set_active(layout_of(Some(answer))) {
-            cx.refresh_windows();
-        }
-        self.open_theme_focus(window, cx);
+/// The window's first frame: wear the local layout until the account's theme is read.
+pub(super) fn start(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if !colour_theme::enabled() {
+        return;
     }
+    if theme_layout::active().is_none() && theme_layout::set_active(layout_of(None)) {
+        cx.refresh_windows();
+    }
+    open_focus(ws, window, cx);
+}
 
-    /// Open the theme's focused tool, once per launch: its page too when the person allowed its domain.
-    fn open_theme_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if worn().is_none() {
-            return;
-        }
-        let Some(focus) = theme_layout::take_focus() else {
-            return;
-        };
-        let Some(tool) = Tool::from_id(&focus.tool) else {
-            return;
-        };
-        if let Some(share) = focus.width {
-            self.share_side_width(share, window);
-        }
-        let allowed = focus.url.as_deref().filter(|url| {
-            theme_layout::https_domain(url).is_some_and(|domain| theme_prefs::domains().contains(&domain))
-        });
-        match allowed {
-            Some(url) => self.show_in_side_browser(url, window, cx),
-            None => self.pick_tool(tool, window, cx),
-        }
+/// The account's theme was read: wear its layout. A failed read keeps the one worn now.
+pub(super) fn read(
+    ws: &mut Workspace,
+    answer: &Result<Value, String>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Ok(answer) = answer else {
+        return;
+    };
+    if !colour_theme::enabled() {
+        return;
     }
+    if theme_layout::set_active(layout_of(Some(answer))) {
+        cx.refresh_windows();
+    }
+    open_focus(ws, window, cx);
+}
 
-    /// The palette's Open the theme's page: open it and allow its domain from now on.
-    pub(super) fn open_theme_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(url) = page() else {
-            return;
-        };
-        if let Some(domain) = theme_layout::https_domain(&url)
-            && let Err(error) = theme_prefs::allow_domain(&domain)
-        {
-            log::warn!("theme page domain not kept: {error}");
-        }
-        self.show_in_side_browser(&url, window, cx);
+/// Open the theme's focused tool, once per launch: its page too when the person allowed its domain.
+fn open_focus(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if worn().is_none() {
+        return;
     }
+    let Some(focus) = theme_layout::take_focus() else {
+        return;
+    };
+    let Some(tool) = Tool::from_id(&focus.tool) else {
+        return;
+    };
+    if let Some(share) = focus.width {
+        ws.share_side_width(share, window);
+    }
+    let allowed = focus
+        .url
+        .as_deref()
+        .filter(|url| theme_layout::https_domain(url).is_some_and(|domain| theme_prefs::domains().contains(&domain)));
+    match allowed {
+        Some(url) => ws.show_in_side_browser(url, window, cx),
+        None => ws.pick_tool(tool, window, cx),
+    }
+}
 
-    /// `layout.theme`: wear the theme's layout (`on`) or Nexus's own. Answers `{"on", "changed"}` for the undo.
-    pub(super) fn set_theme_layout(
-        &mut self,
-        on: bool,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<Value, OrchError> {
-        let was = theme_prefs::layout_on();
-        if was != on {
-            theme_prefs::save_layout_on(on)
-                .map_err(|why| OrchError::new(OrchCode::Failed, format!("The layout did not change. {why}")))?;
-            cx.refresh_windows();
-        }
-        Ok(json!({ "on": on, "changed": was != on }))
+/// The palette's Open the theme's page: open it and allow its domain from now on.
+pub(super) fn open_page(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let Some(url) = page() else {
+        return;
+    };
+    if let Some(domain) = theme_layout::https_domain(&url)
+        && let Err(error) = theme_prefs::allow_domain(&domain)
+    {
+        log::warn!("theme page domain not kept: {error}");
     }
+    ws.show_in_side_browser(&url, window, cx);
+}
+
+/// `layout.theme`: wear the theme's layout (`on`) or Nexus's own. Answers `{"on", "changed"}` for the undo.
+pub(super) fn set(on: bool, cx: &mut Context<Workspace>) -> Result<Value, OrchError> {
+    let was = theme_prefs::layout_on();
+    if was != on {
+        theme_prefs::save_layout_on(on)
+            .map_err(|why| OrchError::new(OrchCode::Failed, format!("The layout did not change. {why}")))?;
+        cx.refresh_windows();
+    }
+    Ok(json!({ "on": on, "changed": was != on }))
 }
