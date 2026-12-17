@@ -97,6 +97,7 @@ impl Desktop {
                 worktree: None,
                 parent: None,
                 orchestration: false,
+                fast: false,
             })
             .await
             .expect("a local session");
