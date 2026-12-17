@@ -238,6 +238,7 @@ impl Session<'_> {
             }
         });
         self.wb.emit_summary(self.caller);
+        self.wb.child_moved(self.caller);
         Ok(answer)
     }
 
@@ -388,6 +389,7 @@ impl Workbench {
         let status = Status::from_outcome(&outcome);
         let answer = status.response(Some(&id));
         self.tell_mcp_caller(&binding, &id, &answer);
+        self.child_moved(&binding.caller);
         match status {
             Status::Applied | Status::Declined => Ok(answer),
             _ => Err(status.message().into()),
@@ -402,6 +404,7 @@ impl Workbench {
                 &timeout.id,
                 &Status::Expired.response(Some(&timeout.id)),
             );
+            self.child_moved(&timeout.binding.caller);
         }
     }
 

@@ -405,11 +405,7 @@ impl Workbench {
                 .await
             {
                 Ok(_) => {
-                    let mut provenance = self.setup_provenance();
-                    for id in &ids {
-                        provenance.remove(&Evidence::Inbox(*id));
-                    }
-                    drop(provenance);
+                    // Keep setup provenance for a prompt that has to return to the inbox after a failed launch.
                     // One turn carried the batch: the turns its other messages counted go back.
                     for row in batch.iter().skip(1) {
                         self.inbox_refund(row);

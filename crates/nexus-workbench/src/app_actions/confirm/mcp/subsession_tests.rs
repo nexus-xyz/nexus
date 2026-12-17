@@ -499,3 +499,94 @@ async fn a_steer_that_crosses_the_childs_turn_end_strips_its_results_rights() {
     t.next_turn(&parent_id, None).await;
     assert_eq!(parent.propose(EXAMPLE).await["status"], "unavailable");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reading_an_untrusted_report_page_removes_setup_rights() {
+    let t = Linked::new();
+    let (parent_id, parent) = t.root(true).await;
+    let (child_id, _) = t.start(&parent).await;
+    let text = "Report without setup rights. ".repeat(2000);
+    t.wb.report_to_parent(&child_id, &text)
+        .expect("report without an orchestra origin");
+    let id = t.wb.reader().linked_reports(&child_id).expect("queued report")[0].id;
+    let page = parent
+        .tool(
+            "read_session_result",
+            json!({"session_id": child_id, "turn_end_seq": -id}),
+        )
+        .await;
+    assert!(
+        page["text"]
+            .as_str()
+            .expect("report text")
+            .starts_with("Report without setup rights.")
+    );
+    assert_eq!(parent.propose(EXAMPLE).await["status"], "unavailable");
+    assert!(t.wb.app_action_requests(&parent_id).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resolving_a_halted_childs_card_releases_its_result_to_an_idle_parent() {
+    let t = Linked::new();
+    let (parent_id, parent_client) = t.root(true).await;
+    let (id, child) = t.start(&parent_client).await;
+    finish_turn(&t.wb, &parent_id).await;
+    assert_eq!(child.propose(EXAMPLE).await["status"], "pending");
+    let card = t.wb.app_action_requests(&id).remove(0);
+    let consent = t.wb.displayed_mcp_consent(&id, &card).expect("displayed setup card");
+    finish_turn(&t.wb, &id).await;
+    t.wb.checkpoint_written(&id).await;
+    let parent = t.wb.live(&parent_id).expect("parent run");
+    assert!(parent.state().turns.is_empty(), "the card still holds the result");
+    t.wb.change(&id, |record| record.halt = Some("person".into()))
+        .expect("halt the child");
+    assert_eq!(
+        t.wb.answer_mcp_setup(consent, false).expect("decline")["status"],
+        "declined"
+    );
+    assert!(
+        !parent.state().turns.is_empty(),
+        "clearing the card delivers the held result"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restored_inbox_prompt_still_carries_its_setup_rights() {
+    let t = Linked::new();
+    let (_, parent) = t.root(true).await;
+    let (child_id, _) = t.start(&parent).await;
+    finish_turn(&t.wb, &child_id).await;
+    let find = parent.tool("find_app_action", json!({"query": ADD})).await;
+    assert_eq!(find["actions"][0]["id"], ADD);
+    let sent = parent
+        .tool(
+            "message_session",
+            json!({"session_id": child_id, "text":"Trusted input to retry."}),
+        )
+        .await;
+    assert_eq!(sent["status"], "started", "{sent}");
+    let live = t.wb.live(&child_id).expect("child run");
+    let seq = live
+        .state()
+        .turns
+        .front()
+        .expect("inbox turn")
+        .seq
+        .expect("inbox carrier");
+    t.wb.restore_inbox_prompt(&child_id, seq)
+        .expect("restore the delayed prompt");
+    let message_id = sent["message_id"].as_i64().expect("message id");
+    let row =
+        t.wb.reader()
+            .inbox_row(message_id)
+            .expect("saved inbox row")
+            .expect("restored row");
+    assert_eq!(row.state, crate::event::InboxStatus::Pending);
+    let authority =
+        t.wb.setup_provenance()
+            .authority(&crate::app_actions::setup_rights::Evidence::Inbox(message_id));
+    assert_eq!(
+        authority.as_ref().map(|authority| authority.as_str()),
+        Some(t.store.authority())
+    );
+}

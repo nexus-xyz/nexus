@@ -488,7 +488,9 @@ pub(crate) async fn call(
         )))));
     }
     if name == READ_SESSION_RESULT {
-        return Some(Call::Now(read_session_result::call(workbench, caller, arguments).await));
+        return Some(Call::Now(
+            read_session_result::call(workbench, caller, arguments, grant.map(|grant| grant.agent_id.as_str())).await,
+        ));
     }
     let empty = Map::new();
     let args = arguments.and_then(Value::as_object).unwrap_or(&empty);
