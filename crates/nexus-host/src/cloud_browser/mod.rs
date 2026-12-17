@@ -42,8 +42,8 @@ const SWEEP: Duration = Duration::from_secs(60);
 /// become idle when [`MAX_BROWSERS`] run.
 pub const WAIT: Duration = Duration::from_secs(30);
 const BUSY: &str = "Another browser action still runs after 30 seconds. Try again when it ends.";
-const FULL: &str = "The cloud machine runs as many browsers as it can, and each was busy for 30 seconds. Try again when \
-                    another session's browser is idle.";
+const FULL: &str = "The cloud machine runs as many browsers as it can, and none came free within 30 seconds. Try again \
+                    when another session's browser is idle.";
 /// How often a call that waits for a browser to become idle looks again.
 const LOOK: Duration = Duration::from_millis(100);
 
