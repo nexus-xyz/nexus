@@ -497,6 +497,21 @@ _version: 2
 "a server":
   es: "un servidor"
   pt-BR: "um servidor"
+"has a copy of {project}":
+  es: "tiene una copia de {project}"
+  pt-BR: "tem uma cópia de {project}"
+"Another session's machine":
+  es: "La máquina de otra sesión"
+  pt-BR: "A máquina de outra sessão"
+"Shares the cloud machine of “{session}”":
+  es: "Comparte la máquina en la nube de “{session}”"
+  pt-BR: "Compartilha a máquina na nuvem de “{session}”"
+"Runs on: {place}":
+  es: "Se ejecuta en: {place}"
+  pt-BR: "Roda em: {place}"
+"Shares its machine, in a worktree of its own":
+  es: "Comparte su máquina, en un worktree propio"
+  pt-BR: "Compartilha a máquina dela, em um worktree próprio"
 "On {name}":
   es: "En {name}"
   pt-BR: "Em {name}"
@@ -1044,6 +1059,9 @@ _version: 2
 "Scrolled up in a session, the message being answered stays at the top. Click it to go back to it.":
   es: "Al subir en una sesión, el mensaje que se está respondiendo queda arriba. Haz clic en él para volver a él."
   pt-BR: "Ao rolar para cima em uma sessão, a mensagem que está sendo respondida fica no topo. Clique nela para voltar a ela."
+"This session is no longer on its machine.":
+  es: "Esta sesión ya no está en su máquina."
+  pt-BR: "Esta sessão não está mais na máquina dela."
 "Waiting for the machine":
   es: "Esperando la máquina"
   pt-BR: "Aguardando a máquina"
@@ -1068,3 +1086,24 @@ _version: 2
 "Keep off":
   es: "Mantener desactivadas"
   pt-BR: "Manter desativadas"
+"Wake":
+  es: "Despertar"
+  pt-BR: "Acordar"
+"Asleep · a message wakes it":
+  es: "Dormida · un mensaje la despierta"
+  pt-BR: "Dormindo · uma mensagem a acorda"
+"The machine is asleep. Changes show once it wakes.":
+  es: "La máquina está dormida. Los cambios se muestran cuando despierte."
+  pt-BR: "A máquina está dormindo. As mudanças aparecem quando ela acordar."
+"The machine is asleep. Files show once it wakes.":
+  es: "La máquina está dormida. Los archivos se muestran cuando despierte."
+  pt-BR: "A máquina está dormindo. Os arquivos aparecem quando ela acordar."
+"The machine is asleep. The page shows once it wakes.":
+  es: "La máquina está dormida. La página se muestra cuando despierte."
+  pt-BR: "A máquina está dormindo. A página aparece quando ela acordar."
+"The machine is asleep. Commands show once it wakes.":
+  es: "La máquina está dormida. Los comandos se muestran cuando despierte."
+  pt-BR: "A máquina está dormindo. Os comandos aparecem quando ela acordar."
+"The machine is asleep. Wake it to open a terminal.":
+  es: "La máquina está dormida. Despiértala para abrir una terminal."
+  pt-BR: "A máquina está dormindo. Acorde-a para abrir um terminal."
