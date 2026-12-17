@@ -1,0 +1,86 @@
+//! The computer away, and a session it deletes.
+
+use std::time::Duration;
+
+use serde_json::json;
+
+use super::harness::within;
+use super::requests::command;
+use super::world::{World, last_seq, prompts};
+
+/// A command waits in Gateway's queue while the computer is offline and runs once when it is back; a request ends
+/// when it expires in the queue.
+pub(super) async fn computer_away(w: &World) {
+    w.router.set_serve_down(true);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let (waiting, request) = tokio::join!(
+        command(w, json!({"kind": "send", "text": "while away"}), 3_000),
+        w.phone.op(
+            "request",
+            json!({"computerId": w.computer, "request": {"kind": "describeProjects"}, "timeoutMs": 150_000}),
+        ),
+    );
+    w.found.check(
+        waiting["timeout"] == true,
+        "offline: a command to an offline computer waits",
+        &waiting,
+    );
+    w.found.check(
+        request["error"].is_string() && request["ms"].as_i64().is_some_and(|ms| ms < 140_000),
+        "H8: a request that expires in Gateway's queue ends then, not at the phone's own timeout",
+        &request,
+    );
+    w.router.set_serve_down(false);
+    let wb = &w.desktop().wb;
+    let ran = |wb: &crate::Workbench| {
+        prompts(&wb.events(&w.hello, 0).unwrap_or_default())
+            .iter()
+            .filter(|text| *text == "while away")
+            .count()
+    };
+    let delivered = within(90, || async { (ran(wb) > 0).then_some(()) }).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let count = ran(wb);
+    w.found.check(
+        delivered.is_some() && count == 1,
+        "offline: the queued command runs once when the computer is back",
+        format!("ran {count} times"),
+    );
+}
+
+/// A session the desktop deletes leaves Gateway's list, the phone's list and Gateway's store.
+pub(super) async fn deleted_session(w: &World) {
+    let desktop = w.desktop();
+    let doomed = desktop.session("Doomed", &w.project).await;
+    let doomed_id = desktop.sync_id(&doomed).expect("synced");
+    let uploaded = within(30, || async {
+        last_seq(&w.listed().await?, &doomed_id).filter(|last| *last >= 0)
+    })
+    .await;
+    w.found.check(uploaded.is_some(), "serve: a new session uploads", "");
+    desktop.wb.delete_thread(&doomed).await.expect("delete");
+    let gone = within(20, || async {
+        last_seq(&w.listed().await?, &doomed_id).is_none().then_some(())
+    })
+    .await;
+    w.found
+        .check(gone.is_some(), "H2: a deleted session leaves the list", "");
+    let off_list = w
+        .phone
+        .op(
+            "listed",
+            json!({"sessionId": doomed_id, "gone": true, "timeoutMs": 10_000}),
+        )
+        .await;
+    w.found.check(
+        off_list["ok"] == true,
+        "H2: a deleted session leaves the phone's list",
+        "",
+    );
+    let stored = w.setup.probe(&w.schema, &w.tenant);
+    w.found.check(
+        !stored.sessions.contains(&doomed_id),
+        "H2: a deleted session leaves no row",
+        format!("{stored:?}"),
+    );
+}

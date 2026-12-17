@@ -1,0 +1,276 @@
+/**
+ * The phone's side of the session server's end-to-end test (`crates/nexus-workbench/src/session_sync/gateway_e2e/
+ * session_server.rs`). That Rust test runs a real Gateway and the desktop's real serve code; it starts this file and
+ * steers it over a small HTTP server on 127.0.0.1. Here the app's own wiring runs: `computerLinks` and
+ * `sessionServer` (the code behind `useSessionServer`), `ComputerSession` for requests, the consent store, and the
+ * kit's core client, over Node's WebSocket. Only the platform is replaced: storage, the app state, the network
+ * listener and the socket constructor.
+ *
+ * It runs only when `NEXUS_SESSION_SERVER_E2E_PHONE` names a folder: the port goes to `phone.port` there.
+ */
+import { createServer } from "node:http";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, it, vi } from "vitest";
+
+const folder = process.env.NEXUS_SESSION_SERVER_E2E_PHONE;
+
+vi.mock("react-native", () => ({
+  AppState: { currentState: "active", addEventListener: () => ({ remove: () => undefined }) },
+  Platform: { OS: "ios" },
+}));
+vi.mock("expo-router", () => ({ useFocusEffect: () => undefined, router: { push: () => undefined } }));
+vi.mock("expo-network",() => ({ addNetworkStateListener: () => ({ remove: () => undefined }) }));
+vi.mock("expo-crypto", () => ({ getRandomBytes: (n: number) => crypto.getRandomValues(new Uint8Array(n)) }));
+vi.mock("expo-secure-store", () => {
+  const kept = new Map<string, string>();
+  return {
+    AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: 0,
+    getItemAsync: async (key: string) => kept.get(key) ?? null,
+    setItemAsync: async (key: string, value: string) => { kept.set(key, value); },
+    deleteItemAsync: async (key: string) => { kept.delete(key); },
+  };
+});
+vi.mock("./store", () => {
+  const kept = new Map<string, unknown>();
+  return { load: (key: string) => kept.get(key), save: (key: string, value: unknown) => { kept.set(key, value); }, remove: (key: string) => { kept.delete(key); } };
+});
+vi.mock("./auth", () => ({ useAuth: () => ({}), useCore: () => undefined }));
+// Node's WebSocket takes headers in its options; React Native's take them as the third argument.
+vi.mock("./link-socket", () => ({
+  openServerSocket: (url: string, headers: Record<string, string>) => new (WebSocket as unknown as new (url: string, init: { headers: Record<string, string> }) => WebSocket)(url, { headers }),
+  openLinkSocket: () => { throw new Error("no device link in this test"); },
+  openPinnedLinkSocket: undefined,
+}));
+
+type Json = Record<string, unknown>;
+type Fetched = { method: string; path: string; status: number; at: number };
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Waits until `check` gives a value, or `ms` pass: then the last value, which may be undefined. */
+async function until<T>(ms: number, check: () => T | undefined | false): Promise<T | undefined> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const value = check();
+    if (value) return value;
+    if (Date.now() >= end) return undefined;
+    await sleep(50);
+  }
+}
+
+async function driver() {
+  const { createCoreClient } = await import("@nexus/kit");
+  const { computerLinks } = await import("./use-computer-links");
+  const { sessionServer } = await import("./use-session-server");
+  const { phoneIdentity } = await import("./server-identity");
+  const { consentHeaders, withdrawConsent } = await import("./server-consent");
+  const { remoteControlConsent } = await import("./remote-control-consent-store");
+  const { turnOff } = await import("./remote-control-consent");
+  const { computerSession } = await import("./computer-session");
+
+  const fetched: Fetched[] = [];
+  let core: ReturnType<typeof createCoreClient> | undefined;
+  let gateway = "";
+  let identity: Awaited<ReturnType<typeof phoneIdentity>> | undefined;
+  const watched = new Map<string, Json[]>();
+  const sessions = new Map<string, Awaited<ReturnType<typeof computerSession>>>();
+
+  const need = () => {
+    if (!core) throw new Error("init first");
+    return core;
+  };
+  const server = () => sessionServer(need(), gateway);
+  const links = () => computerLinks(need(), gateway);
+  const journal = () => {
+    let saved: unknown;
+    return { load: async () => saved as never, save: async (value: unknown) => { saved = value; }, remove: async () => { saved = undefined; } };
+  };
+  const session = async (computerId: string) => {
+    let held = sessions.get(computerId);
+    if (!held) {
+      const me = await need().me();
+      const id = identity ?? (await phoneIdentity(need()));
+      held = await computerSession({
+        core: need(),
+        scope: { gateway: gateway.replace(/\/+$/, ""), tenantId: me.tenant.id, personId: me.user!.id },
+        computerId,
+        sender: { deviceId: id.deviceId, holder: id.holder },
+        journal: journal(),
+        links: links(),
+      });
+      sessions.set(computerId, held);
+      held.setActive(true);
+    }
+    return held;
+  };
+  const view = (state: ReturnType<Awaited<ReturnType<typeof computerSession>>["snapshot"]>) => ({
+    projects: state.projects.map((project) => ({ id: project.id, name: project.name })),
+    created: state.created ?? null,
+    error: state.error ?? null,
+    notice: state.notice ?? null,
+    pending: state.pending?.kind ?? null,
+  });
+
+  const ops: Record<string, (input: Json) => Promise<unknown>> = {
+    async init(input) {
+      gateway = String(input.gateway);
+      const recording = async (request: Request | string | URL, init?: RequestInit) => {
+        const url = new URL(typeof request === "string" || request instanceof URL ? request : request.url);
+        const method = (init?.method ?? (request instanceof Request ? request.method : "GET")).toUpperCase();
+        const answer = await fetch(request, init);
+        fetched.push({ method, path: url.pathname, status: answer.status, at: Date.now() });
+        return answer;
+      };
+      core = createCoreClient({ baseUrl: gateway, apiKey: String(input.apiKey), fetch: recording, client: "nexus-mobile-e2e" });
+      return {};
+    },
+    /** The phone's device, registered as the app registers it. */
+    async register() {
+      identity = await phoneIdentity(need());
+      return { deviceId: identity.deviceId };
+    },
+    /** What Gateway records for this phone (`GET /v1/computers/consent`). */
+    async consent() {
+      const id = identity ?? (await phoneIdentity(need()));
+      return (await need().readServerConsent(await consentHeaders(need(), gateway, id))) ?? null;
+    },
+    /** The person taps Enable, and the app opens its links as on launch. Nothing calls `start()` by hand. */
+    async enable(input) {
+      await remoteControlConsent.load();
+      const granted = await remoteControlConsent.grant(new Date().toISOString(), Date.now());
+      links();
+      const started = Date.now();
+      const live = await until(Number(input.timeoutMs ?? 10_000), () => server().connection.state.kind === "live");
+      return { granted, live: !!live, state: server().connection.state, ms: Date.now() - started };
+    },
+    /** The app goes to the background and comes back. */
+    async foreground() {
+      server().connection.setForeground(false);
+      server().connection.setForeground(true);
+      return {};
+    },
+    async state() {
+      const connection = server().connection;
+      return { state: connection.state, serves: connection.serves, computers: connection.computers(), threads: connection.threads() };
+    },
+    /** Waits for the state to be `kind` (and `reason`, when given). */
+    async waitState(input) {
+      const ok = await until(Number(input.timeoutMs ?? 10_000), () => {
+        const state = server().connection.state as { kind: string; reason?: string };
+        return state.kind === input.kind && (input.reason === undefined || state.reason === input.reason);
+      });
+      return { ok: !!ok, state: server().connection.state };
+    },
+    /** The app's session list from the server: waits until it names `sessionId` (or no longer does, `gone`). */
+    async listed(input) {
+      const want = String(input.sessionId);
+      const gone = input.gone === true;
+      const found = await until(Number(input.timeoutMs ?? 10_000), () => {
+        const named = server().connection.threads().some((thread) => thread.sessionId === want);
+        return named !== gone;
+      });
+      return { ok: !!found, threads: server().connection.threads() };
+    },
+    async fetches() {
+      return fetched;
+    },
+    /** A new-session screen for `computerId`: it describes the computer's projects by itself once active. */
+    async describe(input) {
+      const held = await session(String(input.computerId));
+      await until(Number(input.timeoutMs ?? 15_000), () => held.snapshot().projects.length > 0 || !!held.snapshot().error);
+      return view(held.snapshot());
+    },
+    /** Starts a session from the new-session screen; waits until its history opens, or `timeoutMs`. */
+    async start(input) {
+      const held = await session(String(input.computerId));
+      const since = Date.now();
+      held.selectProject(String(input.projectId));
+      held.setDraft(String(input.text));
+      await held.start();
+      await until(Number(input.timeoutMs ?? 20_000), () => held.snapshot().created?.ready || held.snapshot().created?.stalled || !!held.snapshot().error);
+      const sealedReads = fetched.filter((entry) => entry.at >= since && entry.method === "GET" && entry.path.startsWith("/v1/threads/"));
+      return { ...view(held.snapshot()), sealedReads, ms: Date.now() - since };
+    },
+    /** Follows a session's events over the socket, as the session screen does. */
+    async watch(input) {
+      const key = String(input.sessionId);
+      if (!watched.has(key)) {
+        const events: Json[] = [];
+        watched.set(key, events);
+        server().connection.watch(String(input.computerId), key, -1, { events: (page) => { events.push(...(page as Json[])); } });
+      }
+      return {};
+    },
+    /** The watched events, once one matches `field` = `value` (any event without them). */
+    async events(input) {
+      const events = watched.get(String(input.sessionId)) ?? [];
+      const field = input.field as string | undefined;
+      await until(Number(input.timeoutMs ?? 10_000), () => events.some((event) => !field || JSON.stringify(event[field]) === JSON.stringify(input.value)));
+      return { events };
+    },
+    /** A command through the links, as the composer and the approval card send it. */
+    async command(input) {
+      const started = Date.now();
+      const sent = links().command(String(input.computerId), { threadId: String(input.sessionId), action: input.action as object });
+      const outcome = await Promise.race([
+        sent.done.then((done) => ({ done }), (error: unknown) => ({ error: String(error) })),
+        sleep(Number(input.timeoutMs ?? 20_000)).then(() => ({ timeout: true })),
+      ]);
+      return { id: sent.id, sent: sent.sent, ...outcome, ms: Date.now() - started };
+    },
+    /** A bare computer request through the links, with its own `timeoutMs`. */
+    async request(input) {
+      const started = Date.now();
+      try {
+        const reply = await links().request(String(input.computerId), input.request as object, { timeoutMs: Number(input.timeoutMs ?? 30_000) });
+        return { reply, ms: Date.now() - started };
+      } catch (error) {
+        return { error: String(error), code: (error as { code?: string }).code ?? null, ms: Date.now() - started };
+      }
+    },
+    /** Off in Settings: the consent kept here goes, then Gateway's record. */
+    async withdraw() {
+      await turnOff(remoteControlConsent, () => withdrawConsent(need(), gateway));
+      return {};
+    },
+  };
+
+  let finish!: () => void;
+  const finished = new Promise<void>((resolve) => { finish = resolve; });
+  const http = createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => { body += chunk; });
+    request.on("end", () => {
+      void (async () => {
+        try {
+          const input = (body ? JSON.parse(body) : {}) as Json;
+          const op = String(input.op);
+          if (op === "done") {
+            response.end("{}");
+            finish();
+            return;
+          }
+          const run = ops[op];
+          if (!run) throw new Error(`no op ${op}`);
+          response.setHeader("content-type", "application/json");
+          response.end(JSON.stringify((await run(input)) ?? {}));
+        } catch (error) {
+          response.statusCode = 500;
+          response.end(JSON.stringify({ error: error instanceof Error ? `${error.message}\n${error.stack}` : String(error) }));
+        }
+      })();
+    });
+  });
+  await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+  const address = http.address();
+  if (!address || typeof address === "string") throw new Error("no port");
+  writeFileSync(join(folder!, "phone.port"), String(address.port));
+  await finished;
+  http.close();
+  if (core) server().connection.close();
+}
+
+describe.skipIf(!folder)("the phone against a real session server", () => {
+  it("follows the Rust test's steps", { timeout: 30 * 60_000 }, driver);
+});
