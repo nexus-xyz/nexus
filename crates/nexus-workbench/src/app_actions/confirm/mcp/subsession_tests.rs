@@ -403,7 +403,12 @@ async fn a_desktop_authorized_message_starts_a_new_setup_turn_in_an_idle_child()
     let t = Linked::new();
     let (_, parent) = t.root(true).await;
     let (child_id, child) = t.start(&parent).await;
+    let previous = t.hold_result(&child_id);
     finish_turn(&t.wb, &child_id).await;
+    assert_eq!(
+        parent.tool("find_app_action", json!({"query": ADD})).await["actions"][0]["id"],
+        ADD
+    );
     let sent = parent
         .tool(
             "message_session",
@@ -411,6 +416,20 @@ async fn a_desktop_authorized_message_starts_a_new_setup_turn_in_an_idle_child()
         )
         .await;
     assert_eq!(sent["status"], "started", "{sent}");
+    t.next_turn(&child_id, Some(&previous)).await;
+    {
+        let live = t.wb.live(&child_id).expect("child run");
+        let state = live.state();
+        let turn = state.turns.front().expect("child turn");
+        assert!(
+            turn.setup_authority.is_some(),
+            "the linked inbox turn must retain its authority"
+        );
+        assert!(
+            !state.unreserved_steers.crossed_result,
+            "an unresolved steer blocks setup"
+        );
+    }
     assert_eq!(child.propose(EXAMPLE).await["status"], "pending");
 }
 
@@ -441,12 +460,12 @@ async fn a_long_report_keeps_the_rights_of_its_own_queue_entry() {
     let t = Linked::new();
     let (parent_id, parent) = t.root(true).await;
     let (child_id, child) = t.start(&parent).await;
+    finish_turn(&t.wb, &parent_id).await;
     t.wb.report_to_parent(&child_id, "Short report without setup rights.")
         .expect("first report");
-    t.wb.send(&parent_id, "Read the short report.")
-        .await
-        .expect("person's message");
+    t.next_turn(&parent_id, None).await;
     finish_turn(&t.wb, &parent_id).await;
+    assert!(t.wb.reader().linked_reports(&child_id).expect("reports").is_empty());
 
     let report = child
         .tool("report_to_parent", json!({"text": "Long report. ".repeat(3000)}))
