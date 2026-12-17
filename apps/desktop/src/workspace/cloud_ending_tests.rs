@@ -145,7 +145,10 @@ fn a_deleted_session_leaves_no_local_record_and_no_late_read_brings_it_back(cx: 
         workspace.edit_cloud_machines(|machines| machines[0].info.thread_id = Some("t_1".into()));
         workspace.projects = listed();
         workspace.sending_to_cloud("cs_1", cx);
-        workspace.cloud_ui.outgoing.sent("t_1", "And the tests".into(), None);
+        workspace
+            .cloud_ui
+            .outgoing
+            .sent("t_1", "m_1".into(), "And the tests".into(), None);
     });
     delete(&workspace, cx);
     // The machine can leave the list before the delete answers.

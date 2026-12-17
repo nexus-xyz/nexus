@@ -55,12 +55,12 @@ fn a_message_to_a_starting_machine_waits_in_the_queue(cx: &mut TestAppContext) {
         workspace
             .cloud_ui
             .outgoing
-            .sent("cs_1", "Pick this up after the restart".into(), None);
+            .sent("cs_1", "m_1".into(), "Pick this up after the restart".into(), None);
         cx.notify();
     });
     assert!(outgoing_row_drawn(cx), "the message waits in the queue");
     workspace.update(cx, |workspace, cx| {
-        workspace.cloud_ui.outgoing.answered("cs_1");
+        workspace.cloud_ui.outgoing.answered("cs_1", "m_1");
         cx.notify();
     });
     assert!(!outgoing_row_drawn(cx), "taken by the machine, it leaves the queue");

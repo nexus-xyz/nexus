@@ -2138,7 +2138,13 @@ impl Workspace {
     fn ask_to_fix(&mut self, message: String, cx: &mut Context<Self>) {
         let View::Code(view) = &self.view else { return };
         match self.routed(&view.id) {
-            Some((runs, route)) => runs.send(&route, nexus_desktop_sessions::send_once::new_id(), message, Default::default(), true),
+            Some((runs, route)) => runs.send(
+                &route,
+                nexus_desktop_sessions::send_once::new_id(),
+                message,
+                Default::default(),
+                true,
+            ),
             None if self.session_key(&view.id).route().is_none() => self
                 .composer
                 .set_note(Some(super::cloud_view::STILL_OPENING.into()), cx),

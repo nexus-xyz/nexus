@@ -1230,7 +1230,13 @@ impl Workspace {
         match waiting.push(message) {
             Push::Late(message) => match thread.and_then(|thread| self.routed(&thread)) {
                 Some((runs, route)) => {
-                    runs.send(&route, nexus_desktop_sessions::send_once::new_id(), message.text, message.attachments, message.queued);
+                    runs.send(
+                        &route,
+                        nexus_desktop_sessions::send_once::new_id(),
+                        message.text,
+                        message.attachments,
+                        message.queued,
+                    );
                     true
                 }
                 // No machine routes the made session yet: nothing goes to this computer in its place.
