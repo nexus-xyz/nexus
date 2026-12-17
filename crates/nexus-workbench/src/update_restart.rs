@@ -45,6 +45,7 @@ pub struct Session {
 impl Workbench {
     /// Reserve an update restart when Code has no active work, across all organizations.
     /// Idle processes may remain. Shut them down before installing.
+    /// Hold the registry and state guards through reservation to keep launches and new turns out.
     pub fn reserve_update_restart(&self) -> Result<()> {
         let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
         let sessions = try_lock_sessions(&lives)?;
