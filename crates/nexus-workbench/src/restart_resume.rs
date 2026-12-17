@@ -116,29 +116,7 @@ fn resumes_left(events: &[StoredEvent], now: i64) -> bool {
     resumes < MAX_RESUMES && last_resume.is_none_or(|at| now - at >= ms(RESUME_COOLDOWN))
 }
 
-/// Clears a session's mark in [`Workbench::resuming_cut_turn`] when its resume task ends, however it ends.
-struct CutResume {
-    workbench: Workbench,
-    id: String,
-}
-
-impl Drop for CutResume {
-    fn drop(&mut self) {
-        self.workbench.cut_resumes().remove(&self.id);
-    }
-}
-
 impl Workbench {
-    fn cut_resumes(&self) -> std::sync::MutexGuard<'_, std::collections::HashSet<String>> {
-        self.inner.cut_resumes.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    /// Whether the start is resuming this session's cut turn right now ([`Self::resume_cut_turns`]): its notice and
-    /// Continue may not be logged yet.
-    pub(crate) fn resuming_cut_turn(&self, id: &str) -> bool {
-        self.cut_resumes().contains(id)
-    }
-
     /// At startup, once sessions are recovered: resumes each top-level session whose turn a restart cut, when
     /// [`should_resume`] says so. Only with [`Config::resume_cut_turns`](crate::Config) on.
     pub(crate) fn resume_cut_turns(&self) {
@@ -173,37 +151,20 @@ impl Workbench {
             if !should_resume(&events, crate::linked::Halt::of(&record).is_some(), now) {
                 continue;
             }
-            // Marked before the task runs: the notice that tells the app's continuation the turn resumed is logged
-            // inside it, so until then the mark says so (`resume_after_update`).
-            self.cut_resumes().insert(id.clone());
+            if let Err(error) = self.append(
+                &id,
+                WbEvent::Notice {
+                    text: RESUME_NOTICE.into(),
+                },
+            ) {
+                eprintln!("nexus-workbench: {id}: {error}");
+                continue;
+            }
             let this = self.clone();
             runtime.spawn(async move {
-                let _mark = CutResume {
-                    workbench: this.clone(),
-                    id: id.clone(),
-                };
-                // The person's Stop can land after `should_resume` read the halt and before the agent registers: a
-                // root's start does not check a halt, and `interrupt` finds no turn to stop. Look again before the
-                // notice and the send, and after the send. A skipped resume leaves no notice.
-                let halted = |this: &Workbench| this.halt(&id).ok().flatten().is_some();
-                if halted(&this) {
-                    return;
-                }
-                if let Err(error) = this.append(
-                    &id,
-                    WbEvent::Notice {
-                        text: RESUME_NOTICE.into(),
-                    },
-                ) {
-                    eprintln!("nexus-workbench: {id}: {error}");
-                    return;
-                }
                 let sent = this
                     .send_with(&id, CONTINUE, vec![], None, false, SendContext::default())
                     .await;
-                if sent.is_ok() && halted(&this) {
-                    let _ = this.stop_turn(&id, crate::InterruptSource::Halt);
-                }
                 if let Err(error) = sent {
                     eprintln!("nexus-workbench: {id}: the cut turn could not resume: {error}");
                     let _ = this.append(

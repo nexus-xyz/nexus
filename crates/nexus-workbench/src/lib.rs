@@ -745,6 +745,8 @@ pub struct NewThread {
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
     pub effort: Option<Effort>,
+    /// Start in fast mode, where [`driver::fast_allowed`] lets its agent and payer; elsewhere it starts without.
+    pub fast: bool,
     pub via: Via,
     pub provider: Option<nexus_providers::InstanceId>,
     pub text: String,
@@ -1512,9 +1514,6 @@ struct Inner {
     /// "Show replies" ([`reply_stream::ReplyStreaming`], as its `to_u8`): read for each piece of streamed text.
     reply_streaming: std::sync::atomic::AtomicU8,
     update_activities: std::sync::atomic::AtomicUsize,
-    /// Sessions whose cut turn the start is resuming (`restart_resume`), from before the task that logs the notice
-    /// is spawned until its send returns: the app's own continuation must not send a second Continue meanwhile.
-    cut_resumes: Mutex<std::collections::HashSet<String>>,
     /// Nexus sessions whose agent was running when the app last stopped without ending them, and when each started.
     lost: Mutex<Vec<(String, i64)>>,
     /// The limits and active account of each agent that supports extra subscription accounts.
@@ -2404,7 +2403,6 @@ impl Workbench {
                 update_restart: std::sync::atomic::AtomicBool::new(false),
                 reply_streaming: std::sync::atomic::AtomicU8::new(0),
                 update_activities: std::sync::atomic::AtomicUsize::new(0),
-                cut_resumes: Mutex::new(std::collections::HashSet::new()),
                 lost: Mutex::new(Vec::new()),
                 accounts: SessionAgent::ALL
                     .into_iter()
@@ -3881,7 +3879,7 @@ impl Workbench {
                 model: new.model.filter(|m| !m.is_empty()),
                 permission_mode: new.permission_mode,
                 effort: new.effort,
-                fast: false,
+                fast: new.fast && driver::fast_allowed(new.agent, new.via),
                 via: new.via,
                 provider: new.provider,
                 account: None,
