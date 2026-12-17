@@ -24,6 +24,7 @@ use tokio::sync::mpsc;
 
 use crate::Workbench;
 
+pub mod consent;
 mod host;
 mod peer;
 mod run;
@@ -67,6 +68,13 @@ pub fn legacy_mailbox(env: &dyn Fn(&str) -> Option<String>) -> bool {
         .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"))
 }
 
+/// The session server switch (`NEXUS_SESSION_SERVER`): Gateway holds remote control sessions. Off unless it says `on`,
+/// `1`, `true` or `yes`.
+pub fn session_server(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    env("NEXUS_SESSION_SERVER")
+        .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+}
+
 /// Whether a link host runs for the store at `store`: another process holds the lock in its `link/` folder.
 pub fn host_running(store: &std::path::Path) -> bool {
     store
@@ -98,6 +106,15 @@ impl Workbench {
             .legacy_mailbox
     }
 
+    /// Whether the session server switch is on ([`crate::Config::session_server`]).
+    pub fn session_server(&self) -> bool {
+        self.inner
+            .config
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .session_server
+    }
+
     /// The link folder of this store: `link/` beside its file. None for a store in memory.
     pub fn link_dir(&self) -> Option<PathBuf> {
         let file = self.store().file()?;
@@ -125,6 +142,17 @@ mod tests {
         assert!(with(Some("")));
         for off in ["0", "false", " Off ", "no"] {
             assert!(!with(Some(off)), "{off}");
+        }
+    }
+
+    #[test]
+    fn the_session_server_stays_off_unless_switched_on() {
+        let with = |value: Option<&str>| session_server(&|_| value.map(String::from));
+        assert!(!with(None));
+        assert!(!with(Some("")));
+        assert!(!with(Some("off")));
+        for on in ["1", " ON ", "true", "yes"] {
+            assert!(with(Some(on)), "{on}");
         }
     }
 }
