@@ -94,6 +94,7 @@ async fn restart_recovers_the_original_claim_only_after_the_previous_owner_exits
     assert!(refusal.contains("owns these Code sessions"), "{refusal}");
     assert_eq!(f.claim(id), original, "a competing owner must never clear the claim");
     drop(previous);
+    assert_eq!(f.claim(id), original, "the abandoned claim must survive owner exit");
     assert!(restart.custom_acp_history().finish(&abandoned).is_err());
 
     f.restore(&restart, CURRENT)
@@ -147,7 +148,7 @@ async fn restart_completes_a_pending_move_before_renaming_to_the_current_handle(
 }
 
 #[tokio::test]
-async fn rename_releases_only_the_reaped_claim_after_failed_exit_storage() {
+async fn rename_releases_the_reaped_claim_after_failed_exit_storage() {
     let f = RecoveryFixture::new();
     let wb = f.fixture.workbench();
     let mut peer = f.fixture.fresh(&wb);

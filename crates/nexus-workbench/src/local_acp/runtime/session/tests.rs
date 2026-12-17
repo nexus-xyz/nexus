@@ -1040,9 +1040,10 @@ async fn runtime_preserves_a_dispatched_allow_after_owner_withdrawal() {
     wb.request_stop_local_acp();
     *fixture.host.0.lock().expect("withdraw the fixture owner") = None;
     release.send(()).expect("let the stale publication attempt finish");
-    let _ = timeout(Duration::from_secs(5), process.wait())
+    timeout(Duration::from_secs(5), process.wait())
         .await
-        .expect("bounded shutdown");
+        .expect("bounded shutdown")
+        .expect("owner withdrawal shuts down normally");
     assert!(!std::iter::from_fn(|| process.events().try_recv().ok()).any(|event| {
         matches!(
             event,
