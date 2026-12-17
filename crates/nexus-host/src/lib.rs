@@ -453,9 +453,9 @@ pub async fn serve_as(
     // A job in the person's own shells holds the machine: a build, a server, a job in the background.
     if let Some(shells) = shells.clone() {
         api.workbench().add_lease_source(Box::new(move || {
-            shells.any_busy().then(|| {
-                nexus_workbench::lease::Claim::new("", nexus_workbench::lease::Work::Shell)
-            })
+            shells
+                .any_busy()
+                .then(|| nexus_workbench::lease::Claim::new("", nexus_workbench::lease::Work::Shell))
         }));
     }
     let server = Arc::new(Server {

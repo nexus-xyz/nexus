@@ -33,7 +33,7 @@ impl Protocol for Silent {
     fn open(&mut self) -> Vec<Out> {
         vec![]
     }
-    fn say(&mut self, _: Say) -> Vec<Out> {
+    fn say_with_seq(&mut self, _: Say, _: Option<i64>) -> Vec<Out> {
         vec![]
     }
     fn read(&mut self, _: &str) -> Vec<Out> {
@@ -147,7 +147,10 @@ fn a_question_holds_a_cloud_machine_for_its_answer_wait_and_a_hold_until_its_end
     assert!(lease.holds("t", Work::is_turn));
     assert_eq!(lease.asking(), vec![("t".to_string(), asked)]);
     assert_eq!(wb.idle_holds().get("t"), Some(&idle_hold::Hold::Working));
-    assert!(wb.reserve(Reserve::Update).is_err(), "an update would expire the question");
+    assert!(
+        wb.reserve(Reserve::Update).is_err(),
+        "an update would expire the question"
+    );
     let hold = awake
         .keep_awake(Duration::from_secs(3600), HeldBy::Person, "", "", now_ms())
         .expect("held");
