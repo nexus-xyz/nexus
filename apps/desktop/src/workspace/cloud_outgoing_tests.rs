@@ -26,7 +26,7 @@ fn starting_machine(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualT
         );
         workspace._code_poll = gpui_kit::Task::ready(());
         workspace.auth = Auth::SignedIn;
-        workspace.cloud_machines = vec![tests::machine("cm_1", "cs_1", CloudState::Starting)];
+        workspace.set_cloud_machines(vec![tests::machine("cm_1", "cs_1", CloudState::Starting)]);
         let mut view = crate::workspace::code_view::new_code_view("cs_1".into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
@@ -47,7 +47,7 @@ fn a_message_to_a_starting_machine_waits_in_the_queue(cx: &mut TestAppContext) {
     let (workspace, cx) = starting_machine(cx);
     workspace.update(cx, |workspace, cx| {
         // Before, only a sleeping machine was marked: a starting one showed the message nowhere.
-        workspace.sending_to_cloud("cs_1");
+        workspace.sending_to_cloud("cs_1", cx);
         assert!(
             workspace.cloud_delivering("cs_1"),
             "the session shows its message on its way"

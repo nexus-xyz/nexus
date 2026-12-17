@@ -28,6 +28,7 @@ mod result_revisions;
 pub mod runs;
 pub mod service;
 pub mod session_key;
+pub mod session_model;
 pub mod transcript_reading;
 pub mod transcript_sync;
 
