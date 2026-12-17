@@ -172,6 +172,24 @@ impl Workbench {
         }
     }
 
+    pub(crate) fn withdraw_reply(&self, thread_id: &str, live: &Live, id: &str, parent: Option<&str>) {
+        let target = DraftTarget::Item { id, parent };
+        // Keep the timer behind the withdrawal. A run is marked done before it can be replaced.
+        let mut state = live.state();
+        if state.done {
+            return;
+        }
+        live.partial.lock().unwrap_or_else(|p| p.into_inner()).withdraw(target);
+        state.replies.discard(target);
+        target.remove_from(&mut state.streamed);
+        // A snapshot read can have shown the draft even if the timer has not published it.
+        if self.emits_scope(&live.scope) {
+            self.inner
+                .host
+                .emit(Emit::Delta(Delta::withdraw(thread_id, id, parent)));
+        }
+    }
+
     fn settle_replies(&self, thread_id: &str, live: &Live, boundary: DraftBoundary<'_>) {
         let _ = self.with_reply_producer(thread_id, live, |state, producer| {
             self.settle_replies_locked(thread_id, producer, state, boundary);
