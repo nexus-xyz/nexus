@@ -2442,9 +2442,8 @@ impl Workspace {
     /// the background service). Turned off, the service stops first, with its agents (`CodeRunner::shutdown`). Then
     /// this app starts again and this copy quits.
     pub(super) fn restart_for_service(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
-        const RUNNING: &str = "Code sessions are still running. Finish or stop them, then restart.";
         if let Some(runner) = &self.runner {
-            runner.reserve_update_restart().map_err(|_| RUNNING.to_string())?;
+            runner.reserve_update_restart()?;
         }
         let exe = std::env::current_exe().map_err(|error| format!("Couldn't find this app: {error}."))?;
         if let Some(runner) = self.runner.take() {
@@ -3590,7 +3589,7 @@ impl Workspace {
     }
 }
 
-pub(crate) use crate::ui::buttons::{disclosure, glyph};
+pub(crate) use crate::ui::buttons::{disclosure, glyph, status_glyph};
 
 /// Back or forward: faint, and inert, when there is nowhere to go.
 fn nav_button(id: &'static str, icon: Lucide, enabled: bool, palette: Palette) -> Stateful<Div> {
