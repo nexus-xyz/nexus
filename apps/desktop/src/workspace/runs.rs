@@ -452,10 +452,16 @@ impl Workspace {
                     attachments,
                     error,
                 } => {
+                    // A cloud machine's refusal stays in the transcript (`cloud_outgoing.rs`).
+                    let cloud = self.cloud_ui.outgoing.waiting(&thread_id).next().is_some();
                     self.cloud_ui.outgoing.answered(&thread_id);
                     self.code_state.voice.unsent(&thread_id, cx);
                     self.cloud_ui.unsent(&thread_id);
-                    self.unsent(&thread_id, text, attachments, error, window, cx);
+                    if cloud {
+                        self.cloud_unsent(&thread_id, text, attachments, error, window, cx);
+                    } else {
+                        self.unsent(&thread_id, text, attachments, error, window, cx);
+                    }
                     // Those held behind it go on, as they would have had they gone with it.
                     self.flush_held_outgoing(&thread_id, cx);
                 }

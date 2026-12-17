@@ -203,6 +203,79 @@ impl Workspace {
         });
     }
 
+    /// A message a cloud machine refused while its session is open stays at the transcript's end with "Not sent", why,
+    /// Try again and Edit (`cloud_outgoing.rs`), so it never jumps into the composer. Elsewhere, or when its files
+    /// failed, it goes back as any refused message ([`Workspace::unsent`]).
+    pub(super) fn cloud_unsent(
+        &mut self,
+        thread_id: &str,
+        text: String,
+        attachments: Draft,
+        error: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = matches!(&self.view, View::Code(view) if view.id == thread_id && view.pending.is_none());
+        let uploaded = attachments
+            .upload
+            .as_ref()
+            .and_then(|run| run.outcome())
+            .is_none_or(|outcome| outcome == Outcome::Uploaded);
+        if !open || !uploaded {
+            self.unsent(thread_id, text, attachments, error, window, cx);
+            return;
+        }
+        let refused = super::cloud_outgoing::Refused {
+            text,
+            attachments: kept(attachments),
+            error: in_words(error),
+        };
+        self.cloud_ui.outgoing.refuse(thread_id, refused);
+        cx.notify();
+    }
+
+    /// Try again on refused message `ix` of the open session: it goes as a new send, where a new send would show.
+    pub(super) fn retry_refused(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let View::Code(view) = &self.view else {
+            return;
+        };
+        let id = view.id.clone();
+        let after = super::cloud_outgoing::last_logged(view.loaded, &view.blocks);
+        let Some(runs) = self.runs(&id) else {
+            return;
+        };
+        let Some(message) = self.cloud_ui.outgoing.take_refused(&id, ix) else {
+            return;
+        };
+        self.sending_to_cloud(&id);
+        let queued = self.code_running();
+        let place = self.cloud_ui.outgoing.place_for(&id, queued);
+        self.cloud_ui.outgoing.sent(&id, message.text.clone(), after, place);
+        runs.send(id, message.text, message.attachments, queued);
+        cx.notify();
+    }
+
+    /// Edit on refused message `ix` of the open session: it goes back to the composer, ahead of what is typed there.
+    pub(super) fn edit_refused(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let View::Code(view) = &self.view else {
+            return;
+        };
+        let id = view.id.clone();
+        let Some(message) = self.cloud_ui.outgoing.take_refused(&id, ix) else {
+            return;
+        };
+        self.draft = ahead(message.attachments, std::mem::take(&mut self.draft));
+        let typed = self.composer.text.read(cx).value().to_string();
+        if let Some(value) = restored(&message.text, &typed) {
+            self.composer
+                .text
+                .update(cx, |state, cx| state.set_value(value, window, cx));
+            self.composer.edit(cx, |composer, _| composer.empty = false);
+        }
+        self.focus_composer(window, cx);
+        cx.notify();
+    }
+
     /// A message session `thread_id` did not take, while another place is open: back in that session's own draft,
     /// with `note` under it there. Only with no draft store at all (no account yet) does it go ahead of the open
     /// composer's text, as the last place where it is not lost. The clipboard is never written: it holds what the person copied.

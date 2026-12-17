@@ -2464,6 +2464,34 @@ impl Workspace {
                 tail.push(self.render_outgoing_message(&view.id, ix, text, palette, cx));
             }
         }
+        // A message its machine refused: the bubble stays, with "Not sent", why, Try again and Edit.
+        for (ix, refused) in self.cloud_ui.outgoing.refused(&view.id).iter().enumerate() {
+            let line = super::cloud_outgoing::refused_line(
+                ix,
+                &refused.error,
+                palette,
+                cx.listener(move |this, _, _, cx| this.retry_refused(ix, cx)),
+                cx.listener(move |this, _, window, cx| this.edit_refused(ix, window, cx)),
+            );
+            tail.push(
+                v_flex()
+                    .w_full()
+                    .items_end()
+                    .gap(px(4.))
+                    .pt(px(10.))
+                    .debug_selector(move || format!("refused-message-{ix}"))
+                    .child(user_prompt(
+                        refused.text.clone(),
+                        Vec::new(),
+                        None,
+                        palette,
+                        Some(self.artifact_actions(cx)),
+                        Some(self.sent_file_opener(cx)),
+                    ))
+                    .child(line)
+                    .into_any_element(),
+            );
+        }
         // Cloud startup has its own status line.
         if !cloud {
             // While the lead waits on its sub-agents, the crew's line takes the working line's place (`CrewWaiting`).

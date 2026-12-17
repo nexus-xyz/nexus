@@ -1,7 +1,8 @@
 //! Messages sent to a session on a cloud machine or a server that the machine has not taken yet. A send to a machine
 //! that is asleep, starting or reconnecting waits for it (up to the wake's deadline), and the composer is already
 //! empty: without them the message would show nowhere meanwhile. Each one shows until the machine takes it
-//! (`CodeEvent::Sent`) or refuses it (`CodeEvent::Unsent`, which puts it back in the composer). Sends to one session go
+//! (`CodeEvent::Sent`) or refuses it (`CodeEvent::Unsent`: in its open session it stays at the transcript's end with
+//! "Not sent", Try again and Edit, [`Refused`]; elsewhere it goes back to the session's draft). Sends to one session go
 //! out in order (`outbox`), so the oldest is the one answered.
 //!
 //! Where one shows is decided once, when it is sent ([`Outgoing::place_for`]), so it never moves while it waits
@@ -21,8 +22,61 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::{Icon, h_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::{AnyElement, App, ClickEvent, Window, div, px};
+
+use crate::attachments::Draft;
 use crate::cloud::waiting::{self, Push, Waiting};
 use crate::code::Block;
+use crate::i18n::tr;
+use crate::palette::Palette;
+use crate::ui::card_buttons::text_button;
+
+/// What a message the machine refused says under it.
+pub(super) const NOT_SENT: &str = "Not sent";
+
+/// The line under a message the machine refused (`Refused`): "Not sent" and why, then Try again and Edit, which puts it
+/// back in the composer.
+pub(super) fn refused_line(
+    ix: usize,
+    error: &str,
+    palette: Palette,
+    retry: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    edit: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    h_flex()
+        .id(("refused-line", ix))
+        .debug_selector(move || format!("refused-line-{ix}"))
+        .flex_wrap()
+        .justify_end()
+        .gap(px(8.))
+        .text_size(px(12.))
+        .child(
+            h_flex()
+                .gap(px(4.))
+                .text_color(palette.destructive)
+                .child(
+                    Icon::new(Lucide::CircleAlert)
+                        .size(px(12.))
+                        .text_color(palette.destructive),
+                )
+                .child(tr(NOT_SENT)),
+        )
+        .child(div().text_color(palette.faint).child(error.to_string()))
+        .child(
+            text_button(("refused-retry", ix), tr("Try again"), false, palette)
+                .debug_selector(move || format!("refused-retry-{ix}"))
+                .on_click(retry),
+        )
+        .child(
+            text_button(("refused-edit", ix), tr("Edit"), false, palette)
+                .debug_selector(move || format!("refused-edit-{ix}"))
+                .on_click(edit),
+        )
+        .into_any_element()
+}
 
 /// What the one-check receipt of a message on its way says, and its tooltip.
 pub(super) const WAITING_WORDS: &str = "Waiting for the machine";
@@ -34,6 +88,16 @@ pub(super) struct Outgoing {
     by_session: HashMap<String, VecDeque<Message>>,
     /// The messages behind those on their way, by session: still on this computer.
     held: HashMap<String, Waiting>,
+    /// The messages the machine refused, by session, oldest first: each stays at the transcript's end with "Not sent",
+    /// Try again and Edit ([`refused_line`]).
+    refused: HashMap<String, Vec<Refused>>,
+}
+
+/// A message the session's machine refused (`CodeEvent::Unsent`), with all it held and why.
+pub(super) struct Refused {
+    pub(super) text: String,
+    pub(super) attachments: Draft,
+    pub(super) error: String,
 }
 
 struct Message {
@@ -103,6 +167,7 @@ impl Outgoing {
     /// `session` is gone: nothing is on its way to it, and nothing waits for it here.
     pub(super) fn forget(&mut self, session: &str) {
         self.by_session.remove(session);
+        self.refused.remove(session);
         if let Some(held) = self.held.remove(session) {
             held.end();
         }
@@ -112,6 +177,26 @@ impl Outgoing {
     /// here already.
     pub(super) fn holds_back(&self, session: &str) -> bool {
         self.waiting(session).next().is_some() || self.held.get(session).is_some_and(|held| !held.messages().is_empty())
+    }
+
+    /// The machine refused `message` to `session`: it stays in the transcript until sent again or edited.
+    pub(super) fn refuse(&mut self, session: &str, message: Refused) {
+        self.refused.entry(session.to_string()).or_default().push(message);
+    }
+
+    /// The messages to `session` its machine refused, oldest first.
+    pub(super) fn refused(&self, session: &str) -> &[Refused] {
+        self.refused.get(session).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    /// Takes refused message `ix` of `session` back, for Try again or Edit.
+    pub(super) fn take_refused(&mut self, session: &str, ix: usize) -> Option<Refused> {
+        let refused = self.refused.get_mut(session)?;
+        let message = (ix < refused.len()).then(|| refused.remove(ix));
+        if refused.is_empty() {
+            self.refused.remove(session);
+        }
+        message
     }
 
     /// The messages to `session` held on this computer behind those on their way.
