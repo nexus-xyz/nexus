@@ -14,6 +14,8 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_workbench::cloud_start::StepKind;
+use nexus_workbench::event::SessionAgent;
 
 use super::cloud_default::InProject;
 use super::cloud_ending::{self, Ending};
@@ -29,6 +31,7 @@ use crate::cloud::waiting::{Message, Push, Waiting};
 use crate::cloud::words::{self, Check, End, StartLine};
 use crate::cloud::{CloudAccount, CloudRepo, CloudStart};
 use crate::code_run::{CodeEvent, NewSession};
+use crate::i18n::tr;
 use crate::machines::{CloudView, HistoryRead, NOT_HERE};
 use crate::pages::ui;
 use crate::pages::{CloudRevision, PageId};
@@ -83,6 +86,8 @@ pub(super) struct CloudUi {
     pub scope: super::project_menu::Scope,
     /// The project menu shows every GitHub repository, not only the latest pushed ("Show all").
     pub github_all: bool,
+    /// All Connect buttons in this window share the active attempt and its cancellation handle.
+    pub github_wait: Option<(CloudRevision, Task<()>)>,
     /// The person's cloud setup on this computer (`cloud_account`).
     pub account: Option<Result<CloudAccount, SharedString>>,
     /// The cloud approval a held start waits for (`cloud_start_account.rs`).
@@ -188,6 +193,7 @@ impl CloudUi {
     fn reset_repos(&mut self) {
         self.account_revision = CloudRevision::next();
         self.repos_revision = CloudRevision::next();
+        self.github_wait = None;
         self.account = None;
         self.missing = None;
         self.project = None;
@@ -227,6 +233,7 @@ impl CloudUi {
             list_scroll: ScrollHandle::new(),
             scope: Default::default(),
             github_all: false,
+            github_wait: None,
             account: None,
             approval: None,
             account_asked: false,
@@ -242,6 +249,63 @@ impl CloudUi {
             codex_pages: Default::default(),
             _search: subscription,
         }
+    }
+}
+
+/// Under the running step, one line each: the finished steps with their times, then the host's next step, which waits.
+/// `agent` is the session's, for the agent's step.
+fn done_steps(steps: &crate::cloud::StartShown, agent: Option<SessionAgent>, palette: Palette) -> Option<Div> {
+    if steps.done.is_empty() && steps.next.is_none() {
+        return None;
+    }
+    let line = |dot: Div, label: String| {
+        h_flex()
+            .w_full()
+            .min_w(px(0.))
+            .gap(px(8.))
+            .child(dot.flex_none().size(px(5.)).rounded_full())
+            .child(div().min_w(px(0.)).truncate().child(label))
+    };
+    let done = steps.done.iter().map(|(step, took)| {
+        line(div().bg(palette.faint), tr(step).to_string())
+            .text_color(palette.muted)
+            .child(div().flex_none().text_color(palette.faint).child(elapsed_clock(*took)))
+    });
+    let next = steps.next.map(|kind| {
+        let words = tr(crate::cloud::waiting_words(kind)).to_string();
+        let words = match (kind, agent) {
+            (StepKind::Agent, Some(agent)) => {
+                tr("Starting {agent}").replace("{agent}", nexus_workbench::driver::label(agent))
+            }
+            _ => words,
+        };
+        line(div().border_1().border_color(palette.faint), words)
+            .debug_selector(|| "cloud-start-next".into())
+            .text_color(palette.faint)
+    });
+    Some(
+        v_flex()
+            .debug_selector(|| "cloud-start-done".into())
+            .w_full()
+            // Under the step's name: past the row's inset, its dot and the gap after it.
+            .pl(px(19.))
+            .pr(px(4.))
+            .gap(px(2.))
+            .text_size(px(12.))
+            .children(done)
+            .children(next),
+    )
+}
+
+/// What the first message says while its machine comes up, with how long a start usually takes once that is known.
+pub(super) fn sends_when_ready(start: Option<&CloudStart>) -> String {
+    let sends = tr(words::SENDS_WHEN_READY);
+    match start.and_then(|start| start.run.usual_minutes()) {
+        Some(minutes) => format!(
+            "{sends} · {}",
+            tr("usually about {minutes} min").replace("{minutes}", &minutes.to_string())
+        ),
+        None => sends.to_string(),
     }
 }
 
@@ -607,10 +671,11 @@ impl Workspace {
     /// `CloudSetupCard`: what is missing, and the way there.
     fn render_setup_card(&self, missing: &[Check], palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let names: Vec<&str> = missing.iter().map(|check| check.name()).collect();
-        // A Claude account signs in under Agents and plans; GitHub connects under Cloud.
         let (open, page) = match missing {
-            [Check::Claude] => ("Add a Claude account", PageId::Agents),
-            _ => ("Open Cloud settings", PageId::Cloud),
+            [Check::Github] if self.cloud_ui.github_wait.is_some() => ("Waiting for GitHub…", None),
+            [Check::Github] => ("Connect GitHub", None),
+            [Check::Claude] => ("Add a Claude account", Some(PageId::Agents)),
+            _ => ("Open Cloud settings", Some(PageId::Cloud)),
         };
         card(palette)
             .child(
@@ -641,9 +706,12 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, _, cx| this.leave_cloud(cx))),
                     )
                     .child(
-                        ui::primary_button("cloud-open-settings", open, palette).on_click(cx.listener(
-                            move |this, _, window, cx| this.open_settings(SettingsSection::Page(page), window, cx),
-                        )),
+                        ui::primary_button("cloud-open-settings", open, palette)
+                            .debug_selector(|| "cloud-setup-action".into())
+                            .on_click(cx.listener(move |this, _, window, cx| match page {
+                                Some(page) => this.open_settings(SettingsSection::Page(page), window, cx),
+                                None => this.open_github_connection(window, cx),
+                            })),
                     ),
             )
     }
@@ -1338,6 +1406,19 @@ impl Workspace {
             ),
             None => words::machine_line(machine.as_ref()?, now_ms())?,
         };
+        let steps = pending
+            .and_then(|pending| pending.cloud.as_ref())
+            .map(|start| start.run.steps())
+            .unwrap_or_default();
+        let line = words::with_step(line, steps.running.map(|(step, _)| tr(step)).as_deref());
+        // The running step's own time, else the whole start's.
+        let clock = steps
+            .running
+            .map(|(_, took)| took)
+            .or_else(|| view.working_since.map(|since| since.elapsed()));
+        let agent = pending
+            .and_then(|pending| pending.cloud.as_ref())
+            .map(|start| start.new.agent);
         let row = h_flex()
             .w_full()
             .gap(px(8.))
@@ -1386,14 +1467,23 @@ impl Workspace {
                         .with_easing(pulsating_between(0.3, 1.0)),
                     |dot, delta| dot.opacity(delta),
                 );
-                row.child(dot)
-                    .child(div().min_w(px(0.)).truncate().child(text))
-                    .children(
-                        view.working_since
-                            .map(|since| div().text_color(palette.faint).child(elapsed_clock(since.elapsed()))),
+                let row = row
+                    .child(dot)
+                    .child(
+                        div()
+                            .debug_selector(|| "cloud-start-step".into())
+                            .min_w(px(0.))
+                            .truncate()
+                            .child(text),
                     )
+                    .children(clock.map(|took| div().flex_none().text_color(palette.faint).child(elapsed_clock(took))))
                     .child(div().flex_1())
-                    .children(end)
+                    .children(end);
+                v_flex()
+                    .w_full()
+                    .gap(px(2.))
+                    .child(row)
+                    .children(done_steps(&steps, agent, palette))
                     .into_any_element()
             }
             StartLine::Failed(error) => {
