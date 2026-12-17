@@ -265,6 +265,30 @@ impl Workspace {
         super::repo_groups::repo_key(std::slice::from_ref(&repo))
     }
 
+    /// Gateway's row for session `id`, by Gateway's id (`cs_…`) or the one on its machine (`t_…`), as the app last read
+    /// it. It names the session even when this device has no machine for it, or its machine now runs a later session.
+    pub(super) fn gateway_row(&self, id: &str) -> Option<&nexus_client::sessions::Session> {
+        let rows = self.code_state.gateway_tree.rows();
+        rows.iter()
+            .find(|row| row.id == id)
+            .or_else(|| rows.iter().find(|row| row.thread_id.as_deref() == Some(id)))
+    }
+
+    /// The id cloud session `id` has on its machine (`t_…`): from its machine's own session, else from Gateway's row.
+    /// None while its agent has not started, or for an id that names no cloud session.
+    pub(super) fn cloud_thread(&self, id: &str) -> Option<&str> {
+        self.cloud_machine_of_session(id)
+            .and_then(|machine| self.machine_thread(machine))
+            .or_else(|| self.gateway_row(id)?.thread_id.as_deref())
+    }
+
+    /// The cloud machine that runs session `id`: one of this device's that holds it, else the one Gateway's row names.
+    pub(super) fn cloud_machine_id(&self, id: &str) -> Option<&str> {
+        self.cloud_machine_of_session(id)
+            .map(|machine| machine.id.as_str())
+            .or_else(|| self.gateway_row(id)?.machine_id())
+    }
+
     /// The id `machine`'s session has there (`t_…`): its start learned it, or Gateway names it.
     fn machine_thread(&self, machine: &CloudView) -> Option<&str> {
         let known = self.cloud_machines.iter().find(|one| one.id == machine.id)?;

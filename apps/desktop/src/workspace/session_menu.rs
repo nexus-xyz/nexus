@@ -136,14 +136,13 @@ impl Workspace {
     }
 
     /// The id session `id` has on its machine, for a change to it and for its history: a cloud session not read yet may
-    /// be known by Gateway's id (`cs_…`), and its machine knows only its own (`t_…`), when this device learned it.
+    /// be known by Gateway's id (`cs_…`), and its machine knows only its own (`t_…`). Gateway's row names it too, so a
+    /// session started on another device opens with its history before this device saved its id.
     pub(super) fn change_target(&self, id: &str) -> String {
         if self.session_by_id(id).is_some() {
             return id.to_string();
         }
-        self.cloud_machine_of_session(id)
-            .and_then(|machine| machine.info.thread_id.clone())
-            .unwrap_or_else(|| id.to_string())
+        self.cloud_thread(id).unwrap_or(id).to_string()
     }
 
     pub(super) fn remember_session_anchor(&mut self, id: &str, in_title: bool, cx: &mut Context<Self>) {

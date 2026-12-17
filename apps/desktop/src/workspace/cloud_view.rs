@@ -1319,11 +1319,16 @@ impl Workspace {
     }
 
     /// The cloud machine session `session` runs on: Gateway's session id (`cs_…`) or the session on the machine
-    /// (`t_…`), so a sleeping machine's session is found before its threads are read.
+    /// (`t_…`), so a sleeping machine's session is found before its threads are read. A machine holds only its latest
+    /// session, so an earlier one, or one this device has not saved the id of, is found by Gateway's row.
     pub(super) fn cloud_machine_of_session(&self, session: &str) -> Option<&CloudView> {
         self.cloud_machines
             .iter()
             .find(|machine| machine.holds_session(session))
+            .or_else(|| {
+                let named = self.gateway_row(session)?.machine_id()?;
+                self.cloud_machines.iter().find(|machine| machine.id == named)
+            })
     }
 
     /// Whether the open session's cloud machine sleeps (or is going to sleep).
