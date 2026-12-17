@@ -94,9 +94,8 @@ pub(crate) fn outside() -> Value {
 
 pub(crate) fn origin(wb: &Workbench, caller: &str, grant: &orchestra::Grant) -> Option<Origin> {
     let store = wb.inner.host.mcp_setup()?;
-    setup_rights::origin(wb, caller, &grant.agent_id, store.authority(), |record| {
-        store.is_current(store.authority(), &record.scope) && store.writable()
-    })
+    let origin = setup_rights::origin(wb, caller, &grant.agent_id)?;
+    (store.writable() && store.is_current(origin.authority().as_str(), origin.scope())).then_some(origin)
 }
 
 pub(crate) fn available(wb: &Workbench, caller: &str, grant: &orchestra::Grant) -> bool {
@@ -173,7 +172,7 @@ impl Session<'_> {
     }
 
     fn origin_is_current(&self, origin: &Origin, state: &crate::LiveState, binding: &Binding) -> bool {
-        origin.matches(state, self.run)
+        origin.matches(state)
             && self.store.is_current(&binding.account, &binding.scope)
             && self.wb.in_scope(&binding.scope)
     }
@@ -184,7 +183,7 @@ impl Session<'_> {
             return Err(Error::Unavailable);
         }
         Ok((
-            Access::Session(self.wb.mode_in_force(&record)),
+            Access::Session(setup_rights::mode(self.wb, &record).ok_or(Error::Unavailable)?),
             Binding {
                 caller: self.caller.into(),
                 run: self.run.into(),
@@ -220,6 +219,9 @@ impl Session<'_> {
         let live = self.origin_run(origin)?;
         let now = Instant::now();
         let prepared = super::Pending::prepare(self, Definition { name, endpoint }, now)?;
+        if origin.current_authority(self.wb, self.caller).is_none() {
+            return Err(Error::Unavailable);
+        }
         let timeout = {
             let state = live.state();
             if !self.origin_is_current(origin, &state, &prepared.binding) {

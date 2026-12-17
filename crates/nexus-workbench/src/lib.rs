@@ -250,6 +250,7 @@ pub(crate) struct SendContext<'a> {
     /// The inbox messages this message carries (`linked::inbox`): its `User` row names them, and they become delivered
     /// in the transaction that logs it.
     inbox_ids: Vec<i64>,
+    setup_authority: Option<app_actions::setup_rights::Authority>,
 }
 
 /// What a core that pins and archives projects (`wb_project_update`, [`Workbench::update_project`]) says in its
@@ -828,20 +829,47 @@ enum StopReason {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum StartTurn {
+enum StartKind {
     Person,
     Linked,
     Inbox,
     IdleResult,
 }
 
+#[derive(Clone)]
+struct StartTurn {
+    kind: StartKind,
+    setup_authority: Option<app_actions::setup_rights::Authority>,
+}
+
 impl StartTurn {
-    fn linked(self) -> bool {
-        matches!(self, Self::Linked | Self::Inbox)
+    const PERSON: Self = Self::of(StartKind::Person);
+    const LINKED: Self = Self::of(StartKind::Linked);
+    const INBOX: Self = Self::of(StartKind::Inbox);
+    const IDLE_RESULT: Self = Self::of(StartKind::IdleResult);
+
+    const fn of(kind: StartKind) -> Self {
+        Self {
+            kind,
+            setup_authority: None,
+        }
+    }
+
+    fn with_setup(mut self, setup_authority: Option<app_actions::setup_rights::Authority>) -> Self {
+        self.setup_authority = setup_authority;
+        self
+    }
+
+    fn linked(&self) -> bool {
+        matches!(self.kind, StartKind::Linked | StartKind::Inbox)
     }
 
     fn message(person: bool) -> Self {
-        if person { Self::Person } else { Self::Linked }
+        if person { Self::PERSON } else { Self::LINKED }
+    }
+
+    fn cause(&self) -> steered_notices::TurnCause<'_> {
+        steered_notices::TurnCause::Message(self.setup_authority.as_ref())
     }
 }
 
@@ -1529,6 +1557,7 @@ struct Inner {
     app_undos: Mutex<app_actions::Undos>,
     /// Agents' Confirm-tier app actions that wait for the person's answer ([`app_actions`]).
     app_requests: Mutex<app_actions::Requests>,
+    setup_provenance: Mutex<app_actions::setup_rights::Provenance>,
     /// Where hooks come from ([`hooks`]): set only by the app that owns the store.
     hooks: Mutex<Option<Arc<dyn hooks::Source>>>,
     /// Who hears of each thread's first agent action ([`first_action`]).
@@ -2408,6 +2437,7 @@ impl Workbench {
                 session_choices: Mutex::new(session_choice::Choices::default()),
                 app_undos: Mutex::default(),
                 app_requests: Mutex::default(),
+                setup_provenance: Mutex::default(),
                 hooks: Mutex::new(None),
                 first_action: Mutex::default(),
                 agy_auto: Mutex::default(),
@@ -2672,9 +2702,18 @@ impl Workbench {
     /// [`Workbench::append`] for writes that go together (`linked::inbox`): `write` runs in one store transaction and
     /// returns the events it appended, in any session's log. They are emitted only once the transaction commits.
     pub(crate) fn append_atomic<T>(&self, write: impl FnOnce(&Store) -> Result<(T, Vec<StoredEvent>)>) -> Result<T> {
+        self.append_atomic_with(write, |_| {})
+    }
+
+    fn append_atomic_with<T>(
+        &self,
+        write: impl FnOnce(&Store) -> Result<(T, Vec<StoredEvent>)>,
+        committed: impl FnOnce(&T),
+    ) -> Result<T> {
         let store = self.store();
         let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
         let (out, stored) = store.atomically(write)?;
+        committed(&out);
         for event in &stored {
             if let Some(live) = lives.get(&event.thread_id) {
                 live.partial
@@ -5127,6 +5166,7 @@ impl Workbench {
             typed_by_person,
             admitted_execution,
             inbox_ids,
+            setup_authority,
         } = context;
         let _update_activity = UpdateActivity::begin(self)?;
         let text = text.trim_end();
@@ -5308,10 +5348,16 @@ impl Workbench {
         start_timing::mark("checkpoint");
         // Boxed: `start` is a large future, and every caller up to a phone's request would carry it inline.
         let turn = if inbox_delivery.is_some() {
-            StartTurn::Inbox
+            StartTurn::INBOX
         } else {
             StartTurn::message(person)
         };
+        let setup_authority = if person {
+            batch.is_none().then(app_actions::setup_rights::direct_input).flatten()
+        } else {
+            setup_authority
+        };
+        let turn = turn.with_setup(setup_authority);
         let started = Box::pin(self.start(record, say, user.seq, turn, 0, admitted_execution)).await?;
         if let Some(admission) = &mut inbox_delivery {
             if !started {
@@ -5356,8 +5402,10 @@ impl Workbench {
                     if !state.linked_steer_current(seq) || self.message_refusal(thread_id).is_some() {
                         return false;
                     }
-                    if let Some(turn) = state.turns.front_mut() {
-                        turn.setup_authority = None;
+                    if let Say::LinkedSteer { setup_authority, .. } = say
+                        && let Some(turn) = state.turns.front_mut()
+                    {
+                        turn.restrict_setup(setup_authority.as_ref());
                     }
                 } else if !state.can_send_input() {
                     return false;
@@ -5502,23 +5550,15 @@ impl Workbench {
         user: bool,
         message: Option<(Say, i64)>,
         person: bool,
+        cause: steered_notices::TurnCause<'_>,
     ) -> Result<bool> {
         let (say, seq) = message.unzip();
-        self.begin_turn_if(
-            thread_id,
-            live,
-            user,
-            say,
-            seq,
-            person,
-            |_| true,
-            steered_notices::TurnCause::Ordinary,
-        )
+        self.begin_turn_if(thread_id, live, user, say, seq, person, |_| true, cause)
     }
 
     /// [`Workbench::begin_turn`] for a message that never waits behind another (a linked session's results): false,
     /// recording nothing, unless the run is idle (`LiveState::idle`), checked in the same hold that records the turn.
-    fn begin_idle_turn(&self, thread_id: &str, live: &Live, say: Say, seq: i64, turn: StartTurn) -> Result<bool> {
+    fn begin_idle_turn(&self, thread_id: &str, live: &Live, say: Say, seq: i64, turn: &StartTurn) -> Result<bool> {
         self.begin_turn_if(
             thread_id,
             live,
@@ -5527,7 +5567,7 @@ impl Workbench {
             Some(seq),
             false,
             |state| state.idle() && self.inbox_turn_admitted(thread_id, seq, turn),
-            steered_notices::TurnCause::Ordinary,
+            turn.cause(),
         )
     }
 
@@ -5551,7 +5591,9 @@ impl Workbench {
         use steered_notices::TurnCause;
         let turn_id = format!("turn_{}", short_id());
         let setup_authority = match cause {
-            TurnCause::DriverInput(authority) | TurnCause::DeferredInput(authority) => authority.cloned(),
+            TurnCause::DriverInput(authority) | TurnCause::DeferredInput(authority) | TurnCause::Message(authority) => {
+                authority.cloned()
+            }
             _ => (person && seq.is_some())
                 .then(app_actions::setup_rights::direct_input)
                 .flatten(),
@@ -6097,8 +6139,8 @@ impl Workbench {
         Ok(())
     }
 
-    fn inbox_turn_admitted(&self, thread_id: &str, seq: i64, turn: StartTurn) -> bool {
-        turn != StartTurn::Inbox
+    fn inbox_turn_admitted(&self, thread_id: &str, seq: i64, turn: &StartTurn) -> bool {
+        turn.kind != StartKind::Inbox
             || self
                 .inner
                 .inbox_admissions
@@ -6117,11 +6159,11 @@ impl Workbench {
         retry_unread: usize,
         admitted_execution: Option<&AdmittedExecution>,
     ) -> Result<bool> {
-        let person = turn == StartTurn::Person;
-        let idle_result = turn == StartTurn::IdleResult;
+        let person = turn.kind == StartKind::Person;
+        let idle_result = turn.kind == StartKind::IdleResult;
         self.check_saved_provider_record(&record)?;
         let thread_id = record.summary.id.clone();
-        if self.shutting_down() || !self.inbox_turn_admitted(&thread_id, seq, turn) {
+        if self.shutting_down() || !self.inbox_turn_admitted(&thread_id, seq, &turn) {
             return Err(linked::inbox::QUIT.into());
         }
         // A running agent takes the message as it is, even when its project was removed meanwhile (that stops no agent).
@@ -6134,9 +6176,16 @@ impl Workbench {
             // otherwise stays in the inbox (`linked::inbox`).
             let linked = turn.linked();
             let begun = if linked {
-                self.begin_idle_turn(&thread_id, &existing, first.clone(), seq, turn)
+                self.begin_idle_turn(&thread_id, &existing, first.clone(), seq, &turn)
             } else {
-                self.begin_turn(&thread_id, &existing, true, Some((first.clone(), seq)), person)
+                self.begin_turn(
+                    &thread_id,
+                    &existing,
+                    true,
+                    Some((first.clone(), seq)),
+                    person,
+                    turn.cause(),
+                )
             };
             if begun.map_err(|error| self.not_taken(&thread_id, seq, error))? {
                 return Ok(true);
@@ -6410,7 +6459,7 @@ impl Workbench {
                 busy_retries: 0,
                 account_dir: None,
                 browser: Default::default(),
-                resend: resume_recovery::Resend::keep(agent, resumed || fork.is_some(), sent, seq, turn),
+                resend: resume_recovery::Resend::keep(agent, resumed || fork.is_some(), sent, seq, turn.clone()),
                 transcript: None,
                 paused: false,
                 wake: None,
@@ -6426,7 +6475,7 @@ impl Workbench {
                 if self.inner.update_restart.load(std::sync::atomic::Ordering::SeqCst) {
                     return Err("Nexus is restarting for an update. Send your message after it opens.".into());
                 }
-                if self.shutting_down() || !self.inbox_turn_admitted(&thread_id, seq, turn) {
+                if self.shutting_down() || !self.inbox_turn_admitted(&thread_id, seq, &turn) {
                     return Err(linked::inbox::QUIT.into());
                 }
                 let existing = lives.get(&thread_id).cloned();
@@ -6452,9 +6501,16 @@ impl Workbench {
                 return Ok(false);
             }
             let begun = if turn.linked() {
-                self.begin_idle_turn(&thread_id, &existing, first.clone(), seq, turn)
+                self.begin_idle_turn(&thread_id, &existing, first.clone(), seq, &turn)
             } else {
-                self.begin_turn(&thread_id, &existing, true, Some((first.clone(), seq)), person)
+                self.begin_turn(
+                    &thread_id,
+                    &existing,
+                    true,
+                    Some((first.clone(), seq)),
+                    person,
+                    turn.cause(),
+                )
             };
             if begun.map_err(|error| self.not_taken(&thread_id, seq, error))? {
                 return Ok(true);
@@ -6567,7 +6623,7 @@ impl Workbench {
                 self.append(&thread_id, WbEvent::Notice { text })?;
             }
             // A stop that lands from here on cancels the launch (below), so this first turn is always recorded.
-            self.begin_turn(&thread_id, &live, idle_result, Some((first, seq)), person)
+            self.begin_turn(&thread_id, &live, idle_result, Some((first, seq)), person, turn.cause())
         })();
         match opened {
             Ok(true) => {}
@@ -7749,11 +7805,19 @@ impl Workbench {
                     if let (Some(_), Some(text)) = (busy_retry, &error) {
                         self.append_from(thread_id, live, WbEvent::Notice { text: text.clone() })?;
                     }
+                    let setup_authority = turn.setup_authority.filter(|_| {
+                        self.record(thread_id).is_ok_and(|record| {
+                            record.summary.parent_thread_id.is_some()
+                                && app_actions::setup_rights::mode(self, &record)
+                                    .is_some_and(|mode| mode != PermissionMode::Plan)
+                        })
+                    });
+                    let turn_id = turn.id;
                     let ended = self.append_from(
                         thread_id,
                         live,
                         WbEvent::TurnEnd {
-                            turn_id: turn.id,
+                            turn_id: turn_id.clone(),
                             status,
                             cost_usd: Some(turn_cost),
                             duration_ms: turn.started.elapsed().as_millis() as u64,
@@ -7761,6 +7825,16 @@ impl Workbench {
                             cursor,
                         },
                     )?;
+                    if let Some(authority) = setup_authority {
+                        self.setup_provenance().remember(
+                            app_actions::setup_rights::Evidence::Turn {
+                                session: thread_id.into(),
+                                seq: ended.seq,
+                                turn: turn_id,
+                            },
+                            authority,
+                        );
+                    }
                     self.checkpoint_after(thread_id, ended.seq, written);
                     if let Some(wait) = busy_retry {
                         self.retry_busy_turn(thread_id, ended.seq, wait);
