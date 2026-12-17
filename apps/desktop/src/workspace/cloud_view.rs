@@ -1,13 +1,12 @@
 //! Cloud sessions on the Code screen, as the Nexus app's `new-session.tsx`, `cloud-ui.tsx`, `cloud-repos.tsx` and
 //! `archive.ts` draw them: Cloud in the new session's "where it runs" menu, the card that stands in for the composer
 //! until the setup is done, the repository picker, the session's machine coming up (one line above the composer with
-//! its step or the queue's line, Try again and End), waking a sleeping one when the person types or sends in its
-//! session (never when it only opens: people often open a session just to read it), the messages
-//! typed while it starts, and the end of a cloud session, which deletes its machine after asking when it holds
+//! its step or the queue's line, Try again and End), waking a sleeping one for a message (its row and Wake are
+//! `cloud_asleep.rs`'s), the messages typed while it starts, and the end of a cloud session, which deletes its machine after asking when it holds
 //! commits that are on no remote. The lifecycle itself is `crate::cloud`'s.
 
 use crate::workspace::overlay::{Overlay, OverlaySlot};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use futures::channel::oneshot;
 use gpui_kit::assets::IconName as Lucide;
@@ -31,8 +30,8 @@ use crate::cloud::words::{self, Check, End, StartLine};
 use crate::cloud::{CloudAccount, CloudRepo, CloudStart};
 use crate::code_run::{CodeEvent, NewSession};
 use crate::machines::{CloudView, HistoryRead, NOT_HERE};
-use crate::pages::PageId;
 use crate::pages::ui;
+use crate::pages::{CloudRevision, PageId};
 use crate::palette::Palette;
 use crate::ui::format::elapsed_clock;
 
@@ -56,6 +55,8 @@ fn use_machine_actions(state: crate::cloud::CloudState, start_failed: bool) -> b
     !start_failed || state != crate::cloud::CloudState::Gone
 }
 
+pub(super) type GithubRead = Option<Result<std::rc::Rc<nexus_cloud::desktop::RepositoryList>, SharedString>>;
+
 /// The cloud parts of the Code screen.
 pub(super) struct CloudUi {
     /// Cloud is picked in the new session's "where it runs" menu.
@@ -69,7 +70,9 @@ pub(super) struct CloudUi {
     pub project: Option<super::cloud_default::InProject>,
     /// The person picked where this new session runs: the project's default no longer moves it.
     pub run_picked: bool,
-    pub(super) repos: Option<Result<Vec<CloudRepo>, SharedString>>,
+    pub(super) repos: GithubRead,
+    pub(super) account_revision: CloudRevision,
+    repos_revision: CloudRevision,
     search: Entity<InputState>,
     pub query: String,
     /// The project menu's lit row, for Up, Down and Enter from its search (`project_picks`).
@@ -99,9 +102,8 @@ pub(super) struct CloudUi {
     kept: Option<KeptStart>,
     /// The last refusal shown after returning the draft to this computer.
     refusal_note: Option<RefusalNote>,
-    /// The sleeping machines that typing in their session's composer woke: each wakes once per sleep, and leaves this
-    /// once it is seen awake (`settle_wakes`).
-    woken: HashSet<String>,
+    /// The open session whose machine was seen asleep: its tabs read it again once it answers (`cloud_asleep.rs`).
+    pub slept: Option<String>,
     /// The cloud sessions a message went to, by the id it was sent with: each shows as working until its own state
     /// follows the message (`settle_sent`), or the message comes back or its machine fails (`settle_wakes`).
     sending: HashMap<String, Sent>,
@@ -182,8 +184,13 @@ impl CloudUi {
         self.sending.remove(session);
     }
 
-    /// The repository picked, the list read and the sessions starting belong to one account: forget them.
-    pub fn reset_repos(&mut self) {
+    /// Forget the old owner's setup, repository choices and starts. Invalidate outstanding reads, even on re-entry.
+    fn reset_repos(&mut self) {
+        self.account_revision = CloudRevision::next();
+        self.repos_revision = CloudRevision::next();
+        self.account = None;
+        self.missing = None;
+        self.project = None;
         self.repo = None;
         self.repos = None;
         self.refusal_note = None;
@@ -212,6 +219,8 @@ impl CloudUi {
             project: None,
             run_picked: false,
             repos: None,
+            account_revision: CloudRevision::next(),
+            repos_revision: CloudRevision::next(),
             search,
             query: String::new(),
             cursor: 0,
@@ -227,7 +236,7 @@ impl CloudUi {
             starts: CloudStarts::default(),
             kept: None,
             refusal_note: None,
-            woken: HashSet::new(),
+            slept: None,
             sending: HashMap::new(),
             outgoing: Default::default(),
             codex_pages: Default::default(),
@@ -258,10 +267,28 @@ pub(super) fn on_runtime<T: Send + 'static>(
     .detach();
 }
 
-/// Whether an account that arrives is not the one the cloud pick and repository list were read for: another
-/// organization, or the first account after a sign-out or a Gateway switch (`clear_session` leaves none before it).
-pub(super) fn new_owner(before: Option<&str>, org: &str) -> bool {
-    before != Some(org)
+/// A different person can use the same organization.
+pub(super) fn new_owner(before: Option<&crate::gateway::Account>, next: &crate::gateway::Account) -> bool {
+    before.is_none_or(|old| old.org != next.org || old.person_id != next.person_id || old.user_id != next.user_id)
+}
+
+pub(super) struct CloudRead {
+    owner: crate::gateway::identity::Identity,
+    revision: CloudRevision,
+}
+
+impl CloudRead {
+    fn start(owner: crate::gateway::identity::Identity, revision: &mut CloudRevision) -> Self {
+        *revision = CloudRevision::next();
+        Self {
+            owner,
+            revision: *revision,
+        }
+    }
+
+    fn current(&self, workspace: &Workspace, revision: CloudRevision, cx: &App) -> bool {
+        self.revision == revision && workspace.cloud_identity(cx).as_ref() == Some(&self.owner)
+    }
 }
 
 fn now_ms() -> i64 {
@@ -324,17 +351,29 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn cloud_identity(&self, cx: &App) -> Option<crate::gateway::identity::Identity> {
+        self.current_identity(self.org_scope.account(cx)?)
+    }
+
+    pub(super) fn begin_setup_read(&mut self, cx: &App) -> Option<CloudRead> {
+        Some(CloudRead::start(
+            self.cloud_identity(cx)?,
+            &mut self.cloud_ui.account_revision,
+        ))
+    }
+
     /// Read the cloud setup again (`cloud_account`): availability, and the Claude and GitHub sign-ins.
     pub(super) fn load_cloud_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(cloud) = crate::cloud::get() else {
             self.cloud_ui.account = Some(Err(NOT_HERE.into()));
             return;
         };
+        let Some(read) = self.begin_setup_read(cx) else { return };
         on_runtime(
             window,
             cx,
             async move { cloud.account().await },
-            |this, account, window, cx| this.cloud_account_read(Ok(account), window, cx),
+            move |this, account, window, cx| this.finish_setup_read(read, Ok(account), window, cx),
         );
     }
 
@@ -343,6 +382,7 @@ impl Workspace {
         let Some(cloud) = crate::cloud::get() else {
             return;
         };
+        let Some(read) = self.begin_setup_read(cx) else { return };
         self.cloud_ui.account = None;
         on_runtime(
             window,
@@ -351,11 +391,23 @@ impl Workspace {
                 let synced = cloud.sync().await;
                 (synced, cloud.account().await)
             },
-            |this, (synced, account), window, cx| {
-                this.cloud_account_read(setup_line::read_again(synced, account), window, cx)
+            move |this, (synced, account), window, cx| {
+                this.finish_setup_read(read, setup_line::read_again(synced, account), window, cx)
             },
         );
         cx.notify();
+    }
+
+    pub(super) fn finish_setup_read(
+        &mut self,
+        read: CloudRead,
+        account: Result<CloudAccount, SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if read.current(self, self.cloud_ui.account_revision, cx) {
+            self.cloud_account_read(account, window, cx);
+        }
     }
 
     /// The cloud setup arrived. Once cloud machines are available again, a cloud start that waited for them goes on
@@ -377,7 +429,18 @@ impl Workspace {
         self.follow_cloud_default(window, cx);
         if available && (was_blocked || crate::setup::state::waiting(&key, cx)) {
             // After this update: what resumes may update the workspace.
-            window.defer(cx, move |window, cx| crate::setup::done(&key, window, cx));
+            let workspace = cx.weak_entity();
+            let revision = self.cloud_ui.account_revision;
+            let owner = self.cloud_identity(cx);
+            window.defer(cx, move |window, cx| {
+                if let Some(workspace) = workspace.upgrade()
+                    && workspace.read(cx).cloud_ui.account_revision == revision
+                    && owner.is_some()
+                    && workspace.read(cx).cloud_identity(cx) == owner
+                {
+                    crate::setup::done(&key, window, cx);
+                }
+            });
         }
     }
 
@@ -385,28 +448,56 @@ impl Workspace {
         let Some(cloud) = crate::cloud::get() else {
             return;
         };
-        self.cloud_ui.repos = None;
-        // An answer for the organization before a switch is dropped: the list is the new organization's.
-        let org = self.org_scope.account(cx).map(|account| account.org.clone());
+        let Some(read) = self.begin_repo_read(cx) else { return };
         on_runtime(
             window,
             cx,
-            async move { cloud.repos(None).await },
-            move |this, repos, _, cx| {
-                if this.org_scope.account(cx).map(|account| account.org.clone()) == org {
-                    this.cloud_ui.repos = Some(repos.map_err(SharedString::from));
-                }
-            },
+            async move { cloud.repository_list(None).await },
+            move |this, repos, _, cx| this.finish_repo_read(read, repos, cx),
         );
+    }
+
+    pub(super) fn begin_repo_read(&mut self, cx: &mut Context<Self>) -> Option<CloudRead> {
+        let read = CloudRead::start(self.cloud_identity(cx)?, &mut self.cloud_ui.repos_revision);
+        self.show_github_repos(None, cx);
+        Some(read)
+    }
+
+    pub(super) fn finish_repo_read(
+        &mut self,
+        read: CloudRead,
+        repos: Result<nexus_cloud::desktop::RepositoryList, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if read.current(self, self.cloud_ui.repos_revision, cx) {
+            self.show_github_repos(Some(repos.map(std::rc::Rc::new).map_err(SharedString::from)), cx);
+        }
+    }
+
+    /// Both pickers use one result. Opening a replacement dialog during a read starts a newer read.
+    fn show_github_repos(&mut self, repos: GithubRead, cx: &mut Context<Self>) {
+        if let Some((dialog, _)) = &self.groups.new_project {
+            dialog.update(cx, |dialog, cx| {
+                dialog.seen = repos.clone();
+                cx.notify();
+            });
+        }
+        self.cloud_ui.repos = repos;
+    }
+
+    pub(super) fn forget_owner_cloud(&mut self, cx: &mut Context<Self>) {
+        self.groups.new_project = None;
+        self.cloud_ui.reset_repos();
+        crate::setup::state::forget(&setup_line::KEY.into(), cx);
     }
 
     /// Another organization: its repositories are not the last one's, and a repository picked there cannot start a
     /// session here. The list is read again when the menu is in use.
-    pub(super) fn reset_cloud_repos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.cloud_ui.reset_repos();
-        if self.cloud_ui.on {
+    pub(super) fn reload_owner_cloud(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cloud_ui.on || self.overlay.launch_menu() == Some(LaunchMenu::Project) {
             self.load_cloud_repos(window, cx);
-            // A sign-in or another organization: whether cloud machines are available is the new account's.
+        }
+        if self.cloud_ui.on {
             self.load_cloud_account(window, cx);
         }
     }
@@ -573,7 +664,7 @@ impl Workspace {
         let query = self.repo_query();
         match self.cloud_ui.repos.as_ref()? {
             Err(error) => Some(Err(error.clone())),
-            Ok(repos) => Some(Ok(words::pick_repos(repos, query))),
+            Ok(list) => Some(Ok(words::pick_repos(&list.repos, query))),
         }
     }
 
@@ -583,7 +674,7 @@ impl Workspace {
         crate::cloud::get()?;
         match self.cloud_ui.repos.as_ref()? {
             Err(error) => Some(Err(error.clone())),
-            Ok(repos) => Some(Ok(words::pick_repos(repos, ""))),
+            Ok(list) => Some(Ok(words::pick_repos(&list.repos, ""))),
         }
     }
 
@@ -1118,24 +1209,6 @@ impl Workspace {
         }
     }
 
-    /// The person typed in the open session's composer: a sleeping cloud machine starts waking now, so it is (nearly)
-    /// up by the time they send. Once per sleep; opening the session alone never wakes it.
-    pub(super) fn wake_on_typing(&mut self, typed: bool, cx: &mut App) {
-        let View::Code(view) = &self.view else {
-            return;
-        };
-        let Some(machine) = self.cloud_machine_of_session(&view.id) else {
-            return;
-        };
-        let (id, asleep) = (machine.id.clone(), words::is_asleep(&machine.info));
-        if take_wake(&mut self.cloud_ui.woken, &id, asleep, typed)
-            && let Some(cloud) = crate::cloud::get()
-            && let Err(error) = cloud.wake(&id)
-        {
-            self.composer.pass_note(error, cx);
-        }
-    }
-
     /// A message goes to session `session`: when its machine sleeps, the send wakes it and waits for it
     /// (`Cloud::call`). The session shows as working from now on, with no question asked.
     pub(super) fn sending_to_cloud(&mut self, session: &str) {
@@ -1147,12 +1220,8 @@ impl Workspace {
         else {
             return;
         };
-        let id = machine.id.clone();
-        if words::is_asleep(&machine.info) {
-            self.cloud_ui.woken.insert(id.clone());
-        }
         let sent = Sent {
-            machine: id,
+            machine: machine.id.clone(),
             taken: false,
         };
         self.cloud_ui.sending.insert(session.to_string(), sent);
@@ -1241,14 +1310,10 @@ impl Workspace {
         self.cloud_ui.sending.contains_key(session)
     }
 
-    /// The machines changed: a machine seen awake wakes again on the next typing once it sleeps again, and a message
-    /// sent to one stops showing as working when the machine failed or is gone.
+    /// The machines changed: a message sent to one stops showing as working when the machine failed or is gone.
     pub(super) fn settle_wakes(&mut self) {
         let machines = &self.cloud_machines;
         let find = |id: &String| machines.iter().find(|machine| machine.id == *id);
-        self.cloud_ui
-            .woken
-            .retain(|id| find(id).is_some_and(|machine| words::is_asleep(&machine.info)));
         self.cloud_ui
             .sending
             .retain(|_, sent| find(&sent.machine).is_some_and(delivering));
@@ -1602,12 +1667,6 @@ pub(super) fn set_cloud_for_test(runs: bool) {
     CLOUD_FOR_TEST.with(|here| here.set(Some(runs)));
 }
 
-/// Whether typing in a session on `machine` sends a wake: only something typed, only while the machine sleeps, and
-/// once until it is seen awake again (`settle_wakes` takes it out of `woken`).
-fn take_wake(woken: &mut HashSet<String>, machine: &str, asleep: bool, typed: bool) -> bool {
-    asleep && typed && woken.insert(machine.to_string())
-}
-
 /// Whether a message sent to `machine` can still arrive: not once its wake failed or the machine is gone.
 fn delivering(machine: &CloudView) -> bool {
     let failed = machine
@@ -1627,9 +1686,7 @@ pub(super) mod start_failure_tests;
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
-    use super::{delivering, keep_start, new_owner, take_wake};
+    use super::{delivering, keep_start, new_owner};
     use crate::cloud::CloudStart;
     use crate::cloud::waiting::{Message, Push, Waiting};
     use crate::code_run::NewSession;
@@ -1772,12 +1829,12 @@ mod tests {
 
     #[test]
     fn a_new_organization_or_a_first_account_is_a_new_owner() {
-        assert!(new_owner(Some("a"), "b"), "organization switch");
-        assert!(
-            new_owner(None, "a"),
-            "first account after a sign-out or a Gateway switch"
-        );
-        assert!(!new_owner(Some("a"), "a"), "the same organization again keeps the pick");
+        use crate::workspace::gateway_chat::tests::account;
+        let ada = account("a", "ada");
+        assert!(new_owner(Some(&ada), &account("b", "ada")), "organization switch");
+        assert!(new_owner(Some(&ada), &account("a", "bob")), "person switch");
+        assert!(new_owner(None, &ada), "first account after sign-out");
+        assert!(!new_owner(Some(&ada), &ada), "the same account keeps the pick");
     }
 
     /// A pick belongs to one account: a sign-out or a Gateway switch (`clear_session`) takes it with the account.
@@ -1818,34 +1875,6 @@ mod tests {
             assert!(workspace.cloud_ui.repo.is_none());
         });
         cx.run_until_parked();
-    }
-
-    #[test]
-    fn opening_a_sleeping_session_does_not_wake_it() {
-        let mut woken = HashSet::new();
-        // Opened and read, nothing typed.
-        assert!(!take_wake(&mut woken, "m", true, false));
-        assert!(woken.is_empty());
-    }
-
-    #[test]
-    fn typing_wakes_a_sleeping_machine_once_per_sleep() {
-        let mut woken = HashSet::new();
-        assert!(take_wake(&mut woken, "m", true, true));
-        // More keys while the machines still read it as asleep: no second wake.
-        assert!(!take_wake(&mut woken, "m", true, true));
-        // Another sleeping session's machine wakes on its own first key.
-        assert!(take_wake(&mut woken, "n", true, true));
-        // Seen awake (`settle_wakes`), then asleep again: the next typing wakes it again.
-        woken.remove("m");
-        assert!(take_wake(&mut woken, "m", true, true));
-    }
-
-    #[test]
-    fn an_awake_machine_is_not_woken_by_typing() {
-        let mut woken = HashSet::new();
-        assert!(!take_wake(&mut woken, "m", false, true));
-        assert!(woken.is_empty());
     }
 
     #[test]
