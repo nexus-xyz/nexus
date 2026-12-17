@@ -289,9 +289,9 @@ fn restart_calls_release_the_registry_when_live_state_is_held() {
     );
     assert!(!reserved_while_contended);
     let retry = "A session is changing. Wait a moment, then try restarting again.";
-    assert_eq!(idle.unwrap_err(), retry);
-    assert_eq!(preview.unwrap_err(), retry);
-    assert_eq!(confirmed.unwrap_err(), retry);
+    assert_eq!(idle.expect_err("idle reservation refuses contention"), retry);
+    assert_eq!(preview.expect_err("preview refuses contention"), retry);
+    assert_eq!(confirmed.expect_err("confirmed reservation refuses contention"), retry);
 
     let sessions = wb.update_restart_sessions().expect("preview after contention");
     assert_eq!(sessions.len(), 1);
