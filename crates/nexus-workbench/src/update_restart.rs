@@ -125,7 +125,8 @@ impl Workbench {
         if record.summary.archived {
             return Err("This session is archived. Open it to continue.".into());
         }
-        if self.is_live(&session.id) {
+        // The start is resuming this cut turn by itself and has not logged its notice yet: not a second Continue.
+        if self.is_live(&session.id) || self.resuming_cut_turn(&session.id) {
             return Ok(());
         }
         let ends = self.reader().last_turn_ends(&session.id)?;

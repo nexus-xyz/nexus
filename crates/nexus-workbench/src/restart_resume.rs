@@ -116,7 +116,29 @@ fn resumes_left(events: &[StoredEvent], now: i64) -> bool {
     resumes < MAX_RESUMES && last_resume.is_none_or(|at| now - at >= ms(RESUME_COOLDOWN))
 }
 
+/// Clears a session's mark in [`Workbench::resuming_cut_turn`] when its resume task ends, however it ends.
+struct CutResume {
+    workbench: Workbench,
+    id: String,
+}
+
+impl Drop for CutResume {
+    fn drop(&mut self) {
+        self.workbench.cut_resumes().remove(&self.id);
+    }
+}
+
 impl Workbench {
+    fn cut_resumes(&self) -> std::sync::MutexGuard<'_, std::collections::HashSet<String>> {
+        self.inner.cut_resumes.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Whether the start is resuming this session's cut turn right now ([`Self::resume_cut_turns`]): its notice and
+    /// Continue may not be logged yet.
+    pub(crate) fn resuming_cut_turn(&self, id: &str) -> bool {
+        self.cut_resumes().contains(id)
+    }
+
     /// At startup, once sessions are recovered: resumes each top-level session whose turn a restart cut, when
     /// [`should_resume`] says so. Only with [`Config::resume_cut_turns`](crate::Config) on.
     pub(crate) fn resume_cut_turns(&self) {
@@ -151,8 +173,15 @@ impl Workbench {
             if !should_resume(&events, crate::linked::Halt::of(&record).is_some(), now) {
                 continue;
             }
+            // Marked before the task runs: the notice that tells the app's continuation the turn resumed is logged
+            // inside it, so until then the mark says so (`resume_after_update`).
+            self.cut_resumes().insert(id.clone());
             let this = self.clone();
             runtime.spawn(async move {
+                let _mark = CutResume {
+                    workbench: this.clone(),
+                    id: id.clone(),
+                };
                 // The person's Stop can land after `should_resume` read the halt and before the agent registers: a
                 // root's start does not check a halt, and `interrupt` finds no turn to stop. Look again before the
                 // notice and the send, and after the send. A skipped resume leaves no notice.
