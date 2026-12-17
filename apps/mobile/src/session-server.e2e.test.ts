@@ -48,9 +48,12 @@ type Fetched = { method: string; path: string; status: number; at: number };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Waits until `check` gives a value, or `ms` pass: then the last value, which may be undefined. */
+/** The longest wait an op may ask for: the Rust test's waits are all shorter. */
+const MAX_WAIT_MS = 5 * 60_000;
+
+/** Waits until `check` gives a value, or `ms` pass (at most {@link MAX_WAIT_MS}): then `undefined`. */
 async function until<T>(ms: number, check: () => T | undefined | false): Promise<T | undefined> {
-  const end = Date.now() + ms;
+  const end = Date.now() + Math.min(Number.isFinite(ms) && ms > 0 ? ms : 0, MAX_WAIT_MS);
   for (;;) {
     const value = check();
     if (value) return value;
@@ -87,6 +90,34 @@ async function driver() {
     let saved: unknown;
     return { load: async () => saved as never, save: async (value: unknown) => { saved = value; }, remove: async () => { saved = undefined; } };
   };
+  /** What the new-session screen asked the computer and what came back, for a finding's detail. */
+  const requests: Json[] = [];
+  const traced = <L extends { request: (computerId: string, request: object, options?: object) => Promise<unknown>; carried?: (computerId: string) => boolean }>(inner: L): L =>
+    new Proxy(inner, {
+      get(target, name, receiver) {
+        if (name !== "request") {
+          const value = Reflect.get(target, name, receiver) as unknown;
+          return typeof value === "function" ? value.bind(target) : value;
+        }
+        return async (computerId: string, request: object, options?: object) => {
+          const entry: Json = { kind: (request as Json).kind ?? null, carried: target.carried?.(computerId) ?? null };
+          requests.push(entry);
+          try {
+            entry.reply = (await target.request(computerId, request, options)) as Json;
+            return entry.reply;
+          } catch (error) {
+            entry.error = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+            throw error;
+          }
+        };
+      },
+    });
+  /** Each traced request with the reply's top-level fields, which is enough to see why the screen rejected it. */
+  const traces = () =>
+    requests.map(({ reply, ...entry }) => ({
+      ...entry,
+      reply: reply && typeof reply === "object" ? Object.fromEntries(Object.entries(reply).map(([key, value]) => [key, typeof value === "object" ? (Array.isArray(value) ? `[${value.length}]` : "{…}") : value])) : (reply ?? null),
+    }));
   const session = async (computerId: string) => {
     let held = sessions.get(computerId);
     if (!held) {
@@ -98,7 +129,7 @@ async function driver() {
         computerId,
         sender: { deviceId: id.deviceId, holder: id.holder },
         journal: journal(),
-        links: links(),
+        links: traced(links()),
       });
       sessions.set(computerId, held);
       held.setActive(true);
@@ -183,7 +214,7 @@ async function driver() {
     async describe(input) {
       const held = await session(String(input.computerId));
       await until(Number(input.timeoutMs ?? 15_000), () => held.snapshot().projects.length > 0 || !!held.snapshot().error);
-      return view(held.snapshot());
+      return { ...view(held.snapshot()), requests: traces() };
     },
     /** Starts a session from the new-session screen; waits until its history opens, or `timeoutMs`. */
     async start(input) {
@@ -200,7 +231,7 @@ async function driver() {
       }
       await until(timeout, () => held.snapshot().created?.ready || held.snapshot().created?.stalled || !!held.snapshot().error);
       const sealedReads = fetched.filter((entry) => entry.at >= since && entry.method === "GET" && entry.path.startsWith("/v1/threads/"));
-      return { ...view(held.snapshot()), sealedReads, ms: Date.now() - since };
+      return { ...view(held.snapshot()), sealedReads, ms: Date.now() - since, requests: traces() };
     },
     /** Follows a session's events over the socket, as the session screen does; `as` names a second watch of it. */
     async watch(input) {
@@ -265,13 +296,16 @@ async function driver() {
             finish();
             return;
           }
-          const run = ops[op];
-          if (!run) throw new Error(`no op ${op}`);
+          const run = Object.hasOwn(ops, op) ? ops[op] : undefined;
+          if (!run) throw new Error("unknown op");
           response.setHeader("content-type", "application/json");
           response.end(JSON.stringify((await run(input)) ?? {}));
         } catch (error) {
+          // The stack goes to the test's own output; the caller gets the message only.
+          console.error("phone op failed", error);
           response.statusCode = 500;
-          response.end(JSON.stringify({ error: error instanceof Error ? `${error.message}\n${error.stack}` : String(error) }));
+          response.setHeader("content-type", "application/json");
+          response.end(JSON.stringify({ error: error instanceof Error ? error.message : "op failed" }));
         }
       })();
     });
