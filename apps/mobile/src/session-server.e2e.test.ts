@@ -66,7 +66,7 @@ async function driver() {
   const { phoneIdentity } = await import("./server-identity");
   const { consentHeaders, withdrawConsent } = await import("./server-consent");
   const { remoteControlConsent } = await import("./remote-control-consent-store");
-  const { turnOff } = await import("./remote-control-consent");
+  const { consentAccount, turnOff } = await import("./remote-control-consent");
   const { computerSession } = await import("./computer-session");
 
   const fetched: Fetched[] = [];
@@ -74,6 +74,7 @@ async function driver() {
   let gateway = "";
   let identity: Awaited<ReturnType<typeof phoneIdentity>> | undefined;
   const watched = new Map<string, Json[]>();
+  const watchErrors = new Map<string, string[]>();
   const sessions = new Map<string, Awaited<ReturnType<typeof computerSession>>>();
 
   const need = () => {
@@ -123,6 +124,9 @@ async function driver() {
         return answer;
       };
       core = createCoreClient({ baseUrl: gateway, apiKey: String(input.apiKey), fetch: recording, client: "nexus-mobile-e2e" });
+      // Sign-in names the account Remote control's consent is kept by, as `auth.tsx` does.
+      const me = await core.me();
+      remoteControlConsent.setAccount(consentAccount({ gateway, tenant: me.tenant.id, user: me.user?.id }));
       return {};
     },
     /** The phone's device, registered as the app registers it. */
@@ -198,16 +202,20 @@ async function driver() {
       if (!watched.has(key)) {
         const events: Json[] = [];
         watched.set(key, events);
-        server().connection.watch(String(input.computerId), key, -1, { events: (page) => { events.push(...(page as Json[])); } });
+        server().connection.watch(String(input.computerId), key, -1, {
+          events: (page) => { events.push(...(page as Json[])); },
+          error: (code) => { watchErrors.set(key, [...(watchErrors.get(key) ?? []), code]); },
+        });
       }
       return {};
     },
-    /** The watched events, once one matches `field` = `value` (any event without them). */
+    /** The watched events, once one matches `field` = `value` (any event without them), and the watch's errors. */
     async events(input) {
-      const events = watched.get(String(input.sessionId)) ?? [];
+      const key = String(input.sessionId);
+      const events = watched.get(key) ?? [];
       const field = input.field as string | undefined;
       await until(Number(input.timeoutMs ?? 10_000), () => events.some((event) => !field || JSON.stringify(event[field]) === JSON.stringify(input.value)));
-      return { events };
+      return { events, errors: watchErrors.get(key) ?? [] };
     },
     /** A command through the links, as the composer and the approval card send it. */
     async command(input) {

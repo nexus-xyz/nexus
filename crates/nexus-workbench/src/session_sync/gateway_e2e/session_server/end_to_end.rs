@@ -27,7 +27,8 @@ pub(super) async fn switch(w: &mut World) {
         .phone
         .op(
             "waitState",
-            json!({"kind": "unavailable", "reason": "end_to_end_org", "timeoutMs": 10_000}),
+            // Past Gateway's 20 s ping recheck, so this case reads the close whenever it comes (C4 checks when).
+            json!({"kind": "unavailable", "reason": "end_to_end_org", "timeoutMs": 30_000}),
         )
         .await;
     w.found.check(
@@ -82,7 +83,12 @@ pub(super) async fn switch(w: &mut World) {
     w.found.check(
         readable,
         "C4: after the switch goes off, sessions upload again and read on the other copy",
-        w.desktop().serve_state(),
+        format!(
+            "{}; hello is {:?}; the list answers {:?}",
+            w.desktop().serve_state(),
+            w.desktop().sync_id(&w.hello),
+            outcome(&w.as_desktop("live").get("/v1/computers/sessions").await)
+        ),
     );
     let keys_after = w.setup.probe(&w.schema, &w.tenant).keys;
     w.found.check(

@@ -6,7 +6,7 @@ use serde_json::json;
 
 use super::harness::within;
 use super::requests::command;
-use super::world::{World, last_seq, prompts};
+use super::world::{World, last_seq, prompts, turns};
 
 /// A command waits in Gateway's queue while the computer is offline and runs once when it is back; a request ends
 /// when it expires in the queue.
@@ -48,11 +48,47 @@ pub(super) async fn computer_away(w: &World) {
     );
 }
 
-/// A session the desktop deletes leaves Gateway's list, the phone's list and Gateway's store.
-pub(super) async fn deleted_session(w: &World) {
+/// A session the desktop starts reaches the phone while its first turn runs: the phone watches it at once, so its
+/// events may come before its row. Then the desktop deletes it, and it leaves Gateway's list, the phone's list and
+/// Gateway's store.
+pub(super) async fn new_then_deleted_session(w: &World) {
     let desktop = w.desktop();
-    let doomed = desktop.session("Doomed", &w.project).await;
-    let doomed_id = desktop.sync_id(&doomed).expect("synced");
+    // `slow`: the stand-in agent works for 30 s, so the phone watches while the events come.
+    let doomed = desktop.start("Doomed slow", &w.project).await;
+    let doomed_id = within(15, || async { desktop.sync_id(&doomed) })
+        .await
+        .expect("a sync id");
+    let shown = w
+        .phone
+        .op("listed", json!({"sessionId": doomed_id, "timeoutMs": 15_000}))
+        .await;
+    w.found.check(
+        shown["ok"] == true,
+        "new session: its row reaches the phone's list while its first turn runs",
+        "",
+    );
+    // The person opens it from the list, as the app does; the turn's events and its row's changes keep coming.
+    w.phone
+        .op("watch", json!({"computerId": w.computer, "sessionId": doomed_id}))
+        .await;
+    let seen = w
+        .phone
+        .op(
+            "events",
+            json!({"sessionId": doomed_id, "field": "text", "value": "Doomed slow", "timeoutMs": 15_000}),
+        )
+        .await;
+    w.found.check(
+        seen["events"].to_string().contains("Doomed slow"),
+        "new session: the phone watching it mid-turn gets its events",
+        &seen,
+    );
+    let ended = within(45, || async {
+        let events = desktop.wb.events(&doomed, 0).ok()?;
+        (turns(&events) == 1).then_some(())
+    })
+    .await;
+    assert!(ended.is_some(), "the slow turn ended");
     let uploaded = within(30, || async {
         last_seq(&w.listed().await?, &doomed_id).filter(|last| *last >= 0)
     })

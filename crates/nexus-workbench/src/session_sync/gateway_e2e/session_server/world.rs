@@ -74,6 +74,13 @@ impl Desktop {
 
     /// A local session whose first turn ended.
     pub(super) async fn session(&self, text: &str, project: &str) -> String {
+        let id = self.start(text, project).await;
+        control_wait(&self.wb, &id, |events| turns(events) == 1).await;
+        id
+    }
+
+    /// A local session whose first turn starts now.
+    pub(super) async fn start(&self, text: &str, project: &str) -> String {
         let thread = self
             .wb
             .create_thread(crate::NewThread {
@@ -93,7 +100,6 @@ impl Desktop {
             })
             .await
             .expect("a local session");
-        control_wait(&self.wb, &thread.id, |events| turns(events) == 1).await;
         thread.id
     }
 

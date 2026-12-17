@@ -43,7 +43,7 @@ async fn session_server_contract_holds_from_the_phone_to_the_desktop() {
     requests::new_session(&w).await;
     requests::commands(&w).await;
     offline::computer_away(&w).await;
-    offline::deleted_session(&w).await;
+    offline::new_then_deleted_session(&w).await;
     end_to_end::switch(&mut w).await;
     end_to_end::withdrawal(&w).await;
     w.close().await;
