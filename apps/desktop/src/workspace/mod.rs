@@ -38,6 +38,7 @@ mod claude_trust;
 mod clone_form;
 mod clones;
 mod cloud_accounts;
+mod cloud_asleep;
 mod cloud_codex;
 mod cloud_default;
 #[cfg(test)]
@@ -301,6 +302,7 @@ mod browser_origin_tests;
 mod first_connection;
 mod handoff_card;
 mod pull_rollup;
+mod run_place;
 mod runs;
 mod search;
 mod secret_card;
@@ -2325,6 +2327,7 @@ impl Workspace {
         self.sidebar.edit(cx, |_, cx| cx.notify());
         self.cloud_machines = machines.cloud();
         self.settle_wakes();
+        cloud_asleep::follow(self, cx);
         // A machine on its way out was read: its row may go by another id now (`cloud_ending.rs`).
         cloud_ending::Ending::follow(self, cx);
         self.cloud_panel_follow(cx);
