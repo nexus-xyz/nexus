@@ -93,27 +93,30 @@ async fn serves(w: &World) {
     );
 
     let sync_id = &w.hello_sync;
-    let mut moved = None;
-    for _ in 0..900 {
-        let head = w.direct.get(&format!("/v1/threads/{sync_id}")).await;
-        if matches!(outcome(&head).0, 404 | 410) {
-            moved = Some(w.listed().await.and_then(|sessions| last_seq(&sessions, sync_id)));
+    let held = within(90, || async {
+        let sessions = w.listed().await?;
+        last_seq(&sessions, sync_id).filter(|held| *held >= w.sealed_last)
+    })
+    .await;
+    w.found.check(
+        held.is_some(),
+        "serve: Gateway holds every event of a session sealed before",
+        format!("not all of {} after 90 s", w.sealed_last),
+    );
+    // Sealed sync goes on beside the session server: phones that read only sealed copies still see every session.
+    let mut sealed = (0, String::new());
+    for _ in 0..10 {
+        sealed = outcome(&w.direct.get(&format!("/v1/threads/{sync_id}")).await);
+        if sealed.0 != 200 {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
     w.found.check(
-        moved.is_some(),
-        "migration: the sealed copy goes once served",
-        "it stayed for 90 s",
+        sealed.0 == 200,
+        "migration: the sealed copy stays once served",
+        format!("{sealed:?} within 10 s of Gateway holding it"),
     );
-    if let Some(held) = moved {
-        w.found.check(
-            held.is_some_and(|held| held >= w.sealed_last),
-            "migration: the sealed copy goes only after Gateway holds all of it",
-            format!("Gateway held {held:?} of {}", w.sealed_last),
-        );
-    }
     let events = w.events(sync_id).await;
     w.found.check(
         events
@@ -121,6 +124,30 @@ async fn serves(w: &World) {
             .is_ok_and(|page| page["events"].to_string().contains("Hello")),
         "serve: the session's events are on Gateway",
         format!("{events:?}"),
+    );
+}
+
+/// A session whose sealed copy a desktop from before deleted seals again, whole, under a new id, while the session
+/// server keeps it under its own id.
+pub(super) async fn deleted_copy_seals_again(w: &World) {
+    let old = w.desktop().sync_id(&w.hello).expect("synced");
+    w.delete_sealed_copy(&old).await;
+    // Sealed sync passes (as its loop does) until the session's sealed copy holds every event again.
+    let sealed = w.desktop().sealed(&w.direct, &w.hello).await;
+    let new = w.desktop().sync_id(&w.hello);
+    w.found.check(
+        sealed.is_some() && new.as_ref().is_some_and(|new| *new != old),
+        "migration: a session whose sealed copy went seals again, whole, under a new id",
+        format!("was {old}, now {new:?}, sealed to {sealed:?}"),
+    );
+    let still = w
+        .phone
+        .op("listed", json!({"sessionId": w.hello_sync, "timeoutMs": 10_000}))
+        .await;
+    w.found.check(
+        still["ok"] == true,
+        "migration: the phone still lists it under its session server id",
+        &still,
     );
 }
 

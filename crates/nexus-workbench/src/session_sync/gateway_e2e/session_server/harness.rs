@@ -2,7 +2,7 @@
 //! process, the hooks that prepare and read Gateway's own tables, and signed reads as one of the person's devices.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,6 +17,8 @@ use super::super::Gateway;
 /// What the test needs from the machine it runs on; `None` (the test skips) when one is missing.
 pub(super) struct Setup {
     pub(super) gateway: String,
+    /// Gateway as it ships for now, refusing every organization; `None` records its case as not run.
+    pub(super) refusing: Option<String>,
     pub(super) database: String,
     /// Prepares Gateway's own tables for a schema: run once the first copy migrated its own.
     pub(super) prepare: String,
@@ -41,6 +43,7 @@ impl Setup {
         };
         Some(Setup {
             gateway,
+            refusing: read("NEXUS_SESSION_SERVER_E2E_REFUSING_GATEWAY"),
             database,
             prepare,
             probe,
@@ -90,10 +93,10 @@ pub(super) async fn free_port() -> u16 {
         .port()
 }
 
-/// Two Gateway copies on one schema, each at its own port and both naming the router's address as theirs.
-pub(super) async fn copies(setup: &Setup, schema: &str, public: &str, ports: (u16, u16)) -> (Gateway, Gateway) {
-    let copy = |port: u16| Gateway {
-        bin: setup.gateway.clone(),
+/// A Gateway copy of `bin` on `schema` at `port`, naming the router's address as its own. Not started.
+pub(super) fn copy(bin: &str, setup: &Setup, schema: &str, public: &str, port: u16) -> Gateway {
+    Gateway {
+        bin: bin.to_string(),
         database: setup.database.clone(),
         schema: schema.to_string(),
         port,
@@ -102,11 +105,15 @@ pub(super) async fn copies(setup: &Setup, schema: &str, public: &str, ports: (u1
             ("NEXUS_PUBLIC_URL".into(), public.to_string()),
             ("NEXUS_COPY_ADDRESS".into(), format!("127.0.0.1:{port}")),
         ],
-    };
-    let mut a = copy(ports.0);
+    }
+}
+
+/// Two Gateway copies on one schema, each at its own port and both naming the router's address as theirs.
+pub(super) async fn copies(setup: &Setup, schema: &str, public: &str, ports: (u16, u16)) -> (Gateway, Gateway) {
+    let mut a = copy(&setup.gateway, setup, schema, public, ports.0);
     a.start().await;
     setup.prepare(schema);
-    let mut b = copy(ports.1);
+    let mut b = copy(&setup.gateway, setup, schema, public, ports.1);
     b.start().await;
     (a, b)
 }
@@ -119,6 +126,8 @@ pub(super) struct Router {
     serve_links: Arc<Mutex<Vec<JoinHandle<()>>>>,
     /// `serve` sockets open now.
     serving: Arc<AtomicUsize>,
+    /// Another copy's port that takes every request, or 0.
+    everything_to: Arc<AtomicU16>,
 }
 
 impl Router {
@@ -130,19 +139,32 @@ impl Router {
             serve_down: Arc::default(),
             serve_links: Arc::default(),
             serving: Arc::default(),
+            everything_to: Arc::default(),
         };
-        let (down, links, serving) = (
-            router.serve_down.clone(),
-            router.serve_links.clone(),
-            router.serving.clone(),
-        );
+        let routes = Routes {
+            copies: (a, b),
+            down: router.serve_down.clone(),
+            links: router.serve_links.clone(),
+            serving: router.serving.clone(),
+            everything_to: router.everything_to.clone(),
+        };
         tokio::spawn(async move {
             while let Ok((client, _)) = listener.accept().await {
-                let (down, links, serving) = (down.clone(), links.clone(), serving.clone());
-                tokio::spawn(async move { route(client, (a, b), down, links, serving).await });
+                let routes = routes.clone();
+                tokio::spawn(async move { route(client, routes).await });
             }
         });
         router
+    }
+
+    /// Sends every request to the copy at `port` (`None`: back to copies A and B). Open `serve` sockets are cut, so
+    /// the computer connects again to the copy that takes it.
+    pub(super) fn send_everything_to(&self, port: Option<u16>) {
+        self.everything_to.store(port.unwrap_or(0), Ordering::SeqCst);
+        for link in self.serve_links.lock().expect("links").drain(..) {
+            link.abort();
+        }
+        self.serving.store(0, Ordering::SeqCst);
     }
 
     pub(super) fn url(&self) -> String {
@@ -164,13 +186,24 @@ impl Router {
     }
 }
 
-async fn route(
-    mut client: TcpStream,
-    (a, b): (u16, u16),
+/// What `route` reads to pick a copy, shared with the `Router`.
+#[derive(Clone)]
+struct Routes {
+    copies: (u16, u16),
     down: Arc<AtomicBool>,
     links: Arc<Mutex<Vec<JoinHandle<()>>>>,
     serving: Arc<AtomicUsize>,
-) {
+    everything_to: Arc<AtomicU16>,
+}
+
+async fn route(mut client: TcpStream, routes: Routes) {
+    let Routes {
+        copies: (a, b),
+        down,
+        links,
+        serving,
+        everything_to,
+    } = routes;
     // The request line decides the copy: it comes in the first segment.
     let mut head = [0u8; 2048];
     let mut seen = 0;
@@ -187,7 +220,12 @@ async fn route(
     if serve && down.load(Ordering::SeqCst) {
         return;
     }
-    let Ok(mut server) = TcpStream::connect(("127.0.0.1", if serve { a } else { b })).await else {
+    let to = match everything_to.load(Ordering::SeqCst) {
+        0 if serve => a,
+        0 => b,
+        other => other,
+    };
+    let Ok(mut server) = TcpStream::connect(("127.0.0.1", to)).await else {
         return;
     };
     if !serve {

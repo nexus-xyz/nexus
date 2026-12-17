@@ -293,6 +293,20 @@ impl World {
         }
     }
 
+    /// What a desktop from before sealed copies stayed did once Gateway held a session: it deleted the sealed copy
+    /// and kept that it is gone.
+    pub(super) async fn delete_sealed_copy(&self, sync_id: &str) {
+        self.direct
+            .delete(&format!("/v1/threads/{sync_id}"))
+            .await
+            .expect("delete the sealed copy");
+        self.desktop()
+            .wb
+            .store()
+            .mark_sealed_deleted(self.host.backend.identity(), sync_id)
+            .expect("kept as deleted");
+    }
+
     /// The desktop's client for `role`, with its device proof.
     pub(super) fn as_desktop(&self, role: &str) -> Client {
         signed(
