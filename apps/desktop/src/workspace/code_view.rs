@@ -2622,7 +2622,6 @@ impl Workspace {
         let notices: Vec<_> = [
             start,
             asleep,
-            self.render_background_workbench(palette, cx),
             self.render_browser_permission(&view.id, palette, cx),
         ]
         .into_iter()
