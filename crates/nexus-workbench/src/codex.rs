@@ -1931,7 +1931,7 @@ mod tests {
 
         let blank = completed(Some("thr_1"), Some("current"), " \n");
         assert_eq!(
-            lines(&mut codex, &[blank.clone()]),
+            lines(&mut codex, std::slice::from_ref(&blank)),
             [Out::WithdrawDraft {
                 id: "reply".into(),
                 parent: None
