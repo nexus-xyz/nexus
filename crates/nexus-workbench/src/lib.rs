@@ -3239,9 +3239,7 @@ impl Workbench {
         // A linked session starts on its parent's account (`start_child`), and never moves the active one.
         let linked = record.summary.parent_thread_id.is_some();
         let settled = record.native_started || linked || record.summary.source_thread_id.is_some();
-        if (!folders.moves_running_session && settled)
-            || (linked && self.reader().account_is_pinned(&record.summary.id)?)
-        {
+        if !folders.moves_running_session && settled {
             return Ok(record.summary.account.clone());
         }
         // A start-only agent with manual rotation skips the limits probe.
@@ -6548,8 +6546,18 @@ impl Workbench {
         // A stop that came in while the launch was being prepared wins over the launch failing: the session reads as
         // stopped either way, not as an error the person did not cause.
         let stopped = |live: &Live| live.state().stop.is_some();
+        let pinned = if record.summary.parent_thread_id.is_some() && Self::plan_accounts(&record.summary).is_some() {
+            match self.reader().account_is_pinned(&thread_id) {
+                Ok(pinned) => pinned,
+                Err(error) => return fail(self, UNSAVED.into(), Some(error)),
+            }
+        } else {
+            false
+        };
         let account = if request.provider.is_some() {
             None
+        } else if pinned {
+            record.summary.account.clone()
         } else if let Some(folders) = Self::plan_accounts(&record.summary) {
             match self.rotate(&record, folders).await {
                 Ok(account) => account,
@@ -6558,6 +6566,15 @@ impl Workbench {
             }
         } else {
             record.summary.account.clone()
+        };
+        let _account_lock = if let Some(id) = account.as_deref().filter(|_| pinned) {
+            match self.hold_start_account(agent, id) {
+                Ok(lock) => Some(lock),
+                Err(_) if stopped(&live) => return self.cancel_launch(&thread_id, &live, None, &exited_tx).await,
+                Err(error) => return fail(self, error.message, None),
+            }
+        } else {
+            None
         };
         if let Some(account) = &account {
             match self.account_dir(record.summary.agent, account) {

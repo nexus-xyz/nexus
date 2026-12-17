@@ -170,7 +170,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                     "agent": {"type": "string", "enum": agents,
                         "description": "The agent the subsession runs, on this session's route or the person's own sign-in to it. nexus: Nexus's agent, on any model the organization allows."},
                     "account": {"type": "string",
-                        "description": "The account ID from check_usage for this agent. Use own for its own login. Supported on local plan routes for agents with multiple accounts. Omit to keep default routing."},
+                        "description": "The account ID from check_usage for this agent. Use own for its own login. Supported on local plan routes for agents with multiple accounts. Cloud placement refuses account selection even when Cloud is unavailable. Omit to keep default routing. An unpinned Claude login can settle after the reply, which leaves account absent."},
                     "prompt": {"type": "string", "description": "The subsession's first message: the whole task, 1 to 32000 characters."},
                     "title": {"type": "string", "description": "A short name for the subsession, at most 80 characters."},
                     "model": {"type": "string", "description": MODEL_DESCRIPTION},

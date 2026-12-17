@@ -455,6 +455,14 @@ impl Target {
     }
 }
 
+fn account_is_pinned(db: &Connection, thread_id: &str) -> Result<bool> {
+    db.prepare_cached("select account_pinned from threads where id = ?1")
+        .and_then(|mut statement| statement.query_row([thread_id], |row| row.get(0)))
+        .optional()
+        .map(|value| value.unwrap_or(false))
+        .map_err(sql)
+}
+
 fn memory_flags() -> OpenFlags {
     OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_CREATE
@@ -547,13 +555,7 @@ impl Reader {
     }
 
     pub(crate) fn account_is_pinned(&self, thread_id: &str) -> Result<bool> {
-        self.with(|db| {
-            db.prepare_cached("select account_pinned from threads where id = ?1")
-                .and_then(|mut statement| statement.query_row([thread_id], |row| row.get(0)))
-                .optional()
-                .map(|value| value.unwrap_or(false))
-                .map_err(sql)
-        })
+        self.with(|db| account_is_pinned(db, thread_id))
     }
 
     pub fn events_after(&self, thread_id: &str, after: i64) -> Result<Vec<StoredEvent>> {
@@ -1586,7 +1588,9 @@ impl Store {
         if changed != 1 {
             return Err("The session changed before the handoff.".into());
         }
-        self.insert_thread(next)?;
+        let preserve_account = old.summary.agent == next.summary.agent && old.summary.account == next.summary.account;
+        let pinned = preserve_account && account_is_pinned(&tx, &old.summary.id)?;
+        self.insert_thread_with_account_pin(next, pinned)?;
         tx.execute(
             "update threads set handoff_at = ?2 where id = ?1",
             params![next.summary.id, handoff_at],

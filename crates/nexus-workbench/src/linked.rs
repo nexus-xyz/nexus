@@ -33,6 +33,7 @@ use std::sync::MutexGuard;
 
 use serde::{Deserialize, Serialize};
 
+use crate::accounts;
 use crate::driver::{self, auto_mode_refusal, mode_choices, modes_within};
 use crate::event::{
     Effort, PermissionMode, Project, Sender, SessionAgent, StoredEvent, ThreadStatus, ThreadSummary, TurnStatus, Via,
@@ -47,6 +48,7 @@ pub use halts::Halt;
 pub(crate) struct ChildCheckout {
     pub(crate) project: Project,
     worktree: NewWorktree,
+    account_lock: Option<accounts::launch::LaunchLock>,
 }
 
 impl ChildCheckout {
@@ -804,7 +806,7 @@ impl Workbench {
         if let Some(id) = &id
             && let Some(existing) = self.reader().thread(id)?
         {
-            if existing.scope != parent.scope || existing.summary.parent_thread_id.as_deref() != Some(parent_id) {
+            if existing.summary.parent_thread_id.as_deref() != Some(parent_id) {
                 return refuse(OrchCode::BadInput, "That key already names another session.");
             }
             self.caller_trusted(&parent)?
@@ -1102,10 +1104,10 @@ impl Workbench {
             return refuse(OrchCode::Halted, refusal);
         }
         let via = child_via(child.agent, p.via);
-        let account = match admission.account() {
-            Some(selector) => self.select_start_account(child.agent, via, selector)?,
-            None if child.agent == p.agent => p.account.clone(),
-            None => self.active_account_of(child.agent),
+        let (account, account_lock) = match admission.account() {
+            Some(selector) => self.reserve_start_account(child.agent, via, selector)?,
+            None if child.agent == p.agent => (p.account.clone(), None),
+            None => (self.active_account_of(child.agent), None),
         };
         let now = now_ms();
         let record = ThreadRecord {
@@ -1192,7 +1194,14 @@ impl Workbench {
             self.register_session_sync(&record.summary.id, self.inherited_sync_identity(parent).as_ref());
             trees.entry(root).or_default().starts += 1;
         }
-        Ok((record, ChildCheckout { project, worktree }))
+        Ok((
+            record,
+            ChildCheckout {
+                project,
+                worktree,
+                account_lock,
+            },
+        ))
     }
 
     /// The repository a child of `parent` in `project` makes its worktree from ([`crate::subsession_repo`]): the one
@@ -1231,7 +1240,11 @@ impl Workbench {
         from: Option<Sender>,
         images: Vec<crate::event::Image>,
     ) {
-        let ChildCheckout { project, worktree } = checkout;
+        let ChildCheckout {
+            project,
+            worktree,
+            account_lock: _account_lock,
+        } = checkout;
         let made = async {
             let _update_activity = UpdateActivity::begin(self)?;
             if let Some(reason) = self.start_gone(&id, &project)? {

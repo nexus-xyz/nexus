@@ -1,7 +1,8 @@
 use super::*;
 use nexus_workbench::event::Via;
 use nexus_workbench::plans::{Limit, NoReading, PlanUsage};
-use nexus_workbench::session_choice::{Preference, StartPlace};
+use nexus_workbench::project_defaults::{ProjectDefaults, RunsOn};
+use nexus_workbench::session_choice::Preference;
 
 const FIRST: &str = "a_101";
 const SECOND: &str = "a_102";
@@ -38,6 +39,12 @@ async fn account_lead(name: &str, via: Via) -> Lead {
 fn fixture_account(lead: &Lead, agent: SessionAgent, id: &str) -> std::path::PathBuf {
     let path = lead.s.root.join("accounts").join(agent.as_str()).join(id);
     std::fs::create_dir_all(&path).expect("fixture account folder");
+    let login_file = match agent {
+        SessionAgent::Claude => ".credentials.json",
+        SessionAgent::Codex => "auth.json",
+        _ => panic!("unexpected fixture agent"),
+    };
+    std::fs::write(path.join(login_file), "{}").expect("fixture login file");
     path
 }
 
@@ -168,7 +175,9 @@ async fn unknown_and_unavailable_accounts_start_no_child() {
     };
     *lead.s.host.plan_usage.lock().expect("fixture plans") = vec![signed_out];
     assert_eq!(usage_accounts(&lead, SessionAgent::Codex).await, [FIRST]);
-    for account in [FIRST, SECOND, "/fixture/private/path"] {
+    let missing_login = fixture_account(&lead, SessionAgent::Codex, "a_103");
+    std::fs::remove_file(missing_login.join("auth.json")).expect("fixture has no login file");
+    for account in [FIRST, SECOND, "a_103", "/fixture/private/path"] {
         let call = account_call(SessionAgent::Codex, "refuse", Some(account));
         refusal(&lead, &call, "account_unavailable").await;
     }
@@ -187,7 +196,6 @@ async fn unknown_and_unavailable_accounts_start_no_child() {
 #[tokio::test]
 async fn unsupported_harness_and_routes_start_no_child() {
     let lead = account_lead("unsupported-account-routes", Via::Nexus).await;
-    let wb = &lead.s.workbench;
     fixture_account(&lead, SessionAgent::Codex, FIRST);
 
     let call = account_call(SessionAgent::Nexus, "unsupported", Some("own"));
@@ -196,12 +204,35 @@ async fn unsupported_harness_and_routes_start_no_child() {
     let call = account_call(SessionAgent::Codex, "gateway", Some(FIRST));
     refusal(&lead, &call, "account_route_unsupported").await;
 
+    assert!(
+        lead.s
+            .workbench
+            .list_children(&lead.id)
+            .expect("children")
+            .sessions
+            .is_empty()
+    );
+    assert_eq!(lead.s.host.launches.lock().expect("launches").len(), 1);
+    done(lead).await;
+}
+
+#[tokio::test]
+async fn cloud_placement_refuses_a_selection_even_when_cloud_is_unavailable() {
+    let lead = account_lead("unsupported-cloud-account", Via::Subscription).await;
+    let wb = &lead.s.workbench;
+    fixture_account(&lead, SessionAgent::Codex, FIRST);
     let mut call = account_call(SessionAgent::Codex, "cloud", Some(FIRST));
     call["params"]["arguments"]["location"] = json!("cloud");
     refusal(&lead, &call, "account_route_unsupported").await;
 
-    wb.set_session_start_place(&lead.s.project, StartPlace::Cloud)
-        .expect("saved place");
+    wb.set_project_defaults(
+        &lead.s.project,
+        ProjectDefaults {
+            runs_on: Some(RunsOn::Cloud),
+            ..Default::default()
+        },
+    )
+    .expect("project runs in the cloud");
     call["params"]["arguments"]
         .as_object_mut()
         .expect("arguments")
@@ -236,5 +267,125 @@ async fn a_selected_account_removed_before_consent_starts_no_child() {
     assert_eq!(data["code"], "account_unavailable", "{data}");
     assert!(wb.list_children(&lead.id).expect("children").sessions.is_empty());
     assert_eq!(lead.s.host.launches.lock().expect("launches").len(), 1);
+    done(lead).await;
+}
+
+#[tokio::test]
+async fn an_account_known_signed_out_only_from_settings_starts_no_child() {
+    let lead = account_lead("settings-signed-out-account", Via::Subscription).await;
+    fixture_account(&lead, SessionAgent::Codex, FIRST);
+    lead.s.workbench.checked_plans(&[PlanUsage {
+        no_reading: Some(NoReading::SignedOut),
+        ..PlanUsage::signed_out(SessionAgent::Codex, Some(FIRST.into()))
+    }]);
+    let call = account_call(SessionAgent::Codex, "settings-signed-out", Some(FIRST));
+    refusal(&lead, &call, "account_unavailable").await;
+    assert!(
+        lead.s
+            .workbench
+            .list_children(&lead.id)
+            .expect("children")
+            .sessions
+            .is_empty()
+    );
+    assert_eq!(lead.s.host.launches.lock().expect("launches").len(), 1);
+    done(lead).await;
+}
+
+#[tokio::test]
+async fn startup_refuses_removal_and_a_keyed_retry_survives_later_removal() {
+    let lead = account_lead("pinned-account-removal", Via::Subscription).await;
+    let wb = &lead.s.workbench;
+    let dir = fixture_account(&lead, SessionAgent::Codex, FIRST);
+    let ready = lead.s.root.join("finish-setup");
+    let setup = format!(
+        r#"i=0; while [ ! -e '{}' ] && [ "$i" -lt 600 ]; do sleep 0.05; i=$((i+1)); done"#,
+        ready.display(),
+    );
+    wb.set_project_setup(&lead.s.project, Some(&setup))
+        .expect("hold worktree setup");
+    let call = account_call(SessionAgent::Codex, "pinned-removal", Some(FIRST));
+    let answer = result_data(&post(&lead.at, &call).await);
+    let child = answer["session_id"].as_str().expect("child id");
+    wait_for(wb, child, |events| {
+        events.iter().any(|event| {
+            matches!(
+                event.event,
+                WbEvent::Setup {
+                    status: nexus_workbench::event::SetupStatus::Running,
+                    ..
+                }
+            )
+        })
+    })
+    .await;
+    let remove = || {
+        nexus_workbench::accounts::remove_with_sign_out(
+            &lead.s.root.join("accounts"),
+            SessionAgent::Codex,
+            FIRST,
+            |_| panic!("a refused removal must leave the login in place"),
+        )
+    };
+    let refusal = remove().expect_err("one launch still holds the account");
+    assert!(refusal.contains("starting with this account"), "{refusal}");
+    std::fs::write(ready, "").expect("finish fixture setup");
+    assert_launch(&lead, &answer, SessionAgent::Codex, Some(&dir)).await;
+
+    wb.remove_account(SessionAgent::Codex, FIRST)
+        .expect("remove after startup");
+    let retry = result_data(&post(&lead.at, &call).await);
+    assert_eq!(retry["session_id"], answer["session_id"]);
+    assert_eq!(retry["account"], FIRST);
+    assert_eq!(lead.s.host.launches.lock().expect("launches").len(), 2);
+    done(lead).await;
+}
+
+#[tokio::test]
+async fn a_pinned_claude_subsession_stays_live_between_turns_and_keeps_its_account_on_handoff() {
+    let lead = account_lead("pinned-claude-continuation", Via::Subscription).await;
+    let wb = &lead.s.workbench;
+    wb.set_orchestration_limits(Limits::default());
+    let dir = fixture_account(&lead, SessionAgent::Claude, FIRST);
+    fixture_account(&lead, SessionAgent::Claude, SECOND);
+    let call = account_call(SessionAgent::Claude, "claude-continuation", Some(FIRST));
+    let answer = result_data(&post(&lead.at, &call).await);
+    assert_launch(&lead, &answer, SessionAgent::Claude, Some(&dir)).await;
+    let child = answer["session_id"].as_str().expect("child id");
+    wb.use_account_of(SessionAgent::Claude, Some(SECOND.into()));
+    wb.checked_plans(&[
+        plan(SessionAgent::Claude, FIRST, 99.0),
+        plan(SessionAgent::Claude, SECOND, 10.0),
+    ]);
+    wb.send(child, "Another turn").await.expect("send");
+    wait_for(wb, child, |events| turn_ends(events).len() == 2).await;
+    assert_eq!(
+        lead.s
+            .host
+            .launches
+            .lock()
+            .expect("launches")
+            .iter()
+            .filter(|launch| launch.thread_id == child)
+            .count(),
+        1,
+        "the second prompt must stay in the pinned process",
+    );
+
+    let launch = launched(&lead.s, |l| endpoint(l).is_some_and(|at| at.token != lead.at.token)).await;
+    let at = endpoint(&launch).expect("child endpoint");
+    let reply = rpc(&post(
+        &at,
+        &json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "handoff_session", "arguments": {"agent": "claude", "prompt": "Continue the work"}}
+        }),
+    )
+    .await);
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    let replacement: Value =
+        serde_json::from_str(reply["result"]["content"][0]["text"].as_str().expect("handoff text"))
+            .expect("handoff result");
+    assert_launch(&lead, &replacement, SessionAgent::Claude, Some(&dir)).await;
     done(lead).await;
 }

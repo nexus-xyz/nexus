@@ -453,12 +453,6 @@ impl Workbench {
             }
             return Ok(None);
         };
-        if existing.scope != caller.scope || existing.summary.parent_thread_id.as_deref() != Some(parent) {
-            return Err(OrchError::new(
-                OrchCode::BadInput,
-                "That key already names another session.",
-            ));
-        }
         self.caller_trusted(caller)?
             .check_target(self, child.project.as_deref())?;
         let account = self.retry_start_account(&existing, child.agent, account)?;
