@@ -1239,10 +1239,10 @@ impl Workspace {
         let (thread, waiting) = (start.thread(), start.waiting.clone());
         let mut attachments = std::mem::take(&mut self.draft);
         let message = Message {
-            id: 0,
             text: attachments.take_artifacts(&prompt, self.gateway.url()),
             attachments,
             queued,
+            ..Message::default()
         };
         match waiting.push(message) {
             Push::Late(message) => {
