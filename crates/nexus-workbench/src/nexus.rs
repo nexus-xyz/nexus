@@ -454,7 +454,7 @@ impl Protocol for Driver {
         vec![Driver::approvals(self.mode)]
     }
 
-    fn say(&mut self, say: Say) -> Vec<Out> {
+    fn say_with_seq(&mut self, say: Say, _seq: Option<i64>) -> Vec<Out> {
         let refuse = |request: String, what: &str| {
             vec![Out::Answered {
                 request_id: request,
@@ -467,9 +467,9 @@ impl Protocol for Driver {
                 text,
                 images,
                 person,
-                mcp_setup,
+                setup_authority,
             } if self.running => {
-                let queued = crate::driver::QueuedTurn::steer(person, &text, mcp_setup);
+                let queued = crate::driver::QueuedTurn::steer(person, &text, setup_authority);
                 self.waiting.push((text, images));
                 vec![Out::TurnQueued(queued)]
             }
@@ -793,7 +793,7 @@ mod tests {
             text: text.into(),
             images: Vec::new(),
             person,
-            mcp_setup: None,
+            setup_authority: None,
         };
         assert_eq!(
             nexus.say(steer("a notice", false)),

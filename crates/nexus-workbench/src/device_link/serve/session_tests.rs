@@ -236,29 +236,7 @@ fn open() -> Opened {
         sync_id: sync_id.clone(),
         computer: PathBuf::from("/nonexistent/computer.sqlite3"),
     });
-    let state = State {
-        backend: account.clone(),
-        access: LinkAccess {
-            gateway: "https://gw.example".into(),
-            tenant_id: "org".into(),
-            person_id: "person-a".into(),
-            token: "token".into(),
-            client: "test".into(),
-        },
-        device: "dev_computer".into(),
-        info: Info {
-            available: true,
-            computer_id: "computer".into(),
-            name: "Test computer".into(),
-            enabled: true,
-            scope: None,
-            runner_device_id: Some("dev_computer".into()),
-            generation: 1,
-        },
-        switch: true,
-        enabled: true,
-        untrusted: false,
-    };
+    let state = state(account.clone());
     let (outbox, up) = mpsc::channel(64);
     let (down, inbox) = mpsc::unbounded_channel();
     let full = Arc::new(AtomicUsize::new(0));
@@ -284,6 +262,61 @@ fn open() -> Opened {
     }
 }
 
+/// The link host's state for the test computer.
+fn state(account: Arc<Account>) -> State {
+    State {
+        backend: account,
+        access: LinkAccess {
+            gateway: "https://gw.example".into(),
+            tenant_id: "org".into(),
+            person_id: "person-a".into(),
+            token: "token".into(),
+            client: "test".into(),
+        },
+        device: "dev_computer".into(),
+        info: Info {
+            available: true,
+            computer_id: "computer".into(),
+            name: "Test computer".into(),
+            enabled: true,
+            scope: None,
+            runner_device_id: Some("dev_computer".into()),
+            generation: 1,
+        },
+        switch: true,
+        enabled: true,
+        untrusted: false,
+    }
+}
+
+/// The phone's requests over the session server, as `packages/kit` sends them: each reads as a request here.
+#[test]
+fn a_phone_request_from_the_session_server_reads_as_a_request() {
+    let contract: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../packages/kit/src/fixtures/served-requests.json"
+    ))
+    .expect("fixture");
+    let requests = contract["requests"].as_array().expect("requests");
+    assert!(!requests.is_empty());
+    let state = state(Arc::new(Account(identity(), Default::default())));
+    for message in requests {
+        // Gateway passes the phone's `request` on as it is, with the phone's device and its own deadline.
+        let delivered = json!({"type": "request", "id": message["id"], "request": message["request"], "device": "dev_phone", "expiresAt": 10_000});
+        let Ok(Down::Request {
+            id,
+            request,
+            device,
+            expires_at,
+        }) = serde_json::from_value::<Down>(delivered)
+        else {
+            panic!("not a request: {message}");
+        };
+        let expiry = super::plan::request_expiry(0, &expires_at);
+        let body = super::request_body(&state, &id, request, &device, 0, expiry);
+        assert!(crate::computer::link_request::readable(&body), "{body}");
+    }
+}
+
 fn command(id: &str, session: &str, action: serde_json::Value, issued_at: i64) -> Down {
     Down::Command {
         id: id.into(),
@@ -306,7 +339,7 @@ async fn ended(gateway: &mut Gateway, id: &str) -> (String, Option<String>) {
 }
 
 #[tokio::test]
-async fn the_sealed_copy_goes_once_gateway_holds_the_whole_session() {
+async fn the_sealed_copy_stays_after_gateway_holds_the_whole_session() {
     let mut opened = open();
     // Sealed sync put all three events in Gateway before.
     opened
@@ -316,30 +349,18 @@ async fn the_sealed_copy_goes_once_gateway_holds_the_whole_session() {
     opened.hello().await;
     let sync_id = opened.sync_id.clone();
     assert_eq!(opened.gateway.append().await, (sync_id.clone(), vec![0, 1, 2]));
-    let appended = |last_seq| Down::Appended {
+    opened.gateway.send(Down::Appended {
         session_id: sync_id.clone(),
-        last_seq,
+        last_seq: 2,
         placeholders: Vec::new(),
-    };
-    // Part of it: the sealed copy stays.
-    opened.gateway.send(appended(1));
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    assert!(opened.account.1.lock().expect("deleted").is_empty(), "one event short");
-    opened.gateway.send(appended(2));
-    let kept = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let kept = opened.wb.store().kept(&identity()).expect("kept");
-            if kept.iter().any(|kept| kept.sealed_deleted) {
-                return kept;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("in time");
-    assert_eq!(kept[0].sync_id, sync_id);
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    assert_eq!(*opened.account.1.lock().expect("deleted"), [sync_id], "deleted once");
+    });
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let kept = opened.wb.store().kept(&identity()).expect("kept");
+    assert!(kept[0].confirmed && !kept[0].sealed_deleted);
+    assert!(
+        opened.account.1.lock().expect("deleted").is_empty(),
+        "phones that read only sealed sync keep the session"
+    );
     opened.close();
 }
 
@@ -480,5 +501,22 @@ async fn uploads_follow_gateways_answers_and_a_redelivered_command_runs_once() {
     gateway.quiet().await;
     assert_eq!(full.load(Ordering::SeqCst), 1);
 
+    opened.close();
+}
+
+#[tokio::test]
+async fn a_new_title_sends_the_list_row_again() {
+    let mut opened = open();
+    opened.hello().await;
+    let is_row = |up: &Up| matches!(up, Up::Session { .. });
+    opened.gateway.next(is_row).await;
+    // An automatic title: the session's time stays as it was.
+    let mut record = opened.record.clone();
+    record.summary.title = "Fix the login page".into();
+    opened.wb.store().save_thread(&record).expect("saved");
+    match opened.gateway.next(is_row).await {
+        Up::Session { summary, .. } => assert_eq!(summary.title, "Fix the login page"),
+        _ => unreachable!(),
+    }
     opened.close();
 }

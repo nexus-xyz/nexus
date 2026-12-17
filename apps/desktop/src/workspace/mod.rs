@@ -38,7 +38,6 @@ mod cite_selection;
 mod claude_trust;
 mod clone_form;
 mod clones;
-mod cloud_account_chip;
 mod cloud_accounts;
 mod cloud_asleep;
 mod cloud_codex;
@@ -50,6 +49,7 @@ mod cloud_ending;
 mod cloud_memory;
 mod cloud_plan_login;
 mod cloud_questions;
+mod cloud_ready;
 mod cloud_row_state;
 mod cloud_saved;
 #[cfg(test)]
@@ -281,6 +281,7 @@ mod picker_navigation;
 mod place_links;
 mod plans_off;
 mod project_clone_here;
+mod project_clone_here_chip;
 mod project_clone_here_folder;
 mod project_clone_here_setup;
 #[cfg(test)]
@@ -1530,6 +1531,7 @@ impl Workspace {
                             Event::Inbox(_) => account_gateway.load_inbox(),
                             Event::NotificationSettings(_) => account_gateway.load_notification_settings(),
                             Event::MonthReport(_) => account_gateway.load_month_report(),
+                            Event::ColourTheme(_) => account_gateway.load_colour_theme(),
                             Event::Tokens(_) => account_gateway.list_tokens(),
                             Event::Notifications { .. } if matches!(self.view, View::Inbox) => self.reload_inbox(),
                             Event::Library(_) if matches!(self.view, View::Library) => account_gateway
@@ -2139,6 +2141,7 @@ impl Workspace {
             Event::NotificationSettings(channels) => self.channels_loaded(channels, cx),
             Event::MonthReport(report) => self.settings.month_report.read(report),
             Event::MonthReportSaved(report) => self.month_report_saved(report, cx),
+            Event::ColourTheme(answer) => self.colour_theme_read(answer, cx),
             Event::Tokens(tokens) => self.tokens_loaded(tokens),
             Event::TokenCreated(made) => self.token_created(made, window, cx),
             Event::Created { .. }
@@ -2441,9 +2444,8 @@ impl Workspace {
     /// the background service). Turned off, the service stops first, with its agents (`CodeRunner::shutdown`). Then
     /// this app starts again and this copy quits.
     pub(super) fn restart_for_service(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
-        const RUNNING: &str = "Code sessions are still running. Finish or stop them, then restart.";
         if let Some(runner) = &self.runner {
-            runner.reserve_update_restart().map_err(|_| RUNNING.to_string())?;
+            runner.reserve_update_restart()?;
         }
         let exe = std::env::current_exe().map_err(|error| format!("Couldn't find this app: {error}."))?;
         if let Some(runner) = self.runner.take() {
@@ -2889,6 +2891,11 @@ impl Workspace {
             }
         }
         if plain && key == "escape" {
+            // The set-up dialog minimizes while it clones, else closes (`project_clone_here.rs`).
+            if project_clone_here::CloneHere::escape(self, cx) {
+                cx.stop_propagation();
+                return;
+            }
             // Esc shuts whatever overlay or title field is open, and then leaves Settings. It never reaches a running
             // turn's Stop or an approval's Deny while one is open (`escape_tests.rs`).
             if self.escape_overlay(window, cx) {
@@ -3584,7 +3591,7 @@ impl Workspace {
     }
 }
 
-pub(crate) use crate::ui::buttons::{disclosure, glyph};
+pub(crate) use crate::ui::buttons::{disclosure, glyph, status_glyph};
 
 /// Back or forward: faint, and inert, when there is nowhere to go.
 fn nav_button(id: &'static str, icon: Lucide, enabled: bool, palette: Palette) -> Stateful<Div> {

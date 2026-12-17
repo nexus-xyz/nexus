@@ -35,6 +35,26 @@ fn open_database(path: &Path) -> Result<Connection, &'static str> {
 }
 
 impl Profiles {
+    #[cfg(all(test, unix))]
+    pub(in crate::acp_profile) fn on_busy(&mut self, callback: fn(i32) -> bool) {
+        self.storage
+            .as_mut()
+            .expect("durable registry")
+            .db
+            .busy_handler(Some(callback))
+            .expect("install busy handler");
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn check_persisted_scope(&self, scope: &str, owner: LocalScope) -> Result<(), &'static str> {
+        self.check_scope(owner)?;
+        self.storage
+            .as_ref()
+            .filter(|storage| storage.scope == scope)
+            .map(|_| ())
+            .ok_or(STORAGE)
+    }
+
     /// Open the Desktop-owned registry for this scope. Obtain environment values from local
     /// configuration. A profile with missing values remains saved but cannot launch.
     pub fn open(
@@ -92,6 +112,33 @@ impl Profiles {
     }
 }
 
+#[cfg(target_os = "linux")]
+impl super::ApprovedProfile<'_> {
+    pub(crate) fn while_approved<T>(&self, launch: impl FnOnce() -> crate::Result<T>) -> crate::Result<T> {
+        let storage = self.storage.ok_or(STORAGE)?;
+        // Prevent another registry from editing or revoking between the last check and spawn.
+        let gate = storage.write_gate()?;
+        let is_current = gate
+            .query_row(
+                "select exists(select 1 from acp_approvals where scope=?1 and installation=?2 and owner=?3
+                 and id=?4 and revision=?5 and approved is not null)",
+                params![
+                    storage.scope,
+                    storage.owner.installation.as_bytes(),
+                    storage.owner.user.as_bytes(),
+                    self.id().to_string(),
+                    self.revision().as_bytes()
+                ],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|_| STORAGE)?;
+        if !is_current {
+            return Err("The local ACP profile approval changed. Select the profile again.".into());
+        }
+        launch()
+    }
+}
+
 impl Storage {
     fn write_gate(&self) -> Result<Transaction<'_>, &'static str> {
         let gate = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(|_| STORAGE)?;
@@ -103,18 +150,22 @@ impl Storage {
 
     pub(super) fn insert(&self, id: ProfileId, entry: &Entry) -> Result<(), &'static str> {
         let gate = self.write_gate()?;
-        gate.execute(
-            "insert into acp_approvals(scope,installation,owner,id,profile,revision) values (?1,?2,?3,?4,?5,?6)",
+        let inserted = gate.execute(
+            "insert into acp_approvals(scope,installation,owner,id,profile,revision,approved) values (?1,?2,?3,?4,?5,?6,?7)",
             params![
                 self.scope,
                 self.owner.installation.as_bytes(),
                 self.owner.user.as_bytes(),
                 id.to_string(),
                 entry.local.profile().persisted_json()?,
-                entry.revision.as_bytes()
+                entry.revision.as_bytes(),
+                entry.fingerprint.as_ref().map(<[u8; 32]>::as_slice)
             ],
         )
         .map_err(|_| STORAGE)?;
+        if inserted != 1 {
+            return Err(STORAGE);
+        }
         gate.commit().map_err(|_| STORAGE)
     }
 

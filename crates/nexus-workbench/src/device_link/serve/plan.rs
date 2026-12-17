@@ -52,12 +52,32 @@ pub(crate) fn command_expiry(action: &Value, issued_at: &Value, expires_at: &Val
     time_ms(issued_at).map(|at| at.saturating_add(lifetime))
 }
 
+/// The longest a request from the socket stays admissible: inside every operation's admission
+/// (`computer::link_request`), which refuses a longer one.
+const REQUEST_TTL_MS: i64 = 15_000;
+
+/// When a request from the session server expires, issued `now`: Gateway's `expiresAt` when it says, never later than
+/// [`REQUEST_TTL_MS`] from now. A time already past stays past, so the link's admission refuses the request.
+pub(crate) fn request_expiry(now: i64, expires_at: &Value) -> i64 {
+    let latest = now.saturating_add(REQUEST_TTL_MS);
+    time_ms(expires_at).map_or(latest, |at| at.min(latest))
+}
+
+/// Whether a served session's sealed copy goes once Gateway holds it whole. Off until a released phone reads the
+/// session server: while off, every session stays on sealed sync too, and a sealed copy deleted before seals again
+/// under a new id (`Workbench::held_sessions`), so phones that read only sealed sync still see every session.
+pub(crate) const SEALED_COPIES_GO: bool = false;
+
 /// Whether a session's sealed copy and key copies go now: Gateway's session server holds its last event (`held`,
 /// numbered from 0, against `last`, numbered from 1), and sealed sync put a copy in Gateway (`confirmed` events, or a
 /// key `epoch` for a staged batch).
 pub(crate) fn sealed_copy_goes(held: Option<i64>, last: i64, confirmed: i64, epoch: Option<u64>) -> bool {
-    let whole = held.is_some_and(|held| last > 0 && held == last - 1);
-    whole && (confirmed > 0 || epoch.is_some())
+    whole(held, last) && (confirmed > 0 || epoch.is_some())
+}
+
+/// Whether Gateway's session server holds a session's last event: `held` numbers from 0, `last` from 1.
+pub(crate) fn whole(held: Option<i64>, last: i64) -> bool {
+    held.is_some_and(|held| last > 0 && held == last - 1)
 }
 
 /// One event as the session server stores it: the device link's own event object (`watch.rs`) without its `seq`,
@@ -142,6 +162,23 @@ mod tests {
             "Gateway's own expiry"
         );
         assert_eq!(command_expiry(&stop, &Value::Null, &Value::Null), None);
+    }
+
+    #[test]
+    fn a_request_expires_when_gateway_says_within_the_admission() {
+        let now = 1_000_000;
+        assert_eq!(request_expiry(now, &json!(now + 4_000)), now + 4_000);
+        assert_eq!(
+            request_expiry(now, &json!(now + 120_000)),
+            now + REQUEST_TTL_MS,
+            "within every operation's admission"
+        );
+        assert_eq!(
+            request_expiry(now, &json!(now - 1)),
+            now - 1,
+            "expired in Gateway's queue"
+        );
+        assert_eq!(request_expiry(now, &Value::Null), now + REQUEST_TTL_MS);
     }
 
     #[test]

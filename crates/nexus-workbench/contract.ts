@@ -1288,7 +1288,8 @@ export interface Delta {
   parent?: string | null;
   /**
    * Absent: `text` is the whole text so far. A number: `text` follows that many UTF-16 units (a string's length) of
-   * the text before. The core sends the whole text first, and again after the log is read (`wb_thread_events`).
+   * the text before. An empty whole replacement withdraws the draft. An empty suffix leaves it unchanged.
+   * The core sends whole text first and after a log read (`wb_thread_events`). A later durable text event still appears.
    */
   offset?: number;
 }
@@ -1371,6 +1372,8 @@ export interface Commands {
   wb_code_control_set: { args: { enabled: boolean }; result: Commands["wb_code_control"]["result"] };
   /** The person's answer to "Enable Remote control on this computer?", kept on this computer. A yes needs `signedInAt` (Unix ms) within 18 hours and turns Remote control on. */
   wb_remote_control_answer: { args: { accept: boolean; signedInAt?: number | null }; result: Commands["wb_code_control"]["result"] };
+  /** Before sign-out, while the token works: Gateway forgets this device's yes, and the answer here goes, so the next sign-in asks again. */
+  wb_remote_control_sign_out: { args: Record<string, never>; result: null };
   /** The device whose command this computer last ran in the session, in the last 10 minutes; null otherwise. `at`: Unix ms. */
   wb_control_recent: { args: { threadId: string }; result: { deviceId: string; name?: string; at: number } | null };
   /** The session's pull request: the watch's last read, or a read now (which starts a watch when it finds one open). */
