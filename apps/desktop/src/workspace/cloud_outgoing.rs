@@ -1,4 +1,5 @@
-//! Messages sent to a session on a cloud machine or a server that the machine has not taken yet. A send to a machine
+//! Messages sent to a Code session that it has not taken yet, here or on another machine. Most draw in the transcript
+//! until the log shows them (`pending_sends.rs`). A send to a machine
 //! that is asleep, starting or reconnecting waits for it (up to the wake's deadline), and the composer is already
 //! empty: without these rows the message would show nowhere meanwhile. The queue shows them, in order, under the
 //! messages the agent has (`code_dock.rs`), until the machine takes each one (`CodeEvent::Sent`) or refuses it

@@ -127,7 +127,7 @@ impl Loops {
 pub enum CodeEvent {
     /// A session, its events or the projects changed: read the store again.
     Changed,
-    /// Session `0`, on another machine, took the message sent to it.
+    /// Session `0`, here or on another machine, took the oldest message sent to it. The UI also reads the store again.
     Sent(String),
     /// The session that draft view `draft` (`draft-N`) asked for was made: that view, if open, takes `id`.
     Created { draft: String, id: String },
@@ -1557,7 +1557,8 @@ impl CodeRunner {
     /// Send a message with its attachments, as the Nexus app's `wb_send`: it starts the agent if it is not running.
     /// While a turn runs, it joins that turn at the agent's next step, or with `queued` waits for the turn to end.
     /// Files over one piece go up in pieces first (`attachments::sendable_files`). Messages to one session leave in
-    /// the order they were sent (`outbox`); one that fails comes back as [`CodeEvent::Unsent`].
+    /// the order they were sent (`outbox`); one that went says so with [`CodeEvent::Sent`], as a server's does, and one
+    /// that fails comes back as [`CodeEvent::Unsent`].
     pub fn send(&self, thread_id: String, text: String, attachments: crate::attachments::Draft, queued: bool) {
         let authority = self.host.mcp_setup.authority();
         let mut place = crate::outbox::join(&thread_id);
@@ -1571,7 +1572,8 @@ impl CodeRunner {
                 nexus_workbench::app_actions::mcp::with_desktop_input(authority, send).await
             };
             let event = match sent.await {
-                Ok(()) => CodeEvent::Changed,
+                // The window's message on its way ends here, even one the log never shows (a native command).
+                Ok(()) => CodeEvent::Sent(thread_id),
                 Err(error) => CodeEvent::Unsent {
                     thread_id,
                     text,

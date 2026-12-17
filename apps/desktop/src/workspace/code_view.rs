@@ -4,6 +4,7 @@
 //! request to use a tool. While the Nexus app runs them, the session is read-only here and follows the store, polled.
 
 use super::held_send::{self, Blocker};
+use super::pending_sends;
 pub(super) use crate::models::code_turns::{EditCall, edit_calls, restored_draft, turn_answer, turn_of};
 pub(super) use crate::ui::fold_rows::tool_icon;
 use crate::ui::format;
@@ -142,6 +143,37 @@ impl Workspace {
                 .iter()
                 .flat_map(|project| &project.sessions)
                 .any(|session| session.id == view.id && session.status == Status::Running)
+    }
+
+    /// Whether the open session has a message on its way that starts the now line: sent, its turn not begun
+    /// (`pending_sends.rs`).
+    pub(super) fn sending_here(&self, view: &CodeView) -> bool {
+        pending_sends::in_transcript(self.cloud_delivering(&view.id), self.code_running())
+            && self.cloud_ui.outgoing.waiting(&view.id).next().is_some()
+    }
+
+    /// The open session's clock starts with a send that draws in its transcript, as the now line's.
+    pub(super) fn start_send_clock(&mut self) {
+        let shows = matches!(&self.view, View::Code(view)
+            if pending_sends::in_transcript(self.cloud_delivering(&view.id), self.code_running()));
+        if shows && let View::Code(view) = &mut self.view {
+            view.working_since.get_or_insert_with(Instant::now);
+        }
+    }
+
+    /// The open session's messages that its log does not show yet, at its end (`pending_sends.rs`).
+    fn render_pending_sends(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if !pending_sends::in_transcript(self.cloud_delivering(&view.id), self.code_running()) {
+            return Vec::new();
+        }
+        let unseen = self.cloud_ui.outgoing.unseen(&view.id, &view.blocks);
+        pending_sends::render(
+            &view.id,
+            unseen,
+            palette,
+            || self.artifact_actions(cx),
+            || self.sent_file_opener(cx),
+        )
     }
 
     /// The messages sent into the running turn that the agent has not read yet, oldest first: they wait on the
@@ -401,10 +433,10 @@ impl Workspace {
                     // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
                     let prompt = draft.take_artifacts(&prompt, self.gateway.url());
                     self.begin_upload(&mut draft, &prompt, window, cx);
-                    // On a server or cloud machine, the message shows in the queue until the machine takes it.
-                    if matches!(runs, super::runs::Runs::There(_)) {
-                        self.cloud_ui.outgoing.sent(&id, prompt.clone(), after);
-                    }
+                    // The message shows at once: in the transcript, with the now line under it, until the session
+                    // logs it (`pending_sends.rs`); in the queue while a cloud machine wakes for it.
+                    self.cloud_ui.outgoing.sent(&id, prompt.clone(), after);
+                    self.start_send_clock();
                     runs.send(id.clone(), prompt, draft, queued);
                     self.code_state.diff_comments.remove(&id);
                     self.save_diff_comments(cx);
@@ -717,6 +749,7 @@ impl Workspace {
         });
         let running = self.code_running();
         let delivering = matches!(&self.view, View::Code(view) if self.cloud_delivering(&view.id));
+        let sending = matches!(&self.view, View::Code(view) if self.sending_here(view));
         let View::Code(view) = &mut self.view else {
             return;
         };
@@ -737,7 +770,7 @@ impl Workspace {
                 view.working_since.unwrap_or_else(Instant::now),
                 Instant::now(),
             ));
-        } else if starting || delivering {
+        } else if starting || delivering || sending {
             view.working_since.get_or_insert_with(Instant::now);
         } else {
             view.working_since = None;
@@ -2418,6 +2451,8 @@ impl Workspace {
                 motion::arrive(message, ElementId::Name(format!("arrive-{}", view.id).into()), 12.).into_any_element()
             });
         }
+        // Messages sent that the session has not logged yet, where they will land (`pending_sends.rs`).
+        tail.extend(self.render_pending_sends(view, palette, cx));
         // Cloud startup has its own status line.
         if !cloud {
             // While the lead waits on its sub-agents, the crew's line takes the working line's place (`CrewWaiting`).
@@ -2493,22 +2528,34 @@ impl Workspace {
             .as_ref()
             .map(|pending| start_words(&pending.new, pending.cloud.is_some()));
         let waiting = matches!(code::pending_approval(&view.blocks), Some(_));
-        if pending.is_none() && !waiting && !self.code_running() {
+        // A message on its way starts the line before its turn does (`pending_sends.rs`).
+        let sending = self.sending_here(view);
+        if pending.is_none() && !waiting && !sending && !self.code_running() {
             return None;
         }
-        let start = pending.map(|words| (words, None)).or_else(|| {
-            setup_running(&view.blocks).map(|command| ("Running the setup script".to_string(), Some(command)))
-        });
+        let start = pending
+            .map(|words| (words, None))
+            .or_else(|| {
+                setup_running(&view.blocks).map(|command| ("Running the setup script".to_string(), Some(command)))
+            })
+            .or_else(|| sending.then(|| (pending_sends::SENDING.to_string(), None)));
         let (now, verb, target) = now_line(start, waiting, now_doing(&view.blocks), thought_summary(&view.blocks));
-        Some(working_line(
+        let line = working_line(
             now,
             verb,
             target,
             since,
-            now != Now::Waiting && view.pending.is_none(),
+            // Nothing runs to stop until the turn begins.
+            now != Now::Waiting && view.pending.is_none() && !sending,
             turn_seed(&view.id, &view.blocks),
             palette,
-        ))
+        );
+        Some(
+            div()
+                .debug_selector(|| "code-working-line".into())
+                .child(line)
+                .into_any_element(),
+        )
     }
 
     /// A session that failed because its server is not signed in to Nexus: why, then a button that opens Settings ›
