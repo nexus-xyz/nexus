@@ -6,7 +6,7 @@
 //! commits that are on no remote. The lifecycle itself is `crate::cloud`'s.
 
 use crate::workspace::overlay::{Overlay, OverlaySlot};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use futures::channel::oneshot;
 use gpui_kit::assets::IconName as Lucide;
@@ -182,7 +182,8 @@ impl CloudUi {
     /// `machine` is gone with its sessions `ids`: no message is on its way there, and no question waits.
     pub(super) fn forget(&mut self, machine: &str, ids: &HashSet<String>) {
         self.questions.answered(machine);
-        self.woken.remove(machine);
+        // A deleted session no longer waits for its machine to answer after a sleep (`cloud_asleep.rs`).
+        self.slept = self.slept.take().filter(|id| !ids.contains(id));
         self.sending
             .retain(|id, sent| sent.machine != machine && !ids.contains(id));
         for id in ids {
