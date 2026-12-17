@@ -1175,9 +1175,8 @@ impl Workspace {
         // The message follows the session here: drafts are kept per place.
         self.carry_draft(
             |this, window, cx| {
-                let key = (this.cloud_ui.on)
-                    .then(|| this.cloud_ui.repo.as_ref())
-                    .flatten()
+                let key = (this.cloud_ui.repo.as_ref())
+                    .filter(|_| this.cloud_ui.on)
                     .and_then(super::repo_groups::cloud_repo_key);
                 let own = this.own_copy_on(None, key.as_deref(), cx);
                 let missing = this
