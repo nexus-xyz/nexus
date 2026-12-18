@@ -300,6 +300,19 @@ def serve(load, stack):
         elif method == "session/prompt":
             turn += 1
             script = params["prompt"][-1].get("text")
+            actions = {
+                "session-find": ("find_app_action", {}),
+                "session-current": ("do_app_action", {"id": "session.current"}),
+                "session-other": ("do_app_action", {"id": "session.rename"}),
+                "session-target": ("do_app_action", {"id": "session.current", "args": {"id": "another-session"}}),
+            }
+            if script in actions:
+                assert len(servers) == 1
+                name, args = actions[script]
+                status, body = memory_request(servers[0], "tools/call", {"name": name, "arguments": args})
+                trace(memory_status=status, memory_response=body)
+                send(id=request, result=dict(stopReason="end_turn"))
+                continue
             if script in ("memory-list", "memory-remember", "memory-unknown", "memory-parallel"):
                 assert len(servers) == 1
                 server = servers[0]

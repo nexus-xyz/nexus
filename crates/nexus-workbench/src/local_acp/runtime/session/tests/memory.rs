@@ -1,5 +1,7 @@
 use super::*;
 
+mod current_session;
+
 use crate::local_acp::memory_tools::{MEMORY_UNAVAILABLE, TURN_OFF_TOOLS};
 
 fn approved_memory() -> (Fixture, Workbench, nexus_agent_memory::Store, String) {
@@ -28,7 +30,7 @@ async fn call(process: &mut LocalProcess, fixture: &Fixture, script: &str) -> Va
 }
 
 #[tokio::test]
-async fn approved_memory_is_the_only_toolset_and_can_save_a_note() {
+async fn approved_memory_can_save_a_note() {
     let (fixture, wb, store, project) = approved_memory();
     let mut process = fixture.try_fresh_in(&wb, &project).expect("start the approved peer");
     ready(&mut process).await;
@@ -41,7 +43,13 @@ async fn approved_memory_is_the_only_toolset_and_can_save_a_note() {
         .iter()
         .map(|tool| tool["name"].as_str().expect("tool name"))
         .collect();
-    assert_eq!(names, nexus_agent_memory::tools::NAMES.into_iter().collect());
+    assert_eq!(
+        names,
+        nexus_agent_memory::tools::NAMES
+            .into_iter()
+            .chain(crate::orchestra::actions::NAMES)
+            .collect()
+    );
 
     let saved = call(&mut process, &fixture, "memory-remember").await;
     assert_eq!(saved["memory_status"], 200);
@@ -121,6 +129,10 @@ async fn dispatch_refuses_a_token_after_the_reviewed_approval_is_replaced() {
 
     assert_eq!(
         call(&mut process, &fixture, "memory-remember").await["memory_status"],
+        401
+    );
+    assert_eq!(
+        call(&mut process, &fixture, "session-current").await["memory_status"],
         401
     );
     assert!(store.all_entries().expect("read the fixture store").entries.is_empty());

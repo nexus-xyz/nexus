@@ -279,11 +279,26 @@ impl Store {
     }
 
     pub(crate) fn custom_thread(&self, scope: &HistoryScope, id: &str) -> Result<CustomThread> {
+        self.custom_thread_matching_run(scope, id, None)
+    }
+
+    pub(crate) fn custom_thread_matching_run(
+        &self,
+        scope: &HistoryScope,
+        id: &str,
+        token: Option<Uuid>,
+    ) -> Result<CustomThread> {
         self.db
             .query_row(
                 "select id,profile,revision,native_id,project_id,title,status,run_token is not null from custom_threads
-             where scope=?1 and installation=?2 and owner=?3 and id=?4",
-                scope.params(id),
+             where scope=?1 and installation=?2 and owner=?3 and id=?4 and (?5 is null or run_token=?5)",
+                params![
+                    scope.workbench,
+                    scope.installation.as_bytes(),
+                    scope.user.as_bytes(),
+                    id,
+                    token.as_ref().map(Uuid::as_bytes),
+                ],
                 thread,
             )
             .optional()
