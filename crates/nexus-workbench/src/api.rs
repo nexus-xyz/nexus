@@ -785,6 +785,9 @@ pub struct SendAsSessionArgs {
     pub token: String,
     pub thread_id: String,
     pub text: String,
+    /// The sender's key: a retry with it within the inbox's time to live sends nothing again.
+    #[serde(default)]
+    pub key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -2826,7 +2829,13 @@ impl Api {
     pub async fn send_as_session(&self, args: SendAsSessionArgs) -> Result<serde_json::Value> {
         let sent = self
             .wb
-            .send_as_session(&args.from, &args.token, &args.thread_id, &args.text, None)
+            .send_as_session(
+                &args.from,
+                &args.token,
+                &args.thread_id,
+                &args.text,
+                args.key.as_deref(),
+            )
             .await
             .map_err(|error| error.message)?;
         Ok(serde_json::json!({"messageId": sent.message_id, "status": sent.inbox_state()}))
