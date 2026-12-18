@@ -272,6 +272,7 @@ pub enum Say {
     LinkedSteer {
         seq: i64,
         text: String,
+        setup_authority: Option<crate::app_actions::setup_rights::Authority>,
     },
     Interrupt {
         request: String,
@@ -346,6 +347,15 @@ impl QueuedTurn {
     }
 }
 
+/// The source of input the agent confirmed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputOrigin {
+    /// A person's or linked session's message, identified by its event sequence.
+    Message(i64),
+    /// A notice identified by the text Workbench sent.
+    Notice(String),
+}
+
 /// What one line of the agent's output means for the session.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Out {
@@ -367,6 +377,8 @@ pub enum Out {
         text: String,
         parent: Option<String>,
     },
+    /// Withdraw an exact draft. The producer must stop streaming the withdrawn item.
+    WithdrawDraft { id: String, parent: Option<String> },
     /// The conversation is live under this id, on this model, with this version of the agent.
     Init {
         native_id: String,
@@ -436,6 +448,8 @@ pub enum Out {
     /// (`--replay-user-messages`), or Codex recorded it as a `userMessage` item. `texts`: its text parts (Codex joins a
     /// message sent before its turn was named into the one before, so one echo can hold two).
     Taken { texts: Vec<String> },
+    /// The agent confirmed inputs whose origins the protocol can identify.
+    InputConfirmed { origins: Vec<InputOrigin> },
     /// Antigravity: whether agy offers its `auto` mode on this sign-in, as its session's answer or its refusal of
     /// `auto` said. Its next start's arguments depend on it ([`crate::harness::antigravity::args`]).
     AutoOffered(bool),
@@ -475,7 +489,13 @@ pub trait Protocol: Send {
         false
     }
 
-    fn say(&mut self, say: Say) -> Vec<Out>;
+    /// Send input that has no stored event sequence.
+    fn say(&mut self, say: Say) -> Vec<Out> {
+        self.say_with_seq(say, None)
+    }
+
+    /// Send input with its stored event sequence, when the input has one.
+    fn say_with_seq(&mut self, say: Say, seq: Option<i64>) -> Vec<Out>;
     /// One line of the agent's stdout.
     fn read(&mut self, line: &str) -> Vec<Out>;
     /// Absolute deadline for the next billing request or reply timeout.

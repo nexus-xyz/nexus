@@ -20,6 +20,10 @@ mod queries;
 #[cfg(test)]
 mod revoked_tests;
 pub mod team_sessions;
+mod theme_save;
+
+pub use theme_save::ThemeSaved;
+use theme_save::theme_saved;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -40,7 +44,7 @@ use nexus_desktop_voice as voice;
 use nexus_desktop_web as web;
 
 /// Runs before sign-out drops the token, while it still works: the app revokes this computer's notification device
-/// there (`path_notices.rs`). The app sets it once at start.
+/// and withdraws its Remote control yes there (`windows/sign_out.rs`). The app sets it once at start.
 pub type BeforeSignOut = for<'a> fn(&'a str, &'a Client) -> futures::future::BoxFuture<'a, ()>;
 
 static BEFORE_SIGN_OUT: std::sync::OnceLock<BeforeSignOut> = std::sync::OnceLock::new();
@@ -190,7 +194,7 @@ pub enum Event {
     Models(Vec<ModelChoice>),
     /// `GET /v1/spend`, for the composer's pay notice (`pay_notice.rs`); `None` when it could not be read.
     Spend(Option<Value>),
-    /// `GET /v1/people/me/budget`: the person's own month, for the sidebar's budget card; `None` when it could not be read.
+    /// `GET /v1/people/me/budget`: the person's own month, for the composer's usage popover; `None` when it could not be read.
     OwnBudget(Option<Value>),
     /// The free start's price cap per million output tokens (`GET /v1/billing`'s `pricing.freeStartMaxOutputUsd`):
     /// the model menu marks the models it pays for. `None` for a member, or when it could not be read.
@@ -243,6 +247,11 @@ pub enum Event {
     MonthReport(Result<crate::settings::MonthReport, String>),
     /// The switch after a change (`PUT /v1/notifications/settings/month-report`), or why it was not saved.
     MonthReportSaved(Result<crate::settings::MonthReport, String>),
+    /// The colour theme on the person's account (`GET /v1/theme`) as Gateway sent it, or why it could not be read.
+    /// The app checks every colour again (`nexus_desktop_ui::colour_theme`).
+    ColourTheme(Result<Value, String>),
+    /// How saving the colour theme the person picked went (`PUT /v1/theme`).
+    ColourThemeSaved(ThemeSaved),
     /// The person's API keys and sign-ins (`GET /v1/auth/tokens`).
     Tokens(Result<Vec<crate::settings::ApiToken>, String>),
     /// A key just made, with the key itself, shown once; or why it was not.
@@ -2077,9 +2086,9 @@ impl Gateway {
         }
     }
 
-    /// Sign out, as the Nexus app's `sign_out`: first, while the token still works, this computer's notification device
-    /// is revoked (`path_notices.rs`, a few seconds at most, and only when this build runs it); then the keychain
-    /// entry goes.
+    /// Sign out, as the Nexus app's `sign_out`: first, while the token still works, the app's hook runs (a few seconds
+    /// at most): this computer's notification device is revoked, and its Remote control yes is withdrawn. Then the
+    /// keychain entry goes.
     pub fn sign_out(&self) {
         let gateway = self.clone();
         self.inner.runtime.spawn(async move {
@@ -2243,6 +2252,32 @@ impl Gateway {
             write.finish();
             let (epoch, expected) = write.scope();
             gateway.send_read(epoch, expected, Event::MonthReportSaved(saved));
+        });
+    }
+
+    /// The colour theme on the person's account, the one web wears.
+    pub fn load_colour_theme(&self) {
+        self.read_event(nexus_client::account::THEME, |answer, _| {
+            vec![Event::ColourTheme(answer)]
+        });
+    }
+
+    /// Save the colour theme the person picked: `{ selected, imported }`, sent with the version last read
+    /// (`If-Match`). When another device changed it since, Gateway refuses it (412) and the account's copy is read
+    /// again, so the app takes that one, as web does.
+    pub fn set_colour_theme(&self, choice: Value) {
+        let gateway = self.clone();
+        let mut write = self.begin_write(nexus_client::account::THEME);
+        let client = write.client();
+        self.inner.runtime.spawn(async move {
+            let saved = theme_saved(client.put(nexus_client::account::THEME, choice).await);
+            write.finish();
+            let (epoch, expected) = write.scope();
+            let stale = saved == ThemeSaved::Stale;
+            gateway.send_read(epoch, expected, Event::ColourThemeSaved(saved));
+            if stale {
+                gateway.load_colour_theme();
+            }
         });
     }
 

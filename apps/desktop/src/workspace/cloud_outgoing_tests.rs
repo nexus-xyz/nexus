@@ -1,8 +1,10 @@
-//! A message sent to a session whose cloud machine is starting back up shows in the queue until the machine takes it.
+//! A message sent to a session whose cloud machine is starting back up shows until the machine takes it: in the
+//! transcript with one check when it starts the next turn, else in the queue.
 use core::prelude::v1::test;
 
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 
+use super::Place;
 use crate::cloud::CloudState;
 use crate::code::cloud_children::tests;
 use crate::workspace::machine_source::MachineSource;
@@ -26,7 +28,7 @@ fn starting_machine(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualT
         );
         workspace._code_poll = gpui_kit::Task::ready(());
         workspace.auth = Auth::SignedIn;
-        workspace.cloud_machines = vec![tests::machine("cm_1", "cs_1", CloudState::Starting)];
+        workspace.set_cloud_machines(vec![tests::machine("cm_1", "cs_1", CloudState::Starting)]);
         let mut view = crate::workspace::code_view::new_code_view("cs_1".into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
@@ -36,10 +38,10 @@ fn starting_machine(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualT
     (workspace, cx)
 }
 
-fn outgoing_row_drawn(cx: &mut VisualTestContext) -> bool {
+fn drawn(cx: &mut VisualTestContext, selector: &'static str) -> bool {
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    cx.debug_bounds("on-queue-outgoing-0").is_some()
+    cx.debug_bounds(selector).is_some()
 }
 
 #[gpui_kit::test]
@@ -47,27 +49,88 @@ fn a_message_to_a_starting_machine_waits_in_the_queue(cx: &mut TestAppContext) {
     let (workspace, cx) = starting_machine(cx);
     workspace.update(cx, |workspace, cx| {
         // Before, only a sleeping machine was marked: a starting one showed the message nowhere.
-        workspace.sending_to_cloud("cs_1");
+        workspace.sending_to_cloud("cs_1", cx);
         assert!(
             workspace.cloud_delivering("cs_1"),
             "the session shows its message on its way"
         );
+        workspace.cloud_ui.outgoing.sent(
+            "cs_1",
+            "m_1".into(),
+            "Pick this up after the restart".into(),
+            None,
+            Place::Queue,
+        );
+        cx.notify();
+    });
+    assert!(drawn(cx, "on-queue-outgoing-0"), "the message waits in the queue");
+    workspace.update(cx, |workspace, cx| {
+        workspace.cloud_ui.outgoing.answered("cs_1", "m_1");
+        cx.notify();
+    });
+    assert!(
+        !drawn(cx, "on-queue-outgoing-0"),
+        "taken by the machine, it leaves the queue"
+    );
+}
+
+/// The design's "Sent" board: the message that starts the next turn goes into the transcript at once with one check,
+/// not into the queue. One sent behind it waits on the composer.
+#[gpui_kit::test]
+fn the_message_that_starts_the_turn_shows_in_the_transcript_with_one_check(cx: &mut TestAppContext) {
+    let (workspace, cx) = starting_machine(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    workspace.update(cx, |workspace, cx| {
+        workspace.sending_to_cloud("cs_1", cx);
+        let place = workspace.cloud_ui.outgoing.place_for("cs_1", workspace.code_running());
+        assert_eq!(place, Place::Transcript, "nothing runs and nothing is ahead of it");
+        workspace.cloud_ui.outgoing.sent(
+            "cs_1",
+            "m_1".into(),
+            "Find why the login test fails".into(),
+            Some(-1),
+            place,
+        );
+        cx.notify();
+    });
+    assert!(drawn(cx, "outgoing-message-0"), "in the transcript");
+    assert!(drawn(cx, "waiting-receipt"), "with its one check");
+    assert!(!drawn(cx, "on-queue-outgoing-0"), "not in the queue");
+
+    workspace.update(cx, |workspace, cx| {
+        let place = workspace.cloud_ui.outgoing.place_for("cs_1", false);
+        assert_eq!(place, Place::Queue, "the first is still on its way");
         workspace
             .cloud_ui
             .outgoing
-            .sent("cs_1", "Pick this up after the restart".into(), None);
+            .sent("cs_1", "m_2".into(), "Then add a test for it".into(), Some(-1), place);
         cx.notify();
     });
-    assert!(outgoing_row_drawn(cx), "the message waits in the queue");
+    assert!(drawn(cx, "outgoing-message-0"));
+    assert!(drawn(cx, "on-queue-outgoing-0"), "the second waits on the composer");
+    assert!(!drawn(cx, "outgoing-message-1"));
+
+    // The machine's log has the first message now: its own message takes the bubble's place.
     workspace.update(cx, |workspace, cx| {
-        workspace.cloud_ui.outgoing.answered("cs_1");
+        if let View::Code(view) = &mut workspace.view {
+            view.blocks.push(crate::code::Block::User {
+                seq: 0,
+                at: 0,
+                text: "Find why the login test fails".into(),
+                from: None,
+                rewound: false,
+                images: 0,
+                image_data: Vec::new(),
+            });
+        }
         cx.notify();
     });
-    assert!(!outgoing_row_drawn(cx), "taken by the machine, it leaves the queue");
+    assert!(!drawn(cx, "outgoing-message-0"), "the log's message replaced it");
+    assert!(drawn(cx, "on-queue-outgoing-0"));
 }
 
 #[gpui_kit::test]
-fn a_message_for_a_session_its_machine_lost_comes_back_in_words_inside_the_composer(cx: &mut TestAppContext) {
+fn a_message_for_a_session_its_machine_lost_comes_back_in_words_above_the_composer(cx: &mut TestAppContext) {
     let (workspace, cx) = starting_machine(cx);
     cx.update(|_, cx| cx.set_reduce_motion(true));
     cx.simulate_resize(gpui_kit::size(gpui_kit::px(760.), gpui_kit::px(700.)));
@@ -88,5 +151,15 @@ fn a_message_for_a_session_its_machine_lost_comes_back_in_words_inside_the_compo
     cx.update(|window, cx| window.draw(cx).clear(cx));
     let line = cx.debug_bounds("composer-note-line").expect("the note");
     let text = cx.debug_bounds("composer-note-text").expect("its words");
+    let surface = cx.debug_bounds("composer-surface").expect("the composer's box");
+    // The note stays out of the box's ring, and its words wrap within the box's width.
+    assert!(
+        line.bottom() <= surface.top(),
+        "over the box: {line:?} over {surface:?}"
+    );
+    assert!(
+        text.left() >= surface.left() && text.right() <= surface.right(),
+        "as wide as the box at most: {text:?} in {surface:?}"
+    );
     assert!(text.right() <= line.right(), "{text:?} in {line:?}");
 }

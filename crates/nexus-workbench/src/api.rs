@@ -123,6 +123,9 @@ pub struct CreateArgs {
     pub model: Option<String>,
     pub permission_mode: String,
     pub effort: Option<String>,
+    /// Start in fast mode (`driver::fast_allowed`); absent: without it. Gateway sends it for a bot's run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
     pub via: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<nexus_providers::InstanceId>,
@@ -219,6 +222,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_code_control",
     "wb_code_control_set",
     "wb_remote_control_answer",
+    "wb_remote_control_sign_out",
     "wb_control_recent",
     "wb_agent_models",
     "wb_project_add",
@@ -766,6 +770,9 @@ struct SendArgs {
     /// ignores it, and the message joins the turn.
     #[serde(default)]
     queued: bool,
+    /// The sender's id for this message ([`Api::send_once`]). An older host ignores it.
+    #[serde(default)]
+    message_id: Option<String>,
 }
 
 /// `wb_send_as_session`: `nexus sessions send` run by session `from`'s agent, with its run's send token
@@ -1018,6 +1025,7 @@ impl Api {
                 let answer: Answer = args_of(name, args)?;
                 json(self.answer_remote_control(answer.accept, answer.signed_in_at).await)
             }
+            "wb_remote_control_sign_out" => json(self.remote_control_sign_out().await),
             "wb_control_recent" => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1368,13 +1376,7 @@ impl Api {
                 let a: SearchArgs = args_of(name, args)?;
                 json(self.search(a.query).await)
             }
-            "wb_send" | "wb_send_files" => {
-                let a: SendArgs = args_of(name, args)?;
-                json(
-                    self.send_files_as(&a.thread_id, &a.text, a.images, a.files, a.queued)
-                        .await,
-                )
-            }
+            "wb_send" | "wb_send_files" => json(self.send_once(args_of(name, args)?).await),
             "wb_send_as_session" => json(self.send_as_session(args_of(name, args)?).await),
             "wb_attachment_chunk" => json(self.attachment_chunk(args_of(name, args)?).await),
             "wb_attachment_cancel" => {
@@ -1865,6 +1867,13 @@ impl Api {
         let Ok(home) = self.machine.home() else {
             return;
         };
+        // While it clones or runs the setup script, the setup holds the machine ([`crate::lease::Work::Setup`]).
+        let setup = self.setup.clone();
+        self.wb.add_lease_source(Box::new(move || {
+            setup
+                .running()
+                .then(|| crate::lease::Claim::new("", crate::lease::Work::Setup))
+        }));
         self.setup.set_siblings(siblings);
         let Some(start) = self.setup.claim(&repo, file, token, &home) else {
             // Ready already (a wake, a restart): the repository is there, so its `.agents/resume` runs.
@@ -1879,6 +1888,13 @@ impl Api {
     /// nexus-host sets it before [`Api::begin_cloud_setup`].
     pub fn set_cloud_setup_script(&self, script: Option<String>) {
         self.setup.set_script(script);
+    }
+
+    /// The project's folder under the home folder, as Gateway's `cloud.json` names it: every repository is cloned into
+    /// it, and it is the session's project. None keeps them in the home folder, the primary as the project.
+    /// nexus-host sets it before [`Api::begin_cloud_setup`].
+    pub fn set_cloud_project_folder(&self, folder: Option<String>) {
+        self.setup.set_project_folder(folder);
     }
 
     /// The primary's folder and base branch, as Gateway's `cloud.json` names them. nexus-host sets it before
@@ -1945,11 +1961,6 @@ impl Api {
     /// Where the machine's own setup stands (`wb_cloud_setup`): `idle` when it has none, and the apps clone.
     pub fn cloud_setup(&self) -> cloud_setup::View {
         self.setup.view(|id| self.wb.project(id).ok())
-    }
-
-    /// Whether the machine's own setup clones the repository or runs its setup script now.
-    pub fn cloud_setup_running(&self) -> bool {
-        self.setup.running()
     }
 
     /// Setup failure for Gateway. The caller must redact the reason and any output before sending it.
@@ -2021,7 +2032,8 @@ impl Api {
                 &known,
                 &secrets,
             )?;
-            wb.add_project(&dest)
+            // The project's folder holds every repository: it is the project, and sessions start there.
+            wb.add_project(&setup.project_path(&home, &dest))
         })
         .await;
         match done {
@@ -2377,6 +2389,7 @@ impl Api {
             parent: None,
             orchestration,
             name: args.name.filter(|name| !name.is_empty()),
+            fast: args.fast.unwrap_or(false),
         };
         self.wb.check_creation_guard(guard.as_ref())?;
         match args.request_id {
@@ -2718,7 +2731,12 @@ impl Api {
 
     pub async fn thread_events(&self, thread_id: String, after_seq: i64) -> Result<Vec<StoredEvent>> {
         let wb = self.wb.clone();
-        blocking(move || wb.events(&thread_id, after_seq)).await
+        blocking(move || {
+            let events = wb.events(&thread_id, after_seq)?;
+            wb.known_session(&thread_id, events.is_empty())?;
+            Ok(events)
+        })
+        .await
     }
 
     /// A page of a session's log: the latest when `before_seq` is None (page.rs).
@@ -2729,7 +2747,12 @@ impl Api {
         limit: Option<usize>,
     ) -> Result<EventsPage> {
         let wb = self.wb.clone();
-        blocking(move || wb.events_page(&thread_id, before_seq, limit)).await
+        blocking(move || {
+            let page = wb.events_page(&thread_id, before_seq, limit)?;
+            wb.known_session(&thread_id, page.events.is_empty())?;
+            Ok(page)
+        })
+        .await
     }
 
     /// The scope's sessions whose prompts or answers match `query` (3+ letters a word), newest first, at most 20.
@@ -2804,6 +2827,19 @@ impl Api {
         files: Vec<FileInput>,
         queued: bool,
     ) -> Result<()> {
+        self.send_files_once(thread_id, text, images, files, queued, None).await
+    }
+
+    /// [`Api::send_files_as`], logged once per `message_id` ([`Workbench::send_message_once`]).
+    async fn send_files_once(
+        &self,
+        thread_id: &str,
+        text: &str,
+        images: Vec<Image>,
+        files: Vec<FileInput>,
+        queued: bool,
+        message_id: Option<&str>,
+    ) -> Result<()> {
         self.wb.check_saved_provider_launch(thread_id)?;
         if !files.is_empty() && self.wb.record(thread_id)?.summary.provider.is_some() {
             return Err("This computer cannot save shared files for a local provider session.".into());
@@ -2812,8 +2848,34 @@ impl Api {
         let context = self.mention_context(dir, text).await;
         let (text, _) = self.prepare_files(thread_id, text, files).await?;
         self.wb
-            .send_message_as(thread_id, &text, images, &context, queued)
+            .send_message_once(thread_id, &text, images, &context, queued, message_id)
             .await
+    }
+
+    /// `wb_send`: [`Api::send_files_as`], told to the agent once per `messageId` ([`crate::send_once`]). A send that
+    /// comes again with an id already logged answers as the first did and tells the agent nothing. The answer names
+    /// the id, so the sender knows this host keeps them.
+    async fn send_once(&self, a: SendArgs) -> Result<serde_json::Value> {
+        use crate::send_once::MESSAGE_ID_MAX;
+        let id = a.message_id.as_deref().map(str::trim).filter(|id| !id.is_empty());
+        let Some(id) = id else {
+            return self
+                .send_files_as(&a.thread_id, &a.text, a.images, a.files, a.queued)
+                .await
+                .map(|()| serde_json::Value::Null);
+        };
+        if id.len() > MESSAGE_ID_MAX {
+            return Err(format!("A message id is at most {MESSAGE_ID_MAX} characters."));
+        }
+        let answer = serde_json::json!({ "messageId": id });
+        // Checked first, so a repeat neither takes the uploaded files nor waits for the session; the transaction that
+        // logs the message checks again, for a repeat that comes while the first is under way.
+        if self.wb.sent_before(&a.thread_id, id)? {
+            return Ok(answer);
+        }
+        self.send_files_once(&a.thread_id, &a.text, a.images, a.files, a.queued, Some(id))
+            .await
+            .map(|()| answer)
     }
 
     pub async fn send(&self, thread_id: &str, text: &str, images: Vec<Image>) -> Result<()> {
@@ -2847,6 +2909,13 @@ impl Api {
     ) -> Result<crate::session_sync::control::Settings> {
         let wb = self.wb.clone();
         blocking(move || wb.answer_remote_control(accept, signed_in_at)).await
+    }
+
+    /// Before the app signs out: Gateway forgets this device's Remote control yes, and the answer here goes
+    /// ([`crate::Workbench::sign_out_remote_control`]).
+    pub async fn remote_control_sign_out(&self) -> Result<()> {
+        self.wb.sign_out_remote_control().await;
+        Ok(())
     }
 
     pub async fn approve(

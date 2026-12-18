@@ -179,7 +179,7 @@ async fn assert_launches_refused(wb: &Workbench, api: &api::Api, id: &str, reaso
                 images: vec![],
             },
             1,
-            StartTurn::Person,
+            StartTurn::PERSON,
             0,
             None,
         )
@@ -269,6 +269,7 @@ async fn saved_provider_session_admission_and_launches() {
         parent: None,
         orchestration: false,
         name: None,
+        fast: false,
     };
     let guard = CreationGuard {
         identity: session_sync::Identity {
@@ -397,7 +398,7 @@ fn keyed_launch_notice_child() {
     assert!(
         events
             .iter()
-            .any(|entry| matches!(&entry.event, WbEvent::Notice { text } if text == NOTICE))
+            .any(|entry| matches!(&entry.event, WbEvent::Notice { text, .. } if text == NOTICE))
     );
     std::fs::write(std::env::var_os(NOTICE_CHILD_READY).expect("ready marker"), "").expect("write ready marker");
     // Hold the keyed process open until the workbench stops it.
@@ -505,7 +506,7 @@ async fn prove_keyed_launch_and_scope_stop(root: &Path, mut new: NewThread) {
     let events = wb.events(&saved.id, 0).expect("stored events");
     let notice = events
         .iter()
-        .position(|entry| matches!(&entry.event, WbEvent::Notice { text } if text == NOTICE));
+        .position(|entry| matches!(&entry.event, WbEvent::Notice { text, .. } if text == NOTICE));
     let spawn = events
         .iter()
         .position(|entry| matches!(entry.event, WbEvent::Session { .. }));

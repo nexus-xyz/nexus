@@ -276,6 +276,14 @@ impl Engine {
         }
     }
 
+    /// Before sign-out: Gateway forgets this computer's Remote control yes, and the next sign-in asks again.
+    pub async fn remote_control_sign_out(&self) -> Result<(), String> {
+        match &self.service {
+            Some(remote) => Self::relay(remote, "wb_remote_control_sign_out", json!({})).await,
+            None => self.api.remote_control_sign_out().await,
+        }
+    }
+
     /// The commands on the app's own workbench.
     pub fn here(api: Arc<Api>) -> Engine {
         Engine {
@@ -334,7 +342,7 @@ impl Engine {
         let answer = remote
             .call_if_current(call, args, || !revoked())
             .await
-            .map_err(|error| error.replace("this machine", "the background service"))?;
+            .map_err(|error| error.message().replace("this machine", "the background service"))?;
         serde_json::from_value(answer).map_err(|error| format!("The background service's answer to {call}: {error}"))
     }
 
