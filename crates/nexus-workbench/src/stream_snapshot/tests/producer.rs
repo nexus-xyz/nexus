@@ -1,6 +1,6 @@
 use super::fixture;
 use crate::reply_stream::{IDLE_FLUSH, ReplyStreaming};
-use crate::{Emit, InterruptSource};
+use crate::{Emit, InterruptSource, StopReason};
 use std::{sync::Arc, time::Instant};
 
 #[test]
@@ -103,6 +103,30 @@ async fn stopping_a_lead_turn_keeps_the_child_snapshot_and_publication() {
             ("held-child", "second child still held", None),
         ]
     );
+}
+
+#[test]
+fn a_run_stop_flushes_text_received_before_the_reply_boundary() {
+    let (wb, owner, live) = fixture();
+    wb.set_reply_streaming(ReplyStreaming::Paragraph);
+    wb.partial_delta("side", &live, "m", None, "Hello");
+
+    // The output reader can run between claiming the process stop and flushing replies.
+    live.state().stop = Some(StopReason::Stop);
+    wb.partial_delta("side", &live, "m", None, "Hello world");
+    wb.stop_replies(&live);
+    wb.partial_delta("side", &live, "m", None, "Hello world and more");
+    wb.flush_due_replies("side", &live, Instant::now() + IDLE_FLUSH);
+
+    let emitted = owner.emitted.lock().expect("fixture emissions");
+    let deltas: Vec<_> = emitted
+        .iter()
+        .filter_map(|emit| match emit {
+            Emit::Delta(delta) => Some(delta.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(deltas, ["Hello world"]);
 }
 
 #[test]

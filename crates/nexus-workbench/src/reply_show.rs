@@ -14,9 +14,10 @@ impl Workbench {
         let mode = self.reply_streaming();
         let now = Instant::now();
         let producer = self.with_reply_producer(thread_id, live, |state, producer| {
-            if state.done || state.stop.is_some() {
+            if state.done {
                 return None;
             }
+            // The reply boundary flushes text received while the process stop starts.
             if !live
                 .partial
                 .lock()
