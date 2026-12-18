@@ -46,7 +46,6 @@ mod cloud_default;
 #[path = "cloud_default_view_tests.rs"]
 mod cloud_default_view_tests;
 mod cloud_ending;
-mod cloud_ids;
 mod cloud_memory;
 mod cloud_plan_login;
 mod cloud_questions;
@@ -1532,7 +1531,8 @@ impl Workspace {
                             Event::Inbox(_) => account_gateway.load_inbox(),
                             Event::NotificationSettings(_) => account_gateway.load_notification_settings(),
                             Event::MonthReport(_) => account_gateway.load_month_report(),
-                            Event::ColourTheme(_) => account_gateway.load_colour_theme(),
+                            // Through the window: theme sync off asks the account nothing.
+                            Event::ColourTheme(_) => self.load_colour_theme(),
                             Event::Tokens(_) => account_gateway.list_tokens(),
                             Event::Notifications { .. } if matches!(self.view, View::Inbox) => self.reload_inbox(),
                             Event::Library(_) if matches!(self.view, View::Library) => account_gateway
@@ -2143,6 +2143,7 @@ impl Workspace {
             Event::MonthReport(report) => self.settings.month_report.read(report),
             Event::MonthReportSaved(report) => self.month_report_saved(report, cx),
             Event::ColourTheme(answer) => self.colour_theme_read(answer, cx),
+            Event::ColourThemeSaved(saved) => self.colour_theme_saved(saved, cx),
             Event::Tokens(tokens) => self.tokens_loaded(tokens),
             Event::TokenCreated(made) => self.token_created(made, window, cx),
             Event::Created { .. }
@@ -2352,7 +2353,7 @@ impl Workspace {
         self.cloud_machines = machines.cloud();
         self.settle_wakes();
         cloud_asleep::follow(self, cx);
-        // The open cloud session's own id may be known or routable now (`cloud_ids.rs`).
+        // The open cloud session's own id may be known or routable now (`session_key.rs`).
         self.settle_open_id(cx);
         // A machine on its way out was read: its row may go by another id now (`cloud_ending.rs`).
         cloud_ending::Ending::follow(self, cx);
@@ -2403,7 +2404,8 @@ impl Workspace {
             return;
         }
         // Gateway keeps a cloud session's history under its own id: by the other (`cs_…`) it opens with no messages.
-        let id: &str = &self.change_target(id);
+        let key = self.session_key(id);
+        let id = key.id();
         if !self.journal.restoring {
             self.returns.clear();
             self.reopen_commands(id, cx);

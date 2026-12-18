@@ -12,12 +12,15 @@
 //!
 //! Nexus resumes a turn in its own name. The agent reads Continue, and the log keeps the resume's notice in its place
 //! (`SendContext::by_nexus`): the transcript never shows a message the person did not write.
+//!
+//! A resume is work from the moment the start decides it, before its turn begins ([`Workbench::starting_work`]): a
+//! cloud machine's first heartbeat says busy, so Gateway does not sleep the machine that just woke to finish it.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use crate::event::{StoredEvent, ThreadStatus, TurnStatus, WbEvent};
-use crate::{ByNexus, CONTINUE, SendContext, Workbench, now_ms};
+use crate::{ByNexus, CONTINUE, SendContext, UpdateActivity, Workbench, now_ms};
 
 /// What `recover` says on a session that was working when the host died.
 pub(crate) const CLOSED_NOTICE: &str = "Nexus closed while this session was working.";
@@ -237,6 +240,11 @@ impl Workbench {
             if !cut && owed.is_empty() {
                 continue;
             }
+            // Taken now, not in the task: the host's first status and heartbeat already count the resume as work. Held
+            // until the send returns, when the turn's own hold counts it.
+            let Ok(starting) = UpdateActivity::begin(self) else {
+                continue;
+            };
             // Logged now, before the send waits: a resume after an update sees it at once (`resume_after_update`).
             let notice = if cut {
                 match self.append(
@@ -286,6 +294,8 @@ impl Workbench {
                         eprintln!("nexus-workbench: {id}: {error}");
                     }
                 }
+                // Let go once the resume and the owed messages are handed over: each turn holds its own from then.
+                drop(starting);
             });
         }
     }
