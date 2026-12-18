@@ -161,7 +161,16 @@ install_macos() {
     say "Quitting the running Nexus"
     # By path, not by bundle id: Nexus Internal and Nexus Prod share the id, and must not be quit.
     osascript -e "tell application \"$dest/Nexus.app\" to quit" > /dev/null 2>&1 || true
-    sleep 2
+    waited=0
+    while [ "$waited" -lt 5 ] && pgrep -f "$dest/Nexus.app/Contents/MacOS/" > /dev/null 2>&1; do
+      sleep 1
+      waited=$((waited + 1))
+    done
+    # The background service that keeps agents running is the same binary and outlives the app on purpose, so a process
+    # left under this path is not proof that the app is still open. Warn and go on.
+    if pgrep -f "$dest/Nexus.app/Contents/MacOS/" > /dev/null 2>&1; then
+      warn "A Nexus process is still running, perhaps the app or its background service. The new version starts after you quit Nexus from its menu and open it again."
+    fi
   fi
   old="$dest/.Nexus.app.old.$$"
   # Record the backup before moving the app, so EXIT can put it back after an interrupt (as the Linux path does).
@@ -190,7 +199,7 @@ check_linux_platform() {
     aarch64 | arm64)
       die "Nexus Desktop has only x86_64 Linux builds. On $arch, install the Nexus CLI with: curl -fsSL https://nexus.inc/install.sh | bash"
       ;;
-    *) die "Nexus Desktop has only x86_64 Linux builds. Use an x86_64 Linux machine to install it (this machine is $arch)." ;;
+    *) die "Nexus Desktop has only x86_64 Linux builds, and this machine is $arch. Use an x86_64 Linux machine, or see $DOWNLOAD_PAGE for what else is offered." ;;
   esac
   libc="$(getconf GNU_LIBC_VERSION 2> /dev/null || true)"
   case "$libc" in
@@ -295,6 +304,12 @@ install_linux() {
       setsid "$app/nexus-desktop-gpui" > /dev/null 2>&1 < /dev/null &
     else
       nohup "$app/nexus-desktop-gpui" > /dev/null 2>&1 < /dev/null &
+    fi
+    launched_pid=$!
+    sleep 2
+    # A finished child that is not yet reaped still answers kill -0, so a zombie counts as gone.
+    if ! kill -0 "$launched_pid" 2> /dev/null || [ "$(ps -o stat= -p "$launched_pid" 2> /dev/null | cut -c1)" = Z ]; then
+      warn "Nexus closed right after it started. Run \"$app/nexus-desktop-gpui\" in a terminal to see why."
     fi
   else
     say "No display found. Start Nexus from your app menu, or run nexus-desktop-gpui"
