@@ -35,6 +35,7 @@ use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
 use crate::project_groups::{DEFAULT_SECTION, Section, section_key};
+use crate::ui::tooltip::Tip as _;
 
 /// A section's name being edited in its head. `new`: the section was just made, so Esc takes it away again while it
 /// is empty.
@@ -218,7 +219,9 @@ impl Workspace {
                 .iter()
                 .any(|server| server.id == machine && connected(&server.status))
                 || self
-                    .cloud_machines
+                    .cloud_ui
+                    .sessions
+                    .machines()
                     .iter()
                     .any(|cloud| cloud.id == machine && connected(&cloud.status))
         });
@@ -632,11 +635,11 @@ impl Workspace {
         let chats_failed = (section.id == DEFAULT_SECTION && self.account_gateway().is_some())
             .then(|| {
                 let sessions = self.chat_sessions.state(cx);
-                sessions.error().cloned().filter(|_| sessions.list().is_empty())
+                (sessions.error().is_some() && sessions.list().is_empty()).then_some(())
             })
             .flatten()
-            .map(|error| {
-                // The Gateway's own words stay on hover; the line says what failed and offers the retry.
+            .map(|()| {
+                // The line says what failed and offers the retry.
                 div()
                     .id("sessions-retry")
                     .px(px(8.))
@@ -644,9 +647,6 @@ impl Workspace {
                     .text_size(px(12.5))
                     .text_color(palette.destructive)
                     .cursor_pointer()
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(error.clone()).build(window, cx)
-                    })
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(account) = this.account_gateway() {
                             account.list_sessions();
@@ -822,7 +822,7 @@ impl Workspace {
                 let id = id.clone();
                 move || format!("section-new-{id}")
             })
-            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+            .tip_icon(tip)
             .on_click(cx.listener({
                 let id = id.clone();
                 move |this, _, window, cx| {
