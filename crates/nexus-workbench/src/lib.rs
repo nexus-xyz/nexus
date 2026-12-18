@@ -161,6 +161,8 @@ pub mod scope_rename;
 pub mod scripts;
 pub mod secret_files;
 pub mod send_back;
+mod send_now_hold;
+pub mod send_once;
 pub mod session_choice;
 pub mod session_name;
 pub mod session_notices;
@@ -253,6 +255,8 @@ pub(crate) struct SendContext<'a> {
     /// in the transaction that logs it.
     inbox_ids: Vec<i64>,
     setup_authority: Option<app_actions::setup_rights::Authority>,
+    /// The sender's id for the person's message ([`send_once`]): its `User` row is logged once per id.
+    message_id: Option<&'a str>,
     /// Nexus starts this turn by itself (a resume, a retry): the agent gets the text, and the log shows a notice in its
     /// place. The transcript never shows a message the person did not write.
     by_nexus: Option<ByNexus>,
@@ -5122,6 +5126,21 @@ impl Workbench {
         context: &str,
         queued: bool,
     ) -> Result<()> {
+        self.send_message_once(thread_id, text, images, context, queued, None)
+            .await
+    }
+
+    /// [`Workbench::send_message_as`], logged once per `message_id` ([`send_once`]): a send with an id already logged
+    /// does nothing.
+    pub async fn send_message_once(
+        &self,
+        thread_id: &str,
+        text: &str,
+        images: Vec<Image>,
+        context: &str,
+        queued: bool,
+        message_id: Option<&str>,
+    ) -> Result<()> {
         self.send_with(
             thread_id,
             text,
@@ -5132,6 +5151,7 @@ impl Workbench {
                 mentions: context,
                 queued,
                 typed_by_person: true,
+                message_id,
                 ..Default::default()
             },
         )
@@ -5199,6 +5219,7 @@ impl Workbench {
             admitted_execution,
             inbox_ids,
             setup_authority,
+            message_id,
             by_nexus,
         } = context;
         let _update_activity = UpdateActivity::begin(self)?;
@@ -5329,9 +5350,14 @@ impl Workbench {
         let user_seq = match by_nexus {
             Some(ByNexus::Logged(seq)) => seq,
             Some(ByNexus::Notice(text)) => self.append(thread_id, WbEvent::Notice { text })?.seq,
-            None => match &mut inbox_delivery {
-                Some(admission) => admission.log(user)?.seq,
-                None => self.append(thread_id, user)?.seq,
+            None => match (&mut inbox_delivery, message_id) {
+                (Some(admission), _) => admission.log(user)?.seq,
+                (None, Some(message_id)) => match self.log_once(thread_id, message_id, user)? {
+                    Some(user) => user.seq,
+                    // A send with this id, made at the same time, logged it first.
+                    None => return Ok(None),
+                },
+                (None, None) => self.append(thread_id, user)?.seq,
             },
         };
         if let Some(batch) = &batch {
@@ -6087,6 +6113,10 @@ impl Workbench {
             if !state.can_send_input() {
                 return Err("The agent is stopping, so that message can't go now.".into());
             }
+            // Pressed again after the agent got it (a second press, or a row drawn before the queue moved on): done.
+            if !state.done && send_now_hold::given(&state, seq) {
+                return Ok(());
+            }
             let at = Self::waiting(&mut state, seq)?;
             // A paused queue has no turn to join: the message goes first and starts one (`queue_hold.rs`).
             if state.steered_notices.holds() && !state.paused {
@@ -6096,6 +6126,8 @@ impl Workbench {
                 if before != Some(seq) {
                     self.append(thread_id, WbEvent::QueueMove { seq, before })?;
                 }
+                // First in line, it joins the turn once the notice's hold lets go (`send_now_hold.rs`).
+                self.send_now_when_released(thread_id, &live, seq);
                 return Ok(());
             }
             if state.paused {
@@ -9536,7 +9568,13 @@ impl Workbench {
             let state = live.state();
             !state.done && state.has_active_work()
         }) || self.terminals_running()
-            || self.inner.update_activities.load(std::sync::atomic::Ordering::SeqCst) != 0
+            || self.starting_work()
+    }
+
+    /// Whether work is on its way to an agent with no turn yet: a message being sent, or a cut turn resuming after a
+    /// boot (`restart_resume`). A cloud machine's heartbeat counts it as busy.
+    pub fn starting_work(&self) -> bool {
+        self.inner.update_activities.load(std::sync::atomic::Ordering::SeqCst) != 0
     }
 
     pub fn cancel_update_restart(&self) {

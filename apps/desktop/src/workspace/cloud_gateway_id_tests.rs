@@ -7,6 +7,7 @@ use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use crate::cloud::CloudState;
 use crate::code::cloud_children::tests;
 use crate::code::{CodeProject, CodeSession};
+use crate::session_key::SessionKey;
 use crate::workspace::machine_source::MachineSource;
 use crate::workspace::{Auth, View, Workspace};
 
@@ -74,26 +75,27 @@ fn an_earlier_session_is_held_until_its_machine_routes_its_own_id(cx: &mut TestA
     let (workspace, cx) = workspace(cx);
     let earlier = tests::id(1);
     workspace.read_with(cx, |workspace, _| {
-        assert_eq!(
-            workspace.change_target(&earlier),
-            "t_1",
-            "its own id, from Gateway's row"
-        );
-        assert_eq!(
-            workspace.change_target(&tests::id(2)),
-            "t_2",
-            "the later session keeps its own"
-        );
         for id in [earlier.as_str(), "t_1"] {
             let machine = workspace
                 .cloud_machine_of_session(id)
                 .map(|machine| machine.id.as_str());
             assert_eq!(machine, Some("cm_1"), "{id}: found on the machine Gateway's row names");
-            assert!(
-                workspace.by_gateway_id(id),
-                "{id}: nothing is read or sent until the machine routes it"
+            let key = workspace.session_key(id);
+            assert_eq!(
+                key,
+                SessionKey::Opening {
+                    id: id.to_string(),
+                    machine: "cm_1".into(),
+                    own: Some("t_1".into()),
+                },
+                "{id}: its own id from Gateway's row, and nothing is read or sent until the machine routes it"
             );
         }
+        assert_eq!(
+            workspace.session_key(&tests::id(2)).id(),
+            "t_2",
+            "the later session keeps its own"
+        );
     });
 
     // The machine woke and lists both: the open view goes on under the earlier session's own id.
@@ -103,6 +105,6 @@ fn an_earlier_session_is_held_until_its_machine_routes_its_own_id(cx: &mut TestA
     });
     workspace.read_with(cx, |workspace, _| {
         assert!(matches!(&workspace.view, View::Code(view) if view.id == "t_1"));
-        assert!(!workspace.by_gateway_id("t_1"));
+        assert!(workspace.session_key("t_1").route().is_some());
     });
 }
