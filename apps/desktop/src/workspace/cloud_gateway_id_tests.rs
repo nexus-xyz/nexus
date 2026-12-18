@@ -32,7 +32,7 @@ fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCont
         workspace.auth = Auth::SignedIn;
         let mut machine = tests::machine("cm_1", &tests::id(2), CloudState::Sleeping);
         machine.info.thread_id = Some("t_2".into());
-        workspace.cloud_machines = vec![machine];
+        workspace.set_cloud_machines(vec![machine]);
         let row = serde_json::json!({
             "id": tests::id(1), "threadId": "t_1", "state": "running", "depth": 0, "machine": { "id": "cm_1" }
         });
