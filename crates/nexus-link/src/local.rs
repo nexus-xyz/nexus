@@ -160,7 +160,7 @@ enum Line {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Carried {
     /// Run `run`'s message for the session server.
-    Up { run: u64, message: Up },
+    Up { run: u64, message: Box<Up> },
     /// Run `run` went: its sessions have no one to answer for them.
     Detached { run: u64 },
 }
@@ -171,7 +171,7 @@ pub enum Serving {
     /// The socket is open for `account` (`scope\nuser`).
     Open { account: String },
     /// Gateway's message for the run's sessions.
-    Down(Down),
+    Down(Box<Down>),
     /// The socket closed.
     Ended,
 }
@@ -424,7 +424,10 @@ impl Hub {
                 // Dropped while no `serve` socket is open: nothing uploads without one.
                 Line::ServeUp { message } => {
                     if let Some(carrying) = self.carrying().as_ref() {
-                        let _ = carrying.carried.send(Carried::Up { run: id, message });
+                        let _ = carrying.carried.send(Carried::Up {
+                            run: id,
+                            message: Box::new(message),
+                        });
                     }
                 }
                 Line::Deliver { .. }
@@ -566,7 +569,7 @@ pub async fn attach(dir: &Path, threads: Vec<String>) -> io::Result<Attachment> 
                     }
                 }
                 Line::ServeDown { message } => {
-                    if served.send(Serving::Down(message)).await.is_err() {
+                    if served.send(Serving::Down(Box::new(message))).await.is_err() {
                         break;
                     }
                 }
@@ -757,14 +760,14 @@ mod tests {
                 account: "gw|org\nperson-a".into()
             })
         );
-        assert_eq!(next(&mut run.serving).await, Some(Serving::Down(hello)));
+        assert_eq!(next(&mut run.serving).await, Some(Serving::Down(Box::new(hello))));
         assert!(run.replier().serve_up(row("s1")).await);
         let got = tokio::time::timeout(wait, carried.recv()).await.expect("in time");
         assert_eq!(
             got,
             Some(Carried::Up {
                 run: id,
-                message: row("s1")
+                message: Box::new(row("s1"))
             }),
             "not the line sent before"
         );
@@ -774,7 +777,7 @@ mod tests {
         };
         assert!(hub.carry_down(id, appended.clone()).await);
         assert!(!hub.carry_down(id + 1, appended.clone()).await, "no such run");
-        assert_eq!(next(&mut run.serving).await, Some(Serving::Down(appended)));
+        assert_eq!(next(&mut run.serving).await, Some(Serving::Down(Box::new(appended))));
         hub.uncarry();
         assert_eq!(next(&mut run.serving).await, Some(Serving::Ended));
         assert_eq!(carries(&dir), None, "closed");

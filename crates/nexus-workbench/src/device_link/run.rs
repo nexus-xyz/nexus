@@ -527,6 +527,7 @@ impl Carried {
                 self.ours = account == super::serve::account(backend.identity());
             }
             Serving::Down(down) => {
+                let down = *down;
                 if self.serving.is_none() && self.ours && matches!(down, Down::Hello { .. }) {
                     self.start(run, backend, replier);
                 }

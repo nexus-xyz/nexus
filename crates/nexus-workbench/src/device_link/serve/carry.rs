@@ -33,12 +33,12 @@ impl Carriage {
     /// Its `hello`, replies and pings stay here: the host speaks for the computer.
     pub(super) fn up(&mut self, carried: Carried) -> Vec<Up> {
         match carried {
-            Carried::Up { run, message } => self.from_run(run, message).into_iter().collect(),
+            Carried::Up { run, message } => self.run_message(run, *message).into_iter().collect(),
             Carried::Detached { run } => self.detached(run),
         }
     }
 
-    fn from_run(&mut self, run: u64, message: Up) -> Option<Up> {
+    fn run_message(&mut self, run: u64, message: Up) -> Option<Up> {
         match &message {
             Up::Session { session_id, .. } => {
                 self.runs.insert(session_id.clone(), run);
@@ -151,19 +151,19 @@ mod tests {
         assert_eq!(
             carriage.up(Carried::Up {
                 run: 1,
-                message: row("s1", "running")
+                message: Box::new(row("s1", "running"))
             }),
             vec![row("s1", "running")]
         );
         assert_eq!(
             carriage.up(Carried::Up {
                 run: 1,
-                message: Up::Hello {
+                message: Box::new(Up::Hello {
                     name: "cli".into(),
                     generation: 1,
                     capabilities: Vec::new(),
                     features: Vec::new(),
-                }
+                })
             }),
             Vec::new(),
             "the host says its own hello"
@@ -183,9 +183,9 @@ mod tests {
         assert!(Carriage::for_all(&Down::Viewers { ready: true }));
         carriage.up(Carried::Up {
             run: 1,
-            message: Up::Delete {
+            message: Box::new(Up::Delete {
                 session_id: "s1".into(),
-            },
+            }),
         });
         assert_eq!(carriage.run_for(&watching("s1"), |_| false), None, "deleted");
     }
@@ -195,15 +195,15 @@ mod tests {
         let mut carriage = Carriage::new(Arc::new(Hub::default()));
         carriage.up(Carried::Up {
             run: 1,
-            message: row("s1", "running"),
+            message: Box::new(row("s1", "running")),
         });
         carriage.up(Carried::Up {
             run: 1,
-            message: row("s2", "completed"),
+            message: Box::new(row("s2", "completed")),
         });
         carriage.up(Carried::Up {
             run: 2,
-            message: row("s3", "running"),
+            message: Box::new(row("s3", "running")),
         });
         assert_eq!(
             carriage.up(Carried::Detached { run: 1 }),
