@@ -188,11 +188,27 @@ fn a_strip_with_room_keeps_the_section_named(cx: &mut TestAppContext) {
             bounds(cx, "launch-local-machine").size.width,
         )
     };
-    // Room for one more name: the section keeps its own, the machine is its icon.
-    draw_at(&host, 590., cx);
+    // Wide, both are named: what each name adds over its chip's icon, in this platform's font. The names' widths
+    // differ by platform (macOS shapes real fonts; the Linux and Windows test text system does not), so no one box
+    // width leaves the same room everywhere: the test works it out from these.
+    draw_at(&host, 760., cx);
     let (section, machine) = widths(cx);
-    assert!(section > px(28.5), "the section is named ({section:?})");
-    assert!(machine <= px(28.5), "the machine's name went first ({machine:?})");
+    let names = (f32::from(section) - 28., f32::from(machine) - 28.);
+    // Room for one more name: with every name shown, the line lacks half the machine's name. The section's fits and
+    // the machine's does not, each by half the machine's name, on any font. Under 600px the strip's chips keep their
+    // widths, so its room follows the box one for one from 590px; the second read settles a tier the first crossed.
+    let mut width = 590.;
+    for _ in 0..2 {
+        draw_at(&host, width, cx);
+        width -= spare_with_every_name(cx, names) + names.1 / 2.;
+    }
+    draw_at(&host, width, cx);
+    let (section, machine) = widths(cx);
+    assert!(section > px(28.5), "the section is named ({section:?}) at {width}px");
+    assert!(
+        machine <= px(28.5),
+        "the machine's name went first ({machine:?}) at {width}px"
+    );
     // Room for both: both are named.
     draw_at(&host, 760., cx);
     let (section, machine) = widths(cx);
@@ -200,6 +216,23 @@ fn a_strip_with_room_keeps_the_section_named(cx: &mut TestAppContext) {
         section > px(28.5) && machine > px(28.5),
         "both named ({section:?}, {machine:?})"
     );
+}
+
+/// What the where line's spacer would have past its minimum with every name shown (`where_fit.rs`): below zero, the
+/// room the names lack. `names` is what naming the section and the machine adds, over their icons.
+fn spare_with_every_name(cx: &mut VisualTestContext, names: (f32, f32)) -> f32 {
+    let place = bounds(cx, "composer-strip-where");
+    let who = bounds(cx, "composer-strip-who");
+    let shed = |selector: &'static str, name: f32, cx: &mut VisualTestContext| {
+        if bounds(cx, selector).size.width <= px(28.5) {
+            name
+        } else {
+            0.
+        }
+    };
+    let shed = shed("launch-section", names.0, cx) + shed("launch-local-machine", names.1, cx);
+    // The strip's 2px gaps either side of the spacer.
+    f32::from(who.left() - place.right()) - 4. - super::where_fit::SPACER_MIN - shed
 }
 
 #[gpui_kit::test]
