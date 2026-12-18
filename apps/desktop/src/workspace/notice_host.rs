@@ -501,6 +501,8 @@ pub(super) struct Prompts {
     pub(super) update_toast: super::update_toast::UpdateToast,
     /// The notice for a withdrawn build, in an app window (`revoked_notice.rs`).
     pub(super) revoked_notice: super::revoked_notice::RevokedNotice,
+    /// The card for a device that signed in to the person's account (`device_notice.rs`).
+    pub(super) device_notice: super::device_notice::DeviceNotice,
     /// The one offline strip under the title bar (`offline_strip.rs`).
     pub(super) offline_strip: super::offline_strip::OfflineStrip,
     /// The review of agents an update stopped (`update_restart.rs`).
@@ -535,6 +537,7 @@ impl Prompts {
         Self {
             update_toast,
             revoked_notice,
+            device_notice: Default::default(),
             offline_strip,
             update_restart: Default::default(),
             restart_prompt,

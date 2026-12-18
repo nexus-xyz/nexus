@@ -339,6 +339,7 @@ use nexus_desktop_sessions::queue_hold;
 mod action_card;
 mod card_input;
 mod chat_voice;
+mod device_notice;
 mod queued_edit;
 mod restart_prompt;
 mod revoked_notice;
@@ -1642,6 +1643,11 @@ impl Workspace {
                 {
                     let key_changed = self.runner.as_ref().map(|runner| runner.device_key_changed());
                     crate::pages::register_this_computer(account, key_changed, cx);
+                }
+                // A device that signed in to this account lately shows a card until an older device answers it.
+                #[cfg(not(test))]
+                if !self.panel {
+                    self.read_device_notices(cx);
                 }
                 // A recent chat goes now; the other rows wait for the account.
                 self.tray_ready(window, cx);
@@ -3489,6 +3495,7 @@ impl Render for Workspace {
             )
             .children(self.render_update_toast(palette, cx))
             .children(self.render_revoked_notice(palette, cx))
+            .children((!self.panel).then(|| self.render_device_notice(palette, cx)).flatten())
             .children(
                 self.account_gateway()
                     .is_some()
