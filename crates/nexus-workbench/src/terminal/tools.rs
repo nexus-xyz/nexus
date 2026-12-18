@@ -104,7 +104,7 @@ pub fn definitions(steers_mid_turn: bool) -> Vec<Value> {
     let mut request_description = "Stage a command for the person to edit, Run or Decline in Terminal. This tool never executes it. Use terminal_read to get the command that actually ran and its output. An unanswered request is not permission.".to_string();
     if steers_mid_turn {
         request_description.push_str(
-            " If the person runs it, Nexus wakes you with one notice when it exits. Do not poll or ask the person to say done. If the result says \"watch\":\"refused\", use terminal_read to check the result. Decline sends no notice.",
+            " You get one notice when the command the person runs exits. Do not poll it. If they decline it or it never starts, no notice comes. The person can tell you in chat. If the result says \"watch\":\"refused\", no notice will come. Read the output after the person says they ran it. A set notice limit can also fill before the command exits.",
         );
     }
     vec![

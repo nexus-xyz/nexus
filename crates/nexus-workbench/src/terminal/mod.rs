@@ -69,6 +69,8 @@ pub struct Info {
     pub name: String,
     pub interactive: bool,
     pub command: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    user_handoff: bool,
     pub reason: Option<String>,
     pub cwd: String,
     pub status: String,
@@ -618,6 +620,7 @@ impl Terminals {
                         .collect(),
                     interactive,
                     command,
+                    user_handoff: !interactive && args["require_user"].as_bool() == Some(true),
                     cwd: cwd.to_string_lossy().into_owned(),
                     reason: args
                         .get("reason")

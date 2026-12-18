@@ -39,6 +39,7 @@ async fn a_staged_command_wakes_the_agent_once_after_the_person_runs_it() {
     let notices = marker(wb, &thread.id, "after-staged").await;
     assert_eq!(notices.len(), 2, "{notices:?}");
     assert!(is_notice_for(&notices[0], id, 7), "{notices:?}");
+    assert!(notices[0].contains("\"exit 7\""), "{notices:?}");
 
     wb.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);

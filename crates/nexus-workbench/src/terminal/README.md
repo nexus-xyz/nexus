@@ -47,6 +47,10 @@ A command's background children end when it exits, and every command stops when 
 When the person runs it, the watch stays on the command, including after an edit.
 Its exit sends the same notice as `terminal_run` with `watch: true`.
 If the watch limit is reached, the command still stages and the result includes `watch: refused` and `watchNote`.
+Nexus checks a set limit at staging and delivery.
+If the limit fills before the command exits, Nexus can drop its notice.
+A handoff awaiting the person does not hold a subsession's result.
+After a decline, **Review again** stages the command as the person's own unwatched command.
 
 `waits` on a running command says whether its end wakes the agent. The desktop shows the others as background commands.
 The first rule that fits decides:
