@@ -764,6 +764,13 @@ impl Dest {
                         S::Shortcuts,
                     ),
                 ];
+                fields.push(field(
+                    "New design",
+                    "Split the sidebar into a rail of tabs and the picked tab's list: Work, Chat, Inbox, Board and Artifacts.",
+                    "new-design",
+                    &["sidebar", "rail", "tabs", "layout", "redesign", "beta"],
+                    S::Appearance,
+                ));
                 if !visibility.personal {
                     fields.push(field(
                         "Show team in sidebar",
@@ -1753,6 +1760,7 @@ mod tests {
         "pin-prompt",
         "found-setting",
         "show-team",
+        "new-design",
         "import-setup",
         "browse",
     ];
@@ -2198,6 +2206,16 @@ mod tests {
         // Pages keep their own titles; only the nav row names the group.
         assert_eq!(Dest::ApiKeys.title(), "API keys");
         assert_eq!(Dest::Privacy.nav_sections(&Visibility::all()).len(), 2);
+    }
+
+    /// A setup line's link to an agent's section names the page it opens.
+    #[test]
+    fn the_setup_link_names_the_agents_page() {
+        assert_eq!(
+            crate::setup::agent::SETTINGS_LINK,
+            format!("{} ›", Dest::Subscriptions.title())
+        );
+        assert!(Dest::Subscriptions.sections().contains(&S::Page(PageId::Agents)));
     }
 
     /// Cloud and Servers left This computer for Cloud machines. Old links open them there.
