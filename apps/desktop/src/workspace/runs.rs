@@ -19,6 +19,14 @@ use crate::code_run::{CodeEvent, CodeRunner};
 pub(crate) use nexus_desktop_sessions::runs::{Relay, Runs, Source};
 
 impl Workspace {
+    /// A command answered: the queued rows take presses again. While a Send now or take back is out, the row dims and
+    /// a second press does nothing (`Dock::acting`); a failure note passes over the composer (`ComposerFrame::pass_note`).
+    pub(super) fn queue_actions_answered(&mut self) {
+        if let View::Code(view) = &mut self.view {
+            view.dock.acting.clear();
+        }
+    }
+
     /// The commands for session or project `id`: its server's, else this computer's runner (None while the Nexus app
     /// holds this computer's sessions).
     pub(super) fn runs(&self, id: &str) -> Option<Runs> {
@@ -346,12 +354,14 @@ impl Workspace {
         }
         for event in events {
             match event {
-                CodeEvent::Changed | CodeEvent::Streamed => {}
+                // A command answered: a queued row's Send now or take back is over (`queue_actions_answered`).
+                CodeEvent::Changed => self.queue_actions_answered(),
+                CodeEvent::Streamed => {}
                 // The machine took a message: the session's own state follows, and its queue row goes
-                // (`cloud_outgoing.rs`).
-                CodeEvent::Sent(id) => {
-                    self.cloud_ui.sent(&id);
-                    self.cloud_ui.outgoing.answered(&id);
+                // (`outgoing.rs`).
+                CodeEvent::Sent { thread_id, message_id } => {
+                    self.cloud_ui.outgoing.answered(&thread_id, &message_id);
+                    self.cloud_event(crate::session_model::Event::Taken(thread_id), cx);
                 }
                 CodeEvent::TurnEnded(id) => self.update_followed_share(&id, cx),
                 CodeEvent::AppAction(notice) => self.show_app_action(notice, cx),
@@ -373,7 +383,7 @@ impl Workspace {
                     }
                     if let Some(started) = self.cloud_ui.starts.take(&draft) {
                         self.place_project_start(&started.start);
-                        self.started_in_cloud(&id);
+                        self.started_in_cloud(&id, cx);
                         if let Some(home) = started.home.clone() {
                             self.groups.groups.file(&id, Some(home));
                             self.save_groups();
@@ -432,13 +442,16 @@ impl Workspace {
                 }
                 CodeEvent::Unsent {
                     thread_id,
+                    message_id,
                     text,
                     attachments,
                     error,
                 } => {
-                    self.cloud_ui.outgoing.answered(&thread_id);
+                    if let Some(message_id) = &message_id {
+                        self.cloud_ui.outgoing.answered(&thread_id, message_id);
+                    }
                     self.code_state.voice.unsent(&thread_id, cx);
-                    self.cloud_ui.unsent(&thread_id);
+                    self.cloud_event(crate::session_model::Event::Refused(thread_id.clone()), cx);
                     self.unsent(&thread_id, text, attachments, error, window, cx)
                 }
                 CodeEvent::StartFailed { draft, error } => {
@@ -501,12 +514,10 @@ impl Workspace {
                     }
                 }
                 // Another command's failure (approve, stop, rename, the agents' list): a note. A start goes on.
-                // Its note passes: it answers one action, not what the person writes.
+                // Its note passes: it answers one action, not what the person writes. A queued row's Send now or
+                // take back that failed can be pressed again (`queue_actions_answered`).
                 CodeEvent::Failed(error) => {
-                    // A queued chip's Send now or take back that failed can be pressed again.
-                    if let View::Code(view) = &mut self.view {
-                        view.dock.acting.clear();
-                    }
+                    self.queue_actions_answered();
                     self.composer.pass_note(error, cx);
                 }
             }
