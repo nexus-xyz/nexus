@@ -68,6 +68,60 @@ it("wears the account's copy when another device saved first", async () => {
   expect(store.colourThemeState().choice.selected).toBe("graphite");
 });
 
+it("keeps the newest of two quick picks, and saves it with the version the first save answered", async () => {
+  const store = await fresh();
+  const server = gateway({ selected: "nexus", imported: [], version: 1 });
+  // The first save answers late: it is held until the second pick has been made.
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const setMyTheme = server.setMyTheme;
+  const sent: string[] = [];
+  const client = {
+    myTheme: server.myTheme,
+    setMyTheme: async (choice: ThemeChoice) => {
+      sent.push(choice.selected);
+      if (sent.length === 1) await held;
+      return setMyTheme(choice);
+    },
+  };
+  const first = store.pickColourTheme("paper", client);
+  // The first save is on its way before the second pick, as with two taps.
+  await vi.waitFor(() => expect(sent).toEqual(["paper"]));
+  const second = store.pickColourTheme("harbor", client);
+  expect(store.colourThemeState().choice.selected).toBe("harbor");
+  release();
+  expect(await first).toBe("saved");
+  expect(await second).toBe("saved");
+  expect(sent).toEqual(["paper", "harbor"]);
+  expect(server.account).toMatchObject({ selected: "harbor", version: 3 });
+  expect(store.colourThemeState().choice.selected).toBe("harbor");
+});
+
+it("sends only the newest pick when several wait behind a slow save", async () => {
+  const store = await fresh();
+  const server = gateway({ selected: "nexus", imported: [], version: 1 });
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const setMyTheme = server.setMyTheme;
+  const sent: string[] = [];
+  const client = {
+    myTheme: server.myTheme,
+    setMyTheme: async (choice: ThemeChoice) => {
+      sent.push(choice.selected);
+      if (sent.length === 1) await held;
+      return setMyTheme(choice);
+    },
+  };
+  const paper = store.pickColourTheme("paper", client);
+  await vi.waitFor(() => expect(sent).toEqual(["paper"]));
+  // Two more picks while the first save waits: only the newest goes out.
+  const picks = [paper, store.pickColourTheme("graphite", client), store.pickColourTheme("harbor", client)];
+  release();
+  expect(await Promise.all(picks)).toEqual(["saved", "kept", "saved"]);
+  expect(sent).toEqual(["paper", "harbor"]);
+  expect(store.colourThemeState().choice.selected).toBe("harbor");
+});
+
 it("never reads or writes the account with sync off, and keeps the phone's own choice", async () => {
   const store = await fresh();
   const server = gateway({ selected: "harbor", imported: [], version: 2 });

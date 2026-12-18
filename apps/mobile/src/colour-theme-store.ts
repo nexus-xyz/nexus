@@ -87,21 +87,37 @@ export async function readAccount(core: ThemeClient): Promise<void> {
 
 export type Picked = "kept" | "saved" | "stale" | "failed";
 
+/** The newest pick's number: an answer for an older pick must not wear what it saved over a newer one. */
+let picks = 0;
+/** Saves run one after another, so each sends the version the one before it answered with. */
+let saving: Promise<unknown> = Promise.resolve();
+
 /**
  * Wear `id` at once and keep it on the phone; when the phone syncs, save it to the account. `stale`: another device
  * saved first, and the phone now wears the account's copy. `failed`: worn and kept here, not on the account.
+ *
+ * Picks in quick succession: each waits for the save before it, a pick that a newer one replaced while it waited is
+ * not sent, and only the newest pick's answer is worn. So a slow answer never puts back an older choice, and no save
+ * goes out with the version from before the previous one.
  */
 export async function pickColourTheme(id: string, core: ThemeClient | null | undefined): Promise<Picked> {
   keep({ ...state.choice, selected: id });
   if (!state.sync || !core) return "kept";
-  try {
-    keep(await core.setMyTheme(state.choice));
-    return "saved";
-  } catch (error) {
-    if ((error as { status?: number } | null)?.status !== 412) return "failed";
-    await readAccount(core).catch(() => undefined);
-    return "stale";
-  }
+  const pick = ++picks;
+  const turn = saving.then(async (): Promise<Picked> => {
+    if (pick !== picks) return "kept";
+    try {
+      const saved = await core.setMyTheme(state.choice);
+      if (pick === picks) keep(saved);
+      return "saved";
+    } catch (error) {
+      if ((error as { status?: number } | null)?.status !== 412) return "failed";
+      if (pick === picks) await readAccount(core).catch(() => undefined);
+      return "stale";
+    }
+  });
+  saving = turn.catch(() => undefined);
+  return turn;
 }
 
 /** Turn syncing on or off on this phone. On again, the account's copy is read and wins. */
