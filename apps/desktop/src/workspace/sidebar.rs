@@ -1366,7 +1366,17 @@ impl Workspace {
             ) - sb.hold.shortfall(&project.id, moment);
             let empty_hint = empty.then(|| super::session_hints::empty_project_hint(has_plus));
             let height = if let Some(hint) = &empty_hint {
-                super::session_hints::empty_project_hint_height(hint, ROW)
+                // The sidebar's real width and the hint shaped in the window's font, so a wide sidebar leaves no gap
+                // and a narrow one leaves room for every line.
+                let shaped = super::code_title::title_fit::text_width(
+                    window,
+                    hint,
+                    super::session_hints::HINT_SIZE,
+                    None,
+                    FontWeight::NORMAL,
+                );
+                let room = super::session_hints::empty_project_hint_room(self.sidebar_width());
+                super::session_hints::empty_project_hint_height(shaped, room, ROW)
             } else {
                 (filed.len() + unread.unnamed_rows() + usize::from(hidden > 0)) as f32 * ROW + sessions_height
             };
