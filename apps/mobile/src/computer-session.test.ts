@@ -88,6 +88,8 @@ async function setup({ asleep = false, lost = false, failStorage = false, delaye
   await session.restore();
   return { session, options, posts, reads, presenceGeneration, operations, order, disconnect: () => { network = false; }, reconnect: () => { network = true; }, sleep: () => { awake = false; }, wake: () => { awake = true; }, saved: () => saved, publish: () => { synced = true; }, syncReads: () => syncReads, reopen: async () => { const reopened = new ComputerSession(options); await reopened.restore(); return reopened; }, delayedReady: () => release !== undefined, claim: () => { if (receipt) receipt = { ...receipt, state: "claimed" }; }, release: () => release?.(),
     streaming: () => stream !== undefined, receiptReads: () => receiptReads,
+    /** The computer turns Remote control on, or off: it publishes a new presence. */
+    control: (on: boolean) => { controlOff = !on; presenceGeneration.value++; },
     // Several states arrive in one chunk, as close announcements can.
     announce: (...states: ComputerRequest["state"][]) => stream?.enqueue(new TextEncoder().encode(states.map((state) => `event: request\ndata: ${JSON.stringify({ computerId, id: receipt?.envelope.id, state })}\n\n`).join(""))) };
 }
@@ -765,14 +767,15 @@ describe("over a live device link", () => {
       subscribe: (_computerId: string, listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
       request: async (_computerId: string, payload: Record<string, unknown>) => { requests.push(payload); return reply(payload); },
     } as unknown as ComputerLinks;
-    return { links, requests, drop: () => { live = false; for (const listener of listeners) listener(); } };
+    const notify = () => { for (const listener of listeners) listener(); };
+    return { links, requests, notify, drop: () => { live = false; notify(); } };
   }
 
   it("gives a phone that is not trusted yet the start and model menus over Gateway's session server, and nothing else", async () => {
+    // Over the session server the request is the bare operation: the computer builds the rest.
     const answer = (payload: Record<string, unknown>) => {
-      const kind = (payload.operation as { kind: string }).kind;
-      const result = kind === "describeProjects" ? { kind: "projects", projects: [project] } : { kind: "sessionSettings", session: sessionSettings };
-      return { version: 1, kind: "computerReply", computerId, requestId: payload.id, result };
+      const result = payload.kind === "describeProjects" ? { kind: "projects", projects: [project] } : { kind: "sessionSettings", session: sessionSettings };
+      return { version: 1, kind: "computerReply", computerId, result };
     };
     let carried = true;
     const served = (threadId?: string) => setup({ settings: true, pending: true, threadId }).then(async (run) => {
@@ -787,7 +790,7 @@ describe("over a live device link", () => {
     const start = await served();
     start.session.setActive(true);
     await vi.waitFor(() => expect(start.session.snapshot().projects).toEqual([project]));
-    expect(start.fake.requests[0]).toMatchObject({ kind: "computerRequest", computerId, senderDeviceId: FIXTURE.deviceId, operation: { kind: "describeProjects" } });
+    expect(start.fake.requests[0]).toEqual({ kind: "describeProjects" });
     expect(start.run.posts).toEqual([]);
     start.session.setActive(false);
 
@@ -803,6 +806,50 @@ describe("over a live device link", () => {
     await linked.session.describe();
     expect(linked.session.snapshot().error).toMatch(/trusted computer/);
     expect(linked.fake.requests).toEqual([]);
+  });
+
+  it("reads the presence again over Gateway's session server after the computer turns Remote control on", async () => {
+    const run = await setup({ settings: true, pending: true, controlOff: true });
+    const fake = fakeLinks(() => ({ version: 1, kind: "computerReply", computerId, result: { kind: "projects", projects: [project] } }));
+    const links = Object.assign(Object.create(null) as object, fake.links, { carried: () => true }) as unknown as ComputerLinks;
+    const session = new ComputerSession({ ...run.options, links });
+    await session.restore();
+    session.setActive(true);
+    // The screen read the presence from before the computer said yes: Remote control is off, so nothing is asked.
+    await vi.waitFor(() => expect(session.snapshot().computers[0]?.enabled).toBe(false));
+    expect(fake.requests).toEqual([]);
+    // The computer publishes its new presence. The session server's link stays as it was: no hello, no change.
+    run.control(true);
+    await vi.advanceTimersByTimeAsync(3000);
+    await vi.waitFor(() => expect(session.snapshot().projects).toEqual([project]));
+    expect(session.snapshot().error).toBeUndefined();
+    session.setActive(false);
+  });
+
+  it("opens a session started over Gateway's session server once Gateway holds it, and never waits for a sealed copy", async () => {
+    const run = await setup({ settings: true, pending: true });
+    const created = { kind: "created", threadId: FIXTURE.threadId, origin: { kind: "computer", computerId, name: "Laptop" }, launch: "starting" };
+    const starts = (payload: Record<string, unknown>) => JSON.stringify(payload).includes('"startSession"');
+    const fake = fakeLinks((payload) => ({ version: 1, kind: "computerReply", computerId, result: starts(payload) ? created : { kind: "projects", projects: [project] } }));
+    let held = false;
+    const links = Object.assign(Object.create(null) as object, fake.links, { carried: () => true, holds: (_computer: string, thread: string) => held && thread === FIXTURE.threadId }) as unknown as ComputerLinks;
+    const session = new ComputerSession({ ...run.options, links });
+    await session.restore();
+    session.setActive(true);
+    await vi.waitFor(() => expect(session.snapshot().projects).toEqual([project]));
+    session.setDraft("Implement the change");
+    await session.start();
+    expect(session.snapshot().created).toMatchObject({ threadId: FIXTURE.threadId, ready: false });
+    // A change on the session server that is not this session: still waiting.
+    fake.notify();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.snapshot().created?.ready).toBe(false);
+    // Gateway's `thread` message for the new session.
+    held = true;
+    fake.notify();
+    await vi.waitFor(() => expect(session.snapshot().created?.ready).toBe(true));
+    expect(run.reads.filter((path) => path.startsWith("/v1/threads/"))).toEqual([]);
+    session.setActive(false);
   });
 
   it("asks the computer on the link, posts nothing to the mailbox, and polls nothing while it is live", async () => {

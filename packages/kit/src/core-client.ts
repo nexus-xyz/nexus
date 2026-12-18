@@ -162,6 +162,8 @@ import type {
   PresenceHeartbeat,
   PresenceList,
   PresenceSettings,
+  AccountTheme,
+  ThemeChoice,
   ReportedActivity,
   ReviewStatus,
   WriteGrantsSet,
@@ -241,7 +243,7 @@ import type {
 } from "./api";
 import { Etags, needsIfMatch, readPathOf } from "./if-match";
 import type { SearchQuery, SearchResponse } from "./search";
-import { readServerConsent, type ServerConsent, type ServerEventPage, type ServerSessionPage } from "./session-server-protocol";
+import { readServerConsent, SESSION_SERVER_VIEWER, type ServerConsent, type ServerEventPage, type ServerSessionPage } from "./session-server-protocol";
 
 export type Fetch = (input: Request | string | URL, init?: RequestInit) => Promise<Response>;
 
@@ -992,7 +994,7 @@ export function createCoreClient(options: CoreClientOptions) {
      */
     computersLiveConnect: <T>(proof: Record<string, string>, open: (url: string, headers: Record<string, string>) => T): T => {
       if (!/^https?:\/\//.test(base)) throw new Error("The session server needs the Gateway's full address.");
-      const headers: Record<string, string> = { ...options.headers, ...proof };
+      const headers: Record<string, string> = { ...options.headers, ...proof, ...SESSION_SERVER_VIEWER };
       if (options.apiKey) headers.authorization = `Bearer ${options.apiKey}`;
       if (options.client) headers["x-nexus-client"] = options.client;
       return open(`${base.replace(/^http/, "ws")}/v1/computers/live`, headers);
@@ -1012,12 +1014,14 @@ export function createCoreClient(options: CoreClientOptions) {
      * answer that is not one.
      */
     readServerConsent: async (proof: Record<string, string>): Promise<ServerConsent | undefined> =>
-      readServerConsent(await call<unknown>("GET", "/v1/computers/consent", undefined, undefined, undefined, proof)),
+      readServerConsent(
+        await call<unknown>("GET", "/v1/computers/consent", undefined, undefined, undefined, { ...proof, ...SESSION_SERVER_VIEWER }),
+      ),
     recordServerConsent: (proof: Record<string, string>) =>
-      call<unknown>("PUT", "/v1/computers/consent", undefined, undefined, undefined, proof),
+      call<unknown>("PUT", "/v1/computers/consent", undefined, undefined, undefined, { ...proof, ...SESSION_SERVER_VIEWER }),
     /** The session server: the person withdrew Remote control on this device. */
     withdrawServerConsent: (proof: Record<string, string>) =>
-      call<unknown>("DELETE", "/v1/computers/consent", undefined, undefined, undefined, proof),
+      call<unknown>("DELETE", "/v1/computers/consent", undefined, undefined, undefined, { ...proof, ...SESSION_SERVER_VIEWER }),
     /** The session server: deletes a session and its events. */
     deleteServerSession: (proof: Record<string, string>, computerId: string, sessionId: string) =>
       call<Record<string, never>>("DELETE", serverSessionPath(computerId, sessionId), undefined, undefined, undefined, proof),
@@ -1077,6 +1081,10 @@ export function createCoreClient(options: CoreClientOptions) {
     presenceHeartbeat: (activity?: ReportedActivity) => call<PresenceSettings>("POST", "/v1/presence", activity ? ({ activity } satisfies PresenceHeartbeat) : {}),
     presenceSettings: () => call<PresenceSettings>("GET", "/v1/presence/settings"),
     setPresenceSettings: (settings: PresenceSettings) => call<PresenceSettings>("PUT", "/v1/presence/settings", settings),
+    /** The colour theme on your account, which every device that syncs it wears. */
+    myTheme: () => call<AccountTheme>("GET", "/v1/theme"),
+    /** Keeps `choice` on your account, at the version last read (`If-Match`): a save from another device since is a 412. */
+    setMyTheme: (choice: ThemeChoice) => call<AccountTheme>("PUT", "/v1/theme", choice),
     recoverMember: (userId: string, options: { dryRun?: boolean } = {}) =>
       call<MemberRecovered>("POST", `/v1/orgs/members/${encodeURIComponent(userId)}/recover`, options),
     /**

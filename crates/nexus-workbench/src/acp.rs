@@ -1979,8 +1979,8 @@ impl Protocol for Driver {
         self.version.as_deref()
     }
 
-    fn say(&mut self, say: Say) -> Vec<Out> {
-        if let Say::LinkedSteer { seq, text } = say {
+    fn say_with_seq(&mut self, say: Say, _seq: Option<i64>) -> Vec<Out> {
+        if let Say::LinkedSteer { seq, text, .. } = say {
             return self.steer(SteerOrigin::Linked(seq), text);
         }
         if self.closed {
@@ -2012,9 +2012,9 @@ impl Protocol for Driver {
                 text,
                 images,
                 person,
-                mcp_setup,
+                setup_authority,
             } if self.running => {
-                let queued = crate::driver::QueuedTurn::steer(person, &text, mcp_setup);
+                let queued = crate::driver::QueuedTurn::steer(person, &text, setup_authority);
                 self.waiting.push_back((text, images));
                 vec![Out::TurnQueued(queued)]
             }

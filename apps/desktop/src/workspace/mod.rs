@@ -38,7 +38,6 @@ mod cite_selection;
 mod claude_trust;
 mod clone_form;
 mod clones;
-mod cloud_account_chip;
 mod cloud_accounts;
 mod cloud_asleep;
 mod cloud_codex;
@@ -50,6 +49,7 @@ mod cloud_ending;
 mod cloud_memory;
 mod cloud_plan_login;
 mod cloud_questions;
+mod cloud_ready;
 mod cloud_row_state;
 mod cloud_saved;
 #[cfg(test)]
@@ -149,6 +149,8 @@ pub(crate) mod commands_detach;
 mod compare_card;
 mod composer;
 mod composer_indent;
+#[cfg(test)]
+mod queue_actions_tests;
 pub(crate) use crate::ui::composer_marks;
 pub(crate) use nexus_desktop_composer::strip as composer_strip;
 #[cfg(test)]
@@ -226,6 +228,7 @@ mod models_view;
 mod move_worktree;
 mod navigation;
 mod new_code;
+mod nexus_budget;
 pub(crate) mod nexus_sign_in;
 mod no_key;
 #[cfg(test)]
@@ -281,6 +284,7 @@ mod picker_navigation;
 mod place_links;
 mod plans_off;
 mod project_clone_here;
+mod project_clone_here_chip;
 mod project_clone_here_folder;
 mod project_clone_here_setup;
 #[cfg(test)]
@@ -381,7 +385,6 @@ mod sidebar;
 mod sidebar_awake;
 mod sidebar_bot_menu;
 mod sidebar_bots;
-mod sidebar_budget;
 mod sidebar_edge_cue;
 mod sidebar_filter;
 mod sidebar_folds;
@@ -390,7 +393,6 @@ mod sidebar_history;
 mod sidebar_hold;
 mod sidebar_host;
 mod sidebar_machines;
-mod sidebar_plans;
 // The sidebar's session marks (`crates/nexus-desktop-composer/src/status_marks.rs`), at their old path.
 use nexus_desktop_composer::status_marks as sidebar_marks;
 mod sidebar_resize;
@@ -1153,7 +1155,6 @@ impl Workspace {
                     if machine_waits
                         || matches!(&this.view, View::Code(view) if view.working_since.is_some())
                         || plans_stale
-                        || this.crew_clock_shown()
                         || this.cache_clock_ticking()
                         || awake_changed
                     {
@@ -1530,6 +1531,8 @@ impl Workspace {
                             Event::Inbox(_) => account_gateway.load_inbox(),
                             Event::NotificationSettings(_) => account_gateway.load_notification_settings(),
                             Event::MonthReport(_) => account_gateway.load_month_report(),
+                            // Through the window: theme sync off asks the account nothing.
+                            Event::ColourTheme(_) => self.load_colour_theme(),
                             Event::Tokens(_) => account_gateway.list_tokens(),
                             Event::Notifications { .. } if matches!(self.view, View::Inbox) => self.reload_inbox(),
                             Event::Library(_) if matches!(self.view, View::Library) => account_gateway
@@ -2139,6 +2142,8 @@ impl Workspace {
             Event::NotificationSettings(channels) => self.channels_loaded(channels, cx),
             Event::MonthReport(report) => self.settings.month_report.read(report),
             Event::MonthReportSaved(report) => self.month_report_saved(report, cx),
+            Event::ColourTheme(answer) => self.colour_theme_read(answer, cx),
+            Event::ColourThemeSaved(saved) => self.colour_theme_saved(saved, cx),
             Event::Tokens(tokens) => self.tokens_loaded(tokens),
             Event::TokenCreated(made) => self.token_created(made, window, cx),
             Event::Created { .. }
@@ -2348,6 +2353,8 @@ impl Workspace {
         self.cloud_machines = machines.cloud();
         self.settle_wakes();
         cloud_asleep::follow(self, cx);
+        // The open cloud session's own id may be known or routable now (`session_key.rs`).
+        self.settle_open_id(cx);
         // A machine on its way out was read: its row may go by another id now (`cloud_ending.rs`).
         cloud_ending::Ending::follow(self, cx);
         self.cloud_panel_follow(cx);
@@ -2397,7 +2404,8 @@ impl Workspace {
             return;
         }
         // Gateway keeps a cloud session's history under its own id: by the other (`cs_…`) it opens with no messages.
-        let id: &str = &self.change_target(id);
+        let key = self.session_key(id);
+        let id = key.id();
         if !self.journal.restoring {
             self.returns.clear();
             self.reopen_commands(id, cx);
@@ -2441,9 +2449,8 @@ impl Workspace {
     /// the background service). Turned off, the service stops first, with its agents (`CodeRunner::shutdown`). Then
     /// this app starts again and this copy quits.
     pub(super) fn restart_for_service(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
-        const RUNNING: &str = "Code sessions are still running. Finish or stop them, then restart.";
         if let Some(runner) = &self.runner {
-            runner.reserve_update_restart().map_err(|_| RUNNING.to_string())?;
+            runner.reserve_update_restart()?;
         }
         let exe = std::env::current_exe().map_err(|error| format!("Couldn't find this app: {error}."))?;
         if let Some(runner) = self.runner.take() {
@@ -2889,6 +2896,11 @@ impl Workspace {
             }
         }
         if plain && key == "escape" {
+            // The set-up dialog minimizes while it clones, else closes (`project_clone_here.rs`).
+            if project_clone_here::CloneHere::escape(self, cx) {
+                cx.stop_propagation();
+                return;
+            }
             // Esc shuts whatever overlay or title field is open, and then leaves Settings. It never reaches a running
             // turn's Stop or an approval's Deny while one is open (`escape_tests.rs`).
             if self.escape_overlay(window, cx) {
@@ -3584,7 +3596,7 @@ impl Workspace {
     }
 }
 
-pub(crate) use crate::ui::buttons::{disclosure, glyph};
+pub(crate) use crate::ui::buttons::{disclosure, glyph, status_glyph};
 
 /// Back or forward: faint, and inert, when there is nowhere to go.
 fn nav_button(id: &'static str, icon: Lucide, enabled: bool, palette: Palette) -> Stateful<Div> {

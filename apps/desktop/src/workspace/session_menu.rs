@@ -135,17 +135,6 @@ impl Workspace {
         super::session_menu_offer::cloud_stand_in(id, machine, &super::sidebar_machines::cloud_title(machine))
     }
 
-    /// The id session `id` has on its machine, for a change to it and for its history: a cloud session not read yet may
-    /// be known by Gateway's id (`cs_…`), and its machine knows only its own (`t_…`), when this device learned it.
-    pub(super) fn change_target(&self, id: &str) -> String {
-        if self.session_by_id(id).is_some() {
-            return id.to_string();
-        }
-        self.cloud_machine_of_session(id)
-            .and_then(|machine| machine.info.thread_id.clone())
-            .unwrap_or_else(|| id.to_string())
-    }
-
     pub(super) fn remember_session_anchor(&mut self, id: &str, in_title: bool, cx: &mut Context<Self>) {
         self.session_anchor = Some(SessionAnchor {
             id: id.into(),
@@ -383,8 +372,16 @@ impl Workspace {
         // The row ends in one mark, in the state slot: its own, else its machine's (a moon or a dot, which only a cloud
         // machine has), else a cloud at rest. A moon beside the slot, with the empty slot folded, sat at the row's very
         // end, right of every working mark. With a mark of its own the row keeps the machine's mark beside the slot.
+        // A leaving or returning row draws its moving mark in place, so the mark fades and folds with the row. Drawn
+        // over the list, it stayed in full light after the row folded, until a slow delete answered. A folded row
+        // draws no mark, so nothing asks for frames while the call waits (`row_exit.rs`).
         let state_mark = super::sidebar::row_mark(shown_mark)
-            .map(|mark| super::sidebar::status_mark(&session.id, mark, palette))
+            .filter(|_| !exit.is_some_and(|frame| frame.height == 0.))
+            .map(|mark| {
+                super::sidebar_marks::in_place_while(exit.is_some(), || {
+                    super::sidebar::status_mark(&session.id, mark, palette)
+                })
+            })
             .or_else(|| machine_state.take())
             .or_else(|| {
                 // A cloud child in its local parent's tree shows no cloud either: it is one of the tree's sessions.
@@ -1788,14 +1785,21 @@ impl Workspace {
     /// goes through `archive.rs`, so every caller (the menus, the palette, a key) offers Undo.
     pub(super) fn change_session(&mut self, args: UpdateArgs, cx: &mut Context<Self>) {
         self.overlay.close_session_menu();
-        let args = UpdateArgs {
-            thread_id: self.change_target(&args.thread_id),
-            ..args
-        };
+        let key = self.session_key(&args.thread_id);
         if args.archived == Some(true) {
-            self.archive_with_undo(vec![args.thread_id], cx);
+            self.archive_with_undo(vec![key.id().to_string()], cx);
             return;
         }
+        // A cloud session no machine routes yet: by its id the change would reach no session, or this computer.
+        let Some(route) = key.route() else {
+            self.composer
+                .pass_note(super::cloud_view::STILL_OPENING.to_string(), cx);
+            return;
+        };
+        let args = UpdateArgs {
+            thread_id: route.thread().to_string(),
+            ..args
+        };
         match self.runs(&args.thread_id) {
             Some(runs) => runs.update_session(args),
             None => self.refuse_read_only(cx),

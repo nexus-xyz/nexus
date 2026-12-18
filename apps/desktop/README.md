@@ -44,6 +44,9 @@ The shared crates are in `crates/`, members of this Cargo workspace: `nexus-work
   answers its questions to use a tool. One app owns the sessions at a time. While another app holds them (an older
   Nexus install still running), this build only reads them and says so. Take over, then quit the other app: this
   build runs them once it closes.
+- Lets local Code sessions and their subsessions propose a personal MCP server from a message typed in Desktop.
+  Review the proposal in the session that made it. **Save disabled** stores the server.
+  Enter any credentials and enable the server in **Settings**.
 - Switch between Claude Code and Codex from a Code session's model picker.
   Confirm which provider receives the original request and recent messages, and who pays for the new agent.
   The old agent and its sub-agents stop. The next message continues in the same thread and worktree.
@@ -84,8 +87,9 @@ The shared crates are in `crates/`, members of this Cargo workspace: `nexus-work
 Code sessions start with the Workbench closed. Each session keeps its visibility choice while Nexus stays open.
 Follow agent selects the exact resource while that session's Workbench is open.
 Choose Manual, switch tools, interact with content, or hide the pane to keep your place.
-View latest opens one item in Manual. Follow agent resumes the latest ready item.
-A hidden pane stays hidden and shows background activity. Resizing preserves the mode.
+Follow agent resumes the latest ready item.
+A hidden pane stays hidden. When you open it, a dot marks each tab with activity you have not seen.
+Resizing preserves the mode.
 Following changes navigation only. Permission requests stay in the conversation, and Manual does not stop execution.
 
 Workbench Terminal opens the computer's shell in the current folder.
