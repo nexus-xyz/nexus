@@ -22,8 +22,8 @@ pub use result_snapshot::ResultReader;
 /// How long `Runs::call` waits for a command's answer.
 const CALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(25);
 
-/// How often a message asks Gateway for the session it goes to, and for how long: the project's setup may run nine
-/// minutes first.
+/// How often a message asks Gateway for the session it goes to, and how long it goes on with no answer. While Gateway
+/// says the session still starts, the message waits: the project's setup runs as long as it keeps printing.
 const SESSION_LOOK: std::time::Duration = std::time::Duration::from_secs(1);
 const SESSION_MOST: std::time::Duration = std::time::Duration::from_secs(600);
 
@@ -38,19 +38,19 @@ where
     Fut: Future<Output = Result<nexus_cloud::desktop::sessions::CloudSession, nexus_cloud::Error>>,
 {
     const GONE: &str = "This session is gone, so the message was not sent.";
-    let since = std::time::Instant::now();
+    let mut since = std::time::Instant::now();
     loop {
         match read().await {
             Ok(session) => match session.thread_id.clone() {
                 Some(thread) => return Ok(thread),
                 None if session.ended() => return Err(GONE.into()),
-                None => {}
+                None => since = std::time::Instant::now(),
             },
             Err(nexus_cloud::Error::NotFound) => return Err(GONE.into()),
             Err(_) => {}
         }
         if since.elapsed() >= most {
-            return Err("The session did not start on its machine, so the message was not sent.".into());
+            return Err("Nexus could not reach the session, so the message was not sent.".into());
         }
         tokio::time::sleep(look).await;
     }
@@ -346,8 +346,16 @@ impl Runs {
         })
     }
 
-    /// Send a message (`CodeRunner::send`): `queued` waits for the running turn to end rather than joining it.
-    pub fn send(&self, thread_id: String, text: String, attachments: crate::attachments::Draft, queued: bool) {
+    /// Send a message (`CodeRunner::send`): `queued` waits for the running turn to end rather than joining it. It goes
+    /// only to a [`Route`](crate::session_key::Route): never by an id that no machine can route.
+    pub fn send(
+        &self,
+        route: &crate::session_key::Route,
+        text: String,
+        attachments: crate::attachments::Draft,
+        queued: bool,
+    ) {
+        let thread_id = route.thread().to_string();
         match self {
             Runs::Here(runner) => runner.send(thread_id, text, attachments, queued),
             Runs::There(relay) => {
@@ -356,28 +364,44 @@ impl Runs {
                 crate::code_run::runtime().spawn(async move {
                     place.wait().await;
                     let sent = async {
-                        let session = relay.session_there(&thread_id).await?;
-                        let files = relay.machines.upload(&relay.machine, &session, &attachments).await?;
+                        let session = relay
+                            .session_there(&thread_id)
+                            .await
+                            .map_err(crate::send_once::Failed::refused)?;
+                        let files = relay
+                            .machines
+                            .upload(&relay.machine, &session, &attachments)
+                            .await
+                            .map_err(crate::send_once::Failed::refused)?;
                         let images = crate::attachments::session_images(&attachments);
                         // An older host must refuse files rather than take the text and drop them (`relayedCall`).
                         let call = if files.is_empty() { "wb_send" } else { "wb_send_files" };
-                        let mut args = json!({ "threadId": session, "text": text, "images": images, "files": files });
+                        // Every send of this message carries its id: a lost answer goes again to a host that keeps
+                        // them, and the agent is told once (`send_once`). An older host ignores it.
+                        let mut args = json!({
+                            "threadId": session, "text": text, "images": images, "files": files,
+                            "messageId": crate::send_once::new_id(),
+                        });
                         // Only when set: an older host ignores it, and the message joins the turn.
                         if queued {
                             args["queued"] = Value::Bool(true);
                         }
-                        relay
-                            .request(call, args)
-                            .await
-                            .map_err(|_| "The server's answer was lost.".to_string())?
+                        let keeps_ids = relay
+                            .machines
+                            .offers(&relay.machine, nexus_workbench::send_once::FEATURE);
+                        crate::send_once::send(keeps_ids, &crate::send_once::RETRY_AFTER, || {
+                            let answer = relay.request(call, args.clone());
+                            async move { answer.await.map_err(|_| crate::send_once::ANSWER_LOST.to_string())? }
+                        })
+                        .await
                     };
                     let event = match sent.await {
                         Ok(_) => CodeEvent::Sent(thread_id),
-                        Err(error) => CodeEvent::Unsent {
+                        Err(failed) => CodeEvent::Unsent {
                             thread_id,
                             text,
                             attachments,
-                            error: relay.plain_error(&error),
+                            error: relay.plain_error(&failed.say()),
                         },
                     };
                     let _ = events.unbounded_send(event);
@@ -785,6 +809,7 @@ impl Runs {
                     orchestration: None,
                     name: None,
                     files,
+                    fast: None,
                 };
                 let call = if args.files.is_empty() {
                     "wb_thread_create"
@@ -838,24 +863,35 @@ mod tests {
             thread_id: thread.map(String::from),
             ..CloudSession::default()
         };
-        let wait = |answers: Vec<Result<CloudSession, Error>>| async move {
+        let wait = |answers: Vec<Result<CloudSession, Error>>, most| async move {
             let answers = RefCell::new(answers);
             let read = || {
                 let next = answers.borrow_mut().remove(0);
                 async move { next }
             };
-            thread_once_started(read, Duration::from_millis(1), Duration::from_secs(5)).await
+            thread_once_started(read, Duration::from_millis(1), most).await
         };
-        let started = wait(vec![
-            Err(Error::Network("offline".into())),
-            Ok(session(State::Starting, None)),
-            Ok(session(State::Running, Some("t_1"))),
-        ]);
+        let long = Duration::from_secs(5);
+        let started = wait(
+            vec![
+                Err(Error::Network("offline".into())),
+                Ok(session(State::Starting, None)),
+                Ok(session(State::Running, Some("t_1"))),
+            ],
+            long,
+        );
         assert_eq!(started.await.as_deref(), Ok("t_1"));
         for gone in [Err(Error::NotFound), Ok(session(State::Failed, None))] {
-            let error = wait(vec![gone]).await.expect_err("it is gone");
+            let error = wait(vec![gone], long).await.expect_err("it is gone");
             assert!(!error.contains("cs_"), "{error}");
         }
+        // A setup longer than the limit: Gateway still says the session starts, so the message still waits.
+        let mut slow: Vec<_> = (0..200).map(|_| Ok(session(State::Starting, None))).collect();
+        slow.push(Ok(session(State::Running, Some("t_2"))));
+        assert_eq!(wait(slow, Duration::from_millis(100)).await.as_deref(), Ok("t_2"));
+        // No answer at all gives up.
+        let silent = (0..1000).map(|_| Err(Error::Network("offline".into()))).collect();
+        assert!(wait(silent, Duration::from_millis(100)).await.is_err());
     }
 
     #[test]

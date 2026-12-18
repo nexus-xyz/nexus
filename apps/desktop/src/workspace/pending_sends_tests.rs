@@ -47,7 +47,8 @@ fn send(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, text: &str) {
             unreachable!()
         };
         let after = last_logged(view.loaded, &view.blocks);
-        workspace.cloud_ui.outgoing.sent("t_1", text.into(), after);
+        let place = workspace.cloud_ui.outgoing.place_for("t_1", workspace.code_running());
+        workspace.cloud_ui.outgoing.sent("t_1", text.into(), after, place);
         workspace.start_send_clock();
         cx.notify();
     });
@@ -76,7 +77,11 @@ fn a_sent_message_shows_with_the_now_line_until_the_log_has_it(cx: &mut TestAppC
     let (workspace, cx) = open_session(cx, Vec::new());
     assert!(!drawn(cx, "code-working-line"), "an idle session has no now line");
     send(&workspace, cx, "Now open a PR and link the issue.");
-    assert!(drawn(cx, "pending-send-0"), "the message shows at once");
+    assert!(drawn(cx, "outgoing-message-0"), "the message shows at once");
+    assert!(
+        !drawn(cx, "waiting-receipt"),
+        "no machine to wait for: the now line speaks"
+    );
     assert!(drawn(cx, "code-working-line"), "the now line starts with the send");
 
     // The log has the message: its own row takes the bubble's place, and the line goes on until the turn begins.
@@ -89,7 +94,7 @@ fn a_sent_message_shows_with_the_now_line_until_the_log_has_it(cx: &mut TestAppC
         }
         cx.notify();
     });
-    assert!(!drawn(cx, "pending-send-0"), "it never shows twice");
+    assert!(!drawn(cx, "outgoing-message-0"), "it never shows twice");
     assert!(drawn(cx, "code-working-line"), "still on its way to the agent");
 
     // The send ended with no turn running (a native command, say): the line leaves with it.
@@ -102,14 +107,21 @@ fn a_sent_message_shows_with_the_now_line_until_the_log_has_it(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn a_message_waiting_for_a_cloud_machine_shows_only_in_the_queue(cx: &mut TestAppContext) {
+fn a_message_waiting_for_a_cloud_machine_shows_once_where_it_was_placed(cx: &mut TestAppContext) {
     let machine = tests::machine("cm_1", "t_1", CloudState::Starting);
     let (workspace, cx) = open_session(cx, vec![machine]);
     workspace.update(cx, |workspace, _| workspace.sending_to_cloud("t_1"));
     send(&workspace, cx, "Pick this up after the restart");
+    // It starts the next turn: in the transcript with one check (`cloud_outgoing.rs`), not on the queue as well.
     assert!(
-        drawn(cx, "on-queue-outgoing-0"),
-        "the queue shows it while the machine wakes"
+        drawn(cx, "outgoing-message-0"),
+        "the transcript shows it while the machine wakes"
     );
-    assert!(!drawn(cx, "pending-send-0"), "not in the transcript as well");
+    assert!(drawn(cx, "waiting-receipt"), "with its one check");
+    assert!(!drawn(cx, "on-queue-outgoing-0"), "not on the queue as well");
+
+    // One sent behind it waits on the queue, not in the transcript as well.
+    send(&workspace, cx, "Then add a test for it");
+    assert!(drawn(cx, "on-queue-outgoing-0"), "the queue shows the second");
+    assert!(!drawn(cx, "outgoing-message-1"), "not in the transcript as well");
 }
