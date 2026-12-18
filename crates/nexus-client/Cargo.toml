@@ -62,7 +62,7 @@ nix = { workspace = true, optional = true }
 [dev-dependencies]
 axum.workspace = true
 hex.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [[test]]
 name = "it"

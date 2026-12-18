@@ -43,9 +43,22 @@ fn the_last_call_in_a_window_holds_the_next_until_the_reset() {
     );
 }
 
-#[test]
-fn a_hold_is_at_most_a_minute() {
-    assert_eq!(hold_for(429, &headers(&[("Retry-After", "3600")])), Some(MAX_HOLD));
+fn paused_hold() -> Hold {
+    Hold {
+        now: || tokio::time::Instant::now().into_std(),
+        ..Hold::default()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_response_can_hold_calls_for_another_minute() {
+    let hold = paused_hold();
+    let refused = headers(&[("Retry-After", "3600")]);
+    hold.learn(429, &refused);
+    assert_eq!(hold.left(), Some(Duration::from_secs(60)));
+    tokio::time::advance(Duration::from_secs(30)).await;
+    hold.learn(429, &refused);
+    assert_eq!(hold.left(), Some(Duration::from_secs(60)));
 }
 
 #[test]
@@ -65,16 +78,110 @@ fn one_credential_on_one_gateway_shares_one_hold() {
     assert_eq!(Hold::of(base, None).left(), None, "no credential, no shared hold");
 }
 
-#[test]
-fn clones_share_one_hold_and_a_longer_one_wins() {
-    let hold = Hold::default();
+#[tokio::test(start_paused = true)]
+async fn clones_share_one_hold_and_a_longer_one_wins() {
+    let hold = paused_hold();
     assert_eq!(hold.left(), None);
     let clone = hold.clone();
     clone.extend(Duration::from_secs(30));
-    assert!(hold.left().is_some_and(|left| left > Duration::from_secs(29)));
+    assert_eq!(hold.left(), Some(Duration::from_secs(30)));
     hold.extend(Duration::from_secs(1));
-    assert!(
-        clone.left().is_some_and(|left| left > Duration::from_secs(29)),
+    assert_eq!(
+        clone.left(),
+        Some(Duration::from_secs(30)),
         "a shorter hold does not cut a longer one"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn async_wait_observes_a_later_reset() {
+    let hold = paused_hold();
+    let other = hold.clone();
+    hold.extend(Duration::from_millis(100));
+    let mut waiting = std::pin::pin!(hold.wait());
+    assert!(futures::poll!(&mut waiting).is_pending());
+
+    other.learn(429, &headers(&[("Retry-After", "1")]));
+    tokio::time::advance(Duration::from_millis(100)).await;
+    assert!(
+        futures::poll!(&mut waiting).is_pending(),
+        "waiter returned at the first deadline"
+    );
+    tokio::time::advance(Duration::from_millis(900)).await;
+    assert!(futures::poll!(&mut waiting).is_ready());
+    assert_eq!(hold.left(), None, "async waiter returned during the extended hold");
+}
+
+#[cfg(feature = "blocking")]
+mod blocking {
+    use super::*;
+    use crate::{ClientOptions, Method, blocking::Client};
+    use axum::{Router, routing::get};
+    use std::sync::mpsc;
+
+    #[derive(Debug, PartialEq)]
+    enum Event {
+        Sleep(Duration),
+        Request(Option<Duration>),
+    }
+
+    const TIMEOUT: Duration = Duration::from_secs(10);
+
+    #[tokio::test(start_paused = true)]
+    async fn blocking_request_observes_a_later_reset() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("address"));
+        let mut options = ClientOptions::new(&url);
+        options.retry = false;
+        options.timeout = TIMEOUT;
+
+        let (events, mut observed) = tokio::sync::mpsc::unbounded_channel();
+        let (resume, wake) = mpsc::channel();
+        let requests = events.clone();
+        let hold = paused_hold();
+        hold.extend(Duration::from_millis(100));
+
+        let server_hold = hold.clone();
+        let app = Router::new().route(
+            "/v1/other",
+            get(move || async move {
+                requests
+                    .send(Event::Request(server_hold.left()))
+                    .expect("report request");
+                "{}"
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+        let client_hold = hold.clone();
+        let client = tokio::task::spawn_blocking(move || {
+            let client = Client::new(options).with_hold(client_hold);
+            let sleep = |left| {
+                events.send(Event::Sleep(left)).expect("report sleep");
+                // An assertion failure drops resume and releases the client.
+                wake.recv_timeout(TIMEOUT).expect("wake client");
+            };
+            client
+                .exchange(Method::GET, "/v1/other", None, sleep)
+                .expect("response")
+        });
+
+        let mut next = async || {
+            tokio::time::timeout(TIMEOUT, observed.recv())
+                .await
+                .expect("timeout")
+                .expect("sleep or request")
+        };
+        assert_eq!(next().await, Event::Sleep(Duration::from_millis(100)));
+        hold.learn(429, &headers(&[("Retry-After", "1")]));
+        tokio::time::advance(Duration::from_millis(100)).await;
+        resume.send(()).expect("wake at first deadline");
+        assert_eq!(next().await, Event::Sleep(Duration::from_millis(900)));
+        tokio::time::advance(Duration::from_millis(900)).await;
+        resume.send(()).expect("wake at extended deadline");
+        assert_eq!(next().await, Event::Request(None));
+        let (status, _, _) = client.await.expect("client");
+        assert_eq!(status, reqwest::StatusCode::OK);
+        server.abort();
+        assert!(observed.is_empty(), "expected exactly one request");
+    }
 }
