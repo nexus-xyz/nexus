@@ -191,7 +191,11 @@ pub(crate) async fn rest(wait: Duration, stop: &mut watch::Receiver<bool>) -> bo
 /// A controller's leg on the relay, `GET /v1/computers/{computerId}/link/connect`: the phone's side, taken by a
 /// desktop that controls another computer. Run [`crate::channel::connect`] on the socket. Gateway answers 409
 /// `computer_offline` when the computer has no host connection.
-pub async fn connect(target: &Target, now_ms: i64, sign: &dyn Fn(&str) -> [u8; 64]) -> Result<Socket, DialError> {
+pub async fn connect(
+    target: &Target,
+    now_ms: i64,
+    sign: &(dyn Fn(&str) -> [u8; 64] + Sync),
+) -> Result<Socket, DialError> {
     if !valid_segment(&target.computer_id) {
         return Err(DialError::network("not a computer id"));
     }
