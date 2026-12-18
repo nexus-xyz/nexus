@@ -280,14 +280,39 @@ fn new_session_speed_picks_the_row_and_the_made_session_takes_fast_mode(cx: &mut
         assert!(workspace.form_fast());
         workspace.code_form.model = Some("wide".into());
         assert!(!workspace.form_fast(), "a model with no fast mode starts at Standard");
+        workspace.code_form.model = Some("narrow".into());
+        assert!(workspace.form_fast());
+
+        workspace
+            .code_state
+            .run_fixtures
+            .insert("project".into(), updates.runs());
+        let new = crate::code_run::NewSession {
+            project_id: "project".into(),
+            agent: SessionAgent::Codex,
+            model: Some("narrow".into()),
+            permission_mode: "default".into(),
+            effort: None,
+            via: Via::Subscription,
+            provider: None,
+            worktree: false,
+            review: None,
+            base: None,
+            text: "Fix the login".into(),
+            attachments: Default::default(),
+        };
+        workspace.start_pending(new, None, window, cx);
+        let draft = workspace
+            .code_form
+            .fast_start
+            .clone()
+            .expect("the started session takes fast mode");
+        assert!(!workspace.code_form.fast, "Fast is for that session only");
+        assert!(!workspace.form_fast(), "the next new session starts at Standard");
 
         workspace.code_state.run_fixtures.insert(ID.into(), updates.runs());
-        workspace.code_form.fast_start = Some("draft-fast".into());
         workspace.on_code_events(
-            vec![crate::code_run::CodeEvent::Created {
-                draft: "draft-fast".into(),
-                id: ID.into(),
-            }],
+            vec![crate::code_run::CodeEvent::Created { draft, id: ID.into() }],
             window,
             cx,
         );
