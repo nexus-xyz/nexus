@@ -1,6 +1,6 @@
 //! Match provider receipts and settle their inputs.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use crate::driver::InputOrigin;
 use crate::event::WbEvent;
@@ -12,7 +12,11 @@ pub(super) enum Receipt {
 }
 
 impl Receipt {
-    fn split(self, unread: &mut VecDeque<(i64, String)>) -> (Vec<i64>, Vec<String>) {
+    fn split(
+        self,
+        unread: &mut VecDeque<(i64, String)>,
+        steering: &HashMap<i64, SteerSource>,
+    ) -> (Vec<i64>, Vec<String>) {
         match self {
             Self::Texts(texts) => split_text_receipt(unread, texts),
             Self::Origins(origins) => {
@@ -23,6 +27,9 @@ impl Receipt {
                         InputOrigin::Message(seq) => {
                             if let Some(index) = unread.iter().position(|(pending, _)| *pending == seq) {
                                 unread.remove(index);
+                                reads.push(seq);
+                            } else if steering.contains_key(&seq) && !reads.contains(&seq) {
+                                // A later legacy echo may have skipped this unread steer.
                                 reads.push(seq);
                             }
                         }
@@ -50,7 +57,7 @@ impl Workbench {
                 ..
             } = &mut *state;
             let turn = if *paused { None } else { turns.front_mut() };
-            let (reads, notices) = receipt.split(unread);
+            let (reads, notices) = receipt.split(unread, steering);
             let watch_turn = steered_notices.taken(&notices, turn.as_deref());
             let mut person_steered = false;
             let read = reads

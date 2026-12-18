@@ -580,6 +580,47 @@ async fn followups_reach_codex_at_a_tool_boundary_without_send_now() {
 }
 
 #[tokio::test]
+async fn an_accepted_codex_steer_confirms_after_the_successor_reads_its_prompt() {
+    let s = setup("carried-steer", &[("FAKE_CODEX_CARRY_STEER", "1")]);
+    let id = create(&s, "queue-probe", None).await;
+    wait_for(&s.workbench, &id, |events| {
+        events.iter().any(|event| matches!(event.event, WbEvent::Tool { .. }))
+    })
+    .await;
+    s.workbench.send(&id, "Carry this input").await.expect("steer");
+    let first = wait_for(&s.workbench, &id, |events| !turn_ends(events).is_empty()).await;
+    let user_seq = |events: &[StoredEvent], prompt: &str| {
+        events
+            .iter()
+            .find_map(|event| match &event.event {
+                WbEvent::User { text, .. } if text == prompt => Some(event.seq),
+                _ => None,
+            })
+            .expect("user prompt")
+    };
+    let carried = user_seq(&first, "Carry this input");
+    assert!(
+        !first
+            .iter()
+            .any(|event| matches!(event.event, WbEvent::Read { seq } if seq == carried))
+    );
+
+    s.workbench.send(&id, "Next prompt").await.expect("successor");
+    let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 2).await;
+    let successor = user_seq(&events, "Next prompt");
+    let reads: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event.event {
+            WbEvent::Read { seq } if seq == successor || seq == carried => Some(seq),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reads, [successor, carried]);
+    assert!(texts(&events).iter().any(|text| text == "The successor keeps writing."));
+    s.workbench.shutdown().await;
+}
+
+#[tokio::test]
 async fn burst_followups_keep_order_images_and_one_read_receipt_each() {
     let s = setup("steer-burst", &[]);
     let id = create(&s, "queue-probe", None).await;

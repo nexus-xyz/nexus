@@ -182,6 +182,49 @@ fn exact_receipts_require_the_current_thread_turn_and_known_tag() {
 }
 
 #[test]
+fn only_accepted_tags_confirm_in_a_successor_on_the_same_thread() {
+    let mut driver = named_turn();
+    let pending = send(&mut driver, steer("still waiting"), Some(41));
+    let person = send(&mut driver, steer("same text"), Some(42));
+    let notice = send(&mut driver, notice("same text"), None);
+    assert!(lines(&mut driver, &[accepted(&person), accepted(&notice)]).is_empty());
+    lines(&mut driver, &[completed()]);
+    let start = written(&driver.say(user("successor")));
+    lines(&mut driver, &[named(&start[0], "turn_2")]);
+
+    let successor_echo = |request| {
+        let mut message = echo(request);
+        message["params"]["turnId"] = json!("turn_2");
+        message
+    };
+    let person_next = successor_echo(&person);
+    let notice_next = successor_echo(&notice);
+    let mut wrong_thread = person_next.clone();
+    wrong_thread["params"]["threadId"] = json!("another_thread");
+    let mut unknown_tag = person_next.clone();
+    unknown_tag["params"]["item"]["clientId"] = json!("00000000-0000-0000-0000-000000000000");
+    assert_eq!(
+        lines(
+            &mut driver,
+            &[
+                wrong_thread,
+                unknown_tag,
+                echo(&person),
+                successor_echo(&pending),
+                notice_next.clone(),
+                person_next.clone(),
+                notice_next,
+                person_next,
+            ]
+        ),
+        [
+            confirmed(InputOrigin::Notice("same text".into())),
+            confirmed(InputOrigin::Message(42)),
+        ]
+    );
+}
+
+#[test]
 fn wrong_or_missing_reply_turn_defers_a_follow_up_and_refuses_a_linked_steer() {
     for result in [json!({"turnId":"another_turn"}), json!({})] {
         let mut driver = named_turn();
@@ -294,4 +337,40 @@ fn a_full_ledger_keeps_outstanding_tags_and_still_sends_denials() {
     );
     let next = written(&lines(&mut driver, &[completed()]));
     assert_eq!(next[0]["params"]["input"][0]["text"], "overflow");
+}
+
+#[test]
+fn a_new_steer_evicts_the_oldest_carried_tag_at_capacity() {
+    let mut driver = named_turn();
+    let requests: Vec<_> = (0..MAX_STEERS)
+        .map(|seq| {
+            let request = send(&mut driver, steer("carried"), Some(seq as i64));
+            assert!(lines(&mut driver, &[accepted(&request)]).is_empty());
+            request
+        })
+        .collect();
+    lines(&mut driver, &[completed()]);
+    let start = written(&driver.say(user("successor")));
+    lines(&mut driver, &[named(&start[0], "turn_2")]);
+    let active = send(&mut driver, steer("active"), Some(MAX_STEERS as i64));
+
+    let successor_echo = |request| {
+        let mut message = echo(request);
+        message["params"]["turnId"] = json!("turn_2");
+        message
+    };
+    assert_eq!(
+        lines(
+            &mut driver,
+            &[
+                successor_echo(&requests[0]),
+                successor_echo(&requests[1]),
+                successor_echo(&active)
+            ]
+        ),
+        [
+            confirmed(InputOrigin::Message(1)),
+            confirmed(InputOrigin::Message(MAX_STEERS as i64)),
+        ]
+    );
 }
