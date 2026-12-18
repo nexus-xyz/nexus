@@ -1590,6 +1590,9 @@ impl Workspace {
             }
             Event::SignedIn => {
                 self.gateway.accept_sign_in();
+                if matches!(self.auth, Auth::Waiting { .. }) {
+                    self.return_from_browser(window, cx);
+                }
                 let came_from_local = self.is_local() || self.local_mode.signing_in;
                 self.discard_private_terminals(cx);
                 // Another sign-in or organization: the pages kept loaded are the last one's.

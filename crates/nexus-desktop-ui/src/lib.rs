@@ -57,6 +57,7 @@ pub mod shortcut_label;
 pub mod snooze;
 pub mod source_selection;
 pub mod stash_parts;
+pub mod system_opener;
 pub mod theme_layout;
 pub mod title_bar;
 pub mod title_fade;
