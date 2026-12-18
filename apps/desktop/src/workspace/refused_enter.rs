@@ -1,10 +1,7 @@
 //! The Enter that a blocked first send refuses leaves the draft as it was typed, caret included.
 
-use gpui_kit::component::input::Position;
-use gpui_kit::prelude::*;
+use gpui_kit::component::input::{Position, TextareaState};
 use gpui_kit::*;
-
-use super::Workspace;
 
 /// The position after the last character of `text`.
 fn end_of(text: &str) -> Position {
@@ -14,24 +11,23 @@ fn end_of(text: &str) -> Position {
     }
 }
 
-impl Workspace {
-    /// The Enter that tried to send is not part of the draft: take it out, and keep the caret after the text, so
-    /// the next character types where the person was typing.
-    pub(super) fn drop_refused_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let typed = self.composer.text.read(cx).value().to_string();
-        let Some(kept) = typed.strip_suffix('\n') else { return };
-        let end = end_of(kept);
-        let kept = kept.to_string();
-        self.composer.text.update(cx, |state, cx| {
-            state.set_value(kept, window, cx);
-            state.set_cursor_position(end, window, cx);
-        });
-    }
+/// The Enter that tried to send is not part of the draft: take it out, and keep the caret after the text, so the
+/// next character types where the person was typing.
+pub(super) fn drop_refused_enter(text: &Entity<TextareaState>, window: &mut Window, cx: &mut App) {
+    let typed = text.read(cx).value().to_string();
+    let Some(kept) = typed.strip_suffix('\n') else { return };
+    let end = end_of(kept);
+    let kept = kept.to_string();
+    text.update(cx, |state, cx| {
+        state.set_value(kept, window, cx);
+        state.set_cursor_position(end, window, cx);
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::Workspace;
     use crate::workspace::{Auth, View};
     use core::prelude::v1::test;
 
@@ -78,7 +74,7 @@ mod tests {
                 text.set_value("say hello\n", window, cx);
                 text.set_cursor_position(end_of("say hello\n"), window, cx);
             });
-            workspace.drop_refused_enter(window, cx);
+            drop_refused_enter(&workspace.composer.text, window, cx);
         });
         cx.run_until_parked();
         cx.simulate_input("!");

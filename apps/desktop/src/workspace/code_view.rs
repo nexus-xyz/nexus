@@ -337,7 +337,7 @@ impl Workspace {
             if !self.hold_for_key(cx) {
                 let note = self.blocked_send_note(cx);
                 self.composer.edit(cx, |composer, _| composer.note = Some(note.into()));
-                self.drop_refused_enter(window, cx);
+                super::refused_enter::drop_refused_enter(&self.composer.text, window, cx);
             }
             cx.notify();
             return;
