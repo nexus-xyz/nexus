@@ -230,7 +230,6 @@ fn accepted() -> Response<Body> {
 /// Why a request was refused: its status and a line for the body.
 type Refusal = (StatusCode, &'static str);
 
-/// A request that passed every check: the session it calls as, its grant and the message.
 const UNAUTHORIZED: Refusal = (StatusCode::UNAUTHORIZED, "Unauthorized.");
 
 enum Caller {
@@ -249,6 +248,7 @@ impl Caller {
     }
 }
 
+/// A request that passed every check: the session it calls as, its grant and the message.
 struct Checked {
     workbench: Workbench,
     caller: Caller,

@@ -180,9 +180,6 @@ impl Harness for Acp {
     }
 
     fn app_tools(&self) -> AppTools {
-        #[cfg(target_os = "linux")]
-        return AppTools::AcpHttp(&APP_HTTP);
-        #[cfg(not(target_os = "linux"))]
         AppTools::NotOffered
     }
 

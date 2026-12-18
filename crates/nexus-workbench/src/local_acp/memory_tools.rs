@@ -2,24 +2,26 @@
 
 use std::sync::Arc;
 
-use nexus_agent_memory::{Repository, Source, Store, tools};
+use nexus_agent_memory::{Source, Store, tools};
+
+pub(super) mod project;
+use project::MemoryProject;
 use serde_json::Value;
 use tokio::sync::watch;
 
 use super::{Run, Start};
 use crate::{
     Result, Workbench,
-    acp::AppHttp,
     acp_profile::{ApprovedProfile, RunApproval, ToolGroup},
     driver::Protocol,
-    harness::AppTools,
+    harness::local_acp::APP_HTTP,
     mcp_servers::{AppServers, SessionMcp},
     orchestra::{self, Grant, Toolsets},
     process::Spawn,
 };
 
-const TURN_OFF_TOOLS: &str = "Turn off Nexus tools for this local ACP profile.";
-const MEMORY_UNAVAILABLE: &str = "Shared memory is unavailable for this local ACP session.";
+pub(crate) const TURN_OFF_TOOLS: &str = "Turn off Nexus tools for this local ACP profile.";
+pub(crate) const MEMORY_UNAVAILABLE: &str = "Shared memory is unavailable for this local ACP session.";
 
 pub(super) fn reviewed_toolsets(profile: &ApprovedProfile<'_>) -> Result<Toolsets> {
     let declaration = profile.declaration();
@@ -44,14 +46,12 @@ pub(super) fn reviewed_toolsets(profile: &ApprovedProfile<'_>) -> Result<Toolset
 
 pub(crate) struct Access {
     grant: Grant,
-    app: &'static AppHttp,
     tool_access: orchestra::AppToolAccess,
     approval: RunApproval,
     run: Arc<Run>,
     stopping: watch::Receiver<bool>,
     store: Option<Store>,
-    project_id: String,
-    repository: Option<Repository>,
+    project: MemoryProject,
     source: Source,
 }
 
@@ -68,35 +68,30 @@ impl Access {
         if !toolsets.memory {
             return Ok(None);
         }
-        let AppTools::AcpHttp(app) = start.harness().app_tools() else {
-            return Err(TURN_OFF_TOOLS.into());
-        };
         let mut grant = Grant::new();
-        let tool_access = (app.tool_access)(spawn);
+        let tool_access = (APP_HTTP.tool_access)(spawn);
         grant.toolsets = tool_access.restrict(toolsets);
-        let project_id = run.project_id(history)?;
-        let store = wb.config().memory.and_then(|store| {
+        let config = wb.config();
+        let project = MemoryProject::resolve(history, run.project_id(history)?, &spawn.cwd, &config)?;
+        let store = config.memory.and_then(|store| {
             let generation = store.enable_generation().ok().flatten()?;
             store
                 .copy_mark()
                 .is_none()
                 .then(|| store.for_enable_generation(generation))
         });
-        let repository = store.as_ref().and_then(|_| Repository::discover(&spawn.cwd));
         let source = Source::Session {
-            agent: start.profile.id().to_string(),
+            agent: crate::event::SessionAgent::Acp.as_str().into(),
             session: run.id().to_owned(),
         };
         Ok(Some(Self {
             grant,
-            app,
             tool_access,
             approval: start.profile.run_approval()?,
             run,
             stopping,
             store,
-            project_id,
-            repository,
+            project,
             source,
         }))
     }
@@ -119,7 +114,7 @@ impl Access {
             },
             ..SessionMcp::default()
         });
-        driver.use_app_http(self.app);
+        driver.use_app_http(&APP_HTTP);
     }
 
     fn with_owner<T>(&self, wb: &Workbench, call: impl FnOnce() -> Option<T>) -> Option<T> {
@@ -130,6 +125,7 @@ impl Access {
             .with_dispatch_owner(&self.run, call)
             .ok()
             .flatten()
+            .filter(|_| !*self.stopping.borrow())
     }
 
     fn with_approval<T>(&self, call: impl FnOnce() -> T) -> Option<T> {
@@ -148,7 +144,7 @@ impl Access {
     pub(crate) fn call(&self, wb: &Workbench, name: &str, args: &Value) -> Option<Result<Value>> {
         self.with_owner(wb, || {
             // Launch takes the Workbench store before the approval transaction.
-            let sharing = wb.memory_sharing(&self.project_id);
+            let sharing = self.project.sharing(wb);
             self.with_approval(|| self.call_memory(sharing, name, args))
         })
     }
@@ -160,15 +156,16 @@ impl Access {
             .filter(|store| matches!(store.enabled(), Ok(true)))
             .ok_or(MEMORY_UNAVAILABLE)?;
         let stopping = self.stopping.clone();
+        let approval = self.approval.clone();
         tools::Session {
             store: store.clone(),
-            repository: self.repository.clone(),
+            repository: self.project.repository.clone(),
             source: self.source.clone(),
             sharing: sharing?,
             copy: false,
         }
         .call_bounded(name, args, std::time::Duration::from_secs(1), move || {
-            if *stopping.borrow() {
+            if *stopping.borrow() || approval.current().is_none() {
                 return Err(std::io::Error::other(MEMORY_UNAVAILABLE));
             }
             Ok(())

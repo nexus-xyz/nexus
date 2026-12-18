@@ -151,6 +151,7 @@ impl Fixture {
             Config {
                 scope: SCOPE.into(),
                 memory,
+                reviews: Some(self.dir.path().join("reviews")),
                 interrupt_grace: Duration::from_millis(100),
                 ..Config::default()
             },
@@ -205,6 +206,10 @@ impl Fixture {
     }
 
     fn try_fresh_in(&self, wb: &Workbench, project_id: &str) -> Result<LocalProcess> {
+        self.try_fresh_at(wb, project_id, self.dir.path())
+    }
+
+    fn try_fresh_at(&self, wb: &Workbench, project_id: &str, cwd: &Path) -> Result<LocalProcess> {
         let mut profiles = self.registry();
         let selection = wb
             .custom_acp_history()
@@ -217,7 +222,7 @@ impl Fixture {
                 title: "Offline",
             },
             &mut profiles,
-            self.dir.path(),
+            cwd,
         )
     }
 

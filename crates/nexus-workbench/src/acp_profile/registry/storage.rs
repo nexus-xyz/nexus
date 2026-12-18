@@ -122,6 +122,7 @@ impl super::ApprovedProfile<'_> {
             owner: storage.owner,
             id: self.id(),
             revision: self.revision(),
+            gate: dispatch::profile_gate(self.id()),
         })
     }
 
@@ -137,33 +138,22 @@ impl super::ApprovedProfile<'_> {
 }
 
 #[cfg(target_os = "linux")]
+mod dispatch;
+
+#[cfg(target_os = "linux")]
+#[derive(Clone)]
 pub(crate) struct RunApproval {
     path: std::path::PathBuf,
     scope: String,
     owner: LocalScope,
     id: ProfileId,
     revision: Uuid,
-}
-
-#[cfg(target_os = "linux")]
-impl RunApproval {
-    pub(crate) fn while_current<T>(&self, call: impl FnOnce() -> T) -> Option<T> {
-        let storage = Storage {
-            db: Connection::open_with_flags(&self.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).ok()?,
-            scope: self.scope.clone(),
-            owner: self.owner,
-        };
-        storage.db.busy_timeout(std::time::Duration::ZERO).ok()?;
-        let gate = storage.write_gate().ok()?;
-        current_approval(&gate, &self.scope, self.owner, self.id, self.revision)
-            .ok()?
-            .then(call)
-    }
+    gate: std::sync::Arc<std::sync::RwLock<()>>,
 }
 
 #[cfg(target_os = "linux")]
 fn current_approval(
-    gate: &Transaction<'_>,
+    gate: &Connection,
     scope: &str,
     owner: LocalScope,
     id: ProfileId,
@@ -215,6 +205,10 @@ impl Storage {
     }
 
     pub(super) fn change(&self, id: ProfileId, old: Uuid, entry: Option<&Entry>) -> Result<(), &'static str> {
+        #[cfg(target_os = "linux")]
+        let gate = dispatch::profile_gate(id);
+        #[cfg(target_os = "linux")]
+        let _dispatch = gate.write().map_err(|_| STORAGE)?;
         let gate = self.write_gate()?;
         let changed = if let Some(entry) = entry {
             gate.execute(

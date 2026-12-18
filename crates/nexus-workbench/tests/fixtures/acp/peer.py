@@ -7,6 +7,7 @@ The descendant script starts a child before the first delta and ignores cancel.
 The child records orphaned if the peer dies without stopping its process group.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import http.client
 import json
@@ -299,14 +300,21 @@ def serve(load, stack):
         elif method == "session/prompt":
             turn += 1
             script = params["prompt"][-1].get("text")
-            if script in ("memory-list", "memory-remember"):
+            if script in ("memory-list", "memory-remember", "memory-unknown", "memory-parallel"):
                 assert len(servers) == 1
-                assert servers[0]["name"] == "nexus_app" and servers[0]["type"] == "http"
-                if script == "memory-list":
-                    status, body = memory_request(servers[0], "tools/list", {})
+                server = servers[0]
+                assert server["name"] == "nexus_app" and server["type"] == "http"
+                if script == "memory-parallel":
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        listed = pool.submit(memory_request, server, "tools/list", {})
+                        recalled = pool.submit(memory_request, server, "tools/call", {"name": "recall"})
+                        status, body = 200, [listed.result()[0], recalled.result()[0]]
+                elif script == "memory-list":
+                    status, body = memory_request(server, "tools/list", {})
                 else:
-                    status, body = memory_request(servers[0], "tools/call", {
-                        "name": "remember", "arguments": {"text": "Memory from the local ACP peer"},
+                    name = "start_session" if script == "memory-unknown" else "remember"
+                    status, body = memory_request(server, "tools/call", {
+                        "name": name, "arguments": {"text": "Memory from the local ACP peer"},
                     })
                 trace(memory_status=status, memory_response=body)
                 send(id=request, result=dict(stopReason="end_turn"))

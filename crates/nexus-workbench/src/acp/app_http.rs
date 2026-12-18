@@ -49,7 +49,9 @@ pub(crate) fn app_http_unavailable(agent: &str, access: orchestra::AppToolAccess
         AppToolAccess::Full => "subsession and terminal tools",
         AppToolAccess::NoTerminal => "subsession tools",
         AppToolAccess::ReportOnly => "subsession reports",
-        AppToolAccess::MemoryOnly => "shared memory tools",
+        AppToolAccess::MemoryOnly => {
+            return format!("{agent} did not offer HTTP MCP servers, so it runs without shared memory.");
+        }
     };
     format!("This {agent} version cannot take Nexus's {tools}. Update {agent} to use them.")
 }
