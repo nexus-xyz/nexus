@@ -53,15 +53,20 @@ sha256() {
   fi
 }
 
+temp_free_blocks() {
+  LC_ALL=C df -Pk "$TMP" 2> /dev/null | awk 'NR == 2 { print $4 }'
+}
+
 # download <url> <file> <size, if known> [curl options]
 download() {
   download_url="$1" download_file="$2" download_size="$3"
   shift 3
   # POSIX df uses 1024-byte blocks with -k. Round the download up to whole blocks.
-  free_blocks="$(LC_ALL=C df -Pk "$TMP" 2> /dev/null | awk 'NR == 2 { print $4 }')"
-  if [ -n "$download_size" ] && [ -n "$free_blocks" ] &&
-    [ "$free_blocks" -lt "$(((download_size + 1023) / 1024))" ]; then
-    die "Not enough space in $TMP to download Nexus. Free space or set TMPDIR to a directory with more space, then retry."
+  if [ -n "$download_size" ]; then
+    free_blocks="$(temp_free_blocks)"
+    if [ -n "$free_blocks" ] && [ "$free_blocks" -lt "$(((download_size + 1023) / 1024))" ]; then
+      die "Not enough space in $TMP to download Nexus. Free space or set TMPDIR to a directory with more space, then retry."
+    fi
   fi
   if curl "$@" -o "$download_file" "$download_url"; then
     return
@@ -69,8 +74,7 @@ download() {
     status=$?
   fi
   if [ "$status" -eq 23 ]; then
-    free_blocks="$(LC_ALL=C df -Pk "$TMP" 2> /dev/null | awk 'NR == 2 { print $4 }')"
-    if [ "$free_blocks" = 0 ]; then
+    if [ "$(temp_free_blocks)" = 0 ]; then
       die "The temporary filesystem at $TMP is full. Free space or set TMPDIR to a directory with more space, then retry."
     fi
     die "Could not write the Nexus download to $TMP. Check free space and permissions, or set TMPDIR to another directory."

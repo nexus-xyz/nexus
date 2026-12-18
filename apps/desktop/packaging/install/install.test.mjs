@@ -20,7 +20,7 @@ const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 
 
 // One fake for every tool. It logs each call to $FIXTURE/calls and acts by its own name.
 const fake = `#!/bin/sh
-tool="$(basename "$0")"
+tool="\${0##*/}"
 printf '%s %s\\n' "$tool" "$*" >> "$FIXTURE/calls"
 case "$tool" in
   uname) if [ "\${1:-}" = -m ]; then echo "$FAKE_ARCH"; else echo "$FAKE_OS"; fi ;;
