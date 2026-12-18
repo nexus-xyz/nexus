@@ -238,6 +238,44 @@ fn messages_behind_one_on_its_way_wait_here_and_can_be_rewritten(cx: &mut TestAp
     );
 }
 
+/// Leaving the session ends a rewrite of a message held behind one on its way. When the machine took the first
+/// meanwhile, no event is coming: the held message goes as it was when the view changes, and the last one after it.
+#[gpui_kit::test]
+fn leaving_the_session_while_a_held_message_is_rewritten_lets_the_queue_go(cx: &mut TestAppContext) {
+    let (workspace, cx) = starting_machine(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let (calls, unanswered) = record_calls(&workspace, cx);
+    type_and_send(&workspace, "Find why the login test fails", cx);
+    type_and_send(&workspace, "Then add a test", cx);
+    type_and_send(&workspace, "And update the docs", cx);
+    let id = workspace.read_with(cx, |workspace, _| {
+        let held = workspace.cloud_ui.outgoing.held("cs_1").expect("the others wait here");
+        held.texts()[0].0
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.edit_waiting(crate::workspace::queued_edit::WaitingPlace::Machine, id, window, cx)
+    });
+    take(&workspace, &unanswered, cx);
+    assert_eq!(
+        sent_texts(&calls),
+        ["Find why the login test fails"],
+        "the one being rewritten waits"
+    );
+
+    workspace.update(cx, |workspace, cx| workspace.set_view(View::NewCode, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        sent_texts(&calls),
+        ["Find why the login test fails", "Then add a test"],
+        "the edit ended with the view, and the held message went as it was"
+    );
+    take(&workspace, &unanswered, cx);
+    assert_eq!(
+        sent_texts(&calls).last().map(String::as_str),
+        Some("And update the docs")
+    );
+}
+
 #[gpui_kit::test]
 fn a_message_for_a_session_its_machine_lost_comes_back_in_words_above_the_composer(cx: &mut TestAppContext) {
     let (workspace, cx) = starting_machine(cx);
