@@ -7,13 +7,12 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_models::effort::EFFORTS;
 use nexus_desktop_ui::buttons::glyph;
-use nexus_desktop_ui::motion::{self, TweenExt as _};
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tooltip::{self, Tip as _};
 use nexus_workbench::event::Effort;
 
-/// A chip of the where line: an icon, a value and, when it opens a menu, a chevron. The label truncates, and its
-/// tooltip has it whole only then.
+/// A chip of the where line: an icon and a value. One that opens a menu is a plain button, with no chevron. The label
+/// truncates, and its tooltip has it whole only then.
 pub fn context_chip(
     id: &'static str,
     icon: Lucide,
@@ -25,7 +24,7 @@ pub fn context_chip(
     where_chip(id, icon, label, open, frosted, false, palette)
 }
 
-/// A where-line chip that, `icon_only`, keeps just its icon in a 28px square: a narrow strip's section and machine
+/// A where-line chip that, `icon_only`, keeps just its icon in a 28px square: a narrow strip's machine
 /// (`composer_strip::StripTier`). Its tooltip still names it.
 pub fn where_chip(
     id: &'static str,
@@ -101,20 +100,6 @@ pub fn hinted_chip(
         })
         .when(open.is_some(), |chip| {
             chip.cursor_pointer().hover(|style| style.bg(palette.hover))
-        })
-        .when_some(open.filter(|_| !icon_only), |chip, open| {
-            chip.child(
-                // The chevron turns over while the menu is open, as the chat composer's model chip's.
-                Icon::new(Lucide::ChevronDown)
-                    .size(px(14.))
-                    .text_color(palette.faint)
-                    .with_tween(
-                        SharedString::from(format!("{id}-chevron")),
-                        if open { 1. } else { 0. },
-                        motion::Tween::new(motion::COLLAPSE, motion::ease_out),
-                        |icon, turn| icon.rotate(radians(std::f32::consts::PI * turn)),
-                    ),
-            )
         })
 }
 
