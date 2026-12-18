@@ -1,10 +1,11 @@
 use serde_json::{Value, json};
 
 use crate::{
-    Store, app_actions,
+    Store,
+    app_actions::{self, ActionQuery, Tier},
     linked::{OrchCode, OrchError},
     local_acp::Run,
-    orchestra::actions::{DO, FIND},
+    orchestra::actions::{DO, FIND, find_definition},
 };
 
 const CURRENT: &str = "session.current";
@@ -28,20 +29,12 @@ impl Tool {
         let args = app_actions::args_object(args)?;
         match self {
             Self::Find => {
-                let query = match args.get("query") {
-                    Some(Value::String(query)) if args.len() == 1 => query.trim().to_ascii_lowercase(),
-                    None if args.is_empty() => String::new(),
-                    _ => {
-                        return Err(OrchError::new(
-                            OrchCode::BadInput,
-                            "Supply only an optional text query.",
-                        ));
-                    }
-                };
-                let mut actions = Vec::new();
-                if CURRENT.contains(&query) || SUMMARY.to_ascii_lowercase().contains(&query) {
-                    actions.push(json!({"id": CURRENT, "summary": SUMMARY, "tier": "read", "args": no_args()}));
-                }
+                let query = ActionQuery::new(app_actions::query_arg(&args)?);
+                let actions: Vec<Value> = query
+                    .score(CURRENT, SUMMARY)
+                    .map(|_| app_actions::describe_action(CURRENT, SUMMARY, Tier::Read, no_args()))
+                    .into_iter()
+                    .collect();
                 Ok(json!({"actions": actions}))
             }
             Self::Read => {
@@ -70,12 +63,7 @@ impl Tool {
 
 pub(super) fn definitions() -> [Value; 2] {
     [
-        json!({
-            "name": FIND,
-            "description": "Find the current-session read available to this local ACP session.",
-            "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}, "additionalProperties": false},
-            "annotations": {"readOnlyHint": true, "openWorldHint": false},
-        }),
+        find_definition(),
         json!({
             "name": DO,
             "description": SUMMARY,
@@ -90,4 +78,10 @@ pub(super) fn definitions() -> [Value; 2] {
 
 fn no_args() -> Value {
     json!({"type": "object", "additionalProperties": false})
+}
+
+#[cfg(test)]
+#[test]
+fn the_builtin_catalog_does_not_claim_the_local_session_action() {
+    assert!(app_actions::action(CURRENT).is_none());
 }

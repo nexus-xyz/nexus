@@ -5,7 +5,10 @@ mod current_session;
 use crate::local_acp::memory_tools::{MEMORY_UNAVAILABLE, TURN_OFF_TOOLS};
 
 fn approved_memory() -> (Fixture, Workbench, nexus_agent_memory::Store, String) {
-    let mut fixture = Fixture::new();
+    approved_memory_fixture(Fixture::new())
+}
+
+fn approved_memory_fixture(mut fixture: Fixture) -> (Fixture, Workbench, nexus_agent_memory::Store, String) {
     fixture.values.insert("ACP_MEMORY".into(), "1".into());
     fixture.approve_profile(false, Some(&["memory"]));
     let store = nexus_agent_memory::Store::new(fixture.dir.path().join("memory"));
@@ -174,22 +177,32 @@ async fn a_stopped_peer_loses_its_memory_token() {
     let (fixture, wb, _, project) = approved_memory();
     let mut process = fixture.try_fresh_in(&wb, &project).expect("start the approved peer");
     ready(&mut process).await;
+    assert_eq!(call(&mut process, &fixture, "memory-list").await["memory_status"], 200);
     let grant = process.control.memory.as_ref().expect("memory access").grant().clone();
-    let port = wb.orchestra().await.expect("loopback server");
     process.stop().await.expect("stop the fixture peer");
+    let response = call_with_grant(&wb, grant, "tools/list", json!({})).await;
+    assert_eq!(response.status(), 401);
+}
+
+async fn call_with_grant(
+    wb: &Workbench,
+    grant: crate::orchestra::Grant,
+    method: &str,
+    params: Value,
+) -> reqwest::Response {
+    let port = wb.orchestra().await.expect("loopback server");
     nexus_client::install_tls();
-    let response = reqwest::Client::builder()
+    reqwest::Client::builder()
         .no_proxy()
         .build()
         .expect("MCP client")
         .post(format!("http://127.0.0.1:{port}/mcp/{}", grant.agent_id))
         .bearer_auth(grant.token)
         .header("Content-Type", "application/json")
-        .body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        .body(json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string())
         .send()
         .await
-        .expect("call with the stopped peer's token");
-    assert_eq!(response.status(), 401);
+        .expect("call with the fixture peer's token")
 }
 
 #[tokio::test]

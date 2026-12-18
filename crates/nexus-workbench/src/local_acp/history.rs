@@ -79,7 +79,7 @@ impl Run {
 
     #[cfg(target_os = "linux")]
     pub(super) fn current_thread(&self, store: &Store) -> Result<CustomThread> {
-        store.custom_thread_matching_run(&self.scope, self.id(), Some(self.token))
+        store.custom_thread_matching_run(&self.scope, self.id(), self.token)
     }
 }
 

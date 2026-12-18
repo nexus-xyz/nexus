@@ -124,6 +124,7 @@ impl Access {
         driver.use_app_http(&APP_HTTP);
     }
 
+    // Keep the launch lock order: account owner, Workbench store, then approval gate.
     fn with_owner<T>(&self, wb: &Workbench, call: impl FnOnce() -> Option<T>) -> Option<T> {
         if *self.stopping.borrow() {
             return None;
@@ -162,7 +163,6 @@ impl Access {
         }
         if let Some(action) = current_session::Tool::parse(name) {
             return self.with_owner(wb, || {
-                // Use the launch lock order when an action needs the history store.
                 let store = wb.store();
                 self.with_approval(|| ToolReply::Answer(action.call(&self.run, &store, args)))
             });

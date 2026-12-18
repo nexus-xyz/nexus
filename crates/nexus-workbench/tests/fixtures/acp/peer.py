@@ -288,7 +288,7 @@ def serve(load, stack):
             send(id=request, result=dict(protocolVersion=1, agentCapabilities=capabilities))
         elif method == "session/new":
             servers = params["mcpServers"]
-            session = "sample"
+            session = f"sample-{os.getpid()}" if os.getenv("ACP_UNIQUE_NATIVE") else "sample"
             send(id=request, result=dict(sessionId=session))
             if os.getenv("ACP_FLOOD_OUTPUT"):
                 threading.Thread(target=flood, args=(session,), daemon=True).start()
@@ -301,7 +301,10 @@ def serve(load, stack):
             turn += 1
             script = params["prompt"][-1].get("text")
             actions = {
-                "session-find": ("find_app_action", {}),
+                "session-find": ("find_app_action", {"query": "current session"}),
+                "session-find-unrelated": ("find_app_action", {"query": "publish widget"}),
+                "session-find-null": ("find_app_action", {"query": None}),
+                "session-find-number": ("find_app_action", {"query": 1}),
                 "session-current": ("do_app_action", {"id": "session.current"}),
                 "session-other": ("do_app_action", {"id": "session.rename"}),
                 "session-target": ("do_app_action", {"id": "session.current", "args": {"id": "another-session"}}),

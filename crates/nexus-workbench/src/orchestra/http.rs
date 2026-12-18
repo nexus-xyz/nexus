@@ -429,6 +429,8 @@ async fn answer(checked: Checked) -> Response<Body> {
                 // Codex previews only the first ~250 characters. Keep setup hints after the app tool guidance.
                 (grant.toolsets.app == super::AppActions::Full).then_some(super::actions::INSTRUCTIONS),
                 acp_setup.then_some(crate::app_actions::acp_setup::INSTRUCTIONS),
+                (caller.built_in().is_none() && grant.toolsets.memory)
+                    .then_some("Use find_app_action to discover session.current and do_app_action to read it."),
             ]
             .into_iter()
             .flatten()
