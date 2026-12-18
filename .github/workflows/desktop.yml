@@ -67,10 +67,9 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            # Boat (RUNNER_OPEN_L) for a push to main or a merge group (reviewed code, as on main), or a pull request whose
-            # author and whoever started the run are both in NEXUS_DEV_LOGINS. Everything else, and either variable unset:
-            # ubuntu-latest. This picks a machine; it is not a security boundary.
-            runner: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+            # GitHub-hosted, which is free for this public repository. The macOS and Windows legs take longer, so a
+            # faster Linux machine would not make desktop (all systems) report sooner.
+            runner: ubuntu-latest
           - os: macos-latest
             runner: macos-latest
           - os: windows-latest
