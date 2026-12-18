@@ -145,6 +145,7 @@ async fn send_now_withdraws_only_lead_drafts_before_the_echo() {
     unscoped_tail["params"]["turnId"] = Value::Null;
     read(&wb, &live, unscoped_tail);
     read(&wb, &live, delta("turn", "next", " continues"));
+    // The withdrawal clears the draft. A later whole reply still appears in the transcript.
     read(&wb, &live, reply("item/completed", "turn", "shared", "Visible lead"));
     wb.events("side", 0).expect("reload transcript");
     flush();
@@ -193,6 +194,52 @@ async fn send_now_withdraws_only_lead_drafts_before_the_echo() {
             .iter()
             .any(|emit| matches!(emit, Emit::Delta(delta) if delta.id == "unknown"))
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_newer_send_now_withdraws_the_draft_that_started_after_an_older_echo() {
+    let (wb, _, live, mut input) = fixture_with_input();
+    let snapshot = || wb.thread_stream("side", 0).expect("snapshot");
+    read(&wb, &live, delta("turn", "old", "Before either steer"));
+    let (older_seq, older) = send_now(&wb, &mut input, "Use the first update").await;
+    let (newer_seq, newer) = send_now(&wb, &mut input, "Use the second update").await;
+
+    read(&wb, &live, echo("turn", &older));
+    assert!(snapshot().messages.is_empty());
+    read(&wb, &live, delta("turn", "new", "After the first echo"));
+    assert_eq!(snapshot().messages[0].id, "new");
+
+    read(&wb, &live, echo("turn", &newer));
+    let after = snapshot();
+    assert!(after.messages.is_empty());
+    let reads: Vec<_> = after
+        .events
+        .iter()
+        .filter_map(|row| match row.event {
+            WbEvent::Read { seq } => Some(seq),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reads, [older_seq, newer_seq]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_send_now_a_turn_scoped_delta_can_start_a_draft_without_a_thread_id() {
+    let (wb, _, live, mut input) = fixture_with_input();
+    read(&wb, &live, delta("turn", "old", "Before the steer"));
+    let (_, request) = send_now(&wb, &mut input, "Use the updated prompt").await;
+    read(&wb, &live, echo("turn", &request));
+
+    let mut current = delta("turn", "new", "After the steer");
+    current["params"]
+        .as_object_mut()
+        .expect("delta params")
+        .remove("threadId");
+    read(&wb, &live, current);
+    let after = wb.thread_stream("side", 0).expect("snapshot");
+    assert_eq!(after.messages.len(), 1);
+    assert_eq!(after.messages[0].id, "new");
+    assert_eq!(after.messages[0].text, "After the steer");
 }
 
 #[tokio::test(start_paused = true)]

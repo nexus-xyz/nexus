@@ -762,7 +762,7 @@ impl Driver {
     }
 
     fn tagged_steer(&mut self, client_id: Uuid) -> Vec<Out> {
-        let Some(echo) = self.steer_echoes.tagged(client_id, self.lead_replies.watermark()) else {
+        let Some(echo) = self.steer_echoes.tagged(client_id) else {
             return vec![];
         };
         // A recorded message proves delivery even if the request reply has yet to arrive.
@@ -774,8 +774,8 @@ impl Driver {
             Self::linked_steer_answer(input, true)
         });
         let mut out: Vec<_> = linked.into_iter().collect();
-        if let SteerBoundary::WithdrawThrough(cutoff) = echo.boundary {
-            self.lead_replies.withdraw_at_steer(cutoff, &mut out);
+        if let SteerBoundary::WithdrawDrafts = echo.boundary {
+            self.lead_replies.withdraw_at_steer(&mut out);
         }
         out.push(Out::InputConfirmed {
             origins: vec![echo.origin],

@@ -4,7 +4,6 @@ use std::collections::HashMap;
 
 use uuid::Uuid;
 
-use super::lead_replies::DraftWatermark;
 use crate::driver::InputOrigin;
 
 pub(super) const MAX_STEERS: usize = 4096;
@@ -34,7 +33,7 @@ pub(super) struct Confirmation {
 }
 
 pub(super) enum SteerBoundary {
-    WithdrawThrough(DraftWatermark),
+    WithdrawDrafts,
     KeepDrafts,
 }
 
@@ -77,11 +76,11 @@ impl SteerEchoes {
     }
 
     // The caller has checked that the echo names the current turn on our thread.
-    pub(super) fn tagged(&mut self, client_id: Uuid, watermark: DraftWatermark) -> Option<Confirmation> {
+    pub(super) fn tagged(&mut self, client_id: Uuid) -> Option<Confirmation> {
         let echo = self.pending.remove(&client_id)?;
         let (pending_request, boundary) = match echo.state {
-            EchoState::AwaitingReply(request_id) => (Some(request_id), self.limit_to(request_id, watermark)),
-            EchoState::Accepted(request_id) => (None, self.limit_to(request_id, watermark)),
+            EchoState::AwaitingReply(request_id) => (Some(request_id), self.tagged_boundary(request_id)),
+            EchoState::Accepted(request_id) => (None, self.tagged_boundary(request_id)),
             EchoState::Carried(_) => (None, SteerBoundary::KeepDrafts),
         };
         Some(Confirmation {
@@ -91,13 +90,13 @@ impl SteerEchoes {
         })
     }
 
-    fn limit_to(&mut self, request_id: u64, cutoff: DraftWatermark) -> SteerBoundary {
+    fn tagged_boundary(&mut self, request_id: u64) -> SteerBoundary {
         // A newer confirmed steer already withdrew its drafts. An older echo only settles input.
         if self.latest_withdrawal.is_some_and(|latest| latest >= request_id) {
             return SteerBoundary::KeepDrafts;
         }
         self.latest_withdrawal = Some(request_id);
-        SteerBoundary::WithdrawThrough(cutoff)
+        SteerBoundary::WithdrawDrafts
     }
 
     pub(super) fn rejected(&mut self, client_id: Uuid) {

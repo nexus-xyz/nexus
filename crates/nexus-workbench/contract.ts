@@ -1310,7 +1310,7 @@ export interface SearchHit {
 /**
  * Streamed text of the assistant message `id` so far (`wb:delta`). The durable `text` event with that ID replaces it.
  * A draft may end without a `text` event. An empty whole completion or a confirmed Send Now can withdraw it.
- * A turn or task boundary can also retire it.
+ * A turn or task boundary can also retire it. A later durable `text` event with the same ID is authoritative.
  */
 export interface Delta {
   threadId: string;

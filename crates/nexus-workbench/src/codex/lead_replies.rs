@@ -10,20 +10,10 @@ use crate::event::WbEvent;
 
 #[derive(Default)]
 pub(super) struct LeadReplies {
-    streaming: HashMap<String, Draft>,
+    streaming: HashMap<String, String>,
     withdrawn: HashSet<String>,
     last_turn: Option<String>,
-    activity: DraftWatermark,
     steered: bool,
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct DraftWatermark(u64);
-
-#[derive(Default)]
-struct Draft {
-    text: String,
-    updated: DraftWatermark,
 }
 
 impl LeadReplies {
@@ -38,21 +28,12 @@ impl LeadReplies {
 
     pub(super) fn clear_streaming(&mut self) {
         self.streaming.clear();
-        self.activity = DraftWatermark::default();
         self.steered = false;
     }
 
-    pub(super) fn watermark(&self) -> DraftWatermark {
-        self.activity
-    }
-
-    pub(super) fn withdraw_at_steer(&mut self, cutoff: DraftWatermark, out: &mut Vec<Out>) {
+    pub(super) fn withdraw_at_steer(&mut self, out: &mut Vec<Out>) {
         self.steered = true;
-        let mut ids: Vec<_> = self
-            .streaming
-            .extract_if(|_, draft| draft.updated <= cutoff)
-            .map(|(id, _)| id)
-            .collect();
+        let mut ids: Vec<_> = self.streaming.drain().map(|(id, _)| id).collect();
         ids.sort_unstable();
         for id in ids {
             self.withdrawn.insert(id.clone());
@@ -98,18 +79,20 @@ impl Driver {
             ReplyScope::Stale => return vec![],
             ReplyScope::Current | ReplyScope::Legacy if replies.withdrawn.contains(id) => return vec![],
             // A replay without a turn ID cannot open a new draft after a steer.
-            ReplyScope::Legacy if replies.steered && !replies.streaming.contains_key(id) => return vec![],
+            ReplyScope::Legacy
+                if replies.steered
+                    && params.get("turnId").and_then(Value::as_str).is_none()
+                    && !replies.streaming.contains_key(id) =>
+            {
+                return vec![];
+            }
             ReplyScope::Current | ReplyScope::Legacy | ReplyScope::BeforeName => {}
         }
-        replies.activity.0 += 1;
         let draft = replies.streaming.entry(id.into()).or_default();
-        draft.updated = replies.activity;
-        draft
-            .text
-            .push_str(params.get("delta").and_then(Value::as_str).unwrap_or_default());
+        draft.push_str(params.get("delta").and_then(Value::as_str).unwrap_or_default());
         vec![Out::Delta {
             id: id.into(),
-            text: draft.text.clone(),
+            text: draft.clone(),
             parent: None,
         }]
     }
