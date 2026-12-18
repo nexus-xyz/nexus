@@ -9,6 +9,7 @@
 //! breathing dot, what happens and for how long), in the line for a chat and at the strip's start for a Code session,
 //! and an arc turning on Stop's ring while there is something to stop (`Activity`). The box itself stays neutral.
 
+use crate::ui::tooltip::Tip as _;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use std::path::PathBuf;
 use std::rc::Rc;
