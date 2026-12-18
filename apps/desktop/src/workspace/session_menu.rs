@@ -142,10 +142,7 @@ impl Workspace {
         if self.session_by_id(id).is_some() {
             return id.to_string();
         }
-        self.cloud_machine_of_session(id)
-            .and_then(|machine| self.machine_thread(machine))
-            .unwrap_or(id)
-            .to_string()
+        self.cloud_thread(id).unwrap_or(id).to_string()
     }
 
     pub(super) fn remember_session_anchor(&mut self, id: &str, in_title: bool, cx: &mut Context<Self>) {
