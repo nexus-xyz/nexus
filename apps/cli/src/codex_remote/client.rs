@@ -408,9 +408,11 @@ impl Client {
                         asked.answered = Some(decision);
                         let raw = asked.raw.clone();
                         drop(state);
-                        self.emit(WbEvent::Notice {
-                            text: notices::approval_notice(QUESTION_TOOL, decision, false),
-                        });
+                        self.emit(WbEvent::notice(notices::approval_notice(
+                            QUESTION_TOOL,
+                            decision,
+                            false,
+                        )));
                         self.send(json!({"id": raw, "result": result}));
                         return Ok(());
                     }

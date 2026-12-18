@@ -214,7 +214,7 @@ async fn the_phone_answers_codex_questions_by_their_ids() {
     );
     answered.await.expect("task").expect("answered");
     assert!(matches!(event(&mut read).await,
-        WbEvent::Notice { text } if text == "Your phone answered the question."));
+        WbEvent::Notice { text, .. } if text == "Your phone answered the question."));
     fake.send(json!({"method": "serverRequest/resolved", "params": {"threadId": THREAD, "requestId": 3}}))
         .await;
     assert!(matches!(event(&mut read).await,
@@ -227,7 +227,7 @@ async fn the_phone_answers_codex_questions_by_their_ids() {
     assert_eq!(fake.next().await, json!({"id": 4, "result": {"answers": {}}}));
     declined.await.expect("task").expect("declined");
     assert!(matches!(event(&mut read).await,
-        WbEvent::Notice { text } if text == "Your phone declined the question."));
+        WbEvent::Notice { text, .. } if text == "Your phone declined the question."));
 }
 
 #[tokio::test]
