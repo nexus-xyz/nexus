@@ -40,6 +40,7 @@ mod record;
 pub(crate) use nexus_desktop_rich_text as rich_text;
 mod selection;
 pub(crate) use nexus_desktop_sessions::service;
+pub(crate) use nexus_desktop_sessions::session_key;
 // Setup lines (`crates/nexus-desktop-setup`), at their old `crate::setup` path.
 pub(crate) use nexus_desktop_setup as setup;
 // The side pane tools: Changes, Files, Terminal and Browser (`crates/nexus-desktop-side`).
@@ -100,7 +101,7 @@ macro_rules! shortcut {
     };
 }
 
-/// Back and forward in the history: the keys `BACK_HINT` and `FORWARD_HINT` show (`workspace/mod.rs`).
+/// Back and forward in the history (`workspace/mod.rs`).
 const GO_BACK: &str = if cfg!(target_os = "macos") { "cmd-[" } else { "alt-left" };
 const GO_FORWARD: &str = if cfg!(target_os = "macos") {
     "cmd-]"
@@ -321,6 +322,8 @@ fn main() {
         ui_thread::mark();
         log::debug!("start: GPUI runs (+{} ms)", logging::since_start_ms());
         gpui_kit::init(cx);
+        // Tooltips wait about a second, then hand off to the next control at once (`ui/tooltip.rs`).
+        ui::tooltip::install(cx);
         local_providers_opt_in::start(cx);
         pages::local_providers::start(cx);
         side::file_view::init_highlighting();

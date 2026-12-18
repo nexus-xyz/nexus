@@ -26,6 +26,7 @@ use super::code_dock::text_button;
 use super::code_view::{ASLEEP_UNREAD, CodeView};
 use super::new_code::LaunchMenu;
 use super::queued_edit::WaitingPlace;
+use super::runs::Runs;
 use super::{SettingsSection, View, Workspace, glyph, row_exit};
 use crate::cloud::setup_line::{self, Blocker};
 use crate::cloud::waiting::{Message, Push, Waiting};
@@ -37,6 +38,7 @@ use crate::machines::{CloudView, HistoryRead, NOT_HERE};
 use crate::pages::ui;
 use crate::pages::{CloudRevision, PageId};
 use crate::palette::Palette;
+use crate::session_key::{Hold, Known, Route, SessionKey};
 use crate::ui::format::elapsed_clock;
 
 /// Why a cloud session cannot start while it has no repository.
@@ -95,9 +97,6 @@ pub(super) struct CloudUi {
     pub approval: Option<cloud_start_account::Held>,
     /// An open cloud session asked for `account` already (`account_names.rs`).
     pub account_asked: bool,
-    /// The plan account picked for the next cloud start; `""`: the agent's own login. None: the Active account
-    /// (`cloud_account_chip.rs`).
-    pub account_pick: Option<String>,
     /// The questions before machines go with commits that are on no remote, one per machine (`cloud_questions.rs`).
     pub questions: Questions,
     /// The machines on their way out, whose rows have left (`cloud_ending.rs`).
@@ -256,7 +255,6 @@ impl CloudUi {
             account: None,
             approval: None,
             account_asked: false,
-            account_pick: None,
             questions: Questions::default(),
             ending: Ending::default(),
             starts: CloudStarts::default(),
@@ -385,6 +383,9 @@ fn now_ms() -> i64 {
 
 /// Why a sleeping cloud session's history did not show: Gateway could not be read.
 pub(super) const HISTORY_FAILED: &str = "Its history didn't load.";
+
+/// Why a message or a change to a cloud session waits: no machine routes it yet ([`SessionKey::Opening`]).
+pub(super) const STILL_OPENING: &str = "The session is still opening. Try again in a moment.";
 
 /// What a sleeping cloud session not read yet says ([`Workspace::asleep_note`]).
 #[derive(Debug, Clone, PartialEq)]
@@ -855,13 +856,11 @@ impl Workspace {
             Some(StartOn::Ready(account)) => account,
             // Held: the composer keeps the text, and it goes once the person approves.
             Some(StartOn::Ask { account, email }) => {
-                cloud_start_account::hold(self, account, email, window, cx);
+                cloud_start_account::hold(self, account, email, false, window, cx);
                 return false;
             }
             Some(StartOn::Reading | StartOn::Missing) | None => None,
         };
-        // The account chip's pick is for this start only (`cloud_account_chip.rs`).
-        self.cloud_ui.account_pick = None;
         // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
         let mut attachments = std::mem::take(&mut self.draft);
         let prompt = attachments.take_artifacts(&prompt, self.gateway.url());
@@ -1176,9 +1175,13 @@ impl Workspace {
         // The message follows the session here: drafts are kept per place.
         self.carry_draft(
             |this, window, cx| {
+                let key = (this.cloud_ui.repo.as_ref())
+                    .filter(|_| this.cloud_ui.on)
+                    .and_then(super::repo_groups::cloud_repo_key);
+                let own = this.own_copy_on(None, key.as_deref(), cx);
                 let missing = this
                     .cloud_ui
-                    .run_here_after_refusal(&mut this.code_form, &this.projects);
+                    .run_here_after_refusal(&mut this.code_form, &this.projects, own);
                 if missing.is_some() {
                     this.set_missing(missing, None, window, cx);
                 }
@@ -1240,34 +1243,45 @@ impl Workspace {
     }
 
     /// A message sent in a cloud session that is still starting: it waits behind the first, and goes once the session
-    /// is made. Made already (its first events not read yet), it goes now.
-    pub(super) fn send_while_starting(&mut self, prompt: String, queued: bool, cx: &mut App) {
+    /// is made. Made already (its first events not read yet), it goes now. False when it stays in the composer: the
+    /// queue is full, or no machine routes the made session yet.
+    pub(super) fn send_while_starting(&mut self, prompt: String, queued: bool, cx: &mut App) -> bool {
         let Some(start) = self.starting_cloud() else {
-            return;
+            return false;
         };
         let (thread, waiting) = (start.thread(), start.waiting.clone());
         let mut attachments = std::mem::take(&mut self.draft);
         let message = Message {
-            id: 0,
             text: attachments.take_artifacts(&prompt, self.gateway.url()),
             attachments,
             queued,
+            ..Message::default()
         };
         match waiting.push(message) {
-            Push::Late(message) => {
-                if let Some(thread) = thread
-                    && let Some(runs) = self.runs(&thread)
-                {
-                    runs.send(thread, message.text, message.attachments, message.queued);
+            Push::Late(message) => match thread.and_then(|thread| self.routed(&thread)) {
+                Some((runs, route)) => {
+                    runs.send(&route, message.text, message.attachments, message.queued);
+                    true
                 }
-            }
+                // No machine routes the made session yet: nothing goes to this computer in its place.
+                None => {
+                    self.draft = message.attachments;
+                    self.composer
+                        .edit(cx, |composer, _| composer.note = Some(STILL_OPENING.into()));
+                    false
+                }
+            },
             // `submit_code` stops a full queue before the composer is cleared; this is its backstop.
             Push::Full(message) => {
                 self.draft = message.attachments;
                 self.composer
                     .edit(cx, |composer, _| composer.note = Some(waiting_full_note().into()));
+                false
             }
-            Push::Queued => super::cloud_saved::SavedStarts::sync(self),
+            Push::Queued => {
+                super::cloud_saved::SavedStarts::sync(self);
+                true
+            }
         }
     }
 
@@ -1318,10 +1332,7 @@ impl Workspace {
             Some(start) => start.machine_session()?,
             None => view.id.clone(),
         };
-        self.cloud_machines
-            .iter()
-            .find(|machine| machine.holds_session(&session))
-            .cloned()
+        self.cloud_machine_of_session(&session).cloned()
     }
 
     /// Whether the open session's cloud machine is on its way: its line shows above the composer.
@@ -1331,13 +1342,12 @@ impl Workspace {
     }
 
     /// The cloud machine session `session` runs on: Gateway's session id (`cs_…`) or the session on the machine
-    /// (`t_…`), so a sleeping machine's session is found before its threads are read.
+    /// (`t_…`, [`Self::machine_thread`]), so a sleeping machine's session is found before its threads are read.
     pub(super) fn cloud_machine_of_session(&self, session: &str) -> Option<&CloudView> {
         self.cloud_machines
             .iter()
-            .find(|machine| machine.holds_session(session))
+            .find(|machine| machine.holds_session(session) || self.machine_thread(machine) == Some(session))
     }
-
     /// Whether the open session's cloud machine sleeps (or is going to sleep).
     pub(super) fn open_session_asleep(&self) -> bool {
         match &self.view {
@@ -1352,11 +1362,11 @@ impl Workspace {
     /// (`Cloud::call`). The session shows as working from now on, with no question asked.
     pub(super) fn sending_to_cloud(&mut self, session: &str) {
         let listed = self.session_by_id(session).and_then(|session| session.machine.clone());
-        let Some(machine) = self
-            .cloud_machines
-            .iter()
-            .find(|machine| machine.holds_session(session) || listed.as_deref() == Some(machine.id.as_str()))
-        else {
+        let Some(machine) = self.cloud_machine_of_session(session).or_else(|| {
+            self.cloud_machines
+                .iter()
+                .find(|machine| listed.as_deref() == Some(machine.id.as_str()))
+        }) else {
             return;
         };
         let sent = Sent {
@@ -1442,6 +1452,38 @@ impl Workspace {
             self.machine_source.read_history_again(&machine.id, &view.id);
         }
         cx.notify();
+    }
+
+    /// Session `id` as the app can reach it now ([`SessionKey`]). Every id that comes in to read, send or change a
+    /// session is parsed here. A cloud session known by Gateway's id (`cs_…`), or by its own (`t_…`) before the machines
+    /// route it, is [`SessionKey::Opening`]: by it the machine finds no such session, and the routing would fall back
+    /// to this computer.
+    pub(super) fn session_key(&self, id: &str) -> SessionKey {
+        let routed = self.machine_source.machine_of(id);
+        let cloud = self.cloud_machine_of_session(id).map(|machine| {
+            let own = self.machine_thread(machine);
+            let own_routed =
+                own.and_then(|own| self.machine_source.machine_of(own)).as_deref() == Some(machine.id.as_str());
+            Hold {
+                machine: machine.id.as_str(),
+                own,
+                own_routed,
+            }
+        });
+        let known = Known {
+            listed: self.session_by_id(id).is_some(),
+            cloud,
+            routed: routed.as_deref(),
+        };
+        SessionKey::parse(id, known)
+    }
+
+    /// The commands of session `id` and where they go, when a machine can route it ([`Self::session_key`]).
+    pub(super) fn routed(&self, id: &str) -> Option<(Runs, Route)> {
+        let SessionKey::Routed(route) = self.session_key(id) else {
+            return None;
+        };
+        Some((self.runs(route.thread())?, route))
     }
 
     /// Whether the open session's message is on its way to its machine.
@@ -1753,10 +1795,7 @@ impl Workspace {
 
     /// The cloud machine holding session `session` (`machineForSession`), when one does.
     pub(super) fn cloud_machine_for(&self, session: &str) -> Option<String> {
-        self.cloud_machines
-            .iter()
-            .find(|machine| machine.holds_session(session))
-            .map(|machine| machine.id.clone())
+        self.cloud_machine_of_session(session).map(|machine| machine.id.clone())
     }
 
     /// The first question about commits on no remote, with its "anyway" action. When more wait, it says how many.

@@ -12,7 +12,6 @@
 //! of the sidebar, with Retry.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -28,6 +27,7 @@ use crate::machine_view::{Action, Tone};
 use crate::machines::CloudView;
 use crate::pages::PageId;
 use crate::palette::Palette;
+use crate::ui::tooltip::Tip as _;
 use nexus_client::sessions::State;
 use nexus_workbench::event::SessionAgent;
 
@@ -62,7 +62,7 @@ impl Workspace {
             .id("place")
             .flex()
             .child(glyph(icon, palette.icon))
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tip_status(tip)
             .into_any_element()
     }
 
@@ -150,7 +150,7 @@ impl Workspace {
         self.unread_cloud_machines()
             .filter(|machine| {
                 let repo = self.machine_repo_key(machine);
-                self.unread_section(row_id(machine), repo.as_deref()).is_none()
+                self.unread_section(self.row_id(machine), repo.as_deref()).is_none()
                     && self.files_in(repo.as_deref(), key, cx)
             })
             .collect()
@@ -265,14 +265,31 @@ impl Workspace {
         super::repo_groups::repo_key(std::slice::from_ref(&repo))
     }
 
-    /// The id `machine`'s session has there (`t_…`): its start learned it, or Gateway names it.
-    fn machine_thread(&self, machine: &CloudView) -> Option<&str> {
+    /// The id `machine`'s session has there (`t_…`), as [`crate::session_key::own_thread`] finds it: its start learned
+    /// it, Gateway names it, or the machine lists it as its one session with no parent.
+    pub(super) fn machine_thread(&self, machine: &CloudView) -> Option<&str> {
         let known = self.cloud_machines.iter().find(|one| one.id == machine.id)?;
-        known
-            .info
-            .thread_id
-            .as_deref()
-            .or_else(|| self.gateway_session(known)?.thread_id.as_deref())
+        let listed = self
+            .projects
+            .iter()
+            .flat_map(|project| &project.sessions)
+            .filter(|session| session.machine.as_deref() == Some(known.id.as_str()))
+            .map(|session| (session.id.as_str(), session.parent.is_none()));
+        crate::session_key::own_thread(
+            known.info.thread_id.as_deref(),
+            self.gateway_session(known).and_then(|row| row.thread_id.as_deref()),
+            listed,
+        )
+    }
+
+    /// The id an unread session's row has: its own on its machine (`t_…`) once known ([`Self::machine_thread`]), so
+    /// its section, its history and its row once read are the same session's. Until then Gateway's (`cs_…`), or the
+    /// machine's when it has no session. A row opened by an id the machines cannot route yet neither reads nor sends
+    /// ([`Self::session_key`]) until they can.
+    fn row_id<'a>(&'a self, machine: &'a CloudView) -> &'a str {
+        self.machine_thread(machine)
+            .or(machine.info.session_id.as_deref())
+            .unwrap_or(&machine.id)
     }
 
     /// Keeps the id Gateway names for each cloud session started on another device with its machine's setting, as a
@@ -486,7 +503,8 @@ impl Workspace {
 
     /// The session of a machine not read yet, from what Gateway keeps, for the row every session has.
     fn unread_session(&self, machine: &CloudView) -> Option<CodeSession> {
-        let mut session = super::session_menu_offer::cloud_stand_in(row_id(machine), machine, &cloud_title(machine))?;
+        let mut session =
+            super::session_menu_offer::cloud_stand_in(self.row_id(machine), machine, &cloud_title(machine))?;
         if let Some(row) = self.gateway_session(machine) {
             if let Some(agent) = row.agent.as_deref().and_then(SessionAgent::parse) {
                 session.agent = agent;
@@ -784,15 +802,6 @@ impl Workspace {
                 .replace("{count}", &n.to_string())
                 .into(),
         };
-        let tip: SharedString = troubled
-            .iter()
-            .map(|machine| {
-                let view = words::cloud_view(&machine.info, &machine.status, now_ms());
-                format!("{}: {}", cloud_title(machine), view.label)
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-            .into();
         let ids: Vec<(String, bool)> = troubled
             .iter()
             .map(|machine| {
@@ -814,9 +823,14 @@ impl Workspace {
                 .border_color(palette.border)
                 .text_xs()
                 .text_color(palette.muted)
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .child(cloud_glyph(palette))
-                .child(div().flex_1().min_w(px(0.)).truncate().child(label))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .child(crate::ui::tooltip::truncated("cloud-strip-label", label)),
+                )
                 .child(
                     side_link("cloud-strip-retry".into(), tr("Retry"), palette).on_click(cx.listener(
                         move |_, _, _, cx| {
@@ -885,7 +899,7 @@ fn asleep_mark(machine: &str, palette: Palette) -> Stateful<Div> {
         })
         .flex_none()
         .child(glyph(Lucide::Moon, palette.faint).size(px(12.)))
-        .tooltip(|window, cx| Tooltip::new(tr("Asleep")).build(window, cx))
+        .tip_status(tr("Asleep"))
 }
 
 /// A cloud session's mark in place of the idle ring: where it runs, at a glance.
@@ -918,7 +932,7 @@ pub(super) fn machine_state_mark(machine: &str, mark: MachineMark, palette: Pale
         .items_center()
         .justify_center()
         .child(div().size(px(6.)).rounded_full().bg(palette.destructive))
-        .tooltip(|window, cx| Tooltip::new(tr("Offline")).build(window, cx))
+        .tip_status(tr("Offline"))
         .into_any_element()
 }
 
@@ -973,14 +987,6 @@ fn repo_name(repo: Option<&str>) -> String {
         .and_then(|repo| repo.path.rsplit('/').next().map(str::to_string))
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "Cloud".into())
-}
-
-/// The id an unread session's row has: its own on its machine (`t_…`) once known, so its section, its history and its
-/// row once read are the same session's. Until then Gateway's (`cs_…`), or the machine's when it has no session.
-fn row_id(machine: &CloudView) -> &str {
-    let info = &machine.info;
-    let session = info.thread_id.as_deref().or(info.session_id.as_deref());
-    session.unwrap_or(&machine.id)
 }
 
 /// A small text action in a group's head ("Retry").

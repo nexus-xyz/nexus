@@ -265,6 +265,7 @@ fn new_thread(project: &str, text: &str) -> NewThread {
         worktree: None,
         parent: None,
         orchestration: false,
+        fast: false,
     }
 }
 
@@ -1961,10 +1962,12 @@ async fn a_crash_mid_turn_resumes_by_itself() {
         notices(&events),
         ["Claude Code stopped unexpectedly. Resuming your turn."]
     );
+    // Nexus resumed it: the notice stands for the Continue, and no row says the person wrote it.
     assert!(
-        events
+        !events
             .iter()
-            .any(|e| matches!(&e.event, WbEvent::User { text, .. } if text == nexus_workbench::CONTINUE))
+            .any(|e| matches!(&e.event, WbEvent::User { text, .. } if text == nexus_workbench::CONTINUE)),
+        "{events:#?}"
     );
     let ended = s.host.ended.lock().unwrap_or_else(|p| p.into_inner()).clone();
     assert_eq!(ended.first().map(|(_, end)| end.exit_code), Some(3));
@@ -4231,14 +4234,22 @@ async fn send_now_gives_a_queued_message_to_the_turn_under_way() {
     let s = setup("queue-steer");
     let (id, seqs) = busy_with_queue(&s, &["not yet", "now please"]).await;
     s.workbench.queue_steer(&id, seqs[1]).unwrap_or_else(|e| panic!("{e}"));
-    assert!(s.workbench.queue_steer(&id, seqs[1]).is_err());
+    // A second press after the agent has it does nothing, and says no error (it showed as a note that stayed).
+    s.workbench.queue_steer(&id, seqs[1]).unwrap_or_else(|e| panic!("{e}"));
     // The running turn took it in and ended; the other queued message then got its own turn.
     let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 2).await;
     assert_eq!(turn_ends(&events), [TurnStatus::Completed, TurnStatus::Completed]);
     let said = texts(&events);
     assert!(said.iter().any(|t| t == "Heard mid-turn: now please"), "{said:?}");
     assert_eq!(said.last().map(String::as_str), Some("Message 2 of this session."));
-    assert!(events.iter().any(|e| e.event == WbEvent::QueueSteer { seq: seqs[1] }));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.event == WbEvent::QueueSteer { seq: seqs[1] })
+            .count(),
+        1,
+        "one steer for two presses"
+    );
     tokio::time::sleep(Duration::from_millis(300)).await;
     let events = s.workbench.events(&id, 0).unwrap_or_default();
     assert_eq!(turn_ends(&events).len(), 2);
@@ -5938,6 +5949,45 @@ async fn a_pick_moves_a_running_session_at_its_next_turn() {
         Some("That account is no longer on this computer.")
     );
     assert_eq!(thread(&workbench, &id).account, None);
+
+    // Picked during a turn: the agent still runs on its own login, so the limits it reports are that login's, not the
+    // pick's. They were filed under the pick, which then read 95% used though it had made no call.
+    let reports = || -> Vec<nexus_workbench::plan_book::PlanReport> {
+        s.host
+            .emitted
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter_map(|emit| match emit {
+                Emit::Plan(report) => Some(report.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let relay = |command: &str| {
+        let staged = s.host.memory.join("relay.tmp");
+        std::fs::write(&staged, command).expect("write relay command");
+        std::fs::rename(&staged, s.host.memory.join("relay")).expect("publish relay command");
+    };
+    let before = reports().len();
+    workbench.send(&id, "relay").await.unwrap_or_else(|e| panic!("{e}"));
+    workbench
+        .update(&id, pick(Some(extra.clone())))
+        .unwrap_or_else(|e| panic!("{e}"));
+    relay("NEARLIMIT");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while reports().len() == before {
+        assert!(std::time::Instant::now() < deadline, "no plan report");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let reported = reports().pop().unwrap_or_else(|| panic!("no plan report"));
+    assert_eq!(
+        (reported.agent, reported.account.as_deref()),
+        (SessionAgent::Claude, None)
+    );
+    relay("END");
+    wait_for(&workbench, &id, |e| turn_ends(e).len() == 4).await;
+    assert_eq!(thread(&workbench, &id).account.as_deref(), Some(extra.as_str()));
 
     workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);

@@ -19,6 +19,14 @@ use crate::code_run::{CodeEvent, CodeRunner};
 pub(crate) use nexus_desktop_sessions::runs::{Relay, Runs, Source};
 
 impl Workspace {
+    /// A command answered: the queued rows take presses again. While a Send now or take back is out, the row dims and
+    /// a second press does nothing (`Dock::acting`); a failure note passes over the composer (`ComposerFrame::pass_note`).
+    pub(super) fn queue_actions_answered(&mut self) {
+        if let View::Code(view) = &mut self.view {
+            view.dock.acting.clear();
+        }
+    }
+
     /// The commands for session or project `id`: its server's, else this computer's runner (None while the Nexus app
     /// holds this computer's sessions).
     pub(super) fn runs(&self, id: &str) -> Option<Runs> {
@@ -339,7 +347,7 @@ impl Workspace {
     /// Once nothing is on its way to `session`'s machine, the next message held here behind it goes, on the queue as it
     /// showed (`cloud_outgoing.rs`).
     pub(super) fn flush_held_outgoing(&mut self, session: &str, cx: &mut Context<Self>) {
-        let Some(runs) = self.runs(session) else {
+        let Some((runs, route)) = self.routed(session) else {
             return;
         };
         let Some(message) = self.cloud_ui.outgoing.next_held(session) else {
@@ -352,7 +360,7 @@ impl Workspace {
         self.sending_to_cloud(session);
         let place = super::cloud_outgoing::Place::Queue;
         self.cloud_ui.outgoing.sent(session, message.text.clone(), after, place);
-        runs.send(session.to_string(), message.text, message.attachments, message.queued);
+        runs.send(&route, message.text, message.attachments, message.queued);
         cx.notify();
     }
 
@@ -366,7 +374,9 @@ impl Workspace {
         }
         for event in events {
             match event {
-                CodeEvent::Changed | CodeEvent::Streamed => {}
+                // A command answered: a queued row's Send now or take back is over (`queue_actions_answered`).
+                CodeEvent::Changed => self.queue_actions_answered(),
+                CodeEvent::Streamed => {}
                 // The machine took a message: the session's own state follows, and its queue row goes
                 // (`cloud_outgoing.rs`).
                 CodeEvent::Sent(id) => {
@@ -520,12 +530,10 @@ impl Workspace {
                     }
                 }
                 // Another command's failure (approve, stop, rename, the agents' list): a note. A start goes on.
-                // Its note passes: it answers one action, not what the person writes.
+                // Its note passes: it answers one action, not what the person writes. A queued row's Send now or
+                // take back that failed can be pressed again (`queue_actions_answered`).
                 CodeEvent::Failed(error) => {
-                    // A queued chip's Send now or take back that failed can be pressed again.
-                    if let View::Code(view) = &mut self.view {
-                        view.dock.acting.clear();
-                    }
+                    self.queue_actions_answered();
                     self.composer.pass_note(error, cx);
                 }
             }

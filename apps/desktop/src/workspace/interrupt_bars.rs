@@ -65,13 +65,8 @@ impl Workspace {
                     action_button("continue", Some(Lucide::Play), "Continue", true, palette).on_click(cx.listener(
                         move |this, _, _, cx| {
                             // As the Nexus app's Continue: the composer's draft stays where it is.
-                            if let Some(runs) = this.runs(&id) {
-                                runs.send(
-                                    id.clone(),
-                                    nexus_workbench::CONTINUE.to_string(),
-                                    Default::default(),
-                                    false,
-                                );
+                            if let Some((runs, route)) = this.routed(&id) {
+                                runs.send(&route, nexus_workbench::CONTINUE.to_string(), Default::default(), false);
                             }
                             if let super::View::Code(view) = &mut this.view {
                                 view.continued_at = Some(view.last_seq);
@@ -99,13 +94,11 @@ impl Workspace {
             bar_row("still-running", palette)
                 .child(div().flex_1().min_w(px(0.)).child(text))
                 .child(
-                    action_button("stop-all", Some(Lucide::CircleStop), "Stop all", false, palette)
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(interrupt::STOP_ALL_HINT).build(window, cx)
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                    action_button("stop-all", Some(Lucide::CircleStop), "Stop all", false, palette).on_click(
+                        cx.listener(move |this, _, _, cx| {
                             this.emit_code_view(super::code_view::CodeViewEvent::Stop { thread: id.clone() }, cx);
-                        })),
+                        }),
+                    ),
                 )
                 .into_any_element(),
         )
