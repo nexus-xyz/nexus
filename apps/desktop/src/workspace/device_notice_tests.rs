@@ -1,7 +1,7 @@
 //! An open window reads the new-device notices at sign-in and once every poll after, from one loop.
 
 use super::{DeviceNotice, POLL};
-use gpui_kit::{Entity, TestAppContext};
+use gpui_kit::{AppContext, Entity, TestAppContext};
 
 fn reads(notice: &Entity<DeviceNotice>, cx: &mut TestAppContext) -> usize {
     notice.read_with(cx, |notice, _| notice.reads)
