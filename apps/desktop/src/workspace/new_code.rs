@@ -230,6 +230,7 @@ impl Workspace {
         self.code_form.use_project();
         self.code_form.starting = None;
         self.code_form.api_once = false;
+        self.code_form.fast = false;
         self.probe_plans(cx);
         self.probe_readiness(cx);
         self.check_claude_trust(cx);
