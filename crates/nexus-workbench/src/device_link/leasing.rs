@@ -75,13 +75,22 @@ struct Held {
 }
 
 impl Held {
+    /// Creates and locks the file under a `new-` name that `others` skips, then names it `run-`: another run that
+    /// stops never sees this run's file unlocked, so it never removes it as a dead run's file. The lock stays on the
+    /// open file through the rename.
     fn take(dir: &Path) -> std::io::Result<Held> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         std::fs::create_dir_all(dir)?;
-        let name = format!("run-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst));
-        let path = dir.join(name);
-        let file = File::create(&path)?;
-        file.lock()?;
+        let name = format!("{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst));
+        let new = dir.join(format!("new-{name}"));
+        let path = dir.join(format!("run-{name}"));
+        let file = File::create(&new)?;
+        let taken = file.lock().and_then(|()| std::fs::rename(&new, &path));
+        if let Err(error) = taken {
+            drop(file);
+            let _ = std::fs::remove_file(&new);
+            return Err(error);
+        }
         Ok(Held { file, path })
     }
 
@@ -141,6 +150,16 @@ mod tests {
         three.leased();
         assert!(three.last());
         assert!(!dir.join(LEASING_DIR).join("run-1-0").exists(), "removed");
+
+        // A run that is still taking its file: not yet named `run-`, so a stopping run neither counts nor removes it.
+        let four = Leasing::start(&dir);
+        std::fs::write(dir.join(LEASING_DIR).join("new-2-0"), b"").expect("a starting run's file");
+        four.leased();
+        assert!(four.last());
+        assert!(
+            dir.join(LEASING_DIR).join("new-2-0").exists(),
+            "left to the run that takes it"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
