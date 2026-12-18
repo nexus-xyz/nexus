@@ -60,7 +60,11 @@ pub fn signs_in_here(agent: SessionAgent) -> bool {
     nexus_desktop_agents::ui(agent).login_args(None, Mode::Browser).is_ok()
 }
 
-/// "Coding agents ›": the agent's section in Settings.
+/// The setup line's link to the agent's section. It names the Settings page it opens, "Agents and plans", as that
+/// page names itself (`Dest::Subscriptions.title()`, which a test in the desktop keeps equal).
+pub const SETTINGS_LINK: &str = "Agents and plans ›";
+
+/// [`SETTINGS_LINK`]: the agent's section in Settings.
 pub fn open_agent(agent: SessionAgent) -> Fix {
     Fix::open_at(PageId::Agents, anchor(agent))
 }
@@ -103,7 +107,7 @@ pub fn missing_line(
         None => line = line.why("Install it there, then try again."),
     }
     if settings {
-        line = line.fix("Coding agents ›", open_agent(agent));
+        line = line.fix(SETTINGS_LINK, open_agent(agent));
     }
     line
 }
@@ -127,7 +131,7 @@ pub fn signed_out_line(
         line = line.fix("Sign in", fix);
     }
     if settings && !here {
-        line = line.fix("Coding agents ›", open_agent(agent));
+        line = line.fix(SETTINGS_LINK, open_agent(agent));
     }
     line
 }
