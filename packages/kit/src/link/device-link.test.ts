@@ -345,6 +345,13 @@ describe("protocol", () => {
       expect(fromBase64(text)).toEqual(bytes);
     }
     expect(fromBase64("not base64!")).toBeUndefined();
+    expect(fromBase64("QQ===")).toBeUndefined();
+  });
+
+  it("refuses a long run of `=` without slowing down", () => {
+    // A regex pad strip takes quadratic time on this text: 200 000 `=` and a letter, from a Gateway row.
+    expect(fromBase64(`${"=".repeat(200_000)}A`)).toBeUndefined();
+    expect(fromBase64(`QQ${"=".repeat(200_000)}`)).toBeUndefined();
   });
 
   it("keeps only private direct addresses", () => {
