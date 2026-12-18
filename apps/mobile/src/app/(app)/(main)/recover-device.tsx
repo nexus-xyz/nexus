@@ -1,4 +1,4 @@
-import type { DeviceReset } from "@nexus/kit";
+import { CoreError, type DeviceReset } from "@nexus/kit";
 import { b64u } from "@nexus/kit/e2e";
 import { thisDevice } from "@nexus/kit/pairing";
 import { useFocusEffect } from "expo-router";
@@ -33,7 +33,12 @@ export default function RecoverDevice() {
     const controller = new AbortController();
     void core.e2eDeviceReset(controller.signal).then(
       ({ reset }) => { if (!controller.signal.aborted) setView({ kind: "ready", reset }); },
-      (failure: unknown) => { if (!controller.signal.aborted) setView({ kind: "error", message: shownError(failure) }); },
+      (failure: unknown) => {
+        if (controller.signal.aborted) return;
+        // An older Gateway has no device resets (404): none is pending.
+        if (failure instanceof CoreError && failure.status === 404) setView({ kind: "ready", reset: null });
+        else setView({ kind: "error", message: shownError(failure) });
+      },
     );
     return () => controller.abort();
   }, [core]));
