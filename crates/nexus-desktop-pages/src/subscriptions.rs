@@ -1328,7 +1328,8 @@ pub fn spend_reset(
     crate::plan_book::begin_reset(login.0, &login.1, boundary);
     Ok(async move {
         let used = off_thread(move || {
-            let program = find(SessionAgent::Codex).ok_or_else(|| crate::setup::agent::not_installed(SessionAgent::Codex))?;
+            let program =
+                find(SessionAgent::Codex).ok_or_else(|| crate::setup::agent::not_installed(SessionAgent::Codex))?;
             runtime()?.block_on(plans::use_codex_reset(
                 program,
                 plan_env(SessionAgent::Codex),

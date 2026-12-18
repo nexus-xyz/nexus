@@ -56,8 +56,12 @@ pub fn install_command(agent: SessionAgent, here: bool) -> Option<&'static str> 
 pub fn not_installed(agent: SessionAgent) -> String {
     let name = nexus_workbench::driver::label(agent);
     match install_command(agent, true) {
-        Some(command) => format!("{name} is not installed on this computer. Install it with `{command}`, then try again."),
-        None => format!("{name} is not installed on this computer. Install it in Settings › Coding agents, then try again."),
+        Some(command) => {
+            format!("{name} is not installed on this computer. Install it with `{command}`, then try again.")
+        }
+        None => {
+            format!("{name} is not installed on this computer. Install it in Settings › Coding agents, then try again.")
+        }
     }
 }
 
