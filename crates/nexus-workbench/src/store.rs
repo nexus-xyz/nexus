@@ -76,6 +76,8 @@ mod queued_turns;
 #[path = "store/inbox.rs"]
 mod inbox;
 mod inbox_notes;
+#[path = "store/message_counts.rs"]
+mod message_counts;
 pub(crate) use inbox::{InboxRow, NewInbox};
 pub(crate) use inbox_notes::Note;
 pub use inbox_notes::{InboxKind, InboxNote};
@@ -885,6 +887,7 @@ impl Store {
         db.execute_batch(local_children::SCHEMA).map_err(sql)?;
         local_children::migrate(&db)?;
         db.execute_batch(inbox::SCHEMA).map_err(sql)?;
+        db.execute_batch(message_counts::SCHEMA).map_err(sql)?;
         db.execute_batch(sent_messages::SCHEMA).map_err(sql)?;
         db.execute_batch(queued_turns::SCHEMA).map_err(sql)?;
         // Files from before a column existed: it joins them empty (effort: the model's default; worktree: none;
