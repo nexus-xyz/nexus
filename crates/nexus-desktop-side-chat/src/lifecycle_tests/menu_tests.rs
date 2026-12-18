@@ -2,7 +2,7 @@
 use super::super::composer::Section;
 use super::super::{SideChat, SideEvent};
 use super::{Rpc, summary};
-use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{Entity, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext};
 use nexus_desktop_models::slash::Action;
 use nexus_workbench::event::{AgentCapabilities, Effort, Pending, SessionAgent};
 use serde_json::json;
@@ -198,6 +198,69 @@ fn a_side_model_pick_sends_default_when_the_new_model_omits_the_level(cx: &mut T
         rpc.take("wb_thread_update").args,
         json!({"threadId":"menu-side","model":"narrow","effort":""})
     );
+}
+
+/// The model menu open on `wide`, with `wide` and `narrow` listed.
+fn open_model_menu(chat: &Entity<SideChat>, rpc: &Rpc, cx: &mut VisualTestContext) {
+    chat.update_in(cx, |chat, window, cx| {
+        chat.summary.model = Some("wide".into());
+        chat.settings(Section::Model, window, cx);
+    });
+    rpc.take("wb_agent_models")
+        .answer
+        .send(Ok(json!([{"agent":"claude","models":[
+            {"id":"wide","name":"Wide","efforts":["high"]},
+            {"id":"narrow","name":"Narrow","efforts":["high"]}
+        ]}])))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str, count: usize) {
+    let at = cx.debug_bounds(selector).expect("the row is drawn").center();
+    cx.simulate_event(MouseDownEvent {
+        position: at,
+        button: MouseButton::Left,
+        click_count: count,
+        ..Default::default()
+    });
+    cx.simulate_event(MouseUpEvent {
+        position: at,
+        button: MouseButton::Left,
+        click_count: count,
+        ..Default::default()
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_click_on_a_side_model_uses_it_and_keeps_the_menu_open_for_reasoning(cx: &mut TestAppContext) {
+    let rpc = Rpc::default();
+    let (chat, cx) = chat(cx, &rpc);
+    open_model_menu(&chat, &rpc, cx);
+    chat.read_with(cx, |chat, _| {
+        assert_eq!(chat.model_cursor, 1, "the menu opens on the model in use")
+    });
+    click(cx, "side-model-narrow", 1);
+    assert_eq!(rpc.take("wb_thread_update").args["model"], "narrow");
+    chat.read_with(cx, |chat, _| {
+        assert_eq!(chat.settings, Some(Section::Model), "the menu stays open");
+        assert_eq!(chat.model_cursor, 2);
+    });
+    // A double click uses the model and closes.
+    click(cx, "side-model-default", 2);
+    assert_eq!(rpc.take("wb_thread_update").args["model"], "");
+    chat.read_with(cx, |chat, _| assert_eq!(chat.settings, None));
+}
+
+#[gpui_kit::test]
+fn esc_on_the_side_model_in_use_closes_the_menu(cx: &mut TestAppContext) {
+    let rpc = Rpc::default();
+    let (chat, cx) = chat(cx, &rpc);
+    open_model_menu(&chat, &rpc, cx);
+    cx.simulate_keystrokes("escape");
+    chat.read_with(cx, |chat, _| assert_eq!(chat.settings, None));
+    assert_eq!(rpc.count("wb_thread_update"), 0, "Esc keeps the model in use");
 }
 
 #[gpui_kit::test]
