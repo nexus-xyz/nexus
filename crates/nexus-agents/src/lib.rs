@@ -141,9 +141,8 @@ impl Agent {
     ///
     /// An agent counts when Nexus supports a local session on a platform ([`Session::platforms`]), and the client sets
     /// it up with a launcher ([`Session::has_cli_launcher`]) or through a provider the person configures in Nexus itself
-    /// ([`Billing::configured_provider`]). OpenCode is the second kind: Desktop sets it up on its own page, and no
-    /// `nexus opencode` launcher starts it. [`Agent::commands`] stays launchers only, for the CLI's help and
-    /// `nexus agents use`.
+    /// ([`Billing::configured_provider`]). OpenCode is both: `nexus opencode` launches it, and Desktop sets it up on
+    /// its own page. [`Agent::commands`] stays launchers only, for the CLI's help and `nexus agents use`.
     pub fn setup_commands(sep: &str) -> String {
         Agent::ALL
             .into_iter()
