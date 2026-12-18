@@ -1155,7 +1155,6 @@ impl Workspace {
                     if machine_waits
                         || matches!(&this.view, View::Code(view) if view.working_since.is_some())
                         || plans_stale
-                        || this.crew_clock_shown()
                         || this.cache_clock_ticking()
                         || awake_changed
                     {
