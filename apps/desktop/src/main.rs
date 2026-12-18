@@ -39,8 +39,10 @@ mod record;
 // Rich Markdown in a web view (`crates/nexus-desktop-rich-text`), at its old `crate::rich_text` path.
 pub(crate) use nexus_desktop_rich_text as rich_text;
 mod selection;
+pub(crate) use nexus_desktop_sessions::outgoing;
 pub(crate) use nexus_desktop_sessions::service;
 pub(crate) use nexus_desktop_sessions::session_key;
+pub(crate) use nexus_desktop_sessions::session_model;
 // Setup lines (`crates/nexus-desktop-setup`), at their old `crate::setup` path.
 pub(crate) use nexus_desktop_setup as setup;
 // The side pane tools: Changes, Files, Terminal and Browser (`crates/nexus-desktop-side`).
@@ -404,6 +406,8 @@ fn main() {
         gateway::set_before_sign_out(|url, client| Box::pin(windows::sign_out::before(url, client)));
         // The OS will-sleep notice: the device link says goodbye to its phones.
         services::will_sleep::start();
+        // Whether the person is at this computer, so Gateway holds their phone pushes (`services/phone_presence.rs`).
+        services::phone_presence::start(gateway::current_client, cx);
         #[cfg(target_os = "macos")]
         if menu_bar_only {
             // No Dock icon and no app menu, as `LSUIElement` gives an app.

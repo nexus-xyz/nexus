@@ -976,6 +976,11 @@ export function createCoreClient(options: CoreClientOptions) {
      */
     connectedComputers: (signal?: AbortSignal) => call<ConnectedComputers>("GET", "/v1/computers/connected", undefined, undefined, signal),
     /**
+     * The devices that each computer's runner vouches for as on the same machine, unchecked: read them with
+     * `machine-devices.ts`, which verifies each row. A person token only. An older Gateway answers 404.
+     */
+    machineDevices: (signal?: AbortSignal) => call<unknown>("GET", "/v1/computers/machine-devices", undefined, undefined, signal),
+    /**
      * Device link v1: the phone's leg of a link to one of your computers through Gateway's blind relay
      * (`GET /v1/computers/{id}/link/connect`, a WebSocket). `proof` is the device's signed headers
      * (`link/gateway-leg.ts`). `open` makes the platform's WebSocket from the address and the headers.
@@ -1210,6 +1215,8 @@ export function createCoreClient(options: CoreClientOptions) {
     billingOperation: (operationId: string) => call<BillingOperation>("GET", `/v1/billing/operations/${encodeURIComponent(operationId)}`),
     /** Rust gateway, owners: the card on file and the Stripe mode (the TypeScript gateway answers 404). */
     billing: () => call<BillingResponse>("GET", "/v1/billing"),
+    /** Everyone, no sign-in needed: the plan catalogue. Read only for `legacyPlanNames`; a Gateway without it answers 404. */
+    plansCatalog: (signal?: AbortSignal) => call<unknown>("GET", "/v1/plans/catalog", undefined, undefined, signal),
     /** Rust gateway, everyone: your referral code and the people who joined through it, a page at a time (a Gateway without it answers 404). */
     referrals: (cursor?: string) => call<ReferralList>("GET", `/v1/referrals${search({ cursor })}`),
     /** Rust gateway, owners: a Stripe Checkout link that saves a card; open `url` before `expiresAt`. */

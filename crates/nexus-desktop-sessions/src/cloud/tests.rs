@@ -969,6 +969,7 @@ async fn the_start_waits_for_a_message_being_rewritten() {
 #[tokio::test]
 async fn a_message_that_may_have_arrived_is_not_sent_again_but_a_refusal_is() {
     use crate::send_once::Failed;
+    use nexus_remote::CallError;
     let waiting = Waiting::default();
     for text in ["one", "two"] {
         assert!(matches!(waiting.push(typed(text)), Push::Queued));
@@ -978,8 +979,7 @@ async fn a_message_that_may_have_arrived_is_not_sent_again_but_a_refusal_is() {
         tried.lock().expect("tried").push(message.text.clone());
         async {
             Err(Failed {
-                error: crate::send_once::ANSWER_LOST.into(),
-                lost: true,
+                error: CallError::MaybeApplied("Lost the connection to the machine.".into()),
                 keeps_ids: false,
             })
         }
@@ -996,7 +996,10 @@ async fn a_message_that_may_have_arrived_is_not_sent_again_but_a_refusal_is() {
     assert!(id.starts_with("m_"), "{id}");
     waiting.put_back(two);
     let refused = super::send_each(&waiting, |_| async {
-        Err(Failed::refused("The host refused the message.".into()))
+        Err(Failed {
+            error: CallError::Refused("The host refused the message.".into()),
+            keeps_ids: false,
+        })
     })
     .await;
     assert_eq!(refused, Err("The host refused the message.".into()));

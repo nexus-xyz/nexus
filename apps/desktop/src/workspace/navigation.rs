@@ -174,7 +174,7 @@ impl Workspace {
     pub(super) fn set_view(&mut self, next: View, cx: &mut Context<Self>) {
         // A rewrite of a message held behind one on its way ends with its view, and its hold lets the queue go. The
         // machine may have answered meanwhile, so no event is coming: the next held message goes now
-        // (`cloud_outgoing.rs`).
+        // (`outgoing.rs`).
         let held = match &self.view {
             View::Code(view)
                 if view
