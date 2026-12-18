@@ -91,6 +91,22 @@ fn same_text_person_and_notice_confirm_their_own_origins_once_in_either_order() 
 }
 
 #[test]
+fn a_linked_follow_up_confirms_its_message_before_a_notice_with_the_same_text() {
+    let mut driver = named_turn();
+    let linked = send(&mut driver, notice("same text"), Some(42));
+    let system_notice = send(&mut driver, notice("same text"), None);
+
+    assert_eq!(
+        lines(&mut driver, &[echo(&linked)]),
+        [confirmed(InputOrigin::Message(42))]
+    );
+    assert_eq!(
+        lines(&mut driver, &[echo(&system_notice)]),
+        [confirmed(InputOrigin::Notice("same text".into()))]
+    );
+}
+
+#[test]
 fn linked_acceptance_precedes_delivery_in_either_wire_order() {
     for echo_first in [false, true] {
         let mut driver = named_turn();

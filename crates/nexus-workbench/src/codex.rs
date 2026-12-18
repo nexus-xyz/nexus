@@ -137,12 +137,12 @@ impl Steer {
 
     fn origin(&self) -> Option<InputOrigin> {
         match self {
-            Self::FollowUp { seq, retry, .. } => match retry {
-                QueuedTurn::DriverInput(_) => seq.map(InputOrigin::Message),
-                QueuedTurn::Notice(text) => Some(InputOrigin::Notice(text.clone())),
-            },
-            Self::Linked { seq, .. } => Some(InputOrigin::Message(*seq)),
-            Self::DenialReason(_) => None,
+            Self::FollowUp { seq: Some(seq), .. } | Self::Linked { seq, .. } => Some(InputOrigin::Message(*seq)),
+            Self::FollowUp {
+                retry: QueuedTurn::Notice(text),
+                ..
+            } => Some(InputOrigin::Notice(text.clone())),
+            Self::FollowUp { .. } | Self::DenialReason(_) => None,
         }
     }
 }
