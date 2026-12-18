@@ -225,6 +225,73 @@ fn only_accepted_tags_confirm_in_a_successor_on_the_same_thread() {
 }
 
 #[test]
+fn accepted_tags_survive_completed_interrupted_and_failed_turns() {
+    for status in ["completed", "interrupted", "failed"] {
+        let mut driver = codex(false);
+        running(&mut driver);
+        let start = written(&driver.say(user("initial prompt")));
+        lines(
+            &mut driver,
+            &[json!({"method":"turn/started","params":{
+                "threadId":"thr_1","turn":{"id":"turn_1"}
+            }})],
+        );
+        let request = send(&mut driver, steer("carry me"), Some(42));
+        assert!(lines(&mut driver, &[accepted(&request)]).is_empty());
+
+        let end = if status == "failed" {
+            json!({"id":start[0]["id"],"error":{"message":"turn failed"}})
+        } else {
+            let mut end = completed();
+            end["params"]["turn"]["status"] = json!(status);
+            end
+        };
+        assert!(matches!(lines(&mut driver, &[end]).as_slice(), [Out::Result { .. }]));
+        let next = written(&driver.say(user("successor")));
+        lines(&mut driver, &[named(&next[0], "turn_2")]);
+        let mut carried = echo(&request);
+        carried["params"]["turnId"] = json!("turn_2");
+        assert_eq!(
+            lines(&mut driver, &[carried]),
+            [confirmed(InputOrigin::Message(42))],
+            "{status}"
+        );
+    }
+}
+
+#[test]
+fn a_text_receipt_frees_its_slot_before_a_carried_tag_can_be_evicted() {
+    let mut driver = named_turn();
+    let delayed = send(&mut driver, steer("delayed receipt"), Some(0));
+    assert!(lines(&mut driver, &[accepted(&delayed)]).is_empty());
+    let legacy = send(&mut driver, steer("legacy receipt"), Some(1));
+    assert_eq!(
+        lines(&mut driver, &[accepted(&legacy), untagged_echo(&legacy)]),
+        [Out::Taken {
+            texts: vec!["legacy receipt".into()]
+        }]
+    );
+    driver.text_receipt(&[1]);
+    for _ in 2..MAX_STEERS {
+        let notice = send(&mut driver, notice("other receipt"), None);
+        assert!(lines(&mut driver, &[accepted(&notice)]).is_empty());
+    }
+
+    lines(&mut driver, &[completed()]);
+    let next = written(&driver.say(user("successor")));
+    lines(&mut driver, &[named(&next[0], "turn_2")]);
+    send(&mut driver, steer("new steer"), Some(2));
+    let mut carried = echo(&delayed);
+    carried["params"]["turnId"] = json!("turn_2");
+    let mut retired = echo(&legacy);
+    retired["params"]["turnId"] = json!("turn_2");
+    assert_eq!(
+        lines(&mut driver, &[carried, retired]),
+        [confirmed(InputOrigin::Message(0))]
+    );
+}
+
+#[test]
 fn wrong_or_missing_reply_turn_defers_a_follow_up_and_refuses_a_linked_steer() {
     for result in [json!({"turnId":"another_turn"}), json!({})] {
         let mut driver = named_turn();

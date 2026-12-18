@@ -85,7 +85,13 @@ impl SteerEchoes {
         self.pending.remove(&client_id);
     }
 
+    pub(super) fn text_receipt(&mut self, seqs: &[i64]) {
+        self.pending
+            .retain(|_, echo| !matches!(echo.origin, InputOrigin::Message(seq) if seqs.contains(&seq)));
+    }
+
     pub(super) fn turn_ended(&mut self) {
+        // A carried receipt stays until its echo arrives or a new steer needs its slot.
         self.pending.retain(|_, echo| match echo.state {
             EchoState::AwaitingReply(_) => false,
             EchoState::Accepted(request_id) | EchoState::Carried(request_id) => {

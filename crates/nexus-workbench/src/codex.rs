@@ -1561,6 +1561,10 @@ impl Driver {
 }
 
 impl Protocol for Driver {
+    fn text_receipt(&mut self, seqs: &[i64]) {
+        self.steer_echoes.text_receipt(seqs);
+    }
+
     fn launch_model(&mut self, model: &str) {
         if !model.is_empty() && !nexus_client::agents::is_auto_name(Some(model)) {
             self.model = model.to_string();

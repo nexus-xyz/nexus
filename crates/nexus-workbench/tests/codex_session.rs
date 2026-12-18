@@ -580,7 +580,7 @@ async fn followups_reach_codex_at_a_tool_boundary_without_send_now() {
 }
 
 #[tokio::test]
-async fn an_accepted_codex_steer_confirms_after_the_successor_reads_its_prompt() {
+async fn an_accepted_codex_steer_confirms_after_an_identical_successor_prompt() {
     let s = setup("carried-steer", &[("FAKE_CODEX_CARRY_STEER", "1")]);
     let id = create(&s, "queue-probe", None).await;
     wait_for(&s.workbench, &id, |events| {
@@ -589,25 +589,26 @@ async fn an_accepted_codex_steer_confirms_after_the_successor_reads_its_prompt()
     .await;
     s.workbench.send(&id, "Carry this input").await.expect("steer");
     let first = wait_for(&s.workbench, &id, |events| !turn_ends(events).is_empty()).await;
-    let user_seq = |events: &[StoredEvent], prompt: &str| {
+    let input_seqs = |events: &[StoredEvent]| {
         events
             .iter()
-            .find_map(|event| match &event.event {
-                WbEvent::User { text, .. } if text == prompt => Some(event.seq),
+            .filter_map(|event| match &event.event {
+                WbEvent::User { text, .. } if text == "Carry this input" => Some(event.seq),
                 _ => None,
             })
-            .expect("user prompt")
+            .collect::<Vec<_>>()
     };
-    let carried = user_seq(&first, "Carry this input");
+    let [carried] = input_seqs(&first).try_into().expect("one matching input");
     assert!(
         !first
             .iter()
             .any(|event| matches!(event.event, WbEvent::Read { seq } if seq == carried))
     );
 
-    s.workbench.send(&id, "Next prompt").await.expect("successor");
+    s.workbench.send(&id, "Carry this input").await.expect("successor");
     let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 2).await;
-    let successor = user_seq(&events, "Next prompt");
+    let [first_input, successor] = input_seqs(&events).try_into().expect("two matching inputs");
+    assert_eq!(first_input, carried);
     let reads: Vec<_> = events
         .iter()
         .filter_map(|event| match event.event {
