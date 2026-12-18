@@ -21,6 +21,8 @@ use support::*;
 struct Phone {
     identity: Identity,
     heads: Mutex<std::collections::HashMap<String, u64>>,
+    /// The leases the run published, in order: `on`, `off` or `end`, and the thread.
+    leases: Mutex<Vec<(&'static str, String)>>,
     /// Who the run's device is on the link, when the test gives it one.
     link: Option<Linked>,
 }
@@ -73,6 +75,15 @@ impl Backend for Phone {
     }
     fn supports_control(&self) -> bool {
         true
+    }
+    fn control_lease(&self, thread: &str, enabled: bool) -> BoxFuture<'_, Result<()>> {
+        let kind = if enabled { "on" } else { "off" };
+        self.leases.lock().expect("leases").push((kind, thread.to_string()));
+        Box::pin(async { Ok(()) })
+    }
+    fn control_lease_end<'a>(&'a self, thread: &'a str) -> BoxFuture<'a, Result<()>> {
+        self.leases.lock().expect("leases").push(("end", thread.to_string()));
+        Box::pin(async { Ok(()) })
     }
     fn link_access(&self) -> Option<LinkAccess> {
         self.link.as_ref().map(|link| link.access.clone())
@@ -143,6 +154,7 @@ async fn a_run_answers_its_threads_command_once_and_its_watch() {
             user: "person-a".into(),
         },
         heads: Mutex::default(),
+        leases: Mutex::default(),
         link: None,
     });
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
@@ -255,6 +267,7 @@ async fn a_watch_backlog_larger_than_the_outbox_arrives_whole() {
             user: "person-a".into(),
         },
         heads: Mutex::default(),
+        leases: Mutex::default(),
         link: None,
     });
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
@@ -379,6 +392,7 @@ async fn a_run_moves_to_the_desktops_host_while_it_carries_the_runs_account() {
             user: "person-a".into(),
         },
         heads: Mutex::default(),
+        leases: Mutex::default(),
         link: None,
     });
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
@@ -471,6 +485,7 @@ async fn a_run_hosting_the_link_hands_it_over_and_attaches() {
             user: "person-a".into(),
         },
         heads: Mutex::default(),
+        leases: Mutex::default(),
         link: None,
     });
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
@@ -538,6 +553,83 @@ async fn a_run_hosting_the_link_hands_it_over_and_attaches() {
     let _ = serving.await;
     drop(lock);
     let _ = std::fs::remove_dir_all(&dir);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// A run that published its thread's lease ends it when the run stops, so the phone reads the session offline at once.
+/// A run that never leased publishes no end: another run's lease on the same computer stays.
+#[tokio::test]
+async fn a_stopped_run_ends_the_lease_it_published() {
+    let s = setup("device-link-lease-end", bounded());
+    let backend = Arc::new(Phone {
+        identity: Identity {
+            scope: "gw|org".into(),
+            user: "person-a".into(),
+        },
+        heads: Mutex::default(),
+        leases: Mutex::default(),
+        link: None,
+    });
+    *s.host.sync.lock().expect("sync") = Some(backend.clone());
+    let thread = root(&s, new_root(&s.project, "Hello")).await;
+    assert!(s.workbench.sync_sessions_once().await.failures.is_empty());
+    let sync = sync_id(&backend);
+    let leases = || backend.leases.lock().expect("leases").clone();
+
+    let run_until_drained = |control: bool, name: &'static str| {
+        let (workbench, local, backend) = (s.workbench.clone(), thread.id.clone(), backend.clone());
+        async move {
+            workbench.set_code_control(control).expect("switch");
+            // No host runs: the run hosts the link itself, and drains at start.
+            let dir = std::path::PathBuf::from("/tmp").join(format!("nxl-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let (stop_tx, stop) = tokio::sync::watch::channel(false);
+            let run = tokio::spawn({
+                let (workbench, dir) = (workbench.clone(), dir.clone());
+                async move {
+                    workbench
+                        .run_thread_link(
+                            local,
+                            Arc::new(Agent::default()),
+                            dir.clone(),
+                            dir.join("computer.sqlite3"),
+                            None,
+                            stop,
+                        )
+                        .await
+                }
+            });
+            until("the run hosts the link", || nexus_link::local::held(&dir)).await;
+            if control {
+                until("the drain leases the thread", || {
+                    !backend.leases.lock().expect("leases").is_empty()
+                })
+                .await;
+            } else {
+                // The drain runs at start; give it the time it would take to lease.
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            let _ = stop_tx.send(true);
+            tokio::time::timeout(Duration::from_secs(10), run)
+                .await
+                .expect("the run stops in time")
+                .expect("the run");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    };
+
+    run_until_drained(true, "lease-end").await;
+    assert_eq!(
+        leases(),
+        [("on", sync.clone()), ("end", sync.clone())],
+        "the drain's lease, then its end as the run stops"
+    );
+
+    backend.leases.lock().expect("leases").clear();
+    run_until_drained(false, "lease-none").await;
+    assert_eq!(leases(), [], "Phone control off: no lease, so no end");
+
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }
@@ -736,6 +828,7 @@ async fn machine(name: &str, person: &str, gateway: &str) -> Machine {
             user: person.into(),
         },
         heads: Mutex::default(),
+        leases: Mutex::default(),
         link: Some(Linked {
             access: LinkAccess {
                 gateway: gateway.into(),
