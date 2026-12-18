@@ -1,0 +1,568 @@
+/*
+ * Nexus desktop design tokens, ported from the GPUI app (default "Brand v5" light/dark pair).
+ *
+ * Source roots (paths in comments are relative to these):
+ *   ui/       crates/nexus-desktop-ui/src/
+ *   comp/     crates/nexus-desktop-composer/src/
+ *   app/      apps/desktop/src/
+ *   gbase/    gpui-base (vendored crate) src/
+ *   gcomp/    gpui-component 0.9.0 src/
+ *
+ * How the theme resolves:
+ *   1. :root holds the light values.
+ *   2. @media (prefers-color-scheme: dark) swaps to dark unless [data-theme=light] pins light.
+ *   3. [data-theme=light|dark] on <html> forces a side (the person menu's System/Light/Dark switch).
+ *   4. [data-transparency=frost|glass] swaps the opaque fills for the translucent tiers
+ *      (ui/frost.rs). Opaque is the default here because that is what GPUI draws on Linux and
+ *      under "reduce transparency" (ui/frost.rs), and it is the stable baseline to match.
+ *
+ * Colour themes Graphite/Paper/Harbor sit behind NEXUS_DESKTOP_THEMES=1 and are not ported.
+ * The "new design" mode rail (nexus#1876, off by default) is not in this worktree; not ported.
+ */
+
+/* ---------------------------------------------------------------- fonts */
+/* Files: apps/desktop/assets/fonts/*.ttf. GPUI loads them at boot; block so nothing reflows. */
+
+@font-face {
+  font-family: "DM Sans";
+  src: url("../assets/fonts/DMSans-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: "DM Sans";
+  src: url("../assets/fonts/DMSans-Medium.ttf") format("truetype");
+  font-weight: 500;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: "DM Sans";
+  src: url("../assets/fonts/DMSans-SemiBold.ttf") format("truetype");
+  font-weight: 600;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: "DM Sans";
+  src: url("../assets/fonts/DMSans-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("../assets/fonts/GeistMono-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("../assets/fonts/GeistMono-Medium.ttf") format("truetype");
+  font-weight: 500;
+  font-style: normal;
+  font-display: block;
+}
+
+/* ---------------------------------------------------------------- static tokens */
+
+@theme {
+  /* Fonts. UI font is the system face on mac/Win and DM Sans on Linux (ui/tokens.rs:59-63).
+     No system-ui before DM Sans, or Linux picks its own UI font instead of DM Sans. */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "DM Sans", sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, monospace; /* CODE_FONT ui/tokens.rs:54 */
+  --font-hint: monospace; /* shortcut hints + ages use the generic family, ui/rows.rs:333,355 */
+
+  /* Type scale (px at 100% zoom; body is 14, ui/zoom.rs:24) */
+  --text-2xs: 11px;      /* ages, ↵ glyph, badge: ui/rows.rs:355, ui/permission_cards.rs:198-205, ui/badge.rs */
+  --text-label: 11.5px;  /* menu section label, count pill: ui/menu.rs:90-100, ui/rows.rs:376-394 */
+  --text-xs: 12px;       /* hints, footers, time: ui/rows.rs:330-337, transcript/message.rs */
+  --text-xs--line-height: 18px;
+  --text-sm: 13px;       /* buttons, chips, mono summaries: ui/buttons.rs:54-66, comp/marks.rs:53-75 */
+  --text-sm--line-height: 20px;
+  --text-row: 13.5px;    /* sidebar rows + menu rows: ui/rows.rs:26-27, ui/menu.rs:158-185 */
+  --text-base: 14px;     /* body / answers: ui/zoom.rs:24, transcript_block.rs:60-61 */
+  --text-base--line-height: 22px;
+  --text-input: 14.5px;  /* composer input: ui/composer_parts.rs:163-176 */
+  --text-input--line-height: 1.5;
+  --text-title: 20px;    /* "What should we build?": new_code.rs:1096-1110 */
+  --text-title--line-height: 28px;
+  --text-h1: 25.2px;     /* 1.8 x body, gbase node.rs:3274-3286 */
+  --text-h2: 18.67px;    /* 4/3 x body */
+  --text-h3: 15.87px;    /* 17/15 x body */
+  --text-h4: 14px;       /* 1 x body */
+  --text-h5: 13.07px;    /* 14/15 x body */
+  --text-h6: 12.13px;    /* 13/15 x body */
+
+  /* Radius (ui/tokens.rs:8-42, ui/frost.rs:38) */
+  --radius-inline: 4px;    /* INLINE tokens.rs:11 */
+  --radius-control: 6px;   /* CONTROL tokens.rs:13 */
+  --radius-row: 8px;       /* ROW_RADIUS tokens.rs:30 */
+  --radius-card: 10px;     /* CARD tokens.rs:15 */
+  --radius-modal: 12px;    /* MODAL tokens.rs:19 */
+  --radius-menu: 12px;     /* MENU_RADIUS tokens.rs:42 (menu_box draws 10, ui/menu.rs:41-59) */
+  --radius-panel: 12px;    /* PANEL_RADIUS frost.rs:38 (sidebar card) */
+  --radius-group: 14px;    /* GROUP_RADIUS tokens.rs:38 */
+  --radius-composer: 16px; /* COMPOSER tokens.rs:21, composer_parts.rs:17 */
+  --radius-pill: 9999px;   /* PILL tokens.rs:24 */
+
+  /* Spacing / sizes */
+  --spacing: 4px;                 /* Tailwind base unit; GPUI uses the same 4px rhythm */
+  --spacing-hairline: 1px;        /* HAIRLINE tokens.rs:68 */
+  --spacing-focus-ring: 2px;      /* FOCUS_RING tokens.rs:45 */
+  --spacing-inset: 8px;           /* INSET frost.rs:36 (gap around the sidebar card) */
+  --spacing-gutter: 16px;         /* GUTTER frost.rs:40 */
+  --spacing-head: 44px;           /* HEAD tokens.rs:65 (title bar = 44 + INSET) */
+  --spacing-row: 32px;            /* ROW_HEIGHT tokens.rs:34 */
+  --spacing-menu-row: 30px;       /* MENU_ROW_HEIGHT ui/rows.rs:431 */
+  --spacing-control: 28px;        /* CONTROL_HEIGHT ui/buttons.rs:13 */
+  --spacing-small-button: 22px;   /* ui/buttons.rs:171-183, ui/rows.rs:401-428 */
+  --spacing-sidebar: 256px;       /* SIDEBAR tokens.rs:71, app/workspace/sidebar_resize.rs:12-14 */
+  --spacing-sidebar-min: 220px;   /* sidebar_resize.rs:12 */
+  --spacing-sidebar-max: 360px;   /* sidebar_resize.rs:13 */
+  --spacing-traffic-lights: 88px; /* TRAFFIC_LIGHTS tokens.rs:75 */
+  --spacing-composer-pad: 10px;   /* COMPOSER_PADDING tokens.rs:50 */
+  --spacing-tool: 28px;           /* TOOL_SIZE composer_parts.rs:148 */
+  --spacing-lane: 720px;          /* STANDARD_PX nexus-desktop-core/src/chat_width.rs:26-38 */
+  --spacing-lane-gutters: 48px;   /* GUTTERS chat_width.rs */
+  --spacing-menu-min: 240px;      /* MIN_WIDTH tokens.rs:84 */
+  --spacing-menu-max-h: 420px;    /* ui/menu.rs:41-59 */
+  --spacing-scrollbar: 16px;      /* gbase scrollbar.rs:22-38 */
+  --spacing-scrollbar-thumb: 6px; /* 8 when hovered/dragged */
+  --spacing-scrollbar-thumb-active: 8px;
+  --spacing-scrollbar-inset: 4px;
+  --spacing-scrollbar-min-thumb: 48px;
+
+  /* Motion (ui/motion.rs) */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);      /* ease_out motion.rs:98 */
+  --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);  /* standard motion.rs:103 */
+  --ease-slow: cubic-bezier(0.2, 0.7, 0.2, 1);    /* SLOW curve motion.rs:162-177 */
+  --ease-back-out: cubic-bezier(0.34, 1.56, 0.64, 1); /* pop motion.rs:215-227 */
+  --ease-in-out: ease-in-out;                     /* typing dots motion/typing.rs */
+  --duration-menu-out: 100ms;  /* MENU_OUT motion.rs:54 */
+  --duration-ui-exit: 120ms;   /* UI_EXIT motion.rs:46 */
+  --duration-hover: 150ms;     /* HOVER motion.rs:56 */
+  --duration-ui: 160ms;        /* UI motion.rs:44 */
+  --duration-menu-in: 160ms;   /* MENU_IN motion.rs:53 */
+  --duration-collapse: 180ms;  /* COLLAPSE motion.rs:58 */
+  --duration-ui-long: 200ms;   /* UI_LONG motion.rs:48 (arrive) */
+  --duration-pop: 260ms;       /* pop motion.rs:215-227 */
+  --duration-panel: 280ms;     /* PANEL motion.rs:50 (sidebar collapse, slide_in) */
+  --duration-stream-word: 280ms; /* gcomp text/compat.rs:30-31, +10ms stagger per word */
+  --duration-slow: 600ms;      /* SLOW motion.rs:162 */
+  --duration-scrollbar-linger: 800ms; /* SCROLLBAR_LINGER motion.rs:246 */
+  --duration-tooltip-delay: 1000ms;   /* TOOLTIP_DELAY motion.rs:66 */
+  --duration-tooltip-handoff: 500ms;  /* TOOLTIP_HANDOFF motion.rs:69 */
+  --duration-pulse: 2400ms;    /* PULSE motion.rs:60 */
+  --duration-breathe: 3200ms;  /* BREATHE motion.rs:62 (opacity 1 to .62) */
+  --duration-spin: 900ms;      /* running spinner comp/status_marks.rs:189-191 */
+  --duration-stop-arc: 1100ms; /* ARC_TURN composer_marks */
+
+  /* Fixed hues (same in both modes) */
+  --color-route-1: #68ccf5; /* route hues ui/palette.rs:243-246 */
+  --color-route-2: #f1ad71;
+  --color-route-3: #6fd5b0;
+  --color-route-4: #a9b8ff;
+  --color-route-5: #dca7ec;
+  --color-added: #3a8f3e;   /* palette.rs:251 */
+  --color-success: #6fd5b0; /* palette.rs:256 */
+  --color-online: #30d158;  /* palette.rs:261 */
+  --color-info: #0a84ff;    /* status_info palette.rs:165-237 */
+  --color-running: #30d158; /* status_running */
+  --color-pending: #ffd60a; /* status_waiting */
+  --color-failed: #ff453a;  /* status_failed */
+  --color-live: #30d158;    /* live */
+}
+
+/* Theme-dependent colours: map Tailwind names to runtime vars so light/dark swap at runtime. */
+@theme inline {
+  --color-ground: var(--nx-ground);
+  --color-sidebar: var(--nx-panel);
+  --color-surface: var(--nx-surface);
+  --color-background: var(--nx-background);
+  --color-well: var(--nx-well);
+  --color-raised: var(--nx-raised);
+  --color-floating: var(--nx-floating);
+  --color-menu: var(--nx-menu);
+  --color-menu-hover: var(--nx-menu-hover);
+  --color-pop: var(--nx-pop);
+  --color-control: var(--nx-control);
+  --color-hover: var(--nx-hover);
+  --color-selected: var(--nx-selected);
+  --color-picked: var(--nx-picked);
+  --color-bubble: var(--nx-bubble);
+  --color-scrim: var(--nx-scrim);
+  --color-border: var(--nx-border);
+  --color-line: var(--nx-line);
+  --color-thumb: var(--nx-thumb);
+  --color-foreground: var(--nx-foreground);
+  --color-secondary: var(--nx-secondary);
+  --color-muted: var(--nx-muted);
+  --color-faint: var(--nx-faint);
+  --color-icon: var(--nx-icon);
+  --color-quiet: var(--nx-quiet);
+  --color-strong: var(--nx-strong);
+  --color-primary: var(--nx-primary);
+  --color-primary-foreground: var(--nx-primary-foreground);
+  --color-accent: var(--nx-primary);
+  --color-destructive: var(--nx-destructive);
+  --color-danger: var(--nx-destructive);
+  --color-warning: var(--nx-warning);
+  --color-working: var(--nx-working);
+  --color-waiting: var(--nx-waiting);
+  --color-steel: var(--nx-steel);
+  --color-focus-ring: var(--nx-focus-ring);
+  --color-selection: var(--nx-selection);
+  --color-code-bg: var(--nx-well);
+  --color-control-fill: var(--nx-control-fill);
+  --color-control-fill-pressed: var(--nx-control-fill-pressed);
+  --color-control-ring: var(--nx-control-ring);
+  --color-control-ring-hover: var(--nx-control-ring-hover);
+  --color-composer-ring: var(--nx-composer-ring);
+  --color-composer-ring-focus: var(--nx-composer-ring-focus);
+  --color-scrollbar-thumb: var(--nx-scrollbar-thumb);
+  --color-scrollbar-thumb-hover: var(--nx-scrollbar-thumb-hover);
+
+  --shadow-lift: var(--nx-shadow-lift);
+  --shadow-panel: var(--nx-shadow-panel);
+  --shadow-pop: var(--nx-shadow-pop);
+  --shadow-composer: var(--nx-shadow-composer);
+  --shadow-focus: 0 0 0 2px var(--nx-focus-ring); /* focus_ring palette.rs:320-328 */
+}
+
+/* ---------------------------------------------------------------- light (default) */
+
+:root {
+  color-scheme: light;
+
+  /* Window layers, opaque tier (ui/frost.rs:439-474, alpha 1 at Opaque) */
+  --nx-ground: #f4f4f6;   /* veil: main pane ground, frost.rs:439-443 */
+  --nx-panel: #ffffff;    /* sidebar card, frost.rs:439-443 */
+  --nx-surface: #ffffff;  /* composer surface, frost.rs:474 */
+  --nx-wash: #f4f4f6;     /* window wash under everything (opaque = veil) */
+
+  /* Palette, light (ui/palette.rs:165-201) */
+  --nx-background: #fbfbfc;  /* "page" fill: side panes, fields, secondary buttons */
+  --nx-well: #f2f2f4;        /* palette.sidebar: code blocks, inline code, exact request */
+  --nx-raised: #ffffff;      /* raised */
+  --nx-floating: #fafafb;    /* menu */
+  --nx-menu: #fafafb;        /* menu */
+  --nx-menu-hover: #0000000d; /* menu_hover */
+  --nx-pop: #ffffff;         /* pop */
+  --nx-control: #ededed;     /* control */
+  --nx-hover: #00000009;     /* hover */
+  --nx-selected: #0000000d;  /* selected */
+  --nx-picked: rgb(17 17 19 / 0.16); /* primary at .16, ui/rows.rs:21 */
+  --nx-bubble: #0000000d;    /* user message bubble */
+  --nx-scrim: #0000001f;     /* scrim */
+  --nx-border: #dcdcdf;      /* border */
+  --nx-line: #dcdcdf;        /* opaque line = border; frost tier overrides */
+  --nx-thumb: #dcdce0;       /* thumb */
+  --nx-foreground: #1c1c1e;  /* text primary */
+  --nx-secondary: #2c2c2e;   /* text secondary (sidebar row text) */
+  --nx-muted: #5c5c60;       /* text muted */
+  --nx-faint: #676767;       /* text faint (hints, labels) */
+  --nx-icon: #6e6e73;        /* icons */
+  --nx-quiet: #6e6e73;       /* quiet_ink palette.rs:407-413 */
+  --nx-strong: #111113;      /* strong */
+  --nx-primary: #111113;     /* primary (accent is ink, not a hue) */
+  --nx-primary-foreground: #ffffff;
+  --nx-destructive: #961c27; /* destructive */
+  --nx-warning: #c79a00;     /* warning */
+  --nx-working: #1d8fcb;     /* working palette.rs:266-272 */
+  --nx-waiting: #b07800;     /* waiting palette.rs:276-278 */
+  --nx-steel: #6e6e73;       /* steel palette.rs:296-298 */
+  --nx-focus-ring: #111113;  /* focus_ring */
+  --nx-selection: #55a0fc;   /* Theme.selection, gcomp default-theme.json:64 */
+
+  --nx-control-fill: rgb(0 0 0 / 0.045);         /* control_fill rest palette.rs:331-343 */
+  --nx-control-fill-pressed: rgb(0 0 0 / 0.08);  /* control_fill pressed */
+  --nx-control-ring: rgb(0 0 0 / 0.09);          /* control_ring rest palette.rs:303-316 */
+  --nx-control-ring-hover: rgb(0 0 0 / 0.14);    /* control_ring hover */
+  --nx-pop-ring: rgb(0 0 0 / 0.06);              /* pop_ring palette.rs:347-353 */
+  --nx-menu-ring: rgb(220 220 223 / 0.8);        /* menu_ring = border at 80%, palette.rs:356-362 */
+  --nx-panel-ring: #0000000d;                    /* panel_ring frost.rs:475-479 */
+  --nx-panel-drop: #0000000d;                    /* panel_drop frost.rs:480-484 */
+  --nx-window-ring: #00000014;                   /* window_ring, Linux only, frost.rs:485-491 */
+  --nx-composer-ring: rgb(0 0 0 / 0.06);         /* composer_parts.rs:56-63 rest */
+  --nx-composer-ring-focus: rgb(0 0 0 / 0.20);   /* focused */
+
+  --nx-scrollbar-thumb: #a3a3a3e6;       /* gbase scrollbar.rs:22-38 */
+  --nx-scrollbar-thumb-hover: #a3a3a3;
+
+  --nx-shadow-lift: 0 1px 2px rgb(0 0 0 / 0.06); /* lift ui/buttons.rs:22-34 */
+  --nx-shadow-panel: 0 0 0 1px var(--nx-panel-ring), 0 1px 3px var(--nx-panel-drop); /* frost.rs:507-524 */
+  --nx-shadow-pop: 0 0 0 1px var(--nx-pop-ring), 0 12px 32px -12px rgb(0 0 0 / 0.18), 0 2px 6px -2px rgb(0 0 0 / 0.06); /* palette.rs:370-391 */
+  --nx-shadow-composer: 0 1px 2px rgb(0 0 0 / 0.05), 0 6px 16px rgb(0 0 0 / 0.06); /* composer_parts.rs:42-52 */
+}
+
+/* ---------------------------------------------------------------- dark */
+/* Same block twice: once for system dark, once for an explicit pick. Keep them in sync. */
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --nx-ground: #1c1c1e;      /* veil frost.rs:439-443 */
+    --nx-panel: #2c2c2e;       /* panel frost.rs:439-443 */
+    --nx-surface: #323236;     /* surface frost.rs:474 */
+    --nx-wash: #1c1c1e;
+    --nx-background: #18181a;  /* palette.rs:203-237 */
+    --nx-well: #1c1c1e;
+    --nx-raised: #323236;
+    --nx-floating: #28282c;
+    --nx-menu: #28282c;
+    --nx-menu-hover: #ffffff14;
+    --nx-pop: #323236;
+    --nx-control: #313133;
+    --nx-hover: #ffffff0d;
+    --nx-selected: #ffffff14;
+    --nx-picked: rgb(242 242 244 / 0.22); /* rows.rs:21 */
+    --nx-bubble: #ffffff14;
+    --nx-scrim: #18181a80;
+    --nx-border: #2e2e30;
+    --nx-line: #2e2e30;
+    --nx-thumb: #3a3a3d;
+    --nx-foreground: #f2f2f4;
+    --nx-secondary: #e5e5ea;
+    --nx-muted: #a1a1a6;
+    --nx-faint: #919191;
+    --nx-icon: #8e8e93;
+    --nx-quiet: #8a8a8e;       /* palette.rs:407-413 */
+    --nx-strong: #ffffff;
+    --nx-primary: #f2f2f4;
+    --nx-primary-foreground: #111113;
+    --nx-destructive: #ff8a84;
+    --nx-warning: #ffd60a;
+    --nx-working: #68ccf5;     /* palette.rs:266-272 */
+    --nx-waiting: #ffc53d;     /* palette.rs:276-278 */
+    --nx-steel: #8a8a8e;       /* palette.rs:296-298 */
+    --nx-focus-ring: #f5f5f7;
+    --nx-selection: #1d4ed8;   /* gcomp default-theme.json:271 */
+    --nx-control-fill: rgb(255 255 255 / 0.06);
+    --nx-control-fill-pressed: rgb(255 255 255 / 0.10);
+    --nx-control-ring: rgb(255 255 255 / 0.07);
+    --nx-control-ring-hover: rgb(255 255 255 / 0.12);
+    --nx-pop-ring: transparent;
+    --nx-menu-ring: #2e2e30;
+    --nx-panel-ring: #ffffff0f;
+    --nx-panel-drop: #00000026;
+    --nx-window-ring: #ffffff14;
+    --nx-composer-ring: rgb(255 255 255 / 0.06);
+    --nx-composer-ring-focus: rgb(255 255 255 / 0.20);
+    --nx-scrollbar-thumb: #525252e6;
+    --nx-scrollbar-thumb-hover: #525252;
+    --nx-shadow-lift: none;
+    --nx-shadow-pop: 0 16px 40px -12px rgb(0 0 0 / 0.7), 0 2px 6px -2px rgb(0 0 0 / 0.4);
+    --nx-shadow-composer: 0 1px 2px rgb(0 0 0 / 0.15), 0 6px 16px rgb(0 0 0 / 0.18);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --nx-ground: #1c1c1e;
+  --nx-panel: #2c2c2e;
+  --nx-surface: #323236;
+  --nx-wash: #1c1c1e;
+  --nx-background: #18181a;
+  --nx-well: #1c1c1e;
+  --nx-raised: #323236;
+  --nx-floating: #28282c;
+  --nx-menu: #28282c;
+  --nx-menu-hover: #ffffff14;
+  --nx-pop: #323236;
+  --nx-control: #313133;
+  --nx-hover: #ffffff0d;
+  --nx-selected: #ffffff14;
+  --nx-picked: rgb(242 242 244 / 0.22);
+  --nx-bubble: #ffffff14;
+  --nx-scrim: #18181a80;
+  --nx-border: #2e2e30;
+  --nx-line: #2e2e30;
+  --nx-thumb: #3a3a3d;
+  --nx-foreground: #f2f2f4;
+  --nx-secondary: #e5e5ea;
+  --nx-muted: #a1a1a6;
+  --nx-faint: #919191;
+  --nx-icon: #8e8e93;
+  --nx-quiet: #8a8a8e;
+  --nx-strong: #ffffff;
+  --nx-primary: #f2f2f4;
+  --nx-primary-foreground: #111113;
+  --nx-destructive: #ff8a84;
+  --nx-warning: #ffd60a;
+  --nx-working: #68ccf5;
+  --nx-waiting: #ffc53d;
+  --nx-steel: #8a8a8e;
+  --nx-focus-ring: #f5f5f7;
+  --nx-selection: #1d4ed8;
+  --nx-control-fill: rgb(255 255 255 / 0.06);
+  --nx-control-fill-pressed: rgb(255 255 255 / 0.10);
+  --nx-control-ring: rgb(255 255 255 / 0.07);
+  --nx-control-ring-hover: rgb(255 255 255 / 0.12);
+  --nx-pop-ring: transparent;
+  --nx-menu-ring: #2e2e30;
+  --nx-panel-ring: #ffffff0f;
+  --nx-panel-drop: #00000026;
+  --nx-window-ring: #ffffff14;
+  --nx-composer-ring: rgb(255 255 255 / 0.06);
+  --nx-composer-ring-focus: rgb(255 255 255 / 0.20);
+  --nx-scrollbar-thumb: #525252e6;
+  --nx-scrollbar-thumb-hover: #525252;
+  --nx-shadow-lift: none;
+  --nx-shadow-pop: 0 16px 40px -12px rgb(0 0 0 / 0.7), 0 2px 6px -2px rgb(0 0 0 / 0.4);
+  --nx-shadow-composer: 0 1px 2px rgb(0 0 0 / 0.15), 0 6px 16px rgb(0 0 0 / 0.18);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light; /* values come from the :root block above */
+}
+
+/* ---------------------------------------------------------------- frost tiers (opt-in) */
+/* Needs a vibrancy window (mac vibrancy / Win acrylic). Alphas from frost.rs:451-462 at the
+   Frost (40) point, tier fills from frost.rs:556-576. Glass (70) uses the third alpha column. */
+
+:root[data-transparency="frost"] {
+  --nx-wash: rgb(244 244 246 / 0.60);
+  --nx-panel: rgb(255 255 255 / 0.65);
+  --nx-ground: rgb(244 244 246 / 0.90);
+  --nx-surface: rgb(255 255 255 / 0.78);
+  --nx-background: rgb(255 255 255 / 0.35); /* page */
+  --nx-well: rgb(0 0 0 / 0.035);
+  --nx-raised: rgb(255 255 255 / 0.72);     /* card */
+  --nx-floating: rgb(250 250 251 / 0.95);
+  --nx-menu: rgb(250 250 251 / 0.95);
+  --nx-control: rgb(0 0 0 / 0.05);          /* chip */
+  --nx-thumb: rgb(0 0 0 / 0.10);
+  --nx-line: rgb(0 0 0 / 0.10);
+}
+:root[data-transparency="glass"] {
+  --nx-wash: rgb(244 244 246 / 0.50);
+  --nx-panel: rgb(255 255 255 / 0.60);
+  --nx-ground: rgb(244 244 246 / 0.88);
+  --nx-surface: rgb(255 255 255 / 0.65);
+  --nx-background: rgb(255 255 255 / 0.22);
+  --nx-well: rgb(0 0 0 / 0.035);
+  --nx-raised: rgb(255 255 255 / 0.45);
+  --nx-floating: rgb(250 250 251 / 0.92);
+  --nx-menu: rgb(250 250 251 / 0.92);
+  --nx-control: rgb(0 0 0 / 0.05);
+  --nx-thumb: rgb(0 0 0 / 0.10);
+  --nx-line: rgb(0 0 0 / 0.10);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-transparency="frost"]:not([data-theme="light"]) {
+    --nx-wash: rgb(28 28 30 / 0.70);
+    --nx-panel: rgb(44 44 46 / 0.73);
+    --nx-ground: rgb(28 28 30 / 0.90);
+    --nx-surface: rgb(50 50 54 / 0.86);
+    --nx-background: rgb(0 0 0 / 0.14);
+    --nx-well: rgb(255 255 255 / 0.04);
+    --nx-raised: rgb(255 255 255 / 0.06);
+    --nx-floating: rgb(40 40 44 / 0.96);
+    --nx-menu: rgb(40 40 44 / 0.96);
+    --nx-control: rgb(255 255 255 / 0.08);
+    --nx-thumb: rgb(255 255 255 / 0.13);
+    --nx-line: rgb(255 255 255 / 0.08);
+  }
+  :root[data-transparency="glass"]:not([data-theme="light"]) {
+    --nx-wash: rgb(28 28 30 / 0.60);
+    --nx-panel: rgb(44 44 46 / 0.70);
+    --nx-ground: rgb(28 28 30 / 0.90);
+    --nx-surface: rgb(50 50 54 / 0.65);
+    --nx-background: rgb(0 0 0 / 0.10);
+    --nx-well: rgb(255 255 255 / 0.04);
+    --nx-raised: rgb(255 255 255 / 0.05);
+    --nx-floating: rgb(40 40 44 / 0.93);
+    --nx-menu: rgb(40 40 44 / 0.93);
+    --nx-control: rgb(255 255 255 / 0.08);
+    --nx-thumb: rgb(255 255 255 / 0.13);
+    --nx-line: rgb(255 255 255 / 0.08);
+  }
+}
+:root[data-theme="dark"][data-transparency="frost"] {
+  --nx-wash: rgb(28 28 30 / 0.70);
+  --nx-panel: rgb(44 44 46 / 0.73);
+  --nx-ground: rgb(28 28 30 / 0.90);
+  --nx-surface: rgb(50 50 54 / 0.86);
+  --nx-background: rgb(0 0 0 / 0.14);
+  --nx-well: rgb(255 255 255 / 0.04);
+  --nx-raised: rgb(255 255 255 / 0.06);
+  --nx-floating: rgb(40 40 44 / 0.96);
+  --nx-menu: rgb(40 40 44 / 0.96);
+  --nx-control: rgb(255 255 255 / 0.08);
+  --nx-thumb: rgb(255 255 255 / 0.13);
+  --nx-line: rgb(255 255 255 / 0.08);
+}
+:root[data-theme="dark"][data-transparency="glass"] {
+  --nx-wash: rgb(28 28 30 / 0.60);
+  --nx-panel: rgb(44 44 46 / 0.70);
+  --nx-ground: rgb(28 28 30 / 0.90);
+  --nx-surface: rgb(50 50 54 / 0.65);
+  --nx-background: rgb(0 0 0 / 0.10);
+  --nx-well: rgb(255 255 255 / 0.04);
+  --nx-raised: rgb(255 255 255 / 0.05);
+  --nx-floating: rgb(40 40 44 / 0.93);
+  --nx-menu: rgb(40 40 44 / 0.93);
+  --nx-control: rgb(255 255 255 / 0.08);
+  --nx-thumb: rgb(255 255 255 / 0.13);
+  --nx-line: rgb(255 255 255 / 0.08);
+}
+
+/* ---------------------------------------------------------------- base */
+/* In the base layer so Tailwind utilities (outline-none, bg-*) win over these defaults. */
+@layer base {
+
+
+html {
+  font-family: var(--font-sans);
+  font-size: 14px; /* body 14 at 100% zoom, ui/zoom.rs:24; zoom range 50 to 200% */
+  background: var(--nx-ground);
+  color: var(--nx-foreground);
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: var(--nx-selection);
+}
+
+/* Focus: 2px spread ring, ui/buttons.rs:38-48 uses palette.muted for controls */
+:focus-visible {
+  outline: 2px solid var(--nx-muted);
+  outline-offset: 0;
+}
+
+/* Overlay-style scrollbar, gbase scrollbar.rs:22-38: 16 track, 6px thumb (8 on hover), no radius */
+::-webkit-scrollbar {
+  width: 16px;
+  height: 16px;
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--nx-scrollbar-thumb);
+  border: 5px solid transparent; /* (16 - 6) / 2 */
+  background-clip: padding-box;
+  border-radius: 0;
+  min-height: 48px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--nx-scrollbar-thumb-hover);
+  border-width: 4px; /* 8px thumb */
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Reduced motion: every animation shows its end state (ui/zoom.rs, ui/os_motion.rs) */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+}

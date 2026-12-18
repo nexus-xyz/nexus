@@ -1,0 +1,236 @@
+@import "tailwindcss";
+@import "../styles/tokens.css";
+@source "../../../node_modules/streamdown/dist/*.js";
+@source "../../../node_modules/@streamdown/code/dist/*.js";
+
+/* App-level pieces that Tailwind utilities alone would make noisy. Values come from tokens.css and
+   docs/VISUAL-SPEC.md. */
+
+html,
+body,
+#root {
+  height: 100%;
+  overflow: hidden;
+  user-select: none;
+  cursor: default;
+}
+
+.drag {
+  -webkit-app-region: drag;
+}
+.no-drag,
+.drag button,
+.drag input,
+.drag [role="button"] {
+  -webkit-app-region: no-drag;
+}
+
+.selectable {
+  user-select: text;
+  cursor: auto;
+}
+
+/* Hover fills fade in over 150 ms (ui/motion/hover.rs). */
+.hover-fill {
+  transition:
+    background-color var(--duration-hover) var(--ease-standard),
+    color var(--duration-hover) var(--ease-standard),
+    opacity var(--duration-hover) var(--ease-standard);
+}
+.hover-fill:hover {
+  background-color: var(--nx-hover);
+  color: var(--nx-foreground);
+}
+.hover-fill:active {
+  opacity: 0.85;
+}
+
+/* Arrive: 200 ms ease-out, fade and rise (motion::reveal). */
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(var(--rise, 12px));
+  }
+}
+.arrive {
+  animation: arrive var(--duration-ui-long) var(--ease-out) both;
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+.menu-in {
+  animation: pop-in var(--duration-menu-in) var(--ease-out) both;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.spin {
+  animation: spin var(--duration-spin) linear infinite;
+}
+
+@keyframes breathe {
+  50% {
+    opacity: 0.62;
+  }
+}
+.breathe {
+  animation: breathe var(--duration-breathe) ease-in-out infinite;
+}
+
+@keyframes ring-breathe {
+  0%,
+  100% {
+    transform: scale(0.75);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scale(1);
+    opacity: 0;
+  }
+}
+.ring-breathe {
+  animation: ring-breathe var(--duration-pulse) ease-in-out infinite;
+}
+
+/* Running verb shimmer: 2400 ms linear sweep, muted to strong. */
+@keyframes shimmer {
+  from {
+    background-position: 150% 0;
+  }
+  to {
+    background-position: -50% 0;
+  }
+}
+.shimmer {
+  background: linear-gradient(90deg, var(--nx-muted) 0%, var(--nx-muted) 27%, var(--nx-strong) 50%, var(--nx-muted) 73%, var(--nx-muted) 100%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer var(--duration-pulse) linear infinite;
+}
+
+/* Titles fade out over the last 24 px instead of an ellipsis (ui/rows.rs:136-195). */
+.fade-end {
+  mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+/* Answer prose: 14/22, paragraph gap 12, headings from VISUAL-SPEC.md. */
+.prose {
+  font-size: var(--text-base);
+  line-height: 22px;
+  color: var(--nx-foreground);
+  overflow-wrap: anywhere;
+}
+.prose > * + * {
+  margin-top: 12px;
+}
+.prose h1,
+.prose h2,
+.prose h3,
+.prose h4,
+.prose h5,
+.prose h6 {
+  font-weight: 600;
+  line-height: 1.35;
+}
+.prose h1 {
+  font-size: var(--text-h1);
+  line-height: 1.25;
+}
+.prose h2 {
+  font-size: var(--text-h2);
+}
+.prose h3 {
+  font-size: var(--text-h3);
+}
+.prose h6 {
+  color: var(--nx-muted);
+  font-size: var(--text-h6);
+}
+.prose ul {
+  list-style: disc;
+  padding-left: 20px;
+}
+.prose ol {
+  list-style: decimal;
+  padding-left: 22px;
+}
+.prose ul ul {
+  list-style: circle;
+}
+.prose li + li {
+  margin-top: 4px;
+}
+.prose a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-color: var(--nx-faint);
+}
+.prose :not(pre) > code {
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  padding: 1px 5px;
+  border: 1px solid var(--nx-line);
+  border-radius: var(--radius-inline);
+  background: var(--nx-well);
+  color: var(--nx-strong);
+}
+.prose pre {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 20px;
+}
+.prose blockquote {
+  border-left: 2px solid var(--nx-line);
+  padding-left: 12px;
+  color: var(--nx-muted);
+}
+.prose table {
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.prose th,
+.prose td {
+  border: 1px solid var(--nx-line);
+  padding: 4px 8px;
+}
+.prose [data-streamdown="code-block"] {
+  border-radius: var(--radius-card);
+  background: var(--nx-well);
+  border: none;
+}
+
+/* Streamdown's own colours read from shadcn-style variables; point them at our tokens. */
+:root {
+  --background: var(--nx-ground);
+  --foreground: var(--nx-foreground);
+  --card: var(--nx-surface);
+  --card-foreground: var(--nx-foreground);
+  --muted-foreground: var(--nx-muted);
+  --border: var(--nx-line);
+  --input: var(--nx-line);
+  --primary-foreground: var(--nx-primary-foreground);
+  --radius: 10px;
+}
+
+.scroll-y {
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--nx-line) transparent;
+}
+
+/* The transcript keeps room for its scrollbar so text does not shift when a reply grows past the fold. */
+.scroll-gutter {
+  scrollbar-gutter: stable;
+}
