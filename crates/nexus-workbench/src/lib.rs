@@ -168,6 +168,7 @@ pub mod secret_files;
 pub mod send_back;
 mod send_now_hold;
 pub mod send_once;
+pub mod send_step;
 pub mod session_choice;
 pub mod session_name;
 pub mod session_notices;
@@ -200,6 +201,7 @@ mod title;
 mod tool_images;
 pub mod tool_rows;
 pub mod turn_files;
+mod turn_stop;
 pub mod update_restart;
 pub mod usage;
 mod voice_call;
@@ -584,6 +586,8 @@ pub enum Emit {
     /// An agent changed the app through an action (`wb:app_action`): the window shows a notice that names the session,
     /// with Undo when the change has one ([`app_actions::Notice`]). Never stored.
     AppAction(app_actions::Notice),
+    /// What a message sent to a session waits on before it is logged (`wb:send_step`). Never stored.
+    SendStep(send_step::SendStep),
 }
 
 impl Emit {
@@ -596,6 +600,7 @@ impl Emit {
             Emit::Projects(_) => "wb:projects",
             Emit::Plan(_) => "wb:plan",
             Emit::AppAction(_) => "wb:app_action",
+            Emit::SendStep(_) => "wb:send_step",
         }
     }
 }
@@ -610,6 +615,7 @@ impl serde::Serialize for Emit {
             Emit::Projects(projects) => projects.serialize(serializer),
             Emit::Plan(report) => report.serialize(serializer),
             Emit::AppAction(notice) => notice.serialize(serializer),
+            Emit::SendStep(step) => step.serialize(serializer),
         }
     }
 }
@@ -3378,12 +3384,17 @@ impl Workbench {
         Ok(chosen)
     }
 
+    /// Whether [`Self::check_before_move`] reads the plans again: the session is near a limit, can move, and its
+    /// readings are stale.
+    fn plan_check_due(&self, summary: &ThreadSummary) -> bool {
+        self.live_plan_rotation(summary).is_some_and(|rotation| {
+            rotation.stale() && rotation.near_limit_for(&summary.account, summary.model.as_deref())
+        })
+    }
+
     /// Refreshes stale readings if the session is near a limit and can move.
     async fn check_before_move(&self, summary: &ThreadSummary) {
-        let wanted = self.live_plan_rotation(summary).is_some_and(|rotation| {
-            rotation.stale() && rotation.near_limit_for(&summary.account, summary.model.as_deref())
-        });
-        if wanted {
+        if self.plan_check_due(summary) {
             let plans = self.read_plans_for_rotation().await;
             if !plans.is_empty()
                 && let Some(mut rotation) = self.live_plan_rotation(summary)
@@ -5272,10 +5283,17 @@ impl Workbench {
         // R2 is covered jointly: `Sending` drops when this returns, which can be before a deferred `send_after`
         // delivers. But `begin_turn` pushes into `LiveState::turns` synchronously, and `revert_to_turn`'s `busy()`
         // check (before and after `settle`) reads that same queue, so a revert can't slip into the gap.
+        // Each wait ahead is told to the windows only when it will really happen (`send_step`).
+        if Gated::gate(self).send_waits(thread_id, creating) {
+            self.send_step(thread_id, send_step::Step::Starting);
+        }
         let _sending = Sending::hold(self, thread_id, creating).await;
         // A new account or launch settings take effect between turns. The message resumes the conversation.
         if let Some(live) = self.live(thread_id) {
             let summary = self.record(thread_id)?.summary;
+            if self.plan_check_due(&summary) {
+                self.send_step(thread_id, send_step::Step::PlanUsage);
+            }
             self.check_before_move(&summary).await;
             if self.must_move(&summary, &live)
                 || self.antigravity_args_changed(&summary, &live)
@@ -5287,6 +5305,9 @@ impl Workbench {
                 }
                 self.stop_live(&live, StopReason::Move, None);
             }
+        }
+        if self.live(thread_id).is_some_and(|live| !live.state().can_send_input()) {
+            self.send_step(thread_id, send_step::Step::Stopping);
         }
         self.settle(thread_id).await?;
         let record = self.record(thread_id)?;
@@ -5308,6 +5329,10 @@ impl Workbench {
         // A slash command goes alone: Claude Code runs it only as the whole message. The results go after its turn.
         let batch = if person && !text.trim_start().starts_with('/') {
             // A result still being measured goes with this message too.
+            let count = self.children_measuring(thread_id);
+            if count > 0 {
+                self.send_step(thread_id, send_step::Step::Subsessions { count });
+            }
             self.children_measured(thread_id).await;
             self.results_for_person(&record)?
         } else {
@@ -5460,6 +5485,8 @@ impl Workbench {
 
     /// Takes `live` out of the session's live agent, if it is still the one there.
     fn unregister(&self, thread_id: &str, live: &Arc<Live>) -> bool {
+        // Publication holds this lock from the membership check through emission.
+        let _state = live.state();
         let mut lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
         if lives.get(thread_id).is_some_and(|current| Arc::ptr_eq(current, live)) {
             lives.remove(thread_id);
@@ -7369,7 +7396,6 @@ impl Workbench {
                     // Streamed content can precede the spontaneous turn's completed message.
                     self.begin_own_turn(thread_id, live)?;
                 }
-                self.partial_delta(thread_id, live, &id, parent.as_deref(), &text);
                 self.reply_delta(thread_id, live, (id, parent), &text);
             }
             Out::Event(event) => {
@@ -8846,105 +8872,6 @@ impl Workbench {
         halted
     }
 
-    /// Interrupt the current turn. A spend trip targets only the automatic turn that exceeded its cap.
-    fn stop_turn(&self, thread_id: &str, source: InterruptSource) -> Result<()> {
-        let Some(live) = self.live(thread_id) else {
-            return Ok(());
-        };
-        // The person's message queued behind the last turn is held for that turn's checkpoint: the turn the person meant
-        // to stop has ended. Their message runs, its stream untouched, and its turn lifts the halt as it begins, as it
-        // does at the turn's end (`Out::Result`). Any other interrupt, and the person's on a message sent after that turn
-        // ended, goes out right after the message (below), so it still stops the turn the message starts.
-        let turn = {
-            let state = live.state();
-            // A paused queue has no turn under way to stop (`queue_hold.rs`).
-            if !state.can_send_input() || state.paused || !source.applies_to(state.turns.front()) {
-                return Ok(());
-            }
-            // Not when the run is stopping: that message never runs, and a Stop's halt must hold.
-            if matches!(source, InterruptSource::Person)
-                && state.spawned
-                && state.releasing
-                && state.release_queued
-                && state.turns.front().is_some_and(|turn| turn.person)
-            {
-                let cleared_halt = self.person_turn_begins(thread_id);
-                drop(state);
-                if cleared_halt {
-                    self.arm_live_result_resume(thread_id, &live);
-                }
-                return Ok(());
-            }
-            state.turns.front().map(|turn| turn.id.clone())
-        };
-        self.finish_replies(thread_id, &live, draft_boundary::DraftTarget::All);
-        live.partial.lock().unwrap_or_else(|p| p.into_inner()).stop();
-        // Its wait ends, and what that carried goes back (linked `interrupt`). A result message's turn settles at
-        // its end: a queued message may still carry results in front of it.
-        self.cut_wait(thread_id);
-        let (spawned, held) = {
-            let mut state = live.state();
-            let front = state.turns.front();
-            if !state.can_send_input()
-                || state.paused
-                || front.map(|turn| &turn.id) != turn.as_ref()
-                || !source.applies_to(front)
-            {
-                return Ok(());
-            }
-            let held = state.spawned
-                && front.is_some_and(|turn| {
-                    turn.phase == TurnPhase::Waiting
-                        || state
-                            .interrupt_after_release
-                            .as_ref()
-                            .is_some_and(|deferred| deferred.turn_id == turn.id)
-                });
-            if let Some(id) = turn.as_ref().filter(|_| held)
-                && (state
-                    .interrupt_after_release
-                    .as_ref()
-                    .is_none_or(|deferred| matches!(deferred.source, InterruptSource::Child))
-                    || matches!(source, InterruptSource::Person))
-            {
-                state.interrupt_after_release = Some(DeferredInterrupt {
-                    turn_id: id.clone(),
-                    source: source.clone(),
-                });
-            }
-            state.spend_notice_pending |= matches!(source, InterruptSource::Spend(_));
-            (state.spawned, held)
-        };
-        if matches!(source, InterruptSource::Spend(_))
-            && let Err(error) = self.append_from(
-                thread_id,
-                &live,
-                NoticeKind::SpendStop.notice(linked::spend::STOP_NOTICE),
-            )
-        {
-            eprintln!("nexus-workbench: {thread_id}: {error}");
-        }
-        // Still starting: the agent has not read the message (it may not even be recorded yet), and would only get the
-        // interrupt after it. Cancel the launch instead.
-        if !spawned {
-            self.stop_live(&live, StopReason::Stop, None);
-            return Ok(());
-        }
-        let Some(turn) = turn else {
-            return Ok(());
-        };
-        if !held {
-            source.interrupt(&live, &turn);
-        }
-        let this = self.clone();
-        let grace = self.config().interrupt_grace;
-        tokio::spawn(async move {
-            tokio::time::sleep(grace).await;
-            this.stop_live(&live, StopReason::Stop, Some((&turn, &source)));
-        });
-        Ok(())
-    }
-
     /// Stops one task of the running agent: a sub-agent or a background command (`wb_task_stop`). Claude Code also stops
     /// its foreground sub-agents and commands, and lets its background sub-agents run on; Codex ends a child's turn, and
     /// its command under way runs on. The task's own `stopped` row confirms the stop.
@@ -9191,7 +9118,6 @@ impl Workbench {
             }
         };
         self.stop_replies(live);
-        live.partial.lock().unwrap_or_else(|p| p.into_inner()).stop();
         let (spawned, busy, run) = stopping?;
         drop(run);
         // Still starting: `start` sees the stop before it spawns the agent, or as it stores the pid, and ends the run.
@@ -9269,9 +9195,14 @@ impl Workbench {
             }
             if model == &before.model {
                 patch.model = None;
-            } else if self.is_live(thread_id) {
-                // OpenCode gets a launch-scoped alias for the chosen server model.
-                return Err("Stop this session before changing its server model.".into());
+            } else if let Some(live) = self.live(thread_id) {
+                // OpenCode gets a launch-scoped alias for the chosen server model, so only a new process takes another
+                // one. Between turns the agent stops now, as for other launch settings, and the next message resumes
+                // the session with the saved model.
+                if !Self::between_turns(&live) {
+                    return Err("OpenCode is working. Change its server model once the turn ends.".into());
+                }
+                self.stop_live(&live, StopReason::Move, None);
             }
         }
         // Only marks: a pin, Continue at reset, a snooze or "Keep in list" (or their undoing). The session keeps its

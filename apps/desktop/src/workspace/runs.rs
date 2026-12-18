@@ -390,6 +390,11 @@ impl Workspace {
                     self.cloud_event(crate::session_model::Event::Taken(thread_id.clone()), cx);
                     self.flush_held_outgoing(&thread_id, cx);
                 }
+                // The now line names what the message waits on (`pending_sends.rs`).
+                CodeEvent::SendStep(step) => {
+                    self.cloud_ui.outgoing.step(&step.thread_id, step.step);
+                    cx.notify();
+                }
                 CodeEvent::TurnEnded(id) => self.update_followed_share(&id, cx),
                 CodeEvent::AppAction(notice) => self.show_app_action(notice, cx),
                 // The draft view takes the session's id in place; with it closed, the session only joins the list.
@@ -398,6 +403,10 @@ impl Workspace {
                         self.record_first_local_turn();
                     }
                     self.release_pending_first_provider(&draft, cx);
+                    if self.code_form.fast_start.as_ref() == Some(&draft) {
+                        self.code_form.fast_start = None;
+                        self.start_fast(&id);
+                    }
                     if self.code_form.starting.as_ref() == Some(&draft) {
                         self.code_form.starting = None;
                         self.clear_first_provider(cx);
