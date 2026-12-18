@@ -209,7 +209,9 @@ mod tests {
         for agent in [SessionAgent::Claude, SessionAgent::Codex] {
             let said = not_installed(agent);
             assert!(said.starts_with(nexus_workbench::driver::label(agent)), "{said}");
-            assert!(said.contains(install_command(agent, true).unwrap()), "{said}");
+            // The sentence is read and copied by the person: the form for their own terminal. On Windows that
+            // is not the `cmd.exe` form the Workbench runs (`nexus-agents`' tests cover both Windows strings).
+            assert!(said.contains(copy_command(agent, true).unwrap()), "{said}");
             assert_eq!(gap(&said), Some(Gap::Missing { here: true }));
         }
     }
