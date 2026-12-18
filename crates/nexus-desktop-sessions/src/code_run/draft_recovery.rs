@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, sync::Arc};
 
-use nexus_remote::machine::Remote;
+use nexus_remote::machine::{Backoff, Remote, Status};
 use nexus_workbench::{
     Workbench,
     awake::{Activity, Hold},
@@ -42,15 +42,24 @@ impl LocalRunner {
         };
         let mark = crate::live_fields::mark();
         runtime.spawn(async move {
-            let threads = self.threads(&current).await;
-            if !current() {
-                return;
-            }
-            let threads = match threads {
-                Ok(threads) => threads,
-                Err(error) => {
-                    log::warn!("could not read live session fields: {error}");
+            let backoff = Backoff::default();
+            let mut retry = backoff.first;
+            let threads = loop {
+                if !current() {
                     return;
+                }
+                match self.threads(&current).await {
+                    Ok(threads) => break threads,
+                    Err(error) => {
+                        log::debug!("could not read live session fields: {error}");
+                        if !current()
+                            || !matches!(&self, Self::Service { remote, .. } if matches!(remote.status(), Status::Connected { .. }))
+                        {
+                            return;
+                        }
+                        tokio::time::sleep(retry).await;
+                        retry = retry.saturating_mul(2).min(backoff.max);
+                    }
                 }
             };
             let mut refresh: BTreeSet<_> = threads
@@ -69,10 +78,12 @@ impl LocalRunner {
                 if let Err(error) = host.events().unbounded_send(CodeEvent::Changed) {
                     log::debug!("could not report live session fields: {error}");
                 }
-                !active.is_local() && host.draft_scope_visible(&active, &SessionScope::Local)
+                host.draft_scope_visible(&active, &SessionScope::Local)
+                    && (matches!(&self, Self::Service { .. }) || !active.is_local())
             };
             if include_account_free {
-                // The thread list covers the active scope. Agent holds can also find opted-in local sessions.
+                // The service can still list an organization while Desktop shows the local view.
+                // Holds also find local sessions visible alongside an organization.
                 match self.holds(&current).await {
                     Ok(holds) => refresh.extend(holds.into_iter().filter_map(draft_hold_thread)),
                     Err(error) => log::debug!("could not read active local sessions: {error}"),

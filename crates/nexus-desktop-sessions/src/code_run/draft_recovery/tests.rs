@@ -57,6 +57,38 @@ fn save_thread(data: &Path, id: &str, scope: &str) {
         .unwrap();
 }
 
+fn connect_service(fake: Arc<Fake>, host: crate::code_run::GpuiHost) -> (Arc<ServiceSink>, Remote, Workbench) {
+    let host = Arc::new(host);
+    let runtime = tokio::runtime::Handle::current();
+    host.start_draft_admission(&runtime);
+    let workbench = Workbench::new(Store::in_memory().unwrap(), host.clone(), Config::default()).unwrap();
+    let sink = Arc::new(ServiceSink {
+        host: host.clone(),
+        status: Arc::new(Mutex::new(Status::Connecting { attempt: 1 })),
+        secrets: GpuiSecrets::new(
+            workbench.clone(),
+            runtime.clone(),
+            host.data.join("secrets"),
+            Arc::new(|| {}),
+        ),
+        runtime,
+        remote: Default::default(),
+        browser: Arc::new(|_| panic!("unexpected browser call")),
+        ended: Arc::default(),
+    });
+    let remote = Remote::start(
+        Arc::new(FakeLink(fake)),
+        sink.clone(),
+        Backoff {
+            first: Duration::from_millis(10),
+            max: Duration::from_millis(50),
+            healthy: Duration::from_secs(60),
+        },
+    );
+    sink.attach(remote.clone());
+    (sink, remote, workbench)
+}
+
 #[tokio::test]
 async fn service_reconnect_recovers_active_and_background_drafts_without_reading_the_transcript() {
     let _serial = LOCAL_DRAFT_TEST.lock().await;
@@ -95,29 +127,7 @@ async fn service_reconnect_recovers_active_and_background_drafts_without_reading
     host.swap_draft_scope(FIRST_SCOPE);
     let (events, mut receiver) = futures::channel::mpsc::unbounded();
     host.events = Mutex::new(events);
-    let host = Arc::new(host);
-    let runtime = tokio::runtime::Handle::current();
-    host.start_draft_admission(&runtime);
-    let workbench = Workbench::new(Store::in_memory().unwrap(), host.clone(), Config::default()).unwrap();
-    let sink = Arc::new(ServiceSink {
-        host,
-        status: Arc::new(Mutex::new(Status::Connecting { attempt: 1 })),
-        secrets: GpuiSecrets::new(workbench, runtime.clone(), data.path().join("secrets"), Arc::new(|| {})),
-        runtime,
-        remote: Default::default(),
-        browser: Arc::new(|_| panic!("unexpected browser call")),
-        ended: Arc::default(),
-    });
-    let remote = Remote::start(
-        Arc::new(FakeLink(fake.clone())),
-        sink.clone(),
-        Backoff {
-            first: Duration::from_millis(10),
-            max: Duration::from_millis(50),
-            healthy: Duration::from_secs(60),
-        },
-    );
-    sink.attach(remote.clone());
+    let (sink, remote, _) = connect_service(fake.clone(), host);
     let child = || stream::agent_texts(&DraftStore::Local, BACKGROUND, ["child"]);
     until("initial service drafts", || {
         stream::text(&DraftStore::Local, ACTIVE).as_deref() == Some("Before disconnect")
@@ -213,5 +223,140 @@ async fn service_reconnect_recovers_active_and_background_drafts_without_reading
         .await
         .expect("a normal latest page");
     assert!(remote.holds(ACTIVE));
+    remote.close();
+}
+
+#[tokio::test]
+async fn a_local_view_replays_holds_when_the_service_lists_an_org() {
+    let _serial = LOCAL_DRAFT_TEST.lock().await;
+    let fake = Fake::new(PROTOCOL);
+    let data = tempfile::tempdir().unwrap();
+    let local = "t-local-view-replay";
+    let org = "t-org-draft-hidden-from-local-view";
+    save_thread(data.path(), local, SessionScope::local_text());
+    save_thread(data.path(), org, FIRST_SCOPE);
+    {
+        let mut service = fake.host.lock().unwrap();
+        service.threads = vec![thread(org, "running")];
+        service.recovery_holds = serde_json::from_value(json!([
+            { "thread": local, "activity": "turn" },
+            { "thread": org, "activity": "turn" }
+        ]))
+        .unwrap();
+        service
+            .reply_drafts
+            .insert(local.into(), json!(draft(local, "Local draft", None)));
+        service
+            .reply_drafts
+            .insert(org.into(), json!(draft(org, "Org draft", None)));
+    }
+    let mut host = fixture_host(Arc::new(|| None));
+    host.data = data.path().to_path_buf();
+    host.swap_draft_scope(SessionScope::local_text());
+    let (_sink, remote, _) = connect_service(fake.clone(), host);
+    until("the local hold's reply", || {
+        stream::text(&DraftStore::Local, local).as_deref() == Some("Local draft")
+    })
+    .await;
+    assert_eq!(fake.host.lock().unwrap().reply_refreshes, [local]);
+    assert_eq!(stream::text(&DraftStore::Local, org), None);
+    remote.close();
+}
+
+#[tokio::test]
+async fn a_service_reconnect_retries_a_failed_threads_read() {
+    let _serial = LOCAL_DRAFT_TEST.lock().await;
+    let fake = Fake::new(PROTOCOL);
+    let data = tempfile::tempdir().unwrap();
+    let id = "t-retry-service-replay";
+    save_thread(data.path(), id, FIRST_SCOPE);
+    {
+        let mut service = fake.host.lock().unwrap();
+        service.threads = vec![thread(id, "running")];
+        service
+            .reply_drafts
+            .insert(id.into(), json!(draft(id, "Before drop", None)));
+    }
+    let mut host = fixture_host(Arc::new(|| None));
+    host.data = data.path().to_path_buf();
+    host.swap_draft_scope(FIRST_SCOPE);
+    let (_sink, remote, _) = connect_service(fake.clone(), host);
+    until("the first draft", || {
+        stream::text(&DraftStore::Local, id).as_deref() == Some("Before drop")
+    })
+    .await;
+    fake.up.store(false, Ordering::SeqCst);
+    remote.reconnect();
+    until("the withdrawn draft", || stream::text(&DraftStore::Local, id).is_none()).await;
+    {
+        let mut service = fake.host.lock().unwrap();
+        service.refuse_threads_once = true;
+        service
+            .reply_drafts
+            .insert(id.into(), json!(draft(id, "After retry", None)));
+    }
+    fake.up.store(true, Ordering::SeqCst);
+    remote.reconnect();
+    until("a draft after the failed thread list", || {
+        stream::text(&DraftStore::Local, id).as_deref() == Some("After retry")
+    })
+    .await;
+    assert_eq!(fake.host.lock().unwrap().reply_refreshes, [id, id]);
+    remote.close();
+}
+
+#[tokio::test]
+async fn a_successful_service_sign_in_reloads_after_the_token_refreshes() {
+    use crate::code_run::{Engine, GpuiMachine, hand_sign_in};
+    use nexus_workbench::api::Api;
+
+    let _serial = LOCAL_DRAFT_TEST.lock().await;
+    let fake = Fake::new(PROTOCOL);
+    let data = tempfile::tempdir().unwrap();
+    let id = "t-replay-after-token-refresh";
+    let gateway = "http://127.0.0.1:9";
+    let old_scope = format!("{gateway}|old");
+    let new_scope = format!("{gateway}|new");
+    save_thread(data.path(), id, &new_scope);
+    nexus_client::install_tls();
+    let client = |token: &str| nexus_client::Client::new(crate::gateway::client_options(gateway, Some(token.into())));
+    let active = Arc::new(Mutex::new(client("nxc_before")));
+    let mut host = fixture_host(Arc::new({
+        let active = active.clone();
+        move || Some(active.lock().unwrap().clone())
+    }));
+    host.sign_in.write().unwrap().gateway = gateway.into();
+    host.data = data.path().to_path_buf();
+    host.swap_draft_scope(&old_scope);
+    let (sink, remote, workbench) = connect_service(fake.clone(), host);
+    until("service connection", || {
+        matches!(remote.status(), Status::Connected { .. })
+    })
+    .await;
+    sink.host.swap_draft_scope(&new_scope);
+    fake.hold_sign_in.store(true, Ordering::SeqCst);
+    let machine = Arc::new(GpuiMachine {
+        host: sink.host.clone(),
+        home: data.path().into(),
+    });
+    let engine = Engine::service(Arc::new(Api::new(workbench, machine)), remote.clone());
+    assert!(hand_sign_in(&engine, &sink.host, &sink.runtime));
+    tokio::time::timeout(Duration::from_secs(5), fake.sign_in_held.notified())
+        .await
+        .expect("sign-in is in flight");
+    *active.lock().unwrap() = client("nxc_after");
+    {
+        let mut service = fake.host.lock().unwrap();
+        service.threads = vec![thread(id, "running")];
+        service
+            .reply_drafts
+            .insert(id.into(), json!(draft(id, "Reply after sign-in", None)));
+    }
+    fake.release.notify_one();
+    until("the current scope's reply", || {
+        stream::text(&DraftStore::Local, id).as_deref() == Some("Reply after sign-in")
+    })
+    .await;
+    assert_eq!(fake.host.lock().unwrap().reply_refreshes, [id]);
     remote.close();
 }

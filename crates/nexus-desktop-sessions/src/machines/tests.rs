@@ -43,6 +43,7 @@ pub struct Host {
     /// Full drafts sent again when the service reads a latest page.
     pub reply_drafts: HashMap<String, Value>,
     pub reply_refreshes: Vec<String>,
+    pub refuse_threads_once: bool,
     pub recovery_holds: Vec<nexus_workbench::awake::Hold>,
     /// The newest connection's push channel: pushes go here, as to the machine the app talks to now.
     client: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
@@ -61,7 +62,9 @@ pub struct Fake {
     pub host: Arc<Mutex<Host>>,
     /// The next `wb_overview` reply waits for `release`: a read that lands after a newer answer.
     late_overview: AtomicBool,
-    release: tokio::sync::Notify,
+    pub hold_sign_in: AtomicBool,
+    pub sign_in_held: tokio::sync::Notify,
+    pub release: tokio::sync::Notify,
     /// How many `wb_overview` calls came.
     overviews: AtomicU32,
     /// What its hello says the host does.
@@ -83,6 +86,8 @@ impl Fake {
             opened: AtomicU32::new(0),
             host: Arc::default(),
             late_overview: AtomicBool::new(false),
+            hold_sign_in: AtomicBool::new(false),
+            sign_in_held: tokio::sync::Notify::new(),
             release: tokio::sync::Notify::new(),
             overviews: AtomicU32::new(0),
             features: features.iter().map(|feature| feature.to_string()).collect(),
@@ -152,7 +157,9 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
     };
     match call {
         "host_status" => Ok(json!({ "sessions": [], "holds": host.recovery_holds })),
+        "wb_threads" if std::mem::take(&mut host.refuse_threads_once) => Err("Could not read sessions yet.".into()),
         "wb_threads" => Ok(json!(host.threads)),
+        "host_sign_in" => Ok(Value::Null),
         "wb_overview" => Ok(json!({
             "projects": [{ "id": "p1", "name": "api", "path": "/srv/api", "branch": "main", "addedAt": 1 }],
             "threads": host.threads, "agents": [], "persistent": true, "agentSubscriptions": false,
@@ -410,6 +417,11 @@ pub async fn serve(fake: Arc<Fake>, stream: tokio::io::DuplexStream) {
                 }
                 if call == "wb_overview" && fake.late_overview.swap(false, Ordering::SeqCst) {
                     held = Some(reply);
+                    continue;
+                }
+                if call == "host_sign_in" && fake.hold_sign_in.swap(false, Ordering::SeqCst) {
+                    held = Some(reply);
+                    fake.sign_in_held.notify_one();
                     continue;
                 }
                 if ws.send(Message::text(reply.to_string())).await.is_err() {

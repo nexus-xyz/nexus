@@ -677,7 +677,7 @@ fn hand_sign_in(api: &Engine, host: &Arc<GpuiHost>, runtime: &tokio::runtime::Ha
     runtime.spawn(async move {
         let current = || authority() && host.token().as_deref().map(nexus_desktop_core::secrets::marker) == marker;
         match remote.call_if_current("host_sign_in", sign_in, &current).await {
-            Ok(_) if current() => {
+            Ok(_) if authority() => {
                 LocalRunner::Service { remote, generation }.seed(&host, &service_runtime, scope_generation)
             }
             Err(_) if current() => remote.reconnect(),
