@@ -228,6 +228,11 @@ where
 impl Connection {
     /// Sends `call` and waits for its answer (or for the connection to go).
     pub async fn call(&self, call: &str, args: Value) -> Result<Value, CallError> {
+        // A connection that is going (one of its tasks ended, or `abort` ran) may still take the frame before its
+        // writer stops, and then nobody would answer it: the call never leaves.
+        if !self.is_open() {
+            return Err(CallError::NotSent(LOST.into()));
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let request = Request {
             id,
