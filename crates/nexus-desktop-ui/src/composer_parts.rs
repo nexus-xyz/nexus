@@ -11,6 +11,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::palette::Palette;
+use crate::tooltip::Tip as _;
 
 /// The composer's corners (`--radius-composer`).
 pub const RADIUS: f32 = crate::tokens::radius::COMPOSER;
@@ -553,10 +554,9 @@ pub fn activity_pill(
     narrow: bool,
     palette: Palette,
 ) -> Stateful<Div> {
-    let tip = label.clone();
     h_flex()
         .id(id)
-        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        .when(narrow, |pill| pill.tip_status(label.clone()))
         .h(px(28.))
         .px(px(6.))
         .gap(px(7.))
