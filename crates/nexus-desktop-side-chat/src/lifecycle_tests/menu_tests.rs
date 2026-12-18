@@ -2,7 +2,10 @@
 use super::super::composer::Section;
 use super::super::{SideChat, SideEvent};
 use super::{Rpc, summary};
-use gpui_kit::{Entity, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext};
+use gpui_kit::{
+    Entity, Focusable, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput,
+    TestAppContext, VisualTestContext,
+};
 use nexus_desktop_models::slash::Action;
 use nexus_workbench::event::{AgentCapabilities, Effort, Pending, SessionAgent};
 use serde_json::json;
@@ -258,7 +261,18 @@ fn esc_on_the_side_model_in_use_closes_the_menu(cx: &mut TestAppContext) {
     let rpc = Rpc::default();
     let (chat, cx) = chat(cx, &rpc);
     open_model_menu(&chat, &rpc, cx);
-    cx.simulate_keystrokes("escape");
+    cx.update(|window, cx| {
+        let result = window.dispatch_event(
+            PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: Keystroke::parse("escape").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            }),
+            cx,
+        );
+        assert!(!result.propagate, "Esc stops at the side chat");
+        assert!(chat.read(cx).input.focus_handle(cx).is_focused(window));
+    });
     chat.read_with(cx, |chat, _| assert_eq!(chat.settings, None));
     assert_eq!(rpc.count("wb_thread_update"), 0, "Esc keeps the model in use");
 }

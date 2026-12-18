@@ -80,10 +80,10 @@ impl Render for SideChat {
                     return;
                 }
                 // In the model menu, Esc follows the panel's machine: back to the model in use first, then close.
-                if event.keystroke.key.as_str() == "escape"
-                    && this.settings == Some(composer::Section::Model)
-                    && this.model_event(PanelEvent::Escape, window, cx) != Some(PanelEffect::Close)
-                {
+                if event.keystroke.key.as_str() == "escape" && this.settings == Some(composer::Section::Model) {
+                    if this.model_event(PanelEvent::Escape, window, cx) == Some(PanelEffect::Close) {
+                        this.input.focus_handle(cx).focus(window, cx);
+                    }
                     cx.stop_propagation();
                     return;
                 }
