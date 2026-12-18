@@ -303,7 +303,8 @@ impl Workspace {
             return false;
         };
         // The transcript's list follows its own end (`FollowMode::Tail`) when the tail item is measured again.
-        let text = crate::stream::text(&view.id);
+        let store = crate::stream::DraftStore::from_machine(self.machine_source.machine_of(&view.id));
+        let text = crate::stream::text(&store, &view.id);
         // What the running sub-agents are still writing, drawn at the end of their open rows.
         let running: Vec<String> = view
             .agents
@@ -311,7 +312,7 @@ impl Workspace {
             .filter(|(_, at)| at.running)
             .map(|(call, _)| call.clone())
             .collect();
-        let drafts = crate::stream::agent_texts(&view.id, running.iter().map(String::as_str));
+        let drafts = crate::stream::agent_texts(&store, &view.id, running.iter().map(String::as_str));
         let agents = view.stream_agents(drafts);
         // A spoken turn hears the answer as the agent writes it (`session_voice.rs`).
         self.code_state
@@ -395,10 +396,13 @@ impl Workspace {
                             .is_some_and(|runner| runner.owns_project_result(&scope, generation))
                     {
                         // A folder a Gateway project's set-up dialog made is that project's copy.
-                        super::project_clone_here::CloneHere::link(self, &id, cx);
+                        // Minimized, it takes nothing: its chip says Ready instead.
+                        let opens = super::project_clone_here::CloneHere::link(self, &id, cx);
                         // Its head joins the list wherever its order puts it: the list scrolls to it.
                         self.sidebar.edit(cx, |sidebar, cx| sidebar.reveal(&id, cx));
-                        self.open_new_code_in(id, window, cx);
+                        if opens {
+                            self.open_new_code_in(id, window, cx);
+                        }
                     } else {
                         self.project_add_refused("The project was added, but the active workspace changed.", cx);
                     }

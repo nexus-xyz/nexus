@@ -25,6 +25,12 @@ export async function sessionServerHeaders(role: Exclude<SessionServerRole, "ser
   return { "x-nexus-device-id": input.deviceId, "x-nexus-link-proof": base64(signature), "x-nexus-link-issued-at": issuedAt };
 }
 
+/**
+ * What this viewer reads from the session server, sent when it opens `live` and when it records consent. Gateway serves
+ * an account from the session server only once each of its phones says it can read it.
+ */
+export const SESSION_SERVER_VIEWER: Readonly<Record<string, string>> = { "x-nexus-viewer": "served-v1" };
+
 /** The viewer's proof headers. */
 export function sessionServerLiveHeaders(input: ProofInput): Promise<Record<string, string>> {
   return sessionServerHeaders("live", input);
@@ -96,6 +102,8 @@ export const WATCH_LAGGED = "watch_lagged";
 export const END_TO_END_ORG = "end_to_end_org";
 /** Gateway has no record of this device's consent: record it (`PUT /v1/computers/consent`), then try once more. */
 export const REMOTE_CONTROL_NOT_ENABLED = "remote_control_not_enabled";
+/** No such session: Gateway deleted it with its events, or never had it. A watch and an events read end with it. */
+export const SESSION_NOT_FOUND = "session_not_found";
 /** Gateway has no session store (no database): the 503 code. */
 export const SESSION_SERVER_UNAVAILABLE = "session_server_unavailable";
 

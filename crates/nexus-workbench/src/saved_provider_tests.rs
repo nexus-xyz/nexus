@@ -179,7 +179,7 @@ async fn assert_launches_refused(wb: &Workbench, api: &api::Api, id: &str, reaso
                 images: vec![],
             },
             1,
-            StartTurn::Person,
+            StartTurn::PERSON,
             0,
             None,
         )
@@ -269,6 +269,7 @@ async fn saved_provider_session_admission_and_launches() {
         parent: None,
         orchestration: false,
         name: None,
+        fast: false,
     };
     let guard = CreationGuard {
         identity: session_sync::Identity {

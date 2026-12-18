@@ -1368,7 +1368,20 @@ impl WbEvent {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Read in place of an event this version cannot read: a newer app or host wrote it.
+pub const UNREADABLE: &str = "An event this version of Nexus cannot show.";
+
+impl WbEvent {
+    /// Reads one event. One this version cannot read (a newer app or host wrote it) keeps its place as an
+    /// [`UNREADABLE`] notice, so a page, a push or a catch-up never fails or leaves a gap for it.
+    pub fn read_lenient(body: Value) -> WbEvent {
+        serde_json::from_value(body).unwrap_or_else(|_| WbEvent::Notice {
+            text: UNREADABLE.into(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredEvent {
     pub thread_id: String,
@@ -1378,13 +1391,34 @@ pub struct StoredEvent {
     pub event: WbEvent,
 }
 
+/// A stored event's place (its session, number and time) must read; its event reads as [`WbEvent::read_lenient`].
+impl<'de> Deserialize<'de> for StoredEvent {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Wire {
+            thread_id: String,
+            seq: i64,
+            at: i64,
+            event: Value,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        Ok(StoredEvent {
+            thread_id: wire.thread_id,
+            seq: wire.seq,
+            at: wire.at,
+            event: WbEvent::read_lenient(wire.event),
+        })
+    }
+}
+
 /// Streamed text of an assistant message so far (`wb:delta`): shown, never stored, and replaced by the `Text` event
 /// with the same id. Kept off the numbered log so a view's last `seq` never moves backwards.
 ///
 /// `offset` None: `text` is the whole text so far. Some(n): `text` follows the first n UTF-16 units (a JavaScript
 /// string's length) of what was sent before, so a long answer is not sent again every 50 ms. The whole text is sent
 /// first, and again after the screen reads the session's log (`Workbench::events`), which is how a screen that missed
-/// a part asks for it.
+/// a part asks for it. An empty whole replacement withdraws the draft. An empty suffix leaves it unchanged.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Delta {
@@ -1397,6 +1431,35 @@ pub struct Delta {
     /// Left out when None, so a whole text reads as it always did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<u64>,
+}
+
+/// What a wire delta does to its draft.
+pub enum DeltaUpdate {
+    Full,
+    Suffix(u64),
+    Unchanged,
+    Withdraw,
+}
+
+impl Delta {
+    pub(crate) fn withdraw(thread_id: &str, id: &str, parent: Option<&str>) -> Self {
+        Self {
+            thread_id: thread_id.into(),
+            id: id.into(),
+            text: String::new(),
+            parent: parent.map(str::to_owned),
+            offset: None,
+        }
+    }
+
+    pub fn update(&self) -> DeltaUpdate {
+        match (self.offset, self.text.is_empty()) {
+            (None, false) => DeltaUpdate::Full,
+            (Some(offset), false) => DeltaUpdate::Suffix(offset),
+            (Some(_), true) => DeltaUpdate::Unchanged,
+            (None, true) => DeltaUpdate::Withdraw,
+        }
+    }
 }
 
 /// One model call's token counts, as Claude Code reports them.
@@ -1618,6 +1681,28 @@ mod tests {
         read.with_live(&live);
         assert_eq!(read.status, ThreadStatus::Approval);
         assert_eq!(read.take_live(), live);
+    }
+
+    #[test]
+    fn a_page_with_an_event_of_a_newer_kind_reads_with_that_event_in_its_place() {
+        let page = json!([
+            {"threadId": "t_1", "seq": 1, "at": 1, "event": {"kind": "notice", "text": "known"}},
+            {"threadId": "t_1", "seq": 2, "at": 2, "event": {"kind": "fromTheFuture"}},
+        ]);
+        let read = serde_json::from_value::<Vec<StoredEvent>>(page).expect("the page reads");
+        assert_eq!(read[0].event, WbEvent::Notice { text: "known".into() });
+        assert_eq!(
+            (read[1].seq, &read[1].event),
+            (
+                2,
+                &WbEvent::Notice {
+                    text: UNREADABLE.into()
+                }
+            )
+        );
+        // Its place itself must read.
+        let no_seq = json!({"threadId": "t_1", "at": 1, "event": {"kind": "notice", "text": "x"}});
+        assert!(serde_json::from_value::<StoredEvent>(no_seq).is_err());
     }
 
     #[test]

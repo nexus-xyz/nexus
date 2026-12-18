@@ -615,6 +615,30 @@ async fn mentioned_sessions_reach_the_agent_but_not_the_log() {
     let _ = std::fs::remove_dir_all(s.root);
 }
 
+/// A start that asks for fast mode gets it where its agent and payer allow it (`driver::fast_allowed`): Claude Code on
+/// any payer, Codex only on the person's plan. A start that does not ask starts without it.
+#[tokio::test]
+async fn a_start_asks_for_fast_mode_where_its_payer_allows_it() {
+    let s = setup("start-fast");
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let create = |agent: &str, fast: Value| {
+        json!({
+            "projectId": project["id"], "agent": agent, "model": null, "permissionMode": "default",
+            "effort": null, "via": "nexus", "text": "Hello", "images": [], "worktree": null, "fast": fast
+        })
+    };
+    for (agent, fast, started) in [
+        ("claude", json!(true), true),
+        ("claude", Value::Null, false),
+        ("codex", json!(true), false),
+    ] {
+        let created = call(&s.api, "wb_thread_create", create(agent, fast.clone())).await;
+        assert_eq!(created["fast"] == true, started, "{agent} {fast}");
+    }
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
 /// A send whose answer was lost comes again with the same `messageId`: the agent is told once, and both answers name
 /// the id, so the sender knows this host keeps them.
 #[tokio::test]
@@ -1307,6 +1331,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ("wb_code_control", json!({})),
         ("wb_code_control_set", json!({ "enabled": false })),
         ("wb_remote_control_answer", json!({ "accept": false })),
+        ("wb_remote_control_sign_out", json!({})),
         ("wb_control_recent", json!({ "threadId": t })),
         ("wb_overview", json!({})),
         ("wb_threads", json!({})),
@@ -2119,5 +2144,21 @@ async fn a_voice_calls_card_is_kept_in_the_sessions_log() {
         .collect();
     assert_eq!(calls, [&card], "one card, as written");
     api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A read by an id this host does not have answered an empty session, so the app showed "Nothing in this session
+/// yet" for a session it had asked for by the wrong id. It says the session is not here.
+#[tokio::test]
+async fn a_read_of_a_session_this_host_does_not_have_says_so() {
+    let s = setup("unknown-read");
+    for (name, args) in [
+        ("wb_thread_page", json!({ "threadId": "cs_1", "limit": 10 })),
+        ("wb_thread_events", json!({ "threadId": "cs_1", "afterSeq": 0 })),
+    ] {
+        let error = s.api.call(name, args).await.expect_err(name).to_string();
+        assert!(error.contains("No such session: cs_1."), "{name}: {error}");
+    }
+    s.api.workbench().shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
