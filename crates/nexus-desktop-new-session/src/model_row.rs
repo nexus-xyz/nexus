@@ -25,8 +25,6 @@ pub struct ModelRowLook {
     pub picked: bool,
 }
 
-pub use nexus_desktop_ui::model_panel_parts::row_tip;
-
 /// The digit that picks the row at `ix`: pinned rows list only with an empty search, where the bare digit picks
 /// (Mod+digit does too). Only the first [`PINNED_MAX`] have one.
 pub fn row_shortcut(ix: usize, favorite: bool) -> Option<String> {

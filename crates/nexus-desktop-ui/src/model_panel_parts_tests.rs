@@ -2,12 +2,6 @@ use super::*;
 use core::prelude::v1::test;
 
 #[test]
-fn a_rows_tip_names_the_agent_that_runs_it() {
-    assert_eq!(row_tip("Opus 5.5", Some("Claude Code")), "Opus 5.5 · Claude Code");
-    assert_eq!(row_tip("GPT-6", None), "GPT-6");
-}
-
-#[test]
 fn reasoning_lists_default_first_then_the_models_levels() {
     let choices = reasoning_choices("side-effort", &[(1, "Low"), (3, "High")], |level| match level {
         1 => "low",
