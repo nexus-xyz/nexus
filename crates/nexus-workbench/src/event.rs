@@ -6,6 +6,8 @@ use serde_json::Value;
 
 mod inbox;
 pub use inbox::{InboxRelation, InboxStatus};
+pub mod notice;
+pub use notice::{Cut, NoticeKind, Resumed, WatchEnd, WatchNotice};
 
 /// The agent a session runs: a coding agent ([`nexus_agents::Agent`], [`SessionAgent::coding`]) or Nexus's own agent,
 /// which only sessions have. Its id ([`SessionAgent::as_str`]) is its serde value, on the wire and in stored rows.
@@ -1278,6 +1280,16 @@ pub enum WbEvent {
     },
     Notice {
         text: String,
+        /// What the notice means, for code to decide by: its words are for the person, and may change. None: it only
+        /// says something, or it was logged before kinds ([`WbEvent::notice_kind`] reads those by their words). Not
+        /// `kind`, which names the event.
+        #[serde(
+            rename = "noticeKind",
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "notice::known"
+        )]
+        kind: Option<NoticeKind>,
     },
     /// A voice call held in the session ended (the desktop's voice mode): its end-of-call card. Nexus writes it, not
     /// the agent, and no agent reads it.
@@ -1368,7 +1380,18 @@ impl WbEvent {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Read in place of an event this version cannot read: a newer app or host wrote it.
+pub const UNREADABLE: &str = "An event this version of Nexus cannot show.";
+
+impl WbEvent {
+    /// Reads one event. One this version cannot read (a newer app or host wrote it) keeps its place as an
+    /// [`UNREADABLE`] notice, so a page, a push or a catch-up never fails or leaves a gap for it.
+    pub fn read_lenient(body: Value) -> WbEvent {
+        serde_json::from_value(body).unwrap_or_else(|_| WbEvent::notice(UNREADABLE))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredEvent {
     pub thread_id: String,
@@ -1376,6 +1399,27 @@ pub struct StoredEvent {
     pub seq: i64,
     pub at: i64,
     pub event: WbEvent,
+}
+
+/// A stored event's place (its session, number and time) must read; its event reads as [`WbEvent::read_lenient`].
+impl<'de> Deserialize<'de> for StoredEvent {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Wire {
+            thread_id: String,
+            seq: i64,
+            at: i64,
+            event: Value,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        Ok(StoredEvent {
+            thread_id: wire.thread_id,
+            seq: wire.seq,
+            at: wire.at,
+            event: WbEvent::read_lenient(wire.event),
+        })
+    }
 }
 
 /// Streamed text of an assistant message so far (`wb:delta`): shown, never stored, and replaced by the `Text` event
@@ -1647,6 +1691,20 @@ mod tests {
         read.with_live(&live);
         assert_eq!(read.status, ThreadStatus::Approval);
         assert_eq!(read.take_live(), live);
+    }
+
+    #[test]
+    fn a_page_with_an_event_of_a_newer_kind_reads_with_that_event_in_its_place() {
+        let page = json!([
+            {"threadId": "t_1", "seq": 1, "at": 1, "event": {"kind": "notice", "text": "known"}},
+            {"threadId": "t_1", "seq": 2, "at": 2, "event": {"kind": "fromTheFuture"}},
+        ]);
+        let read = serde_json::from_value::<Vec<StoredEvent>>(page).expect("the page reads");
+        assert_eq!(read[0].event, WbEvent::notice("known"));
+        assert_eq!((read[1].seq, &read[1].event), (2, &WbEvent::notice(UNREADABLE)));
+        // Its place itself must read.
+        let no_seq = json!({"threadId": "t_1", "at": 1, "event": {"kind": "notice", "text": "x"}});
+        assert!(serde_json::from_value::<StoredEvent>(no_seq).is_err());
     }
 
     #[test]
