@@ -18,9 +18,9 @@ pub fn owner_reply(files: Option<&Grants>, caller: &Grant, message: &Value, chan
         _ => Err("This runner cannot release secrets.".into()),
     };
     let failed = result.is_err();
-    let text = result
-        .err()
-        .unwrap_or_else(|| "The requested grants are no longer active in this run.".into());
+    let text = result.err().unwrap_or_else(|| {
+        "Release complete. Matching secret files for this run were deleted or were already gone.".into()
+    });
     json!({"jsonrpc":"2.0","id":id,"result":{"isError":failed,"content":[{"type":"text","text":text}]}})
 }
 
