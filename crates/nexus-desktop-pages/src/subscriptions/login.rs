@@ -1,7 +1,7 @@
 //! Nexus runs the agent's own sign-in, so the person does not type a command: `claude auth login --claudeai` and
 //! `codex login` (or `codex login --device-auth`), with the account's folder in the environment. The login opens the
-//! browser itself. Nexus reads what it prints, line by line: the sign-in link, Codex's one-time code, and a
-//! diagnostic from either pipe. Unknown output is never fatal: the page waits for the login to end, or for the account
+//! browser itself. Nexus reads the sign-in link, Codex's one-time code and the last diagnostic from either pipe.
+//! A JSON error can span lines. Unknown output is never fatal: the page waits for the login to end, or for the account
 //! to read as signed in.
 //!
 //! Checked on 2026-11-17 against Claude Code 2.1.323 and codex-cli 0.169.0, with temporary folders, no terminal and
@@ -259,15 +259,32 @@ pub fn port_error(line: &str) -> bool {
         || (lower.contains("port") && (lower.contains("in use") || lower.contains("bind")))
 }
 
+/// The longest a message that spans lines grows, in bytes.
+const MESSAGE_BYTES: usize = 600;
+
 /// Reads a login's output a line at a time. Pure: the time comes in, so a test feeds the transcripts it recorded.
 #[derive(Default)]
 pub struct Parser {
-    diagnostic: diagnostic::Diagnostic,
     /// After "Enter this one-time code (expires in N minutes)": the code is the next line, and lasts N minutes.
     code_for: Option<u64>,
+    /// Codex may print a status followed by a JSON response over several lines.
+    open: Option<String>,
 }
 
 impl Parser {
+    /// Only incomplete JSON keeps the buffer open. Brackets inside a string do not affect it.
+    /// On a syntax error, let the caller read the current line as ordinary login output.
+    fn json(&mut self, message: String) -> Option<Vec<Event>> {
+        match serde_json::from_str(&message) {
+            Ok(value) => Some(diagnostic::reason(&value).map(Event::Line).into_iter().collect()),
+            Err(error) if error.is_eof() && message.len() < MESSAGE_BYTES => {
+                self.open = Some(message);
+                Some(vec![])
+            }
+            Err(_) => None,
+        }
+    }
+
     pub fn feed(&mut self, raw: &str, now: Instant) -> Vec<Event> {
         let clean = strip_ansi(raw);
         // Claude's prompt has no line break, so its next line starts after it.
@@ -279,7 +296,19 @@ impl Parser {
         if line.is_empty() {
             return vec![];
         }
-        if let Some(events) = self.diagnostic.structured(line) {
+        if let Some(mut message) = self.open.take()
+            && message.len() + 1 + line.len() <= MESSAGE_BYTES
+        {
+            // A literal newline invalidates an unterminated string before it can absorb the next line.
+            message.push('\n');
+            message.push_str(line);
+            if let Some(events) = self.json(message) {
+                return events;
+            }
+        }
+        if let Some(start) = line.find(['{', '['])
+            && let Some(events) = self.json(line[start..].into())
+        {
             return events;
         }
         if let Some(minutes) = self.code_for

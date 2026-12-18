@@ -3,38 +3,8 @@
 
 use serde_json::Value;
 
-use super::Event;
-
-#[derive(Default)]
-pub(super) struct Diagnostic {
-    json: String,
-}
-
-impl Diagnostic {
-    /// None leaves the line to the link, code and plain text parser.
-    pub(super) fn structured(&mut self, line: &str) -> Option<Vec<Event>> {
-        if self.json.is_empty() {
-            let start = line.find(['{', '['])?;
-            self.json.push_str(&line[start..]);
-        } else {
-            self.json.push('\n');
-            self.json.push_str(line);
-        }
-        if self.json.len() > 16 * 1024 {
-            self.json.clear();
-            return Some(vec![]);
-        }
-        let reason = match serde_json::from_str::<Value>(&self.json) {
-            Ok(value) => message(&value).and_then(sentence),
-            Err(error) if error.is_eof() => return Some(vec![]),
-            Err(_) => {
-                self.json.clear();
-                return None;
-            }
-        };
-        self.json.clear();
-        Some(reason.map(Event::Line).into_iter().collect())
-    }
+pub(super) fn reason(value: &Value) -> Option<String> {
+    message(value).and_then(sentence)
 }
 
 fn message(value: &Value) -> Option<&str> {

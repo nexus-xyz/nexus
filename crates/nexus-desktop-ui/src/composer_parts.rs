@@ -11,6 +11,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::palette::Palette;
+use crate::tooltip::Tip as _;
 
 /// The composer's corners (`--radius-composer`).
 pub const RADIUS: f32 = crate::tokens::radius::COMPOSER;
@@ -461,13 +462,17 @@ pub fn stop_ring(
         )
 }
 
-/// The note under the composer's field (a failed send, a budget, a bad attachment), with the link that may end it
-/// (dictation's). A person can select and copy the note, to paste into a report or a search.
+/// The note over the composer's box (a failed send, a budget, a bad attachment), with the link that may end it
+/// (dictation's). It sits outside the box's ring, at the transcript's foot, as a chat app shows a send error: the box
+/// holds only what the person writes. It is as wide as the box, and its text starts where the box's text starts.
+/// A person can select and copy the note, to paste into a report or a search.
 pub fn composer_note_line(note: SharedString, link: Option<impl IntoElement>, palette: Palette) -> Div {
     h_flex()
+        .w_full()
+        .min_w_0()
         .flex_wrap()
         .gap(px(6.))
-        .pt(px(10.))
+        .pb(px(8.))
         .px(px(16.))
         .text_size(px(13.5))
         .text_color(palette.muted)
@@ -518,6 +523,56 @@ pub fn toolbar_slot(id: &'static str, shown: bool, button: impl IntoElement) -> 
             .into_any_element()
     };
     crate::motion::reveal_width(id, shown, Some(button))
+}
+
+/// The activity pill's dot in `tone`. It breathes as the brand's calm working mark (`motion::BREATHE`), not a blink,
+/// and holds still when `still` (less motion, or a wait, where nothing works).
+pub fn activity_dot(tone: Hsla, still: bool) -> AnyElement {
+    let dot = div().size(px(6.)).flex_none().rounded_full().bg(tone);
+    if still {
+        return dot.into_any_element();
+    }
+    dot.with_animation(
+        "composer-activity-dot",
+        Animation::new(crate::motion::BREATHE)
+            .repeat()
+            .with_max_fps(crate::motion::LOOP_FPS)
+            .with_easing(pulsating_between(0.62, 1.0)),
+        |dot, delta| dot.opacity(delta),
+    )
+    .into_any_element()
+}
+
+/// The activity pill at the strip's left end: quiet text as the toolbar's chips, no fill. The dot, the words, and the
+/// clock since `since` in tabular figures, so it does not jitter as it counts. A `narrow` composer keeps the dot and
+/// the clock; the words move to the tooltip.
+pub fn activity_pill(
+    id: impl Into<ElementId>,
+    dot: AnyElement,
+    label: SharedString,
+    since: Option<std::time::Instant>,
+    narrow: bool,
+    palette: Palette,
+) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .when(narrow, |pill| pill.tip_status(label.clone()))
+        .h(px(28.))
+        .px(px(6.))
+        .gap(px(7.))
+        .flex_none()
+        .text_size(px(13.))
+        .text_color(palette.muted)
+        .child(dot)
+        .when(!narrow, |pill| pill.child(label))
+        .when_some(since, |pill, since| {
+            pill.child(
+                div()
+                    .font_features(FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])))
+                    .text_color(palette.faint)
+                    .child(crate::format::elapsed_clock(since.elapsed())),
+            )
+        })
 }
 
 /// Cmd+Enter: the keys that send a Code session's message into its running turn (and a chat's next message now).
