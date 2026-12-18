@@ -1068,6 +1068,7 @@ impl Workspace {
         let outside_prompt = outside_prompt::OutsidePrompt::mount(cx);
         let restart_prompt = restart_prompt::RestartPrompt::mount(&mut subscriptions, window, cx);
         let remote_control_prompt = remote_control_prompt::RemoteControlPrompt::mount(&mut subscriptions, window, cx);
+        let device_notice = cx.new(|_| device_notice::DeviceNotice::default());
         let this = cx.entity().downgrade();
         subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
             nexus_desktop_core::signals::input(&usage::window_key(window));
@@ -1340,6 +1341,7 @@ impl Workspace {
             prompts: notice_host::Prompts::new(
                 update_toast,
                 revoked_notice,
+                device_notice,
                 offline_strip,
                 crash_prompt,
                 usage_prompt,
@@ -1647,7 +1649,10 @@ impl Workspace {
                 // A device that signed in to this account lately shows a card until an older device answers it.
                 #[cfg(not(test))]
                 if !self.panel {
-                    self.read_device_notices(cx);
+                    let account = self.account_gateway();
+                    self.prompts
+                        .device_notice
+                        .update(cx, |notice, cx| notice.watch(account, cx));
                 }
                 // A recent chat goes now; the other rows wait for the account.
                 self.tray_ready(window, cx);
@@ -1877,6 +1882,7 @@ impl Workspace {
             Event::Docs(page) => self.docs_page_loaded(page, cx),
             Event::SignedOut => {
                 crate::updates::session(self.gateway.url(), None);
+                self.prompts.device_notice.update(cx, |notice, cx| notice.forget(cx));
                 if self.is_local() {
                     return;
                 }
@@ -3495,7 +3501,10 @@ impl Render for Workspace {
             )
             .children(self.render_update_toast(palette, cx))
             .children(self.render_revoked_notice(palette, cx))
-            .children((!self.panel).then(|| self.render_device_notice(palette, cx)).flatten())
+            .children(
+                (!self.panel && !self.prompts.revoked_notice.shown() && self.prompts.device_notice.read(cx).showing())
+                    .then(|| self.prompts.device_notice.clone()),
+            )
             .children(
                 self.account_gateway()
                     .is_some()
