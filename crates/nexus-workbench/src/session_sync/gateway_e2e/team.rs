@@ -55,7 +55,8 @@ async fn backend(client: Client, scope: &str, key: &DeviceKey, root: &std::path:
         true,
     )
     .await
-    .expect("backend");
+    .expect("backend")
+    .allowing_every_holder();
     Arc::new(backend.with_team_policy_file(root.join("team-managed.json")))
 }
 

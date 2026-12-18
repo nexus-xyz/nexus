@@ -132,9 +132,10 @@ fn served_copy_gone(status: u16, body: &[u8]) -> bool {
 }
 
 impl GatewayBackend {
-    /// The phone's signing key when the directory names it a holder other than this device. A device the cached
-    /// directory does not know, dialing from `source`, reads it again (`cache::Cache::may_refresh`); a known phone's
-    /// recheck (`source` None) never does.
+    /// The phone's signing key when the directory names it a holder other than this device, admitted here
+    /// (`only_admitted`): a phone that waits for the person's answer, or that they refused here, does not link. A device
+    /// the cached directory does not know, dialing from `source`, reads it again (`cache::Cache::may_refresh`); a known
+    /// phone's recheck (`source` None) never does.
     pub(super) async fn phone_key(&self, device: &str, source: Option<&str>) -> Option<[u8; 32]> {
         let find = |trusted: &Trusted| {
             trusted
@@ -143,7 +144,7 @@ impl GatewayBackend {
                 .find(|holder| holder.id == device && holder.id != trusted.me.id)
                 .and_then(|holder| holder.keys.signing)
         };
-        let trusted = self.directory_cached().await.ok()?;
+        let trusted = self.admitted_directory_cached().await.ok()?;
         if let Some(key) = find(&trusted) {
             return Some(key);
         }

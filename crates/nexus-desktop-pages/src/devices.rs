@@ -39,6 +39,7 @@ use crate::palette::Palette;
 mod approver;
 mod gateway_trust;
 mod gateway_view;
+mod key_notices;
 mod org_key;
 mod remote_computers;
 mod remote_consent;
@@ -121,6 +122,7 @@ pub fn build(ctx: Ctx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
             link_outcome: None,
             approver: Load::Loading,
             org_key: Load::Loading,
+            key_notices: Load::Loading,
             _subscriptions: subscriptions,
         };
         page.load_key(cx);
@@ -658,6 +660,8 @@ enum Part {
     ThisDevice,
     /// Confirming the org's recovery key (`org_key.rs`).
     OrgKey,
+    /// Allowing or refusing a device that waits for the person's session keys (`key_notices.rs`).
+    KeyNotices,
     /// Revoking a device in All devices.
     AllDevices,
 }
@@ -739,6 +743,8 @@ struct DevicesPage {
     approver: approver::ApproverCheck,
     /// Whether the person confirmed the org's recovery key by its fingerprint on this computer (`org_key.rs`).
     org_key: org_key::OrgKeyCheck,
+    /// The devices waiting for the person's answer before this computer gives them session keys (`key_notices.rs`).
+    key_notices: key_notices::KeyNotices,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1096,6 +1102,7 @@ impl DevicesPage {
                 page.poll_if_pending(cx);
                 page.load_approver(cx);
                 page.load_org_key(cx);
+                page.load_key_notices(cx);
                 page.register_if_gateway(cx);
                 cx.notify();
             })
@@ -1116,6 +1123,7 @@ impl DevicesPage {
             this.poll_if_pending(cx);
             this.load_approver(cx);
             this.load_org_key(cx);
+            this.load_key_notices(cx);
             this.settle_trust(cx);
             this.register_if_gateway(cx);
         });
@@ -1307,6 +1315,7 @@ impl DevicesPage {
             }
         };
         let name = device.name.clone();
+        let approved = device.clone();
         let path = nexus_client::devices::approve(&device.id);
         let mut body = json!({ "approverDeviceId": me.id, "signature": signature, "keys": [] });
         let devices = match &self.devices {
@@ -1346,7 +1355,11 @@ impl DevicesPage {
             answer
         };
         fetch(cx, request, move |this, answer, cx| match answer {
-            Ok(_) => this.show_approved(name, cx),
+            Ok(_) => {
+                // The person compared its code here: this computer gives it session keys with no second question.
+                this.allow_approved(approved, cx);
+                this.show_approved(name, cx)
+            }
             Err(error) => {
                 this.busy = false;
                 this.found = None;

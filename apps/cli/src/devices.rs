@@ -45,6 +45,7 @@ pub const DEVICES_COMMANDS: &[(&str, &str)] = &[
         "control [on|off] [--json]",
         "Phone control for this computer's `nexus claude` and `nexus codex` sessions. It is off until you turn it on. With no setting, says where it stands",
     ),
+    crate::devices_share::SHARE_COMMAND,
     (
         "trust [gateway] [--json]",
         "Whether this computer follows Gateway's device trust. This computer keeps asking for approvals until you run `nexus devices trust gateway`",
@@ -154,7 +155,7 @@ pub fn devices_command(args: &[String], cmd: &Cmd) -> Result<i32> {
             if cmd.json {
                 return Ok(cmd.print(&json!({
                     "usage": "nexus devices <command>",
-                    "commands": ["list", "pair", "revoke", "org-key", "control", "trust", "serve", "phone", "folders"],
+                    "commands": ["list", "pair", "revoke", "org-key", "control", "share", "trust", "serve", "phone", "folders"],
                 })));
             }
             cmd.lines(devices_help(cmd.style));
@@ -165,6 +166,7 @@ pub fn devices_command(args: &[String], cmd: &Cmd) -> Result<i32> {
         "revoke" => revoke(args.get(1).map(String::as_str), cmd),
         "org-key" => org_key_command(cmd),
         "control" => crate::phone_control::control_command(args, cmd),
+        "share" => crate::devices_share::share_command(args, cmd),
         "trust" => trust_command(args, cmd),
         "serve" => crate::devices_serve::serve_command(cmd),
         "phone" => crate::devices_serve::phone_command(args, cmd),
@@ -276,6 +278,11 @@ fn list_devices(cmd: &Cmd) -> Result<i32> {
     ));
     if mine.is_none() {
         cmd.out(style.dim("This computer is not paired: nexus devices pair"));
+    }
+    if let Some(line) =
+        crate::devices_share::waiting_count(cmd).and_then(|waiting| crate::devices_share::waiting_line(style, waiting))
+    {
+        cmd.out(line);
     }
     cmd.lines(crate::devices_serve::Status::of(cmd.ctx).lines(style));
     Ok(0)

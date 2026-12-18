@@ -59,6 +59,7 @@ mod forwarding;
 pub(crate) use forwarding::Forwarding;
 pub use forwarding::forwarding_by_env;
 mod gateway;
+pub mod holder_notice;
 mod keystore;
 pub mod org_key;
 pub mod slot;

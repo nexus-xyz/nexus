@@ -66,7 +66,18 @@ Without the live stream, the local-children queue is read every 20 seconds.
 A verification that refuses this device forgets that id.
 Persist keys and locked copies before returning a `ContentKey`.
 The key store holds each key only as this device's own HPKE copy.
-Every trusted device and recovery key gets a copy of every epoch, so a device paired later reads the whole thread.
+Every trusted device and recovery key the person allowed on this computer gets a copy of every epoch, so a device paired later reads the whole thread.
+On a computer that follows Gateway's device list, a new holder waits before its first copy.
+Each shell shows its name and code, and the person allows or refuses it (`holder_notice`).
+Under approvals, a holder's verified approval counts as allowing it, so nothing waits and nothing is shown.
+A refused holder gets nothing in either trust. An approval made on this computer, by the device's code, counts as allowing it.
+A holder that already held a copy from this computer counts as allowed, so an upgrade asks nothing.
+The asking is off until `NEXUS_ASK_BEFORE_SHARING_KEYS` is `1` or `true`: with it off every trusted device gets copies, as before.
+Only an allowed holder reaches this computer: a waiting or refused one is an unknown sender (`only_admitted`).
+It cannot send commands or computer requests, link to this computer, get a reply, or get a forwarded key.
+The shortcut for a holder that held a copy compares the keys its copies were locked for.
+A copy from a build that recorded no recipients compares the id only, so that one pass trusts the keys listed then.
+The team key still reaches a refused device through other members' computers, which do not ask; this computer's asking does not cover that.
 A recovery key (a passkey or a recovery code) has no signing key: it receives copies and approves nothing.
 Bind encryption to the UUIDv7 thread identifier, key epoch, and zero-based event number, as ADR I1 specifies.
 

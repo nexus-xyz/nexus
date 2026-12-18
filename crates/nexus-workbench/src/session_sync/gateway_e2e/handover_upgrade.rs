@@ -22,7 +22,8 @@ async fn handover_v2_rotates_a_key_shared_with_a_holder_outside_corrected_trust(
     let keys = Arc::new(KeyStore::in_memory().expect("keys"));
     let backend = GatewayBackend::connect(client, "upgrade".into(), device, keys.clone(), true)
         .await
-        .expect("runner");
+        .expect("runner")
+        .allowing_every_holder();
     let thread = uuid::Uuid::new_v4().to_string();
     backend
         .key(&thread, None, ContentPolicy::UserOnly)
@@ -74,7 +75,8 @@ async fn legacy_self_only_recipient_history_rotates_before_writes_and_retains_ol
     let reader = DeviceKey::from_secret_bytes(&device.secret_bytes());
     let backend = GatewayBackend::connect(client, "legacy".into(), device, keys.clone(), true)
         .await
-        .expect("runner");
+        .expect("runner")
+        .allowing_every_holder();
     let next = backend
         .key(&thread, Some(0), ContentPolicy::UserOnly)
         .await
@@ -123,7 +125,8 @@ async fn an_adopted_epoch_is_preserved_for_reads_but_never_reused_for_writes() {
     let reader = DeviceKey::from_secret_bytes(&device.secret_bytes());
     let backend = GatewayBackend::connect(client, "adopted".into(), device, keys.clone(), true)
         .await
-        .expect("runner");
+        .expect("runner")
+        .allowing_every_holder();
     let next = backend
         .key(&thread, None, ContentPolicy::UserOnly)
         .await
