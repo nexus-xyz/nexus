@@ -9,12 +9,12 @@
 //! does, in this build's own settings file.
 
 use crate::agents::modes::{MODES, local_plan_agent, mode_for_agent};
+use crate::ui::tooltip::Tip as _;
 use crate::workspace::MenuTrigger;
 use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -39,7 +39,7 @@ pub(super) use crate::agents::agent_maker;
 #[cfg(test)]
 use crate::code_run::AgentAccess;
 use crate::code_run::{NewSession, Payer};
-use crate::motion::{self, TweenExt as _};
+use crate::motion;
 use crate::palette::Palette;
 pub(super) use nexus_desktop_new_session::chips::{cloud_closed, toolbar_chip, usage_donut};
 use nexus_desktop_new_session::chips::{effort_name, home_note};
@@ -517,7 +517,6 @@ impl Workspace {
         if session.map_or(self.code_form.provider.is_some(), |session| session.saved_provider) {
             return None;
         }
-        let pick = super::cloud_account_chip::picked(self);
         let (agent, via, connection, login, limited) = match session {
             Some(session) => {
                 let selected = session
@@ -540,7 +539,7 @@ impl Workspace {
                 self.code_form.agent,
                 self.code_form.effective_via(),
                 None,
-                super::cloud_account_chip::login(pick.as_deref()),
+                Login::NewSession,
                 false,
             ),
         };
@@ -652,11 +651,7 @@ impl Workspace {
             .cursor_pointer()
             .hover(|style| style.text_color(palette.foreground))
             // The popover says what the tooltip does, so the tooltip rests while it is open.
-            .when(!open, |gauge| {
-                gauge.tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(window, cx)
-                })
-            })
+            .when(!open, |gauge| gauge.tip_status(hint))
             .menu_trigger(
                 open,
                 cx,
@@ -1051,13 +1046,6 @@ impl Workspace {
         if self.overlay.launch_menu() == Some(LaunchMenu::Model) {
             self.refresh_harness(cx);
         }
-        // The section menu opens on its checked section, however far down a long list it is.
-        if self.overlay.launch_menu() == Some(LaunchMenu::Section) {
-            let sections = self.groups.groups.sections();
-            let current = super::section_pick::picked(sections, self.groups.section_pending.as_deref());
-            let current = current.map(|section| section.id.as_str());
-            super::section_pick::open_on(&self.groups.section_scroll, sections, current);
-        }
         // "Runs on" says when cloud machines are unavailable before Cloud is picked: their availability is read again.
         if self.overlay.launch_menu() == Some(LaunchMenu::Machine) && crate::cloud::get().is_some() {
             self.load_cloud_account(window, cx);
@@ -1236,7 +1224,7 @@ impl Workspace {
     /// The where line under the composer: the project, where it runs and the workspace. Who pays is in the model
     /// panel. Each chip opens its menu 8px under it. `plain`: no project, so the row reads "No project", "No branch" and
     /// the machine. `in_strip`: the line shares the strip with the launch chips, so a crowded strip drops the machine's
-    /// name before the project and section truncate (`where_fit.rs`).
+    /// name before the project truncates (`where_fit.rs`).
     pub(super) fn render_where_line(
         &self,
         plain: bool,
@@ -1247,35 +1235,20 @@ impl Workspace {
         let form = &self.code_form;
         let project = run_place::start_project(self).filter(|_| !plain);
         let frosted = self.frosted(cx);
-        let cloud_repo = (!plain && self.cloud_ui.on)
-            .then(|| self.cloud_ui.repo.as_ref())
-            .flatten();
         let missing = (!plain && !self.cloud_ui.on)
             .then(|| self.cloud_ui.missing_repo(cx).cloned())
             .flatten();
         let project_label = self.where_project_label(plain, cx);
-        // A session with a repository picks its section; one with none goes where it always went (`section_pick.rs`).
-        let has_repository = if self.cloud_ui.on {
-            cloud_repo.is_some()
-        } else {
-            project.is_some() || missing.is_some()
-        };
-        // In the strip, the room decides which names go: the machine's, then the section's, then the project truncates
-        // (`where_fit.rs`). Elsewhere, and once the strip stacks its halves, the box's width does
-        // (`composer_strip::StripTier`).
+        // In the strip, the room decides which names go: the machine's, then the project truncates (`where_fit.rs`).
+        // Elsewhere, and once the strip stacks its halves, the box's width does (`composer_strip::StripTier`).
         let tier = self.composer.state(cx).layout.strip;
         let fit = self.composer.state(cx).where_fit.clone();
         let fitted = in_strip && !tier.two_rows;
-        let (section_icon, machine_icon_only) = if fitted {
-            (fit.step().section_icon(), fit.step().machine_icon())
+        let machine_icon_only = if fitted {
+            fit.step().machine_icon()
         } else {
-            (tier.where_icons, tier.where_icons)
+            tier.where_icons
         };
-        let shows_section = super::section_pick::shows(plain, has_repository);
-        let section_name: Option<SharedString> = (fitted && shows_section).then(|| {
-            super::section_pick::chip_label(self.groups.groups.sections(), self.groups.section_pending.as_deref())
-                .into()
-        });
         let project = project.filter(|_| missing.is_none());
         let (workspace_pick, _) = run_place::workspace_picks(self);
         let git = project.is_some_and(|project| project.branch.is_some());
@@ -1304,18 +1277,17 @@ impl Workspace {
         let shows_machine = self.account_gateway().is_some();
         let control_reason = self.account_control_reason();
         let measure = fitted.then(|| {
-            let machine_names: Vec<(SharedString, bool)> = shows_machine
-                .then(|| (machine.clone(), true))
+            let machine_names: Vec<SharedString> = shows_machine
+                .then(|| machine.clone())
                 .into_iter()
-                .chain(control_reason.map(|_| (crate::code::THIS_COMPUTER.into(), false)))
+                .chain(control_reason.map(|_| crate::code::THIS_COMPUTER.into()))
                 .collect();
-            fit.measure_names(machine_names, section_name).into_any_element()
+            fit.measure_names(machine_names).into_any_element()
         });
         let look = WhereLook {
             plain,
             project: project_label,
             short_project: tier.short_project,
-            section: shows_section.then_some(section_icon),
             machine: shows_machine.then_some(place),
             default_label,
             machine_icon_only,
@@ -1324,8 +1296,7 @@ impl Workspace {
             measure,
             frosted,
         };
-        let account = super::cloud_account_chip::render(self, plain, frosted, palette, cx);
-        render_where_line(self, look, palette, cx).children(account)
+        render_where_line(self, look, palette, cx)
     }
 
     /// "Runs on" (`MachinePicker`, `nexus_desktop_new_session::machine_menu`): what it shows, read from the window.
@@ -1373,13 +1344,15 @@ impl Workspace {
         self.cloud_ui.missing = None;
         if let Some(repo) = wanted {
             let key = super::repo_groups::cloud_repo_key(&repo);
-            let copy = self
-                .projects
-                .iter()
-                .find(|project| {
-                    project.machine.as_deref() == server && super::repo_groups::repo_key(&project.remotes) == key
-                })
-                .map(|project| project.id.clone());
+            // The Gateway project's own copy there first: a folder with all its repositories has no remote to match.
+            let copy = self.own_copy_on(server, key.as_deref(), cx).or_else(|| {
+                self.projects
+                    .iter()
+                    .find(|project| {
+                        project.machine.as_deref() == server && super::repo_groups::repo_key(&project.remotes) == key
+                    })
+                    .map(|project| project.id.clone())
+            });
             match (copy, server) {
                 (Some(copy), _) => return self.open_new_code_in(copy, window, cx),
                 (None, _) => {
@@ -1395,10 +1368,12 @@ impl Workspace {
                 .iter()
                 .filter(|project| project.machine.as_deref() == server && !project.empty_workspace)
         };
-        let project = there()
-            .find(|project| picked.is_some() && super::repo_groups::repo_key(&project.remotes) == picked)
-            .or_else(|| there().next())
-            .map(|project| project.id.clone());
+        let project = self.own_copy_on(server, None, cx).or_else(|| {
+            there()
+                .find(|project| picked.is_some() && super::repo_groups::repo_key(&project.remotes) == picked)
+                .or_else(|| there().next())
+                .map(|project| project.id.clone())
+        });
         match (project, server) {
             (Some(project), _) => self.open_new_code_in(project, window, cx),
             // A server with no project yet: the project menu offers a folder there, or a clone (`ProjectPicker`).
@@ -1411,6 +1386,23 @@ impl Workspace {
             (None, None) => self.code_form.project = None,
         }
         cx.notify();
+    }
+
+    /// The copy on `server` (None: this computer) of the Gateway project the new session is in, for repository `key`
+    /// (None: any of its repositories): the folder the person put in the project or the machine started for it
+    /// (`GatewayGroups::own_copy`). A folder that holds every repository of the project is no git checkout and has no
+    /// remote, so matching remotes never finds it.
+    pub(super) fn own_copy_on(&self, server: Option<&str>, key: Option<&str>, cx: &App) -> Option<String> {
+        let project = self.cloud_ui.project.as_ref()?;
+        if key.is_some_and(|key| !project.keys.iter().any(|own| own == key)) {
+            return None;
+        }
+        let view = self.gateway_view(cx)?;
+        self.projects
+            .iter()
+            .filter(|copy| copy.machine.as_deref() == server && !copy.empty_workspace)
+            .find(|copy| view.own_copy(copy, &project.id))
+            .map(|copy| copy.id.clone())
     }
 
     /// Run the new session on another session's cloud machine, in a worktree of its own there.
@@ -1704,8 +1696,7 @@ impl Workspace {
             .min_w_0()
             .max_w(px(260.))
             .flex_shrink(1.)
-            .aria_label(tip.clone())
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tip_status(tip)
             .menu_trigger(
                 model_open,
                 cx,
@@ -1730,18 +1721,7 @@ impl Workspace {
                         .flex_none()
                         .text_color(if note.risky { palette.destructive } else { palette.muted }),
                 )
-            })
-            .child(
-                Icon::new(Lucide::ChevronDown)
-                    .size(px(14.))
-                    .text_color(palette.faint)
-                    .with_tween(
-                        "launch-model-chevron",
-                        if model_open { 1. } else { 0. },
-                        motion::Tween::new(motion::COLLAPSE, motion::ease_out),
-                        |icon, turn| icon.rotate(radians(std::f32::consts::PI * turn)),
-                    ),
-            );
+            });
         // Which model, how hard and how free; whose plan account is the plan chip after these (`account_chip.rs`).
         h_flex()
             .h(px(28.))
@@ -2258,11 +2238,8 @@ impl Workspace {
     /// The pin in a model's details pane: on when the model is pinned. A full Pinned says so instead of pinning.
     pub(super) fn pin_button(&self, row: LaunchRow, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let pinned = self.code_form.favorites().contains(&row);
-        let tip = match (pinned, self.code_form.pins_full()) {
-            (true, _) => "Unpin",
-            (false, true) => "Pinned holds 9 models. Unpin one to add another.",
-            (false, false) => "Pin",
-        };
+        let full = !pinned && self.code_form.pins_full();
+        let name = if pinned { "Unpin" } else { "Pin" };
         div()
             .id("launch-detail-pin")
             .flex_none()
@@ -2270,7 +2247,12 @@ impl Workspace {
             .rounded(px(6.))
             .cursor_pointer()
             .hover(|style| menu_item_hover(style, palette))
-            .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+            .when(!full, |button| button.tip_icon(name))
+            .when(full, |button| {
+                button
+                    .aria_label(name)
+                    .tip_disabled("Pinned holds 9 models. Unpin one to add another.")
+            })
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_pin(&row, cx)))
             .child(Icon::new(Lucide::Pin).size(px(15.)).text_color(if pinned {
                 palette.foreground
@@ -2981,22 +2963,6 @@ impl NewSessionHost for Workspace {
         &self.menu_side
     }
 
-    fn sections(&self) -> &[crate::project_groups::Section] {
-        self.groups.groups.sections()
-    }
-
-    fn section_pending(&self) -> Option<&str> {
-        self.groups.section_pending.as_deref()
-    }
-
-    fn section_scroll(&self) -> &ScrollHandle {
-        &self.groups.section_scroll
-    }
-
-    fn pick_section(&mut self, id: Option<String>, cx: &mut Context<Self>) {
-        self.pick_new_session_section(id, cx);
-    }
-
     /// A row of "Runs on": with no project, this computer and Cloud keep it so; a server opens its project.
     fn pick_machine(&mut self, pick: MachinePick, window: &mut Window, cx: &mut Context<Self>) {
         match pick {
@@ -3061,13 +3027,8 @@ impl NewSessionHost for Workspace {
             LaunchMenu::Project => self.render_project_menu(plain, palette, cx),
             LaunchMenu::Machine => self.render_machine_menu(palette, cx),
             LaunchMenu::Workspace => self.render_workspace_menu(palette, cx),
-            LaunchMenu::Account => super::cloud_account_chip::menu(self, palette, cx),
             _ => div().into_any_element(),
         }
-    }
-
-    fn new_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.new_section_for_new_session(window, cx);
     }
 }
 
