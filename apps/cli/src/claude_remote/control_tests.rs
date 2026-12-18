@@ -177,7 +177,8 @@ fn a_model_change_types_the_model_command_once_the_turn_ends() {
     assert!(
         run.events()
             .iter()
-            .any(|event| matches!(event, WbEvent::Notice { text, .. } if text.contains("claude-sonnet-5-5")))
+            .any(|event| matches!(event, WbEvent::Notice { text, .. }
+                if text.contains("claude-sonnet-5-5") && text.contains("default for new Claude Code sessions")))
     );
 }
 

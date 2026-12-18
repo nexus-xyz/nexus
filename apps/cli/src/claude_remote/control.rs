@@ -432,7 +432,12 @@ impl Control {
         if lock(&self.0.state).running {
             return Err("Claude Code is working. Change the model once its turn ends.".into());
         }
-        self.type_line(&format!("/model {model}"), notices::model_notice(model))
+        // Claude Code's `/model` also saves the model as the default for new sessions: the notice says so.
+        let notice = format!(
+            "{} Also your default for new Claude Code sessions.",
+            notices::model_notice(model)
+        );
+        self.type_line(&format!("/model {model}"), notice)
     }
 
     /// Types one line into Claude's prompt box and presses Enter. `notice` goes to the session first.
