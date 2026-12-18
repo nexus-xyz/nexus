@@ -505,14 +505,12 @@ impl Workbench {
             ..Carried::default()
         };
         let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + AGAIN, AGAIN);
+        // The serving receiver owns EOF. The socket can close both other channels with a vouch reply still queued.
         loop {
             let delivery = tokio::select! {
-                delivery = attachment.deliveries.recv() => match delivery {
-                    Some(delivery) => delivery,
-                    None => break,
-                },
-                gone = attachment.gone.recv() => {
-                    if let Some(task) = gone.and_then(|peer| watches.remove(&peer)) {
+                Some(delivery) = attachment.deliveries.recv() => delivery,
+                Some(peer) = attachment.gone.recv() => {
+                    if let Some(task) = watches.remove(&peer) {
                         task.abort();
                     }
                     continue;

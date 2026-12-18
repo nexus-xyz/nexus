@@ -798,7 +798,9 @@ impl Machine {
 
     /// Writes the desktop's computer into the CLI computer store as vouched for `person`'s account.
     fn keep_desktop_computer(&self, person: &str) {
-        let db = rusqlite::Connection::open(self.cli.join("computer.sqlite3")).expect("store");
+        let path = self.cli.join("computer.sqlite3");
+        drop(nexus_workbench::store::Store::open(&path).expect("store"));
+        let db = rusqlite::Connection::open(path).expect("store");
         let json = serde_json::to_string(&desktop_computer()).expect("json");
         db.execute(
             "insert into link_settings(key,value) values('desktop_computer',?1)
@@ -886,7 +888,7 @@ async fn a_vouched_run_hosts_the_desktops_computer_while_the_desktop_app_is_away
         || held(&m.desktop),
     )
     .await;
-    assert!(quit.elapsed() >= Duration::from_secs(4), "at most once every 5 s");
+    assert!(quit.elapsed() >= Duration::from_secs(5), "waits at least 5 s");
 
     let _ = stop.send(true);
     let _ = run.await;
@@ -900,6 +902,7 @@ async fn a_vouched_run_hosts_the_desktops_computer_while_the_desktop_app_is_away
 async fn a_refused_vouch_or_a_void_row_falls_back_to_the_clis_own_computer() {
     let gateway = FakeGateway::start().await;
     let m = machine("device-link-void", "person-a", &gateway.url).await;
+    m.keep_desktop_computer("person-a");
     let held = nexus_link::local::held;
     let desktop = Desktop::up(&m.desktop).await;
     let mut carried = desktop.carry("gw|org\nperson-a");
@@ -923,6 +926,8 @@ async fn a_refused_vouch_or_a_void_row_falls_back_to_the_clis_own_computer() {
     let desktop = Desktop::up(&m.desktop).await;
     let mut carried = desktop.carry("gw|org\nperson-a");
     let (id, _) = vouch_of(&mut carried).await;
+    assert!(!held(&m.cli), "the run has left its own link");
+    let own_dials = gateway.other_dials("c_desk");
     desktop.hub.vouched(id, "c_desk".into(), None);
     desktop.quit().await;
     // The run's attachment closes, it waits 5 s, and its host dials: allow for a slow machine.
@@ -932,7 +937,12 @@ async fn a_refused_vouch_or_a_void_row_falls_back_to_the_clis_own_computer() {
         || gateway.dials_of("c_desk") > 0,
     )
     .await;
-    until("the run hosts the CLI's own computer again", || held(&m.cli)).await;
+    until_within(
+        "the run hosts the CLI's own computer again",
+        Duration::from_secs(4),
+        || held(&m.cli) && gateway.other_dials("c_desk") > own_dials,
+    )
+    .await;
     let refused = gateway.dials_of("c_desk");
     tokio::time::sleep(Duration::from_secs(7)).await;
     assert!(held(&m.cli) && !held(&m.desktop));

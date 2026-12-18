@@ -138,9 +138,9 @@ pub fn session_server_proof(
 }
 
 /// The text both devices sign for `PUT /v1/computers/{computerId}/machine-devices/{deviceId}`: the computer's runner
-/// device says that `device_id` is on the same machine, and `device_id` says the same. `"nexus-computer-same-machine-v1\n"
-/// + gatewayOrigin + "\n" + tenantId + "\n" + personId + "\n" + computerId + "\n" + runnerDeviceId + "\n" + deviceId +
-/// "\n" + issuedAt`, with no newline at the end.
+/// device says that `device_id` is on the same machine, and `device_id` says the same. The lines are
+/// `nexus-computer-same-machine-v1`, the Gateway origin, the tenant, the person, the computer, the runner device, the
+/// device and `issuedAt`, joined by `\n`, with no newline at the end.
 pub fn same_machine_proof(
     gateway_origin: &str,
     tenant_id: &str,
