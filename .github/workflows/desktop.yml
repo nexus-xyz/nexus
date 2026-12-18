@@ -39,7 +39,7 @@ jobs:
   # those events have no `paths:` filter: this job decides, and a skipped job counts as passed. A push to main keeps
   # its `paths:` filter and always runs. A failed changes job runs the checks (outputs.run is then empty).
   changes:
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       run: ${{ steps.paths.outputs.run }}
@@ -140,7 +140,7 @@ jobs:
     name: desktop (all systems)
     needs: [changes, desktop]
     if: ${{ always() }}
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Every system passed or was skipped
