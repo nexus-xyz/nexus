@@ -30,24 +30,12 @@ impl Workspace {
             return self.runner.clone().map(Runs::Here);
         }
         let machines = crate::machines::get();
-        let machine = machines
-            .machine_of(id)
-            .or_else(|| self.session_machine(id).map(str::to_string));
-        match machine {
+        match machines.machine_of(id) {
             Some(machine) => Some(Runs::There(Relay::new(machine, machines, self.relay.clone()))),
-            // Gateway's session id names a cloud session, never one on this computer: its runner answers "No session
-            // cs_…" and the message was lost. With no machine yet, the composer keeps it (`refuse_read_only`).
-            None if nexus_client::sessions::valid_id(id) => None,
             None => self.runner.clone().map(Runs::Here),
         }
     }
-}
 
-#[cfg(test)]
-#[path = "cloud_gateway_id_tests.rs"]
-mod cloud_gateway_id_tests;
-
-impl Workspace {
     /// A notification's "Allow once" (`notify::ALLOW`): allows `request_id` of `thread_id` once, as its card's Allow
     /// does. False when this window has no commands for it (the Nexus app holds this computer's sessions).
     pub fn allow_notified(&self, thread_id: &str, request_id: &str) -> bool {
