@@ -391,6 +391,16 @@ impl Workspace {
                 self.hold_send(Blocker::Starting, queued, cx);
                 return;
             }
+            // Its machine knows the session only by its own id (`cloud_ids.rs`): the message stays in the composer, and
+            // the machine wakes so it lists the session.
+            View::Code(view) if self.by_gateway_id(&view.id) => {
+                super::cloud_asleep::wake(self, cx);
+                self.composer.edit(cx, |composer, _| {
+                    composer.note = Some("The session is still opening. Send again in a moment.".into())
+                });
+                cx.notify();
+                return;
+            }
             View::Code(view) => {
                 let id = view.id.clone();
                 let after = super::cloud_outgoing::last_logged(view.loaded, &view.blocks);
@@ -656,14 +666,13 @@ impl Workspace {
     }
 
     /// The open cloud session was opened by Gateway's id (`cs_…`), and its own (`t_…`) is known now: the view goes on
-    /// under that one, with its draft, and reads its history. A message on its way goes by the first id, so it lands
-    /// first.
+    /// under that one, with its draft, and reads its history. Called whenever the machines or Gateway's rows change.
     pub(super) fn settle_open_id(&mut self, cx: &mut Context<Self>) {
         let View::Code(view) = &self.view else {
             return;
         };
         let (from, to) = (view.id.clone(), self.change_target(&view.id));
-        if from == to || self.cloud_delivering(&from) {
+        if from == to {
             return;
         }
         if let View::Code(view) = &mut self.view {
@@ -2438,14 +2447,9 @@ impl Workspace {
         }
         // Cloud startup has its own status line.
         if !cloud {
-            // While the lead waits on its sub-agents, the crew's line takes the working line's place (`CrewWaiting`).
-            let working = self
-                .render_working(view, palette)
-                .map(|working| self.launch_part(super::launch_motion::Part::Working, working));
-            let approval = code::pending_approval(&view.blocks).is_some();
             tail.extend(
-                self.render_crew_waiting(working.is_some(), approval, palette, cx)
-                    .or(working),
+                self.render_working(view, palette)
+                    .map(|working| self.launch_part(super::launch_motion::Part::Working, working)),
             );
             // Other sessions' messages still waiting: the tail's last part, 8 px under the working line.
             let after = !tail.is_empty();
@@ -2624,15 +2628,10 @@ impl Workspace {
             None => super::cloud_asleep::row(self, view, palette, cx),
             Some(_) => None,
         };
-        let notices: Vec<_> = [
-            start,
-            asleep,
-            self.render_background_workbench(palette, cx),
-            self.render_browser_permission(&view.id, palette, cx),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
+        let notices: Vec<_> = [start, asleep, self.render_browser_permission(&view.id, palette, cx)]
+            .into_iter()
+            .flatten()
+            .collect();
         if notices.is_empty() {
             view.dock.tray_layout.clear_notices();
         }
