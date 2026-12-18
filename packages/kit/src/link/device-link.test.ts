@@ -146,6 +146,25 @@ describe("openDeviceLink", () => {
     }
   });
 
+  it("accepts a device the runner vouches for as on the same machine, with that device's own key", async () => {
+    const cliKey = ed25519.keygen();
+    const asked: string[] = [];
+    const sameMachine = async (deviceId: string) => {
+      asked.push(deviceId);
+      return deviceId === "cli-1" ? cliKey.publicKey : undefined;
+    };
+    const computerPeer = { runnerDeviceId: "runner-1", signingKey: computerKey.publicKey, sameMachine };
+    const link = await open(computer({ device: "cli-1", key: cliKey.secretKey }), { computer: computerPeer });
+    expect(link.open).toBe(true);
+    link.close();
+    // A device not vouched for, and a vouched device that signs with another key, are refused.
+    await expect(open(computer({ device: "cli-2", key: cliKey.secretKey }), { computer: computerPeer })).rejects.toMatchObject({ kind: "auth" });
+    await expect(open(computer({ device: "cli-1" }), { computer: computerPeer })).rejects.toMatchObject({ kind: "auth" });
+    // The runner itself needs no vouch.
+    (await open(computer(), { computer: computerPeer })).close();
+    expect(asked).toEqual(["cli-1", "cli-2", "cli-1"]);
+  });
+
   it("accepts nothing but auth first", async () => {
     const peer = computer({ skipAuth: true });
     await expect(open(peer)).rejects.toMatchObject({ kind: "auth" });
