@@ -21,7 +21,7 @@
 # run in `release-build`, which also takes only main: its identity writes the build cache (below) and nothing else. In
 # a publishing run, the Linux and Windows builds also read its one secret: BRAND_ASSETS_KEY, the read-only deploy key
 # of the private nexus-xyz/nexus-brand, which holds Nexus's app icons (the tree carries them too, TRADEMARKS.md).
-# `release` holds that key too, for the `release` job. A rehearsal builds with the tree's icons.
+# `release` holds its own deploy key there, for the `release` job. A rehearsal builds with the tree's icons.
 #
 # What a release publishes, in this order:
 #   1. `<folder>/<version>/` on the downloads bucket: the packages, the hosts, each file's `.sig`, that version's own

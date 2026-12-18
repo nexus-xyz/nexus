@@ -198,8 +198,8 @@ Set it up once, in this order, before you merge a workflow that names `release-b
 1. Create a private GCS bucket for the cache only, not the downloads bucket. Add a lifecycle rule that deletes objects
    30 days old.
 2. Create a service account, and give it `roles/storage.objectUser` on that bucket only.
-3. Let the workload identity pool impersonate it only from `repo:nexus-xyz/nexus:environment:release-build`. Make sure
-   that the provider's attribute condition admits that subject.
+3. Give it a workload identity pool of its own, not the publishers' pool, and let that pool impersonate it only from
+   `repo:nexus-xyz/nexus:environment:release-build`.
 4. Make sure that the publishers' accounts (`GCP_SERVICE_ACCOUNT`, `GCP_STABLE_SERVICE_ACCOUNT`) do not trust
    `release-build`.
 5. Create the GitHub environment `release-build`. Let it take only the branch `main`, with no reviewer.
@@ -207,7 +207,7 @@ Set it up once, in this order, before you merge a workflow that names `release-b
 
 | Name | Kind | What it is |
 | --- | --- | --- |
-| `BRAND_ASSETS_KEY` | secret | The same deploy key as in `release`. A publishing run's Linux and Windows builds read it. |
+| `BRAND_ASSETS_KEY` | secret | A read-only deploy key on nexus-xyz/nexus-brand, separate from the one in `release`. A publishing run's Linux and Windows builds read it. |
 | `BUILD_CACHE_BUCKET` | variable | The cache bucket's name. |
 | `GCP_BUILD_CACHE_SERVICE_ACCOUNT` | variable | The account from step 2. |
 | `GCP_WORKLOAD_IDENTITY_PROVIDER` | variable | The provider from step 3. |
