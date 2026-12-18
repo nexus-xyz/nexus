@@ -30,6 +30,12 @@ impl BasePick {
         self.picked.clone().filter(|_| self.project.as_deref() == Some(project))
     }
 
+    /// Whether `project`'s repository was read and has no commit yet: it lists no base, so a worktree has nothing to
+    /// start from and the project folder is the only workspace.
+    pub fn no_commits(&self, project: &str) -> bool {
+        self.project.as_deref() == Some(project) && matches!(&self.bases, Some(Ok(bases)) if bases.is_empty())
+    }
+
     /// Whether the branch search has the keys, as the test reads it.
     #[cfg(any(test, feature = "test-support"))]
     pub fn search_focused(&self, window: &Window, cx: &App) -> bool {
@@ -53,7 +59,21 @@ pub fn matches<'a>(bases: &'a [String], query: &str) -> Vec<&'a String> {
 
 #[cfg(test)]
 mod tests {
-    use super::matches;
+    use super::{BasePick, matches};
+
+    #[test]
+    fn only_a_read_empty_list_for_this_project_means_no_commits() {
+        let mut pick = BasePick::default();
+        assert!(!pick.no_commits("p"), "not read yet");
+        pick.project = Some("p".into());
+        pick.bases = Some(Ok(Vec::new()));
+        assert!(pick.no_commits("p"));
+        assert!(!pick.no_commits("other"), "another project's read");
+        pick.bases = Some(Err("could not read".into()));
+        assert!(!pick.no_commits("p"), "a failed read says nothing");
+        pick.bases = Some(Ok(vec!["main".into()]));
+        assert!(!pick.no_commits("p"));
+    }
 
     #[test]
     fn every_word_narrows_the_bases_in_order() {
