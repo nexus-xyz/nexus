@@ -19,6 +19,14 @@ use crate::code_run::{CodeEvent, CodeRunner};
 pub(crate) use nexus_desktop_sessions::runs::{Relay, Runs, Source};
 
 impl Workspace {
+    /// A command answered: the queued rows take presses again. While a Send now or take back is out, the row dims and
+    /// a second press does nothing (`Dock::acting`); a failure note passes over the composer (`ComposerFrame::pass_note`).
+    pub(super) fn queue_actions_answered(&mut self) {
+        if let View::Code(view) = &mut self.view {
+            view.dock.acting.clear();
+        }
+    }
+
     /// The commands for session or project `id`: its server's, else this computer's runner (None while the Nexus app
     /// holds this computer's sessions).
     pub(super) fn runs(&self, id: &str) -> Option<Runs> {
@@ -303,7 +311,8 @@ impl Workspace {
             return false;
         };
         // The transcript's list follows its own end (`FollowMode::Tail`) when the tail item is measured again.
-        let text = crate::stream::text(&view.id);
+        let store = crate::stream::DraftStore::from_machine(self.machine_source.machine_of(&view.id));
+        let text = crate::stream::text(&store, &view.id);
         // What the running sub-agents are still writing, drawn at the end of their open rows.
         let running: Vec<String> = view
             .agents
@@ -311,7 +320,7 @@ impl Workspace {
             .filter(|(_, at)| at.running)
             .map(|(call, _)| call.clone())
             .collect();
-        let drafts = crate::stream::agent_texts(&view.id, running.iter().map(String::as_str));
+        let drafts = crate::stream::agent_texts(&store, &view.id, running.iter().map(String::as_str));
         let agents = view.stream_agents(drafts);
         // A spoken turn hears the answer as the agent writes it (`session_voice.rs`).
         self.code_state
@@ -335,23 +344,61 @@ impl Workspace {
         self.sync_working();
     }
 
+    /// A message to `session` on a server or cloud machine: on a cloud machine, behind a message on its way, it stays
+    /// here, where it can still be rewritten, and goes once nothing is ahead of it (`outgoing.rs`). Files in pieces go
+    /// at once, as does any message to a server, which answers at once. Returns the message when it goes now.
+    pub(super) fn hold_behind(
+        &mut self,
+        session: &str,
+        text: String,
+        attachments: crate::attachments::Draft,
+        queued: bool,
+    ) -> Option<(String, crate::attachments::Draft)> {
+        if !self.cloud_delivering(session)
+            || attachments.sends_in_pieces()
+            || !self.cloud_ui.outgoing.holds_back(session)
+        {
+            return Some((text, attachments));
+        }
+        let message = crate::cloud::waiting::Message {
+            id: 0,
+            text,
+            attachments,
+            queued,
+            ..Default::default()
+        };
+        match self.cloud_ui.outgoing.hold_back(session, message) {
+            crate::cloud::waiting::Push::Queued => None,
+            // A full queue: this one goes now, behind the others on their way.
+            crate::cloud::waiting::Push::Full(message) | crate::cloud::waiting::Push::Late(message) => {
+                Some((message.text, message.attachments))
+            }
+        }
+    }
+
     /// Once nothing is on its way to `session`'s machine, the next message held here behind it goes, on the queue as it
-    /// showed (`cloud_outgoing.rs`).
+    /// showed (`outgoing.rs`).
     pub(super) fn flush_held_outgoing(&mut self, session: &str, cx: &mut Context<Self>) {
-        let Some(runs) = self.runs(session) else {
+        let Some((runs, route)) = self.routed(session) else {
             return;
         };
         let Some(message) = self.cloud_ui.outgoing.next_held(session) else {
             return;
         };
         let after = match &self.view {
-            View::Code(view) if view.id == session => super::cloud_outgoing::last_logged(view.loaded, &view.blocks),
+            View::Code(view) if view.id == session => crate::outgoing::last_logged(view.loaded, &view.blocks),
             _ => None,
         };
-        self.sending_to_cloud(session);
+        self.sending_to_cloud(session, cx);
+        // It keeps the id it was given while it waited here, so the answer that names it ends it (`outgoing.rs`).
+        let message_id = match message.send_id.as_str() {
+            "" => nexus_desktop_sessions::send_once::new_id(),
+            id => id.to_string(),
+        };
         let place = super::cloud_outgoing::Place::Queue;
-        self.cloud_ui.outgoing.sent(session, message.text.clone(), after, place);
-        runs.send(session.to_string(), message.text, message.attachments, message.queued);
+        let outgoing = &mut self.cloud_ui.outgoing;
+        outgoing.sent(session, message_id.clone(), message.text.clone(), after, place);
+        runs.send(&route, message_id, message.text, message.attachments, message.queued);
         cx.notify();
     }
 
@@ -365,13 +412,15 @@ impl Workspace {
         }
         for event in events {
             match event {
-                CodeEvent::Changed | CodeEvent::Streamed => {}
+                // A command answered: a queued row's Send now or take back is over (`queue_actions_answered`).
+                CodeEvent::Changed => self.queue_actions_answered(),
+                CodeEvent::Streamed => {}
                 // The machine took a message: the session's own state follows, and its queue row goes
-                // (`cloud_outgoing.rs`).
-                CodeEvent::Sent(id) => {
-                    self.cloud_ui.sent(&id);
-                    self.cloud_ui.outgoing.answered(&id);
-                    self.flush_held_outgoing(&id, cx);
+                // (`outgoing.rs`). The next message held here behind it goes.
+                CodeEvent::Sent { thread_id, message_id } => {
+                    self.cloud_ui.outgoing.answered(&thread_id, &message_id);
+                    self.cloud_event(crate::session_model::Event::Taken(thread_id.clone()), cx);
+                    self.flush_held_outgoing(&thread_id, cx);
                 }
                 CodeEvent::TurnEnded(id) => self.update_followed_share(&id, cx),
                 CodeEvent::AppAction(notice) => self.show_app_action(notice, cx),
@@ -389,7 +438,7 @@ impl Workspace {
                     }
                     if let Some(started) = self.cloud_ui.starts.take(&draft) {
                         self.place_project_start(&started.start);
-                        self.started_in_cloud(&id);
+                        self.started_in_cloud(&id, cx);
                         if let Some(home) = started.home.clone() {
                             self.groups.groups.file(&id, Some(home));
                             self.save_groups();
@@ -448,16 +497,21 @@ impl Workspace {
                 }
                 CodeEvent::Unsent {
                     thread_id,
+                    message_id,
                     text,
                     attachments,
                     error,
                 } => {
-                    // A cloud machine's refusal stays in the transcript (`cloud_outgoing.rs`).
-                    let cloud = self.cloud_ui.outgoing.waiting(&thread_id).next().is_some();
-                    self.cloud_ui.outgoing.answered(&thread_id);
+                    // A refusal of a message in the outbox stays in the transcript (`cloud_outgoing.rs`).
+                    let outbox = message_id
+                        .as_deref()
+                        .is_some_and(|id| self.cloud_ui.outgoing.on_its_way(&thread_id, id));
+                    if let Some(message_id) = &message_id {
+                        self.cloud_ui.outgoing.answered(&thread_id, message_id);
+                    }
                     self.code_state.voice.unsent(&thread_id, cx);
-                    self.cloud_ui.unsent(&thread_id);
-                    if cloud {
+                    self.cloud_event(crate::session_model::Event::Refused(thread_id.clone()), cx);
+                    if outbox {
                         self.cloud_unsent(&thread_id, text, attachments, error, window, cx);
                     } else {
                         self.unsent(&thread_id, text, attachments, error, window, cx);
@@ -525,12 +579,10 @@ impl Workspace {
                     }
                 }
                 // Another command's failure (approve, stop, rename, the agents' list): a note. A start goes on.
-                // Its note passes: it answers one action, not what the person writes.
+                // Its note passes: it answers one action, not what the person writes. A queued row's Send now or
+                // take back that failed can be pressed again (`queue_actions_answered`).
                 CodeEvent::Failed(error) => {
-                    // A queued chip's Send now or take back that failed can be pressed again.
-                    if let View::Code(view) = &mut self.view {
-                        view.dock.acting.clear();
-                    }
+                    self.queue_actions_answered();
                     self.composer.pass_note(error, cx);
                 }
             }

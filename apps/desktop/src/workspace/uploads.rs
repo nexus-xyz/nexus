@@ -225,7 +225,7 @@ impl Workspace {
             self.unsent(thread_id, text, attachments, error, window, cx);
             return;
         }
-        let refused = super::cloud_outgoing::Refused {
+        let refused = crate::outgoing::Refused {
             text,
             attachments: kept(attachments),
             error: in_words(error),
@@ -234,24 +234,29 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Try again on refused message `ix` of the open session: it goes as a new send, where a new send would show.
+    /// Try again on refused message `ix` of the open session: it goes as a new send, with a new id, where a new send
+    /// would show. Behind a message on its way, it waits here as a new send would (`outgoing.rs`).
     pub(super) fn retry_refused(&mut self, ix: usize, cx: &mut Context<Self>) {
         let View::Code(view) = &self.view else {
             return;
         };
-        let id = view.id.clone();
-        let after = super::cloud_outgoing::last_logged(view.loaded, &view.blocks);
-        let Some(runs) = self.runs(&id) else {
+        let after = crate::outgoing::last_logged(view.loaded, &view.blocks);
+        let Some((runs, route)) = self.routed(&view.id) else {
             return;
         };
+        let id = route.thread().to_string();
         let Some(message) = self.cloud_ui.outgoing.take_refused(&id, ix) else {
             return;
         };
-        self.sending_to_cloud(&id);
+        self.sending_to_cloud(&id, cx);
         let queued = self.code_running();
-        let place = self.cloud_ui.outgoing.place_for(&id, queued);
-        self.cloud_ui.outgoing.sent(&id, message.text.clone(), after, place);
-        runs.send(id, message.text, message.attachments, queued);
+        if let Some((text, attachments)) = self.hold_behind(&id, message.text, message.attachments, queued) {
+            let message_id = nexus_desktop_sessions::send_once::new_id();
+            let place = self.cloud_ui.outgoing.place_for(&id, queued);
+            let outgoing = &mut self.cloud_ui.outgoing;
+            outgoing.sent(&id, message_id.clone(), text.clone(), after, place);
+            runs.send(&route, message_id, text, attachments, queued);
+        }
         cx.notify();
     }
 
