@@ -15,6 +15,7 @@ use crate::i18n::tr;
 use crate::pages::ui;
 use crate::palette::Palette;
 use crate::services::held_sessions::{self, Feed, Kind, Shown};
+use crate::workspace::glass::FloatingGround;
 
 /// The notice's text in the interface's language, with the date in this computer's time zone.
 pub(super) fn text(shown: &Shown) -> String {
@@ -70,7 +71,7 @@ impl NoticeHost {
     }
 
     /// The notice, at the foot of the window: its text, its choices or its link, and Dismiss.
-    pub(super) fn held_card(&self, width: f32, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn held_card(&self, width: f32, palette: Palette, _cx: &mut Context<Self>) -> Option<AnyElement> {
         let (shown, key) = self.held_on_screen()?;
         let busy = self.held.choosing;
         let choice = |id: &'static str, label: SharedString, end_to_end: bool, primary: bool| {
