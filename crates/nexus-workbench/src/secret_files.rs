@@ -40,6 +40,9 @@ pub fn provided(reply: &Value, name: &str, issued: &Issued) -> Value {
                 "grant_id": issued.id,
                 "path": issued.path.to_string_lossy(),
                 "expires_in_seconds": SECRET_TTL.as_secs(),
+                "usage": "Read the file only inside a shell command or pass its path to a tool's file option. \
+                    Never print or echo the secret. Keep it out of repository files. \
+                    If release_secret is available, call it with grant_id when finished.",
             },
             "isError": false,
         },
