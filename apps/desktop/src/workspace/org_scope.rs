@@ -65,7 +65,7 @@ pub(super) struct OrgScope {
     had_account: bool,
     /// `GET /v1/spend` as last read, for the composer's pay notice (`pay_notice.rs`).
     spend: Option<serde_json::Value>,
-    /// `GET /v1/people/me/budget` as last read: an owner's or admin's own month, for the sidebar's budget card.
+    /// `GET /v1/people/me/budget` as last read: an owner's or admin's own month, for the composer's usage popover.
     own_budget: Option<serde_json::Value>,
 }
 
@@ -259,6 +259,7 @@ impl Workspace {
                 this.team_presence_changed(cx);
                 this.read_chat_skills(cx);
                 this.sync_bots(cx);
+                this.sync_held_notice(cx);
                 cx.notify();
             }),
             cx.subscribe(scope, |this, _, event, cx| match event {
@@ -274,6 +275,18 @@ impl Workspace {
                 OrgScopeEvent::Changed { .. } => {}
             }),
         ]
+    }
+
+    /// The held-session notice follows the account: its organization, and whether the person answers the notice
+    /// (`notice_host/held.rs`). None while signed out.
+    pub(super) fn sync_held_notice(&mut self, cx: &mut Context<Self>) {
+        let scope = self.org_scope.account(cx).map(|account| {
+            (
+                account.org.clone(),
+                crate::services::held_sessions::answers(&account.role),
+            )
+        });
+        self.notices.update(cx, |notices, cx| notices.set_held_scope(scope, cx));
     }
 
     /// The bots model follows the account: it enters the organization when bots show for this sign-in
@@ -353,6 +366,7 @@ impl Workspace {
                     .map(|project| crate::pages::bot_new::ProjectChoice {
                         id: project.id.clone(),
                         name: project.name.clone(),
+                        repos: project.repos.iter().map(|repo| repo.full_name.clone()).collect(),
                     })
                     .collect()
             })
@@ -384,7 +398,12 @@ impl Workspace {
     /// The New bot dialog over the window, while it is open.
     pub(super) fn render_new_bot(&self) -> Option<AnyElement> {
         let open = self.overlay.new_bot()?;
-        Some(deferred(open.entity.clone()).with_priority(3).into_any_element())
+        // The form's menus draw on this layer too, after the dialog (`bot_new::select::drop_layer`).
+        Some(
+            deferred(open.entity.clone())
+                .with_priority(crate::pages::bot_new::DIALOG_PRIORITY)
+                .into_any_element(),
+        )
     }
 
     /// While New bot is open it takes every key, so no window shortcut fires under it, and Escape goes to the form:

@@ -151,7 +151,16 @@ async fn a_reaped_run_drains_its_result_without_opening_the_queued_turn() {
         state.spawned = true;
         assert!(!state.has_open_turn());
     }
-    workbench.begin_turn("t", &live, false, None, true).expect("start turn");
+    workbench
+        .begin_turn(
+            "t",
+            &live,
+            false,
+            None,
+            true,
+            crate::steered_notices::TurnCause::Ordinary,
+        )
+        .expect("start turn");
     assert!(live.state().has_open_turn());
     workbench.queue("t", "queued message").await.expect("queue message");
     let seq = live
@@ -165,7 +174,14 @@ async fn a_reaped_run_drains_its_result_without_opening_the_queued_turn() {
     live.mark_reaped();
     assert!(
         !workbench
-            .begin_turn("t", &live, true, Some((user_input("late"), seq)), true)
+            .begin_turn(
+                "t",
+                &live,
+                true,
+                Some((user_input("late"), seq)),
+                true,
+                crate::steered_notices::TurnCause::Ordinary
+            )
             .expect("check admission")
     );
     assert!(workbench.steer_notice("t", "late notice").is_err());
@@ -194,7 +210,7 @@ async fn a_reaped_run_drains_its_result_without_opening_the_queued_turn() {
                 ..
             } => Some("completed".to_string()),
             WbEvent::TurnEnd { status, .. } => Some(format!("{status:?}")),
-            WbEvent::Notice { text } | WbEvent::Error { text, .. } => Some(text),
+            WbEvent::Notice { text, .. } | WbEvent::Error { text, .. } => Some(text),
             _ => None,
         })
         .collect();
@@ -218,7 +234,14 @@ async fn stopping_before_the_launch_opens_a_turn_keeps_the_prompt_unread() {
     workbench.stop_live(&live, StopReason::Stop, None);
     assert!(
         workbench
-            .begin_turn("t", &live, false, Some((user_input("first"), 1)), true)
+            .begin_turn(
+                "t",
+                &live,
+                false,
+                Some((user_input("first"), 1)),
+                true,
+                crate::steered_notices::TurnCause::Ordinary
+            )
             .expect("record the launch turn")
     );
     workbench.finish("t", &live, (0, None), Instant::now()).await;
@@ -229,7 +252,7 @@ async fn stopping_before_the_launch_opens_a_turn_keeps_the_prompt_unread() {
             [
                 crate::event::StoredEvent { event: WbEvent::TurnStart { turn_id: start }, .. },
                 crate::event::StoredEvent { event: WbEvent::TurnEnd { turn_id: end, status: TurnStatus::Interrupted, .. }, .. },
-                crate::event::StoredEvent { event: WbEvent::Notice { text }, .. }
+                crate::event::StoredEvent { event: WbEvent::Notice { text, .. }, .. }
             ] if start == end && text == "The agent stopped before it read your last message. Send it again to continue."
         ),
         "{events:#?}"
@@ -253,7 +276,7 @@ async fn a_linked_message_waits_for_a_retiring_run_and_attempts_a_fresh_launch()
     let retiring = workbench.clone();
     let finished = tokio::spawn(async move { retiring.finish("t", &live, (0, None), Instant::now()).await });
     let started = workbench
-        .start(record, user_input("linked message"), 1, StartTurn::Linked, 0, None)
+        .start(record, user_input("linked message"), 1, StartTurn::LINKED, 0, None)
         .await
         .expect("wait for the reaped run");
     finished.await.expect("cleanup");
@@ -277,11 +300,18 @@ async fn a_retry_that_cannot_launch_reports_the_original_prompt_unread() {
         true,
         Some(say.clone()),
         1,
-        StartTurn::Person,
+        StartTurn::PERSON,
     );
     assert!(
         workbench
-            .begin_turn("t", &live, false, Some((say, 1)), true)
+            .begin_turn(
+                "t",
+                &live,
+                false,
+                Some((say, 1)),
+                true,
+                crate::steered_notices::TurnCause::Ordinary
+            )
             .expect("begin resume")
     );
     {
@@ -302,7 +332,7 @@ async fn a_retry_that_cannot_launch_reports_the_original_prompt_unread() {
     let events = workbench.events("t", 0).expect("events");
     assert!(events.iter().any(|event| matches!(
         &event.event,
-        WbEvent::Notice { text } if text == "The agent could not start, so it did not read your last message. Send it again to continue."
+        WbEvent::Notice { text, .. } if text == "The agent could not start, so it did not read your last message. Send it again to continue."
     )), "{events:#?}");
 }
 
@@ -387,7 +417,7 @@ async fn quitting_counts_only_the_persons_steer_on_a_waiting_linked_turn() {
         .expect("events")
         .into_iter()
         .filter_map(|stored| match stored.event {
-            WbEvent::Notice { text } => Some(text),
+            WbEvent::Notice { text, .. } => Some(text),
             _ => None,
         })
         .collect();
@@ -407,6 +437,7 @@ async fn an_approval_on_a_reaped_run_is_done_and_stays_pending_for_cleanup() {
             input: json!({}),
             owner: None,
             tool_use_id: None,
+            at: 0,
         },
     );
     live.mark_reaped();

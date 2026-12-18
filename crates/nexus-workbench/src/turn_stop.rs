@@ -1,7 +1,7 @@
 //! Lead turn interruption ordered with turn start and completion.
 
 use crate::draft_boundary::ReplyStop;
-use crate::event::WbEvent;
+use crate::event::NoticeKind;
 use crate::{DeferredInterrupt, InterruptSource, Live, LiveState, Result, StopReason, TurnPhase, Workbench, linked};
 
 impl Workbench {
@@ -42,9 +42,7 @@ impl Workbench {
             && let Err(error) = self.append_from(
                 thread_id,
                 &live,
-                WbEvent::Notice {
-                    text: linked::spend::STOP_NOTICE.into(),
-                },
+                NoticeKind::SpendStop.notice(linked::spend::STOP_NOTICE),
             )
         {
             eprintln!("nexus-workbench: {thread_id}: {error}");

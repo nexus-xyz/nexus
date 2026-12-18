@@ -349,7 +349,7 @@ fn one_group_s_cloud_sessions_load_or_fail_alone(cx: &mut TestAppContext) {
     // Web App's one cloud session has no name yet and connects: one grey row; Payments API draws as it is.
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.projects = vec![folder("l-pay", Some("https://github.com/acme/payments"), false)];
-        workspace.cloud_machines = vec![unnamed(Status::Connecting { attempt: 1 })];
+        workspace.set_cloud_machines(vec![unnamed(Status::Connecting { attempt: 1 })]);
         cx.notify();
     });
     assert!(drawn(cx, "cloud-skeleton"));
@@ -358,7 +358,7 @@ fn one_group_s_cloud_sessions_load_or_fail_alone(cx: &mut TestAppContext) {
     // A second one with a name has its row, and no grey row stands beside it.
     workspace.update_in(cx, |workspace, _, cx| {
         let named = machine("m2", "acme/web", Status::Connecting { attempt: 1 });
-        workspace.cloud_machines.push(named);
+        workspace.edit_cloud_machines(|machines| machines.push(named));
         cx.notify();
     });
     assert!(drawn(cx, "code-s-m2-title"));
@@ -366,10 +366,10 @@ fn one_group_s_cloud_sessions_load_or_fail_alone(cx: &mut TestAppContext) {
     assert!(!drawn(cx, "cloud-skeleton"));
     // Its link tries again on its own: still loading, not lost.
     workspace.update_in(cx, |workspace, _, cx| {
-        workspace.cloud_machines = vec![unnamed(Status::Unreachable {
+        workspace.set_cloud_machines(vec![unnamed(Status::Unreachable {
             error: "refused".into(),
             retry_in_secs: 30,
-        })];
+        })]);
         cx.notify();
     });
     assert!(drawn(cx, "cloud-skeleton"));
@@ -380,7 +380,7 @@ fn one_group_s_cloud_sessions_load_or_fail_alone(cx: &mut TestAppContext) {
         retry_in_secs: 0,
     };
     workspace.update_in(cx, |workspace, _, cx| {
-        workspace.cloud_machines = vec![unnamed(lost()), machine("m2", "acme/web", lost())];
+        workspace.set_cloud_machines(vec![unnamed(lost()), machine("m2", "acme/web", lost())]);
         cx.notify();
     });
     assert!(!drawn(cx, "cloud-skeleton"));
@@ -409,7 +409,7 @@ fn a_synced_machine_s_session_files_by_gateway_s_repository(cx: &mut TestAppCont
     };
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.code_state.gateway_tree.answered(Some(vec![row]));
-        workspace.cloud_machines = vec![synced];
+        workspace.set_cloud_machines(vec![synced]);
         cx.notify();
     });
     assert!(drawn(cx, "code-s-m1-title"));
@@ -579,6 +579,42 @@ fn a_clone_that_only_shares_a_repository_is_not_the_project_s_copy(cx: &mut Test
         assert!(view.own_copy(&workspace.projects[1], "web"));
         assert_eq!(view.owner(&workspace.projects[1]).as_deref(), Some("web"));
     });
+}
+
+#[gpui_kit::test]
+fn esc_minimizes_the_set_up_to_a_chip_on_the_project_s_row(cx: &mut TestAppContext) {
+    use crate::workspace::project_clone_here::CloneHere;
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("chip", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("chip", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.groups.groups.set_runs_here("web", true);
+        let lead = workspace.gateway_view(cx).unwrap().leads().remove(0);
+        workspace.open_new_in_gateway(&lead, None, window, cx);
+        let here = workspace.groups.clone_here.as_ref().expect("the set-up dialog");
+        assert!(here.from_new_session, "a session waits on it");
+        // Esc while it clones minimizes it; the clones go on.
+        assert!(CloneHere::escape(workspace, cx));
+        let dialog = workspace.groups.clone_here.as_ref().unwrap().dialog.read(cx);
+        assert!(dialog.minimized.is_some());
+        assert!(dialog.clones.is_some());
+    });
+    cx.executor().advance_clock(crate::motion::UI_EXIT);
+    cx.run_until_parked();
+    // Tests have no git, so the clone fails: the chip says so, and the dialog is out of the window.
+    assert!(drawn(cx, "clone-here-chip-failed"));
+    assert!(!drawn(cx, "clone-here"));
+    // Esc no longer reaches it.
+    workspace.update_in(cx, |workspace, _, cx| assert!(!CloneHere::escape(workspace, cx)));
+    // A click on the chip brings it back, on the failure.
+    workspace.update_in(cx, |workspace, window, cx| {
+        CloneHere::chip_clicked(workspace, window, cx)
+    });
+    cx.run_until_parked();
+    assert!(drawn(cx, "clone-here"));
+    assert!(!drawn(cx, "clone-here-chip-failed"));
 }
 
 #[gpui_kit::test]
