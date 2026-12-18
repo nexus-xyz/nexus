@@ -130,8 +130,8 @@ impl Loops {
 pub enum CodeEvent {
     /// A session, its events or the projects changed: read the store again.
     Changed,
-    /// Session `0`, on another machine, took the message sent to it.
-    Sent(String),
+    /// Session `thread_id`, on another machine, took message `message_id` (`Runs::send`).
+    Sent { thread_id: String, message_id: String },
     /// The session that draft view `draft` (`draft-N`) asked for was made: that view, if open, takes `id`.
     Created { draft: String, id: String },
     /// A project was added (its id); the new-session form selects it.
@@ -160,9 +160,11 @@ pub enum CodeEvent {
     Failed(String),
     /// The session that draft view `draft` asked for could not be made, for a person.
     StartFailed { draft: String, error: String },
-    /// A message did not reach session `thread_id`: its text and files go back to the composer, with `error`.
+    /// A message did not reach session `thread_id`: its text and files go back to the composer, with `error`. A
+    /// message to another machine names its id; one to this computer has none, as it never waits in the outbox.
     Unsent {
         thread_id: String,
+        message_id: Option<String>,
         text: String,
         attachments: crate::attachments::Draft,
         error: String,
@@ -1577,6 +1579,7 @@ impl CodeRunner {
                 Ok(()) => CodeEvent::Changed,
                 Err(error) => CodeEvent::Unsent {
                     thread_id,
+                    message_id: None,
                     text,
                     attachments,
                     error,
@@ -2544,6 +2547,10 @@ impl Host for GpuiHost {
     /// Gateway with the app's active sign-in, for the bot tools: none while signed out.
     fn bots_gateway(&self) -> Option<nexus_client::Client> {
         self.client()
+    }
+    /// The person's input and the screen's lock, as the OS says: a push to their phones waits while they are here.
+    fn person_active(&self) -> Option<bool> {
+        crate::services::phone_presence::person_active()
     }
     /// Gateway's session routes with the app's active sign-in, read at each call: none while signed out, or while the
     /// source is for another Gateway.
