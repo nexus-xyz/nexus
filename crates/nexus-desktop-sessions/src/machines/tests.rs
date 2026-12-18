@@ -40,6 +40,10 @@ pub struct Host {
     /// The host's schedules, as `wb_schedules` lists them; `wb_schedule_save` and `wb_schedule_delete` change them.
     pub schedules: Vec<Value>,
     events: Vec<Value>,
+    /// Full drafts sent again when the service reads a latest page.
+    pub reply_drafts: HashMap<String, Value>,
+    pub reply_refreshes: Vec<String>,
+    pub recovery_holds: Vec<nexus_workbench::awake::Hold>,
     /// The newest connection's push channel: pushes go here, as to the machine the app talks to now.
     client: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
     /// The channels of the connections before it, kept open. A connection ends when its channel drops, and one fake
@@ -118,7 +122,7 @@ impl Fake {
 }
 
 /// A session on the fake host, as `wb_overview` lists it.
-fn thread(id: &str, status: &str) -> Value {
+pub(crate) fn thread(id: &str, status: &str) -> Value {
     json!({
         "id": id, "projectId": "p1", "title": "Fix the build", "agent": "claude", "model": null,
         "permissionMode": "default", "via": "nexus", "status": status, "costUsd": 0.0, "nexusSessions": [],
@@ -147,7 +151,8 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
         return Err("poisoned".into());
     };
     match call {
-        "host_status" => Ok(json!({ "sessions": [] })),
+        "host_status" => Ok(json!({ "sessions": [], "holds": host.recovery_holds })),
+        "wb_threads" => Ok(json!(host.threads)),
         "wb_overview" => Ok(json!({
             "projects": [{ "id": "p1", "name": "api", "path": "/srv/api", "branch": "main", "addedAt": 1 }],
             "threads": host.threads, "agents": [], "persistent": true, "agentSubscriptions": false,
@@ -166,6 +171,15 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
         }
         // The page before `beforeSeq` (the latest without it), `limit` events long, as nexus-workbench's `page.rs`.
         "wb_thread_page" => {
+            if let Some(thread) = args["threadId"].as_str()
+                && args["beforeSeq"].is_null()
+                && let Some(draft) = host.reply_drafts.get(thread)
+            {
+                if let Some(client) = &host.client {
+                    let _ = client.send(json!({ "event": "wb:delta", "payload": draft }));
+                }
+                host.reply_refreshes.push(thread.into());
+            }
             let before = args["beforeSeq"].as_i64().unwrap_or(i64::MAX);
             let limit = args["limit"].as_u64().map_or(usize::MAX, |limit| limit as usize);
             let below: Vec<Value> = host
@@ -419,7 +433,7 @@ pub async fn serve(fake: Arc<Fake>, stream: tokio::io::DuplexStream) {
     }
 }
 
-struct FakeLink(Arc<Fake>);
+pub(crate) struct FakeLink(pub(crate) Arc<Fake>);
 
 impl Link for FakeLink {
     fn open(&self) -> BoxFuture<'_, Result<Opened, String>> {
