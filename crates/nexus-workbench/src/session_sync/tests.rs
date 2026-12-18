@@ -570,7 +570,7 @@ impl Fixture {
     fn with_memory(memory: bool) -> Self {
         Self::build(memory, false)
     }
-    /// With the legacy mailbox loops on, for the tests of the control stream.
+    /// With the legacy mailbox loops on, for the tests of the mailbox's command pass.
     fn mailbox() -> Self {
         Self::build(false, true)
     }
@@ -1269,10 +1269,11 @@ async fn deletion_retries_durably_without_resurrecting_the_outbox() {
     assert!(!server.logs.contains_key(&sync_id));
     assert_eq!(server.attempts.len(), 1);
 }
-/// A local session announced live starts a local-children pass at once, well before its poll.
+/// A local session announced live starts a local-children pass at once, well before its poll, with the legacy mailbox
+/// off: the live stream is not mailbox.
 #[tokio::test(start_paused = true)]
 async fn a_live_session_event_reads_the_local_children_queue_before_its_poll() {
-    let f = Fixture::mailbox();
+    let f = Fixture::new();
     f.backend.controls.store(true, Ordering::SeqCst);
     f.wb.set_code_control(true).expect("phone control on");
     let wb = f.wb.clone();
