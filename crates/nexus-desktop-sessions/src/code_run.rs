@@ -58,6 +58,11 @@ use nexus_workbench::{
 };
 use serde_json::{Map, Value, json};
 
+mod acp_proposals;
+pub use acp_proposals::{
+    AcpProposalReview, AcpProposalSave, AcpProposalSaveError, AcpProposalSavePreview, AcpProposalSurface,
+};
+
 use crate::app_socket::AppSocket;
 use crate::outside::OutsideAccess;
 use crate::owner::Refused;
@@ -130,8 +135,11 @@ impl Loops {
 pub enum CodeEvent {
     /// A session, its events or the projects changed: read the store again.
     Changed,
-    /// Session `thread_id`, on another machine, took message `message_id` (`Runs::send`).
+    /// Session `thread_id`, here or on another machine, took message `message_id` (`Runs::send`). The UI also reads
+    /// the store again.
     Sent { thread_id: String, message_id: String },
+    /// A message to the session waits on this step before the workbench logs it. Nothing is stored.
+    SendStep(nexus_workbench::send_step::SendStep),
     /// The session that draft view `draft` (`draft-N`) asked for was made: that view, if open, takes `id`.
     Created { draft: String, id: String },
     /// A project was added (its id); the new-session form selects it.
@@ -161,7 +169,7 @@ pub enum CodeEvent {
     /// The session that draft view `draft` asked for could not be made, for a person.
     StartFailed { draft: String, error: String },
     /// A message did not reach session `thread_id`: its text and files go back to the composer, with `error`. A
-    /// message to another machine names its id; one to this computer has none, as it never waits in the outbox.
+    /// message from the outbox names its id (`Runs::send`); one with none never waited there.
     Unsent {
         thread_id: String,
         message_id: Option<String>,
@@ -512,6 +520,7 @@ pub struct CodeRunner {
 
 impl Drop for CodeRunner {
     fn drop(&mut self) {
+        self.clear_acp_proposal_account();
         if let Some(upkeep) = &self.upkeep {
             upkeep.abort();
         }
@@ -762,6 +771,8 @@ impl CodeRunner {
         // On disk, or in memory when the organization keeps nothing here.
         // The one writing open in this build: the runner owns the store.
         let store = nexus_workbench::app_store::open(&data, loops.local_cache)?;
+        let mcp_setup = mcp_setup::Slot::default();
+        let acp_proposals = acp_proposals::Adapter::enabled(&data, store.persistent(), mcp_setup.clone());
         let kept = crate::local_store::keep(&data, &store)?;
         let runtime = runtime();
         let (events, receiver) = unbounded();
@@ -782,8 +793,9 @@ impl CodeRunner {
             titles: Mutex::default(),
             agents: crate::notify::AgentNames::default(),
             app: OnceLock::new(),
-            mcp_setup: Default::default(),
+            mcp_setup,
             sync: Arc::default(),
+            acp_proposals,
         });
         host.start_draft_admission(&runtime);
         let home = home();
@@ -985,6 +997,7 @@ impl CodeRunner {
             app: OnceLock::new(),
             mcp_setup: Default::default(),
             sync: Arc::default(),
+            acp_proposals: None,
         });
         host.start_draft_admission(&runtime);
         let mut local = local(&host)?;
@@ -1154,6 +1167,7 @@ impl CodeRunner {
     /// The person signed out: the service stops with its agents, which ran on the sign-in that is gone. The next
     /// sign-in starts it again.
     pub fn signed_out(&self) {
+        self.clear_acp_proposal_account();
         self.host.mcp_setup.clear();
         if self.host.local_providers_opt_in.enabled() {
             if self.host.launch_client().1 {
@@ -1244,11 +1258,13 @@ impl CodeRunner {
 
     /// Settings' Gateway switch: agents use the new Gateway's active sign-in from now on.
     pub fn set_gateway(&self, gateway: &str, client: crate::backend::SessionClient) {
-        *self
+        let mut sign_in = self
             .host
             .sign_in
             .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = SignIn {
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.clear_acp_proposal_account();
+        *sign_in = SignIn {
             gateway: gateway.to_string(),
             client,
         };
@@ -1562,8 +1578,17 @@ impl CodeRunner {
     /// Send a message with its attachments, as the Nexus app's `wb_send`: it starts the agent if it is not running.
     /// While a turn runs, it joins that turn at the agent's next step, or with `queued` waits for the turn to end.
     /// Files over one piece go up in pieces first (`attachments::sendable_files`). Messages to one session leave in
-    /// the order they were sent (`outbox`); one that fails comes back as [`CodeEvent::Unsent`].
-    pub fn send(&self, thread_id: String, text: String, attachments: crate::attachments::Draft, queued: bool) {
+    /// the order they were sent (`outbox`); one that went says so with [`CodeEvent::Sent`], as a server's does, and one
+    /// that fails comes back as [`CodeEvent::Unsent`]. Both name `message_id`, the message's id in the outbox
+    /// (`outgoing.rs`).
+    pub fn send(
+        &self,
+        thread_id: String,
+        message_id: String,
+        text: String,
+        attachments: crate::attachments::Draft,
+        queued: bool,
+    ) {
         let authority = self.host.mcp_setup.authority();
         let mut place = crate::outbox::join(&thread_id);
         let (api, events) = (self.api.clone(), self.host.events());
@@ -1576,10 +1601,11 @@ impl CodeRunner {
                 nexus_workbench::app_actions::mcp::with_desktop_input(authority, send).await
             };
             let event = match sent.await {
-                Ok(()) => CodeEvent::Changed,
+                // The window's message on its way ends here, even one the log never shows (a native command).
+                Ok(()) => CodeEvent::Sent { thread_id, message_id },
                 Err(error) => CodeEvent::Unsent {
                     thread_id,
-                    message_id: None,
+                    message_id: Some(message_id),
                     text,
                     attachments,
                     error,
@@ -2280,6 +2306,7 @@ pub struct GpuiHost {
     /// The built-in server's socket: each run gets a credential for it at launch, which ends with the run.
     app: OnceLock<Arc<AppSocket>>,
     mcp_setup: mcp_setup::Slot,
+    acp_proposals: Option<Arc<acp_proposals::Adapter>>,
     /// Session sync's backend for the current sign-in.
     sync: Arc<session_sync::Slot>,
 }
@@ -2324,7 +2351,7 @@ impl GpuiHost {
                 crate::pr_watch::saw_links(thread);
             }
             Emit::Plan(report) => crate::plan_book::reported(report),
-            Emit::Delta(_) | Emit::Projects(_) | Emit::AppAction(_) => {}
+            Emit::Delta(_) | Emit::Projects(_) | Emit::AppAction(_) | Emit::SendStep(_) => {}
         }
     }
 }
@@ -2506,6 +2533,10 @@ fn with_saved_owner(
 }
 
 impl Host for GpuiHost {
+    fn acp_setup(&self) -> Option<Arc<dyn nexus_workbench::app_actions::acp_setup::Review>> {
+        self.acp_proposals.clone().map(|review| review as _)
+    }
+
     fn mcp_setup(&self) -> Option<Arc<dyn nexus_workbench::app_actions::mcp::Store>> {
         self.mcp_setup
             .current()
@@ -3091,6 +3122,11 @@ impl GpuiHost {
                 let _ = self.events().unbounded_send(CodeEvent::AppAction(notice));
                 return;
             }
+            // Nothing is stored: only the now line of the session's view changes.
+            Emit::SendStep(step) => {
+                let _ = self.events().unbounded_send(CodeEvent::SendStep(step));
+                return;
+            }
             Emit::Delta(_) | Emit::Event(_) | Emit::Thread(_) | Emit::Projects(_) => {}
         }
         let _ = self.events().unbounded_send(CodeEvent::Changed);
@@ -3129,6 +3165,7 @@ fn fixture_host(client: crate::backend::SessionClient) -> GpuiHost {
         app: OnceLock::new(),
         mcp_setup: Default::default(),
         sync: Arc::default(),
+        acp_proposals: None,
     }
 }
 
@@ -3342,6 +3379,7 @@ impl nexus_remote::machine::Sink for ServiceSink {
             "wb:delta" => serde_json::from_value(push.payload.clone()).ok().map(Emit::Delta),
             "wb:plan" => serde_json::from_value(push.payload.clone()).ok().map(Emit::Plan),
             "wb:app_action" => serde_json::from_value(push.payload.clone()).ok().map(Emit::AppAction),
+            "wb:send_step" => serde_json::from_value(push.payload.clone()).ok().map(Emit::SendStep),
             _ => None,
         };
         match emit {
