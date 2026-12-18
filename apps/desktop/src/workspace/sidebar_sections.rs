@@ -483,7 +483,8 @@ impl Workspace {
     }
     /// The sections, top first, each with its rows. A search shows only the sections it found sessions in. The default
     /// section (`project_groups::DEFAULT_SECTION`) also lists `chats`, the chats in no project, and, as Recents did,
-    /// shows only when it has rows or a failed read of the chats to say.
+    /// shows only when it has rows or a failed read of the chats to say. Each comes with its key ([`section_key`]). With
+    /// `mixed`, the new design's one list, a section drags anywhere in it.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_sections(
         &self,
@@ -491,11 +492,12 @@ impl Workspace {
         filed: Vec<Filed<'_>>,
         chats: Vec<&crate::model::SessionSummary>,
         filtering: bool,
+        mixed: Option<std::rc::Rc<[String]>>,
         now_ms: i64,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> Vec<(String, AnyElement)> {
         let mut chats = Some(chats);
         let sessions = self.chat_sessions.state(cx);
         let chats_failed = sessions.error().is_some() && sessions.list().is_empty() && self.account_gateway().is_some();
@@ -514,7 +516,14 @@ impl Workspace {
                 } else {
                     filtering && empty
                 };
-                (!hide).then(|| self.render_section(sb, filed, chats, filtering, now_ms, palette, window, cx))
+                let key = section_key(&filed.section.id);
+                let mixed = mixed.clone();
+                (!hide).then(|| {
+                    (
+                        key,
+                        self.render_section(sb, filed, chats, filtering, mixed, now_ms, palette, window, cx),
+                    )
+                })
             })
             .collect()
     }
@@ -526,6 +535,7 @@ impl Workspace {
         filed: Filed<'_>,
         chats: Vec<&crate::model::SessionSummary>,
         filtering: bool,
+        mixed: Option<std::rc::Rc<[String]>>,
         now_ms: i64,
         palette: Palette,
         window: &mut Window,
@@ -731,13 +741,15 @@ impl Workspace {
             super::project_drag::ProjectSlot {
                 key: key.clone(),
                 pinned: false,
-                listed: self
-                    .groups
-                    .groups
-                    .sections()
-                    .iter()
-                    .map(|section| section_key(&section.id))
-                    .collect(),
+                mixed: mixed.is_some(),
+                listed: mixed.unwrap_or_else(|| {
+                    self.groups
+                        .groups
+                        .sections()
+                        .iter()
+                        .map(|section| section_key(&section.id))
+                        .collect()
+                }),
             }
         });
         let head = if let Some(slot) = &slot {

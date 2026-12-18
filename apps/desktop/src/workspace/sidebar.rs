@@ -173,6 +173,11 @@ impl Workspace {
                 self.save_groups();
                 cx.notify();
             }
+            SidebarEvent::ReorderMixed(order) => {
+                self.groups.groups.set_mixed_order(order.clone());
+                self.save_groups();
+                cx.notify();
+            }
             SidebarEvent::ClearProjectErrors => {
                 // Only a line that went redraws the window: a fold with no error stays the sidebar's own redraw.
                 if self.org_scope.projects_mode.update(cx, |mode, _| mode.clear_errors()) {
@@ -753,16 +758,24 @@ impl Workspace {
                 Vec::new(),
                 false,
                 false,
+                None,
                 now_ms,
                 palette,
                 window,
                 cx,
             ));
         }
-        let sections = self.render_sections(sb, filed, chats, filtering, now_ms, palette, window, cx);
-        let group = self.render_project_groups(sb, listed, filtering, nothing_found, now_ms, palette, window, cx);
+        // The new design lists the sections and projects as one, in the order the person gave (`project_groups::mixed`).
+        let mixed = (crate::paths::new_design() && !filtering).then(|| self.mixed_keys(listed.clone(), cx));
+        let mut sections =
+            self.render_sections(sb, filed, chats, filtering, mixed.clone(), now_ms, palette, window, cx);
+        let mixed = mixed.map(|keys| (keys, &mut sections));
+        let group =
+            self.render_project_groups(sb, listed, filtering, nothing_found, mixed, now_ms, palette, window, cx);
         // The sections sit over the projects (board S1).
-        v_flex().children(sections).child(group)
+        v_flex()
+            .children(sections.into_iter().map(|(_, section)| section))
+            .child(group)
     }
 
     /// The sidebar's lists wait for their first read: this computer's projects and sessions (`refresh_code_overview`),
@@ -773,7 +786,9 @@ impl Workspace {
         (self.code_scope.is_some() && !self.code_list.loaded) || self.org_scope.projects_mode.read(cx).loading()
     }
 
-    /// The projects' group under the sections: its head, then each project with the sessions `listed` left it.
+    /// The projects' group under the sections: its head, then each project with the sessions `listed` left it. With
+    /// `mixed`, the new design's one list (`mixed_keys`) and its drawn sections by key: the sections it lists among the
+    /// projects in that order leave the vector, and the ones left go over the group.
     #[allow(clippy::too_many_arguments)]
     fn render_project_groups(
         &self,
@@ -781,6 +796,7 @@ impl Workspace {
         listed: Vec<(&code::CodeProject, Vec<&code::CodeSession>)>,
         filtering: bool,
         nothing_found: bool,
+        mixed: Option<OneList<'_>>,
         now_ms: i64,
         palette: Palette,
         window: &mut Window,
@@ -862,53 +878,37 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, window, cx| this.clear_filter(window, cx))),
                 );
         }
-        // Gateway mode: each Gateway project is a group first, its folders and cloud sessions in it; the rest stays under
-        // "On this computer" (`gateway_groups.rs`). Local mode has no Gateway groups.
         let gateway_view = self.gateway_view(cx);
         let gateway_mode = gateway_view.is_some();
         let leads = gateway_view.as_ref().map(|gateway| gateway.leads()).unwrap_or_default();
-        let (gateway_entries, listed) = if let Some(gateway) = &gateway_view {
-            let (groups, rest) = gateway.groups(&leads, listed);
-            let entries: Vec<_> = groups
-                .into_iter()
-                .filter(|group| !filtering || !group.sessions.is_empty())
-                .map(super::project_list::Entry::Code)
-                .collect();
-            let entries = if filtering {
-                entries
-            } else {
-                super::project_list::arrange(entries, &gateway.project_order())
-            };
-            (entries, rest)
-        } else {
-            (Vec::new(), listed)
-        };
-        // One repository is one project, wherever its copies run (`repo_groups.rs`). The person's own projects join
-        // them in one list: pinned Code projects first, then each by when it was added (`project_list.rs`).
-        let plain: &[crate::project_groups::PlainProject] = if filtering { &[] } else { &self.groups.groups.projects };
-        let merged = super::project_list::merge(super::repo_groups::group(listed), plain);
-        // The order the person dragged them in; a search lists them as found, and moves none (`project_drag.rs`).
-        let merged = if filtering {
-            merged
-        } else {
-            super::project_list::arrange(merged, self.groups.groups.project_order())
-        };
+        let (gateway_entries, merged) = self.project_entries(gateway_view.as_ref(), &leads, listed, filtering);
         // Every build drags projects. A search turns dragging off: its partial list can't give a whole order.
-        // Gateway projects move among themselves, and this computer's among theirs.
+        // Gateway projects move among themselves, and this computer's among theirs. The new design's one list moves
+        // each anywhere among the sections and projects (`project_groups::mixed`).
         let draggable = !filtering;
-        let gateway_keys: Option<std::rc::Rc<[String]>> =
-            draggable.then(|| gateway_entries.iter().map(|entry| entry.key()).collect());
-        let keys: Option<std::rc::Rc<[String]>> = draggable.then(|| merged.iter().map(|entry| entry.key()).collect());
+        let one_list = mixed.as_ref().map(|(keys, _)| keys.clone());
+        let gateway_keys: Option<std::rc::Rc<[String]>> = draggable.then(|| {
+            one_list
+                .clone()
+                .unwrap_or_else(|| gateway_entries.iter().map(|entry| entry.key()).collect())
+        });
+        let keys: Option<std::rc::Rc<[String]>> = draggable.then(|| {
+            one_list
+                .clone()
+                .unwrap_or_else(|| merged.iter().map(|entry| entry.key()).collect())
+        });
         let local_head = (gateway_mode && !merged.is_empty()).then_some(gateway_entries.len());
         let entries = gateway_entries
             .into_iter()
             .map(|entry| (entry, gateway_keys.clone()))
             .chain(merged.into_iter().map(|entry| (entry, keys.clone())));
-        let projects = entries.map(|(entry, keys)| {
+        let mut draw = |entry: super::project_list::Entry<'_, &code::CodeSession>,
+                        keys: Option<std::rc::Rc<[String]>>| {
             let slot = keys.map(|listed| super::project_drag::ProjectSlot {
                 key: entry.key(),
                 pinned: entry.pinned(),
                 listed,
+                mixed: one_list.is_some(),
             });
             let repo = match entry {
                 super::project_list::Entry::Plain(project) => {
@@ -1435,12 +1435,32 @@ impl Workspace {
             let head = self.project_drag_source(head, &slot, &project.name, palette, cx);
             let block = v_flex().child(head).children(error).child(sessions).into_any_element();
             self.project_drop_target(sb, block, slot, palette, cx)
-        });
-        let mut projects: Vec<AnyElement> = projects.collect();
-        // Gateway mode: this computer's projects that match no Gateway project come after a head of their own.
-        if let Some(at) = local_head {
-            projects.insert(at, self.render_local_head(palette, cx));
-        }
+        };
+        let projects: Vec<(String, AnyElement)> =
+            entries.map(|(entry, keys)| (entry.key(), draw(entry, keys))).collect();
+        // Gateway mode: this computer's projects that match no Gateway project come after a head of their own: in the
+        // new design's one list, over the first of them.
+        let local_first = local_head.and_then(|at| projects.get(at)).map(|(key, _)| key.clone());
+        let projects: Vec<AnyElement> = if let Some((order, sections)) = mixed {
+            let rank: std::collections::HashMap<&str, usize> =
+                order.iter().enumerate().map(|(at, key)| (key.as_str(), at)).collect();
+            let mut all: Vec<(String, AnyElement)> = std::mem::take(sections).into_iter().chain(projects).collect();
+            all.sort_by_key(|(key, _)| rank.get(key.as_str()).copied().unwrap_or(usize::MAX));
+            let mut list = Vec::with_capacity(all.len() + 1);
+            for (key, element) in all {
+                if local_first.as_ref() == Some(&key) {
+                    list.push(self.render_local_head(palette, cx));
+                }
+                list.push(element);
+            }
+            list
+        } else {
+            let mut projects: Vec<AnyElement> = projects.into_iter().map(|(_, element)| element).collect();
+            if let Some(at) = local_head {
+                projects.insert(at, self.render_local_head(palette, cx));
+            }
+            projects
+        };
         // Local mode: the import offer at the foot, under every row (`sidebar_groups.rs`).
         let offer = if filtering {
             None
@@ -1448,6 +1468,67 @@ impl Workspace {
             self.render_local_offer_foot(palette, cx)
         };
         group.children(projects).children(cloud).children(offer)
+    }
+
+    /// The project list's entries, each part in the order the person dragged it in: in Gateway mode the Gateway projects
+    /// first, then the rest ("On this computer"); in Local mode the rest only. A search lists them as found.
+    fn project_entries<'b>(
+        &'b self,
+        gateway_view: Option<&super::gateway_groups::GatewayGroups<'_>>,
+        leads: &'b [code::CodeProject],
+        listed: Vec<(&'b code::CodeProject, Vec<&'b code::CodeSession>)>,
+        filtering: bool,
+    ) -> ProjectEntries<'b> {
+        // Gateway mode: each Gateway project is a group first, its folders and cloud sessions in it; the rest stays under
+        // "On this computer" (`gateway_groups.rs`). Local mode has no Gateway groups.
+        let (gateway_entries, listed) = if let Some(gateway) = gateway_view {
+            let (groups, rest) = gateway.groups(leads, listed);
+            let entries: Vec<_> = groups
+                .into_iter()
+                .filter(|group| !filtering || !group.sessions.is_empty())
+                .map(super::project_list::Entry::Code)
+                .collect();
+            let entries = if filtering {
+                entries
+            } else {
+                super::project_list::arrange(entries, &gateway.project_order())
+            };
+            (entries, rest)
+        } else {
+            (Vec::new(), listed)
+        };
+        // One repository is one project, wherever its copies run (`repo_groups.rs`). The person's own projects join
+        // them in one list: pinned Code projects first, then each by when it was added (`project_list.rs`).
+        let plain: &[crate::project_groups::PlainProject] = if filtering { &[] } else { &self.groups.groups.projects };
+        let merged = super::project_list::merge(super::repo_groups::group(listed), plain);
+        // The order the person dragged them in; a search lists them as found, and moves none (`project_drag.rs`).
+        let merged = if filtering {
+            merged
+        } else {
+            super::project_list::arrange(merged, self.groups.groups.project_order())
+        };
+        (gateway_entries, merged)
+    }
+
+    /// The new design's one list of sections and projects (`project_groups::mixed`): every section's key and every
+    /// project's, in the order the person dragged them in. `listed` is what `render_project_groups` gets.
+    fn mixed_keys(
+        &self,
+        listed: Vec<(&code::CodeProject, Vec<&code::CodeSession>)>,
+        cx: &App,
+    ) -> std::rc::Rc<[String]> {
+        let sections: Vec<String> = self
+            .groups
+            .groups
+            .sections()
+            .iter()
+            .map(|section| crate::project_groups::section_key(&section.id))
+            .collect();
+        let gateway_view = self.gateway_view(cx);
+        let leads = gateway_view.as_ref().map(|gateway| gateway.leads()).unwrap_or_default();
+        let (gateway_entries, merged) = self.project_entries(gateway_view.as_ref(), &leads, listed, false);
+        let projects: Vec<String> = gateway_entries.iter().chain(&merged).map(|entry| entry.key()).collect();
+        crate::project_groups::mixed(self.groups.groups.mixed_order(), &sections, &projects).into()
     }
 
     pub(super) fn toggle_project_menu(&mut self, id: &str, ids: &[String], cx: &mut Context<Self>) {
@@ -1979,3 +2060,12 @@ pub(super) fn assistant_trailing(row: crate::pages::agent::RowState) -> Trailing
         Trailing::Hint
     }
 }
+
+/// What `Workspace::project_entries` lists: the Gateway projects, then the rest.
+type ProjectEntries<'b> = (
+    Vec<super::project_list::Entry<'b, &'b code::CodeSession>>,
+    Vec<super::project_list::Entry<'b, &'b code::CodeSession>>,
+);
+
+/// The new design's one list (`Workspace::mixed_keys`) and its sections drawn so far, by key.
+type OneList<'a> = (std::rc::Rc<[String]>, &'a mut Vec<(String, AnyElement)>);

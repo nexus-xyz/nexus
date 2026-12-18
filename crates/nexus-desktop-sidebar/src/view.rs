@@ -46,6 +46,8 @@ pub enum SidebarEvent {
     ReorderSections(Vec<String>),
     /// A dragged Gateway project landed: the Gateway projects' new order.
     ReorderGatewayProjects(Vec<String>),
+    /// A section or project dragged in the new design's one list landed: the list's new order, by keys.
+    ReorderMixed(Vec<String>),
     /// An action on the sidebar: a refused Gateway write's line goes (`ProjectsMode::clear_errors`).
     ClearProjectErrors,
     /// A project's head was clicked: a project just made or imported is no longer the one picked.

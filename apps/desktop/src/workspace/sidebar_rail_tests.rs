@@ -159,3 +159,53 @@ fn a_session_in_a_section_shows_there_with_its_projects_letter_and_not_under_its
     );
     assert!(!drawn(cx, "project-letter-two"), "a project's own rows need none");
 }
+
+#[gpui_kit::test]
+fn sections_and_projects_are_one_list_starting_with_todays_order(cx: &mut TestAppContext) {
+    crate::paths::set_new_design_in_memory(true);
+    let (workspace, cx) = fixture(cx, vec![project("app", vec![session("one", "app")])]);
+    let week = workspace.update_in(cx, |workspace, _, cx| {
+        let week = workspace.groups.groups.add_section("Release week", 1);
+        cx.notify();
+        week
+    });
+    cx.run_until_parked();
+    let top = |cx: &mut VisualTestContext, selector: &'static str| {
+        f32::from(
+            cx.debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} is drawn"))
+                .origin
+                .y,
+        )
+    };
+    let head = format!("section-{week}").leak();
+    assert!(
+        top(cx, head) < top(cx, "project-app"),
+        "with no order saved, the section is over the project"
+    );
+
+    // The order a drag keeps (`project_groups::mixed`): the project over the section.
+    workspace.update_in(cx, |workspace, _, cx| {
+        let listed = workspace
+            .projects
+            .iter()
+            .map(|project| (project, project.sessions.iter().collect()))
+            .collect();
+        let keys = workspace.mixed_keys(listed, cx);
+        assert_eq!(
+            keys.len(),
+            3,
+            "the default section, the new one and the project: {keys:?}"
+        );
+        let section = crate::project_groups::section_key(&week);
+        let mut order: Vec<String> = keys.iter().filter(|key| **key != section).cloned().collect();
+        order.push(section);
+        workspace.groups.groups.set_mixed_order(order);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(
+        top(cx, "project-app") < top(cx, head),
+        "the project moved over the section"
+    );
+}
