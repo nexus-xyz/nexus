@@ -246,7 +246,7 @@ mod tests {
         std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let command = install_command(SessionAgent::Claude, true).expect("Claude installs with its vendor's command");
-        let run = std::process::Command::new("/bin/sh")
+        let run = nexus_workbench::process::command("/bin/sh")
             .args(["-c", command])
             .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
             .output()
