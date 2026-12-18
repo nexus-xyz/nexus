@@ -162,6 +162,7 @@ pub mod scripts;
 pub mod secret_files;
 pub mod send_back;
 pub mod send_once;
+mod send_now_hold;
 pub mod session_choice;
 pub mod session_name;
 pub mod session_notices;
@@ -6112,6 +6113,10 @@ impl Workbench {
             if !state.can_send_input() {
                 return Err("The agent is stopping, so that message can't go now.".into());
             }
+            // Pressed again after the agent got it (a second press, or a row drawn before the queue moved on): done.
+            if !state.done && send_now_hold::given(&state, seq) {
+                return Ok(());
+            }
             let at = Self::waiting(&mut state, seq)?;
             // A paused queue has no turn to join: the message goes first and starts one (`queue_hold.rs`).
             if state.steered_notices.holds() && !state.paused {
@@ -6121,6 +6126,8 @@ impl Workbench {
                 if before != Some(seq) {
                     self.append(thread_id, WbEvent::QueueMove { seq, before })?;
                 }
+                // First in line, it joins the turn once the notice's hold lets go (`send_now_hold.rs`).
+                self.send_now_when_released(thread_id, &live, seq);
                 return Ok(());
             }
             if state.paused {

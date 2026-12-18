@@ -150,6 +150,8 @@ pub(crate) mod commands_detach;
 mod compare_card;
 mod composer;
 mod composer_indent;
+#[cfg(test)]
+mod queue_actions_tests;
 pub(crate) use crate::ui::composer_marks;
 pub(crate) use nexus_desktop_composer::strip as composer_strip;
 #[cfg(test)]
@@ -227,6 +229,7 @@ mod models_view;
 mod move_worktree;
 mod navigation;
 mod new_code;
+mod nexus_budget;
 pub(crate) mod nexus_sign_in;
 mod no_key;
 #[cfg(test)]
@@ -383,7 +386,6 @@ mod sidebar;
 mod sidebar_awake;
 mod sidebar_bot_menu;
 mod sidebar_bots;
-mod sidebar_budget;
 mod sidebar_edge_cue;
 mod sidebar_filter;
 mod sidebar_folds;
@@ -392,7 +394,6 @@ mod sidebar_history;
 mod sidebar_hold;
 mod sidebar_host;
 mod sidebar_machines;
-mod sidebar_plans;
 // The sidebar's session marks (`crates/nexus-desktop-composer/src/status_marks.rs`), at their old path.
 use nexus_desktop_composer::status_marks as sidebar_marks;
 mod sidebar_resize;
@@ -1155,7 +1156,6 @@ impl Workspace {
                     if machine_waits
                         || matches!(&this.view, View::Code(view) if view.working_since.is_some())
                         || plans_stale
-                        || this.crew_clock_shown()
                         || this.cache_clock_ticking()
                         || awake_changed
                     {
