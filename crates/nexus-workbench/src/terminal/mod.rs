@@ -111,8 +111,8 @@ pub struct Info {
     pub agent_written: bool,
     /// Hidden history row; its execution receipt remains valid.
     pub deleted: bool,
-    /// The agent's `terminal_run` asked for an exit notice, and the budget took it. Kept, so a restart can tell the
-    /// session that the command ended with Nexus ([`watch::restart`]).
+    /// The command has an admitted exit watch. Kept so a restart can tell the session that the command ended with
+    /// Nexus ([`watch::restart`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub watched: bool,
     /// Nexus closed while this watched command ran, so no notice came. The next start tells the session and clears it.

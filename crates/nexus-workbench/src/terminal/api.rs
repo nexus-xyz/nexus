@@ -136,11 +136,10 @@ impl Workbench {
             let entry = terminals.stage(&scope, thread, self.folder(thread)?, &args)?;
             // Checked before the state lock: the budget sits under the registry's lock, taken before an entry's. A
             // retry of a staged command asks again; one that started already answers from its receipt below.
-            let wants_watch = watch
-                && !human
-                && op == "run"
+            let wants_watch = !human
                 && mode != PermissionMode::Plan
-                && entry.state().info.status == "awaitingUser";
+                && entry.state().info.status == "awaitingUser"
+                && (watch || (op == "request_user" && self.live_steering(thread, record.summary.agent)));
             let watch_refused = wants_watch && !self.admit_watch(thread);
             {
                 let mut state = entry.state();

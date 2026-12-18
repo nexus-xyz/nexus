@@ -25,6 +25,28 @@ async fn tools_list_offers_watch_on_terminal_run_only() {
     };
     assert!(schema("terminal_run").get("watch").is_some());
     assert!(schema("terminal_open").get("watch").is_none());
+    assert!(schema("terminal_request_user").get("watch").is_none());
+
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn an_agent_without_live_steering_can_stage_an_unwatched_command() {
+    let s = setup_terminal("watch-request-user-unsupported");
+    session_of(&s, SessionAgent::Nexus).await;
+    let at = first_endpoint(&s).await;
+    let (staged, failed) = mcp_call(
+        &at,
+        1,
+        "terminal_request_user",
+        json!({"command": "exit 0", "request_id": "staged", "reason": "Run the check"}),
+    )
+    .await;
+    assert!(!failed, "{staged}");
+    assert_eq!(staged["status"], "awaitingUser");
+    assert_ne!(staged["watched"], true, "{staged}");
+    assert!(staged.get("watchNote").is_none(), "{staged}");
 
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
