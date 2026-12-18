@@ -810,6 +810,7 @@ pub(super) fn record(id: &str, scope: &str) -> ThreadRecord {
             pinned: false,
             worktree: None,
             pull_requests: Vec::new(),
+            created_pull_requests: Vec::new(),
             pending: None,
             capabilities: None,
             started_mode: None,
