@@ -408,7 +408,7 @@ impl Workspace {
             return;
         }
         if let Some(branch) = self.key_session().and_then(|session| session.branch) {
-            crate::ui::clipboard::write(branch, cx);
+            cx.write_to_clipboard(ClipboardItem::new_string(branch));
         }
     }
 

@@ -353,7 +353,6 @@ use nexus_desktop_sidebar::session_drop;
 mod session_drop_undo;
 mod session_message;
 mod session_message_body;
-mod session_result_body;
 // Other sessions' messages in the transcript: their rules (`inbox_rows.rs`) and the senders' logo stack.
 #[cfg(test)]
 mod agent_inbox_tests;
@@ -980,7 +979,6 @@ impl Workspace {
                     this.activated(cx);
                 }
                 if !window.is_window_active() {
-                    crate::ui::clipboard::cancel_window(window.window_handle().window_id(), cx);
                     this.code_state.card_input.blur();
                     this.dismiss_cite(cx);
                 }
@@ -3244,7 +3242,6 @@ impl Render for Workspace {
             return div()
                 .id("panel-text-menu")
                 .size_full()
-                .capture_action(|_: &gpui_kit::base::input::Copy, _, cx| crate::ui::clipboard::cancel(cx))
                 .child(usage::listener(self.panel, &self.view, window))
                 .child(crate::selection::release_ends_selection())
                 .child(self.render_panel(window, cx))
@@ -3387,7 +3384,6 @@ impl Render for Workspace {
             .key_context("Workspace")
             .relative()
             .track_focus(&self.focus)
-            .capture_action(|_: &gpui_kit::base::input::Copy, _, cx| crate::ui::clipboard::cancel(cx))
             .on_action(cx.listener(Self::on_new_chat))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_find_chat))

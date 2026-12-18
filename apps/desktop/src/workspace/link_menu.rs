@@ -117,7 +117,8 @@ impl Workspace {
                 }
             };
             menu.item(
-                PopupMenuItem::new("Copy link").on_click(move |_, _, cx| crate::ui::clipboard::write(copy.clone(), cx)),
+                PopupMenuItem::new("Copy link")
+                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
             )
         });
         let dismiss = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, _, cx| {
@@ -183,7 +184,8 @@ impl Workspace {
             }
             let path = reference.path.clone();
             menu.item(
-                PopupMenuItem::new("Copy path").on_click(move |_, _, cx| crate::ui::clipboard::write(path.clone(), cx)),
+                PopupMenuItem::new("Copy path")
+                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(path.clone()))),
             )
         });
         let dismiss = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, _, cx| {

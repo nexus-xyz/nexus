@@ -28,8 +28,6 @@ pub mod nav;
 pub mod permission_queue;
 pub mod prompt_stops;
 pub mod queued_edit;
-pub mod result_bodies;
-pub mod result_source;
 pub mod rows;
 pub mod scrollback;
 pub mod secret_card;

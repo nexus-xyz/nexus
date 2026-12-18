@@ -58,23 +58,14 @@ use nexus_workbench::{
 };
 use serde_json::{Map, Value, json};
 
-mod acp_proposals;
-pub use acp_proposals::{
-    AcpProposalReview, AcpProposalSave, AcpProposalSaveError, AcpProposalSavePreview, AcpProposalSurface,
-};
-
 use crate::app_socket::AppSocket;
 use crate::outside::OutsideAccess;
 use crate::owner::Refused;
 use crate::secret_request::GpuiSecrets;
-use crate::stream::DraftSource;
-
 use nexus_remote::engine::Engine;
 use nexus_workbench::agent_launch::{LocalLaunch, admit_local_launch};
 use nexus_workbench::provider::LocalProvidersOptIn;
 use nexus_workbench::session_scope::SessionScope;
-
-mod draft_admission;
 
 /// How often idle agents are stopped, sessions waiting for a plan's reset are continued and due schedules start.
 const TICK: Duration = Duration::from_secs(60);
@@ -135,11 +126,8 @@ impl Loops {
 pub enum CodeEvent {
     /// A session, its events or the projects changed: read the store again.
     Changed,
-    /// Session `thread_id`, here or on another machine, took message `message_id` (`Runs::send`). The UI also reads
-    /// the store again.
-    Sent { thread_id: String, message_id: String },
-    /// A message to the session waits on this step before the workbench logs it. Nothing is stored.
-    SendStep(nexus_workbench::send_step::SendStep),
+    /// Session `0`, on another machine, took the message sent to it.
+    Sent(String),
     /// The session that draft view `draft` (`draft-N`) asked for was made: that view, if open, takes `id`.
     Created { draft: String, id: String },
     /// A project was added (its id); the new-session form selects it.
@@ -168,11 +156,9 @@ pub enum CodeEvent {
     Failed(String),
     /// The session that draft view `draft` asked for could not be made, for a person.
     StartFailed { draft: String, error: String },
-    /// A message did not reach session `thread_id`: its text and files go back to the composer, with `error`. A
-    /// message from the outbox names its id (`Runs::send`); one with none never waited there.
+    /// A message did not reach session `thread_id`: its text and files go back to the composer, with `error`.
     Unsent {
         thread_id: String,
-        message_id: Option<String>,
         text: String,
         attachments: crate::attachments::Draft,
         error: String,
@@ -411,7 +397,6 @@ where
 
 mod active_secrets;
 pub mod app_hooks;
-mod mcp_setup;
 mod projects;
 pub mod secret_request;
 mod service_handoff;
@@ -520,7 +505,6 @@ pub struct CodeRunner {
 
 impl Drop for CodeRunner {
     fn drop(&mut self) {
-        self.clear_acp_proposal_account();
         if let Some(upkeep) = &self.upkeep {
             upkeep.abort();
         }
@@ -694,10 +678,6 @@ impl CodeRunner {
     pub fn source_guard(&self) -> crate::services::browser_calls::Guard {
         source_guard(&self.host)
     }
-
-    pub(crate) fn result_revision(&self, thread: &str, seq: i64) -> crate::services::browser_calls::Guard {
-        self.host.result_revisions.watch("", thread, seq)
-    }
     /// Stable locator for presentation; no runner address or credential.
     pub fn store_source(&self) -> (PathBuf, String) {
         (self.host.data.clone(), self.host.scope())
@@ -771,8 +751,6 @@ impl CodeRunner {
         // On disk, or in memory when the organization keeps nothing here.
         // The one writing open in this build: the runner owns the store.
         let store = nexus_workbench::app_store::open(&data, loops.local_cache)?;
-        let mcp_setup = mcp_setup::Slot::default();
-        let acp_proposals = acp_proposals::Adapter::enabled(&data, store.persistent(), mcp_setup.clone());
         let kept = crate::local_store::keep(&data, &store)?;
         let runtime = runtime();
         let (events, receiver) = unbounded();
@@ -784,8 +762,6 @@ impl CodeRunner {
             })),
             scope: Arc::new(RwLock::new(SessionScope::from(scope))),
             source_generation: std::sync::atomic::AtomicU64::new(0),
-            draft_admission: Default::default(),
-            result_revisions: Default::default(),
             data: data.clone(),
             prices: Arc::default(),
             agent_models: Arc::default(),
@@ -793,11 +769,8 @@ impl CodeRunner {
             titles: Mutex::default(),
             agents: crate::notify::AgentNames::default(),
             app: OnceLock::new(),
-            mcp_setup,
             sync: Arc::default(),
-            acp_proposals,
         });
-        host.start_draft_admission(&runtime);
         let home = home();
         // The Nexus app's choices for worktrees and plan accounts; Settings changes the folders and prefix later
         // (`apply_settings`).
@@ -829,8 +802,6 @@ impl CodeRunner {
             control_records: nexus_workbench::session_sync::control_records::cli_records(&|name| {
                 std::env::var(name).ok()
             }),
-            // A turn that quitting, a crash or an update cut goes on at the next start, as the service does.
-            resume_cut_turns: true,
             ..Config::default()
         };
         // `new` recovers the sessions the last owner left: it may start tasks, so it runs inside the runtime.
@@ -986,8 +957,6 @@ impl CodeRunner {
             })),
             scope: Arc::new(RwLock::new(SessionScope::from(scope))),
             source_generation: std::sync::atomic::AtomicU64::new(0),
-            draft_admission: Default::default(),
-            result_revisions: Default::default(),
             data: data.clone(),
             prices: Arc::default(),
             agent_models: Arc::default(),
@@ -995,11 +964,8 @@ impl CodeRunner {
             titles: Mutex::default(),
             agents: crate::notify::AgentNames::default(),
             app: OnceLock::new(),
-            mcp_setup: Default::default(),
             sync: Arc::default(),
-            acp_proposals: None,
         });
-        host.start_draft_admission(&runtime);
         let mut local = local(&host)?;
         // Only this service sink can answer a secret request without creating a window-owned file.
         let sign_in = local.sign_in;
@@ -1167,8 +1133,6 @@ impl CodeRunner {
     /// The person signed out: the service stops with its agents, which ran on the sign-in that is gone. The next
     /// sign-in starts it again.
     pub fn signed_out(&self) {
-        self.clear_acp_proposal_account();
-        self.host.mcp_setup.clear();
         if self.host.local_providers_opt_in.enabled() {
             if self.host.launch_client().1 {
                 self.retire_service_after_sign_out();
@@ -1258,13 +1222,11 @@ impl CodeRunner {
 
     /// Settings' Gateway switch: agents use the new Gateway's active sign-in from now on.
     pub fn set_gateway(&self, gateway: &str, client: crate::backend::SessionClient) {
-        let mut sign_in = self
+        *self
             .host
             .sign_in
             .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.clear_acp_proposal_account();
-        *sign_in = SignIn {
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = SignIn {
             gateway: gateway.to_string(),
             client,
         };
@@ -1403,12 +1365,15 @@ impl CodeRunner {
     }
 
     fn apply_scope(&self, scope: &str) {
-        self.host.mcp_setup.leave_other_scope(scope);
-        let hidden_drafts = self.host.swap_draft_scope(scope);
-        self.api.workbench().set_scope(scope);
-        if hidden_drafts {
-            self.host.stream_changed();
+        if let Ok(mut current) = self.host.scope.write()
+            && current.as_str() != scope
+        {
+            self.host
+                .source_generation
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            *current = SessionScope::from(scope);
         }
+        self.api.workbench().set_scope(scope);
     }
 
     /// Reads every session from its owner, this build's workbench or the background service, and keeps their live
@@ -1578,18 +1543,8 @@ impl CodeRunner {
     /// Send a message with its attachments, as the Nexus app's `wb_send`: it starts the agent if it is not running.
     /// While a turn runs, it joins that turn at the agent's next step, or with `queued` waits for the turn to end.
     /// Files over one piece go up in pieces first (`attachments::sendable_files`). Messages to one session leave in
-    /// the order they were sent (`outbox`); one that went says so with [`CodeEvent::Sent`], as a server's does, and one
-    /// that fails comes back as [`CodeEvent::Unsent`]. Both name `message_id`, the message's id in the outbox
-    /// (`outgoing.rs`).
-    pub fn send(
-        &self,
-        thread_id: String,
-        message_id: String,
-        text: String,
-        attachments: crate::attachments::Draft,
-        queued: bool,
-    ) {
-        let authority = self.host.mcp_setup.authority();
+    /// the order they were sent (`outbox`); one that fails comes back as [`CodeEvent::Unsent`].
+    pub fn send(&self, thread_id: String, text: String, attachments: crate::attachments::Draft, queued: bool) {
         let mut place = crate::outbox::join(&thread_id);
         let (api, events) = (self.api.clone(), self.host.events());
         self.runtime.spawn(async move {
@@ -1597,15 +1552,12 @@ impl CodeRunner {
             let sent = async {
                 let files = upload(&api, &thread_id, &attachments).await?;
                 let images = crate::attachments::session_images(&attachments);
-                let send = api.send_files_as(&thread_id, &text, images, files, queued);
-                nexus_workbench::app_actions::mcp::with_desktop_input(authority, send).await
+                api.send_files_as(&thread_id, &text, images, files, queued).await
             };
             let event = match sent.await {
-                // The window's message on its way ends here, even one the log never shows (a native command).
-                Ok(()) => CodeEvent::Sent { thread_id, message_id },
+                Ok(()) => CodeEvent::Changed,
                 Err(error) => CodeEvent::Unsent {
                     thread_id,
-                    message_id: Some(message_id),
                     text,
                     attachments,
                     error,
@@ -1801,30 +1753,7 @@ impl CodeRunner {
 
     /// Rewrite a queued message before the agent reads it.
     pub fn queue_edit(&self, thread_id: String, seq: i64, text: String) {
-        let authority = self.host.mcp_setup.authority();
-        self.run(move |api| async move {
-            nexus_workbench::app_actions::mcp::with_desktop_input(authority, api.queue_edit(thread_id, seq, text))
-                .await
-                .map(|()| None)
-        });
-    }
-
-    pub(crate) fn queue_edit_attached(
-        &self,
-        thread_id: String,
-        seq: i64,
-        text: String,
-        images: Vec<nexus_workbench::event::Image>,
-        files: Vec<nexus_workbench::attachments::FileInput>,
-    ) -> Answer<()> {
-        let authority = self.host.mcp_setup.authority();
-        self.ask(move |api| async move {
-            nexus_workbench::app_actions::mcp::with_desktop_input(
-                authority,
-                api.queue_edit_attached(thread_id, seq, text, images, files),
-            )
-            .await
-        })
+        self.run(move |api| async move { api.queue_edit(thread_id, seq, text).await.map(|()| None) });
     }
 
     /// Move a queued message just before the queued message `before`, or last when `before` is None.
@@ -1974,7 +1903,6 @@ impl CodeRunner {
 
     /// Make a session and send its first message, for draft view `draft`: its answer names that view.
     pub fn create(&self, draft: String, mut new: NewSession) {
-        let authority = self.host.mcp_setup.authority();
         // Over the service, a new worktree's branch takes the person's prefix.
         let prefix = self.api.remote().and_then(|_| (self.settings)().branch_prefix);
         let guarded = self.host.local_providers_opt_in.enabled();
@@ -2009,33 +1937,33 @@ impl CodeRunner {
                 } else {
                     vec![]
                 };
-                let create = api.thread_create_at_scope(
-                    CreateArgs {
-                        request_id: (!files.is_empty()).then_some(request),
-                        project_id: new.project_id,
-                        agent: new.agent.as_str().to_string(),
-                        model: new.model,
-                        permission_mode: new.permission_mode,
-                        effort: new.effort.map(|effort| effort.as_str().to_string()),
-                        via: new.via.as_str().to_string(),
-                        provider: new.provider.clone(),
-                        images: crate::attachments::session_images(&new.attachments),
-                        text: new.text,
-                        files,
-                        worktree: (new.provider.is_none() && new.worktree).then(|| WorktreeArgs {
-                            review: new.review,
-                            base: new.base,
-                            ..WorktreeArgs::default()
-                        }),
-                        orchestration: None,
-                        name: None,
-                        fast: None,
-                    },
-                    prefix,
-                    guarded.then_some(&source),
-                    guarded.then_some(&current as &(dyn Fn() -> bool + Send + Sync)),
-                );
-                let thread = nexus_workbench::app_actions::mcp::with_desktop_input(authority, create).await?;
+                let thread = api
+                    .thread_create_at_scope(
+                        CreateArgs {
+                            request_id: (!files.is_empty()).then_some(request),
+                            project_id: new.project_id,
+                            agent: new.agent.as_str().to_string(),
+                            model: new.model,
+                            permission_mode: new.permission_mode,
+                            effort: new.effort.map(|effort| effort.as_str().to_string()),
+                            via: new.via.as_str().to_string(),
+                            provider: new.provider.clone(),
+                            images: crate::attachments::session_images(&new.attachments),
+                            text: new.text,
+                            files,
+                            worktree: (new.provider.is_none() && new.worktree).then(|| WorktreeArgs {
+                                review: new.review,
+                                base: new.base,
+                                ..WorktreeArgs::default()
+                            }),
+                            orchestration: None,
+                            name: None,
+                        },
+                        prefix,
+                        guarded.then_some(&source),
+                        guarded.then_some(&current as &(dyn Fn() -> bool + Send + Sync)),
+                    )
+                    .await?;
                 Ok::<_, String>(thread.id)
             }
             .await;
@@ -2092,7 +2020,6 @@ impl CodeRunner {
     }
 
     /// The existing idle-only reservation, also used when switching to the background service.
-    /// Errors tell the person whether to retry or wait for active work to finish.
     pub fn reserve_update_restart(&self) -> Result<(), String> {
         if let Some(remote) = self.api.remote().cloned() {
             // The rule for the service: refused while it runs sessions, or when it does not say.
@@ -2115,7 +2042,6 @@ impl CodeRunner {
 
     pub fn cancel_update_restart(&self) {
         self.api.workbench().cancel_update_restart();
-        self.host.resume_draft_admission();
     }
 
     /// Stop every agent (each gets a few seconds to end its turn) and end its Nexus session. Blocks: called as the
@@ -2129,7 +2055,11 @@ impl CodeRunner {
     }
 
     fn shutdown_runner(&self, update: bool) {
-        self.host.stop_draft_admission();
+        // Revoke attached as well as detached continuations before any shutdown wait.
+        // Admitted Commands may still hold this runner while their receipts finish.
+        self.host
+            .source_generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // No schedule starts a session, and no sweep removes a worktree, while the others stop.
         if let Some(upkeep) = &self.upkeep {
             upkeep.abort();
@@ -2288,8 +2218,6 @@ pub struct GpuiHost {
     scope: Arc<RwLock<SessionScope>>,
     /// Advances on every actual source change, so A → B → A cannot revive old local owners.
     source_generation: std::sync::atomic::AtomicU64,
-    draft_admission: draft_admission::Admission,
-    result_revisions: crate::result_revisions::Revisions,
     /// Where Codex's catalog is written.
     data: PathBuf,
     prices: Arc<RwLock<Catalog>>,
@@ -2305,8 +2233,6 @@ pub struct GpuiHost {
     agents: crate::notify::AgentNames,
     /// The built-in server's socket: each run gets a credential for it at launch, which ends with the run.
     app: OnceLock<Arc<AppSocket>>,
-    mcp_setup: mcp_setup::Slot,
-    acp_proposals: Option<Arc<acp_proposals::Adapter>>,
     /// Session sync's backend for the current sign-in.
     sync: Arc<session_sync::Slot>,
 }
@@ -2351,7 +2277,7 @@ impl GpuiHost {
                 crate::pr_watch::saw_links(thread);
             }
             Emit::Plan(report) => crate::plan_book::reported(report),
-            Emit::Delta(_) | Emit::Projects(_) | Emit::AppAction(_) | Emit::SendStep(_) => {}
+            Emit::Delta(_) | Emit::Projects(_) | Emit::AppAction(_) => {}
         }
     }
 }
@@ -2533,16 +2459,6 @@ fn with_saved_owner(
 }
 
 impl Host for GpuiHost {
-    fn acp_setup(&self) -> Option<Arc<dyn nexus_workbench::app_actions::acp_setup::Review>> {
-        self.acp_proposals.clone().map(|review| review as _)
-    }
-
-    fn mcp_setup(&self) -> Option<Arc<dyn nexus_workbench::app_actions::mcp::Store>> {
-        self.mcp_setup
-            .current()
-            .map(|owner| owner as Arc<dyn nexus_workbench::app_actions::mcp::Store>)
-    }
-
     /// This app's own windows (`windows/agent.rs`).
     fn window(
         &self,
@@ -2578,10 +2494,6 @@ impl Host for GpuiHost {
     /// Gateway with the app's active sign-in, for the bot tools: none while signed out.
     fn bots_gateway(&self) -> Option<nexus_client::Client> {
         self.client()
-    }
-    /// The person's input and the screen's lock, as the OS says: a push to their phones waits while they are here.
-    fn person_active(&self) -> Option<bool> {
-        crate::services::phone_presence::person_active()
     }
     /// Gateway's session routes with the app's active sign-in, read at each call: none while signed out, or while the
     /// source is for another Gateway.
@@ -3091,43 +3003,26 @@ impl Host for GpuiHost {
     }
 
     fn emit(&self, emit: Emit) {
-        self.emit_from(emit, &DraftSource::InProcess);
-    }
-}
-
-impl GpuiHost {
-    fn stream_changed(&self) {
-        if let Err(error) = self.events().unbounded_send(CodeEvent::Streamed) {
-            log::debug!("could not report a draft change: {error}");
-        }
-    }
-
-    fn emit_from(&self, emit: Emit, source: &DraftSource) {
-        if let Emit::Delta(delta) = &emit {
-            if self.admit_draft(source, delta) {
-                self.stream_changed();
-            }
-            return;
-        }
-        if let Emit::Event(stored) = &emit {
-            self.result_revisions.event("", stored);
-            self.settle_draft(source, stored);
-        }
         self.notify(&emit);
-        match emit {
+        match &emit {
+            // Streamed text is not stored: the open view draws it until the turn's text event lands (`stream.rs`).
+            Emit::Delta(delta) => {
+                if crate::stream::delta(delta) {
+                    let _ = self.events().unbounded_send(CodeEvent::Streamed);
+                }
+                return;
+            }
+            Emit::Event(stored) => {
+                crate::stream::event(&stored.thread_id, &stored.event);
+            }
             // The store did not change; the open views show the plan book's news on their next tick.
             Emit::Plan(_) => return,
             // The change itself comes as its own summaries; this is only the notice.
             Emit::AppAction(notice) => {
-                let _ = self.events().unbounded_send(CodeEvent::AppAction(notice));
+                let _ = self.events().unbounded_send(CodeEvent::AppAction(notice.clone()));
                 return;
             }
-            // Nothing is stored: only the now line of the session's view changes.
-            Emit::SendStep(step) => {
-                let _ = self.events().unbounded_send(CodeEvent::SendStep(step));
-                return;
-            }
-            Emit::Delta(_) | Emit::Event(_) | Emit::Thread(_) | Emit::Projects(_) => {}
+            _ => {}
         }
         let _ = self.events().unbounded_send(CodeEvent::Changed);
     }
@@ -3154,8 +3049,6 @@ fn fixture_host(client: crate::backend::SessionClient) -> GpuiHost {
         })),
         scope: Arc::default(),
         source_generation: std::sync::atomic::AtomicU64::new(0),
-        draft_admission: Default::default(),
-        result_revisions: Default::default(),
         data: PathBuf::new(),
         prices: Arc::default(),
         agent_models: Arc::default(),
@@ -3163,9 +3056,7 @@ fn fixture_host(client: crate::backend::SessionClient) -> GpuiHost {
         titles: Mutex::default(),
         agents: Default::default(),
         app: OnceLock::new(),
-        mcp_setup: Default::default(),
         sync: Arc::default(),
-        acp_proposals: None,
     }
 }
 
@@ -3379,20 +3270,16 @@ impl nexus_remote::machine::Sink for ServiceSink {
             "wb:delta" => serde_json::from_value(push.payload.clone()).ok().map(Emit::Delta),
             "wb:plan" => serde_json::from_value(push.payload.clone()).ok().map(Emit::Plan),
             "wb:app_action" => serde_json::from_value(push.payload.clone()).ok().map(Emit::AppAction),
-            "wb:send_step" => serde_json::from_value(push.payload.clone()).ok().map(Emit::SendStep),
             _ => None,
         };
         match emit {
-            Some(emit) => self.host.emit_from(emit, &DraftSource::BackgroundService),
+            Some(emit) => self.host.emit(emit),
             None => self.notify_changed(),
         }
     }
 
     fn status(&self, status: &nexus_remote::machine::Status) {
         use nexus_remote::machine::Status;
-        if !matches!(status, Status::Connected { .. }) {
-            self.host.result_revisions.disconnected("");
-        }
         let changed = {
             let mut shown = self.status.lock().unwrap_or_else(|error| error.into_inner());
             update_presented_service_status(&mut shown, status)
@@ -4157,11 +4044,7 @@ pub mod tests {
             .expect("the store opens")
             .expect("free, so taken");
         let workbench = runner.api.workbench();
-        assert_eq!(
-            workbench.watch_notice_limit().cap(),
-            None,
-            "unlimited unless the person sets a number"
-        );
+        assert_eq!(workbench.watch_notice_limit().cap(), Some(10));
         let settings = Settings {
             watch_notice_limit: nexus_workbench::WatchNoticeLimit::try_from(Some(25)).expect("valid cap"),
             ..Settings::default()

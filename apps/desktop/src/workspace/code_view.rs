@@ -1658,7 +1658,7 @@ impl Workspace {
 
     /// Copy a message's text, and show a check on its Copy for a moment.
     pub(super) fn copy_message(&mut self, seq: i64, text: String, cx: &mut Context<Self>) {
-        crate::ui::clipboard::write(text, cx);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
         let View::Code(view) = &mut self.view else {
             return;
         };
