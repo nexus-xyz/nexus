@@ -94,17 +94,15 @@ impl Workbench {
         if row.relation == InboxRelation::Notice || !matches!(self.reader().thread(&row.sender_id), Ok(Some(_))) {
             return;
         }
-        let (title, successor) = match self.reader().thread(&row.thread_id) {
-            Ok(Some(record)) => {
-                let successor = match expiry {
-                    Expiry::Archived => self.reader().successor(&row.thread_id, &record.scope).ok().flatten(),
-                    Expiry::Ttl => None,
-                };
-                (record.summary.title, successor)
-            }
-            _ => (String::new(), None),
-        };
-        let bounce = frame::bounce(row.id, &title, expiry, successor.as_deref());
+        let record = self.reader().thread(&row.thread_id).ok().flatten();
+        let title = record.as_ref().map(|r| r.summary.title.clone()).unwrap_or_default();
+        let mut bounce = frame::bounce(row.id, &title, expiry);
+        // A handed-off session's successor is named, so the sender can send it there.
+        if expiry == Expiry::Archived
+            && let Some(next) = record.and_then(|r| self.reader().successor(&row.thread_id, &r.scope).ok().flatten())
+        {
+            bounce = format!("{bounce} {}", frame::handed_off(&next));
+        }
         match self.inbox_accept(
             &row.thread_id,
             &title,
