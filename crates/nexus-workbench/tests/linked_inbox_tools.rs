@@ -337,12 +337,13 @@ async fn reach_says_what_a_send_from_the_session_would_answer() {
         "orchestration off"
     );
     assert_eq!(
-        s.workbench.reach_as_session(&lead.id, token, &[peer.id.clone()]),
+        s.workbench
+            .reach_as_session(&lead.id, token, std::slice::from_ref(&peer.id)),
         ["ok"]
     );
     let wrong = s
         .workbench
-        .reach_as_session(&lead.id, "not-the-token", &[peer.id.clone()]);
+        .reach_as_session(&lead.id, "not-the-token", std::slice::from_ref(&peer.id));
     let refused = s
         .workbench
         .send_as_session(&lead.id, "not-the-token", &peer.id, "Hi", None)
