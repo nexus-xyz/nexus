@@ -634,6 +634,95 @@ async fn a_stopped_run_ends_the_lease_it_published() {
     let _ = std::fs::remove_dir_all(s.root);
 }
 
+/// Gateway keeps one lease for each computer. Two runs on one computer: the first that stops leaves the lease on, so
+/// the other run's session still reads online. The last one ends it, though only the first run published it.
+#[tokio::test]
+async fn only_the_last_run_on_a_computer_ends_its_lease() {
+    let s = setup("device-link-lease-two", bounded());
+    let backend = Arc::new(Phone {
+        identity: Identity {
+            scope: "gw|org".into(),
+            user: "person-a".into(),
+        },
+        heads: Mutex::default(),
+        leases: Mutex::default(),
+        link: None,
+    });
+    *s.host.sync.lock().expect("sync") = Some(backend.clone());
+    let first = root(&s, new_root(&s.project, "First")).await;
+    let second = root(&s, new_root(&s.project, "Second")).await;
+    assert!(s.workbench.sync_sessions_once().await.failures.is_empty());
+    s.workbench.set_code_control(true).expect("enable");
+    let ends = || {
+        backend
+            .leases
+            .lock()
+            .expect("leases")
+            .iter()
+            .filter(|(kind, _)| *kind == "end")
+            .count()
+    };
+
+    let dir = std::path::PathBuf::from("/tmp").join(format!("nxl-two-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let start = |local: String| {
+        let (workbench, dir) = (s.workbench.clone(), dir.clone());
+        let (stop_tx, stop) = tokio::sync::watch::channel(false);
+        let run = tokio::spawn(async move {
+            workbench
+                .run_thread_link(
+                    local,
+                    Arc::new(Agent::default()),
+                    dir.clone(),
+                    dir.join("computer.sqlite3"),
+                    None,
+                    stop,
+                )
+                .await
+        });
+        (stop_tx, run)
+    };
+    let stopped = |(stop_tx, run): (tokio::sync::watch::Sender<bool>, tokio::task::JoinHandle<()>)| async move {
+        let _ = stop_tx.send(true);
+        tokio::time::timeout(Duration::from_secs(10), run)
+            .await
+            .expect("the run stops in time")
+            .expect("the run");
+    };
+
+    // The first run hosts the link and leases; the second attaches to it.
+    let one = start(first.id.clone());
+    until("the first run hosts the link", || nexus_link::local::held(&dir)).await;
+    until("the first run leases", || {
+        !backend.leases.lock().expect("leases").is_empty()
+    })
+    .await;
+    let two = start(second.id.clone());
+    let live = || {
+        std::fs::read_dir(dir.join("leasing"))
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|entry| entry.file_name().to_string_lossy().starts_with("run-"))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    until("both runs live", || live() == 2).await;
+
+    stopped(one).await;
+    assert_eq!(ends(), 0, "the second run still lives: its session still reads online");
+
+    stopped(two).await;
+    assert_eq!(ends(), 1, "the last run ends the computer's lease");
+    let leases = backend.leases.lock().expect("leases").clone();
+    assert_eq!(leases.last().map(|(kind, _)| *kind), Some("end"), "{leases:?}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
 /// A fake Gateway's host route: it keeps the path of each host dial, and refuses the computers in `refused` with a
 /// 404. Any other dial gets a 503, so the host dials again a moment later.
 struct FakeGateway {

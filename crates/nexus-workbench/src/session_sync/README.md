@@ -248,7 +248,10 @@ When the run stops, it ends that lease. A run stops when its agent exits, also a
 The last lease is disabled and lapses about a second later by Gateway's clock (`end_control`).
 So the phone reads the ended session as offline at once, not as Remote control turned off.
 A run that crashes sends no end: its lease lapses on its own 45 seconds after the drain published it.
-Gateway keeps one lease for each computer. So the end also reads offline on another run on the same computer, until that run's next drain.
+Gateway keeps one lease for each computer, so only the computer's last live run ends it.
+A run that stops while another run lives leaves the lease on, and that run's session still reads online.
+Each live run locks its own file in the CLI's link folder (`leasing/`), and the system unlocks it if the run dies.
+A run that published a lease leaves `leasing/leased`, so the last run ends the lease even if it published none itself.
 The desktop's drain uses the same run-once loop for every thread.
 Events a run logs wake the upload loop at once.
 `nexus codex` runs Codex's TUI as a client of a CLI-owned `codex app-server` on a private Unix socket.

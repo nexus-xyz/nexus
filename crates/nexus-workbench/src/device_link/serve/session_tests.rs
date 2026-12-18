@@ -269,7 +269,7 @@ fn open() -> Opened {
         computer: PathBuf::from("/nonexistent/computer.sqlite3"),
         machine: None,
         void: Default::default(),
-        leased: Default::default(),
+        leasing: Default::default(),
     });
     let state = state(account.clone());
     let (outbox, up) = mpsc::channel(64);
@@ -622,7 +622,7 @@ fn a_run(
         computer: PathBuf::from("/nonexistent/computer.sqlite3"),
         machine: None,
         void: Default::default(),
-        leased: Default::default(),
+        leasing: Default::default(),
     });
     (wb, run, agent, account)
 }
@@ -650,7 +650,7 @@ async fn a_host(
         computer: PathBuf::from("/nonexistent/computer.sqlite3"),
         machine: None,
         void: Default::default(),
-        leased: Default::default(),
+        leasing: Default::default(),
     });
     let hub = Arc::new(nexus_link::local::Hub::default());
     let (_stop, stop) = tokio::sync::watch::channel(false);
@@ -1008,7 +1008,7 @@ async fn a_run_hosting_the_desktops_computer_leaves_the_desktops_copies() {
         computer: PathBuf::from("/nonexistent/computer.sqlite3"),
         machine,
         void: Default::default(),
-        leased: Default::default(),
+        leasing: Default::default(),
     };
     let desktop = nexus_link::local::Offer {
         computer_id: "c_desk".into(),

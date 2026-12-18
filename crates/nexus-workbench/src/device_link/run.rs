@@ -6,7 +6,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
@@ -23,6 +22,7 @@ use tokio::sync::mpsc;
 use tokio::sync::watch;
 
 use super::host::{Computer, Ended, Host};
+use super::leasing::Leasing;
 use crate::Workbench;
 use crate::api::Api;
 use crate::computer::Info;
@@ -148,8 +148,9 @@ pub(super) struct ThreadRun {
     pub(super) machine: Option<Offer>,
     /// Gateway refused this device the desktop's computer: the run stops hosting it.
     pub(super) void: tokio::sync::Notify,
-    /// The run published its thread's lease, so it ends that lease when it stops. Shared by the run's tries.
-    pub(super) leased: Arc<AtomicBool>,
+    /// The run's part in its computer's lease, which it ends when it stops as the computer's last live run. Shared by
+    /// the run's tries.
+    pub(super) leasing: Arc<Leasing>,
 }
 
 impl ThreadRun {
@@ -227,7 +228,7 @@ impl Computer for ThreadRun {
             // Gateway lists and hands out a waiting command only while the computer's lease is on: publish it first.
             if on {
                 match backend.control_lease(&target.sync_id, true).await {
-                    Ok(()) => self.leased.store(true, Ordering::SeqCst),
+                    Ok(()) => self.leasing.leased(),
                     Err(_) => eprintln!(
                         "nexus-workbench: device link: the control lease was not published; the drain may find nothing"
                     ),
@@ -338,8 +339,9 @@ impl Workbench {
     /// run, a vouched run hosts the link under the desktop's computer, in the desktop's link folder, and hands it over
     /// when the desktop app asks for the lock.
     ///
-    /// When `stop` comes, a run that published its thread's lease ends it ([`Workbench::end_thread_lease`]), so the
-    /// phone reads the session offline at once and not 45 seconds later.
+    /// When `stop` comes, the last live run of this computer ends the computer's lease ([`Workbench::end_thread_lease`]),
+    /// so the phone reads the session offline at once and not 45 seconds later. While another run still lives, the
+    /// lease stays on, so that run's session does not read offline (`leasing.rs`).
     pub async fn run_thread_link(
         &self,
         local: String,
@@ -349,18 +351,19 @@ impl Workbench {
         desktop: Option<PathBuf>,
         mut stop: watch::Receiver<bool>,
     ) {
+        let leasing = Arc::new(Leasing::start(&dir));
         let places = Places { dir, computer, desktop };
-        let leased = Arc::new(AtomicBool::new(false));
-        self.thread_link_until_stopped(&local, &performer, &places, &leased, &mut stop)
+        self.thread_link_until_stopped(&local, &performer, &places, &leasing, &mut stop)
             .await;
-        self.end_thread_lease(&local, &leased).await;
+        self.end_thread_lease(&local, &leasing).await;
     }
 
-    /// Ends the lease of the run's thread `local`, once, when the run published one. The last lease is disabled, so no
-    /// command is taken, and it lapses about a second later ([`Backend::control_lease_end`]). Without it the lease
-    /// lapses 45 seconds after the last drain published it, which stays the fallback when the run crashes.
-    async fn end_thread_lease(&self, local: &str, leased: &AtomicBool) {
-        if !leased.swap(false, Ordering::SeqCst) {
+    /// Ends the computer's lease through the run's thread `local`, once, when no other run of this computer still lives
+    /// and a run published the lease: Gateway keeps one lease for each computer. The last lease is disabled, so no command is taken, and
+    /// it lapses about a second later ([`Backend::control_lease_end`]). Without it the lease lapses 45 seconds after
+    /// the last drain published it, which stays the fallback when the run crashes.
+    async fn end_thread_lease(&self, local: &str, leasing: &Leasing) {
+        if !leasing.last() {
             return;
         }
         let Some(backend) = self.inner.host.session_sync() else {
@@ -384,7 +387,7 @@ impl Workbench {
         local: &str,
         performer: &Arc<dyn Performer>,
         places: &Places,
-        leased: &Arc<AtomicBool>,
+        leasing: &Arc<Leasing>,
         stop: &mut watch::Receiver<bool>,
     ) {
         let mut handed_over: Option<tokio::time::Instant> = None;
@@ -394,7 +397,7 @@ impl Workbench {
             }
             let may_host = handed_over.is_none_or(|at| at.elapsed() >= HANDED_OVER);
             match self
-                .thread_link_once(local, performer, places, leased, may_host, stop)
+                .thread_link_once(local, performer, places, leasing, may_host, stop)
                 .await
             {
                 Tried::Yielded => {
@@ -419,7 +422,7 @@ impl Workbench {
         local: &str,
         performer: &Arc<dyn Performer>,
         places: &Places,
-        leased: &Arc<AtomicBool>,
+        leasing: &Arc<Leasing>,
         may_host: bool,
         stop: &mut watch::Receiver<bool>,
     ) -> Tried {
@@ -443,7 +446,7 @@ impl Workbench {
                 computer: places.computer.clone(),
                 machine,
                 void: tokio::sync::Notify::new(),
-                leased: leased.clone(),
+                leasing: leasing.clone(),
             })
         };
         let run = thread_run(None);
