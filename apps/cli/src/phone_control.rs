@@ -41,7 +41,10 @@ pub fn control_command(args: &[String], cmd: &Cmd) -> Result<i32> {
         // desktop.
         let how = remote_control::How::of(cmd.ctx, cmd.json, cmd.has(remote_control::YES_FLAG));
         let note = |line: &str| cmd.ctx.io.err(&style.dim(line));
-        remote_control::switched(cmd.ctx, cmd.config, enabled, how, &note).map_err(CliError::new)?;
+        // The switch is set: a question Gateway could not settle is said, and does not fail the command.
+        if let Err(error) = remote_control::switched(cmd.ctx, cmd.config, enabled, how, &note) {
+            note(&error);
+        }
     }
     let enabled = cli_control_in(&store, &identity, trust.followed).map_err(CliError::new)?;
     let consent = remote_control::kept(&crate::session_log::log_path(cmd.ctx), &identity);
