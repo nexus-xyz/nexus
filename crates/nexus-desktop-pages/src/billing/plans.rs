@@ -3,6 +3,9 @@
 //! through a plan change, which first says what it charges now and when it applies. Plans with cloud hours only: a plan
 //! with no included cloud hours is a legacy one, and no card shows it.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
 use super::*;
 use nexus_client::billing as wire;
 
@@ -102,51 +105,36 @@ pub(super) fn plan_key(plan: Option<&LivePlan>) -> String {
         .unwrap_or_else(|| "none".into())
 }
 
-/// The current name of a previous plan key. Its subscribers keep the key and see the current name: the old Plus is
-/// Lite, and the old Pro is Plus.
-const RENAMED: [(&str, &str); 2] = [("plus", "Lite"), ("pro", "Plus")];
-
 /// The previous price list's plan keys.
 const PREVIOUS_PLANS: [&str; 4] = ["plus", "pro", "teams_plus", "teams_pro"];
 
-/// A plan's key as people read it: `v4_pro` is `Pro`, `v4_teams_max` `Teams Max`, and a previous key reads as its
-/// current name (`plus` is `Lite`, `teams_pro` `Teams Plus`). Cards name a plan by its key, not by Stripe's product
-/// name, so a previous subscriber sees the current name.
-pub(crate) fn plan_name(plan: &str) -> String {
-    let words: Vec<&str> = plan.split('_').filter(|word| !word.is_empty()).collect();
-    let current = words.contains(&"v4");
-    let teams = words.contains(&"teams");
-    let key = words
-        .iter()
-        .copied()
-        .filter(|word| *word != "v4" && *word != "teams")
-        .collect::<Vec<_>>()
-        .join("_");
-    let renamed = (!current)
-        .then(|| RENAMED.iter().find(|(old, _)| key == *old))
-        .flatten();
-    let name = match renamed {
-        Some((_, name)) => (*name).to_string(),
-        None => key
-            .split('_')
-            .filter(|word| !word.is_empty())
-            .map(capital)
-            .collect::<Vec<_>>()
-            .join(" "),
-    };
-    match (teams, name.is_empty()) {
-        (true, true) => "Teams".into(),
-        (true, false) => format!("Teams {name}"),
-        (false, _) => name,
-    }
+thread_local! {
+    /// The plan catalogue's names for renamed plans (`GET /v1/plans/catalog`), as this page last read them. Empty
+    /// until it reads them, and after a failed read: nothing is renamed then. The page reads, sets and renders them on
+    /// the UI thread.
+    static CATALOG_NAMES: RefCell<BTreeMap<String, String>> = const { RefCell::new(BTreeMap::new()) };
 }
 
-fn capital(word: &str) -> String {
-    let mut chars = word.chars();
-    chars
-        .next()
-        .map(|first| first.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
+/// Keep the plan catalogue's names for [`plan_name`]. A failed read, or an answer without `legacy_names`, keeps the
+/// names last read: none until a read succeeds.
+pub(super) fn set_plan_names(answer: Option<&Value>) {
+    let Some(answer) = answer.filter(|answer| answer["legacy_names"].is_object()) else {
+        return;
+    };
+    let names = wire::legacy_names(answer);
+    CATALOG_NAMES.with(|known| *known.borrow_mut() = names);
+}
+
+/// A plan's key as people read it, under the plan catalogue's names: `teams_pro` is "Teams Pro" until Gateway sells a
+/// new price list that renames it, and `v4_teams_max` is "Teams Max". Cards name a plan by its key, not by Stripe's
+/// product name, so every plan reads the same everywhere.
+pub(crate) fn plan_name(plan: &str) -> String {
+    CATALOG_NAMES.with(|names| wire::plan_name(plan, &names.borrow()))
+}
+
+/// A plan the page names: one of the previous price list or of the current one.
+pub(super) fn named_plan(key: &str) -> bool {
+    PREVIOUS_PLANS.contains(&key) || key.split('_').any(|word| word == "v4")
 }
 
 /// One interval's price of a catalogue plan.
@@ -171,8 +159,7 @@ pub(super) struct CatalogPlan {
 impl CatalogPlan {
     /// A plan this page sells: a current or previous plan, with cloud hours. Older plans have none.
     pub(super) fn sellable(&self) -> bool {
-        self.included_hours > 0
-            && (PREVIOUS_PLANS.contains(&self.key.as_str()) || self.key.split('_').any(|word| word == "v4"))
+        self.included_hours > 0 && named_plan(&self.key)
     }
 
     fn price(&self, interval: Interval) -> Option<&Price> {

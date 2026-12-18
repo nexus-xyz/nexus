@@ -99,7 +99,7 @@ fn changes_the_plan_now_or_at_the_period_end_and_undoes_a_pending_change() {
     assert_eq!(
         dry.out,
         [
-            "› Switching to Teams Plus (monthly, 5 seats) applies now: $12.34 is charged today, prorated.",
+            "› Switching to Teams Pro (monthly, 5 seats) applies now: $12.34 is charged today, prorated.",
             "  Nothing changes without dropping --dry-run.",
         ]
     );
@@ -123,7 +123,7 @@ fn changes_the_plan_now_or_at_the_period_end_and_undoes_a_pending_change() {
     assert_eq!(
         scheduled.out,
         [
-            "✓ Switching to Teams Plus (yearly, 3 seats) on 2026-11-17, when the period ends. Until then the plan stays as it is.",
+            "✓ Switching to Teams Pro (yearly, 3 seats) on 2026-11-17, when the period ends. Until then the plan stays as it is.",
             "  Cancel it: nexus billing plan change --undo",
         ]
     );
@@ -140,16 +140,14 @@ fn changes_the_plan_now_or_at_the_period_end_and_undoes_a_pending_change() {
         shown
             .out
             .iter()
-            .any(|line| line.contains("(becomes Teams Plus, yearly, 3 seats on 2026-11-17)")),
+            .any(|line| line.contains("(becomes Teams Pro, yearly, 3 seats on 2026-11-17)")),
         "{:?}",
         shown.out
     );
     let undone = run(Stand::default(), &["billing", "plan", "change", "--undo"]);
     assert_eq!(
         undone.out,
-        [
-            "✓ The pending change is cancelled. The plan stays: Teams Plus, monthly, 3 seats, $30.00 included each month."
-        ]
+        ["✓ The pending change is cancelled. The plan stays: Teams Pro, monthly, 3 seats, $30.00 included each month."]
     );
     assert!(undone.seen.iter().any(|call| call.method == "DELETE"));
 }
@@ -167,6 +165,58 @@ fn with_plan(plan: Value) -> Value {
     answer
 }
 
+/// The plan catalogue before Gateway sells the new price list (no renamed plans), and after.
+fn catalog(renamed: bool) -> Value {
+    let names = if renamed {
+        json!({ "plus": "Lite", "pro": "Plus", "teams_plus": "Teams Lite", "teams_pro": "Teams Plus" })
+    } else {
+        json!({})
+    };
+    json!({ "version": if renamed { "v4" } else { "v3" }, "plans": [], "legacy_names": names })
+}
+
+#[test]
+fn names_a_plan_as_the_catalogue_does_and_keeps_its_name_without_one() {
+    let shown = |catalog: Option<Value>| {
+        let shown = run(
+            Stand {
+                billing: vec![with_plan(team_plan("active", false))],
+                catalog,
+                ..Stand::default()
+            },
+            &["billing"],
+        );
+        assert_eq!(shown.code, 0, "{:?}", shown.err);
+        shown.out[2].clone()
+    };
+    // Before Gateway sells the new price list, and when it cannot say (the stand answers 404): the plan's own name.
+    assert_eq!(
+        shown(Some(catalog(false))),
+        "  Plan  Teams Pro, yearly, 5 seats, $50.00 included each month"
+    );
+    assert_eq!(
+        shown(None),
+        "  Plan  Teams Pro, yearly, 5 seats, $50.00 included each month"
+    );
+    // Once it does: the name the catalogue gives the earlier plan.
+    assert_eq!(
+        shown(Some(catalog(true))),
+        "  Plan  Teams Plus, yearly, 5 seats, $50.00 included each month"
+    );
+    let changed = run(
+        Stand {
+            catalog: Some(catalog(true)),
+            ..Stand::default()
+        },
+        &["billing", "plan", "change", "pro", "--dry-run"],
+    );
+    assert!(
+        changed.out[0].starts_with("› Switching to Plus (monthly)"),
+        "{:?}",
+        changed.out
+    );
+}
+
 #[test]
 fn shows_the_plan_above_the_card_and_none_on_the_free_plan() {
     let shown = run(
@@ -179,7 +229,7 @@ fn shows_the_plan_above_the_card_and_none_on_the_free_plan() {
     assert_eq!(shown.code, 0);
     assert_eq!(
         shown.out[2],
-        "  Plan  Teams Plus, yearly, 5 seats, $50.00 included each month"
+        "  Plan  Teams Pro, yearly, 5 seats, $50.00 included each month"
     );
     assert_eq!(shown.out[3], "  Card  Visa ending in 4242, expires 04/2099");
     let unpaid = run(
@@ -191,7 +241,7 @@ fn shows_the_plan_above_the_card_and_none_on_the_free_plan() {
     );
     assert_eq!(
         unpaid.out[2],
-        "  Plan  Teams Plus, yearly, 5 seats, $50.00 included each month (past due) (ends 2027-10-17)"
+        "  Plan  Teams Pro, yearly, 5 seats, $50.00 included each month (past due) (ends 2027-10-17)"
     );
     // Stripe's Dashboard can cancel in a later period: this one renews, and the plan ends on `cancelAt`.
     let mut cancelled_later = team_plan("active", false);
@@ -205,7 +255,7 @@ fn shows_the_plan_above_the_card_and_none_on_the_free_plan() {
     );
     assert_eq!(
         later.out[2],
-        "  Plan  Teams Plus, yearly, 5 seats, $50.00 included each month (ends 2028-01-05)"
+        "  Plan  Teams Pro, yearly, 5 seats, $50.00 included each month (ends 2028-01-05)"
     );
     let free = run(
         Stand {
@@ -234,9 +284,9 @@ fn opens_stripe_checkout_for_a_plan_and_waits_until_stripe_starts_it() {
     assert_eq!(
         run_plan.out,
         [
-            format!("› Start Teams Plus (yearly) on Stripe's page: {CHECKOUT}"),
+            format!("› Start Teams Pro (yearly) on Stripe's page: {CHECKOUT}"),
             "  Opened your browser. Waiting for Stripe to start the plan…".to_string(),
-            "✓ Started: Teams Plus, yearly, 5 seats, $50.00 included each month.".to_string(),
+            "✓ Started: Teams Pro, yearly, 5 seats, $50.00 included each month.".to_string(),
         ]
     );
     let sent: Vec<&Seen> = run_plan
@@ -258,7 +308,7 @@ fn opens_stripe_checkout_for_a_plan_and_waits_until_stripe_starts_it() {
     );
     assert_eq!(
         now.err[0],
-        format!("› Start Plus (monthly) on Stripe's page: {CHECKOUT}")
+        format!("› Start Pro (monthly) on Stripe's page: {CHECKOUT}")
     );
     assert_eq!(
         now.err[1],
@@ -295,7 +345,7 @@ fn waits_for_the_plan_when_an_older_gateway_leaves_plan_out() {
     assert_eq!(run_plan.code, 0, "{:?}", run_plan.err);
     assert_eq!(
         run_plan.out.last().map(String::as_str),
-        Some("✓ Started: Teams Plus, yearly, 5 seats, $50.00 included each month.")
+        Some("✓ Started: Teams Pro, yearly, 5 seats, $50.00 included each month.")
     );
 }
 
@@ -331,7 +381,7 @@ fn prints_the_included_money_digit_for_digit() {
         },
         &["billing"],
     );
-    assert_eq!(shown.out[2], "  Plan  Plus, monthly, $0.125 included each month");
+    assert_eq!(shown.out[2], "  Plan  Pro, monthly, $0.125 included each month");
 }
 
 #[test]
@@ -350,7 +400,7 @@ fn waits_past_the_old_plan_and_an_unpaid_one_until_stripe_starts_the_new_one() {
     assert_eq!(switched.calls("/v1/billing"), 4);
     assert_eq!(
         switched.out.last().map(String::as_str),
-        Some("✓ Started: Teams Plus, yearly, 5 seats, $50.00 included each month.")
+        Some("✓ Started: Teams Pro, yearly, 5 seats, $50.00 included each month.")
     );
     // An `incomplete` subscription is not paid: the wait goes on until it is active.
     let free = with_plan(Value::Null);
@@ -366,7 +416,7 @@ fn waits_past_the_old_plan_and_an_unpaid_one_until_stripe_starts_the_new_one() {
     assert_eq!(paid.calls("/v1/billing"), 4);
     assert_eq!(
         paid.out.last().map(String::as_str),
-        Some("✓ Started: Teams Plus, yearly, 5 seats, $50.00 included each month.")
+        Some("✓ Started: Teams Pro, yearly, 5 seats, $50.00 included each month.")
     );
     let never = run(
         Stand {

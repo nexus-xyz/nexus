@@ -43,25 +43,34 @@ export function livePlan<P extends { status: string }>(plan: P | null | undefine
 const PREVIOUS_PLANS = ["plus", "pro", "teams_plus", "teams_pro"];
 
 /**
- * The current name of a previous plan key, as the plan catalogue's `legacy_names` give it: the old Plus is Lite, and
- * the old Pro is Plus.
+ * The catalogue's `legacy_names` (`GET /v1/plans/catalog`, no sign-in): a previous plan key's current name, such as
+ * `teams_pro` → "Teams Plus". Empty until Gateway sells the new price list, and for an answer that is not a catalogue.
  */
-export const LEGACY_PLAN_NAMES: Record<string, string> = { plus: "Lite", pro: "Plus" };
+export function legacyPlanNames(answer: unknown): Record<string, string> {
+  const names = (answer as { legacy_names?: unknown } | null | undefined)?.legacy_names;
+  if (!names || typeof names !== "object" || Array.isArray(names)) return {};
+  return Object.fromEntries(Object.entries(names).filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1] !== ""));
+}
+
+// The names from the last catalogue this app read. None until one answers, so a plan keeps its own name.
+let catalogNames: Record<string, string> = {};
+
+/** Keep the names of a catalogue that answered; `planName` uses them from now on. */
+export function setPlanNames(names: Record<string, string>): void {
+  catalogNames = names;
+}
 
 const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
 
 /**
- * A plan's key as people read it: `v4_pro` is "Pro", `v4_teams_max` "Teams Max", and a previous key reads as its
- * current name (`plus` is "Lite", `teams_pro` "Teams Plus").
+ * A plan's key as people read it: `v4_pro` is "Pro", `v4_teams_max` "Teams Max". A previous key reads as the
+ * catalogue renames it, and keeps its own name otherwise (`pro` is "Pro").
  */
-export function planName(plan: string, legacyNames: Record<string, string> = LEGACY_PLAN_NAMES): string {
-  const words = plan.split("_").filter(Boolean);
-  const current = words.includes("v4");
-  const teams = words.includes("teams");
-  const key = words.filter((word) => word !== "v4" && word !== "teams").join("_");
-  if (!key) return words.map(capital).join(" ");
-  const name = (!current && legacyNames[key]) || key.split("_").map(capital).join(" ");
-  return teams ? `Teams ${name}` : name;
+export function planName(plan: string, legacyNames: Record<string, string> = catalogNames): string {
+  const renamed = legacyNames[plan];
+  if (renamed) return renamed;
+  const words = plan.split("_").filter((word) => word && word !== "v4");
+  return words.length ? words.map(capital).join(" ") : plan;
 }
 
 /** A catalogue entry this app sells or shows: a current or previous plan. Older plans have no included cloud hours. */
