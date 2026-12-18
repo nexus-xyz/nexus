@@ -165,6 +165,7 @@ async fn a_stopped_peer_loses_its_memory_token() {
     let grant = process.control.memory.as_ref().expect("memory access").grant().clone();
     let port = wb.orchestra().await.expect("loopback server");
     process.stop().await.expect("stop the fixture peer");
+    nexus_client::install_tls();
     let response = reqwest::Client::builder()
         .no_proxy()
         .build()
