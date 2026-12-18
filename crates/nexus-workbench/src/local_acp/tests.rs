@@ -169,6 +169,9 @@ mod unix {
             adapter.observed_plan(&json!({"plan":"fixture"})),
             PlanSeen::Keep
         ));
+        #[cfg(target_os = "linux")]
+        assert!(matches!(adapter.app_tools(), AppTools::AcpHttp(_)));
+        #[cfg(not(target_os = "linux"))]
         assert!(matches!(adapter.app_tools(), AppTools::NotOffered));
         assert_eq!(start.check_protocol(), Err(UNAVAILABLE.into()));
     }

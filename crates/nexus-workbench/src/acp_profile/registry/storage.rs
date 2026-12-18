@@ -114,29 +114,74 @@ impl Profiles {
 
 #[cfg(target_os = "linux")]
 impl super::ApprovedProfile<'_> {
+    pub(crate) fn run_approval(&self) -> crate::Result<RunApproval> {
+        let storage = self.storage.ok_or(STORAGE)?;
+        Ok(RunApproval {
+            path: storage.db.path().filter(|path| !path.is_empty()).ok_or(STORAGE)?.into(),
+            scope: storage.scope.clone(),
+            owner: storage.owner,
+            id: self.id(),
+            revision: self.revision(),
+        })
+    }
+
     pub(crate) fn while_approved<T>(&self, launch: impl FnOnce() -> crate::Result<T>) -> crate::Result<T> {
         let storage = self.storage.ok_or(STORAGE)?;
         // Prevent another registry from editing or revoking between the last check and spawn.
         let gate = storage.write_gate()?;
-        let is_current = gate
-            .query_row(
-                "select exists(select 1 from acp_approvals where scope=?1 and installation=?2 and owner=?3
-                 and id=?4 and revision=?5 and approved is not null)",
-                params![
-                    storage.scope,
-                    storage.owner.installation.as_bytes(),
-                    storage.owner.user.as_bytes(),
-                    self.id().to_string(),
-                    self.revision().as_bytes()
-                ],
-                |row| row.get::<_, bool>(0),
-            )
-            .map_err(|_| STORAGE)?;
-        if !is_current {
+        if !current_approval(&gate, &storage.scope, storage.owner, self.id(), self.revision())? {
             return Err("The local ACP profile approval changed. Select the profile again.".into());
         }
         launch()
     }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) struct RunApproval {
+    path: std::path::PathBuf,
+    scope: String,
+    owner: LocalScope,
+    id: ProfileId,
+    revision: Uuid,
+}
+
+#[cfg(target_os = "linux")]
+impl RunApproval {
+    pub(crate) fn while_current<T>(&self, call: impl FnOnce() -> T) -> Option<T> {
+        let storage = Storage {
+            db: Connection::open_with_flags(&self.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).ok()?,
+            scope: self.scope.clone(),
+            owner: self.owner,
+        };
+        storage.db.busy_timeout(std::time::Duration::ZERO).ok()?;
+        let gate = storage.write_gate().ok()?;
+        current_approval(&gate, &self.scope, self.owner, self.id, self.revision)
+            .ok()?
+            .then(call)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn current_approval(
+    gate: &Transaction<'_>,
+    scope: &str,
+    owner: LocalScope,
+    id: ProfileId,
+    revision: Uuid,
+) -> Result<bool, &'static str> {
+    gate.query_row(
+        "select exists(select 1 from acp_approvals where scope=?1 and installation=?2 and owner=?3
+                 and id=?4 and revision=?5 and approved is not null)",
+        params![
+            scope,
+            owner.installation.as_bytes(),
+            owner.user.as_bytes(),
+            id.to_string(),
+            revision.as_bytes()
+        ],
+        |row| row.get::<_, bool>(0),
+    )
+    .map_err(|_| STORAGE)
 }
 
 impl Storage {

@@ -1,3 +1,4 @@
+mod memory;
 mod recovery;
 mod timing;
 
@@ -140,11 +141,16 @@ impl Fixture {
     }
 
     fn workbench(&self) -> Workbench {
+        self.workbench_with_memory(None)
+    }
+
+    fn workbench_with_memory(&self, memory: Option<nexus_agent_memory::Store>) -> Workbench {
         Workbench::new(
             Store::open(&self.store_path()).expect("open fixture history"),
             self.host.clone(),
             Config {
                 scope: SCOPE.into(),
+                memory,
                 interrupt_grace: Duration::from_millis(100),
                 ..Config::default()
             },
@@ -160,18 +166,22 @@ impl Fixture {
     }
 
     fn approve(&self, load: bool) {
+        self.approve_profile(load, None);
+    }
+
+    fn approve_profile(&self, load: bool, tools: Option<&[&str]>) {
         let command = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/acp")
             .join(if load { "load" } else { "fresh" });
-        let profile = Profile::parse(
-            &json!({
+        let mut declaration = json!({
                 "version": 1, "protocol": "acp", "name": "Offline peer",
                 "command": command, "env": self.values.keys().collect::<Vec<_>>(),
                 "args": if load { vec!["--stdio"] } else { Vec::new() },
-            })
-            .to_string(),
-        )
-        .expect("parse fake peer profile");
+        });
+        if let Some(groups) = tools {
+            declaration["nexusTools"] = json!({"enabled": true, "groups": groups});
+        }
+        let profile = Profile::parse(&declaration.to_string()).expect("parse fake peer profile");
         let mut profiles = self.registry();
         profiles
             .insert(
@@ -187,6 +197,14 @@ impl Fixture {
     }
 
     fn fresh(&self, wb: &Workbench) -> LocalProcess {
+        self.try_fresh(wb).expect("launch fixture peer")
+    }
+
+    fn try_fresh(&self, wb: &Workbench) -> Result<LocalProcess> {
+        self.try_fresh_in(wb, "fixture")
+    }
+
+    fn try_fresh_in(&self, wb: &Workbench, project_id: &str) -> Result<LocalProcess> {
         let mut profiles = self.registry();
         let selection = wb
             .custom_acp_history()
@@ -195,13 +213,12 @@ impl Fixture {
         wb.start_local_acp(
             StartLocal::Fresh {
                 selection,
-                project_id: "fixture",
+                project_id,
                 title: "Offline",
             },
             &mut profiles,
             self.dir.path(),
         )
-        .expect("launch fixture peer")
     }
 
     fn pause_owner_check(&self, skip: usize) -> (tokio::sync::oneshot::Receiver<()>, std_mpsc::Sender<()>) {
