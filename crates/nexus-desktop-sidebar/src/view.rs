@@ -124,6 +124,8 @@ pub struct Sidebar {
     pub more: crate::more::MoreMenu,
     /// The folds as last kept for the next start (`folds.rs`).
     pub saved_folds: crate::folds::Folds,
+    /// The new design's rail tab whose list shows (`rail.rs`). Work at each start.
+    pub rail: crate::rail::RailTab,
 }
 
 impl Sidebar {
@@ -168,6 +170,7 @@ impl Sidebar {
             history_hover_motion: Default::default(),
             more: Default::default(),
             saved_folds: Default::default(),
+            rail: Default::default(),
         };
         // The folds the person left at the last quit.
         sidebar.apply_folds(&saved_folds);

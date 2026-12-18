@@ -41,6 +41,15 @@ mod view_tests;
 #[path = "project_row_count_tests.rs"]
 mod project_row_count_tests;
 
+// The new design's rail and its lists (Settings › Appearance › New design).
+#[path = "sidebar_rail.rs"]
+mod rail;
+#[cfg(test)]
+#[path = "sidebar_rail_tests.rs"]
+mod rail_tests;
+#[path = "sidebar_rail_work.rs"]
+pub(super) mod rail_work;
+
 /// A row in Recent: a chat, or a session in the empty workspace (`CodeProject::empty_workspace`), which is a session
 /// with no project like a chat is.
 #[derive(Clone, Copy)]
@@ -318,6 +327,9 @@ impl Workspace {
         // Settings takes the sidebar's place with its own nav, as the Nexus app does, and gives the page the room.
         if let View::Settings(section) = &self.view {
             return self.render_settings_nav(*section, palette, window, cx);
+        }
+        if crate::paths::new_design() {
+            return rail::panel(self, sb, palette, window, cx);
         }
         let chat_selected = (matches!(self.view, View::Chat) && self.open_chat.head(cx).id().is_none())
             || matches!(self.view, View::NewCode);
@@ -717,18 +729,20 @@ impl Workspace {
         }
         // The chats in no project are in the default section too, where Recents listed them.
         let chat_rows = self.chat_sessions.rows(cx);
-        let chats: Vec<&crate::model::SessionSummary> = if self.account_gateway().is_none() {
-            Vec::new()
-        } else if filtering && !self.project_filter_open(sb) {
-            self.filter_kept(sb, &chat_rows).chats
-        } else if filtering {
-            Vec::new()
-        } else {
-            chat_rows
-                .iter()
-                .filter(|session| self.chat_project(&session.id).is_none())
-                .collect()
-        };
+        // The new design lists the chats in its Chat tab, not here (`sidebar_rail.rs`).
+        let chats: Vec<&crate::model::SessionSummary> =
+            if self.account_gateway().is_none() || crate::paths::new_design() {
+                Vec::new()
+            } else if filtering && !self.project_filter_open(sb) {
+                self.filter_kept(sb, &chat_rows).chats
+            } else if filtering {
+                Vec::new()
+            } else {
+                chat_rows
+                    .iter()
+                    .filter(|session| self.chat_project(&session.id).is_none())
+                    .collect()
+            };
         let nothing_found =
             listed.is_empty() && chats.is_empty() && filed.iter().all(|filed| filed.sessions.is_empty());
         // Until the first read lands, the sections wait with the projects under one skeleton (`sidebar_loading`), so
@@ -773,21 +787,25 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let chat_rows = self.chat_sessions.rows(cx);
-        let group = v_flex().child(
-            h_flex()
-                .group("projects-head")
-                .h(px(28.))
-                .mt(px(16.))
-                .pl(px(8.))
-                .pr(px(2.))
-                .text_xs()
-                .text_color(palette.faint)
-                .gap(px(4.))
-                .child(self.render_project_filter_input(sb, palette, cx))
-                // Local mode's ⋯ (Import), left of the + so the + keeps its place (`sidebar_groups.rs`).
-                .children(self.render_local_projects_more(palette, cx))
-                .child(self.render_add_project(palette, cx)),
-        );
+        // The new design has no Projects head: the Work list's "+" adds projects, and the sections and projects are one
+        // list (`sidebar_rail_work.rs`).
+        let group = v_flex().when(!crate::paths::new_design(), |group| {
+            group.child(
+                h_flex()
+                    .group("projects-head")
+                    .h(px(28.))
+                    .mt(px(16.))
+                    .pl(px(8.))
+                    .pr(px(2.))
+                    .text_xs()
+                    .text_color(palette.faint)
+                    .gap(px(4.))
+                    .child(self.render_project_filter_input(sb, palette, cx))
+                    // Local mode's ⋯ (Import), left of the + so the + keeps its place (`sidebar_groups.rs`).
+                    .children(self.render_local_projects_more(palette, cx))
+                    .child(self.render_add_project(palette, cx)),
+            )
+        });
         // Gateway mode: the saved list while the Gateway can't be reached says so, and skeleton rows wait for the first.
         let group = group.children(super::gateway_rows::offline_line(
             self.org_scope.projects_mode.read(cx),
@@ -1166,7 +1184,11 @@ impl Workspace {
                     &sb.filter.scroll,
                 ))
                 // A Gateway project is a folder wherever its copies run: where a session runs is its own tag.
-                .child(if gateway {
+                .child(if crate::paths::new_design() {
+                    // The new design marks a project by its kind: a repository's, or a plain folder's.
+                    let repo = gateway || !project.remotes.is_empty();
+                    glyph(if repo { Lucide::FolderGit2 } else { Lucide::Folder }, palette.icon).into_any_element()
+                } else if gateway {
                     glyph(Lucide::Folder, palette.icon).into_any_element()
                 } else {
                     self.project_place_icon(&places, folded, palette)

@@ -748,6 +748,13 @@ impl Dest {
                         S::Shortcuts,
                     ),
                 ];
+                fields.push(field(
+                    "New design",
+                    "Split the sidebar into a rail of tabs and the picked tab's list: Work, Chat, Inbox, Board and Artifacts.",
+                    "new-design",
+                    &["sidebar", "rail", "tabs", "layout", "redesign", "beta"],
+                    S::Appearance,
+                ));
                 if !visibility.personal {
                     fields.push(field(
                         "Show team in sidebar",
@@ -1736,6 +1743,7 @@ mod tests {
         "minimal-composer",
         "pin-prompt",
         "show-team",
+        "new-design",
         "import-setup",
         "browse",
     ];
