@@ -3924,6 +3924,7 @@ pub mod tests {
 
     #[test]
     fn shutdown_revokes_a_held_attached_command_before_any_move() {
+        let _drafts = draft_admission::LOCAL_DRAFT_TEST.blocking_lock();
         let data = std::env::temp_dir().join(format!("nexus-gpui-command-shutdown-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&data).expect("fixture data directory");
         let (runner, _events) = test_runner(data.clone(), "scope");
