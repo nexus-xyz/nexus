@@ -348,6 +348,7 @@ impl Backend for FakeBackend {
             Ok(crate::session_sync::ConsentRecord {
                 accepted_at: None,
                 end_to_end,
+                viewers_ready: false,
             })
         })
     }
