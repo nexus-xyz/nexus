@@ -12,11 +12,20 @@ use crate::workspace::{Auth, View, Workspace};
 
 /// Session `cs_1` open, on cloud machine `cm_1` that is starting back up.
 fn starting_machine(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    starting_machine_for(cx, "cs_1")
+}
+
+/// [`starting_machine`] with session `session`. Sends to one session go in order across the tests run at once
+/// (`outbox.rs`): a test that leaves a send unanswered has a session of its own.
+fn starting_machine_for<'a>(
+    cx: &'a mut TestAppContext,
+    session: &'static str,
+) -> (Entity<Workspace>, &'a mut VisualTestContext) {
     cx.update(gpui_kit::init);
     let (gateway, _) = crate::gateway::Gateway::start();
     let (_, events) = futures::channel::mpsc::unbounded();
     let (_, arrivals) = futures::channel::mpsc::unbounded();
-    let (workspace, cx) = cx.add_window_view(|window, cx| {
+    let (workspace, cx) = cx.add_window_view(move |window, cx| {
         let mut workspace = Workspace::with_machine_source(
             std::sync::Arc::new(gateway),
             events,
@@ -28,8 +37,8 @@ fn starting_machine(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualT
         );
         workspace._code_poll = gpui_kit::Task::ready(());
         workspace.auth = Auth::SignedIn;
-        workspace.set_cloud_machines(vec![tests::machine("cm_1", "cs_1", CloudState::Starting)]);
-        let mut view = crate::workspace::code_view::new_code_view("cs_1".into(), window, cx);
+        workspace.set_cloud_machines(vec![tests::machine("cm_1", session, CloudState::Starting)]);
+        let mut view = crate::workspace::code_view::new_code_view(session.into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
         workspace
@@ -135,7 +144,11 @@ type Answer = futures::channel::oneshot::Sender<Result<serde_json::Value, String
 type Unanswered = std::sync::Arc<std::sync::Mutex<Vec<(String, Answer)>>>;
 
 /// The machine's commands, recorded; each waits for [`take`], as a waking machine's.
-fn record_calls(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (Calls, Unanswered) {
+fn record_calls(
+    workspace: &Entity<Workspace>,
+    session: &'static str,
+    cx: &mut VisualTestContext,
+) -> (Calls, Unanswered) {
     let calls = Calls::default();
     let sent = calls.clone();
     let unanswered = Unanswered::default();
@@ -144,25 +157,37 @@ fn record_calls(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (C
         "cm_1",
         std::sync::Arc::new(move |command, args| {
             let message_id = args["messageId"].as_str().unwrap_or_default().to_string();
-            sent.lock().unwrap().push((command.to_string(), args));
+            // Its answer waits before the call shows, so a send seen by [`wait_sent`] can be taken.
             let (send, receive) = futures::channel::oneshot::channel();
             waits.lock().unwrap().push((message_id, send));
+            sent.lock().unwrap().push((command.to_string(), args));
             receive
         }),
     );
     workspace.update(cx, |workspace, _| {
-        workspace.code_state.run_fixtures.insert("cs_1".into(), runs);
+        workspace.code_state.run_fixtures.insert(session.into(), runs);
     });
+    listed(workspace, session, cx);
     (calls, unanswered)
 }
 
+/// Its machine lists the session, so sends go there (`session_key.rs`). The test's store is empty: a read of it drops
+/// the list, so it is listed again where a send follows.
+fn listed(workspace: &Entity<Workspace>, session: &'static str, cx: &mut VisualTestContext) {
+    workspace.update(cx, |workspace, _| {
+        let session = tests::session(session, "cloud-web", None);
+        workspace.projects = vec![tests::project("cloud-web", Some("cm_1"), vec![session])];
+    });
+}
+
 /// The machine takes what was sent to it: each send is answered, and the window hears it.
-fn take(workspace: &Entity<Workspace>, unanswered: &Unanswered, cx: &mut VisualTestContext) {
+fn take(workspace: &Entity<Workspace>, session: &'static str, unanswered: &Unanswered, cx: &mut VisualTestContext) {
     let answers: Vec<(String, Answer)> = unanswered.lock().unwrap().drain(..).collect();
     for (message_id, answer) in answers {
+        listed(workspace, session, cx);
         let _ = answer.send(Ok(serde_json::Value::Null));
         let event = crate::code_run::CodeEvent::Sent {
-            thread_id: "cs_1".into(),
+            thread_id: session.into(),
             message_id,
         };
         workspace.update_in(cx, |workspace, window, cx| {
@@ -170,6 +195,7 @@ fn take(workspace: &Entity<Workspace>, unanswered: &Unanswered, cx: &mut VisualT
         });
     }
     cx.run_until_parked();
+    listed(workspace, session, cx);
 }
 
 fn sent_texts(calls: &Calls) -> Vec<String> {
@@ -180,6 +206,20 @@ fn sent_texts(calls: &Calls) -> Vec<String> {
         .filter(|(command, _)| command == "wb_send")
         .filter_map(|(_, args)| args.get("text").and_then(|text| text.as_str()).map(String::from))
         .collect()
+}
+
+/// Until `count` messages left this computer: sends go on the code runtime, not the window's executor.
+fn wait_sent(calls: &Calls, count: usize, cx: &mut VisualTestContext) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while sent_texts(calls).len() < count {
+        cx.run_until_parked();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "send {count} never went: {:?}",
+            calls.lock().unwrap()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 fn type_and_send(workspace: &Entity<Workspace>, text: &str, cx: &mut VisualTestContext) {
@@ -198,19 +238,21 @@ fn type_and_send(workspace: &Entity<Workspace>, text: &str, cx: &mut VisualTestC
 /// the pencil rewrites them in the composer, in their place. Each goes once nothing is ahead of it, with its new words.
 #[gpui_kit::test]
 fn messages_behind_one_on_its_way_wait_here_and_can_be_rewritten(cx: &mut TestAppContext) {
-    let (workspace, cx) = starting_machine(cx);
+    const SESSION: &str = "cs_rewrite";
+    let (workspace, cx) = starting_machine_for(cx, SESSION);
     cx.update(|_, cx| cx.set_reduce_motion(true));
-    let (calls, unanswered) = record_calls(&workspace, cx);
+    let (calls, unanswered) = record_calls(&workspace, SESSION, cx);
     type_and_send(&workspace, "Find why the login test fails", cx);
     type_and_send(&workspace, "Then add a test", cx);
     type_and_send(&workspace, "And update the docs", cx);
+    wait_sent(&calls, 1, cx);
     assert_eq!(
         sent_texts(&calls),
         ["Find why the login test fails"],
         "only the first left this computer"
     );
     let ids: Vec<u64> = workspace.read_with(cx, |workspace, _| {
-        let held = workspace.cloud_ui.outgoing.held("cs_1").expect("the others wait here");
+        let held = workspace.cloud_ui.outgoing.held(SESSION).expect("the others wait here");
         held.texts().into_iter().map(|(id, _)| id).collect()
     });
     let held_row: &'static str = Box::leak(format!("on-queue-held-{}", ids[0]).into_boxed_str());
@@ -228,7 +270,7 @@ fn messages_behind_one_on_its_way_wait_here_and_can_be_rewritten(cx: &mut TestAp
         assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "Then add a test");
     });
     // The machine takes the first meanwhile: the one being rewritten does not go.
-    take(&workspace, &unanswered, cx);
+    take(&workspace, SESSION, &unanswered, cx);
     assert_eq!(sent_texts(&calls), ["Find why the login test fails"]);
 
     // Save: it goes with its new words, and the last waits behind it.
@@ -238,12 +280,13 @@ fn messages_behind_one_on_its_way_wait_here_and_can_be_rewritten(cx: &mut TestAp
         });
         assert!(workspace.save_queued_edit(window, cx));
     });
-    cx.run_until_parked();
+    wait_sent(&calls, 2, cx);
     assert_eq!(
         sent_texts(&calls),
         ["Find why the login test fails", "Then add a test for the expired token"]
     );
-    take(&workspace, &unanswered, cx);
+    take(&workspace, SESSION, &unanswered, cx);
+    wait_sent(&calls, 3, cx);
     assert_eq!(
         sent_texts(&calls).last().map(String::as_str),
         Some("And update the docs")
@@ -254,20 +297,22 @@ fn messages_behind_one_on_its_way_wait_here_and_can_be_rewritten(cx: &mut TestAp
 /// meanwhile, no event is coming: the held message goes as it was when the view changes, and the last one after it.
 #[gpui_kit::test]
 fn leaving_the_session_while_a_held_message_is_rewritten_lets_the_queue_go(cx: &mut TestAppContext) {
-    let (workspace, cx) = starting_machine(cx);
+    const SESSION: &str = "cs_leave";
+    let (workspace, cx) = starting_machine_for(cx, SESSION);
     cx.update(|_, cx| cx.set_reduce_motion(true));
-    let (calls, unanswered) = record_calls(&workspace, cx);
+    let (calls, unanswered) = record_calls(&workspace, SESSION, cx);
     type_and_send(&workspace, "Find why the login test fails", cx);
     type_and_send(&workspace, "Then add a test", cx);
     type_and_send(&workspace, "And update the docs", cx);
+    wait_sent(&calls, 1, cx);
     let id = workspace.read_with(cx, |workspace, _| {
-        let held = workspace.cloud_ui.outgoing.held("cs_1").expect("the others wait here");
+        let held = workspace.cloud_ui.outgoing.held(SESSION).expect("the others wait here");
         held.texts()[0].0
     });
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.edit_waiting(crate::workspace::queued_edit::WaitingPlace::Machine, id, window, cx)
     });
-    take(&workspace, &unanswered, cx);
+    take(&workspace, SESSION, &unanswered, cx);
     assert_eq!(
         sent_texts(&calls),
         ["Find why the login test fails"],
@@ -275,13 +320,14 @@ fn leaving_the_session_while_a_held_message_is_rewritten_lets_the_queue_go(cx: &
     );
 
     workspace.update(cx, |workspace, cx| workspace.set_view(View::NewCode, cx));
-    cx.run_until_parked();
+    wait_sent(&calls, 2, cx);
     assert_eq!(
         sent_texts(&calls),
         ["Find why the login test fails", "Then add a test"],
         "the edit ended with the view, and the held message went as it was"
     );
-    take(&workspace, &unanswered, cx);
+    take(&workspace, SESSION, &unanswered, cx);
+    wait_sent(&calls, 3, cx);
     assert_eq!(
         sent_texts(&calls).last().map(String::as_str),
         Some("And update the docs")
