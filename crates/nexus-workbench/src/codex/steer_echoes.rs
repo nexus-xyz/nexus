@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use uuid::Uuid;
 
+use super::lead_replies::DraftWatermark;
 use crate::driver::InputOrigin;
 
 pub(super) const MAX_STEERS: usize = 4096;
@@ -11,6 +12,7 @@ pub(super) const MAX_STEERS: usize = 4096;
 #[derive(Default)]
 pub(super) struct SteerEchoes {
     pending: HashMap<Uuid, Echo>,
+    latest_withdrawal: Option<u64>,
 }
 
 struct Echo {
@@ -28,6 +30,12 @@ pub(super) struct Confirmation {
     pub(super) origin: InputOrigin,
     /// A same-turn echo can settle the RPC before its reply arrives.
     pub(super) pending_request: Option<u64>,
+    pub(super) boundary: SteerBoundary,
+}
+
+pub(super) enum SteerBoundary {
+    WithdrawThrough(DraftWatermark),
+    KeepDrafts,
 }
 
 impl SteerEchoes {
@@ -69,16 +77,27 @@ impl SteerEchoes {
     }
 
     // The caller has checked that the echo names the current turn on our thread.
-    pub(super) fn tagged(&mut self, client_id: Uuid) -> Option<Confirmation> {
+    pub(super) fn tagged(&mut self, client_id: Uuid, watermark: DraftWatermark) -> Option<Confirmation> {
         let echo = self.pending.remove(&client_id)?;
-        let pending_request = match echo.state {
-            EchoState::AwaitingReply(request_id) => Some(request_id),
-            EchoState::Accepted(_) | EchoState::Carried(_) => None,
+        let (pending_request, boundary) = match echo.state {
+            EchoState::AwaitingReply(request_id) => (Some(request_id), self.limit_to(request_id, watermark)),
+            EchoState::Accepted(request_id) => (None, self.limit_to(request_id, watermark)),
+            EchoState::Carried(_) => (None, SteerBoundary::KeepDrafts),
         };
         Some(Confirmation {
             origin: echo.origin,
             pending_request,
+            boundary,
         })
+    }
+
+    fn limit_to(&mut self, request_id: u64, cutoff: DraftWatermark) -> SteerBoundary {
+        // A newer confirmed steer already withdrew its drafts. An older echo only settles input.
+        if self.latest_withdrawal.is_some_and(|latest| latest >= request_id) {
+            return SteerBoundary::KeepDrafts;
+        }
+        self.latest_withdrawal = Some(request_id);
+        SteerBoundary::WithdrawThrough(cutoff)
     }
 
     pub(super) fn rejected(&mut self, client_id: Uuid) {
@@ -91,6 +110,7 @@ impl SteerEchoes {
     }
 
     pub(super) fn turn_ended(&mut self) {
+        self.latest_withdrawal = None;
         // A carried receipt stays until its echo arrives or a new steer needs its slot.
         self.pending.retain(|_, echo| match echo.state {
             EchoState::AwaitingReply(_) => false,
