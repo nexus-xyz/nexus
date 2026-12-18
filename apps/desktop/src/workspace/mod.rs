@@ -46,6 +46,7 @@ mod cloud_default;
 #[path = "cloud_default_view_tests.rs"]
 mod cloud_default_view_tests;
 mod cloud_ending;
+mod cloud_ids;
 mod cloud_memory;
 mod cloud_plan_login;
 mod cloud_questions;
@@ -149,6 +150,8 @@ pub(crate) mod commands_detach;
 mod compare_card;
 mod composer;
 mod composer_indent;
+#[cfg(test)]
+mod queue_actions_tests;
 pub(crate) use crate::ui::composer_marks;
 pub(crate) use nexus_desktop_composer::strip as composer_strip;
 #[cfg(test)]
@@ -226,6 +229,7 @@ mod models_view;
 mod move_worktree;
 mod navigation;
 mod new_code;
+mod nexus_budget;
 pub(crate) mod nexus_sign_in;
 mod no_key;
 #[cfg(test)]
@@ -382,7 +386,6 @@ mod sidebar;
 mod sidebar_awake;
 mod sidebar_bot_menu;
 mod sidebar_bots;
-mod sidebar_budget;
 mod sidebar_edge_cue;
 mod sidebar_filter;
 mod sidebar_folds;
@@ -391,7 +394,6 @@ mod sidebar_history;
 mod sidebar_hold;
 mod sidebar_host;
 mod sidebar_machines;
-mod sidebar_plans;
 // The sidebar's session marks (`crates/nexus-desktop-composer/src/status_marks.rs`), at their old path.
 use nexus_desktop_composer::status_marks as sidebar_marks;
 mod sidebar_resize;
@@ -2350,6 +2352,8 @@ impl Workspace {
         self.cloud_machines = machines.cloud();
         self.settle_wakes();
         cloud_asleep::follow(self, cx);
+        // The open cloud session's own id may be known or routable now (`cloud_ids.rs`).
+        self.settle_open_id(cx);
         // A machine on its way out was read: its row may go by another id now (`cloud_ending.rs`).
         cloud_ending::Ending::follow(self, cx);
         self.cloud_panel_follow(cx);
