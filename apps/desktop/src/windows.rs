@@ -35,6 +35,7 @@ pub(crate) mod retention;
 #[cfg(test)]
 pub(crate) mod retention_fixtures;
 mod runner_start;
+pub(crate) mod sign_out;
 use retention::{Identity, IdentityEvent, Primary};
 #[cfg(test)]
 pub(crate) use runner_start::test_start;
@@ -72,7 +73,7 @@ pub fn reach(event: &CodeEvent) -> Reach {
     match event {
         // Every window: only the one that shared the session with Keep updated holds it.
         CodeEvent::Changed
-        | CodeEvent::Sent(_)
+        | CodeEvent::Sent { .. }
         | CodeEvent::Agents(_)
         | CodeEvent::Access { .. }
         | CodeEvent::Streamed

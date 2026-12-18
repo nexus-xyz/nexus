@@ -6,21 +6,28 @@
 //! watches it. Gateway's `seq_gap` resends from the seq it expects; `seq_conflict` uploads the session again under a
 //! new id; `session_store_full` stops every upload and tells the panel, so nothing is dropped without a word.
 //!
-//! Migration: once Gateway holds a session's last event, its sealed copy and key copies go, and sealed sync leaves the
-//! session alone from then on (`Workbench::held_sessions`).
+//! Migration: sealed sync leaves a session alone once Gateway confirms it holds it, by its `appended` or its `hello`
+//! (`Workbench::held_sessions`). Once Gateway holds the session's last event, its sealed copy and key copies go, under
+//! the session's sync lock, but only while Gateway says every phone reads the session server (`viewersReady`, in the
+//! `hello` and in each `viewers` message).
+//!
+//! The link host's socket also carries the attached runs' sessions ([`super::carry`]). A run serves its own sessions
+//! the same way, through the host ([`carried`]): it says no `hello` and answers no request.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use nexus_link::local::Hub;
 use nexus_link::serve::Link;
 use nexus_link::serve_message::{Down, EVENTS_PER_APPEND, Summary, Up};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
+use super::carry::Carriage;
 use super::plan;
 use crate::device_link::host::{Computer, State};
-use crate::session_sync::Identity;
+use crate::session_sync::{Backend, Identity};
 use crate::store::{Kept, Served};
 
 /// How often the socket looks for new events and changed list rows.
@@ -31,8 +38,6 @@ const UPLOAD_GAP: Duration = Duration::from_secs(10);
 const UPLOADING: usize = 2;
 /// How often a watched session's `control` is read again.
 const CONTROL_EVERY: Duration = Duration::from_secs(5);
-/// How long a request from the socket stays admissible: inside every operation's admission.
-const REQUEST_TTL_MS: i64 = 15_000;
 /// How long after a failed delete a sealed copy is tried again.
 const SEALED_RETRY: Duration = Duration::from_secs(60);
 
@@ -58,18 +63,22 @@ struct Uploads {
     sealed_retry: HashMap<String, Instant>,
 }
 
+/// A session's list row as last sent: a change to any part of it sends it again.
 #[derive(Debug, Clone, PartialEq)]
 struct Row {
     server_id: String,
     updated_at: i64,
     status: &'static str,
     archived: bool,
+    summary: Summary,
 }
 
 /// The parts of the link host one socket uses.
 struct Serving {
     computer: Arc<dyn Computer>,
-    state: State,
+    backend: Arc<dyn Backend>,
+    /// Who the computer is, for a request. None for a run the host carries: the host answers requests.
+    state: Option<State>,
     identity: Identity,
     up: mpsc::UnboundedSender<Up>,
     full: Arc<dyn Fn() + Send + Sync>,
@@ -77,8 +86,44 @@ struct Serving {
     origin: Option<Value>,
 }
 
-/// Serves one open socket until Gateway or the link host closes it.
-pub(super) async fn run(computer: Arc<dyn Computer>, state: State, link: Link, full: Arc<dyn Fn() + Send + Sync>) {
+/// The `account` line a carried run checks against its own: `scope\nuser`.
+pub(crate) fn account(identity: &Identity) -> String {
+    format!("{}\n{}", identity.scope, identity.user)
+}
+
+/// Serves one open socket until Gateway or the link host closes it. It carries the sessions of the runs attached to
+/// `hub` beside the computer's own.
+pub(super) async fn run(
+    computer: Arc<dyn Computer>,
+    state: State,
+    link: Link,
+    full: Arc<dyn Fn() + Send + Sync>,
+    hub: Arc<Hub>,
+) {
+    let hello = Up::Hello {
+        name: state.info.name.clone(),
+        generation: state.info.generation,
+        capabilities: computer.capabilities(),
+        features: Vec::new(),
+    };
+    let backend = state.backend.clone();
+    serve(computer, backend, Some(state), link, full, Some((hello, hub))).await;
+}
+
+/// Serves an attached run's own sessions on the link host's socket (`link`, from the host's `serveDown` lines and to
+/// its `serveUp` lines), until the host closes it.
+pub(crate) async fn carried(computer: Arc<dyn Computer>, backend: Arc<dyn Backend>, link: Link) {
+    serve(computer, backend, None, link, Arc::new(|| {}), None).await;
+}
+
+async fn serve(
+    computer: Arc<dyn Computer>,
+    backend: Arc<dyn Backend>,
+    state: Option<State>,
+    link: Link,
+    full: Arc<dyn Fn() + Send + Sync>,
+    host: Option<(Up, Arc<Hub>)>,
+) {
     let Link { outbox, mut inbox } = link;
     // One queue, sent in order: a command's states, replies and uploads never pass each other.
     let (up, mut queued) = mpsc::unbounded_channel::<Up>();
@@ -89,13 +134,11 @@ pub(super) async fn run(computer: Arc<dyn Computer>, state: State, link: Link, f
             }
         }
     });
-    let _ = up.send(Up::Hello {
-        name: state.info.name.clone(),
-        generation: state.info.generation,
-        capabilities: computer.capabilities(),
-        features: Vec::new(),
-    });
-    let identity = state.backend.identity().clone();
+    let (hello, hub) = host.unzip();
+    if let Some(hello) = hello {
+        let _ = up.send(hello);
+    }
+    let identity = backend.identity().clone();
     let origin = computer
         .workbench()
         .store()
@@ -104,6 +147,7 @@ pub(super) async fn run(computer: Arc<dyn Computer>, state: State, link: Link, f
         .and_then(|origin| serde_json::to_value(origin).ok());
     let serving = Serving {
         computer,
+        backend,
         state,
         identity,
         up,
@@ -112,34 +156,94 @@ pub(super) async fn run(computer: Arc<dyn Computer>, state: State, link: Link, f
     };
     let mut uploads = Uploads::default();
     // Nothing uploads before Gateway says what it holds.
-    loop {
-        match inbox.recv().await {
-            Some(Down::Hello { sessions, .. }) => {
+    let said = loop {
+        let Some(down) = inbox.recv().await else {
+            return forward.abort();
+        };
+        match &down {
+            Down::Hello {
+                sessions,
+                viewers_ready,
+                ..
+            } => {
+                serving.wb().set_viewers_ready(&serving.identity, *viewers_ready);
                 uploads.held = sessions
-                    .into_iter()
-                    .map(|held| (held.session_id, held.last_seq))
+                    .iter()
+                    .map(|held| (held.session_id.clone(), held.last_seq))
                     .collect();
-                break;
+                for kept in serving.kept().values() {
+                    if uploads.held.contains_key(&kept.server_id) {
+                        serving.confirm(kept);
+                    }
+                }
             }
-            Some(_) => {}
-            None => return forward.abort(),
+            Down::Viewers { ready } => {
+                serving.wb().set_viewers_ready(&serving.identity, *ready);
+                continue;
+            }
+            _ => continue,
         }
-    }
+        break down;
+    };
+    // The attached runs' sessions go up beside this computer's own, while this socket is open.
+    let mut carriage = hub.map(|hub| {
+        let carried = hub.carry(account(&serving.identity), said);
+        (Carriage::new(hub), carried)
+    });
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
+        let from_runs = async {
+            match carriage.as_mut() {
+                Some((_, carried)) => carried.recv().await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             down = inbox.recv() => match down {
-                Some(down) => serving.down(&mut uploads, down).await,
+                Some(down) => serving.down_or_carry(&mut uploads, carriage.as_ref().map(|(carriage, _)| carriage), down).await,
                 None => break,
             },
+            carried = from_runs => {
+                if let (Some(carried), Some((carriage, _))) = (carried, carriage.as_mut()) {
+                    for up in carriage.up(carried) {
+                        serving.send(up);
+                    }
+                }
+            }
             _ = tick.tick() => serving.tick(&mut uploads).await,
         }
+    }
+    if let Some((carriage, _)) = carriage {
+        carriage.hub().uncarry();
     }
     forward.abort();
 }
 
 impl Serving {
+    /// Gateway's message: to the attached run whose session it names, else this computer's. `viewers` and a full
+    /// store go to both.
+    async fn down_or_carry(&self, uploads: &mut Uploads, carriage: Option<&Carriage>, down: Down) {
+        if let Some(carriage) = carriage {
+            if Carriage::for_all(&down) {
+                carriage.hub().carry_all(down.clone());
+            } else if let Some(run) = carriage.run_for(&down, |session| self.holds(session)) {
+                if !carriage.hub().carry_down(run, down.clone()).await
+                    && let Down::Command { id, .. } = &down
+                {
+                    self.command_state(id, "rejected", Some("unknown_thread"));
+                }
+                return;
+            }
+        }
+        self.down(uploads, down).await;
+    }
+
+    /// Whether this computer's own store put `session` on the server.
+    fn holds(&self, session: &str) -> bool {
+        self.kept().values().any(|kept| kept.server_id == session)
+    }
+
     fn wb(&self) -> &crate::Workbench {
         self.computer.workbench()
     }
@@ -148,16 +252,23 @@ impl Serving {
         let _ = self.up.send(up);
     }
 
-    /// This computer's synced sessions, and which of them it answers for (a CLI run answers its own only).
-    fn sessions(&self) -> (Vec<Served>, Vec<Served>) {
-        let all = self.wb().store().served(&self.identity).unwrap_or_default();
+    /// This computer's synced sessions, which of them it answers for (a CLI run answers its own only), and the ones it
+    /// put on the session server. One read of the store: a session that binds again under a new sync id
+    /// (`Store::reseal_served`) never shows its old id in one list and its new id in the other.
+    fn sessions(&self) -> (Vec<Served>, Vec<Served>, HashMap<String, Kept>) {
+        let (all, kept) = {
+            let store = self.wb().store();
+            let all = store.served(&self.identity).unwrap_or_default();
+            (all, store.kept(&self.identity).unwrap_or_default())
+        };
+        let kept = kept.into_iter().map(|kept| (kept.sync_id.clone(), kept)).collect();
         let mut own: Vec<Served> = all
             .iter()
             .filter(|session| self.computer.owns(&self.identity, &session.sync_id).is_some())
             .cloned()
             .collect();
         plan::order(&mut own);
-        (all, own)
+        (all, own, kept)
     }
 
     fn kept(&self) -> HashMap<String, Kept> {
@@ -165,7 +276,14 @@ impl Serving {
         kept.into_iter().map(|kept| (kept.sync_id.clone(), kept)).collect()
     }
 
-    /// The session's id on the server, kept from now on.
+    /// Gateway said it holds `kept`: sealed sync leaves it alone from now on (`Workbench::held_sessions`).
+    fn confirm(&self, kept: &Kept) {
+        if !kept.confirmed {
+            let _ = self.wb().store().confirm_served(&self.identity, &kept.sync_id);
+        }
+    }
+
+    /// The session's id on the server, kept from now on. Sealed sync goes on until Gateway confirms it ([`Self::confirm`]).
     fn server_id(&self, kept: &mut HashMap<String, Kept>, session: &Served) -> String {
         if let Some(kept) = kept.get(&session.sync_id) {
             return kept.server_id.clone();
@@ -178,8 +296,7 @@ impl Serving {
     }
 
     async fn tick(&self, uploads: &mut Uploads) {
-        let (all, own) = self.sessions();
-        let mut kept = self.kept();
+        let (all, own, mut kept) = self.sessions();
         // A session whose binding is gone leaves the server too.
         let present: HashSet<&str> = all.iter().map(|session| session.sync_id.as_str()).collect();
         for gone in kept.values().filter(|kept| !present.contains(kept.sync_id.as_str())) {
@@ -204,8 +321,14 @@ impl Serving {
     }
 
     /// Deletes the sealed copy and key copies of one session Gateway now holds whole, with sealed sync's own delete
-    /// (`DELETE /v1/threads/{t}`), and keeps that it is gone. One a tick; a failure waits [`SEALED_RETRY`].
+    /// (`DELETE /v1/threads/{t}`), and keeps that it is gone. One a tick; a failure waits [`SEALED_RETRY`]. It holds
+    /// the session's sync lock, so no sealed upload runs beside it, and sealed sync skips the session after it. Only
+    /// while Gateway says every phone reads the session server (`Workbench::viewers_ready`): until then, phones that
+    /// read only sealed sync need the copy.
     async fn migrate(&self, uploads: &mut Uploads, own: &[Served], kept: &HashMap<String, Kept>) {
+        if !self.wb().viewers_ready(&self.identity) {
+            return;
+        }
         let now = Instant::now();
         for session in own {
             let Some(kept) = kept.get(&session.sync_id).filter(|kept| !kept.sealed_deleted) else {
@@ -214,15 +337,24 @@ impl Serving {
             if uploads.sealed_retry.get(&kept.server_id).is_some_and(|due| *due > now) {
                 continue;
             }
+            let held = uploads.held.get(&kept.server_id).copied();
+            if !plan::whole(held, session.last) {
+                continue;
+            }
+            let lock = self.wb().session_sync_lock(&session.local);
+            // A sealed upload holds it: try on a later tick, so Gateway's messages are read meanwhile.
+            let Ok(_sealing) = lock.try_lock() else {
+                continue;
+            };
+            // Read under the lock: a sealed upload that just ended may have changed the sealed copy.
             let target = self.wb().store().sync_target(&session.local).ok().flatten();
             let Some(target) = target.filter(|target| target.identity == self.identity && !target.deleted) else {
                 continue;
             };
-            let held = uploads.held.get(&kept.server_id).copied();
             if !plan::sealed_copy_goes(held, session.last, target.confirmed, target.epoch) {
                 continue;
             }
-            match self.state.backend.delete(&kept.sync_id).await {
+            match self.backend.delete(&kept.sync_id).await {
                 Ok(()) => {
                     let _ = self.wb().store().mark_sealed_deleted(&self.identity, &kept.sync_id);
                 }
@@ -242,12 +374,6 @@ impl Serving {
             updated_at: session.updated_at,
             status: plan::status(&session.status, session.last),
             archived: session.archived,
-        };
-        if uploads.rows.get(&session.sync_id) == Some(&row) {
-            return;
-        }
-        self.send(Up::Session {
-            session_id: server_id.to_string(),
             summary: Summary {
                 title: session.title.clone(),
                 project_name: session.project_name.clone(),
@@ -256,6 +382,13 @@ impl Serving {
                 model: session.model.clone(),
                 origin: self.origin.clone(),
             },
+        };
+        if uploads.rows.get(&session.sync_id) == Some(&row) {
+            return;
+        }
+        self.send(Up::Session {
+            session_id: server_id.to_string(),
+            summary: row.summary.clone(),
             status: row.status.to_string(),
             archived: session.archived.then_some(true),
         });
@@ -327,7 +460,7 @@ impl Serving {
             }
             let now = self
                 .wb()
-                .control_state(self.state.backend.as_ref(), None, &session.local, performer.as_ref())
+                .control_state(self.backend.as_ref(), None, &session.local, performer.as_ref())
                 .await;
             let changed = uploads.controls.get(&server_id).map(|(sent, _)| *sent) != Some(now);
             uploads.controls.insert(server_id.clone(), (now, Instant::now()));
@@ -355,6 +488,9 @@ impl Serving {
                     );
                 }
                 uploads.in_flight.remove(&session_id);
+                if let Some(kept) = self.kept().values().find(|kept| kept.server_id == session_id) {
+                    self.confirm(kept);
+                }
                 uploads.held.insert(session_id, last_seq);
             }
             Down::Error {
@@ -363,6 +499,7 @@ impl Serving {
                 expected,
                 id,
             } => self.error(uploads, &code, session_id, expected, id),
+            Down::Viewers { ready } => self.wb().set_viewers_ready(&self.identity, ready),
             Down::Watching { session_id, viewers } => {
                 uploads.viewers.insert(session_id.clone(), viewers);
                 // The next tick sends `control` for it at once.
@@ -379,7 +516,12 @@ impl Serving {
                 let expiry = plan::command_expiry(&action, &issued_at, &expires_at);
                 self.command(id, &session_id, action, device, expiry)
             }
-            Down::Request { id, request, device } => self.request(id, request, device),
+            Down::Request {
+                id,
+                request,
+                device,
+                expires_at,
+            } => self.request(id, request, device, &expires_at),
             _ => {}
         }
     }
@@ -443,7 +585,7 @@ impl Serving {
     /// Runs a command through the link's checks (`Workbench::control_direct`); its states go back in order. Gateway's
     /// queue keeps a command until `expiry` (`plan::command_expiry`): a `send` to a sleeping computer runs when it wakes.
     fn command(&self, id: String, session_id: &str, action: Value, device: String, expiry: Option<i64>) {
-        if expiry.is_some_and(|at| at < self.state.backend.control_now()) {
+        if expiry.is_some_and(|at| at < self.backend.control_now()) {
             return self.command_state(&id, "rejected", Some("expired"));
         }
         let kept = self.kept();
@@ -456,7 +598,7 @@ impl Serving {
             return self.command_state(&id, "rejected", Some("unknown_thread"));
         };
         let wb = self.wb().clone();
-        let backend = self.state.backend.clone();
+        let backend = self.backend.clone();
         let performer = self.computer.performer();
         let up = self.up.clone();
         tokio::spawn(async move {
@@ -478,26 +620,14 @@ impl Serving {
     }
 
     /// Answers a request through the link's request code (`Api::link_request`): the bare operation goes in the
-    /// request body a phone seals today, issued now for this computer.
-    fn request(&self, id: String, request: Value, device: String) {
-        let now = self.state.backend.control_now();
-        let body = json!({
-            "version": 1,
-            "kind": "computerRequest",
-            "scope": {
-                "gateway": self.state.access.gateway,
-                "tenantId": self.state.access.tenant_id,
-                "personId": self.state.access.person_id,
-            },
-            "computerId": self.state.info.computer_id,
-            "id": id,
-            "senderDeviceId": device,
-            "runnerDeviceId": self.state.device,
-            "generation": self.state.info.generation,
-            "issuedAt": now,
-            "expiresAt": now + REQUEST_TTL_MS,
-            "operation": request,
-        });
+    /// request body a phone seals today, issued now for this computer, and expiring when Gateway's `expires_at` says
+    /// (`plan::request_expiry`).
+    fn request(&self, id: String, request: Value, device: String, expires_at: &Value) {
+        // A carried run: the host answers requests, and passes none on.
+        let Some(state) = self.state.as_ref() else { return };
+        let now = self.backend.control_now();
+        let expiry = plan::request_expiry(now, expires_at);
+        let body = request_body(state, &id, request, &device, now, expiry);
         let computer = self.computer.clone();
         let up = self.up.clone();
         tokio::spawn(async move {
@@ -505,6 +635,28 @@ impl Serving {
             let _ = up.send(Up::Reply { id, reply });
         });
     }
+}
+
+/// The body `Api::link_request` reads for a request from the socket: `request` is the phone's bare operation
+/// (`packages/kit/src/fixtures/served-requests.json`), issued `now` for this computer and expiring at `expiry`.
+fn request_body(state: &State, id: &str, request: Value, device: &str, now: i64, expiry: i64) -> Value {
+    json!({
+        "version": 1,
+        "kind": "computerRequest",
+        "scope": {
+            "gateway": state.access.gateway,
+            "tenantId": state.access.tenant_id,
+            "personId": state.access.person_id,
+        },
+        "computerId": state.info.computer_id,
+        "id": id,
+        "senderDeviceId": device,
+        "runnerDeviceId": state.device,
+        "generation": state.info.generation,
+        "issuedAt": now,
+        "expiresAt": expiry,
+        "operation": request,
+    })
 }
 
 #[cfg(test)]

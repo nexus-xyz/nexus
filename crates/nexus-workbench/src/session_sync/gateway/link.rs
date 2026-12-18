@@ -66,16 +66,18 @@ impl GatewayBackend {
     }
 
     /// Deletes this computer's `session_id` from the session server, with the device's proof for the role `serve`.
-    /// A 404 means the server holds no such session, which is what the caller wants.
     pub(super) async fn delete_served(&self, computer_id: &str, session_id: &str) -> std::result::Result<(), String> {
         let path = format!("/v1/computers/{computer_id}/sessions/{session_id}");
         let answer = self
             .proved_exchange("serve", computer_id, nexus_client::Method::DELETE, &path, None)
             .await?;
-        match answer.status {
-            200..=299 | 404 => Ok(()),
-            status => Err(format!("Gateway answered {status} to a session server deletion")),
+        if served_copy_gone(answer.status, &answer.body) {
+            return Ok(());
         }
+        Err(format!(
+            "Gateway answered {} to a session server deletion",
+            answer.status
+        ))
     }
 
     /// One call to `path` with the device's session server proof for `role` and `computer_id` (empty for none).
@@ -93,11 +95,7 @@ impl GatewayBackend {
         let origin = nexus_link::auth::origin(&access.gateway);
         let proof = nexus_link::auth::session_server_proof(role, &origin, computer_id, &device, &issued_at);
         let signature = self.sign_link(proof.as_bytes()).ok_or("this device cannot sign")?;
-        let headers = [
-            ("x-nexus-device-id".to_string(), device),
-            ("x-nexus-link-issued-at".to_string(), issued_at),
-            ("x-nexus-link-proof".to_string(), nexus_link::auth::b64(&signature)),
-        ];
+        let headers = proved_headers(device, issued_at, &signature);
         self.client
             .exchange(method, path, &headers, body)
             .await
@@ -107,6 +105,31 @@ impl GatewayBackend {
 
 /// Where Gateway keeps whether this device agreed to Remote control.
 const CONSENT_PATH: &str = "/v1/computers/consent";
+
+/// The device's proof and the `serve` contract ([`nexus_link::serve::CONTRACT_HEADER`]) for one proved call. Without
+/// the contract, Gateway answers as for an end-to-end organization.
+fn proved_headers(device: String, issued_at: String, signature: &[u8; 64]) -> [(String, String); 4] {
+    let (contract, version) = nexus_link::serve::CONTRACT_HEADER;
+    [
+        ("x-nexus-device-id".to_string(), device),
+        ("x-nexus-link-issued-at".to_string(), issued_at),
+        ("x-nexus-link-proof".to_string(), nexus_link::auth::b64(signature)),
+        (contract.to_string(), version.to_string()),
+    ]
+}
+
+/// Whether Gateway's answer to a session server deletion means the copy is gone. A 404: the server holds no such
+/// session. A 403 `remote_control_not_enabled` or a 409 `end_to_end_org`: Gateway deleted this device's sessions
+/// when the person withdrew, or when the organization turned on end-to-end encrypted sessions.
+fn served_copy_gone(status: u16, body: &[u8]) -> bool {
+    let code = || nexus_link::dial::error_code(body);
+    match status {
+        200..=299 | 404 => true,
+        403 => code().as_deref() == Some(nexus_link::serve::NOT_ENABLED),
+        409 => code().as_deref() == Some(nexus_link::serve::END_TO_END_ORG),
+        _ => false,
+    }
+}
 
 impl GatewayBackend {
     /// The phone's signing key when the directory names it a holder other than this device. A device the cached
@@ -126,5 +149,26 @@ impl GatewayBackend {
         }
         let again = self.directory_again(source?).await?.ok()?;
         find(&again)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::served_copy_gone;
+
+    #[test]
+    fn a_deletion_gateway_already_did_counts_as_done() {
+        let withdrawn = br#"{"error":{"code":"remote_control_not_enabled"}}"#;
+        let end_to_end = br#"{"error":{"code":"end_to_end_org"}}"#;
+        assert!(served_copy_gone(403, withdrawn));
+        assert!(served_copy_gone(409, end_to_end));
+        assert!(
+            !served_copy_gone(403, br#"{"error":{"code":"forbidden"}}"#),
+            "another refusal"
+        );
+        assert!(
+            !served_copy_gone(503, end_to_end),
+            "Gateway did not answer the deletion"
+        );
     }
 }

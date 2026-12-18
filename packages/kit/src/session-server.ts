@@ -30,6 +30,7 @@ import {
   type ServerSessionPage,
   type ServerThread,
   REMOTE_CONTROL_NOT_ENABLED,
+  SESSION_NOT_FOUND,
   SESSION_SERVER_UNAVAILABLE,
   WATCH_LAGGED,
 } from "./session-server-protocol";
@@ -104,6 +105,8 @@ export const SERVER_PROBE_MS = 3000;
 const DEFAULT_RETRY_AFTER_MS = 30_000;
 /** At most this many pages of sessions are read in one listing. */
 export const SERVER_LIST_PAGES = 20;
+/** After a request's `rejected` state, how long its `reply` may still come before the request fails without it. */
+const REPLY_GRACE_MS = 1000;
 
 /** The wait before attempt `failures` (0-based): 1 s × 2ⁿ up to 30 s, times a jitter in [0.5, 1.0]. */
 export function serverBackoffMs(failures: number, random: () => number = Math.random): number {
@@ -113,12 +116,14 @@ export function serverBackoffMs(failures: number, random: () => number = Math.ra
 
 /** What an ended socket says: stop, fall back, or try again (after `retryAfterMs` when Gateway asked). */
 export function classifyServerEnd(detail: LinkEndDetail & { error?: string }): { unavailable?: UnavailableReason; stopped?: StoppedReason; retryAfterMs?: number; notEnabled?: boolean } {
-  if (detail.error === END_TO_END_ORG) return { unavailable: "end_to_end_org" };
+  // Gateway's words come before the close code: it closes an end-to-end organization's socket with 1008 too.
+  const said = detail.error ?? detail.bye;
+  if (said === END_TO_END_ORG) return { unavailable: "end_to_end_org" };
   // A refused upgrade shows only its status, so a 403 may be this too.
-  if (detail.error === REMOTE_CONTROL_NOT_ENABLED || detail.status === 403) return { stopped: "forbidden", notEnabled: true };
-  if (detail.error === SESSION_SERVER_UNAVAILABLE) return { unavailable: "disabled" };
-  if (detail.bye === "revoked") return { stopped: "revoked" };
-  if (detail.bye === "signed_out") return { stopped: "signed_out" };
+  if (said === REMOTE_CONTROL_NOT_ENABLED || detail.status === 403) return { stopped: "forbidden", notEnabled: true };
+  if (said === SESSION_SERVER_UNAVAILABLE) return { unavailable: "disabled" };
+  if (said === "revoked") return { stopped: "revoked" };
+  if (said === "signed_out") return { stopped: "signed_out" };
   switch (detail.status) {
     case 401: return { stopped: "signed_out" };
     case 404: return { unavailable: "not_served" };
@@ -131,7 +136,8 @@ export function classifyServerEnd(detail: LinkEndDetail & { error?: string }): {
   return {};
 }
 
-type Watch = { computerId: string; sessionId: string; listeners: Set<ServerWatchListener>; after: number; delivered: number; control?: ServerControl };
+/** `waiting`: Gateway does not hold the session yet; the watch goes again when its row arrives. */
+type Watch = { computerId: string; sessionId: string; listeners: Set<ServerWatchListener>; after: number; delivered: number; control?: ServerControl; waiting?: boolean };
 type Waiter = {
   message: Record<string, unknown>;
   command: boolean;
@@ -227,7 +233,10 @@ export class SessionServerClient {
       }
       if (this.closed) return;
       if (complete) for (const key of [...this.summaries.keys()]) if (!listed.has(key) && !changed.has(key)) this.summaries.delete(key);
-      for (const [key, thread] of listed) if (!changed.has(key)) this.summaries.set(key, thread);
+      for (const [key, thread] of listed) {
+        if (!changed.has(key)) this.summaries.set(key, thread);
+        this.rewatch(key);
+      }
       this.changed();
     })().finally(() => { this.listing = undefined; });
     this.listing = { done, changed };
@@ -525,7 +534,10 @@ export class SessionServerClient {
     this.consentTried = false;
     this.startTick();
     // Every watch asks again from the last event it delivered; every command and request goes again under its id.
-    for (const watch of this.watches.values()) this.sendOn(current, { type: "watch", computerId: watch.computerId, sessionId: watch.sessionId, after: watch.delivered });
+    for (const watch of this.watches.values()) {
+      watch.waiting = false;
+      this.sendOn(current, { type: "watch", computerId: watch.computerId, sessionId: watch.sessionId, after: watch.delivered });
+    }
     for (const waiter of this.waiters.values()) this.sendOn(current, waiter.message);
     this.setState({ kind: "live" });
     // `hello` names computers only: the sessions come from the list, and `thread` messages keep it current.
@@ -542,7 +554,8 @@ export class SessionServerClient {
       this.setState({ kind: "connecting" });
       void record().then(
         () => { if (generation === this.generation) this.connect(); },
-        () => { if (generation === this.generation) this.ended(detail); },
+        // Gateway's refusal of the record says why: 409 `end_to_end_org` falls back to the sealed path.
+        (error: unknown) => { if (generation === this.generation) this.ended(refusalOf(error) ?? detail); },
       );
       return;
     }
@@ -603,8 +616,19 @@ export class SessionServerClient {
         const thread = readServerThread(message);
         if (!thread) return;
         const key = watchKey(thread.computerId, thread.sessionId);
+        // A live change, a deletion included, wins over a listing that started before it.
         this.listing?.changed.add(key);
+        if (message.deleted === true) {
+          // Gateway deleted the session and its events: it leaves the list, and its watch ends as Gateway ends one.
+          this.summaries.delete(key);
+          const watch = this.watches.get(key);
+          this.watches.delete(key);
+          for (const listener of [...(watch?.listeners ?? [])]) listener.error?.(SESSION_NOT_FOUND, "This session was deleted.");
+          this.changed();
+          return;
+        }
         this.summaries.set(key, thread);
+        this.rewatch(key);
         for (const listener of [...(this.watches.get(key)?.listeners ?? [])]) listener.thread?.(thread);
         this.changed();
         return;
@@ -628,8 +652,17 @@ export class SessionServerClient {
       case "command.state": {
         const waiter = id ? this.waiters.get(id) : undefined;
         const state = readServerCommandState(message.state);
-        if (!id || !waiter?.command || !state) return;
+        if (!id || !waiter || !state) return;
         const reason = typeof message.reason === "string" ? message.reason : undefined;
+        if (!waiter.command) {
+          // A request that ends without its `reply`: expired never got one. A rejected one may have a `reply` next.
+          if (state !== "rejected" && state !== "expired") return;
+          const ended = () => this.finish(id, { error: new LinkReplyError(state, reason ?? (state === "expired" ? "The computer did not answer in time." : "The computer did not take the request.")) });
+          if (state === "expired") return ended();
+          clearTimeout(waiter.timer);
+          waiter.timer = setTimeout(ended, REPLY_GRACE_MS);
+          return;
+        }
         waiter.onState?.(state, reason);
         if (FINAL_COMMAND_STATES.has(state)) this.finish(id, { value: { state, ...(reason ? { reason } : {}) } });
         return;
@@ -662,9 +695,30 @@ export class SessionServerClient {
     if (!watch) return;
     // Fell behind: the rest is stored, so ask again from the last event delivered.
     if (error.code === WATCH_LAGGED) return this.sendOn(current, { type: "watch", computerId: watch.computerId, sessionId: watch.sessionId, after: watch.delivered });
+    // Not held yet: a session the phone just started has no row until the computer's first upload. The watch waits for
+    // the row (`rewatch`); only a deleted row ends it.
+    if (error.code === SESSION_NOT_FOUND) {
+      watch.waiting = true;
+      return;
+    }
     this.watches.delete(key);
     for (const listener of [...watch.listeners]) listener.error?.(error.code, error.message ?? "");
   }
+
+  /** Gateway now holds a session a watch waits for: the watch goes again. */
+  private rewatch(key: string) {
+    const watch = this.watches.get(key);
+    if (!watch?.waiting) return;
+    watch.waiting = false;
+    this.send({ type: "watch", computerId: watch.computerId, sessionId: watch.sessionId, after: watch.delivered });
+  }
+}
+
+/** An HTTP refusal (`CoreError`: a `status`, and Gateway's `code`) as an ended socket's detail; else `undefined`. */
+function refusalOf(error: unknown): (LinkEndDetail & { error?: string }) | undefined {
+  const { status, code } = (error ?? {}) as { status?: unknown; code?: unknown };
+  if (typeof status !== "number") return undefined;
+  return { status, ...(typeof code === "string" ? { error: code } : {}) };
 }
 
 function parse(data: unknown): Record<string, unknown> | undefined {

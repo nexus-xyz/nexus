@@ -128,6 +128,19 @@ async fn an_end_to_end_org_keeps_todays_path() {
 }
 
 #[tokio::test]
+async fn a_gateway_without_the_route_never_gets_a_session() {
+    let (fake, mut seen) = fake(refusing("404 Not Found", r#"{"error":{"code":"not_found"}}"#).await);
+    let (stop, stopped) = watch::channel(false);
+    let running = tokio::spawn(run(fake.clone(), stopped, waits()));
+    until(&fake, State::Down("network".into())).await;
+    stop.send(true).expect("stop");
+    running.await.expect("run");
+    assert_eq!(dials(&fake), 1, "dialled again only after the long wait");
+    assert!(!fake.states.lock().expect("states").contains(&State::Up));
+    assert!(seen.try_recv().is_err(), "the computer never served a socket");
+}
+
+#[tokio::test]
 async fn an_unavailable_session_server_is_dialled_again_with_the_usual_waits() {
     let body = r#"{"error":{"code":"session_server_unavailable"}}"#;
     let (fake, _) = fake(refusing("503 Service Unavailable", body).await);
@@ -180,19 +193,25 @@ async fn the_socket_answers_pings_passes_gateways_messages_and_gives_way_when_re
         let (stream, _) = listener.accept().await.expect("accept");
         let mut headers = None;
         let mut socket = tokio_tungstenite::accept_hdr_async(stream, |request: &Request, response: Response| {
+            let header = |name: &str| {
+                request
+                    .headers()
+                    .get(name)
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string()
+            };
             headers = Some((
                 request.uri().path().to_string(),
-                request.headers()["x-nexus-link-proof"]
-                    .to_str()
-                    .unwrap_or_default()
-                    .to_string(),
+                header("x-nexus-link-proof"),
+                header("x-nexus-serve"),
             ));
             Ok(response)
         })
         .await
         .expect("upgrade");
-        let (path, proof) = headers.expect("headers");
-        let _ = heard.send(format!("{path} {proof}"));
+        let (path, proof, contract) = headers.expect("headers");
+        let _ = heard.send(format!("{path} {proof} {contract}"));
         socket
             .send(Frame::text(r#"{"type":"ping","t":5}"#))
             .await
@@ -222,7 +241,11 @@ async fn the_socket_answers_pings_passes_gateways_messages_and_gives_way_when_re
     let running = tokio::spawn(run(fake.clone(), stopped, waits()));
 
     let dial = from_computer.recv().await.expect("dial");
-    assert_eq!(dial, format!("/v1/computers/c1/serve {}", auth::b64(&[7; 64])));
+    assert_eq!(
+        dial,
+        format!("/v1/computers/c1/serve {} viewers-v1", auth::b64(&[7; 64])),
+        "Gateway answers a dial without the contract as an end-to-end organization's"
+    );
     let mut frames = vec![
         from_computer.recv().await.expect("first"),
         from_computer.recv().await.expect("second"),
@@ -254,6 +277,39 @@ async fn the_socket_answers_pings_passes_gateways_messages_and_gives_way_when_re
         .filter(|state| **state == State::Connecting)
         .count();
     assert_eq!(dials, 1, "a replaced socket does not fight for the computer");
+}
+
+#[tokio::test]
+// The upgrade callback's error type is tungstenite's own.
+#[allow(clippy::result_large_err)]
+async fn an_open_socket_closed_for_an_end_to_end_org_keeps_todays_path() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let address = listener.local_addr().expect("address");
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let mut socket = tokio_tungstenite::accept_async(stream).await.expect("upgrade");
+        socket
+            .send(Frame::text(r#"{"type":"bye","reason":"end_to_end_org"}"#))
+            .await
+            .expect("bye");
+        let _ = socket
+            .send(Frame::Close(Some(CloseFrame {
+                code: CloseCode::Policy,
+                reason: "".into(),
+            })))
+            .await;
+        // Held open so a second dial would wait here, not fail.
+        let _ = listener.accept().await;
+    });
+    let (fake, _) = fake(address);
+    let (stop, stopped) = watch::channel(false);
+    let running = tokio::spawn(run(fake.clone(), stopped, waits()));
+    until(&fake, State::Refused(END_TO_END_ORG.into())).await;
+    stop.send(true).expect("stop");
+    running.await.expect("run");
+    let states = fake.states.lock().expect("states").clone();
+    assert!(!states.contains(&State::Down("revoked".into())), "{states:?}");
+    assert_eq!(dials(&fake), 1, "no second dial before the long wait");
 }
 
 #[test]

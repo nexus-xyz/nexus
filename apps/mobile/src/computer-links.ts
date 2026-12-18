@@ -111,6 +111,8 @@ export interface LinkCarrier {
   command(computerId: string, input: { id?: string; threadId: string; action: object }, onState?: (state: CommandState, reason?: string) => void): { id: string; sent: boolean; done: Promise<{ state: "completed" | "rejected"; reason?: string }> };
   watch(computerId: string, threadId: string, after: number, listener: WatchListener): () => void;
   control(computerId: string, threadId: string): ReturnType<LinkSession["control"]>;
+  /** Gateway holds the session: the computer uploaded its row, so the phone can open it. */
+  holds(computerId: string, threadId: string): boolean;
 }
 
 export interface ComputerLinksDeps {
@@ -259,6 +261,17 @@ export class ComputerLinks {
     return new LinkSession({ onEnd: (error) => this.lost(slot, error) });
   }
 
+  /**
+   * Whether `deviceId` is the computer's runner device, or a device its runner vouches for as on the same machine
+   * (checked as the link checks it at `auth`). Not one of this phone's destinations, or Gateway did not answer: no.
+   */
+  async runsOn(computerId: string, deviceId: string): Promise<boolean> {
+    const peer = await this.deps.peer(computerId).catch(() => undefined);
+    if (!peer) return false;
+    if (peer.computer.runnerDeviceId === deviceId) return true;
+    return !!(await peer.computer.sameMachine?.(deviceId).catch(() => undefined));
+  }
+
   /** Keeps a link to `computerId` open (or opening) until the returned release. */
   acquire(computerId: string): () => void {
     const slot = this.slot(computerId);
@@ -306,6 +319,11 @@ export class ComputerLinks {
   /** Whether requests and commands to the computer go through Gateway's session server now, not a direct link. */
   carried(computerId: string): boolean {
     return !!this.carrierFor(computerId);
+  }
+
+  /** Whether Gateway's session server holds the session: a session started over it opens once this is true. */
+  holds(computerId: string, threadId: string): boolean {
+    return !!this.deps.carrier?.holds(computerId, threadId);
   }
 
   /** Whether a link is live now, or Gateway's session server carries the computer. */

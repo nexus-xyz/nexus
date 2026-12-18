@@ -13,6 +13,10 @@ create table if not exists session_server_sessions (
   server_id text not null, sealed_deleted integer not null default 0,
   primary key(scope,owner,sync_id)
 );
+create table if not exists session_server_confirmed (
+  scope text not null, owner text not null, sync_id text not null,
+  primary key(scope,owner,sync_id)
+);
 create table if not exists session_server_old_copies (
   scope text not null, owner text not null, server_id text not null,
   primary key(scope,owner,server_id)
@@ -43,8 +47,10 @@ pub(crate) struct Kept {
     pub local: String,
     /// The session's id on the server: its sync id, or a new one after a `seq_conflict`.
     pub server_id: String,
-    /// Its sealed copy in Gateway is deleted (`device_link/serve/migrate.rs`).
+    /// Its sealed copy in Gateway is deleted (`device_link/serve/session.rs`, `migrate`).
     pub sealed_deleted: bool,
+    /// Gateway said it holds the session: it took an `append`, or its `hello` listed it. Until then sealed sync goes on.
+    pub confirmed: bool,
 }
 
 impl Store {
@@ -86,8 +92,11 @@ impl Store {
         let mut statement = self
             .db
             .prepare(
-                "select sync_id, local, server_id, sealed_deleted from session_server_sessions
-                 where scope = ?1 and owner = ?2",
+                "select s.sync_id, s.local, s.server_id, s.sealed_deleted,
+                   exists(select 1 from session_server_confirmed c
+                          where c.scope = s.scope and c.owner = s.owner and c.sync_id = s.sync_id)
+                 from session_server_sessions s
+                 where s.scope = ?1 and s.owner = ?2",
             )
             .map_err(sql)?;
         let rows = statement
@@ -97,6 +106,7 @@ impl Store {
                     local: row.get(1)?,
                     server_id: row.get(2)?,
                     sealed_deleted: row.get(3)?,
+                    confirmed: row.get(4)?,
                 })
             })
             .map_err(sql)?;
@@ -126,15 +136,32 @@ impl Store {
             .map_err(sql)
     }
 
-    /// The session server no longer holds `sync_id` for this computer.
-    pub(crate) fn forget_served(&self, identity: &Identity, sync_id: &str) -> Result<()> {
+    /// Gateway said it holds `sync_id`: sealed sync leaves it alone from now on ([`Kept::confirmed`]).
+    pub(crate) fn confirm_served(&self, identity: &Identity, sync_id: &str) -> Result<()> {
         self.db
             .execute(
-                "delete from session_server_sessions where scope = ?1 and owner = ?2 and sync_id = ?3",
+                "insert or ignore into session_server_confirmed(scope,owner,sync_id) values(?1,?2,?3)",
                 params![identity.scope, identity.user, sync_id],
             )
             .map(|_| ())
             .map_err(sql)
+    }
+
+    /// The session server no longer holds `sync_id` for this computer.
+    pub(crate) fn forget_served(&self, identity: &Identity, sync_id: &str) -> Result<()> {
+        let tx = self.db.unchecked_transaction().map_err(sql)?;
+        let session = params![identity.scope, identity.user, sync_id];
+        tx.execute(
+            "delete from session_server_sessions where scope = ?1 and owner = ?2 and sync_id = ?3",
+            session,
+        )
+        .map_err(sql)?;
+        tx.execute(
+            "delete from session_server_confirmed where scope = ?1 and owner = ?2 and sync_id = ?3",
+            session,
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)
     }
 
     /// Gateway deleted `sync_id`'s sealed copy and its key copies: the session server holds it alone.
@@ -182,32 +209,72 @@ impl Store {
         }
         let tx = self.db.unchecked_transaction().map_err(sql)?;
         for session in kept.iter().filter(|session| session.sealed_deleted) {
-            tx.execute(
-                "update session_sync_threads set sync_id = ?4, confirmed = 0, epoch = null, archived_synced = null,
-                   last_attempt = 0
-                 where thread_id = ?1 and scope = ?2 and owner = ?3",
-                params![
-                    session.local,
-                    identity.scope,
-                    identity.user,
-                    uuid::Uuid::now_v7().to_string()
-                ],
-            )
-            .map_err(sql)?;
-            tx.execute("delete from session_sync_outbox where thread_id = ?1", [&session.local])
-                .map_err(sql)?;
+            bind_again(&tx, identity, &session.local)?;
             tx.execute(
                 "insert or ignore into session_server_old_copies(scope,owner,server_id) values(?1,?2,?3)",
                 params![identity.scope, identity.user, session.server_id],
             )
             .map_err(sql)?;
         }
+        let account = params![identity.scope, identity.user];
         tx.execute(
             "delete from session_server_sessions where scope = ?1 and owner = ?2",
-            params![identity.scope, identity.user],
+            account,
+        )
+        .map_err(sql)?;
+        tx.execute(
+            "delete from session_server_confirmed where scope = ?1 and owner = ?2",
+            account,
         )
         .map_err(sql)?;
         tx.commit().map_err(sql)?;
         Ok(kept.len())
     }
+
+    /// Seals again every session whose sealed copy Gateway deleted, while the session server keeps serving it: the
+    /// session binds again under a new sync id and seals its whole history from the start, as
+    /// [`Store::release_served`] does. Its id on the session server stays. Returns how many sessions seal again.
+    pub(crate) fn reseal_served(&self, identity: &Identity) -> Result<usize> {
+        let deleted: Vec<Kept> = self
+            .kept(identity)?
+            .into_iter()
+            .filter(|session| session.sealed_deleted)
+            .collect();
+        if deleted.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.db.unchecked_transaction().map_err(sql)?;
+        for session in &deleted {
+            let sync_id = bind_again(&tx, identity, &session.local)?;
+            let moved = params![identity.scope, identity.user, session.sync_id, sync_id];
+            tx.execute(
+                "update session_server_sessions set sync_id = ?4, sealed_deleted = 0
+                 where scope = ?1 and owner = ?2 and sync_id = ?3",
+                moved,
+            )
+            .map_err(sql)?;
+            tx.execute(
+                "update session_server_confirmed set sync_id = ?4 where scope = ?1 and owner = ?2 and sync_id = ?3",
+                moved,
+            )
+            .map_err(sql)?;
+        }
+        tx.commit().map_err(sql)?;
+        Ok(deleted.len())
+    }
+}
+
+/// Binds `local` to sealed sync again under a new sync id, with nothing sealed yet. Returns the new id.
+fn bind_again(tx: &rusqlite::Transaction<'_>, identity: &Identity, local: &str) -> Result<String> {
+    let sync_id = uuid::Uuid::now_v7().to_string();
+    tx.execute(
+        "update session_sync_threads set sync_id = ?4, confirmed = 0, epoch = null, archived_synced = null,
+           last_attempt = 0
+         where thread_id = ?1 and scope = ?2 and owner = ?3",
+        params![local, identity.scope, identity.user, sync_id],
+    )
+    .map_err(sql)?;
+    tx.execute("delete from session_sync_outbox where thread_id = ?1", [local])
+        .map_err(sql)?;
+    Ok(sync_id)
 }
