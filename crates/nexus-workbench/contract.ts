@@ -1172,6 +1172,10 @@ export type WbEvent =
    * Codex `userMessage` item). A message without one was not confirmed: an older log, or one the agent never got.
    */
   | { kind: "read"; seq: number }
+  /** The agent was given the person's message `seq` (its `user` event), which waited behind another turn. */
+  | { kind: "queueDelivered"; seq: number }
+  /** The person's message `seq` (its `user` event) will not reach the agent: its run ended before it was given. */
+  | { kind: "queueDropped"; seq: number }
   /**
    * The files were put back as they were when the turn ending at event `turn` ended (`wb_revert_to_turn`); `files`
    * changed. The turns between it and this event are reverted: the agent no longer has them, and they can't be reverted to.
@@ -1385,7 +1389,8 @@ export interface Commands {
   wb_computer_request_get: { args: { computerId: string; requestId: string }; result: import("./remote-computers").ComputerReceipt };
   wb_local_history: { args: { cursor?: string; limit?: number }; result: import("./remote-computers").LocalHistoryPage };
   wb_synced_thread_page: { args: { threadId: string; before?: number; after?: number; limit?: number }; result: import("./remote-computers").SyncedPage };
-  wb_synced_command: { args: { threadId: string; requestId: string; action: import("@nexus/kit").CodeAction }; result: import("@nexus/kit").CodeCommand };
+  /** `computerId`: the computer the session runs on. With it, the command goes over the device link when that computer is on it. */
+  wb_synced_command: { args: { threadId: string; requestId: string; action: import("@nexus/kit").CodeAction; computerId?: string }; result: import("@nexus/kit").CodeCommand };
   wb_synced_command_get: { args: { threadId: string; requestId: string }; result: import("@nexus/kit").CodeCommand };
   wb_phone_invitation_begin: { args: Record<string, never>; result: import("@nexus/kit").PhoneInvitation };
   wb_phone_invitation_poll: { args: { inviteId: string }; result: { state: "waiting" | "approving" | "connected" | "expired" | "cancelled"; deviceId: string | null; name: string | null; code: string | null } };

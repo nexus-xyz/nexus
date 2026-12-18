@@ -1,6 +1,6 @@
 //! The model panel's right pane for the highlighted row: the agent's mark, the model's name and its pin, then the
 //! local provider or the CLI subscription (or who pays, on a server), Reasoning, Speed and Permissions. The window
-//! works out what the pane shows ([`DetailLook`]); a control asks it to [`NewSessionHost::pick_detail`]. A control on
+//! works out what the pane shows ([`DetailLook`]); a control asks it to [`ModelPanelHost::pick_detail`]. A control on
 //! a row that is not picked picks it first, and the panel stays open.
 
 use gpui_kit::assets::IconName as Lucide;
@@ -15,7 +15,7 @@ use nexus_workbench::event::{Effort, PermissionMode};
 use nexus_workbench::provider::InstanceId;
 
 use crate::form::LaunchRow;
-use crate::host::NewSessionHost;
+use crate::host::ModelPanelHost;
 
 /// What a control in the pane picks for its row.
 #[derive(Clone, Debug, PartialEq)]
@@ -83,7 +83,7 @@ pub struct DetailLook {
 }
 
 /// A control's click: ask the window to pick `pick` for `row`.
-fn pick<H: NewSessionHost>(
+fn pick<H: ModelPanelHost>(
     row: &LaunchRow,
     pick: DetailPick,
     cx: &mut Context<H>,
@@ -93,7 +93,7 @@ fn pick<H: NewSessionHost>(
 }
 
 /// The pane for `row`.
-pub fn render_model_detail<H: NewSessionHost>(
+pub fn render_model_detail<H: ModelPanelHost>(
     row: LaunchRow,
     look: DetailLook,
     palette: Palette,

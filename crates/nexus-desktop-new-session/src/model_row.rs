@@ -1,6 +1,6 @@
 //! One model row of the model panel: the maker's mark, the model's name, the agent that runs it, the digit that picks
 //! a pinned row, and a check on the picked one. The window works out what the row shows ([`ModelRowLook`]); a click
-//! asks it to [`NewSessionHost::pick_panel_model`]. The row is the shared one (`model_panel_parts::model_row`), which
+//! asks it to [`ModelPanelHost::pick_panel_model`]. The row is the shared one (`model_panel_parts::model_row`), which
 //! the side chat and the Assistant page draw too.
 
 use gpui_kit::prelude::*;
@@ -9,7 +9,7 @@ use nexus_desktop_ui::model_panel_parts::{RowParts, model_row};
 use nexus_desktop_ui::palette::Palette;
 
 use crate::form::{LaunchRow, PINNED_MAX, digit_badge};
-use crate::host::NewSessionHost;
+use crate::host::ModelPanelHost;
 
 /// What a model row shows, as the window works it out.
 pub struct ModelRowLook {
@@ -35,7 +35,7 @@ pub fn row_shortcut(ix: usize, favorite: bool) -> Option<String> {
 }
 
 /// The row at `ix` of the panel's rows.
-pub fn render_model_row<H: NewSessionHost>(
+pub fn render_model_row<H: ModelPanelHost>(
     host: &H,
     ix: usize,
     row: LaunchRow,

@@ -25,6 +25,7 @@ use serde_json::{Map, Value};
 
 use super::code_view::CodeView;
 use super::queue_drag::{QueuedDrag, grip};
+use super::queued_edit::WaitingPlace;
 use super::{View, Workspace, transcript};
 #[cfg(test)]
 use crate::agents::modes::{MODES, mode_words};
@@ -58,6 +59,7 @@ pub(super) use nexus_desktop_code_view::dock_parts::{
 #[cfg(test)]
 pub(super) use nexus_desktop_code_view::dock_parts::{mode_chip_names, mode_tip_with_shift_tab, unavailable_mode_hint};
 pub(super) use nexus_desktop_composer::marks::chip;
+use nexus_desktop_composer::marks::{ModelChipLook, model_chip};
 
 /// A queue row's tooltip while its message waits for the session's machine. The row itself reads as any "On queue"
 /// row: the message waits behind another, which is what the person needs to see.
@@ -899,7 +901,9 @@ impl Workspace {
         // The row under the pointer opens to its whole message, as a stacked reply does; none opens while a rewrite
         // holds the queue or a row is dragged.
         let rewriting = view.dock.rewriting();
-        let still = rewriting.is_none() && !cx.has_active_drag();
+        // Any message rewritten, the machine's or one still on this computer: the rows rest.
+        let editing = view.dock.queued_edit.is_some();
+        let still = !editing && !cx.has_active_drag();
         let open = |row: QueueRow, text: &str| still && view.dock.hovered == Some(row) && queue_opens(text);
         let mut any_open = false;
         let sent_rows: Vec<AnyElement> = sent
@@ -937,7 +941,7 @@ impl Workspace {
                         )
                         .into_any_element();
                 }
-                if rewriting.is_some() {
+                if editing {
                     // The row's words, at rest, faded with its neighbours over `motion::HOVER` (`motion::fade_to`).
                     let resting = on_queue_row(
                         ("queued", ix),
@@ -1039,7 +1043,7 @@ impl Workspace {
         // is under them. A long queue scrolls (about five rows show), as chat's; while a row is open the cap grows by as
         // much as it can open, so the list never clips it. In the tray, a rewrite adds a note that the queue waits; the
         // classic box says it in the composer's head instead.
-        let held = (rewriting.is_some() && !classic).then(|| super::queued_edit::hold_note(palette));
+        let held = (editing && !classic).then(|| super::queued_edit::hold_note(palette));
         let cap = ON_QUEUE_CAP + if any_open { QUEUE_OPEN_EXTRA } else { 0. };
         Some(
             v_flex()
@@ -1065,51 +1069,110 @@ impl Workspace {
         )
     }
 
-    /// The messages sent while the open cloud session starts: each waits behind the first one, until its machine is
-    /// ready (`cloud/waiting.rs`).
+    /// The cloud session's messages still on this computer (`cloud/waiting.rs`): those sent while it starts, each
+    /// behind the first, then those behind a message on its way to its waking machine (`cloud_outgoing.rs`). Each can be
+    /// rewritten in the composer, taken back, or sent now when it waits for the turn. While one is rewritten, it says so
+    /// in its place and the others rest.
     fn waiting_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(start) = self.starting_cloud() else {
+        let View::Code(view) = &self.view else {
             return Vec::new();
         };
-        let row = |message: crate::cloud::waiting::Message| {
+        let editing = view.dock.rewriting_waiting();
+        let resting = view.dock.queued_edit.is_some();
+        let classic = !crate::paths::minimal_composer();
+        let row = |place: WaitingPlace, message: crate::cloud::waiting::Message| {
             let id = message.id;
+            // Element names by queue: a start's rows keep theirs.
+            let [row_id, send_id, edit_id, remove_id, resting_id] = match place {
+                WaitingPlace::Start => [
+                    "on-queue-waiting",
+                    "waiting-send-now",
+                    "waiting-edit",
+                    "waiting-remove",
+                    "waiting-resting",
+                ],
+                WaitingPlace::Machine => [
+                    "on-queue-held",
+                    "held-send-now",
+                    "held-edit",
+                    "held-remove",
+                    "held-resting",
+                ],
+            };
+            if editing == Some((id, place)) {
+                return super::queued_edit::editing_row((row_id, id), classic, palette)
+                    .child(
+                        icon_button(("waiting-edit-cancel", id), Lucide::X, palette)
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(tr("Cancel the edit")).build(window, cx)
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.cancel_queued_edit(window, cx);
+                            })),
+                    )
+                    .into_any_element();
+            }
             let words = match message.text.trim() {
                 "" => tr("Attached files").to_string(),
                 text => text.to_string(),
             };
-            on_queue_row(
-                ("on-queue-waiting", id),
-                on_queue_words(queue_line(&words), &words, false, palette),
-                None,
-                palette,
-            )
-            .debug_selector(move || format!("on-queue-waiting-{id}"))
-            .child(
-                queue_actions(ON_QUEUE_LINE)
-                    .when(message.queued, |actions| {
-                        actions.child(
-                            text_button(("waiting-send-now", id), tr("Send now"), false, palette)
-                                .debug_selector(move || format!("waiting-send-now-{id}"))
-                                .on_click(cx.listener(move |this, _, _, cx| this.send_waiting_now(id, cx))),
+            let words = on_queue_words(queue_line(&words), &words, false, palette);
+            if resting {
+                // At rest while another message is rewritten, faded over `motion::HOVER` (`motion::fade_to`).
+                let row = on_queue_row((row_id, id), words, None, palette).child(
+                    queue_actions(ON_QUEUE_LINE)
+                        .when(message.queued, |actions| {
+                            actions.child(text_button((send_id, id), tr("Send now"), false, palette).cursor_default())
+                        })
+                        .child(icon_button((edit_id, id), Lucide::Pencil, palette).cursor_default())
+                        .child(icon_button((remove_id, id), Lucide::X, palette).cursor_default()),
+                );
+                return motion::fade_to(row, (resting_id, id), super::queued_edit::RESTING_OPACITY).into_any_element();
+            }
+            on_queue_row((row_id, id), words, None, palette)
+                .debug_selector(move || format!("{row_id}-{id}"))
+                .child(
+                    queue_actions(ON_QUEUE_LINE)
+                        .when(message.queued, |actions| {
+                            actions.child(
+                                text_button((send_id, id), tr("Send now"), false, palette)
+                                    .debug_selector(move || format!("{send_id}-{id}"))
+                                    .on_click(cx.listener(move |this, _, _, cx| this.send_waiting_now(place, id, cx))),
+                            )
+                        })
+                        .child(
+                            icon_button((edit_id, id), Lucide::Pencil, palette)
+                                .debug_selector(move || format!("{edit_id}-{id}"))
+                                .tip_icon(tr("Edit"))
+                                .on_click(
+                                    cx.listener(move |this, _, window, cx| this.edit_waiting(place, id, window, cx)),
+                                ),
                         )
-                    })
-                    .child(
-                        icon_button(("waiting-edit", id), Lucide::Pencil, palette)
-                            .debug_selector(move || format!("waiting-edit-{id}"))
-                            .tip_icon(tr("Edit"))
-                            .on_click(cx.listener(move |this, _, window, cx| this.edit_waiting(id, window, cx))),
-                    )
-                    .child(
-                        icon_button(("waiting-remove", id), Lucide::X, palette)
-                            .debug_selector(move || format!("waiting-remove-{id}"))
-                            .aria_label(tr("Remove"))
-                            .on_click(cx.listener(move |this, _, window, cx| this.drop_waiting(id, window, cx))),
-                    ),
-            )
-            .tooltip(waits_tooltip)
-            .into_any_element()
+                        .child(
+                            icon_button((remove_id, id), Lucide::X, palette)
+                                .debug_selector(move || format!("{remove_id}-{id}"))
+                                .aria_label(tr("Remove"))
+                                .on_click(
+                                    cx.listener(move |this, _, window, cx| this.drop_waiting(place, id, window, cx)),
+                                ),
+                        ),
+                )
+                .tooltip(waits_tooltip)
+                .into_any_element()
         };
-        start.waiting.messages().into_iter().map(row).collect()
+        let start = self
+            .starting_cloud()
+            .map(|start| start.waiting.messages())
+            .unwrap_or_default();
+        let machine = self
+            .cloud_ui
+            .outgoing
+            .held(&view.id)
+            .map(|held| held.messages())
+            .unwrap_or_default();
+        let start = start.into_iter().map(|message| row(WaitingPlace::Start, message));
+        let machine = machine.into_iter().map(|message| row(WaitingPlace::Machine, message));
+        start.chain(machine).collect()
     }
 
     /// The session's model and effort chips, in the composer's toolbar (`effort-menu.tsx`, the model chip beside it).
@@ -1160,33 +1223,18 @@ impl Workspace {
                     .flex_shrink(1.)
                     .relative()
                     .child(
-                        chip(
+                        model_chip(
                             "code-model-chip",
-                            Some(super::model_menu::harness_mark(session.agent)),
-                            model_label.clone(),
-                            open == Some(Menu::Model),
+                            ModelChipLook {
+                                maker: super::model_menu::harness_mark(session.agent),
+                                model: model_label.clone(),
+                                effort: show_effort.then(|| effort_label.clone()),
+                                shield: mode_note.as_ref().map(|note| (note.icon, note.risky)),
+                                waiting,
+                                open: open == Some(Menu::Model),
+                            },
                             palette,
                         )
-                        .min_w_0()
-                        .flex_shrink(1.)
-                        .when(show_effort, |chip| {
-                            chip.child(
-                                div()
-                                    .flex_none()
-                                    .debug_selector(|| "code-model-chip-effort".into())
-                                    .text_color(palette.muted)
-                                    .child(effort_label.clone()),
-                            )
-                        })
-                        .when_some(mode_note.clone(), |chip, note| {
-                            chip.child(
-                                gpui_kit::component::Icon::new(note.icon)
-                                    .size(px(13.))
-                                    .flex_none()
-                                    .text_color(if note.risky { palette.destructive } else { palette.muted }),
-                            )
-                        })
-                        .when(waiting, |chip| chip.opacity(0.6))
                         // The model and effort are words on the chip. Only what it shows without words gets a
                         // tooltip: the dim of a change that applies later, and the shield of a mode.
                         .when(waiting || mode_note.is_some(), |chip| {
