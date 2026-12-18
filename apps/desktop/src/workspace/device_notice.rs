@@ -25,13 +25,38 @@ pub struct DeviceNotice {
     shown: DeviceNotices,
     busy: bool,
     problem: Option<SharedString>,
+    /// Whether this window's poll loop runs. It starts once and stops with the window.
     watching: bool,
+    /// How many reads the window started, for tests.
+    #[cfg(test)]
+    reads: usize,
 }
 
 impl Workspace {
-    /// Read the notices now, and every [`POLL`] while the window is open.
-    #[cfg_attr(test, allow(dead_code))] // Sign-in calls it outside tests: tests' fake backends serve no notices.
+    /// Read the notices now, and start the window's one loop that reads them every [`POLL`].
     pub(super) fn read_device_notices(&mut self, cx: &mut Context<Self>) {
+        self.read_device_notices_once(cx);
+        if std::mem::replace(&mut self.prompts.device_notice.watching, true) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POLL).await;
+                let open = this.update(cx, |workspace, cx| workspace.read_device_notices_once(cx));
+                if open.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Read the notices once. A window with no account reads nothing.
+    fn read_device_notices_once(&mut self, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        {
+            self.prompts.device_notice.reads += 1;
+        }
         let Some(account) = self.account_gateway() else {
             return;
         };
@@ -44,22 +69,6 @@ impl Workspace {
                     cx.notify();
                 })
                 .ok();
-            }
-        })
-        .detach();
-        if std::mem::replace(&mut self.prompts.device_notice.watching, true) {
-            return;
-        }
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(POLL).await;
-                let open = this.update(cx, |workspace, cx| {
-                    workspace.prompts.device_notice.watching = false;
-                    workspace.read_device_notices(cx);
-                });
-                if open.is_err() {
-                    break;
-                }
             }
         })
         .detach();
@@ -183,3 +192,7 @@ impl Workspace {
         )
     }
 }
+
+#[cfg(test)]
+#[path = "device_notice_tests.rs"]
+mod tests;
