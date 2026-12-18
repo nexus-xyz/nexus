@@ -347,6 +347,10 @@ impl RemoteComputers {
                             action: Action::Approve { .. },
                             ..
                         } => "Approval response acknowledged.",
+                        OperationRequest::Command {
+                            action: Action::Model { .. },
+                            ..
+                        } => "Model change acknowledged.",
                         _ => "Message acknowledged.",
                     }
                     .into(),
