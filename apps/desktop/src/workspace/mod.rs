@@ -416,6 +416,7 @@ mod team_following;
 mod team_presence;
 mod team_sessions;
 mod text_paste;
+mod theme_layout;
 mod title_bar;
 use crate::ui::title_fade;
 mod remote_control_prompt;
@@ -440,6 +441,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::ui::tooltip::Tip as _;
 use futures::channel::mpsc::UnboundedReceiver;
 use futures::{FutureExt as _, StreamExt as _};
 use gpui_kit::assets::IconName as Lucide;
@@ -494,8 +496,6 @@ const INBOX_LIST_POLL: Duration = Duration::from_secs(8);
 const FONT: &str = crate::tokens::UI_FONT;
 use nexus_desktop_composer::PLACEHOLDER;
 const FIND_HINT: &str = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" };
-const BACK_HINT: &str = if cfg!(target_os = "macos") { "⌘[" } else { "Alt ←" };
-const FORWARD_HINT: &str = if cfg!(target_os = "macos") { "⌘]" } else { "Alt →" };
 /// How long the copy button shows its check.
 const COPIED_FOR: Duration = Duration::from_millis(1400);
 
@@ -691,8 +691,8 @@ pub struct Workspace {
     /// The servers and the cloud machines (`machines.rs`), as the sidebar groups them.
     machine_source: Arc<crate::machines::Machines>,
     servers: Vec<crate::machines::ServerView>,
-    cloud_machines: Vec<crate::machines::CloudView>,
     /// Cloud on the Code screen: the new session's choice, its setup and repository, a machine's end (`cloud_view.rs`).
+    /// The cloud machines and what is on its way to their sessions are its model (`cloud_ui.sessions`).
     cloud_ui: cloud_view::CloudUi,
     /// A server's commands report here, as the runner's do (`runs.rs`).
     relay: futures::channel::mpsc::UnboundedSender<CodeEvent>,
@@ -888,6 +888,12 @@ impl Workspace {
         let machines = source.machines;
         // The system's light or dark, kept for the next launch's first frame (`appearance.rs`).
         crate::appearance::seen(window.appearance());
+        // A theme's layout opens its tool once the window is up (`theme_layout.rs`). Not in the panel.
+        if !panel {
+            cx.defer_in(window, |this: &mut Self, window, cx| {
+                theme_layout::start(this, window, cx)
+            });
+        }
         // The saved choice, not the system's appearance, from the first frame: a text view lays out with the kit's colours.
         apply_kit_theme(
             Palette::is_dark(settings_view::saved_theme(), window.appearance()),
@@ -1314,8 +1320,7 @@ impl Workspace {
             runner: None,
             machine_source: machines.clone(),
             servers: machines.servers(),
-            cloud_machines: machines.cloud(),
-            cloud_ui: cloud_view::CloudUi::new(window, cx),
+            cloud_ui: cloud_view::CloudUi::new(machines.cloud(), window, cx),
             relay,
             _relay: relay_task,
             _machines: machines_task,
@@ -2142,7 +2147,10 @@ impl Workspace {
             Event::NotificationSettings(channels) => self.channels_loaded(channels, cx),
             Event::MonthReport(report) => self.settings.month_report.read(report),
             Event::MonthReportSaved(report) => self.month_report_saved(report, cx),
-            Event::ColourTheme(answer) => self.colour_theme_read(answer, cx),
+            Event::ColourTheme(answer) => {
+                theme_layout::read(self, &answer, window, cx);
+                self.colour_theme_read(answer, cx);
+            }
             Event::ColourThemeSaved(saved) => self.colour_theme_saved(saved, cx),
             Event::Tokens(tokens) => self.tokens_loaded(tokens),
             Event::TokenCreated(made) => self.token_created(made, window, cx),
@@ -2350,13 +2358,7 @@ impl Workspace {
         let machines = self.machine_source.clone();
         self.servers = machines.servers();
         self.sidebar.edit(cx, |_, cx| cx.notify());
-        self.cloud_machines = machines.cloud();
-        self.settle_wakes();
-        cloud_asleep::follow(self, cx);
-        // The open cloud session's own id may be known or routable now (`session_key.rs`).
-        self.settle_open_id(cx);
-        // A machine on its way out was read: its row may go by another id now (`cloud_ending.rs`).
-        cloud_ending::Ending::follow(self, cx);
+        self.cloud_event(crate::session_model::Event::Machines(machines.cloud()), cx);
         self.cloud_panel_follow(cx);
         cloud_saved::SavedStarts::go_on(self);
         cloud_saved::SavedStarts::sync(self);
@@ -3096,12 +3098,11 @@ impl Workspace {
             .when(show_navigation, |head| {
                 head.children(self.render_ide_explorer_toggle(palette, cx))
                     .when(!ide, |head| {
+                        let name = if open { "Hide sidebar" } else { "Show sidebar" };
                         head.child(
                             bar_button("toggle-sidebar", Lucide::PanelLeft, palette)
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(if open { "Hide sidebar" } else { "Show sidebar" })
-                                        .action(&ToggleSidebar, None)
-                                        .build(window, cx)
+                                .tip_icon_with(name, move |window, cx| {
+                                    Tooltip::new(name).action(&ToggleSidebar, None).build(window, cx)
                                 })
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
                         )
@@ -3109,7 +3110,7 @@ impl Workspace {
                     .child(
                         bar_button("search", Lucide::Search, palette)
                             .when(!self.overlay.palette().is_some(), |button| {
-                                button.tooltip(|window, cx| {
+                                button.tip_icon_with("Search", |window, cx| {
                                     Tooltip::new("Search").action(&FindChat, None).build(window, cx)
                                 })
                             })
@@ -3118,7 +3119,7 @@ impl Workspace {
                     .when(!open, |head| {
                         head.child(
                             bar_button("title-new-chat", Lucide::SquarePen, palette)
-                                .tooltip(|window, cx| {
+                                .tip_icon_with("New session", |window, cx| {
                                     Tooltip::new("New session").action(&NewChat, None).build(window, cx)
                                 })
                                 .on_click(cx.listener(|this, _, window, cx| this.start_new_session(window, cx))),
@@ -3130,12 +3131,12 @@ impl Workspace {
                     .when(open, |head| head.child(div().flex_1()))
                     .child(
                         nav_button("back", Lucide::ArrowLeft, self.journal.can_go_back(), palette)
-                            .tooltip(|window, cx| Tooltip::new(format!("Back  {BACK_HINT}")).build(window, cx))
+                            .aria_label("Back")
                             .on_click(cx.listener(|this, _, window, cx| this.go(-1, window, cx))),
                     )
                     .child(
                         nav_button("forward", Lucide::ArrowRight, self.journal.can_go_forward(), palette)
-                            .tooltip(|window, cx| Tooltip::new(format!("Forward  {FORWARD_HINT}")).build(window, cx))
+                            .aria_label("Forward")
                             .on_click(cx.listener(|this, _, window, cx| this.go(1, window, cx))),
                     )
             });
@@ -3618,16 +3619,14 @@ impl Workspace {
     /// Inbox in the collapsed bar: with unread items, a 6px dot at the slot's corner in the Needs-you look.
     fn render_inbox_button(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let unread = self.inbox_state.unread;
+        let label = if unread > 0 {
+            format!("Inbox  {unread} unread")
+        } else {
+            "Inbox".to_string()
+        };
         bar_button("title-inbox", Lucide::Inbox, palette)
             .relative()
-            .tooltip(move |window, cx| {
-                let label = if unread > 0 {
-                    format!("Inbox  {unread} unread")
-                } else {
-                    "Inbox".to_string()
-                };
-                Tooltip::new(label).build(window, cx)
-            })
+            .tip_icon(label)
             .when(unread > 0, |button| {
                 button.child(
                     div()
