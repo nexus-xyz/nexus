@@ -6,7 +6,8 @@
 //! its place; when the turn begins, the same line goes on as the agent's (`render_working`). A refused message goes
 //! back to the composer (`CodeEvent::Unsent`).
 //!
-//! The messages on their way are the ones `cloud_outgoing.rs` keeps for every send, drawn by one bubble
+//! The messages on their way are the ones the outbox (`nexus_desktop_sessions::outgoing`) keeps for every send, each
+//! ended by the answer that names its id, and drawn by one bubble
 //! (`render_outgoing_message`). While a cloud machine wakes for them, each shows where it was placed when sent: the one
 //! that starts the next turn in the transcript with one check, the rest on the queue over the composer
 //! (`render_code_on_queue`); cloud startup has its own status line. While a turn runs, a message joins it or waits
@@ -15,8 +16,8 @@
 use nexus_desktop_sessions::now_line::send_step_words;
 use nexus_workbench::send_step::Step;
 
-use super::cloud_outgoing::{Outgoing, Place};
 use crate::code::Block;
+use crate::outgoing::{Outgoing, Place};
 
 /// What the now line says while a message is on its way to the session and waits on nothing the workbench named.
 const SENDING: &str = "Sending…";

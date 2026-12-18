@@ -130,8 +130,9 @@ impl Loops {
 pub enum CodeEvent {
     /// A session, its events or the projects changed: read the store again.
     Changed,
-    /// Session `0`, here or on another machine, took the oldest message sent to it. The UI also reads the store again.
-    Sent(String),
+    /// Session `thread_id`, here or on another machine, took message `message_id` (`Runs::send`). The UI also reads
+    /// the store again.
+    Sent { thread_id: String, message_id: String },
     /// A message to the session waits on this step before the workbench logs it. Nothing is stored.
     SendStep(nexus_workbench::send_step::SendStep),
     /// The session that draft view `draft` (`draft-N`) asked for was made: that view, if open, takes `id`.
@@ -162,9 +163,11 @@ pub enum CodeEvent {
     Failed(String),
     /// The session that draft view `draft` asked for could not be made, for a person.
     StartFailed { draft: String, error: String },
-    /// A message did not reach session `thread_id`: its text and files go back to the composer, with `error`.
+    /// A message did not reach session `thread_id`: its text and files go back to the composer, with `error`. A
+    /// message from the outbox names its id (`Runs::send`); one with none never waited there.
     Unsent {
         thread_id: String,
+        message_id: Option<String>,
         text: String,
         attachments: crate::attachments::Draft,
         error: String,
@@ -1563,8 +1566,16 @@ impl CodeRunner {
     /// While a turn runs, it joins that turn at the agent's next step, or with `queued` waits for the turn to end.
     /// Files over one piece go up in pieces first (`attachments::sendable_files`). Messages to one session leave in
     /// the order they were sent (`outbox`); one that went says so with [`CodeEvent::Sent`], as a server's does, and one
-    /// that fails comes back as [`CodeEvent::Unsent`].
-    pub fn send(&self, thread_id: String, text: String, attachments: crate::attachments::Draft, queued: bool) {
+    /// that fails comes back as [`CodeEvent::Unsent`]. Both name `message_id`, the message's id in the outbox
+    /// (`outgoing.rs`).
+    pub fn send(
+        &self,
+        thread_id: String,
+        message_id: String,
+        text: String,
+        attachments: crate::attachments::Draft,
+        queued: bool,
+    ) {
         let authority = self.host.mcp_setup.authority();
         let mut place = crate::outbox::join(&thread_id);
         let (api, events) = (self.api.clone(), self.host.events());
@@ -1578,9 +1589,10 @@ impl CodeRunner {
             };
             let event = match sent.await {
                 // The window's message on its way ends here, even one the log never shows (a native command).
-                Ok(()) => CodeEvent::Sent(thread_id),
+                Ok(()) => CodeEvent::Sent { thread_id, message_id },
                 Err(error) => CodeEvent::Unsent {
                     thread_id,
+                    message_id: Some(message_id),
                     text,
                     attachments,
                     error,
@@ -2548,6 +2560,10 @@ impl Host for GpuiHost {
     /// Gateway with the app's active sign-in, for the bot tools: none while signed out.
     fn bots_gateway(&self) -> Option<nexus_client::Client> {
         self.client()
+    }
+    /// The person's input and the screen's lock, as the OS says: a push to their phones waits while they are here.
+    fn person_active(&self) -> Option<bool> {
+        crate::services::phone_presence::person_active()
     }
     /// Gateway's session routes with the app's active sign-in, read at each call: none while signed out, or while the
     /// source is for another Gateway.

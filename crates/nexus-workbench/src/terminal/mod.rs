@@ -34,10 +34,10 @@ use serde_json::{Value, json};
 
 use crate::event::PermissionMode;
 
+pub use crate::event::{WatchEnd, WatchNotice};
 pub use leftover::{LeftoverCommand, LeftoverNotice, leftover_notice};
 pub(crate) use tools::{DeferredReview, EXECUTION_TOOLS, NAMES, defer_review, definitions};
 pub use watch::silence::{SilentNotice, silent_notice};
-pub use watch::{WatchEnd, WatchNotice, watch_notice};
 pub const FEATURE: &str = "shared-terminal";
 /// The longest command the shared terminal takes, in bytes. A command runs as the shell's one `-c` argument, so it
 /// stays under the most the system takes for one argument: 128 KiB on Linux (`MAX_ARG_STRLEN`), less on Windows,
@@ -413,12 +413,6 @@ impl Terminals {
                     .map(move |work| (thread.clone(), work))
             })
             .collect()
-    }
-
-    /// Whether any command runs now, in this sign-in's scope ([`Terminals::running`]'s rule).
-    pub(crate) fn any_running(&self) -> bool {
-        let registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        registry.entries.iter().any(|entry| entry.info().runs())
     }
 
     /// `changed`: the registry's [`Terminals::on_change`], passed in since a caller may hold the registry.

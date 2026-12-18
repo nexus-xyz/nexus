@@ -6,7 +6,7 @@ use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use crate::cloud::CloudState;
 use crate::code::Block;
 use crate::code::cloud_children::tests;
-use crate::workspace::cloud_outgoing::last_logged;
+use crate::outgoing::last_logged;
 use crate::workspace::machine_source::MachineSource;
 use crate::workspace::{Auth, View, Workspace};
 
@@ -31,7 +31,7 @@ fn open_session(
         );
         workspace._code_poll = gpui_kit::Task::ready(());
         workspace.auth = Auth::SignedIn;
-        workspace.cloud_machines = machines;
+        workspace.set_cloud_machines(machines);
         let mut view = crate::workspace::code_view::new_code_view("t_1".into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);
@@ -41,14 +41,16 @@ fn open_session(
     (workspace, cx)
 }
 
-fn send(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, text: &str) {
+/// Sends `text` as message `id`, as the composer does.
+fn send(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, id: &str, text: &str) {
     workspace.update(cx, |workspace, cx| {
         let View::Code(view) = &workspace.view else {
             unreachable!()
         };
         let after = last_logged(view.loaded, &view.blocks);
         let place = workspace.cloud_ui.outgoing.place_for("t_1", workspace.code_running());
-        workspace.cloud_ui.outgoing.sent("t_1", text.into(), after, place);
+        let outgoing = &mut workspace.cloud_ui.outgoing;
+        outgoing.sent("t_1", id.into(), text.into(), after, place);
         workspace.start_send_clock();
         cx.notify();
     });
@@ -76,7 +78,7 @@ fn user(seq: i64, text: &str) -> Block {
 fn a_sent_message_shows_with_the_now_line_until_the_log_has_it(cx: &mut TestAppContext) {
     let (workspace, cx) = open_session(cx, Vec::new());
     assert!(!drawn(cx, "code-working-line"), "an idle session has no now line");
-    send(&workspace, cx, "Now open a PR and link the issue.");
+    send(&workspace, cx, "m_1", "Now open a PR and link the issue.");
     assert!(drawn(cx, "outgoing-message-0"), "the message shows at once");
     assert!(
         !drawn(cx, "waiting-receipt"),
@@ -99,7 +101,7 @@ fn a_sent_message_shows_with_the_now_line_until_the_log_has_it(cx: &mut TestAppC
 
     // The send ended with no turn running (a native command, say): the line leaves with it.
     workspace.update(cx, |workspace, cx| {
-        workspace.cloud_ui.outgoing.answered("t_1");
+        workspace.cloud_ui.outgoing.answered("t_1", "m_1");
         workspace.sync_working();
         cx.notify();
     });
@@ -110,9 +112,9 @@ fn a_sent_message_shows_with_the_now_line_until_the_log_has_it(cx: &mut TestAppC
 fn a_message_waiting_for_a_cloud_machine_shows_once_where_it_was_placed(cx: &mut TestAppContext) {
     let machine = tests::machine("cm_1", "t_1", CloudState::Starting);
     let (workspace, cx) = open_session(cx, vec![machine]);
-    workspace.update(cx, |workspace, _| workspace.sending_to_cloud("t_1"));
-    send(&workspace, cx, "Pick this up after the restart");
-    // It starts the next turn: in the transcript with one check (`cloud_outgoing.rs`), not on the queue as well.
+    workspace.update(cx, |workspace, cx| workspace.sending_to_cloud("t_1", cx));
+    send(&workspace, cx, "m_1", "Pick this up after the restart");
+    // It starts the next turn: in the transcript with one check (`outgoing.rs`), not on the queue as well.
     assert!(
         drawn(cx, "outgoing-message-0"),
         "the transcript shows it while the machine wakes"
@@ -121,7 +123,7 @@ fn a_message_waiting_for_a_cloud_machine_shows_once_where_it_was_placed(cx: &mut
     assert!(!drawn(cx, "on-queue-outgoing-0"), "not on the queue as well");
 
     // One sent behind it waits on the queue, not in the transcript as well.
-    send(&workspace, cx, "Then add a test for it");
+    send(&workspace, cx, "m_2", "Then add a test for it");
     assert!(drawn(cx, "on-queue-outgoing-0"), "the queue shows the second");
     assert!(!drawn(cx, "outgoing-message-1"), "not in the transcript as well");
 }

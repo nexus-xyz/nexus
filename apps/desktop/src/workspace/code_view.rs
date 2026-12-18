@@ -10,6 +10,7 @@ pub(super) use crate::ui::fold_rows::tool_icon;
 use crate::ui::format;
 pub(super) use crate::ui::glass::jump_circle;
 use crate::ui::short_links::short_links;
+use crate::ui::tooltip::Tip as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::text::TextViewState;
@@ -32,7 +33,6 @@ pub(super) use nexus_desktop_sessions::now_line::{
 };
 
 use gpui_kit::component::input::{InputEvent, TextareaState};
-use gpui_kit::component::tooltip::Tooltip;
 #[cfg(test)]
 use nexus_workbench::event::PermissionMode;
 use nexus_workbench::event::{Decision, TurnStatus};
@@ -429,22 +429,25 @@ impl Workspace {
                 return;
             }
             View::Code(view) => {
-                let after = super::cloud_outgoing::last_logged(view.loaded, &view.blocks);
+                let after = crate::outgoing::last_logged(view.loaded, &view.blocks);
                 if let Some((runs, route)) = self.routed(&view.id) {
                     let id = route.thread().to_string();
                     // To a sleeping cloud machine, the send wakes it and waits: the session shows as working.
-                    self.sending_to_cloud(&id);
+                    self.sending_to_cloud(&id, cx);
                     let mut draft = std::mem::take(&mut self.draft);
                     // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
                     let prompt = draft.take_artifacts(&prompt, self.gateway.url());
                     self.begin_upload(&mut draft, &prompt, window, cx);
                     // The message shows at once: in the transcript, with the now line under it, until the session
-                    // logs it (`pending_sends.rs`). While a cloud machine wakes for it, it shows where it was placed
-                    // now: in the transcript when it starts the next turn, else on the queue (`cloud_outgoing.rs`).
+                    // logs it (`pending_sends.rs`), and leaves when the session answers it, by the id its sends carry
+                    // (`outgoing.rs`). While a cloud machine wakes for it, it shows where it was placed now: in the
+                    // transcript when it starts the next turn, else on the queue.
+                    let message_id = nexus_desktop_sessions::send_once::new_id();
                     let place = self.cloud_ui.outgoing.place_for(&id, self.code_running());
-                    self.cloud_ui.outgoing.sent(&id, prompt.clone(), after, place);
+                    let outgoing = &mut self.cloud_ui.outgoing;
+                    outgoing.sent(&id, message_id.clone(), prompt.clone(), after, place);
                     self.start_send_clock();
-                    runs.send(&route, prompt, draft, queued);
+                    runs.send(&route, message_id, prompt, draft, queued);
                     self.code_state.diff_comments.remove(&id);
                     self.save_diff_comments(cx);
                     self.replies_sent(&id);
@@ -1292,9 +1295,7 @@ impl Workspace {
                 column.pt(top).child(self.render_agent_error(gap, palette, cx))
             }
             // A watched command's end reads as its step, not as the sentence the agent got (`watched_row.rs`).
-            Some(Block::Notice(text)) if let Some(watch) = nexus_workbench::terminal::watch_notice(text) => {
-                column.pt(top).child(self.render_watched(ix, &watch, palette, cx))
-            }
+            Some(Block::Watched(watch)) => column.pt(top).child(self.render_watched(ix, watch, palette, cx)),
             // The commands the agent left running, and a watched one that went silent: steps too, with their state now
             // (`leftover_row.rs`).
             Some(Block::Notice(text)) if let Some(left) = nexus_workbench::terminal::leftover_notice(text) => {
@@ -1408,7 +1409,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                .tip_icon(tip)
                 .child(glyph(icon, palette.faint))
         };
         let live = |button: Stateful<Div>| {
@@ -1477,13 +1478,11 @@ impl Workspace {
                 .or_default()
                 .update(shown, Instant::now(), cx.reduce_motion());
         let time = (at > 0).then(|| {
-            let exact: SharedString = code::message_time_exact(at).into();
             let time = div()
                 .id(("user-time", seq as u64))
                 .text_size(px(12.))
                 .text_color(palette.faint)
                 .whitespace_nowrap()
-                .tooltip(move |window, cx| Tooltip::new(exact.clone()).build(window, cx))
                 .child(code::message_time(at, code::now_ms()));
             super::message_actions::fade("user-time-fade", time, frame)
         });
@@ -2162,7 +2161,13 @@ impl Workspace {
     fn ask_to_fix(&mut self, message: String, cx: &mut Context<Self>) {
         let View::Code(view) = &self.view else { return };
         match self.routed(&view.id) {
-            Some((runs, route)) => runs.send(&route, message, Default::default(), true),
+            Some((runs, route)) => runs.send(
+                &route,
+                nexus_desktop_sessions::send_once::new_id(),
+                message,
+                Default::default(),
+                true,
+            ),
             None if self.session_key(&view.id).route().is_none() => self
                 .composer
                 .set_note(Some(super::cloud_view::STILL_OPENING.into()), cx),
@@ -2270,7 +2275,6 @@ impl Workspace {
         // Hidden, the time takes no room, so "Stopped" or "Failed" starts at the answer's edge. On hover it widens
         // in and the words slide right to make room. The slot carries its own gap and gives back the row's.
         let time = (at > 0).then(|| {
-            let exact: SharedString = code::message_time_exact(at).into();
             let time = div()
                 .id(("turn-time", seq as u64))
                 .flex_none()
@@ -2279,7 +2283,6 @@ impl Workspace {
                 .line_height(px(16.))
                 .text_color(palette.faint)
                 .whitespace_nowrap()
-                .tooltip(move |window, cx| Tooltip::new(exact.clone()).build(window, cx))
                 .child(code::message_time(at, code::now_ms()));
             div().flex_none().ml(px(-TURN_GAP)).child(crate::motion::reveal_width(
                 ("turn-time-slot", seq as u64),

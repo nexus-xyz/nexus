@@ -16,6 +16,7 @@ pub mod editor_choice;
 pub mod machine_source;
 pub mod machines;
 pub mod now_line;
+pub mod outgoing;
 pub mod outside;
 pub mod pr_watch;
 pub mod project_commands;
@@ -29,6 +30,7 @@ pub mod runs;
 pub mod send_once;
 pub mod service;
 pub mod session_key;
+pub mod session_model;
 pub mod transcript_reading;
 pub mod transcript_sync;
 

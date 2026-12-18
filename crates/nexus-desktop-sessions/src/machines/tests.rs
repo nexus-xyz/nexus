@@ -865,7 +865,9 @@ async fn a_repository_cloned_there_is_one_of_its_projects_at_once() {
     let failed = machines.clone_project("m1", "owner/missing", "/srv", "r3").await;
     assert_eq!(
         failed,
-        Err("Couldn't find the repository owner/missing on GitHub.".to_string())
+        Err(CallError::Refused(
+            "Couldn't find the repository owner/missing on GitHub.".to_string()
+        ))
     );
     machines.shutdown();
 }
@@ -1130,15 +1132,7 @@ async fn lagging_gateway(total: i64, gateway: i64) -> (Arc<Machines>, Arc<Fake>)
     machines.with_server("m1", |server| {
         let followed = server.followed.entry("t1".into()).or_default();
         let held = (1..=gateway)
-            .map(|n| {
-                (
-                    n,
-                    n,
-                    WbEvent::Notice {
-                        text: format!("gateway {n}"),
-                    },
-                )
-            })
+            .map(|n| (n, n, WbEvent::notice(format!("gateway {n}"))))
             .collect();
         followed.take_page(held, false, false);
         followed.history = Some(history::HistoryRead::Kept);

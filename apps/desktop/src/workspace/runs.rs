@@ -358,10 +358,10 @@ impl Workspace {
                 CodeEvent::Changed => self.queue_actions_answered(),
                 CodeEvent::Streamed => {}
                 // The machine took a message: the session's own state follows, and its queue row goes
-                // (`cloud_outgoing.rs`).
-                CodeEvent::Sent(id) => {
-                    self.cloud_ui.sent(&id);
-                    self.cloud_ui.outgoing.answered(&id);
+                // (`outgoing.rs`).
+                CodeEvent::Sent { thread_id, message_id } => {
+                    self.cloud_ui.outgoing.answered(&thread_id, &message_id);
+                    self.cloud_event(crate::session_model::Event::Taken(thread_id), cx);
                 }
                 // The now line names what the message waits on (`pending_sends.rs`).
                 CodeEvent::SendStep(step) => {
@@ -384,7 +384,7 @@ impl Workspace {
                     }
                     if let Some(started) = self.cloud_ui.starts.take(&draft) {
                         self.place_project_start(&started.start);
-                        self.started_in_cloud(&id);
+                        self.started_in_cloud(&id, cx);
                         if let Some(home) = started.home.clone() {
                             self.groups.groups.file(&id, Some(home));
                             self.save_groups();
@@ -443,13 +443,16 @@ impl Workspace {
                 }
                 CodeEvent::Unsent {
                     thread_id,
+                    message_id,
                     text,
                     attachments,
                     error,
                 } => {
-                    self.cloud_ui.outgoing.answered(&thread_id);
+                    if let Some(message_id) = &message_id {
+                        self.cloud_ui.outgoing.answered(&thread_id, message_id);
+                    }
                     self.code_state.voice.unsent(&thread_id, cx);
-                    self.cloud_ui.unsent(&thread_id);
+                    self.cloud_event(crate::session_model::Event::Refused(thread_id.clone()), cx);
                     self.unsent(&thread_id, text, attachments, error, window, cx)
                 }
                 CodeEvent::StartFailed { draft, error } => {
