@@ -86,7 +86,8 @@ jobs:
         run: |
           rustup toolchain install 1.97 --profile minimal --component rustfmt,clippy --no-self-update
           rustup default 1.97
-      # Install bubblewrap for the sandbox tests. They skip sandboxed launches when user namespaces are unavailable.
+      # bubblewrap: the agent sandbox's Linux test runs commands under bwrap; it skips when the runner cannot make a user
+      # namespace.
       - name: Linux packages GPUI needs
         if: runner.os == 'Linux'
         run: |

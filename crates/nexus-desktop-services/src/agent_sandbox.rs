@@ -335,27 +335,22 @@ fn hides_session_bus(plan: &Plan, runtime: Option<&Path>) -> bool {
     runtime.is_some_and(|dir| plan.files.contains(&dir.join("bus")))
 }
 
-#[cfg(target_os = "linux")]
-fn bwrap_path() -> Option<&'static Path> {
-    static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
-    FOUND
-        .get_or_init(|| {
-            let path = std::env::var_os("PATH")?;
-            std::env::split_paths(&path)
-                .map(|dir| dir.join("bwrap"))
-                .find(|candidate| candidate.is_file())
-        })
-        .as_deref()
-}
-
 /// `bwrap` on `PATH`, when it can make a sandbox here (some systems turn user namespaces off), and which processes
 /// its sandbox sees: its own, or the host's where bwrap could not make its own process namespace and `/proc`.
 /// [`policy::Processes::Own`] is cached once it works. Any other result is probed again at the next launch, so a
 /// passing failure (such as too many processes) does not keep later agents on the host's `/proc`.
 #[cfg(target_os = "linux")]
 fn bwrap() -> Option<(&'static Path, policy::Processes)> {
+    static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
     static OWN_WORKS: OnceLock<()> = OnceLock::new();
-    let bwrap = bwrap_path()?;
+    let bwrap = FOUND
+        .get_or_init(|| {
+            let path = std::env::var_os("PATH")?;
+            std::env::split_paths(&path)
+                .map(|dir| dir.join("bwrap"))
+                .find(|candidate| candidate.is_file())
+        })
+        .as_deref()?;
     let works = |processes| {
         nexus_workbench::process::command(bwrap)
             .args(policy::bwrap_args(&Plan::default(), processes, &|_| false))

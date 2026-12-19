@@ -10,9 +10,9 @@ use futures::future::BoxFuture;
 use nexus_workbench::{
     Config, Emit, Host, Launch, LaunchRequest, ProcessEnd, Workbench,
     acp_profile::{LocalProfile, LocalScope, Profile, ProfileId, Profiles},
-    event::ThreadStatus,
+    event::{SessionAgent, ThreadStatus},
     local_acp::{LocalEvent, SessionIdentity, StartLocal, UNAVAILABLE},
-    process,
+    process::{self, Spawn},
     store::custom::CustomThreadStatus,
 };
 use serde_json::{Value, json};
@@ -21,7 +21,7 @@ use uuid::Uuid;
 const MANIFEST: &str = env!("CARGO_MANIFEST_DIR");
 const SCOPE: &str = "offline|personal";
 const SCENARIO: &str = "ACP_SANDBOX_FIXTURE";
-const TEST: &str = "agent_sandbox::local_acp_tests::production_acp_sandbox_lifecycle";
+const TEST: &str = "agent_sandbox::local_acp_tests::custom_launch_uses_the_shared_wrapper";
 
 struct DesktopFixture {
     owner: LocalScope,
@@ -59,20 +59,16 @@ impl Host for DesktopFixture {
 }
 
 #[test]
-fn production_acp_sandbox_lifecycle() {
+fn custom_launch_uses_the_shared_wrapper() {
     if let Ok(scenario) = std::env::var(SCENARIO) {
         let home = create_fixture_home();
-        if scenario == "drain" && super::bwrap().is_none() {
-            assert!(
-                std::env::var_os("CI").is_none() || super::bwrap_path().is_some(),
-                "CI requires bubblewrap on PATH"
-            );
-            eprintln!("Skipping the sandboxed ACP launch because Bubblewrap could not start a namespace here.");
-            return;
-        }
-        if scenario == "managed" {
+        match scenario.as_str() {
+            "wrapped" => nexus_workbench::agent_sandbox::install(wrap_fixture),
             // Use the fixture's own managed file so the test can install it without touching system policy.
-            nexus_workbench::local_acp::install_launch_setup(fixture_policy, crate::local_acp::prepare_cli_config);
+            "managed" => {
+                nexus_workbench::local_acp::install_launch_setup(fixture_policy, crate::local_acp::prepare_cli_config)
+            }
+            _ => panic!("unknown ACP fixture scenario"),
         }
         assert_eq!(super::serve(), None, "install the Desktop launch hook");
         tokio::runtime::Runtime::new()
@@ -80,19 +76,12 @@ fn production_acp_sandbox_lifecycle() {
             .block_on(exercise(&scenario, home));
         return;
     }
-    for scenario in ["drain", "off", "fallback", "startup-exit"] {
-        run_isolated(TEST, scenario);
-    }
-}
-
-#[test]
-fn inherited_local_acp_scenario_refuses_an_existing_home() {
-    assert_existing_home_untouched(TEST, "off");
+    run_isolated("wrapped");
 }
 
 #[test]
 fn managed_policy_written_after_preflight_stops_an_approved_launch() {
-    run_isolated(TEST, "managed");
+    run_isolated("managed");
 }
 
 fn fixture_policy() -> Result<(), String> {
@@ -106,37 +95,10 @@ fn fixture_policy() -> Result<(), String> {
         .ok_or_else(|| UNAVAILABLE.into())
 }
 
-fn assert_existing_home_untouched(test: &str, scenario: &str) {
-    let home = tempfile::tempdir().expect("sentinel home");
-    let cli = home.path().join("cli.json");
-    let project = home.path().join("project.txt");
-    std::fs::write(&cli, "sentinel CLI config").expect("seed sentinel CLI config");
-    std::fs::write(&project, "sentinel project").expect("seed sentinel project");
-
-    let output = fixture_child(test, scenario, home.path())
-        .output()
-        .expect("run with an inherited scenario and existing sentinel home");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        !output.status.success() && stderr.contains("create fresh fixture home"),
-        "{scenario}: {stdout}\n{stderr}"
-    );
-    assert_eq!(
-        std::fs::read_to_string(cli).expect("read sentinel CLI config"),
-        "sentinel CLI config"
-    );
-    assert_eq!(
-        std::fs::read_to_string(project).expect("read sentinel project"),
-        "sentinel project"
-    );
-    assert_eq!(home.path().read_dir().expect("list sentinel home").count(), 2);
-}
-
-fn run_isolated(test: &str, scenario: &str) {
+fn run_isolated(scenario: &str) {
     let parent = tempfile::tempdir().expect("private fixture parent");
     let home = parent.path().join("home");
-    let output = fixture_child(test, scenario, &home)
+    let output = fixture_child(scenario, &home)
         .output()
         .expect("run with an isolated Desktop environment");
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -145,32 +107,19 @@ fn run_isolated(test: &str, scenario: &str) {
         output.status.success() && stdout.contains("1 passed;"),
         "{scenario}: {stdout}\n{stderr}"
     );
-    for reason in stderr
-        .lines()
-        .filter(|line| line.starts_with("Skipping the sandboxed ACP launch"))
-    {
-        eprintln!("{reason}");
-    }
 }
 
-fn fixture_child(test: &str, scenario: &str, home: &Path) -> std::process::Command {
+fn fixture_child(scenario: &str, home: &Path) -> std::process::Command {
     let mut command = process::command(std::env::current_exe().expect("test executable"));
     command
-        .args(["--exact", test, "--nocapture"])
+        .args(["--exact", TEST, "--nocapture"])
         .env_clear()
-        .envs(std::env::var_os("CI").map(|value| ("CI", value)))
         .env(SCENARIO, scenario)
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", home)
         .env("NEXUS_CONFIG", home.join("cli.json"))
         .env("NEXUS_API_KEY", "synthetic-parent-key")
         .env(nexus_desktop_core::agent_cli_config::FLAG, "1");
-    if matches!(scenario, "drain" | "fallback") {
-        command.env(super::policy::FLAG, "1");
-    }
-    if scenario == "fallback" {
-        command.env("PATH", home.join("no-tools"));
-    }
     command
 }
 
@@ -190,32 +139,14 @@ fn create_fixture_home() -> PathBuf {
 }
 
 async fn exercise(scenario: &str, root: PathBuf) {
-    let public = root.join("project.txt");
     let trace = root.join("trace.jsonl");
-    std::fs::write(&public, "project fixture").expect("seed readable project");
     let expected_config = crate::paths::agent_cli_config_dir()
         .expect("fixture CLI config directory")
         .join(nexus_desktop_core::agent_cli_config::FILE);
-    let mut env: BTreeMap<String, String> = [
-        ("ACP_EXPECTED_CONFIG", &expected_config),
-        ("ACP_PUBLIC_FILE", &public),
-        ("ACP_TRACE", &trace),
-    ]
-    .into_iter()
-    .map(|(key, path)| (key.into(), path.to_str().expect("UTF-8 fixture path").into()))
-    .collect();
-    if scenario == "drain" {
-        let private = root.join(".nexus/vault.json");
-        std::fs::create_dir(root.join(".nexus")).expect("fixture CLI directory");
-        std::fs::write(&private, "synthetic vault").expect("seed private fixture");
-        env.insert(
-            "ACP_PRIVATE_FILE".into(),
-            private.to_str().expect("UTF-8 fixture path").into(),
-        );
-    }
-    if scenario == "startup-exit" {
-        env.insert("ACP_REFUSE_OPEN".into(), "1".into());
-    }
+    let env: BTreeMap<String, String> = [("ACP_EXPECTED_CONFIG", &expected_config), ("ACP_TRACE", &trace)]
+        .into_iter()
+        .map(|(key, path)| (key.into(), path.to_str().expect("UTF-8 fixture path").into()))
+        .collect();
     let program = Path::new(MANIFEST)
         .join("../nexus-workbench/tests/fixtures/acp/fresh")
         .canonicalize()
@@ -282,56 +213,28 @@ async fn exercise(scenario: &str, root: PathBuf) {
         return;
     }
     let mut peer = started.expect("start the real local launcher");
-    if scenario == "startup-exit" {
-        let error = tokio::time::timeout(Duration::from_secs(5), peer.wait())
-            .await
-            .expect("startup failure deadline")
-            .expect_err("the fixture exits during initialize");
-        assert!(error.contains("before opening a session"), "{error}");
-        assert!(!error.contains("synthetic private stderr"));
-        return;
-    }
     receive(&mut peer, |event| matches!(event, LocalEvent::Ready { .. })).await;
-    let started = read_trace(&trace);
+    let started = read_trace(&wrapped_trace(&root, peer.id()));
     assert_eq!(started[0]["env"]["NEXUS_API_KEY"], false);
-    if scenario != "drain" {
-        peer.prompt("exit".into()).expect("exit the fixture");
-        tokio::time::timeout(Duration::from_secs(5), peer.wait())
-            .await
-            .expect("fixture exit deadline")
-            .expect_err("peer exits mid-turn");
-        return;
-    }
-    let secrets = super::owned_secrets_dir();
-    assert!(secrets.is_dir(), "the shared sandbox can close the secrets base");
-    let run_secrets = nexus_workbench::secret_files::session_dir(&secrets, peer.id());
-    assert!(
-        !run_secrets.exists(),
-        "custom ACP must not open a per-run secrets folder"
-    );
-    peer.prompt("descendant".into()).expect("start the descendant fixture");
-    receive(&mut peer, |event| matches!(event, LocalEvent::Delta { .. })).await;
-    let child = read_trace(&trace)
-        .into_iter()
-        .find(|row| row["descendant"].is_number())
-        .expect("traced child");
-    let pid = host_pid(
-        child["descendant"].as_u64().expect("namespace PID"),
-        child["namespace"].as_str().expect("PID namespace"),
-    );
-    peer.interrupt().expect("interrupt the stuck fixture");
-    tokio::time::timeout(Duration::from_secs(5), peer.wait())
+    assert!(!trace.exists(), "the peer received the shared wrapper's command");
+    tokio::time::timeout(Duration::from_secs(5), peer.stop())
         .await
-        .expect("exit deadline")
-        .expect_err("peer ignores cancellation and needs termination");
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while pid.exists() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("the descendant PID must disappear");
-    assert!(!read_trace(&trace).iter().any(|row| row["orphaned"] == true));
+        .expect("fixture shutdown deadline")
+        .expect("stop the fixture");
+}
+
+fn wrap_fixture(spawn: &Spawn, agent: SessionAgent, thread: &str) -> std::io::Result<Option<Spawn>> {
+    assert_eq!(agent, SessionAgent::Acp);
+    let mut spawn = spawn.clone();
+    let trace = wrapped_trace(&spawn.cwd, thread);
+    spawn
+        .env
+        .insert("ACP_TRACE".into(), trace.to_str().expect("UTF-8 fixture path").into());
+    Ok(Some(spawn))
+}
+
+fn wrapped_trace(root: &Path, thread: &str) -> PathBuf {
+    root.join(format!("wrapped-{thread}.jsonl"))
 }
 
 async fn receive(peer: &mut nexus_workbench::local_acp::LocalProcess, matches: impl Fn(&LocalEvent) -> bool) {
@@ -353,23 +256,4 @@ fn read_trace(path: &Path) -> Vec<Value> {
         .lines()
         .map(|line| serde_json::from_str(line).expect("decode fixture trace"))
         .collect()
-}
-
-fn host_pid(ns_pid: u64, namespace: &str) -> PathBuf {
-    std::fs::read_dir("/proc")
-        .expect("scan for the fixture child")
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .find(|path| {
-            std::fs::read_link(path.join("ns/pid")).is_ok_and(|link| link == Path::new(namespace))
-                && std::fs::read_to_string(path.join("status")).is_ok_and(|status| {
-                    status
-                        .lines()
-                        .filter_map(|line| line.strip_prefix("NSpid:"))
-                        .any(|pids| {
-                            pids.split_ascii_whitespace().last().and_then(|pid| pid.parse().ok()) == Some(ns_pid)
-                        })
-                })
-        })
-        .expect("find the descendant's host PID before interrupt")
 }

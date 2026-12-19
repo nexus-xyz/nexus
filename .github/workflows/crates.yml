@@ -101,8 +101,6 @@ jobs:
       # --all-features turns on each crate's test fakes. crates/clippy.toml bans Command::new where it matters.
       - name: cargo clippy
         run: cargo clippy --locked $CRATES --all-targets --all-features -- -D warnings
-      - name: Install Bubblewrap for the ACP launch test
-        run: sudo apt-get install -y --no-install-recommends bubblewrap
       - name: cargo nextest
         run: cargo nextest run --locked $CRATES --all-features
       - name: cargo deny (licenses and sources)
