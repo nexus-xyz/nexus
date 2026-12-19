@@ -378,7 +378,7 @@ packaging/package.sh        # Linux (x86_64) and macOS (arm64; x86_64 with CARGO
 pwsh packaging/package.ps1  # Windows (x86_64)
 ```
 
-The scripts build with the `dist` profile in `Cargo.toml`: thin LTO and no symbols.
+The scripts build with the `dist` profile in `Cargo.toml`: optimized, with symbols split into a separate debug file.
 It builds slower than `release`, so build it only to ship.
 Set `NO_BUILD=1` to package the `dist` binaries you already built.
 The package lands in the workspace's `target/package/` at the repository root:
@@ -502,7 +502,8 @@ These choices describe the current implementation and its remaining tradeoffs.
 - **A backdrop closes the model menu.** A click outside the menu lands on a transparent layer under it. A
   click-outside handler would close the menu and then reopen it when the click was on the menu's own button.
 - **Stop aborts the request.** Gateway keeps whatever it stored. The session list refreshes after a stop.
-- **No LTO in the release profile.** It makes the link much longer and heavier. Add it back for a shipped build.
+- **No LTO across crates, even for a shipped build.** Thin LTO made the macOS release build 15 minutes longer and the
+  binary no smaller.
 - **CEF in a web host process, not in the app.** The app gets its memory back when no page is open. A page crash does
   not stop the app. CEF's message loop does not run on the UI thread.
 - **Frames through a memory file, one at a time.** The host writes a frame, and writes the next only after the app
