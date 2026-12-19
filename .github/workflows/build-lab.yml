@@ -45,3 +45,37 @@ jobs:
         with:
           name: measure
           path: ${{ runner.temp }}/measure.log
+  dsym:
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/apps/desktop/target
+      CEF_PATH: ${{ github.workspace }}/apps/desktop/target/cef
+      CARGO_PROFILE_DIST_LTO: "false"
+      CARGO_PROFILE_DIST_SPLIT_DEBUGINFO: unpacked
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --no-self-update
+      - name: Build
+        working-directory: apps/desktop
+        run: cargo build --profile dist --locked --bins
+      - name: dsymutil, classic and parallel
+        working-directory: apps/desktop
+        run: |
+          bin=target/dist/nexus-desktop-gpui
+          dsymutil --version | head -2
+          dsymutil --help | grep -i -E 'linker|threads' || true
+          s=$(date +%s); dsymutil "$bin" -o "$RUNNER_TEMP/classic.dSYM"; echo "CLASSIC $(( $(date +%s) - s )) s"
+          s=$(date +%s); dsymutil --linker parallel "$bin" -o "$RUNNER_TEMP/parallel.dSYM" && echo "PARALLEL $(( $(date +%s) - s )) s"
+          du -sh "$RUNNER_TEMP"/*.dSYM
+          # Same answers? Symbolicate 2000 addresses from the symbol table with each.
+          nm -n "$bin" | awk '$2 ~ /[tT]/ {print "0x"$1}' | awk 'NR % 50 == 0' | head -2000 > "$RUNNER_TEMP/addrs"
+          for d in classic parallel; do
+            xargs atos -o "$RUNNER_TEMP/$d.dSYM/Contents/Resources/DWARF/nexus-desktop-gpui" -arch arm64 < "$RUNNER_TEMP/addrs" > "$RUNNER_TEMP/$d.txt" || true
+          done
+          wc -l "$RUNNER_TEMP"/classic.txt "$RUNNER_TEMP"/parallel.txt
+          echo "DIFF LINES $(diff "$RUNNER_TEMP/classic.txt" "$RUNNER_TEMP/parallel.txt" | grep -c '^<')"
+          grep -c ':[0-9]*)$' "$RUNNER_TEMP/classic.txt" | sed 's/^/WITH LINES classic /'
+          head -5 "$RUNNER_TEMP/classic.txt"
