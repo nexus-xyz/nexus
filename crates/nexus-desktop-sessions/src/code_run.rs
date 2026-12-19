@@ -1409,7 +1409,7 @@ impl CodeRunner {
 
     fn apply_scope(&self, scope: &str) {
         self.host.mcp_setup.leave_other_scope(scope);
-        let hidden_drafts = self.host.swap_draft_scope(scope);
+        let hidden_drafts = self.host.swap_draft_scope(scope, || self.clear_acp_proposal_account());
         self.api.workbench().set_scope(scope);
         if hidden_drafts {
             self.host.stream_changed();
@@ -2140,6 +2140,7 @@ impl CodeRunner {
             upkeep.abort();
         }
         self.sweeps.abort();
+        self.drain_local_acp_at_shutdown();
         if let Some(remote) = self.api.remote() {
             self.hand_over(remote);
             return;
@@ -2540,6 +2541,20 @@ fn with_saved_owner(
 impl Host for GpuiHost {
     fn skill_environment(&self) -> HashMap<String, String> {
         agent_env()
+    }
+
+    fn with_local_acp_owner(
+        &self,
+        f: &mut dyn FnMut(&str, nexus_workbench::acp_profile::LocalScope),
+    ) -> Result<(), String> {
+        self.local_acp_owner(f)
+    }
+
+    fn with_local_acp_publication(
+        &self,
+        f: &mut dyn FnMut(&str, nexus_workbench::acp_profile::LocalScope),
+    ) -> Result<(), String> {
+        self.local_acp_publication(f)
     }
 
     fn acp_setup(&self) -> Option<Arc<dyn nexus_workbench::app_actions::acp_setup::Review>> {

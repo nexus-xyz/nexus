@@ -207,7 +207,7 @@ impl GpuiHost {
         }
     }
 
-    pub(super) fn swap_draft_scope(&self, scope: &str) -> bool {
+    pub(super) fn swap_draft_scope(&self, scope: &str, clear_acp_account: impl FnOnce()) -> bool {
         let Ok(mut active) = self.scope.write() else {
             return false;
         };
@@ -215,7 +215,7 @@ impl GpuiHost {
             return false;
         }
         self.source_generation.fetch_add(1, Ordering::SeqCst);
-        self.clear_acp_proposal_account();
+        clear_acp_account();
         let hidden = if let Ok(mut state) = self.draft_admission.state.lock()
             && let AdmissionState::Open(admission) = &mut *state
         {
